@@ -3,7 +3,7 @@
 //! (`git show 3968ede7:src/autotest.odin`).
 
 use deckhand_terminal::{LinkTarget, TerminalView};
-use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point, px, size};
+use gpui_kit::{Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point, px, size};
 
 use super::*;
 
@@ -49,7 +49,7 @@ impl Desk<'_> {
                 .and_then(|got| same(got, rest))
             }
             "assert_opened" => same(self.app.update(self.cx, |app, _| app.machine().opened.clone()), rest),
-            _ => return None,
+            _ => return self.markdown_check(verb, rest),
         })
     }
 
@@ -69,7 +69,7 @@ impl Desk<'_> {
         let state = self.state();
         let session = state["open_sessions"].as_array().into_iter().flatten().find(|s| s["id"] == state["current_session"]);
         let panes = session.and_then(|s| s["panes"].as_array()).into_iter().flatten();
-        panes.into_iter().find(|p| p["slot"].to_string() == slot).cloned().ok_or_else(|| format!("no pane {slot}"))
+        panes.into_iter().find(|p| slot.parse::<u64>().is_ok_and(|slot| p["slot"] == slot)).cloned().ok_or_else(|| format!("no pane {slot}"))
     }
 
     /// The program of the pane has the columns that fit in the place the core has for the pane.
@@ -89,13 +89,22 @@ impl Desk<'_> {
             Err(why) => return HostStep::Missing(why),
         };
         let modifiers = Modifiers { shift: how.contains(&"shift"), platform: how.contains(&"cmd"), control: how.contains(&"ctrl"), ..Modifiers::default() };
+        // macOS says what is held before what the mouse does with it
+        if self.in_window(|window, _| window.modifiers()) != Some(modifiers) {
+            self.event(PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers, ..Default::default() }));
+        }
+        // GPUI makes a ⌃-click a right click on a Mac (gpui_macos, handle_view_event)
+        let (left, modifiers) = match modifiers.control && cfg!(target_os = "macos") {
+            true => (MouseButton::Right, Modifiers { control: false, ..modifiers }),
+            false => (MouseButton::Left, modifiers),
+        };
         match what {
-            "down" => self.press_at(at, MouseButton::Left, modifiers, 1),
-            "up" => self.release_at(at, MouseButton::Left, modifiers, 1),
+            "down" => self.press_at(at, left, modifiers, 1),
+            "up" => self.release_at(at, left, modifiers, 1),
             "move" => self.move_to(at, Some(MouseButton::Left), modifiers),
             "hover" => self.move_to(at, None, modifiers),
             "click" | "rclick" => {
-                let button = if what == "click" { MouseButton::Left } else { MouseButton::Right };
+                let button = if what == "click" { left } else { MouseButton::Right };
                 self.move_to(at, None, modifiers);
                 self.press_at(at, button, modifiers, 1);
                 self.release_at(at, button, modifiers, 1);
@@ -142,11 +151,14 @@ impl Desk<'_> {
 
     /// The middle of the first text on screen that has TEXT in it.
     fn click_text(&mut self, text: &str) -> HostStep {
-        let at = self.in_drawn(|window| test_support::texts(window).iter().find(|t| t.visible() && t.text().contains(text)).map(|t| t.bounds().center())).flatten();
+        // (in a preview, a text that can be read is a whole paragraph)
+        let at = self.in_markdown(text);
+        let at = at.or_else(|| self.in_drawn(|window| test_support::texts(window).iter().find(|t| t.visible() && t.text().contains(text)).map(|t| t.bounds().center())).flatten());
         let Some(at) = at else { return HostStep::Missing(format!("no {text:?} is drawn")) };
         let none = Modifiers::default();
         self.move_to(at, None, none);
         self.press_at(at, MouseButton::Left, none, 1);
+        self.request_frame(); // a finger is slower than a frame, and the preview counts on it
         self.release_at(at, MouseButton::Left, none, 1);
         HostStep::Done
     }

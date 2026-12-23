@@ -15,6 +15,7 @@ import { browseButton } from "../modals/folder.js";
 import { alerts } from "./alerts.js";
 import { appearance, layout, measured } from "./appearance.js";
 import { atlas } from "./atlas.js";
+import { editor } from "./editor.js";
 import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
@@ -35,13 +36,14 @@ import { web } from "./web.js";
 /** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: (data: any, cx: any) => void }} Question */
 
 /** @type {Record<string, (v: any) => any[]>} */
-const DRAW = { appearance, layout, sessions, alerts, harnesses, instructions, tools, project, atlas, safety, web };
+const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instructions, tools, project, atlas, safety, web };
 /** The pages with a bar of their own, over a list that is about one thing. @type {Record<string, (v: any) => any>} */
 const WHOLE = { library, project_tools: projectTools };
 const SCOPE = {
   appearance: "On this Mac, for every project.",
   layout: "On this Mac, for every project.",
   sessions: "On this Mac, for every project.",
+  editor: "On this Mac, in every editor.",
   alerts: "On this Mac.",
   harnesses: "For every project. A project can have its own choices.",
   instructions: "What agents read before anything else.",
@@ -140,6 +142,8 @@ export default class Settings extends View {
     this.seen = watch(() => this.reads);
     this.settings = shown((s) => s.settings);
     this.status = shown((s) => s.status);
+    /** How the editors are, as the window keeps it. */
+    this.editor = shown((s) => s.ui?.editor);
     this.projects = shown((s) => s.workspaces?.items);
     this.selected = shown((s) => s.workspaces?.selected);
     /** The project the core has its focus on, that of the session on screen: the sidebar may have another one selected. */

@@ -28,8 +28,8 @@ use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
     UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
     UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
-    UNUserNotificationCenterDelegate,
+    UNNotificationRequest, UNNotificationResponse, UNTextInputNotificationAction,
+    UNTextInputNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
 type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationResponse)>>>>;
@@ -207,6 +207,10 @@ impl NotificationCenter {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&notification.title));
         content.setBody(&NSString::from_str(&notification.body));
+        // DECKHAND
+        if let Some((thread, _)) = SystemNotification::thread_of(&notification.tag) {
+            content.setThreadIdentifier(&NSString::from_str(thread));
+        }
         if !notification.actions.is_empty() {
             let category_identifier = self.register_category(&notification.actions);
             content.setCategoryIdentifier(&NSString::from_str(&category_identifier));
@@ -245,13 +249,7 @@ impl NotificationCenter {
         ));
         let platform_actions: Vec<Retained<UNNotificationAction>> = actions
             .iter()
-            .map(|action| {
-                UNNotificationAction::actionWithIdentifier_title_options(
-                    &NSString::from_str(&action.id),
-                    &NSString::from_str(&action.label),
-                    UNNotificationActionOptions::empty(),
-                )
-            })
+            .map(platform_action) // DECKHAND
             .collect();
         let category =
             UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
@@ -279,6 +277,28 @@ impl NotificationCenter {
             .removePendingNotificationRequestsWithIdentifiers(&identifiers);
         self.center
             .removeDeliveredNotificationsWithIdentifiers(&identifiers);
+    }
+}
+
+/// DECKHAND: one that takes text is a kind of its own.
+fn platform_action(action: &SystemNotificationAction) -> Retained<UNNotificationAction> {
+    let label = NSString::from_str(&action.label);
+    let options = UNNotificationActionOptions::empty();
+    match action.input() {
+        None => UNNotificationAction::actionWithIdentifier_title_options(
+            &NSString::from_str(&action.id),
+            &label,
+            options,
+        ),
+        Some((id, placeholder)) => Retained::into_super(
+            UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+                &NSString::from_str(id),
+                &label,
+                options,
+                &NSString::from_str("Send"),
+                &NSString::from_str(placeholder),
+            ),
+        ),
     }
 }
 
@@ -313,6 +333,12 @@ define_class!(
             // which we never request.
             let action_id = if &*action == unsafe { UNNotificationDefaultActionIdentifier } {
                 None
+            } else if let Some(typed) = response.downcast_ref::<UNTextInputNotificationResponse>() {
+                // DECKHAND
+                Some(SystemNotificationResponse::with_text(
+                    &action.to_string(),
+                    &typed.userText().to_string(),
+                ))
             } else {
                 Some(SharedString::from(action.to_string()))
             };
@@ -355,6 +381,29 @@ impl NotificationResponseDelegate {
 mod tests {
     use super::*;
     use futures::FutureExt as _;
+
+    // DECKHAND
+    #[test]
+    fn an_action_with_input_is_a_field() {
+        let plain = platform_action(&SystemNotificationAction {
+            id: "open".into(),
+            label: "Open".into(),
+        });
+        assert!(plain.downcast_ref::<UNTextInputNotificationAction>().is_none());
+        let field = platform_action(&SystemNotificationAction::with_input(
+            "reply",
+            "Reply",
+            "Type a reply…",
+        ));
+        let field = field.downcast_ref::<UNTextInputNotificationAction>().unwrap();
+        assert_eq!(field.identifier().to_string(), "reply");
+        assert_eq!(field.textInputPlaceholder().to_string(), "Type a reply…");
+        let response = SystemNotificationResponse {
+            tag: "t".into(),
+            action_id: Some(SystemNotificationResponse::with_text("reply", "yes\nno")),
+        };
+        assert_eq!(response.typed(), Some(("reply", "yes\nno")));
+    }
 
     #[gpui::test]
     async fn test_notification_commands_do_not_wait_for_the_service(cx: &mut gpui::TestAppContext) {

@@ -9,8 +9,7 @@ assert_state update.latest 0.1.1
 assert_state update.can_install true
 assert_state update.phase none
 eventually
-# The update toolbar groups the offer actions; Settings closes with Done.
-assert_node deckhand.update_bar/update/what Deckhand 0.1.1 is available
+assert_drawn Deckhand 0.1.1 is available
 shot update/available
 # agents read it but cannot act on it
 control_command {"type":"update_download"}
@@ -19,17 +18,16 @@ control_command {"type":"update_install"}
 assert_result error not allowed for this caller
 control_command {"type":"set_update_check","on":false}
 assert_result error not allowed for this caller
-# the bar (deckhand.update_bar): Update, Later, Skip
-assert_node deckhand.update_bar/update/download Update
-assert_node deckhand.update_bar/update/later Later
-assert_node deckhand.update_bar/update/skip Skip this version
+# the bar: Skip this version, Later, Download
+hovernode update_later/"Later"
+hovernode update_download/"Download"
 # Skip this version: gone, and remembered
-clicknode deckhand.update_bar/update/skip
+clicknode update_skip/"Skip this version"
 eventually
 assert_state update.available false
 assert_state update.skipped 0.1.1
 eventually
-assert_no_node deckhand.update_bar/update/what
+assert_not_drawn is available
 # Check for Updates… (the menu bar) offers the skipped version again
 assert_menu check_updates enabled
 menu check_updates
@@ -37,25 +35,24 @@ waitstate 10000 update.available true
 assert_state update.skipped 
 wait 300
 # Later hides it for now; Settings › Updates' Check for updates shows it again
-clicknode deckhand.update_bar/update/later
+clicknode update_later
 eventually
 assert_state update.dismissed true
 eventually
-assert_no_node deckhand.update_bar/update/what
+assert_not_drawn is available
 key comma cmd
+clicknode list/"Notifications, Keys & Updates"
+clicknode alert-kinds/"Updates"
 eventually
-clicknode rail/section:appearance
-eventually
-clicknode sub:updates
-eventually
-assert_node update-status/version/current Deckhand 0.1.0
-clicknode update_actions/check
+assert_drawn Deckhand 0.1.0
+clicknode "Check for Updates"
 waitstate 10000 update.dismissed false
 shot update/settings-updates
-clicknode nav/done
+key escape
 eventually
-assert_state focus.kind terminal
-wait 300
+assert_not_drawn Notifications, Keys & Updates
+eventually
+assert_drawn Deckhand 0.1.1 is available
 # the setting (the gear's row, the palette's action)
 ui_command {"type":"set_update_check","on":false}
 assert_state update.checks false
@@ -63,9 +60,12 @@ ui_command {"type":"set_update_check","on":true}
 assert_state update.checks true
 wait 300
 # Update: download, check (sha256, signature, names, links, bundle id, version, codesign), stage
-clicknode deckhand.update_bar/update/download
+clicknode update_download
 waitstate 30000 update.phase ready
 assert_state update.message 
+eventually
+assert_drawn Deckhand 0.1.1 is ready
+hovernode update_install/"Restart to Update"
 shot update/ready
 # the staged bundle changes after it was checked: refused right before the rename
 replace_in_file $cwd/build/update/install/.deckhand-update-0.1.1.app/Contents/Info.plist APPL|APPX
@@ -73,10 +73,10 @@ ui_command {"type":"update_install"}
 ui_command {"type":"update_install","confirm":"$token"}
 assert_result error the update's code signature does not verify, or it changed since it was checked
 assert_state update.phase failed
-wait 300
+eventually
+assert_drawn The update failed
 # Try again: downloaded and checked afresh
-assert_node deckhand.update_bar/update/download Retry update
-clicknode deckhand.update_bar/update/download
+clicknode update_download/"Retry"
 waitstate 30000 update.phase ready
 # a pi tab runs: Restart to update asks first, and only the user confirms
 ui_command {"type":"update_install"}

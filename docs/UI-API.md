@@ -111,9 +111,16 @@ your own files by a relative path. There is no npm, no network and no file acces
 - `watch(selector)` in `init` draws the view again when what it returns changes, and only then.
 - `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves to its
   answer: look at `ok`. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
-  which every panel sees. None of them works in `render`. `run("undo_replace")` is only taken in the
-  handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
+  which every panel sees. None of them works in `render`. `run("undo_replace")`,
+  `run("take_back")` and `run("restart_session_holder")` are only taken in the handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
   project's files, is for Deckhand's own panels only.
+- `ui.editor` is how the user wants the editors, as Settings › Editor shows it: `autosave` (`"off"`, `"pause"`,
+  `"leave"`), `trim_spaces`, `final_newline`, `wrap_code`, `wrap_markdown`, `line_numbers`, `indent_guides`, `tab_size`,
+  `hard_tabs`, and `problem` and `path` of the file they are in: `editor.json` in the data dir, which is not in `ui/`.
+  `command({ type: "set_editor", tab_size: 2 })` changes those it names. Call it in the handler of a click, key or submit,
+  before the first `await`; a mod cannot. `ui.editor` has the new value at once, and the old one again if the answer is
+  not `ok`. The window keeps what it does not know in that file as it is, and refuses
+  while the file is open with changes that are not saved. Every `CodeEditor` follows them.
 - `pickFolder()` opens the Mac's own folder chooser and resolves to the path, or `null` if it was
   cancelled. Call it in the handler of a click, key or submit, before the first `await`; it rejects
   while another chooser is open. It picks folders of this Mac only.

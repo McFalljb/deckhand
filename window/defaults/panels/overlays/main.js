@@ -10,6 +10,7 @@ import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
 import { Find } from "./find.js";
 import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
+import { switcher, switcherOf } from "./recent.js";
 import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
@@ -30,7 +31,7 @@ async function send(request) {
 /** The items of a list are made anew every time: the same words are the same list. */
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-/** Whether `ui` wants a layer open. The welcome is `welcome`: the window sets `welcome_open` for "Set up Deckhand…", and on the first run, which the core tells (`setup_due`, src/core/folders.odin). */
+/** Whether `ui` wants a layer open. The window sets `welcome_open` when the core opens "Set up Deckhand…", as it does on the first run. */
 const wants = (state, name) => state.ui[name === "welcome" ? "welcome_open" : name] === true;
 
 /** Whether the window opened it at once, and the core was asked and has not answered yet. */
@@ -38,6 +39,11 @@ const isPending = (name) => store.getState().ui[`${name}_pending`] === true;
 
 /** The settings while nothing that shows them is open: always this one, so no change of them draws. */
 const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined, home: undefined });
+
+/** How long the core is given, each time it is asked anew, to have looked for the agents. */
+const PLAN_WAITS = [0, 150, 500, 1000, 2000];
+
+const NO_RUN = Object.freeze({ term_id: 0, item: "", status: "" });
 
 /** The main folder, as the core's registry of settings has it. */
 const homeOf = (settings) => settings.items?.find((one) => one.id === "main_folder")?.value || "";
@@ -70,6 +76,7 @@ export default class Overlays extends View {
       folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
     };
     this.offered = {};
+    this.switcher = watch(switcherOf, same);
 
     // what the core has moved: a shortcut, a menu item, the sidebar
     // (`asks`: it moved there since the last sync(), which may come after more than one move; `leaving`: closed
@@ -89,6 +96,10 @@ export default class Overlays extends View {
     this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
     this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness, home: homeOf(s.settings) } : NO_SETTINGS), shallow);
     this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
+    /** The install that Setup shows. */
+    this.run = watch((s) => /** @type {any} */ (s.ui.harness_run) ?? NO_RUN, shallow);
+    /** What the core would run to install or update each agent; read again when what is known of them changes. */
+    this.plan = [];
     this.recent = watch((s) => (wants(s, "welcome") ? s.workspaces.recent_folders : null));
     this.project = SelectState.new([]);
     this.harness = ""; // "": the default
@@ -157,6 +168,7 @@ export default class Overlays extends View {
         if (text) setUi({ quick_open_text: null });
       }
     }
+    void this.readPlan();
   }
 
   /** Opens a part of the window. The project's files and its search take the keyboard every time they are asked for, open or not: `ide_search_focus` counts. */
@@ -185,9 +197,8 @@ export default class Overlays extends View {
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
     const pending = isPending(name);
-    setUi(name === "welcome" ? { welcome_open: null } : { [name]: null, ...(pending && { [`${name}_pending`]: null }) });
-    // to the core the setup sheet is open until it is told
-    if (name === "welcome" && store.getState().navigation.focus_widget === "setup") return send({ type: "setup_sheet", open: false });
+    setUi({ [name === "welcome" ? "welcome_open" : name]: null, ...(pending && { [`${name}_pending`]: null }) });
+    if (name === "welcome") return this.setupClosed();
     return this.release(name, pending);
   }
 
@@ -201,14 +212,15 @@ export default class Overlays extends View {
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
   async choose(name, id, aside = false) {
     const go = name === "quick_open" && this.find.chosen(id, aside);
-    // it writes to files, which is the press's own to ask for: before anything is waited for
-    if (id === "undo_replace") run(id);
+    // (the window's BY_HAND: the press's own to ask for, before anything is waited for)
+    const at_once = ["undo_replace", "take_back", "restart_session_holder"].includes(id);
+    if (at_once) run(id);
     await this.closed(name);
     if (go) return void (await go());
     const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
-    else if (id !== "undo_replace") run(/** @type {import("deckhand").ActionId} */ (id));
+    else if (!at_once) run(/** @type {import("deckhand").ActionId} */ (id));
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */
@@ -369,9 +381,48 @@ export default class Overlays extends View {
   }
 
   /** Has the core look for the agents again: it does for a focus on its setup, which closing this gives back. */
-  checkAgain() {
-    send({ type: "rescan" });
-    send({ type: "set_focus", widget: "setup" });
+  async checkAgain() {
+    await Promise.all([send({ type: "rescan" }), send({ type: "set_focus", widget: "setup" })]);
+    void this.readPlan(true);
+  }
+
+  /** Whether an install or an update runs there: Setup stays until it ended. */
+  installs() {
+    return this.run.value.status === "running";
+  }
+
+  /** Told, the core opens it by itself no more, and what was typed in it goes. It refuses, and says why, while an install runs there: then it stays. */
+  async setupClosed() {
+    const { ok } = await send({ type: "setup_sheet", open: false });
+    if (ok) for (const folder of [this.welcomeFolder, this.mainFolder]) folder.set_value("");
+    else if (this.installs()) setUi({ welcome_open: true });
+  }
+
+  /**
+   * What the core would run for the agents, while Setup is there. It may take a press only as it happens, so it
+   * is known before one. The core looks for them once Setup is open, and has none until then: it is asked a few times.
+   */
+  async readPlan(again = false) {
+    const now = this.shown.welcome ? [this.settings.value, this.run.value] : null;
+    if (!again && same(now, this.planned)) return;
+    this.planned = now;
+    if (!now) return void (this.plan = []);
+    for (const wait of PLAN_WAITS) {
+      if (wait > 0) await new Promise((done) => this.cx.timer.after(wait, done));
+      if (this.planned !== now) return;
+      const { data } = await command({ type: "get_state" });
+      if (this.planned !== now) return;
+      const plan = data?.focus?.agents ?? [];
+      if (plan.length === 0) continue;
+      this.plan = plan;
+      return this.cx.notify();
+    }
+  }
+
+  /** Has the core install or update an agent, or close what that said (setup.js). Refused, its list is another by now. */
+  async install(asked) {
+    const { ok } = await command(/** @type {any} */ ({ type: "harness_install", ...asked }));
+    if (!ok) void this.readPlan(true);
   }
 
   /** Keeps jobs, memory, Atlas and chats in a folder, which is made if it is not there. Whether it could. */
@@ -385,16 +436,23 @@ export default class Overlays extends View {
   async finish(home, path) {
     if (home && !(await this.useMainFolder(home))) return;
     if (path) await this.addFirst(path);
-    else this.layers.welcome.commit();
+    else this.leaveSetup();
   }
 
   async addFirst(path) {
-    if (await this.add(path)) this.layers.welcome.commit();
+    if (!(await this.add(path))) return;
+    if (this.installs() && this.welcomeFolder.value().trim() === path) this.welcomeFolder.set_value("");
+    this.leaveSetup();
   }
 
   /** Opens a folder without making it a project. */
   async look(path) {
-    if ((await send({ type: "open_workspace", path })).ok) this.layers.welcome.commit();
+    if ((await send({ type: "open_workspace", path })).ok) this.leaveSetup();
+  }
+
+  /** It is done with, unless an install runs in it. */
+  leaveSetup() {
+    if (!this.installs()) this.layers.welcome.commit();
   }
 
   welcome() {
@@ -406,23 +464,11 @@ export default class Overlays extends View {
       .submit_label(path ? "Add project" : home ? "Use folder" : "Add project")
       .submit_disabled(path === "" && home === "")
       .on_submit(() => void this.finish(home, path))
+      .held(this.installs())
       .on_close((_, cx) => {
-        this.welcomeFolder.set_value("");
-        this.mainFolder.set_value("");
         this.closed("welcome");
         cx.notify();
       })
-      .footer_action(
-        Row.new()
-          .spacing("sm")
-          .child(
-            Button.new("welcome-gallery").label("Explore Kit Gallery").variant("ghost").on_click(() => {
-              setUi(OPENS.kit_gallery);
-              this.layers.welcome.close();
-            }),
-          )
-          .child(Button.new("welcome-dismiss").label("Dismiss").variant("ghost").on_click(() => this.layers.welcome.close())),
-      )
       .child(
         Row.new()
           .spacing("sm")
@@ -471,7 +517,7 @@ export default class Overlays extends View {
     Promise.resolve().then(() => this.sync());
     const { palette_open, quick_open, folder_open } = this.layers;
     // each is nothing at all while it is closed, and so is what holds them
-    return Stack.new()
+    const all = Stack.new()
       .absolute()
       .child(this.newSession())
       .child(this.welcome())
@@ -483,5 +529,6 @@ export default class Overlays extends View {
           .on_aside((id) => void this.choose("quick_open", id, true)),
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)));
+    return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }
 }

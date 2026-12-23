@@ -35,7 +35,7 @@ wt_clone_dir :: proc(src, dst: string) -> bool {
 		_, ok := run_bounded("", {"/bin/cp", "-pR", src, dst}, GIT_TIMEOUT)
 		return ok
 	} else {
-		_, ok := run_bounded("", {"cp", "-a", src, dst}, GIT_TIMEOUT)
+		_, ok := run_bounded("", {"/bin/cp", "-a", src, dst}, GIT_TIMEOUT)
 		return ok
 	}
 }

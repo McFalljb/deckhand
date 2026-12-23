@@ -62,7 +62,7 @@ export default class Work extends View {
     /** Which opening of the form this is: an answer to what an earlier one sent is not for it. */
     this.renameGen = 0;
 
-    this.notices = new Notices();
+    this.notices = new Notices(cx);
     this.handoff = new Handoff();
     this.unsent = OverlayState.new("modal");
     /** What waits for an answer about its unsent comments: a tab, or a session. */

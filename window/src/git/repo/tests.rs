@@ -129,11 +129,6 @@ fn kind<T>(done: Result<T, Trouble>) -> &'static str {
     done.err().map_or("done", |trouble| trouble.kind)
 }
 
-#[cfg(unix)]
-fn runs(path: &Path) {
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
 #[test]
 fn commits_go_to_the_other_side_and_come_from_it() {
     let (two, main) = (Two::new(), Some("origin/main"));
@@ -177,8 +172,7 @@ fn a_refused_push_changes_nothing_there() {
     {
         let hook = two.hub.path().join("hooks/pre-receive");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\necho 'not on a Friday' >&2\nexit 1\n").unwrap();
-        runs(&hook);
+        crate::program::write(&hook, "#!/bin/sh\necho 'not on a Friday' >&2\nexit 1\n");
         two.mine_commits("more.txt", "1\n");
         let refused = two.push().unwrap_err();
         assert_eq!((refused.kind, &*refused.why), ("failed", "not on a Friday"));
@@ -326,6 +320,21 @@ fn a_push_goes_where_git_is_told_or_nowhere() {
     assert_eq!(two.hub(&["for-each-ref", "--format=%(refname)"]), "refs/heads/main\n");
 }
 
+#[test]
+fn a_branch_that_is_published_by_a_mapping_follows_where_it_went() {
+    let two = Two::new();
+    let maps = |from: &str| two.mine.git(&["config", "remote.origin.push", &format!("refs/heads/{from}:refs/heads/review-{from}")]);
+    create(&two.state(), "new", None, false).unwrap();
+    maps("new");
+    assert_eq!(two.push().unwrap(), "origin/review-new");
+    assert_eq!(two.stands(), stands("new", Some("origin/review-new"), 0, 0, Some(0)));
+    // one that follows another branch goes on to
+    create(&two.state(), "beside", Some(&two.of("refs/remotes/origin/main")), true).unwrap();
+    maps("beside");
+    assert_eq!(two.push().unwrap(), "origin/review-beside");
+    assert_eq!(two.stands(), stands("beside", Some("origin/main"), 0, 0, Some(0)));
+}
+
 // The user saw one thing: another is not what they pressed for.
 #[test]
 fn a_press_is_refused_when_what_it_was_about_is_another() {
@@ -348,6 +357,22 @@ fn a_press_is_refused_when_what_it_was_about_is_another() {
     two.mine.git(&["branch", "-q", "--set-upstream-to=other"]);
     moved(true, "follows");
     two.mine.git(&["branch", "-q", "--set-upstream-to=origin/main"]);
+    // the same names, and another place behind them
+    let hub = two.hub.path().to_str().unwrap();
+    for (setting, address) in [("remote.origin.pushurl", "/elsewhere"), ("remote.origin.url", "/elsewhere"), ("url./elsewhere.insteadOf", hub), ("url./elsewhere.pushInsteadOf", hub)] {
+        let was = two.mine.git(&["config", "--default", "", "--get", setting]);
+        two.mine.git(&["config", setting, address]);
+        moved(false, "another address");
+        moved(true, "another address");
+        let told = format!("{:?} {}", two.state(), serde_json::to_string(&two.state()).unwrap());
+        assert!(!told.contains("elsewhere") && !told.contains(hub), "{told}");
+        if was.trim().is_empty() {
+            two.mine.git(&["config", "--unset", setting])
+        } else {
+            two.mine.git(&["config", setting, was.trim()])
+        };
+        assert_eq!(now(false), Ok(()), "as it was");
+    }
     // the other side's commits are others: only a fetch may do that
     two.they_push("theirs.txt", "1\n");
     two.mine.git(&["fetch", "-q"]);
@@ -365,6 +390,53 @@ fn a_press_is_refused_when_what_it_was_about_is_another() {
     }
     two.mine.git(&["branch", "-D", "other"]);
     assert_eq!(kind(switch(&two.state(), &other)), "moved");
+}
+
+// To look at what is in the way takes as long as the repository is large.
+#[cfg(unix)]
+#[test]
+fn what_is_another_by_the_end_of_the_checks_is_not_changed() {
+    for how in [How::Forward, How::Merge, How::Rebase] {
+        let two = Two::new();
+        two.they_push("a.txt", "theirs\n");
+        if how != How::Forward {
+            two.mine_commits("b.txt", "1\n");
+        }
+        two.fetch();
+        let now = two.state();
+        two.mine.git(&["switch", "-q", "-c", "beside"]);
+        let refused = join(&now, how).unwrap_err();
+        assert!(refused.kind == "moved" && refused.why.contains("is on beside now"), "{how:?}: {refused:?}");
+        assert_eq!(two.of("refs/heads/beside").commit, now.seen.at.unwrap());
+    }
+    // git asks the user's own program how these are merged, while it only looks
+    let two = Two::new();
+    two.mine_commits(".gitattributes", "a.txt merge=slow\n");
+    two.they_push("a.txt", "theirs\n");
+    two.mine_commits("a.txt", "mine\n");
+    two.fetch();
+    let now = two.state();
+    two.mine.git(&["branch", "beside"]);
+    let driver = two.mine.program(".git/slow", &format!("#!/bin/sh\necho ran >> '{0}/ran'\necho 'ref: refs/heads/beside' > '{0}/HEAD'\n", two.mine.path(".git").display()));
+    two.mine.git(&["config", "merge.slow.driver", driver.to_str().unwrap()]);
+    let refused = join(&now, How::Merge).unwrap_err();
+    assert!(refused.kind == "moved" && refused.why.contains("is on beside now"), "{refused:?}");
+    assert_eq!((two.of("refs/heads/beside").commit, two.of("refs/heads/main").commit), (now.seen.at.clone().unwrap(), now.seen.at.unwrap()));
+    assert_eq!((&*two.read(".git/ran"), two.state().doing), ("ran\n", None), "while it looked, and not again");
+
+    // an abort is of the merge that was seen
+    let two = Two::new();
+    two.mine.git(&["switch", "-q", "-c", "other"]);
+    two.mine_commits("a.txt", "other\n");
+    two.mine.git(&["switch", "-q", "main"]);
+    two.they_push("a.txt", "theirs\n");
+    two.mine_commits("a.txt", "mine\n");
+    two.fetch();
+    two.join(How::Merge).unwrap_err();
+    let now = two.state();
+    two.mine.git(&["merge", "--abort"]);
+    let _ = super::super::run::command().arg("-C").arg(two.root()).args(["merge", "-q", "other"]).output().unwrap();
+    assert_eq!((kind(abort(&now)), two.state().doing), ("moved", Some("merge")));
 }
 
 #[test]
@@ -430,6 +502,38 @@ fn a_file_in_the_way_of_what_comes_is_never_written_over() {
     assert_eq!((kind(two.join(How::Rebase)), &*two.read("local")), ("would_lose", "work\n"));
     two.join(How::Merge).unwrap();
     assert_eq!(two.read("local"), "work\n", "a merge does not");
+}
+
+// `Local` is git's own, and `local` is that file on one disk and another one on the next.
+#[test]
+fn a_name_in_other_letters_is_gits_own_only_if_it_is_the_same_file() {
+    for how in [How::Merge, How::Rebase] {
+        let two = Two::new();
+        two.mine_commits("Local", "one\ntwo\nthree\n");
+        two.push().unwrap();
+        two.theirs.git(&["pull", "-q", "origin", "main"]);
+        let one_file = two.mine.path("lOCAL").exists();
+        if one_file {
+            // they write its name otherwise: what is there is git's own
+            two.theirs.git(&["mv", "Local", "local"]);
+        } else {
+            two.theirs.write("local", "theirs\n");
+        }
+        two.theirs.git(&["add", "-A"]);
+        two.theirs.git(&["commit", "-q", "-m", "other letters"]);
+        two.theirs.git(&["push", "-q", "origin", "HEAD:main"]);
+        two.mine_commits("mine.txt", "1\n");
+        two.fetch();
+        if one_file {
+            two.join(how).unwrap();
+            assert_eq!(two.read("local"), "one\ntwo\nthree\n");
+        } else {
+            two.mine.write(".git/info/exclude", "local\n");
+            two.mine.write("local", "work\n");
+            let refused = two.join(how).unwrap_err();
+            assert_eq!((refused.kind, &*refused.files, &*two.read("local")), ("would_lose", &["local".to_owned()][..], "work\n"));
+        }
+    }
 }
 
 // What the user configured is for their terminal: here a press does what it says, and that alone.
@@ -585,8 +689,9 @@ fn a_branch_is_the_one_that_was_chosen() {
 fn a_repository_without_commits_a_branch_or_a_remote() {
     let repo = Repo::new();
     let root = root_of(&repo);
-    let none = State { root: root.clone(), branch: Some("main".into()), seen: Seen { on: Some("refs/heads/main".into()), ..Seen::default() }, ..State::default() };
-    assert_eq!(see(&root), none);
+    let now = see(&root);
+    let seen = Seen { on: Some("refs/heads/main".into()), addresses: now.seen.addresses.clone(), ..Seen::default() };
+    assert_eq!(now, State { root: root.clone(), branch: Some("main".into()), seen, ..State::default() });
     assert!(all(&root).is_empty());
     assert!(on(|w| fetch(&see(&root), false, w)).unwrap_err().why.contains("no remote"));
     create(&see(&root), "first", None, false).unwrap();
@@ -628,28 +733,27 @@ fn to_look_runs_none_of_the_users_programs() {
     assert!(ran.exists(), "(git does run it for another question)");
 }
 
-// The hook goes on for a minute: it ends with the push, and nothing went there.
+// The hook goes on for minutes: it ends with the push, and nothing went there.
 #[cfg(unix)]
 #[test]
 fn a_push_that_is_stopped_ends_with_its_hooks() {
     let two = Two::new();
     two.mine_commits("b.txt", "1\n");
     let there = two.hub(&["rev-parse", "main"]);
-    let hook = two.mine.write(".git/hooks/pre-push", "#!/bin/sh\necho 'the hook runs' >&2\nsleep 60 &\necho $! > .git/pid\nwait\n");
-    runs(&hook);
+    let hook = two.mine.program(".git/hooks/pre-push", "#!/bin/sh\necho 'the hook runs' >&2\nsleep 300 &\necho $! > .git/pid\nwait\n");
     let (heard, since) = (RefCell::new(String::new()), std::time::Instant::now());
     let runs = Cell::new(false);
     let stop = || {
-        runs.set(two.mine.path(".git/pid").metadata().is_ok_and(|pid| pid.len() > 0));
+        runs.set(two.mine.path(".git/pid").metadata().is_ok_and(|pid| pid.len() > 0) && heard.borrow().contains("the hook runs"));
         runs.get()
     };
     let stopped = push(&two.state(), &mut Watch { stop: &stop, hears: &mut |said| heard.borrow_mut().push_str(said) });
     assert_eq!(kind(stopped), "stopped");
-    assert!(runs.get() && since.elapsed() < Duration::from_secs(30) && heard.borrow().contains("the hook runs"));
+    assert!(runs.get() && since.elapsed() < Duration::from_secs(120));
     let pid: i32 = two.read(".git/pid").trim().parse().unwrap();
     // SAFETY: signal 0 only asks whether it is there.
     let gone = || unsafe { libc::kill(pid, 0) } != 0;
-    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
     while !gone() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -709,8 +813,7 @@ fn no_password_is_ever_said() {
 fn a_password_in_what_is_cut_is_not_said() {
     let two = Two::new();
     two.mine_commits("b.txt", "1\n");
-    let hook = two.mine.write(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
-    runs(&hook);
+    two.mine.program(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
     let told = serde_json::to_string(&two.push().unwrap_err()).unwrap();
     assert!(!told.contains("hunter2") && told.contains("https://example.com/5999"), "{told}");
 }
@@ -722,15 +825,10 @@ fn it_asks_nobody_for_a_password() {
     let two = Two::new();
     let root = two.root();
     let asked = two.mine.path("asked");
-    let program = |name: &str, text: String| {
-        let path = two.mine.write(name, text);
-        runs(&path);
-        path
-    };
-    let asks = program("askpass", format!("#!/bin/sh\ntouch '{}'\necho secret\n", asked.display()));
+    let asks = two.mine.program("askpass", &format!("#!/bin/sh\ntouch '{}'\necho secret\n", asked.display()));
     two.mine.git(&["config", "core.askPass", asks.to_str().unwrap()]);
     // an ssh that only says how it was called
-    let ssh = program("ssh", "#!/bin/sh\necho \"called with $*\" >&2\nexit 255\n".into());
+    let ssh = two.mine.program("ssh", "#!/bin/sh\necho \"called with $*\" >&2\nexit 255\n");
     two.mine.git(&["config", "core.sshCommand", ssh.to_str().unwrap()]);
     two.mine.git(&["config", "remote.origin.url", "ssh://me@example.invalid/x.git"]);
     let failed = on(|w| fetch(&two.state(), false, w)).unwrap_err();

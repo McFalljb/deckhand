@@ -5,9 +5,10 @@
 
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import * as Note from "../panels/jobs/note.js";
-import * as Steps from "../panels/jobs/steps.js";
 import type { Step } from "../panels/jobs/steps.js";
+import { load } from "./load";
+
+const [Note, Steps] = (await load({}, "panels/jobs/note.js", "panels/jobs/steps.js")) as [typeof import("../panels/jobs/note.js"), typeof import("../panels/jobs/steps.js")];
 
 const CASES = new URL("../../../tests/job-notes/cases.json", import.meta.url).pathname;
 const FRONT = "---\nid: st1\nenabled: true\nschedule: manual\nfolder: ~\naccess: full\nnotify: always\n# a comment the form never shows\nrun_agent: always\nsummary: Steps\n---\n# Steps\n\nIntro line, no step's.\n\n";

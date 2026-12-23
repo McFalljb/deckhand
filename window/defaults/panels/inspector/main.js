@@ -2,7 +2,7 @@
 // session.js draws it; this has what is watched, what is folded and open, and the one field that is
 // written in at a time. While it is shut, the work has a slim rail in its place (panels/work/rail.js).
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
 import { command, run, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
@@ -147,10 +147,12 @@ export default class Inspector extends View {
   }
 
   render(cx) {
-    return Panel.new()
+    const panel = Panel.new()
       .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());
+    // a file that is dropped here is for nothing in it, and the window does not open it either
+    return div().size_full().on_drop(() => {}).child(panel);
   }
 }

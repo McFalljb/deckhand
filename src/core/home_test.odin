@@ -493,9 +493,11 @@ close_session_and_home_persist :: proc(t: ^testing.T) {
 @(private = "file")
 h_busy_shell :: proc(t: ^testing.T, sess: u64) -> u64 {
 	sh := run_command(New_Shell_Tab{session = sess}, H_UI).created_id
-	run_command(Send_Text{tab_id = sh, text = "sleep 30\n"}, H_SCRIPT)
+	// a program its startup files run is in the foreground too, and gone a moment later: the shell itself says when it is at ours
+	at := fmt.tprintf("%s/busy-%d", h_dir, sh)
+	run_command(Send_Text{tab_id = sh, text = fmt.tprintf(": > '%s'; sleep 30\n", at)}, H_SCRIPT)
 	for _ in 0 ..< 200 {
-		if x := term_of(sh); x != nil && pty_foreground_busy(&x.pty) do return sh
+		if x := term_of(sh); x != nil && os.exists(at) && pty_foreground_busy(&x.pty) do return sh
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.fail_now(t, "the shell never ran sleep")

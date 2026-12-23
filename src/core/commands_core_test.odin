@@ -429,11 +429,15 @@ new_chat_and_reopen_dedupe :: proc(t: ^testing.T) {
 @(private = "file")
 ui :: Caller{kind = .UI}
 
+// Types line into the shell's tab, and waits until the shell is at it with a program in the foreground
+// (want) or none. One its startup files run is there too, for a moment: the shell itself says when it is past them.
 @(private = "file")
-wait_busy :: proc(tab: u64, want: bool) -> bool {
+wait_busy :: proc(tab: u64, line: string, want: bool) -> bool {
+	at := fmt.tprintf("%s/at-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tab, time.now()._nsec)
+	run_command(Send_Text{tab_id = tab, text = fmt.tprintf(": > '%s'; %s\n", at, line)}, ui)
 	start := time.tick_now()
 	for time.tick_since(start) < 5 * time.Second {
-		if t := term_of(tab); t != nil && pty_foreground_busy(&t.pty) == want do return true
+		if t := term_of(tab); t != nil && os.exists(at) && pty_foreground_busy(&t.pty) == want do return true
 		time.sleep(20 * time.Millisecond)
 	}
 	return false
@@ -528,12 +532,11 @@ close_rules :: proc(t: ^testing.T) {
 
 	// auto, shell idle at its prompt: closes at once
 	tab := run_command(New_Shell_Tab{session = sess}, ui).created_id
-	testing.expect(t, wait_busy(tab, false), "shell idle")
+	testing.expect(t, wait_busy(tab, ":", false), "shell idle")
 	testing.expect(t, run_command(Close_Tab{tab_id = tab}, ui).ok)
 	// auto, shell running a command: asks
 	tab = run_command(New_Shell_Tab{session = sess}, ui).created_id
-	run_command(Send_Text{tab_id = tab, text = "sleep 30\n"}, ui)
-	testing.expect(t, wait_busy(tab, true), "sleep in the foreground")
+	testing.expect(t, wait_busy(tab, "sleep 30", true), "sleep in the foreground")
 	testing.expect_value(t, run_command(Close_Tab{tab_id = tab}, ui).error, "needs_confirmation")
 	// never: closes even while busy
 	run_command(Set_Close_Confirm{tab_kind = .Shell, rule = .Never}, ui)

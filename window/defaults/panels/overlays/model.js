@@ -54,6 +54,7 @@ export const COMMANDS = {
     ["close_tab", "Close tab", "", "cmd-w"],
     ["next_tab", "Next tab", "", "shift-cmd-]"],
     ["prev_tab", "Previous tab", "", "shift-cmd-["],
+    ["recent_tab", "Last used tab", "Hold ⌃ to go further back", "ctrl-tab"],
   ],
   "IDE and files": [
     ["open_file", "Open file…", "By its name, with a line of it; or a session or a project", "cmd-p"],
@@ -155,7 +156,16 @@ export const COMMANDS = {
     ["kit_gallery", "Kit gallery", "Every component a panel can use", ""],
     ["rescan", "Rescan sessions", "", ""],
     ["restart_without_mods", "Restart without mods", "", ""],
+    ["use_previous_core", "Use previous core", "The background core from before the last update", ""],
+    ["restart_session_holder", "Restart session holder", "As you built it; every session keeps running", ""],
+    ["take_back", "Take back the view", "", ""],
   ],
+};
+
+/** What is in the palette only while it can be done. */
+const ONLY_WHEN = {
+  restart_session_holder: (ui) => ui.holder_restart === true,
+  take_back: (ui) => ui.core?.state === "viewed_elsewhere",
 };
 
 const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, section, ...(detail && { detail }), ...(shortcut && { shortcut }) });
@@ -176,7 +186,7 @@ export function sessionItems({ sessions, workspaces }) {
 
 /** Everything the palette runs. */
 export const paletteItems = (state) => [
-  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
+  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.filter(([id]) => ONLY_WHEN[id]?.(state.ui) ?? true).map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
   ...sessionItems(state),
 ];
 
@@ -264,7 +274,7 @@ export function installed(harness) {
 /** An agent's icon: `agy` is Antigravity to the user. */
 export const iconOf = (id) => (id === "agy" ? "antigravity" : HARNESSES.some(([own]) => own === id) ? id : "terminal");
 
-/** How each agent is installed by hand (`src/core/harness_manifest.odin`): only where there is none, since another way in than its own makes a second copy. Google's agy the core installs itself. */
+/** How each agent is installed by hand (`src/core/harness_manifest.odin`). Google's agy the core installs itself. */
 const INSTALL = {
   pi: "curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh",
   claude: "curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash",
@@ -275,13 +285,14 @@ const SIGN_IN = { pi: "Sign in with /login in a pi tab.", claude: "Sign in with 
 
 /**
  * What an agent still needs, and what does it: a command to copy, or the core's own install. Nothing for one
- * that is ready or still looked for.
+ * that is ready or still looked for. One that is too old is updated the way it was installed, where the core says
+ * how (`update_command`, `update_note`): another way makes a second copy. A released core may say neither.
  * @returns {{ text: string, command?: string, installs?: boolean } | null}
  */
 export function needOf({ id, installed: here, pending, state, signed_out, update_command: command, update_note: note }) {
   if (pending) return null;
   if (!here) return id === "agy" ? { text: "Downloaded from Google and checked. You are asked first.", installs: true } : { text: "Run this in a terminal.", command: INSTALL[id] };
-  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: `This version is too old for Deckhand. ${note || (command ? "Run this in a terminal" : "Update it the way you installed it")}.`, ...(command && { command }) };
+  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: `This version is too old for Deckhand.${note ? ` ${note}.` : ""}`, command: command ?? (note ? undefined : INSTALL[id]) };
   return signed_out ? { text: SIGN_IN[id] ?? "Sign in in its first tab." } : null;
 }
 

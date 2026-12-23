@@ -231,7 +231,7 @@ def survive_restarts():
         link = Link(sock_path, token)
         _, shell = open_shell(link, dirs.home)
         t = shell_tab(link)
-        if not t.get("held"):
+        if not t.get("holder_term"):
             fail(f"the shell tab is not held by the session holder: {t}")
         holders = dirs.holders()
         if len(holders) != 1:
@@ -246,7 +246,7 @@ def survive_restarts():
         if code != 0:
             fail(f"SIGTERM: exit {code}")
         handed = dict(re.findall(r"\[autotest\] handover (\d+) offset \d+ hash (\w+)", core.text()))
-        held = str(t["held"])
+        held = str(t["holder_term"])
         if held not in handed:
             fail(f"the shell's terminal {held} was not handed over ({handed}):\n{core.text()}")
         if not alive(shell):

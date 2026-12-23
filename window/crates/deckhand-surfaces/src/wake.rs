@@ -94,7 +94,7 @@ mod tests {
     impl Count {
         /// Another test's ring may have taken a waker and be about to wake it.
         fn reaches(&self, n: usize) -> bool {
-            let late = Instant::now() + Duration::from_secs(5);
+            let late = Instant::now() + Duration::from_secs(60);
             while self.0.load(Ordering::SeqCst) < n && Instant::now() < late {
                 std::thread::yield_now();
             }

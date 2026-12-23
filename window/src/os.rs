@@ -5,18 +5,18 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use deckhand_wire::request::NotifyMeta;
+use deckhand_wire::request::{Appearance, NotifyMeta};
 use deckhand_wire::skew::version_parse;
-use gpui_kit::{App, SystemNotification, SystemNotificationAction};
+use gpui_kit::{App, SharedString, SystemNotification, SystemNotificationAction};
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths};
 #[cfg(target_os = "macos")]
-use objc2::rc::Retained;
+use objc2::{MainThreadMarker, rc::Retained};
 #[cfg(target_os = "macos")]
 #[expect(deprecated, reason = "the one form of a list of files that GPUI reads too")]
 use objc2_app_kit::NSFilenamesPboardType;
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
+use objc2_app_kit::{NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSArray, NSBundle, NSData, NSString, NSURL};
 
@@ -47,6 +47,71 @@ fn bundle_version(bundle: &NSBundle) -> String {
     version.filter(|v| version_parse(v).is_some()).unwrap_or_default() // (scripts/bundle-app.sh's "0.1" is none)
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    static ON_QUIT_EVENT: std::cell::OnceCell<Box<dyn Fn()>> = const { std::cell::OnceCell::new() };
+}
+
+/// Has `ask` run when the Dock, a script or another app asks this one to quit, and the app stay: whoever
+/// asks ends it then. macOS would end it at once, with what is not saved. A logout, a restart and a
+/// shutdown are not held, nor is the app's own end. (GPUI's delegate has no such method: it gets one.)
+#[cfg(target_os = "macos")]
+pub fn on_quit_event(ask: impl Fn() + 'static) {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    let _ = ON_QUIT_EVENT.with(|on| on.set(Box::new(ask)));
+    // SAFETY: both have these methods and answer an object or nil, on the main thread, where GPUI runs.
+    let delegate: Option<&AnyObject> = unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![app, delegate]
+    };
+    if !delegate.is_some_and(|delegate| hold_quit_events(delegate.class())) {
+        eprintln!("Deckhand: a quit from the Dock will not ask about unsaved work");
+    }
+}
+
+/// What a quit from the Dock runs, for a scene script. False: nobody asked for it.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+pub fn quit_event() -> bool {
+    ON_QUIT_EVENT.with(|on| on.get().map(|ask| ask()).is_some())
+}
+
+/// Gives a delegate's class `applicationShouldTerminate:`. False: it has one of its own.
+#[cfg(target_os = "macos")]
+fn hold_quit_events(class: &objc2::runtime::AnyClass) -> bool {
+    use objc2::{
+        ffi, msg_send,
+        runtime::{AnyObject, Imp, Sel},
+        sel,
+    };
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        const CANCEL: usize = 0;
+        const NOW: usize = 1;
+        // SAFETY: the manager is always there; the event it gives, or nil, is only looked at here.
+        let event: Option<&AnyObject> = unsafe {
+            let manager: *mut AnyObject = msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager];
+            msg_send![manager, currentAppleEvent]
+        };
+        let held = event.is_some_and(is_plain_quit) && ON_QUIT_EVENT.with(|on| on.get().map(|ask| ask()).is_some());
+        if held { CANCEL } else { NOW }
+    }
+    type ShouldTerminate = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize;
+    // SAFETY: the function is what the types say: NSUInteger (id, SEL, id). A method is only added.
+    unsafe { ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), sel!(applicationShouldTerminate:), std::mem::transmute::<ShouldTerminate, Imp>(should_terminate), c"Q@:@".as_ptr()) }.as_bool()
+}
+
+/// Whether an Apple event asks to quit, and gives no reason: a logout, a restart and a shutdown do.
+#[cfg(target_os = "macos")]
+fn is_plain_quit(event: &objc2::runtime::AnyObject) -> bool {
+    use objc2::{msg_send, runtime::AnyObject};
+    let code = |code: &[u8; 4]| u32::from_be_bytes(*code);
+    // SAFETY: an NSAppleEventDescriptor has these, with these types.
+    unsafe {
+        let (class, id): (u32, u32) = (msg_send![event, eventClass], msg_send![event, eventID]);
+        let why: *mut AnyObject = msg_send![event, attributeDescriptorForKeyword: code(b"why?")];
+        (class, id) == (code(b"aevt"), code(b"quit")) && why.is_null()
+    }
+}
+
 /// About Deckhand.
 pub fn about(version: &str) -> String {
     if version.is_empty() { "Deckhand (development build)".into() } else { format!("Deckhand {version}") }
@@ -62,21 +127,74 @@ fn may_open(url: &str) -> bool {
 /// What a notification is about: its tag carries it, so that a click finds its way after a restart too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct About {
+    /// The core it came from, as its hello says it: another gives the same numbers to other sessions.
+    pub core: String,
     pub session: u64,
     pub tab: u64,
+    /// The conversation in that tab then ([`crate::surfaces::Surfaces::conversation`]): the next one there
+    /// has questions with the same names.
+    pub conversation: String,
     pub kind: String,
+    /// The one open question it is about, which takes free text (`notice_notify_meta`, src/core), and
+    /// its revision then. "": none.
+    pub item: String,
+    pub rev: u64,
+    /// The words of that question ([`About::words`]): what the window has of its views can be newer than what it
+    /// has of State, where the conversation is.
+    pub asked: u64,
 }
 
 impl About {
-    /// `once` makes the tag one of its own: a notification with the tag of another takes its place.
-    fn tag(meta: &NotifyMeta, once: &str) -> String {
-        let kind = if meta.job_id.is_empty() { &meta.kind } else { "job" };
-        format!("{}|{}|{kind}|{once}", meta.session_id, meta.tab_id)
+    /// `body`: a notification's, which has the question after these words (`notify_os`, src/core/notify.odin).
+    pub fn words(body: &str) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(body, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
     }
 
+    /// Whether it is this question that was asked.
+    pub fn asks(&self, title: &str) -> bool {
+        self.asked == Self::words(&format!("Waiting for you: {title}"))
+    }
+
+    pub fn of(meta: &NotifyMeta, body: &str, core: &str, conversation: &str) -> Self {
+        let kind = if meta.job_id.is_empty() { &meta.kind } else { "job" };
+        let item = if meta.action_item_rev == 0 { "" } else { &meta.action_item_id };
+        let asked = if item.is_empty() { 0 } else { Self::words(body) };
+        Self { core: core.into(), session: meta.session_id, tab: meta.tab_id, conversation: conversation.into(), kind: kind.into(), item: item.into(), rev: meta.action_item_rev, asked }
+    }
+
+    /// `once` makes the tag one of its own: a notification with the tag of another takes its place.
+    pub fn tag(&self, once: &str) -> SharedString {
+        let Self { core, session, tab, conversation, kind, item, rev, asked } = self;
+        SystemNotification::tag_in(&self.thread(), &format!("{core}|{session}|{tab}|{kind}|{once}|{rev}|{asked}|{conversation}|{item}"))
+    }
+
+    /// None: another's, or one that an earlier version showed, of which nobody can say what it is about.
     pub fn of_tag(tag: &str) -> Option<Self> {
-        let mut parts = tag.splitn(4, '|');
-        Some(Self { session: parts.next()?.parse().ok()?, tab: parts.next()?.parse().ok()?, kind: parts.next()?.into() })
+        let (_, tag) = SystemNotification::thread_of(tag)?;
+        let mut parts = tag.splitn(9, '|');
+        let mut next = || parts.next();
+        let (core, session, tab, kind) = (next()?.into(), next()?.parse().ok()?, next()?.parse().ok()?, next()?.into());
+        next()?;
+        Some(Self { core, session, tab, kind, rev: next()?.parse().ok()?, asked: next()?.parse().ok()?, conversation: next()?.into(), item: next()?.into() })
+    }
+
+    /// What it is shown together with.
+    fn thread(&self) -> String {
+        match self.kind.as_str() {
+            _ if self.session != 0 => format!("deckhand.session.{}", self.session),
+            "job" => "deckhand.jobs".into(),
+            "atlas" => "deckhand.atlas".into(),
+            _ => "deckhand.general".into(),
+        }
+    }
+
+    fn actions(&self) -> Vec<SystemNotificationAction> {
+        // (elsewhere it would be a button that takes no text)
+        let reply = (cfg!(target_os = "macos") && !self.item.is_empty() && !self.conversation.is_empty()).then(|| SystemNotificationAction::with_input("reply", "Reply", "Type a reply…"));
+        let leads = self.session != 0 || matches!(self.kind.as_str(), "job" | "atlas");
+        reply.into_iter().chain(leads.then(|| SystemNotificationAction { id: "open".into(), label: "Open".into() })).collect()
     }
 }
 
@@ -90,6 +208,8 @@ pub struct Machine {
     /// the last link opened, for a scene script
     #[cfg(feature = "test-hooks")]
     pub opened: String,
+    /// whose notifications it shows ([`About::core`])
+    pub core: String,
     /// what a quiet one would have done
     #[cfg(test)]
     pub did: Vec<String>,
@@ -104,6 +224,7 @@ impl Machine {
             notified: 0,
             #[cfg(feature = "test-hooks")]
             opened: String::new(),
+            core: String::new(),
             #[cfg(test)]
             did: Vec::new(),
         }
@@ -117,6 +238,14 @@ impl Machine {
             println!("[autotest] {what}: {with}");
         }
         self.quiet
+    }
+
+    /// Deckhand and this window to the front, with the keyboard.
+    pub fn come_forward(&mut self, window: &gpui_kit::Window, cx: &App) {
+        if !self.hush("activate", "Deckhand") {
+            cx.activate(true);
+            window.activate_window();
+        }
     }
 
     /// The system's own wish for less motion. (GPUI does not say it.)
@@ -276,20 +405,51 @@ impl Machine {
         }
     }
 
+    /// The number on the Dock's icon; 0: none.
+    pub fn badge(&mut self, count: usize) {
+        if self.hush("badge", &count.to_string()) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(main) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(main).dockTile().setBadgeLabel((count > 0).then(|| NSString::from_str(&count.to_string())).as_deref());
+        }
+    }
+
+    /// The frames of the windows are light or dark, whatever the system is. The app's own look is never set:
+    /// it says what the system's is.
+    pub fn wear(&mut self, mode: Appearance) {
+        if self.hush("wear", mode.wire_name()) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(main) = MainThreadMarker::new() {
+            // SAFETY: constants of AppKit's.
+            let name = match mode {
+                Appearance::System => None,
+                Appearance::Light => Some(unsafe { NSAppearanceNameAqua }),
+                Appearance::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
+            };
+            let look = name.and_then(NSAppearance::appearanceNamed);
+            for window in NSApplication::sharedApplication(main).windows() {
+                window.setAppearance(look.as_deref());
+            }
+        }
+    }
+
     /// Shows a notification. GPUI does it beside this thread, and not at all outside of a bundle. `active`:
     /// Deckhand is in front, where only what is asked for always (`meta.front`) shows.
-    pub fn notify(&mut self, title: &str, body: &str, meta: &NotifyMeta, active: bool, cx: &App) {
+    pub fn notify(&mut self, title: &str, body: &str, meta: &NotifyMeta, conversation: &str, active: bool, cx: &App) {
         if active && !meta.front {
             return;
         }
         self.notified += 1;
-        let tag = About::tag(meta, &format!("{}.{}", std::process::id(), self.notified));
-        let leads = meta.session_id != 0 || tag.contains("|job|") || meta.kind == "atlas";
         if self.hush(if meta.front { "notify (front)" } else { "notify" }, &format!("{title} - {body}")) {
             return;
         }
-        let actions = if leads { vec![SystemNotificationAction { id: "open".into(), label: "Open".into() }] } else { Vec::new() };
-        cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.to_owned().into(), body: body.to_owned().into(), actions });
+        let about = About::of(meta, body, &self.core, conversation);
+        let tag = about.tag(&format!("{}.{}", std::process::id(), self.notified));
+        cx.show_system_notification(SystemNotification { tag, title: title.to_owned().into(), body: body.to_owned().into(), actions: about.actions() });
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -366,9 +526,9 @@ mod tests {
             m.sound("none");
             m.sound("");
             let always = NotifyMeta { front: true, ..Default::default() };
-            m.notify("a", "in front", &NotifyMeta::default(), true, cx);
-            m.notify("b", "behind", &NotifyMeta::default(), false, cx);
-            m.notify("c", "always", &always, true, cx);
+            m.notify("a", "in front", &NotifyMeta::default(), "", true, cx);
+            m.notify("b", "behind", &NotifyMeta::default(), "", false, cx);
+            m.notify("c", "always", &always, "", true, cx);
         });
         assert_eq!(machine.did, [format!("reveal {path}"), "sound Tink".into(), "notify b - behind".into(), "notify (front) c - always".into()]);
     }
@@ -381,22 +541,40 @@ mod tests {
         cx.update(|cx| {
             cx.set_app_identity(APP_ID, "Deckhand");
             let mut machine = Machine::new(false);
-            machine.notify("Fix login", "waits for you", &NotifyMeta { session_id: 3, kind: "waiting".into(), ..Default::default() }, false, cx);
-            machine.notify("Done", "", &NotifyMeta::default(), false, cx);
+            machine.notify("Fix login", "waits for you", &NotifyMeta { session_id: 3, kind: "waiting".into(), ..Default::default() }, "p", false, cx);
+            machine.notify("Done", "", &NotifyMeta::default(), "", false, cx);
+            let asks = NotifyMeta { session_id: 3, tab_id: 7, action_item_id: "q|1".into(), action_item_rev: 2, ..Default::default() };
+            machine.notify("Which one?", "", &asks, "p", false, cx);
+            machine.notify("Whose?", "", &asks, "", false, cx);
+            machine.notify("Nightly", "", &NotifyMeta { job_id: "j".into(), ..Default::default() }, "", false, cx);
         });
-        let shown: Vec<_> = cx.shown_system_notifications().into_iter().map(|n| (n.title, About::of_tag(&n.tag).unwrap().session, n.actions.len())).collect();
-        assert_eq!(shown, [("Fix login".into(), 3, 1), ("Done".into(), 0, 0)]);
+        let shown: Vec<_> = cx.shown_system_notifications().into_iter().map(|n| (n.title.to_string(), SystemNotification::thread_of(&n.tag).unwrap().0.to_owned(), n.actions)).collect();
+        let (open, reply) = (SystemNotificationAction { id: "open".into(), label: "Open".into() }, SystemNotificationAction::with_input("reply", "Reply", "Type a reply…"));
+        let asks = if cfg!(target_os = "macos") { vec![reply, open.clone()] } else { vec![open.clone()] };
+        let want = [
+            ("Fix login".into(), "deckhand.session.3".into(), vec![open.clone()]),
+            ("Done".into(), "deckhand.general".into(), vec![]),
+            ("Which one?".into(), "deckhand.session.3".into(), asks),
+            ("Whose?".into(), "deckhand.session.3".into(), vec![open.clone()]), // no reply without its conversation
+            ("Nightly".into(), "deckhand.jobs".into(), vec![open]),
+        ];
+        assert_eq!(shown, want);
     }
 
     #[test]
     fn a_tag_says_what_its_notification_is_about() {
         let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), ..Default::default() };
-        let (one, two) = (About::tag(&meta, "1"), About::tag(&meta, "2"));
+        let (one, two) = (About::of(&meta, "Waiting for you: Which?", "c", "p").tag("1"), About::of(&meta, "Waiting for you: Which?", "c", "p").tag("2"));
         assert_ne!(one, two, "neither takes the other's place");
-        assert_eq!(About::of_tag(&one), Some(About { session: 3, tab: 7, kind: "waiting".into() }));
+        assert_eq!(About::of_tag(&one), Some(About { core: "c".into(), session: 3, tab: 7, conversation: "p".into(), kind: "waiting".into(), ..Default::default() }));
+        let asks = NotifyMeta { action_item_id: "q|1".into(), action_item_rev: 2, ..meta };
+        let about = About::of_tag(&About::of(&asks, "Waiting for you: Which?", "c", "p").tag("1")).unwrap();
+        assert_eq!((about.item.as_str(), about.rev), ("q|1", 2));
+        let unsaid = NotifyMeta { action_item_rev: 0, ..asks };
+        assert_eq!(About::of_tag(&About::of(&unsaid, "Waiting for you: Which?", "c", "p").tag("1")).unwrap().item, "", "no revision to hold an answer to");
         let job = NotifyMeta { job_id: "a|b".into(), kind: "error".into(), ..Default::default() };
-        assert_eq!(About::of_tag(&About::tag(&job, "1")).unwrap().kind, "job");
-        assert_eq!([About::of_tag(""), About::of_tag("x|1|k|1")], [None, None]);
+        assert_eq!(About::of_tag(&About::of(&job, "Waiting for you: Which?", "c", "").tag("1")).unwrap().kind, "job");
+        assert_eq!([About::of_tag(""), About::of_tag("3|7|waiting|1"), About::of_tag(&SystemNotification::tag_in("", "c|x|1|k|1|0||"))], [None, None, None]);
     }
 
     #[cfg(target_os = "macos")]
@@ -466,5 +644,34 @@ mod tests {
         }
         assert_eq!(app_version(), "", "a test is no release");
         assert_eq!([about("1.2.3"), about("")], ["Deckhand 1.2.3", "Deckhand (development build)"]);
+    }
+
+    /// A quit event as the Dock and scripts send it is held, one with a reason (a logout) or another event is
+    /// not; and AppKit finds the answer in a delegate that had none. (Without an event it is the app's own end.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_plain_quit_from_outside_waits() {
+        use objc2::{class, msg_send, runtime::AnyObject, runtime::ClassBuilder};
+        let code = |code: &[u8; 4]| u32::from_be_bytes(*code);
+        let event = |id: &[u8; 4], why: bool| unsafe {
+            let nothing = std::ptr::null_mut::<AnyObject>();
+            let event: *mut AnyObject =
+                msg_send![class!(NSAppleEventDescriptor), appleEventWithEventClass: code(b"aevt"), eventID: code(id), targetDescriptor: nothing, returnID: -1i16, transactionID: 0i32];
+            if why {
+                let reason: *mut AnyObject = msg_send![class!(NSAppleEventDescriptor), descriptorWithEnumCode: code(b"logo")];
+                let _: () = msg_send![event, setAttributeDescriptor: reason, forKeyword: code(b"why?")];
+            }
+            is_plain_quit(&*event)
+        };
+        assert_eq!([event(b"quit", false), event(b"quit", true), event(b"oapp", false)], [true, false, false]);
+
+        let class = ClassBuilder::new(c"DeckhandTestDelegate", class!(NSObject)).unwrap().register();
+        assert!(hold_quit_events(class));
+        assert!(!hold_quit_events(class), "one that has its own keeps it");
+        let now: usize = unsafe {
+            let delegate: *mut AnyObject = msg_send![class, new];
+            msg_send![delegate, applicationShouldTerminate: std::ptr::null_mut::<AnyObject>()]
+        };
+        assert_eq!(now, 1);
     }
 }

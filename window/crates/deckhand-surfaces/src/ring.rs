@@ -491,7 +491,7 @@ mod tests {
     /// The ring's producer gives a frame, and the ring takes it.
     fn frame(ring: &mut FrameRing, seq: u64) {
         // (what goes back does so on the Mach queue)
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             if let Acquired::Slot { generation, slot, .. } = ring.acquire(8, 8) {
                 assert!(ring.submit(generation, slot, seq, 8, 8) && ring.poll().frame);

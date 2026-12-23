@@ -319,6 +319,8 @@ enum Matcher<'a> {
 /// With `k` characters of `q` matched, how many are after `c` too.
 fn matched(q: &[char], back: &[usize], mut k: usize, c: char) -> usize {
     while k > 0 && q[k] != c {
+        #[cfg(test)]
+        tests::BACK.set(tests::BACK.get() + 1);
         k = back[k - 1];
     }
     k + usize::from(q[k] == c)
@@ -405,7 +407,14 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// How often [`matched`] went back in the query.
+        pub static BACK: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// A clock that has nothing to do with the machine's.
     fn clock() -> Instant {
@@ -594,13 +603,15 @@ mod tests {
         assert!(matches > 10_000, "{matches}");
     }
 
-    /// A query that nearly matches everywhere takes no longer than any other.
+    /// A query that nearly matches everywhere takes no longer than any other: it goes back once for a
+    /// character at most, in the line and in the query itself.
     #[test]
     fn a_long_near_match_is_linear() {
         let (line, q) = ("a".repeat(100_000), "a".repeat(5_000) + "b");
-        let start = Instant::now();
+        BACK.set(0);
         assert!(found(&line, &q).is_empty());
+        let back = BACK.get();
+        assert!((95_000..=line.len() + q.len()).contains(&back), "{back}");
         assert_eq!(found(&(line + "B"), &q).first(), Some(&(95_000..100_001)));
-        assert!(start.elapsed() < Duration::from_millis(50), "{:?}", start.elapsed());
     }
 }

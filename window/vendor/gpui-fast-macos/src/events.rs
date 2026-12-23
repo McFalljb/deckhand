@@ -48,6 +48,7 @@ pub(crate) fn key_to_menu_equivalent(key: &str) -> Cow<'_, str> {
         "space" => SPACE_KEY,
         "backspace" => BACKSPACE_KEY_EQUIVALENT,
         "enter" => ENTER_KEY, // DECKHAND: was the five letters, which AppKit matches to no key
+        "tab" => TAB_KEY,     // DECKHAND: the same, and three
         "escape" => u32::from(ESCAPE_KEY),
         "up" => NSUpArrowFunctionKey,
         "down" => NSDownArrowFunctionKey,

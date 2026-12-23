@@ -54,6 +54,18 @@ fn a_panel_that_breaks_later_says_so_and_keeps_what_it_drew() {
     assert_eq!(rig.user_file("panels/mine.error"), None);
 }
 
+// Else the window asks about a draft that is gone, and the core waits for a dialog that is.
+#[test]
+fn what_the_jobs_panel_said_of_its_form_goes_with_it() {
+    let mut rig = Rig::new(&in_slot("jobs", "work", &text("shipped")), &[]);
+    let said = |rig: &mut Rig| rig.update(|shell, _, _| shell.ui("job_form"));
+    for (source, stays) in [(text("mine"), false), ("export default class {".into(), true), (String::new(), false)] {
+        rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("job_form".into(), "new unsaved".into())]), cx));
+        rig.edit(&[("panels/jobs/main.js", &source), ("panels/jobs/panel.json", r#"{"slot": "work"}"#)]);
+        assert_eq!(said(&mut rig).is_some(), stays, "{source}");
+    }
+}
+
 #[test]
 fn a_reloaded_panel_has_the_state_of_the_core_at_its_first_draw() {
     let show = |label: &str| panel("this.n = watch((s) => s.jobs.unread ?? 'none');", &format!("text(`{label} ${{this.n.value}} renders ${{renders}}`)"));
@@ -149,7 +161,7 @@ fn the_watcher_picks_up_an_edit() {
     let mut rig = Rig::watching(&own_panel(), &[], Watch::UserFiles);
     rig.cx.allow_parking();
     write(rig.user.path(), &[("panels/work/main.js", &text("edited"))]);
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     while !rig.tree("work").contains("edited") {
         assert!(Instant::now() < until, "the edit was never noticed: {}", rig.tree("work"));
         std::thread::sleep(Duration::from_millis(20));

@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
@@ -185,15 +186,7 @@ const WINDOW: Record<string, any> = {
   },
 };
 
-/** A script's exports over `modules`: built by itself, as `mock.module` is one for all files of a run. */
-async function load(path: string, modules: Record<string, any>) {
-  const { outputs } = await Bun.build({ entrypoints: [path], external: Object.keys(modules), format: "cjs" });
-  const module = { exports: {} as any };
-  new Function("module", "exports", "require", await outputs[0].text())(module, module.exports, (id: string) => modules[id]);
-  return module.exports;
-}
-const { default: Mods } = await load(`${ROOT}panels/mods/main.js`, WINDOW);
-const model = await load(`${ROOT}panels/mods/model.js`, {});
+const [{ default: Mods }, model] = await load(WINDOW, "panels/mods/main.js", "panels/mods/model.js");
 
 let view: any;
 function start(View: any, slices: any = {}) {
@@ -1036,7 +1029,7 @@ describe("the examples' panes", () => {
   const pane = async (id: string, slices: any = {}) => {
     asked = [];
     reply = { ok: true };
-    start((await load(`${EXAMPLES}/${id}/ui/main.js`, MOD)).default, slices);
+    start((await load(MOD, `${EXAMPLES}/${id}/ui/main.js`))[0].default, slices);
   };
   const OPEN = [{ id: 1, title: "Port it", waiting: true }, { id: 2, title: "Ask me", question: true }, { id: 3, title: "Docs", done: true, unseen: true }, { id: 4, title: "Seen", done: true }, { id: 5, title: "Atlas", waiting: true, home: true }];
 

@@ -2,11 +2,10 @@
 // nothing, open it draws every page, and whatever is pressed sends commands the core has. The real runtime
 // loads it in `cargo test -p deckhand-shell` and `deckhand check`.
 
-import { plugin } from "bun";
-import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/settings`;
@@ -20,7 +19,7 @@ const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([,
 const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));
 /** The library's icons that Settings uses (`DeckhandAssets::has_icon` in deckhand-shell has all of lucide's), and Deckhand's own. */
-const ICONS = new Set([..."arrow-left arrow-right bell blocks book-open bot check chevron-down chevron-right circle-check circle-user close copy ellipsis folder folder-open globe layers layout-dashboard message-circle network package palette panel-right plus refresh-cw rotate-ccw search server settings square-terminal undo-2 wrench".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
+const ICONS = new Set([..."arrow-left arrow-right bell blocks book-open bot check chevron-down chevron-right circle-check circle-user close copy ellipsis file folder folder-open globe layers layout-dashboard message-circle network package palette panel-right plus refresh-cw rotate-ccw search server settings square-terminal undo-2 wrench".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 /** The core's registry of settings. */
 const REGISTRY = [...read("../../src/core/settings_registry.odin").matchAll(/^\t\{id = "(\w+)".* label = "([^"]*)".* kind = \.(\w+)/gm)].map(([, id, label, kind]) => ({ id, label, kind }));
 
@@ -197,57 +196,39 @@ async function command(request: any) {
 }
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-// A stand-in is every test file's: the panel gets these under names of its own, or it would be given the
-// ones of the file that ran first.
-plugin({
-  name: "the settings' own stand-ins",
-  setup: (build) => void build.onLoad({ filter: /panels\/settings\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: readFileSync(path, "utf8").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace(/"\.\.\/modals\/(chrome|folder)\.js"/g, '"settings-test/$1"') })),
-});
-mock.module("settings-test/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
-mock.module("settings-test/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("settings-test/deckhand", () => ({
-  command, setUi,
-  run: (id: string) => void ran.push(id),
-  perfSnapshot: () => (measured++, snapshot),
-  pickFolder: async () => folder,
-  toast: (...args: any[]) => void toasts.push(args),
-  store: {
-    getState: () => now,
-    subscribeWithSelector: () => {
-      throw new Error("a subscription to the store outlives a reload of the panel");
+const WINDOW: Record<string, any> = {
+  "gpui-kit": { View: class {}, div: () => element("div", []) },
+  "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
+  deckhand: {
+    command, setUi,
+    run: (id: string) => void ran.push(id),
+    perfSnapshot: () => (measured++, snapshot),
+    pickFolder: async () => folder,
+    Surface: { new: (...args: any[]) => element("Surface", args) },
+    toast: (...args: any[]) => void toasts.push(args),
+    store: {
+      getState: () => now,
+      subscribeWithSelector: () => {
+        throw new Error("a subscription to the store outlives a reload of the panel");
+      },
+    },
+    watch: (select: any) => {
+      const one = { select, value: select(now) };
+      watches.push(one);
+      return one;
     },
   },
-  watch: (select: any) => {
-    const one = { select, value: select(now) };
-    watches.push(one);
-    return one;
-  },
-}));
+};
 
-// The bar, the list on the left and the cards are every dialog's (panels/modals/chrome.js), and so is the button
-// for a folder: other tests load them with stand-ins of theirs, so the settings are given copies that have these.
-const shared = mkdtempSync(`${tmpdir()}/shared-`);
-for (const name of ["chrome", "folder"]) {
-  writeFileSync(`${shared}/${name}.js`, read(`panels/modals/${name}.js`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"'));
-  mock.module(`settings-test/${name}`, () => require(`${shared}/${name}.js`));
-}
-
-const { default: Settings } = (await import("../panels/settings/main.js")) as any;
-const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
-const { WIDTHS } = (await import(`${shared}/chrome.js`)) as any;
-const { EDITOR_KEYS, SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
-const { KINDS } = (await import("../panels/settings/library.js")) as any;
-const { profileChange } = (await import("../panels/settings/tools.js")) as any;
-const { steps } = (await import("../panels/settings/harnesses.js")) as any;
-
-// The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
-const copy = mkdtempSync(`${tmpdir()}/overlays-`);
-for (const name of ["main.js", "model.js", "setup.js"])
-  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"'));
-writeFileSync(`${copy}/find.js`, "export class Find { state = { is_open: () => false }; }"); // ⌘P has no part in this
-mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
-const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
-rmSync(copy, { recursive: true });
+const [{ default: Settings }, { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }, { steps }] = await load(
+  WINDOW,
+  "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js", "panels/settings/harnesses.js",
+);
+// The setup checklist is the overlays panel's: it reads the store by itself, and neither ⌘P nor ⌃Tab has a part in this.
+const [{ default: Overlays }] = await load(
+  { ...WINDOW, "../../lib/store.js": { shallow: Object.is, store: { getState: () => now } }, "./find.js": { Find: class { state = { is_open: () => false }; } }, "./recent.js": { switcherOf: () => null, switcher: () => null } },
+  "panels/overlays/main.js",
+);
 
 // ---- what the core shows ----
 
@@ -355,7 +336,9 @@ const CORE = {
     log: { items: [{ change_id: 40, ts: 3, actor: "pi", action: "update", summary: "Changed review", undoable: true }] },
   },
   navigation: { focus_widget: "", left_tab: "sessions", left_open: true, home_open: false },
-  ui: {},
+  ui: {
+    editor: { autosave: "off", trim_spaces: false, final_newline: false, wrap_code: false, wrap_markdown: true, line_numbers: true, indent_guides: true, tab_size: 4, hard_tabs: false, problem: "", path: "/data/editor.json" },
+  },
 };
 
 // ---- what is on screen ----
@@ -790,7 +773,7 @@ describe("the pages", () => {
   test("are in groups, in one list", async () => {
     expect(rail().filter(({ component }) => component === "Text").map(({ args }) => args[0]).filter((text) => /^[A-Z]+$/.test(text))).toEqual(["WORKSPACE", "AGENTS", "SYSTEM"]);
     expect(rows().map(([label]) => label)).toEqual([
-      "Appearance", "Inspector & Layout", "Sessions & Files", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
+      "Appearance", "Inspector & Layout", "Sessions & Files", "Editor", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
     ]);
     await click("Safety & Agent Access");
     expect([view.page, rows().filter(([, selected]) => selected).map(([label]) => label)]).toEqual(["safety", ["Safety & Agent Access"]]);
@@ -964,6 +947,35 @@ describe("what is changed", () => {
       update({ settings: { ...settings, theme: saved } });
       expect([saved, chosen("theme"), cards("theme").length]).toEqual([saved, [theme], all]);
     }
+  });
+
+  test("the editor: the window's own, asked for before the press is over", async () => {
+    await open("editor");
+    const { problem: _, path: __, ...known } = CORE.ui.editor;
+    // (nothing is waited for: later the window refuses it)
+    last(named("Switch", "trim_spaces-toggle")[0], "on_change")(true, cx);
+    expect(sent).toEqual([{ type: "set_editor", trim_spaces: true }]);
+    await settle();
+    for (const id of ["final_newline", "wrap_code", "wrap_markdown", "line_numbers", "indent_guides"] as const) {
+      expect(last(named("Switch", `${id}-toggle`)[0], "checked")).toBe(known[id]);
+      await does("editor", () => flip(`${id}-toggle`, !known[id]), { type: "set_editor", [id]: !known[id] });
+    }
+    await does("editor", () => choose("autosave-when", "After a pause"), { type: "set_editor", autosave: "pause" });
+    await does("editor", () => choose("hard_tabs-with", "Tabs"), { type: "set_editor", hard_tabs: true });
+    await does("editor", () => choose("tab_size-width", "2"), { type: "set_editor", tab_size: 2 });
+    // a width of the user's own file is one to choose too
+    setUi({ editor: { ...known, tab_size: 3 } });
+    expect(named("SegmentedControl", "tab_size-width")[0].args[1]).toEqual(["2", "4", "8", "3"]);
+
+    replies.set_editor = { ok: false, error: "editor.json cannot be read" };
+    await flip("wrap_code-toggle", true);
+    expect(toasts).toEqual([["editor.json cannot be read", "danger"]]);
+    // a file that is wrong is said here, with the way to it
+    setUi({ editor: { ...known, problem: "editor.json cannot be read", path: "/data/editor.json" } });
+    await does("editor", () => press("editor-file"), { type: "open_file", path: "/data/editor.json" });
+    // the core opens it in Atlas's session when there is no other
+    update({ sessions: { current: 0, open: [] } });
+    await does("editor", () => press("editor-file"), { type: "open_file", path: "/data/editor.json", background: true });
   });
 
   test("the layout and the window's own files", async () => {
@@ -2452,8 +2464,9 @@ describe("the forms", () => {
 });
 
 describe("the setup checklist", () => {
-  const setup = async (more: any = {}) => {
+  const setup = async (more: any = {}, agents: any[] = []) => {
     await start({ ...CORE, desk: {}, ui: { welcome_open: true }, ...more });
+    replies.get_state = { focus: { agents } };
     [watches, sent] = [[], []];
     view = new Overlays();
     view.init(undefined, cx);
@@ -2465,9 +2478,10 @@ describe("the setup checklist", () => {
   const submit = async () => (last(form(), "on_submit")(cx), await settle());
   const buttons = () => ids().filter((id) => String(id).startsWith("setup-"));
 
-  test("opens without a command, and offers each agent what it needs", async () => {
+  test("opens by itself, and offers each agent what it needs", async () => {
     await setup();
-    expect(sent).toEqual([]);
+    expect(sent).toEqual([{ type: "get_state" }]); // for what the core would run
+    sent = [];
     expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["xl"]);
     // pi is there; Claude Code is too old, Antigravity is missing, Copilot is still looked for, Codex only wants a sign-in
     expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-install-agy", "setup-browse", "setup-main-folder"]);
@@ -2476,18 +2490,153 @@ describe("the setup checklist", () => {
     expect(sent).toEqual([{ type: "install_agy" }]); // the core asks first
     sent = [];
     await press("setup-check");
-    expect(sent).toEqual([{ type: "rescan" }, { type: "set_focus", widget: "setup" }]);
+    expect(sent).toEqual([{ type: "rescan" }, { type: "set_focus", widget: "setup" }, { type: "get_state" }]);
   });
 
-  test("copies the command to install or to update one, and runs none", async () => {
-    // one that is too old is updated the way it was installed, which the core knows; an installer would add a second one
+  test("shows how the copy that is there is updated, as the core has it, and never a way to a second one", async () => {
     const old = { state: "too_old", update_available: true };
-    await setup({ settings: { ...settings, harnesses: [harness("pi", { ...old, update_command: "nix profile upgrade pi", update_note: "Installed with nix: update it there" }), harness("claude", { ...old, update_note: "Installed with mise: update it with that package manager" }), harness("codex", old)] } });
-    expect(buttons().filter((id) => id.startsWith("setup-copy"))).toEqual(["setup-copy-pi"]);
-    for (const text of ["Installed with nix: update it there", "Installed with mise: update it with that package manager", "Update it the way you installed it"]) expect(named("Text", `This version is too old for Deckhand. ${text}.`)).toHaveLength(1);
-    expect(named("Text", "nix profile upgrade pi")).toHaveLength(1);
+    const nix = { update_command: "nix profile upgrade pi", update_note: "Installed with nix: update it there" };
+    const rows = [harness("pi", { ...old, ...nix }), harness("claude", { ...old, update_note: "Installed with mise: update it with that package manager" })];
+    await setup({ settings: { ...settings, harnesses: rows } }, [{ id: "pi", action: "update", command: nix.update_command, runnable: false }, { id: "claude", action: "update", runnable: false }]);
+    expect(buttons().filter((id) => /-(copy|run)-/.test(id))).toEqual(["setup-copy-pi"]);
+    for (const row of rows) expect(named("Text", `This version is too old for Deckhand. ${row.update_note}.`)).toHaveLength(1);
     await press("setup-copy-pi");
-    expect([copied, sent]).toEqual([["nix profile upgrade pi"], []]);
+    expect(copied).toEqual([nix.update_command]);
+    // a released core says neither: as it was, by the plan it has, else by the maker's way
+    await setup({ settings: { ...settings, harnesses: [harness("pi", old), harness("claude", old)] } }, [{ id: "pi", action: "update", command: "npm install -g pi", runnable: true }]);
+    expect(named("Text", "This version is too old for Deckhand.")).toHaveLength(2);
+    expect([named("Text", "npm install -g pi").length, buttons().includes("setup-run-pi"), named("Text").some((one) => String(one.args[0]).endsWith("https://claude.ai/install.sh | bash"))]).toEqual([1, true, true]);
+  });
+
+  const AGENTS = [{ id: "claude", action: "update", command: "claude update", runnable: true }, { id: "codex", action: "none" }];
+  const installing = (status: string, more: any = {}) => ({ term_id: 88, item: "claude", status, code: 0, ...more });
+
+  test("updates an agent in a terminal below it, by the core's own command", async () => {
+    await setup({}, AGENTS);
+    expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-run-claude", "setup-install-agy", "setup-browse", "setup-main-folder"]);
+    sent = [];
+    await press("setup-run-claude");
+    expect(sent).toEqual([{ type: "harness_install", item: "claude", command: "claude update" }]);
+    setUi({ harness_run: installing("running") });
+    await settle();
+    expect(named("Surface").map((one) => one.args)).toEqual([["install-88", { kind: "terminal", tab: 88 }]]);
+    expect(["setup-run-claude", "setup-run-close"].map((id) => last(named("Button", id)[0], "disabled"))).toEqual([true, true]);
+    setUi({ harness_run: installing("failed", { code: 3 }) });
+    await settle();
+    expect(named("Text").some((one) => String(one.args[0]).includes("exit code 3"))).toBe(true);
+    sent = [];
+    await press("setup-run-close");
+    expect(changes()).toEqual([{ type: "harness_install", item: "", dismiss: true }]);
+    setUi({ harness_run: null });
+    await settle();
+    expect(named("Surface")).toEqual([]);
+  });
+
+  const held = () => last(form(), "held");
+  /** The user leaves it: Escape, Cancel, × or a click beside it. */
+  const leave = async () => (view.layers.welcome.close(), await settle());
+  const wait = async (ms: number) => {
+    const due = timers.filter((one) => one.ms === ms);
+    timers = timers.filter((one) => one.ms !== ms);
+    for (const { run } of due) run();
+    await settle();
+  };
+
+  test("has one way out beside its own button, and none while an install runs", async () => {
+    await setup({}, AGENTS);
+    expect([held(), last(form(), "footer_action"), ids().filter((id) => String(id).startsWith("welcome-"))]).toEqual([false, undefined, ["welcome-browse", "welcome-open"]]);
+    setUi({ harness_run: installing("running") });
+    await settle();
+    expect(held()).toBe(true);
+    // a folder can still be added: that alone does not close it
+    view.welcomeFolder.set_value("/code/one");
+    view.mainFolder.set_value("~/Notes");
+    replies.add_project = { created_id: 1 };
+    replies.set_home_dir = { ok: false, error: "no such folder" };
+    sent = [];
+    await submit();
+    expect([sent.map((one) => one.type), view.welcomeFolder.value(), view.mainFolder.value()]).toEqual([["set_home_dir"], "/code/one", "~/Notes"]);
+    view.mainFolder.set_value("");
+    await submit();
+    expect([sent.at(-1).type, view.welcomeFolder.value(), view.layers.welcome.is_open()]).toEqual(["add_project", "", true]);
+    setUi({ harness_run: installing("done") });
+    await settle();
+    expect(held()).toBe(false);
+    await leave();
+    expect([view.layers.welcome.is_open(), sent.at(-1)]).toEqual([false, { type: "setup_sheet", open: false }]);
+  });
+
+  test("keeps what was typed until the core has it closed", async () => {
+    await setup({}, AGENTS);
+    view.welcomeFolder.set_value("/code/one");
+    view.mainFolder.set_value("~/Notes");
+    const typed = () => [view.welcomeFolder.value(), view.mainFolder.value(), view.layers.welcome.is_open()];
+    // an install that this did not hear of yet
+    replies.setup_sheet = { ok: false, error: "an install is running" };
+    view.layers.welcome.close();
+    setUi({ harness_run: installing("running") });
+    await settle();
+    await settle();
+    expect(typed()).toEqual(["/code/one", "~/Notes", true]);
+    // without a core it closes all the same
+    setUi({ harness_run: null });
+    await settle();
+    replies.setup_sheet = { ok: false, error: "not connected" };
+    await leave();
+    expect(typed()).toEqual(["/code/one", "~/Notes", false]);
+    setUi({ welcome_open: true });
+    await settle();
+    delete replies.setup_sheet;
+    await leave();
+    expect(typed()).toEqual(["", "", false]);
+  });
+
+  test("asks again for what the core would run while it looks for the agents, a few times", async () => {
+    const asks = () => sent.filter((one) => one.type === "get_state").length;
+    await setup();
+    expect([asks(), buttons().includes("setup-run-claude")]).toEqual([1, false]);
+    replies.get_state = { focus: { agents: AGENTS } };
+    await wait(150);
+    expect([asks(), buttons().includes("setup-run-claude"), timers]).toEqual([2, true, []]);
+    // none ever: it gives up
+    timers = [];
+    await setup();
+    for (let i = 0; i < 10 && timers.length > 0; i++) await wait(timers[0].ms);
+    expect([asks(), timers]).toEqual([5, []]);
+    // closed, it asks no more
+    await setup();
+    await leave();
+    await wait(150);
+    expect([asks(), timers]).toEqual([1, []]);
+  });
+
+  test("Check again, and a refusal, read anew what the core would run", async () => {
+    const now = () => last(named("Button", "setup-run-claude")[0], "on_click");
+    await setup({}, AGENTS);
+    const other = [{ ...AGENTS[0], command: "npm update claude" }];
+    // the core lets go of what it knew, and looks again
+    replies.get_state = { focus: { agents: [] } };
+    await press("setup-check");
+    replies.get_state = { focus: { agents: other } };
+    await wait(150);
+    now()({}, cx);
+    await settle();
+    expect(sent.at(-1)).toEqual({ type: "harness_install", item: "claude", command: "npm update claude" });
+    replies.harness_install = { ok: false, error: "The checklist changed: nothing was run" };
+    replies.get_state = { focus: { agents: AGENTS } };
+    now()({}, cx);
+    await settle();
+    expect(sent.slice(-2).map((one) => one.type)).toEqual(["harness_install", "get_state"]);
+    delete replies.harness_install;
+    now()({}, cx);
+    await settle();
+    expect(sent.at(-1).command).toBe("claude update");
+  });
+
+  test("copies the command to install or to update one, where the core runs none", async () => {
+    await setup({}, [{ id: "claude", action: "update", command: "brew upgrade claude", runnable: false }]);
+    await press("setup-copy-claude");
+    expect([copied, buttons().includes("setup-run-claude")]).toEqual([["brew upgrade claude"], false]); // the core knows how this one was installed
     await setup({ settings: { ...settings, harnesses: ["pi", "claude", "codex", "copilot"].map((id) => harness(id, { installed: false, state: "missing" })) } });
     const manifest = read("../../src/core/harness_manifest.odin") + read("../../src/core/codex.odin");
     for (const id of ["pi", "claude", "codex", "copilot"]) {
@@ -2495,7 +2644,7 @@ describe("the setup checklist", () => {
       await press(`setup-copy-${id}`);
       expect([id, copied.length, manifest.includes(copied[0])]).toEqual([id, 1, true]);
     }
-    expect(sent).toEqual([]);
+    expect(changes()).toEqual([]);
   });
 
   test("offers the main folder the core found, and says how; what is typed stays, and so does what is set", async () => {
@@ -2516,7 +2665,7 @@ describe("the setup checklist", () => {
     await settle();
     expect([view.mainFolder.value(), why()]).toEqual(["~/Deckhand", 0]);
     await submit();
-    expect(sent).toEqual([{ type: "set_home_dir", path: "~/Deckhand", create: true }]);
+    expect(changes()).toEqual([{ type: "set_home_dir", path: "~/Deckhand", create: true }, { type: "setup_sheet", open: false }]);
   });
 
   test("sets the main folder, and then adds the project", async () => {
@@ -2525,19 +2674,19 @@ describe("the setup checklist", () => {
     view.mainFolder.set_value("~/Deckhand");
     await press("setup-main-folder");
     const home = { type: "set_home_dir", path: "~/Deckhand", create: true };
-    expect([sent, view.mainFolder.value(), view.layers.welcome.is_open()]).toEqual([[home], "", true]);
+    expect([changes(), view.mainFolder.value(), view.layers.welcome.is_open()]).toEqual([[home], "", true]);
     // both that were typed and not saved, in their order; when the first is refused nothing is lost
     view.mainFolder.set_value("~/Deckhand");
     view.welcomeFolder.set_value("/code/one");
     replies.set_home_dir = { ok: false, error: "no such folder" };
     sent = [];
     await submit();
-    expect([sent, view.layers.welcome.is_open(), view.welcomeFolder.value()]).toEqual([[home], true, "/code/one"]);
+    expect([changes(), view.layers.welcome.is_open(), view.welcomeFolder.value()]).toEqual([[home], true, "/code/one"]);
     replies.set_home_dir = {};
     replies.add_project = { created_id: 1 };
     sent = [];
     await submit();
-    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }], false]);
+    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }, { type: "setup_sheet", open: false }], false]);
   });
 });
 
@@ -2680,6 +2829,8 @@ describe("a library with much in it", () => {
 const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
+/** The window's own, which the core never hears of (`window/src/editor_file.rs`). */
+const OWN = new Map([["set_editor", new Map(Object.keys(CORE.ui.editor).filter((key) => key !== "problem" && key !== "path").map((key) => [key, false]))]]);
 /** Arguments the core takes and its list of commands leaves out (`command_harness` in `src/core/harness.odin`). */
 const UNLISTED: Record<string, string[]> = { new_claude_session: ["harness"] };
 
@@ -2700,7 +2851,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     for (const { type, ...args } of sent) {
       types.add(type);
       expect(NEVER).not.toContain(type);
-      const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
+      const known = COMMANDS.get(type) ?? OWN.get(type) ?? UNRELEASED.get(type);
       expect([type, Boolean(known)]).toEqual([type, true]);
       expect([type, Object.keys(args).filter((arg) => !known!.has(arg) && !UNLISTED[type]?.includes(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
       expect([type, "confirm" in args, "confirm_token" in args]).toEqual([type, false, false]); // the window's own to send
@@ -2760,7 +2911,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder", "copy_control_token", "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
-}, 60_000);
+}, 240_000); // (five seconds of work: a minute was not enough on a Mac with a load of 200)
 const plain = new Map<() => void, number>();
 
 describe("what is worked out", () => {
@@ -2771,7 +2922,8 @@ describe("what is worked out", () => {
     expect([done({}), done({ installed: false }), done({ signed_out: true }), done({ update_available: true })]).toEqual([[true, true, true], [false, false, false], [true, true, false], [true, false, true]]);
     const update = (more: any) => steps("pi", harness("pi", { update_available: true, ...more }))[1];
     expect(update({ update_command: "nix profile upgrade pi", update_note: "Installed with nix: update it there" })).toMatchObject({ command: "nix profile upgrade pi", text: "Update it: this version is too old for Deckhand · Installed with nix: update it there" });
-    expect(update({})).toMatchObject({ command: "", text: "Update it: this version is too old for Deckhand · Update it the way you installed it" });
+    // a released core says neither: as it was
+    expect(update({})).toEqual({ id: "version", done: false, text: "Update it: this version is too old for Deckhand", command: steps("pi", harness("pi", { installed: false }))[0].command });
   });
 
   test("a limit is a number the core takes", () => {

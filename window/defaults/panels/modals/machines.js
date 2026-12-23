@@ -30,6 +30,7 @@ export class Machines {
     for (const field of [this.target, this.name]) {
       field.on("change", (_, cx) => {
         this.form.problem = "";
+        this.edited();
         cx.notify();
       });
     }
@@ -49,10 +50,16 @@ export class Machines {
     this.fresh();
   }
 
+  /** What is typed is asked about before it is lost. */
+  edited() {
+    this.modal.set_dirty([this.target, this.name].some((field) => field.value() !== ""));
+  }
+
   /** The form is done with, however it ended. */
   fresh() {
     Object.assign(this, { adding: false, form: { sending: false, problem: "" } });
     for (const field of [this.target, this.name]) field.set_value("");
+    this.edited();
   }
 
   /** The first machine is still to be added. */

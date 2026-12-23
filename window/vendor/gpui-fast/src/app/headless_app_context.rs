@@ -165,6 +165,12 @@ impl HeadlessAppContext {
         self.dispatcher.advance_clock(duration);
     }
 
+    // DECKHAND: for tests of what happens while the main thread is busy
+    /// The clock alone goes on, and nothing runs meanwhile: as it does while the main thread is busy.
+    pub fn jump_clock(&self, duration: Duration) {
+        self.dispatcher.jump_clock(duration);
+    }
+
     /// Enables parking mode, allowing blocking on real I/O (e.g., async asset loading).
     pub fn allow_parking(&self) {
         self.dispatcher.allow_parking();

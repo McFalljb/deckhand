@@ -24,5 +24,8 @@ libc.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["time"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-fast-apple.workspace = true

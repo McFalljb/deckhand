@@ -2,7 +2,7 @@
 
 use deckhand_kit::{
     Area, AreaScope, Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, HeaderTabs, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup,
-    SettingsNavItem, SettingsShell, TreeList, TreeRow, WorkspacePage, enter_area, header_bar,
+    SettingsNavItem, SettingsShell, TreeList, TreeRow, WorkspacePage, enter_area, header_bar, held_list,
 };
 use gpui_kit::{AppContext as _, Entity, component::input::InputState, div, prelude::*, px};
 use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, DraggedPaths, DraggedPathsPreview, MethodDescriptor};
@@ -33,6 +33,7 @@ fn form_methods() -> Vec<MethodDescriptor> {
         method("width", "Its width in pixels.", vec![number("pixels")]),
         method("height", "Explicit height in pixels. A sheet is always as tall as the window.", vec![number("pixels")]),
         switch("frameless", "Edge-to-edge modal without the default header, padding or Cancel/Submit footer."),
+        switch("held", "The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is then for what has the keyboard, such as a terminal."),
         handler("on_submit", "(cx: Context) => void", "Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`."),
         handler("on_close", "(committed: boolean, cx: Context) => void", "Runs when it closes: `true` after `state.commit()`, `false` when the user left it."),
     ]
@@ -48,8 +49,12 @@ macro_rules! form {
             let open = *slot.open.borrow();
             let children = built.request.take_children()?;
             let Some(id) = open else { return built.finish(div().absolute()) };
-            let mut this =
-                $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).frameless(built.on("frameless")).children(children);
+            let mut this = $form::new(&slot.overlays, id, built.arg_text(1))
+                .submit_disabled(built.on("submit_disabled"))
+                .submitting(built.on("submitting"))
+                .frameless(built.on("frameless"))
+                .held(built.on("held"))
+                .children(children);
             if let Some(text) = built.text("description") {
                 this = this.description(text);
             }
@@ -139,6 +144,32 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         return all;
     }
     all.extend([
+        component(
+            "HeldList",
+            "What there is to choose from while a key is held, over the window. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.",
+            vec![text("label")],
+            vec![
+                switch("open", "It is there. Without this it is nothing at all."),
+                method(
+                    "option",
+                    "The next thing to choose: its name for a screen reader, what is drawn, and whether it is the one chosen.",
+                    vec![text("label"), element("content"), Arg::new("chosen", ArgumentSchema::Boolean)],
+                ),
+            ],
+            |mut built| {
+                if !built.on("open") {
+                    return built.finish(div().absolute());
+                }
+                let mut options = Vec::new();
+                for call in built.said.calls("option") {
+                    let content = built.request.resolve_element(call.get(1).context("an option has no content")?)?;
+                    options.push((as_text(given(call, 0)).unwrap_or_default(), content, matches!(given(call, 2), Some(ComponentArgument::Boolean(true)))));
+                }
+                let label = built.arg_text(0);
+                let list = built.request.with_window_app(|window, cx| Ok(held_list(label, options, window, cx)))?;
+                built.finish(div().absolute().child(list))
+            },
+        ),
         component(
             "Area",
             "A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. \
@@ -409,11 +440,19 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "DropArea",
             "Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.",
             vec![text("id")],
-            vec![files_dropped()],
+            vec![
+                files_dropped(),
+                handler("on_outside", "(folders: string[], files: string[], cx: Context) => void", "Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it."),
+            ],
             |mut built| {
-                let dropped = built.handler("on_drop")?;
+                let (dropped, outside) = (built.handler("on_drop")?, built.handler("on_outside")?);
+                if dropped.is_some() && outside.is_some() {
+                    // (both would take the same files, which ends the program)
+                    return built.finish(div().child("DropArea takes on_drop or on_outside, not both"));
+                }
                 let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
                 let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint, |_| true);
+                let over = takes_from_outside(over, outside, tint);
                 let children = built.request.take_children()?;
                 built.finish(div().relative().size_full().children(children).child(over))
             },

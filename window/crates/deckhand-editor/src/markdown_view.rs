@@ -4,14 +4,18 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use deckhand_kit::code::same_text;
+use deckhand_kit::{ControlSize, IconButton, RunAction};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::text::editor_host::parse_markdown;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Rope;
 use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageCacheError, ImageSource, KeyBinding, SharedString, Subscription, WeakEntity, Window, actions, div, px};
+use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageCacheError, ImageSource, KeyBinding, ListOffset, SharedString, Subscription, WeakEntity, Window, actions, div, px};
 
 use crate::code_editor::{CodeEditorView, bar};
 use crate::doc_store::Document;
@@ -68,7 +72,7 @@ impl MarkdownView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let source = cx.new(|cx| CodeEditorView::new(doc.clone(), window, cx).show_toolbar(false));
         let (previewed, previewed_id) = (doc.read(cx).sync().text().clone(), doc.read(cx).sync().text_id());
-        let preview = cx.new(|cx| TextViewState::markdown(&previewed.to_string(), cx));
+        let preview = cx.new(|cx| TextViewState::markdown(&previewed.to_string(), cx).hit_testable(deckhand_kit::scripted())); // (a script clicks its text)
         let images = cx.new(|cx| LocalImages::new(Places::of_this_user(), HELD_BYTES_MAX, cx));
         let changed = [cx.observe(&doc, |this, _, cx| this.refresh(cx)), cx.observe(&preview, |this, _, cx| this.look_again(cx))];
         Self { doc, source, preview, previewed, previewed_id, images, mode: MarkdownMode::default(), focus: cx.focus_handle(), finding: None, _changed: changed }
@@ -132,12 +136,20 @@ impl MarkdownView {
         }
     }
 
-    /// Shows the heading with this id in the preview. False: there is none.
+    /// Shows the heading with this id in the preview, its section below it. False: there is none.
     pub fn scroll_to_heading(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         self.preview.update(cx, |p, cx| {
             let text = p.rendered_text();
             let Some((_, at)) = headings(text.source()).into_iter().find(|(known, _)| known == id) else { return false };
-            text.range_for_source(at).is_some_and(|range| p.reveal_range(range, cx).is_ok())
+            // `reveal_range` alone goes no further than it must: from above, a heading would be the last line
+            // on screen. (It is what gets there in a page that was not laid out yet.)
+            let blocks = parse_markdown(text.source(), Arc::default()).unwrap_or_default();
+            let block = blocks.iter().rposition(|b| b.span().is_some_and(|span| span.start <= at.start));
+            let revealed = text.range_for_source(at).is_some_and(|range| p.reveal_range(range, cx).is_ok());
+            if let Some(item_ix) = block.filter(|_| revealed) {
+                p.list_state().scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+            }
+            revealed
         })
     }
 
@@ -208,6 +220,7 @@ impl MarkdownView {
                         let _ = p.reveal_range(current, cx);
                     }
                 });
+                cx.notify(); // (how many there are is told, be it none)
             }
             FindEvent::Step { back } => self.find_step(*back, window, cx),
             FindEvent::Replace { .. } | FindEvent::Within(_) => {}
@@ -227,7 +240,13 @@ impl MarkdownView {
         let title = self.source.update(cx, |source, cx| source.title(caret, cx).into_any_element());
         // (the caret, the lines and what is found are the source's)
         let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.bar_tools(cx).into_any_element()));
-        bar(cx).children(modes).child(title).children(tools)
+        let tool = |id: &'static str, icon: IconName, does: &'static str| {
+            let run = RunAction::new(does).expect("an action of the window");
+            IconButton::new(id, icon, run.spec().label).size(ControlSize::Sm).on_click(move |_, window, cx| window.dispatch_action(Box::new(run.clone()), cx))
+        };
+        let page = (self.mode == MarkdownMode::Preview)
+            .then(|| [tool("markdown-find", IconName::Search, "find_in_file"), tool("markdown-edit", IconName::Pencil, "markdown_edit"), tool("markdown-reveal", IconName::FolderOpen, "reveal_file")]);
+        bar(cx).children(modes).child(title).children(tools).children(page.into_iter().flatten())
     }
 }
 
@@ -381,6 +400,7 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_budget;
 
     #[test]
     fn heading_ids_are_githubs() {
@@ -398,13 +418,15 @@ mod tests {
     fn thousands_of_the_same_heading_have_ids_at_once() {
         const N: usize = 20_000;
         let text = "# Same\n".repeat(N) + "# Same 5\n# Same-20000\n# Same\n# Same 5\n";
-        let (found, took) = crate::timed(|| headings(&text));
+        let start = time_budget::ran();
+        let found = headings(&text);
+        let took = time_budget::ran() - start;
         let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!((ids[0], ids[1], ids[N - 1]), ("same", "same-1", "same-19999"));
         assert_eq!(ids[N..], ["same-5-1", "same-20000", "same-20001", "same-5-2"]);
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
         // minutes when each looks through all before it, for every number
-        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        time_budget::expect("20,000 headings that are the same", took, std::time::Duration::from_millis(100), time_budget::REST);
     }
 
     #[test]

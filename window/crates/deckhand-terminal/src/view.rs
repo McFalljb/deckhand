@@ -536,7 +536,8 @@ impl TerminalView {
         self.flush(cx);
     }
 
-    fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
+    /// Its own listener calls this while it has the keyboard; else whoever shows it does.
+    pub fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.modifiers, now);
         if before == now {
             return;
@@ -1058,11 +1059,8 @@ impl TerminalView {
         let mut wake = |at: Option<Instant>| due = [due, at].into_iter().flatten().min();
 
         // the grid the pane fits
-        let padding = self.options.padding * 2.0;
-        let (cols, rows) = (fits(bounds.size.width - padding, m.cell_w), fits(bounds.size.height - padding, m.cell_h));
-        if cols >= 2 && rows >= 2 {
+        if let Some((cols, rows)) = m.fits(bounds.size, self.options.padding) {
             let cell = (f32::from(m.cell_w) * scale, f32::from(m.cell_h) * scale);
-            let (cols, rows) = (cols.min(i32::from(u16::MAX)) as u16, rows.min(i32::from(u16::MAX)) as u16);
             match self.resized.map(|at| at + RESIZE_THROTTLE).filter(|at| now < *at) {
                 Some(at) if self.stream.would_resize(cols, rows, cell) => wake(Some(at)),
                 Some(_) => {}
@@ -1398,7 +1396,19 @@ impl Render for TerminalView {
             })
             .when_some(tip, |d, tip| {
                 d.child(
-                    div().absolute().left(px(8.0)).bottom(px(8.0)).max_w(relative(0.9)).px(px(8.0)).py(px(3.0)).rounded(px(4.0)).bg(raised).text_color(text).text_size(px(12.0)).truncate().child(tip),
+                    div()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .max_w(relative(0.9))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(raised)
+                        .text_color(text)
+                        .text_size(px(12.0))
+                        .truncate()
+                        .child(deckhand_kit::read(tip)),
                 )
             })
     }

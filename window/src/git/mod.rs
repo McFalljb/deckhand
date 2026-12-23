@@ -304,6 +304,15 @@ pub mod tests {
             path
         }
 
+        /// As [`Repo::write`], to be run: a hook, say.
+        #[cfg(unix)]
+        pub fn program(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.path(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            crate::program::write(&path, text);
+            path
+        }
+
         pub fn git(&self, args: &[&str]) -> String {
             let out = run::command().arg("-C").arg(self.0.path()).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));

@@ -35,7 +35,6 @@ ALLOWED: dict[str, str] = {
     # nothing the window's host or a panel can do yet
     "atlas_tab_inbox": "Inbox in the bar over Atlas; while something waits there, its number is beside Atlas in the sidebar.",
     "agent_prompt": "Not carried over: the window's host has nothing to do for it. ATLAS.md is a file in the main folder's Atlas folder; open it from the Explorer.",
-    "claude_status_dismiss": "Internal to the core (who = .Internal), so no panel may send it. Dismiss in the work notices hides that warning in the panel, until its text changes or the UI reloads.",
     # the Explorer reads, filters and keeps its tree itself, and does these from its list
     "explorer_page": "The Explorer reads each open folder whole (list_dir) and draws the rows in view: there are no pages.",
     "files_expand": "The Explorer keeps its open folders itself, for each checkout, while the window is open.",

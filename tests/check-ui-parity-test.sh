@@ -11,37 +11,41 @@ fresh() { rm -rf "$tmp/ui"; cp -R window/defaults/panels "$tmp/ui"; }
 check() { python3 -I scripts/check-ui-parity.py --ui "$tmp/ui" >"$tmp/out"; }
 fail() { echo "check-ui-parity: $1" >&2; cat "$tmp/out" >&2; exit 1; }
 drops() { check && fail "$1"; grep -q "DROPPED: $2 " "$tmp/out" || fail "$1 (another reason was given)"; }
-# comments_send_now is sent by the work area's notices alone
-drop_send() { sed 's/"comments_send_now"/"comments_send_x"/g' window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"; }
+# pi_reload_later is sent by the work area's notices alone: another sender, in a panel or in the window's
+# own Rust, would keep it, and what is planted below would show nothing
+: >"$tmp/out"
+grep -rl '"pi_reload_later"' window/defaults/panels window/src window/crates --include='*.js' --include='*.rs' | grep -vx window/defaults/panels/work/notices.js >"$tmp/out" &&
+  fail "pi_reload_later has another sender now: plant the faults with a command that has one"
+drop_send() { sed 's/"pi_reload_later"/"pi_reload_x"/g' window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"; }
 
 fresh; drop_send
-drops "a dropped comments_send_now was not caught" comments_send_now
+drops "a dropped pi_reload_later was not caught" pi_reload_later
 
 fresh; drop_send  # the name survives only in comments, as an id and as an icon
-printf '// { type: "comments_send_now" }\n/* run("comments_send_now") */\nButton.new("comments_send_now").icon("comments_send_now");\n' >> "$tmp/ui/work/notices.js"
-drops "a comment, an id or an icon spelling comments_send_now excused the drop" comments_send_now
+printf '// { type: "pi_reload_later" }\n/* run("pi_reload_later") */\nButton.new("pi_reload_later").icon("pi_reload_later");\n' >> "$tmp/ui/work/notices.js"
+drops "a comment, an id or an icon spelling pi_reload_later excused the drop" pi_reload_later
 
 fresh; drop_send  # moved into a file no panel loads
-printf 'export const send = { type: "comments_send_now" };\n' > "$tmp/ui/work/orphan.js"
-drops "an action moved to a file nothing loads was accepted" comments_send_now
+printf 'export const send = { type: "pi_reload_later" };\n' > "$tmp/ui/work/orphan.js"
+drops "an action moved to a file nothing loads was accepted" pi_reload_later
 grep -q "DEAD: work/orphan.js" "$tmp/out" || fail "a file nothing loads was not named"
 
 fresh; drop_send  # a folder without a panel.json is no panel
 mkdir "$tmp/ui/extra"
-printf 'export const send = { type: "comments_send_now" };\n' > "$tmp/ui/extra/main.js"
-drops "an action in a folder without a panel.json was accepted" comments_send_now
+printf 'export const send = { type: "pi_reload_later" };\n' > "$tmp/ui/extra/main.js"
+drops "an action in a folder without a panel.json was accepted" pi_reload_later
 
 fresh  # a panel that is no longer one takes its actions along
 rm "$tmp/ui/jobs/panel.json"
 drops "a panel without its panel.json was accepted" job_run_now
 
 fresh; drop_send  # moved into a file a panel imports: it is kept
-printf 'export const send = { type: "comments_send_now" };\n' > "$tmp/ui/work/more.js"
+printf 'export const send = { type: "pi_reload_later" };\n' > "$tmp/ui/work/more.js"
 printf 'import { send as more } from "./more.js";\n' >> "$tmp/ui/work/main.js"
 check || fail "an action moved to a loaded file was reported as a drop"
 
 fresh  # single quotes are the same reference, and a // in a string is no comment
-sed "s/\"comments_send_now\"/'comments_send_now'/g; s|^const NONE|const PAGE = \"https://x\"; const NONE|" window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"
+sed "s/\"pi_reload_later\"/'pi_reload_later'/g; s|^const NONE|const PAGE = \"https://x\"; const NONE|" window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"
 check || fail "changing quote style was reported as a drop"
 
 fresh  # pi_reload is a key of the state too, which its notice still names: only the command it sends counts
@@ -51,17 +55,17 @@ drops "a key of the state excused the drop of pi_reload" pi_reload
 
 fresh; drop_send  # as a key, as a selector and in what a string says
 cat >> "$tmp/ui/work/notices.js" <<'JS'
-export const no = [{ comments_send_now: 1 }, { "comments_send_now": 1 }, (s) => s.comments_send_now, (s) => s?.["comments_send_now"], pick(s, ["comments_send_now"])];
-export const said = [`{ type: "comments_send_now" }`, '{ type: "comments_send_now" }'];
+export const no = [{ pi_reload_later: 1 }, { "pi_reload_later": 1 }, (s) => s.pi_reload_later, (s) => s?.["pi_reload_later"], pick(s, ["pi_reload_later"])];
+export const said = [`{ type: "pi_reload_later" }`, '{ type: "pi_reload_later" }'];
 JS
-drops "a key, a selector or the words of a string excused the drop" comments_send_now
+drops "a key, a selector or the words of a string excused the drop" pi_reload_later
 
 # an import that is only the words of a string, or a comment, loads nothing
 for words in 'const words = `&`;' "const words = '&';" '/* & */'; do
   fresh
   sed "s|^import { Notices } from \"./notices.js\";|$words|" window/defaults/panels/work/main.js > "$tmp/ui/work/main.js"
   grep -q '.import { Notices } from "./notices.js";' "$tmp/ui/work/main.js" || fail "the import was not quoted: this case shows nothing"
-  drops "an import in $words loaded its file" comments_send_now
+  drops "an import in $words loaded its file" pi_reload_later
   grep -q "DEAD: work/notices.js" "$tmp/out" || fail "a file that only a string imports was not named"
 done
 

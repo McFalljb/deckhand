@@ -124,7 +124,10 @@ run() { # SCRIPT VERSION LOG [DIR: what `deckhand DIR` starts in; default the pr
     DECKHAND_UPDATE_URL="file://$W/rel/latest.json" DECKHAND_UPDATE_DOWNLOAD="file://$W/rel/download/" \
     DECKHAND_UPDATE_VERSION="$2" DECKHAND_UPDATE_APP="$W/install/Deckhand.app" \
     DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' "$BIN" ${4-"$PROJ"} > "$3" 2>&1 || true
-  # the core prints what it did (the relaunch, the handover) in its own log: read with the run's
+  # the core prints what it did (the relaunch, the handover) in its own log: read with the run's, once
+  # the core is through with it too (it ends a moment after its window)
+  i=0
+  while [ $i -lt 100 ] && pgrep -f "deckhand-core-serve serve --run $RUN" >/dev/null; do i=$((i + 1)); sleep 0.1; done
   if [ -f "$RUN/core.log" ]; then grep -v '^export DECKHAND_SOCKET=' "$RUN/core.log" >> "$3" || true; : > "$RUN/core.log"; fi # (not its control token)
 }
 fail=0
@@ -212,7 +215,7 @@ for term, h in handed.items():
     if refs.get(term) != "equal": fail.append(f"terminal {term}: against the reference: {refs.get(term)}")
 def tabs(p): # the session the scene opened: the one whose tabs are held
     for s in json.load(open(p))["open_sessions"]:
-        if any(t.get("held") for t in s["tabs"]): return {t["title"]: t for t in s["tabs"]}
+        if any(t.get("holder_term") for t in s["tabs"]): return {t["title"]: t for t in s["tabs"]}
     return {}
 before, after = tabs(sys.argv[3]), tabs(sys.argv[4])
 if len(before) != 3: fail.append(f"{len(before)} held tabs before the update, want 3")

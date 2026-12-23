@@ -203,6 +203,11 @@ impl LocalImages {
         self.held
     }
 
+    /// How many images are held now, each once however often the document has it.
+    pub fn shown(&self) -> usize {
+        self.entries.values().filter(|e| matches!(e.slot, Slot::Shown(_))).count()
+    }
+
     /// The image at `path` for the draw under way (None: on its way).
     pub fn get(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         if std::mem::take(&mut self.draw_over) {
@@ -364,6 +369,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // (its paths are whole ones there)
     #[test]
     fn pis_folder_is_where_pi_has_it() {
         for (said, image, is) in [("~/pi", "/Users/me/pi/sessions/a.png", true), ("/pi", "/pi/sessions/a.png", true), ("pi", "/Users/me/.pi/agent/a.png", true), ("~", "/Users/me/docs/a.png", false)] {

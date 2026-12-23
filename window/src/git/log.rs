@@ -47,15 +47,15 @@ pub struct Commit {
 pub struct Asked<'a> {
     /// Of this file alone, from the top of the checkout, by whatever name it had.
     pub path: Option<&'a str>,
-    /// Words of the message, the author's name, or the start of a hash.
+    /// Words of the message, the author's name or address, or the start of a hash.
     pub text: &'a str,
     pub skip: usize,
     pub most: usize,
 }
 
 const FORMAT: &str = "--format=tformat:%x01%H%x00%h%x00%an%x00%at%x00%D%x00%x00%s";
-/// With the whole message, to look in.
-const WITH_BODY: &str = "--format=tformat:%x01%H%x00%h%x00%an%x00%at%x00%D%x00%B%x00%s";
+/// With the author's address and the whole message, to look in.
+const WITH_BODY: &str = "--format=tformat:%x01%H%x00%h%x00%an%x00%at%x00%D%x00%ae%n%B%x00%s";
 
 /// Newest first, one that is named by its hash before them, and whether there are more.
 pub fn log(folder: &Path, asked: &Asked, hides: Hides, stop: &dyn Fn() -> bool) -> Result<(Vec<Commit>, bool), String> {
@@ -125,7 +125,7 @@ fn named(at: &At, text: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// A commit as the formats have it, and its message if that was asked for.
+/// A commit as the formats have it, and what there is to look in if that was asked for.
 fn commit_of(one: &str) -> Option<(Commit, &str)> {
     let mut fields = one.split('\0');
     let mut next = || fields.next();
@@ -347,6 +347,11 @@ mod tests {
         found.sort();
         assert_eq!(found, ["step 0", "step 1", "step 2"]);
         assert_eq!(subjects(&root, &asked("(.*)", None, 0, 9)).0, ["step 1"], "words, no pattern");
+        // an author's address, of the branch's commits and of a file's
+        repo.write("a", "5\n");
+        repo.git(&["-c", "user.email=Dee@Elsewhere.example", "commit", "-qam", "step 5"]);
+        assert_eq!([None, Some("a")].map(|path| subjects(&root, &asked("dee@elsewhere", path, 0, 9)).0), [["step 5"], ["step 5"]]);
+        repo.git(&["reset", "-q", "--hard", "HEAD^"]);
         let (all, _) = log(&root, &asked("", None, 0, 9), &|_| false, &|| false).unwrap();
         assert_eq!((&*all[0].author, all[0].at, &all[0].refs), ("Cy", 1_700_000_004, &vec!["main".to_owned(), "v1".to_owned()]));
         assert_eq!(subjects(&root, &asked(&all[3].hash[..9], None, 0, 9)).0, ["step 1"]);

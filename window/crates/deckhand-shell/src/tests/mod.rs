@@ -7,6 +7,8 @@ mod inspect;
 mod isolation;
 mod perf;
 mod reload;
+#[path = "../../../tests/time_budget.rs"]
+mod time_budget;
 mod undo;
 
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};
@@ -598,7 +600,7 @@ fn only_the_windows_own_panels_look_into_files() {
 /// It writes to the user's files: only the window's own panel may, in the handler of what the user did.
 #[test]
 fn only_the_users_press_in_the_windows_own_panel_replaces_in_files() {
-    let init = "this.said = []; this.ask = () => { for (const does of [() => deckhand.replace({ plan: 1, out: [] }), () => run('undo_replace')]) try { does(); this.said.push('asked'); } catch (e) { this.said.push(String(e)); } cx.notify(); }; this.ask(); this.later = async () => { await null; this.ask(); };";
+    let init = "this.said = []; this.ask = () => { for (const does of [() => deckhand.replace({ plan: 1, out: [] }), () => run('undo_replace'), () => run('take_back'), () => run('restart_session_holder')]) try { does(); this.said.push('asked'); } catch (e) { this.said.push(String(e)); } cx.notify(); }; this.ask(); this.later = async () => { await null; this.ask(); };";
     let source = panel(init, "div().id('all').size_full().on_click(() => { this.ask(); void this.later(); }).child(text(this.said.join()))");
     let done = |rig: &Rig| (rig.host.replaces.borrow().len(), rig.host.ran.borrow().len());
 
@@ -606,12 +608,12 @@ fn only_the_users_press_in_the_windows_own_panel_replaces_in_files() {
     assert_eq!(done(&rig), (0, 0), "it is no press that makes a panel");
     rig.press(600., 400.);
     rig.settle();
-    assert_eq!(done(&rig), (1, 1), "the press alone, and not what comes after it: {}", rig.tree("own"));
+    assert_eq!(done(&rig), (1, 3), "the press alone, and not what comes after it: {}", rig.tree("own"));
 
     let mut rig = Rig::new(&[], &in_slot("mine", "work", &source));
     rig.press(600., 400.);
     rig.settle();
-    assert_eq!(done(&rig), (0, 1), "a panel of the user's own may undo: {}", rig.tree("mine"));
+    assert_eq!(done(&rig), (0, 3), "a panel of the user's own may undo, take the view and restart the holder: {}", rig.tree("mine"));
 
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
     let source = source.replace("import * as ui", "import * as own").replace("watch, command, action, run, setUi, store", "action, run");
@@ -675,16 +677,26 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
 }
 
 #[test]
-fn a_panel_asks_for_a_mods_review_only_as_the_user_clicks() {
-    let init = "this.said = []; this.ask = async (when) => { try { await command({ type: 'review_mod', id: 'tidy' }); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+fn a_panel_does_what_is_the_windows_own_only_as_the_user_clicks() {
+    let asked = [
+        json!({ "type": "review_mod", "id": "tidy" }),
+        json!({ "type": "set_editor", "autosave": "pause" }),
+        json!({ "type": "save_and_rename", "from": "/a", "to": "/b" }),
+        json!({ "type": "harness_install", "item": "claude" }),
+    ];
+    asked.into_iter().for_each(only_as_the_user_clicks);
+}
+
+fn only_as_the_user_clicks(asked: Value) {
+    let init = "this.said = []; this.ask = async (when) => { try { await command(ASKED); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));".replace("ASKED", &asked.to_string());
     let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
-    let mut rig = Rig::new(&in_slot("own", "work", &panel(init, body)), &[]);
+    let mut rig = Rig::new(&in_slot("own", "work", &panel(&init, body)), &[]);
     rig.cx.advance_clock(std::time::Duration::from_millis(100));
     rig.settle();
     assert_eq!(rig.sent(), Vec::<Value>::new());
     rig.press(600., 400.);
     rig.settle();
-    assert_eq!(rig.sent(), [json!({ "type": "review_mod", "id": "tidy" })]);
+    assert_eq!(rig.sent(), [asked]);
     let tree = rig.tree("own");
     assert!(["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
 }

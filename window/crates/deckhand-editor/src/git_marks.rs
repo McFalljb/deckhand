@@ -80,7 +80,7 @@ fn changes(a: &[&str], b: &[&str], steps: usize) -> Changes {
     let mut all: Changes = Vec::new();
     let (mut old, mut new) = (0, 0);
     // (by the lengths alone: the empty side of an op may be given a place that is not its own)
-    for op in (Look { left: steps, exact: true }).diff(a, b) {
+    for op in (Look { left: steps, exact: true }).lines(a, b) {
         let (from, to) = ((old, new), (old + op.old_range().len(), new + op.new_range().len()));
         (old, new) = to;
         match all.last_mut() {
@@ -122,6 +122,19 @@ fn marks_within(base: &GitBase, text: &str, steps: usize) -> Vec<GitMark> {
     marks.extend(open.into_iter().map(|(old, lines)| GitMark { kind: kind(&old, &lines), staged: false, index: old.clone(), old, lines }));
     marks.sort_by_key(|m| (m.lines.start, m.staged));
     marks
+}
+
+/// How many lines of the text HEAD does not have, has otherwise, and has where they are gone here, whatever is
+/// staged of them. `marks`: [`git_marks`] of the same two.
+pub fn counts(base: &GitBase, text: &str, marks: &[GitMark]) -> [usize; 3] {
+    // (each is a change since HEAD itself, while nothing is staged)
+    let of_index = base.before(false) != base.head;
+    let changed = if of_index { changes(&lines_of(&base.head), &lines_of(text), DIFF_STEPS) } else { marks.iter().map(|m| (m.old.clone(), m.lines.clone())).collect() };
+    changed.iter().fold([0; 3], |[added, modified, removed], (old, new)| match (old.is_empty(), new.is_empty()) {
+        (true, _) => [added + new.len(), modified, removed],
+        (_, true) => [added, modified, removed + old.len()],
+        _ => [added, modified + new.len(), removed],
+    })
 }
 
 /// The edit that puts the lines `of` of `from` in the place of the lines `at` of `text`. They get its line
@@ -247,6 +260,12 @@ mod tests {
         for steps in [0, 5, 15] {
             hold(head, index, text, steps);
         }
+        // (how the text differs from HEAD has nothing to do with what is staged)
+        let [now, unstaged] = [index, head].map(|index| {
+            let base = GitBase { head: head.into(), index: Some(index.into()) };
+            counts(&base, text, &git_marks(&base, text))
+        });
+        assert_eq!(now, unstaged, "{head:?} {index:?} {text:?}");
         hold(head, index, text, DIFF_STEPS)
     }
 

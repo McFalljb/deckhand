@@ -72,21 +72,21 @@ key up cmd ctrl
 assert_state open_sessions.0.focused_pane $pane1
 clicknode new-tab-$pane1
 eventually
-assert_drawn New shell
-assert_not_drawn Claude Code
+assert_drawn Browser
+assert_not_drawn Claude
 shot panes/new-menu
 key escape
 eventually
-assert_not_drawn New shell
+assert_not_drawn Browser
 clicknode new-tab-$pane1
 eventually
-assert_drawn New shell
+assert_drawn Browser
 mousecell click 3 3 pane=0
 eventually
-assert_not_drawn New shell
+assert_not_drawn Browser
 clicknode new-tab-$pane1
 eventually
-assert_drawn New shell
+assert_drawn Browser
 type shell
 key enter
 waitstate 5000 open_sessions.0.panes.1.tabs.# 2
@@ -102,6 +102,8 @@ key left cmd ctrl shift
 assert_state open_sessions.0.panes.0.tabs.# 2
 assert_state open_sessions.0.focused_pane $pane0
 assert_state open_sessions.0.panes.2.tabs.# 1
+eventually
+assert_view panes "focused":$pane0,
 # ⌘W on the bottom pane's last tab: the pane collapses, the keyboard goes back to the pane used last
 mousecell click 3 3 pane=2
 assert_state open_sessions.0.focused_pane $pane2

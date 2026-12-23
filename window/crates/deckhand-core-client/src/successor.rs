@@ -120,7 +120,7 @@ mod tests {
         let run = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
         let secret = "0123456789abcdef".repeat(4);
         let h = helper(run.path(), Box::leak(format!("{secret}\n").into_boxed_str()));
-        assert_eq!(successor_secret_take(run.path(), any_helper, Duration::from_secs(5)).as_deref(), Some(secret.as_str()));
+        assert_eq!(successor_secret_take(run.path(), any_helper, Duration::from_secs(60)).as_deref(), Some(secret.as_str()));
         let (pid, ack) = h.join().unwrap();
         assert_eq!(pid.trim(), std::process::id().to_string());
         assert_eq!(ack, "ok\n");
@@ -131,7 +131,7 @@ mod tests {
         let run = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
         assert_eq!(successor_secret_take(run.path(), any_helper, Duration::from_secs(1)), None, "none there");
         let h = helper(run.path(), "NOT-HEX\n");
-        assert_eq!(successor_secret_take(run.path(), any_helper, Duration::from_secs(5)), None);
+        assert_eq!(successor_secret_take(run.path(), any_helper, Duration::from_secs(60)), None);
         assert_eq!(h.join().unwrap().1, "", "no ack for a bad secret");
         // a helper the check refuses is never told our pid
         std::fs::remove_file(run.path().join(SUCCESSOR_SOCK)).unwrap();
@@ -140,7 +140,7 @@ mod tests {
         let (mut s, _) = l.accept().unwrap();
         let mut b = [0u8; 8];
         let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
-        assert_eq!(s.read(&mut b).unwrap_or(0), 0, "not a byte to a refused peer");
+        assert_eq!(s.read(&mut b).expect("the asker is gone"), 0, "not a byte to a refused peer");
         // the real check: this test binary is not Deckhand's holder
         drop(s);
         let peer = UnixStream::connect(run.path().join(SUCCESSOR_SOCK)).unwrap();

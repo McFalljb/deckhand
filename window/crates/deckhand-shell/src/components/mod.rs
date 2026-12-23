@@ -314,6 +314,17 @@ fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla, sho
         .on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), true, window, cx))
 }
 
+/// Has `element` take what is dragged in from outside of the window, and show that it does.
+fn takes_from_outside(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla) -> Stateful<Div> {
+    let Some(handler) = handler else { return element };
+    element.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint)).on_drop(move |dragged: &ExternalPaths, window, cx| {
+        cx.stop_propagation();
+        let (folders, files): (Vec<_>, Vec<_>) = dragged.paths().iter().partition(|path| path.is_dir());
+        let said = |paths: Vec<&std::path::PathBuf>| ComponentCallbackArgument::Array(paths.iter().map(|path| ComponentCallbackArgument::String(path.to_string_lossy().into_owned())).collect());
+        handler.call(&[said(folders), said(files)], window, cx);
+    })
+}
+
 fn drop_tint(cx: &App) -> Hsla {
     use deckhand_kit::KitThemeExt as _;
     cx.kit().palette().accent.subtle.hsla()

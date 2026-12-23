@@ -5,7 +5,7 @@
 # new tab.
 wait 300
 waitstate 8000 open_sessions.0.tabs.6.status running
-waitstate 3000 open_sessions.0.tabs.6.held 7
+waitstate 3000 open_sessions.0.tabs.6.holder_term 7
 waitfor Restored tab 5000
 screen_hashes
 waitstate 8000 open_sessions.0.tabs.6.holder_lost true
@@ -15,9 +15,9 @@ assert_state open_sessions.0.tabs.6.status exited
 # the bar's Restart session holder, and a toast says so: a tab opened after it runs in the new
 # holder (its terminal 1), and the ended tabs stay ended
 eventually 8000
-assert_toast Session holder restarted
+assert_drawn Session holder restarted
 command {"type":"new_shell_tab","session":$session}
 assert_result ok true
-waitstate 8000 open_sessions.0.tabs.7.held 1
+waitstate 8000 open_sessions.0.tabs.7.holder_term 1
 assert_state open_sessions.0.tabs.6.status exited
 quit

@@ -29,6 +29,7 @@ use std::{
 };
 
 use deckhand_core_client::env::Env;
+use deckhand_editor::settings::FileRules;
 use deckhand_find::{Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
 use deckhand_shell::Finds;
 use gpui_kit::{App, Entity};
@@ -103,6 +104,33 @@ pub fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts]: Acc
         claude_accounts,
         codex_accounts,
     })
+}
+
+/// `.editorconfig` files are no larger.
+const CONFIG_MAX: u64 = 1 << 20;
+
+/// What goes for a file in the editors, whatever their settings say. It reads files: not on the window's thread.
+pub fn rules(path: &Path) -> FileRules {
+    let guard = guard();
+    // (another name of it may say that it holds a secret; and a save takes the file from that name)
+    #[cfg(unix)]
+    let names = std::fs::metadata(path).map_or(1, |file| std::os::unix::fs::MetadataExt::nlink(&file));
+    #[cfg(not(unix))]
+    let names = 1;
+    FileRules { secret: guard.withholds(path), by_hand: names > 1, ..FileRules::read(path, |config| Some(guard.open_linked(config, CONFIG_MAX)?.0)) }
+}
+
+/// Those of a file on another machine: nothing of it is here to be read.
+pub fn rules_elsewhere(path: &Path) -> FileRules {
+    FileRules { secret: deckhand_find::guard::is_secret_name(path), by_hand: true, ..Default::default() }
+}
+
+/// The folders whose `.editorconfig` speaks of `path`, but for the user's own and those it is in: far too much
+/// goes on there to be watched.
+pub fn config_folders(path: &Path) -> impl Iterator<Item = &Path> {
+    // (a test has no user)
+    let home = PathBuf::from(if cfg!(test) { "/nobody".into() } else { Env::process(TEST_HOOKS).get("HOME").unwrap_or_default() });
+    path.ancestors().skip(1).take_while(move |dir| dir.parent().is_some() && !home.starts_with(dir))
 }
 
 fn say(found: &Finds, what: Value) {
@@ -243,6 +271,50 @@ mod tests {
             told.iter().map(|some| some["files"].as_array().unwrap().iter().map(|f| (f["rel"].as_str().unwrap(), f["rest"] == true, f["hits"].as_array().unwrap().len())).collect()).collect();
         assert_eq!(said, [vec![("a", false, 3)], vec![("b", false, PORTION)], vec![("b", true, PORTION)], vec![("b", true, 1), ("c", false, 1)]]);
         assert_eq!(told[3]["files"][0]["count"], 2 * PORTION + 1);
+    }
+
+    #[cfg(unix)] // (elsewhere the guard hides every file)
+    #[test]
+    fn a_secret_by_any_of_its_names_is_no_file_to_save_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*]\nindent_size = 3\n").unwrap();
+        for file in ["a.rs", ".env"] {
+            std::fs::write(dir.path().join(file), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("plain.txt")).unwrap();
+        let of = |file: &str| rules(&dir.path().join(file));
+        assert_eq!((of("a.rs").secret, of("a.rs").tab_size), (false, Some(3)));
+        assert_eq!((of(".env").secret, of("plain.txt").secret), (true, true));
+        assert!(!of("not there yet.rs").secret);
+        // one with another name, which it would lose, is the user's own to save
+        assert!(!of("a.rs").by_hand);
+        std::fs::hard_link(dir.path().join("a.rs"), dir.path().join("b.rs")).unwrap();
+        assert_eq!((of("a.rs").by_hand, of("b.rs").by_hand), (true, true));
+        assert!(!of("plain.txt").by_hand);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_editorconfig_that_leads_to_a_guarded_file_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join(".editorconfig");
+        std::fs::write(dir.path().join("a.rs"), "x").unwrap();
+        let of = |leads: &str| {
+            std::fs::remove_file(&config).ok();
+            std::fs::write(dir.path().join(leads), "root = true\n[*]\nindent_size = 3\n").unwrap();
+            std::os::unix::fs::symlink(dir.path().join(leads), &config).unwrap();
+            rules(&dir.path().join("a.rs")).tab_size
+        };
+        assert_eq!((of("shared.ini"), of(".env")), (Some(3), None));
+    }
+
+    #[test]
+    fn the_folders_of_a_projects_config_are_those_above_the_file() {
+        let of = |path: &'static str| config_folders(Path::new(path)).map(|dir| dir.to_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(of("/nobody/code/p/a.rs"), ["/nobody/code/p", "/nobody/code"]);
+        assert_eq!(of("/w/p/a.rs"), ["/w/p", "/w"]);
+        assert_eq!(of("/nobody/a.rs"), [] as [&str; 0]);
     }
 
     #[test]

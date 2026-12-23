@@ -120,6 +120,10 @@ pub struct BrowserTabs {
     covered: bool,
     effects: Vec<Effect>,
     asked: HashMap<String, Asked>,
+    /// the tab whose field has the keyboard, and what the core calls it
+    typing: Option<(u64, &'static str)>,
+    /// the one the core was told of: none of a tab the user does not see
+    told_typing: Option<&'static str>,
     next_id: u64,
     facts: HashMap<u64, TabFacts>,
     /// there is a core to ask
@@ -185,6 +189,8 @@ impl BrowserTabs {
             covered: false,
             effects: Vec::new(),
             asked: HashMap::new(),
+            typing: None,
+            told_typing: None,
             next_id: 0,
             facts: HashMap::new(),
             linked: true,
@@ -324,6 +330,8 @@ impl BrowserTabs {
         page.close(&mut step);
         self.watches.remove(&tab_id);
         self.shots.remove(&tab_id);
+        self.typing.take_if(|(tab, _)| *tab == tab_id);
+        self.tell_typing();
         if self.facts.remove(&tab_id).is_some() {
             self.link.send(out::tab_facts(tab_id, None));
         }
@@ -361,12 +369,14 @@ impl BrowserTabs {
         if let Some(view) = self.views.get(&tab_id) {
             App::notify(cx, view.entity_id());
         }
+        self.tell_typing();
         self.turn(cx);
     }
 
     /// A dialog, a menu or another layer of Deckhand's is over the panes: no page gets input.
     pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.covered, covered) != covered {
+            self.tell_typing();
             self.turn(cx);
         }
     }
@@ -397,6 +407,8 @@ impl BrowserTabs {
     pub fn link_up(&mut self, cx: &mut Context<Self>) {
         self.new_link(true);
         self.facts.clear();
+        self.told_typing = None;
+        self.tell_typing();
         let (pages, mut step) = self.split(cx);
         pages.values().filter(|p| p.browser.is_some()).for_each(|p| p.report_all(&mut step));
         self.turn(cx);
@@ -614,6 +626,29 @@ impl BrowserTabs {
     fn id(&mut self) -> String {
         self.next_id += 1;
         format!("{ID}{}", self.next_id)
+    }
+
+    /// A field of the tab's has the keyboard, or no more: that may be said after another one has it.
+    pub(crate) fn typing(&mut self, tab_id: u64, widget: &'static str, has: bool) {
+        let field = (tab_id, widget);
+        if has {
+            self.typing = Some(field);
+        } else {
+            self.typing.take_if(|now| *now == field);
+        }
+        self.tell_typing();
+    }
+
+    /// No field is blurred by a window that goes out of sight (nothing is drawn there), so what is seen counts too.
+    fn tell_typing(&mut self) {
+        let seen = |tab: &u64| !self.covered && self.pages.get(tab).is_some_and(|page| page.visible);
+        let now = self.typing.filter(|(tab, _)| seen(tab)).map(|(_, widget)| widget);
+        let command = match (now, std::mem::replace(&mut self.told_typing, now)) {
+            (now, was) if now == was => return,
+            (Some(now), _) => WindowCommand::FocusTake { widget: now.into() },
+            (None, was) => WindowCommand::FocusRelease { widget: was.unwrap_or_default().into() },
+        };
+        self.link.send(out::window_command("", &command, true));
     }
 
     /// A command of the user's, through the core, whose record it may change.

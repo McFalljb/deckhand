@@ -223,12 +223,13 @@ fn renamed_from(folder: &Path, name: &OsStr) -> Option<String> {
 
 /// What stands between the file and what is committed of it, if git has something to do there.
 fn filter(folder: &Path, name: &OsStr) -> Result<Option<String>, Failed> {
-    let said = run(folder, &["check-attr", "-z", "filter", "ident", "working-tree-encoding", "--"].iter().map(OsStr::new).chain([name]).collect::<Vec<_>>(), 1 << 16)?;
-    let said = String::from_utf8_lossy(&said);
+    // (all it has: asked by name, one it does not have is "unspecified", which may be a filter's name too)
+    let said = run(folder, &["check-attr", "-z", "-a", "--"].iter().map(OsStr::new).chain([name]).collect::<Vec<_>>(), 1 << 16)?;
+    let said = text(said).ok_or_else(|| Failed::Exit("the file's attributes are no text".into()))?;
     // <path>\0<attribute>\0<value>\0 of each
     for one in said.split_terminator('\0').collect::<Vec<_>>().chunks(3) {
         match one[1..] {
-            [_, "" | "unspecified" | "unset"] | ["filter" | "working-tree-encoding", "set"] => {}
+            // ("set" and "unset" are what git says of one without a name, and may be names)
             ["filter", name] => {
                 for what in ["clean", "process"] {
                     match run(folder, &["config".as_ref(), "--get".as_ref(), format!("filter.{name}.{what}").as_ref()], 1 << 16) {
@@ -238,7 +239,9 @@ fn filter(folder: &Path, name: &OsStr) -> Result<Option<String>, Failed> {
                     }
                 }
             }
-            [what, _] => return Ok(Some(format!("attribute “{what}”"))),
+            ["ident" | "working-tree-encoding", "" | "unspecified" | "unset"] | ["working-tree-encoding", "set"] => {}
+            [what @ ("ident" | "working-tree-encoding"), _] => return Ok(Some(format!("attribute “{what}”"))),
+            [_, _] => {}
             _ => return Err(Failed::Exit("it did not say what the file's attributes are".into())),
         }
     }
@@ -581,6 +584,27 @@ pub mod tests {
         repo.git(&["config", "filter.shout.smudge", &format!("touch '{}'; cat", ran.display())]);
         assert!(why(head(&file)).contains("“shout”"));
         assert!(!ran.exists());
+    }
+
+    // `check-attr` says the same of `filter=set` and of `filter`, which has no driver.
+    #[test]
+    fn a_filter_may_be_called_what_git_calls_no_filter() {
+        for name in ["set", "unset", "unspecified", ""] {
+            let repo = Repo::new();
+            let file = repo.write("a.txt", "text\n");
+            repo.commit();
+            repo.git(&["config", &format!("filter.{name}.clean"), "tr a-z A-Z"]);
+            assert_eq!(head(&file), has("text\n"), "{name}: it is not this file's");
+            repo.write(".gitattributes", format!("*.txt filter={name}\n"));
+            assert_ne!(repo.git(&["hash-object", "a.txt"]), repo.git(&["hash-object", "--no-filters", "a.txt"]), "{name}: git runs it");
+            assert!(why(head(&file)).contains(&format!("“{name}”")));
+            assert!(stage(&file, "text\n", |_| panic!("it is not read")).is_err());
+            repo.git(&["config", "--unset", &format!("filter.{name}.clean")]);
+            for off in [format!("filter={name}"), "filter".into(), "-filter".into(), "!filter".into()] {
+                repo.write(".gitattributes", format!("*.txt {off}\n"));
+                assert_eq!(head(&file), has("text\n"), "{off}: nothing runs");
+            }
+        }
     }
 
     // It may have come, or be set up, while the editor is open.

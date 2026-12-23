@@ -21,6 +21,8 @@ import { Search } from "./search.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
 const ASK_EVERY = 4000;
+/** So long after one reading ended, the next starts, however much changes: not for what the user does here. */
+const REST = 500;
 /** As wide as the widest of git's letters: the names under each other start at one place. */
 const LETTER = 22;
 /** As high as a row with buttons in it. */
@@ -134,8 +136,44 @@ export default class Ide extends View {
     });
     this.replacing = store.getState().ui.ide_replace_focus; // `replace_project`, each press counted
 
+    // files came or went, or git's own folder changed, as the core or the window saw it: that is not waited for
+    const touches = ({ ui }) => [ui.files_touched, ui.git_touched];
+    let touched = touches(store.getState());
+    /** What changed and is not read again yet: git's own folder too, or files alone. @type {{ git: boolean } | null} */
+    this.due = null;
+    this.rereading = false;
+    this.reread_at = 0; // when the last one ended
+    watch((state) => {
+      const [files, git] = touches(state);
+      if (files === touched[0] && git === touched[1]) return;
+      const moved = git !== touched[1];
+      touched = [files, git];
+      Promise.resolve().then(() => this.reread(moved));
+    });
+
     this.ask();
-    cx.timer.every(ASK_EVERY, () => this.ask());
+    // (and git's folder may be elsewhere, where nobody watches it: a worktree's is)
+    cx.timer.every(ASK_EVERY, () => this.reread(true));
+  }
+
+  /** Has what is shown read again, once for all that changed since. `git`: the branch too. */
+  reread(git) {
+    this.due = { git: git || this.due?.git === true };
+    const { tree } = this.explorer;
+    if (this.rereading) return;
+    const again = () => this.due && this.reread(this.due.git);
+    if (tree.reading) return void tree.reading.then(again);
+    const rest = Math.max(this.reread_at, tree.ended) + REST - Date.now();
+    this.resting?.cancel();
+    if (rest > 0) return void (this.resting = this.cx.timer.after(rest, again));
+    const { due } = this;
+    this.due = null;
+    this.rereading = true;
+    void this.ask(true, due.git).finally(() => {
+      this.rereading = false;
+      this.reread_at = Date.now();
+      again();
+    });
   }
 
   /**
@@ -163,19 +201,25 @@ export default class Ide extends View {
 
   // ---- git ----
 
-  /** Has git's word on the checkout read, while this shows it and no Changes tab streams it. `files`: its files too. */
-  async ask(files = true) {
+  /** Has what is shown read, while the drawer is open. `files`: its files too, and `branch`: how that stands. */
+  async ask(files = true, branch = files) {
+    const { ide_open, ide_tab } = store.getState().ui;
+    if (branch && ide_open) void this.branch.refresh();
+    const tree = files && ide_open && !["changes", "history", "search"].includes(String(ide_tab));
+    await Promise.all([tree && this.explorer.refresh(), this.askChanges()]);
+  }
+
+  /** Has git's word on the checkout read, while no Changes tab streams it. */
+  async askChanges() {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
-    if (files && ide_open) void this.branch.refresh();
-    if (files && ide_open && !["changes", "history", "search"].includes(String(ide_tab))) void this.explorer.refresh();
     // (Search and History need no more than the count in the tab's name)
     if (this.asking || !ide_open || !root || (["history", "search"].includes(String(ide_tab)) && this.listed.root === root) || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
     const { ok, data, error = "" } = await command({ type: "changes_list", path: root });
     this.asking = false;
-    if (this.at.value.root !== root) return void this.ask(false); // that was of the checkout before
+    if (this.at.value.root !== root) return void this.askChanges(); // that was of the checkout before
     const changed = ok ? data.files ?? [] : [];
     const listed = { root, top: ok ? data.root ?? "" : "", files: ok && data.loading && changed.length === 0 ? this.of(root) : changed, error: ok ? data.error ?? "" : error, loading: ok && data.loading === true };
     if (JSON.stringify(listed) !== JSON.stringify(this.listed)) {
@@ -183,7 +227,7 @@ export default class Ide extends View {
       this.cx.notify();
     }
     this.again?.cancel();
-    this.again = listed.loading ? this.cx.timer.after(400, () => void this.ask(false)) : undefined;
+    this.again = listed.loading ? this.cx.timer.after(400, () => void this.askChanges()) : undefined;
   }
 
   of(root) {
@@ -479,6 +523,7 @@ export default class Ide extends View {
     const go = (id, icon, tip, by) => IconButton.new(id, icon, tip).size("sm").variant("ghost").on_click(() => this.step(by));
     const commit = div().flex_none().w_full();
     commit.on_key_down((event, cx) => event.keystroke === "cmd-enter" && this.changeKey(event, cx));
+    commit.on_drop(() => {}); // a file that is dropped on the message is not opened
     return [
       ...(rows.length > 0
         ? [

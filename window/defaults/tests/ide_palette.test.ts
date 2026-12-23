@@ -2,7 +2,7 @@
 // what it is told. Every command they send is held to the core's own list as it is sent. The real runtime
 // loads them in `cargo test -p deckhand-shell -- check` and `deckhand check`.
 
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { applyViewDelta, applyViewFull, store } from "../lib/store.js";
@@ -30,7 +30,7 @@ const SINCE: Record<string, string[]> = {
 };
 
 /** The window's own (provider.rs), which are no commands of the core's. */
-const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"] };
+const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"], harness_install: ["item", "command"] };
 
 function assertCommand({ type, ...args }: any) {
   if (OWN[type]) return expect(Object.keys(args)).toEqual(OWN[type]);
@@ -182,8 +182,29 @@ function rowList(self: any) {
 }
 
 const timers = new Set<() => void>();
+/** When each of them is due, by the clock the panels read. */
+const dues = new Map<() => void, number>();
+let now = 0;
+const clock = Date.now;
+beforeAll(() => void (Date.now = () => now));
+afterAll(() => void (Date.now = clock));
+/** Lets the time go by: what is due in it runs then. */
+async function pass(ms: number) {
+  for (const until = now + ms; ; ) {
+    const [next] = [...timers].filter((run) => dues.get(run)! <= until).sort((a, b) => dues.get(a)! - dues.get(b)!);
+    now = next ? Math.max(now, dues.get(next)!) : until;
+    if (!next) return settle();
+    if (timers.delete(next)) next();
+    await settle();
+  }
+}
 /** What the view does again and again. */
 let ticks: (() => void)[] = [];
+/** The next time it does. */
+const poll = () => {
+  now += 4000;
+  for (const run of ticks) run();
+};
 /** How often it asked to be drawn. */
 let notified = 0;
 let copied = "";
@@ -207,6 +228,7 @@ const cx = {
         return void setImmediate(() => view === mine && run());
       }
       timers.add(run);
+      dues.set(run, now + ms);
       return { cancel: () => timers.delete(run) };
     },
   },
@@ -287,6 +309,7 @@ mock.module("deckhand", () => ({
   look,
   git: (request: any) => follow(gits, request),
   pickFolder: async () => chosen,
+  Surface: { new: (...args: any[]) => element("Surface", args) },
   watch,
   run: (id: string) => void ran.push(id),
   toast: (...args: any[]) => void toasts.push(args),
@@ -397,6 +420,7 @@ const start = (View: any, ui: any = {}, views: any = VIEWS) => {
 beforeEach(() => {
   sent.length = ran.length = toasts.length = 0;
   timers.clear();
+  now += 60_000;
   answers = {};
   board = [];
   stamps = () => null;
@@ -635,7 +659,7 @@ describe("the explorer's tree", () => {
     const waiting: ((said: any) => void)[] = [];
     answers.find_files = () => new Promise((done) => waiting.push(done));
     const reading = async (at: number) => (waiting[at]({ ok: true, data: { loading: true } }), settle());
-    const tick = async () => (ticks.forEach((run) => run()), settle());
+    const tick = async () => (poll(), settle());
     filter("a");
     await typed();
     await reading(0);
@@ -662,12 +686,79 @@ describe("the explorer's tree", () => {
     expect([timers.size, of("find_files").at(-1).root]).toEqual([0, "/work/site"]);
   });
 
+  test("files that changed are read again at once, and not while the drawer is shut", async () => {
+    await open();
+    for (const [n, ide_open, read] of [[1, true, true], [1, true, false], [2, false, false]] as const) {
+      sent.length = 0;
+      now += 4000;
+      setUi({ files_touched: n, ide_open });
+      await settle();
+      expect([n, of("list_dir").length > 0]).toEqual([n, read]);
+    }
+  });
+
+  // each `list_dir` has the core read a folder and ask git about it, on the one thread it does everything on
+  test("a storm of changes is a handful of readings, one at a time with a rest between them, and the last state shows", async () => {
+    await open();
+    const folders = Array.from({ length: 10 }, (_, i) => `d${i}`);
+    let [files, going, most] = [0, 0, 0];
+    const waves: { from: number; to: number }[] = [];
+    answers.list_dir = ({ path }) => {
+      if (going++ === 0) waves.push({ from: now, to: NaN });
+      most = Math.max(most, going);
+      const entries = path === REPO ? folders.map((name) => ({ name, kind: "dir" })) : [{ name: `f${files}`, kind: "file" }];
+      return new Promise((done) => cx.timer.after(200, () => (--going === 0 && (waves.at(-1)!.to = now), done({ ok: true, data: { path, hash: `${files}`, entries } }))));
+    };
+    for (const name of folders) view.explorer.tree.open.add(`${REPO}/${name}`);
+    view.explorer.asked("refresh");
+    await pass(4000);
+    waves.length = most = 0;
+    for (files = 1; files <= 2000; files++) {
+      if (files % 40 === 0) await pass(60); // 3 s of it
+      setUi({ files_touched: files });
+    }
+    const last = --files;
+    await pass(2000);
+    expect(waves.length).toBeGreaterThan(1);
+    expect([waves.length <= 6, most]).toEqual([true, 11]);
+    for (const [i, { from }] of waves.entries()) if (i > 0) expect(from - waves[i - 1].to).toBeGreaterThanOrEqual(500);
+    expect(listed().filter((name) => name === `f${last}`)).toHaveLength(10);
+  });
+
+  test("what the user asks for while a reading is under way is one more after it, without the rest", async () => {
+    await open();
+    const waiting: (() => void)[] = [];
+    answers.list_dir = ({ path }) => new Promise((done) => waiting.push(() => done({ ok: true, data: { path, hash: "", entries: [{ name: `n${waiting.length}`, kind: "file" }] } })));
+    sent.length = 0;
+    for (const _ of ["one", "two", "three"]) view.explorer.asked("refresh");
+    await settle();
+    expect(of("list_dir")).toHaveLength(1);
+    waiting[0]();
+    await settle();
+    expect(of("list_dir")).toHaveLength(2);
+    waiting[1]();
+    await settle();
+    expect([of("list_dir").length, listed()]).toEqual([2, ["n2"]]);
+  });
+
+  test("the branch is read again where git's own folder changed, not for every file", async () => {
+    await open();
+    const read = async (ui: any) => {
+      now += 4000;
+      gitLooks = [];
+      setUi(ui);
+      await settle();
+      return gitLooks.filter((one) => one.request.type === "git_state").length;
+    };
+    expect([await read({ files_touched: 1 }), await read({ git_touched: 1 })]).toEqual([0, 1]);
+  });
+
   test("what is found or listed again as it was draws nothing", async () => {
     const again = async () => {
       await settle();
       notified = 0;
       sent.length = 0;
-      ticks.forEach((run) => run());
+      poll();
       await settle();
       return [sent.map((one) => one.type).filter((type) => type !== "changes_list"), notified];
     };
@@ -706,7 +797,7 @@ describe("the explorer's tree", () => {
     answers.changes_list = () => ({ ok: true, data: { files: [], loading: true } });
     sent.length = 0;
     for (const _ of ["4s", "8s"]) {
-      ticks.forEach((run) => run());
+      poll();
       await settle();
       expect(timers.size).toBe(1);
     }
@@ -1112,7 +1203,7 @@ describe("a press is about the checkout it was made in", () => {
     await settle();
   };
   const go = async (root: string) => (setUi({ ide_root: root }), await settle(), tick(), await settle());
-  const tick = () => ticks.forEach((one) => one());
+  const tick = poll;
   const end = async (own: Look, said: any) => (own.say(said), own.say(null), settle());
 
   test("a late answer opens nothing over another one, and marks nothing there", async () => {
@@ -1557,11 +1648,11 @@ describe("the explorer's files", () => {
       await key("r", "shift-down");
       expect([cursor(), chosen()]).toEqual(["zoo.txt", ["README.md", "zoo.txt"]]);
       disk.make(`${REPO}/NEWS.md`);
-      ticks.forEach((tick) => tick());
+      poll();
       await settle();
       expect([listed().length, cursor(), chosen()]).toEqual([5, "zoo.txt", ["README.md", "zoo.txt"]]);
       disk.files.delete(`${REPO}/zoo.txt`);
-      ticks.forEach((tick) => tick());
+      poll();
       await settle();
       expect([cursor(), chosen()]).toEqual(["README.md", ["README.md"]]);
     });
@@ -1817,7 +1908,7 @@ describe("the explorer's files", () => {
         for (const [answer, go] of Object.entries(say)) {
           await open([]);
           for (const [path, text] of [["docs/a.rs", "old"], ["a.rs", "new"], ["b.rs", "b"]]) disk.make(`${REPO}/${path}`, false, text);
-          ticks.forEach((tick) => tick());
+          poll();
           await settle();
           const before = disk.shot();
           await drop([`${REPO}/a.rs`, `${REPO}/b.rs`], "docs", copy);
@@ -1853,7 +1944,7 @@ describe("the explorer's files", () => {
         for (const come of [[], ["a.rs"]]) {
           await open([]);
           for (const [path, text] of [["docs/a.rs", "old a"], ["docs/b.rs", "old b"], ["a.rs", "new a"], ["b.rs", "new b"]]) disk.make(`${REPO}/${path}`, false, text);
-          ticks.forEach((tick) => tick());
+          poll();
           await settle();
           const before = disk.shot();
           const { rename_path: rename, fs_copy: copies, delete_path: trash } = answers;
@@ -2441,6 +2532,14 @@ describe("the changes", () => {
     expect(titles()).toEqual(["No changes to show"]);
     expect(toasts).toEqual([]);
   });
+});
+
+test("a file that is dropped on the commit message is taken for nothing, so the window does not open it", async () => {
+  start(Ide, { ide_open: true, ide_tab: "changes" });
+  await settle();
+  const box = draw().find((one) => one.component === "div" && all({ drawn: one }).some((inside) => inside.component === "TextArea") && last(one, "on_drop"))!;
+  last(box, "on_drop")({ paths: ["/tmp/a.txt"] }, cx);
+  expect(toasts).toEqual([]);
 });
 
 describe("the search", () => {
@@ -3371,42 +3470,30 @@ describe("the overlays", () => {
   describe("the welcome", () => {
     const EMPTY = { ...VIEWS, ...NOTHING, desk: { left_tab: "sessions" }, workspaces: { items: [], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/work/gone", missing: true }] } };
 
-    test("shows only when the core has spoken, there is no project, and it was not dismissed", async () => {
-      const cases: [string, any, any, string[]][] = [
-        ["no word yet", null, {}, []],
-        ["no project", EMPTY, {}, ["welcome"]],
-        ["the Chats folder alone", { ...EMPTY, workspaces: { items: [{ id: 3, group: "chats", machine: 0 }] } }, {}, ["welcome"]],
-        ["dismissed", EMPTY, { welcome_dismissed: true }, []],
-        ["a project", VIEWS, {}, []],
-      ];
-      for (const [name, views, fields, shown] of cases) {
-        store.setState({ workspaces: { items: [] } } as any); // an empty list says nothing before the core has
-        await open(fields, views);
-        expect([name, opened()]).toEqual([name, shown]);
+    /** What was sent that does something: it reads what the core would install, too. */
+    const told = () => sent.filter(({ type }) => type !== "get_state");
+
+    test("the core opens it, whatever there is or is not on the desk", async () => {
+      for (const views of [EMPTY, VIEWS]) {
+        await open({}, views);
+        expect(opened()).toEqual([]);
+        await open({ welcome_open: true }, views);
+        expect(opened()).toEqual(["welcome"]);
       }
     });
 
-    test("Set up Deckhand… opens it again, whatever there is by now, and the core hears that it closed", async () => {
-      await open({ welcome_dismissed: true }, { ...VIEWS, desk: { left_tab: "sessions" } });
-      for (const _ of [1, 2]) {
+    test("the core hears that it closed, wherever its focus is by then: it opens it by itself no more", async () => {
+      await open({}, { ...VIEWS, desk: { left_tab: "sessions" } });
+      for (const focus_widget of ["setup", ""]) {
         sent.length = 0;
-        show({ navigation: { focus_widget: "setup" } });
+        show({ navigation: { focus_widget } });
         setUi({ welcome_open: true });
         await settle();
         expect(opened()).toEqual(["welcome"]);
-        press("welcome-dismiss");
+        view.layers.welcome.close();
         await settle();
-        expect([opened(), ui(), sent]).toEqual([[], { welcome_dismissed: true }, [{ type: "setup_sheet", open: false }]]);
+        expect([opened(), ui(), told()]).toEqual([[], {}, [{ type: "setup_sheet", open: false }]]);
         show({ navigation: { focus_widget: "" } });
-      }
-    });
-
-    test("dismissing it, or going to the gallery, is for good", async () => {
-      for (const [id, fields] of [["welcome-dismiss", { welcome_dismissed: true }], ["welcome-gallery", { welcome_dismissed: true, kit_gallery: true }]] as const) {
-        await open({}, EMPTY);
-        press(id);
-        await settle();
-        expect([id, opened(), ui()]).toEqual([id, [], fields]);
       }
     });
 
@@ -3414,19 +3501,19 @@ describe("the overlays", () => {
       for (const add of [() => last(row("Add site"), "on_click")({}, cx), () => (view.welcomeFolder.set_value("/work/site"), last(named("FormModal", layer("welcome"))[0], "on_submit")(cx))]) {
         sent.length = 0;
         answers.add_project = () => ({ ok: true, created_id: 5 });
-        await open({}, EMPTY);
+        await open({ welcome_open: true }, EMPTY);
         expect(row("Add gone")).toBeUndefined();
         add();
         await settle();
-        expect([sent, opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }], []]);
+        expect([told(), opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }, { type: "setup_sheet", open: false }], []]);
       }
-      await open({}, EMPTY);
+      await open({ welcome_open: true }, EMPTY);
       chosen = "/work/site";
       press("welcome-browse");
       await settle();
       press("welcome-open");
       await settle();
-      expect(sent.at(-1)).toEqual({ type: "open_workspace", path: "/work/site" });
+      expect(sent.at(-2)).toEqual({ type: "open_workspace", path: "/work/site" });
     });
   });
 });

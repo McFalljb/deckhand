@@ -24,12 +24,13 @@ use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
-use deckhand_wire::commands::WindowCommand;
+use deckhand_wire::commands::{Harness, WindowCommand};
 use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
 use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
 use deckhand_wire::result::{CommandResult, WireResult};
+use deckhand_wire::watcher::Moved;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
@@ -193,6 +194,11 @@ enum ConnectionState {
     Detached(String),
 }
 
+/// What Deckhand did to several files is read again once.
+const OURS_FOR: Duration = Duration::from_millis(50);
+/// Others are done with the files when nothing moved for this long. (The watcher says it every 50 ms.)
+const OTHERS_FOR: Duration = Duration::from_millis(150);
+
 /// `deckhand [--claude] DIR` (src/main.odin's init_separate and launch_start): DIR's project, then
 /// one new session in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -338,12 +344,18 @@ pub struct DeckhandApp {
     search_steps: u64,
     /// how often something was asked of git in the IDE panel
     git_asks: u64,
+    /// the core's first state is still to come, and with it whether this is the first run
+    first_state: bool,
+    /// how often a comment's marker on a page was clicked
+    comment_asks: u64,
     /// where the file is whose commits are asked for
     placing: Option<(u64, Task<()>)>,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
     closing_cmds: HashMap<String, u64>,
+    /// the sessions the user starts, by the command's message id: with which agent
+    starting: HashMap<String, Harness>,
     /// the commands the core still works on: their message ids by its own numbers
     running: HashMap<u64, String>,
     launch: Launch,
@@ -378,6 +390,13 @@ pub struct DeckhandApp {
     menus: bool,
     /// the project's on screen, as they were looked up last
     files: ProjectFiles,
+    /// How often files of this Mac came or went, and how often git's own folder changed: `ui.files_touched` and
+    /// `ui.git_touched`, at which the IDE panel reads them again.
+    touched: [u64; 2],
+    /// what moved and is not said yet
+    moved: Moved,
+    /// says it; and whether that is for what was done in Deckhand
+    moved_soon: Option<(bool, gpui_kit::Task<()>)>,
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
     /// How often the Explorer was asked for something, so that the same again is another.
@@ -518,6 +537,15 @@ impl WindowHost for Asks<'_, '_> {
         }
     }
 
+    fn files_deleted(&mut self, _under: &str) {
+        self.app.files_moved(Moved { files: true, git: false }, true, self.cx);
+    }
+
+    /// `git_done`: the core did what the user asked of git there. (That one's folder may be watched by nobody.)
+    fn path_changed(&mut self, _path: &str, git_done: bool) {
+        self.app.files_moved(Moved { files: true, git: git_done }, true, self.cx);
+    }
+
     fn sound(&mut self, name: &str) {
         self.app.machine.sound(name);
     }
@@ -574,6 +602,11 @@ impl DeckhandApp {
                     let labels = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
                     let _ = this.layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx));
                 }
+                ShellEvent::Dropped(paths) => {
+                    for path in paths {
+                        this.command(&json!({ "type": "open_workspace", "path": path.to_string_lossy() }), After::Nothing, cx);
+                    }
+                }
                 ShellEvent::UiChanged => {
                     let open = this.job_form(cx).dialog;
                     this.link.set_facts(|f| f.job_sheet_open = open);
@@ -596,6 +629,7 @@ impl DeckhandApp {
                 search_steps: 0,
                 sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
+                starting: HashMap::new(),
                 running: HashMap::new(),
                 launch,
                 link,
@@ -618,8 +652,16 @@ impl DeckhandApp {
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
+                touched: [0; 2],
+                moved: Moved::default(),
+                moved_soon: None,
                 explorer_asks: 0,
                 git_asks: 0,
+                first_state: {
+                    let env = Env::process(TEST_HOOKS);
+                    !env.autotest() || env.hook(Hook::FirstRun) == "1"
+                },
+                comment_asks: 0,
                 placing: None,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
@@ -688,10 +730,15 @@ impl DeckhandApp {
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
+            SurfacesEvent::Moved(moved) => this.files_moved(*moved, false, cx),
+            SurfacesEvent::Install(run) => this.set_ui("harness_run", run.as_ui(), cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
-            // it is edited in the session's list, which the focus on its tab brings up
-            SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
+            // it is edited in the session's list (work/notices.js), which goes to its tab first
+            SurfacesEvent::EditComment { tab_id, comment_id } => {
+                this.comment_asks += 1;
+                this.set_ui("comment_ask", json!({ "tab_id": tab_id, "comment_id": comment_id, "n": this.comment_asks }), cx);
+            }
         })
         .detach();
         let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));
@@ -730,6 +777,30 @@ impl DeckhandApp {
 
     fn set_ui(&self, field: &str, value: Value, cx: &mut Context<Self>) {
         self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(field.into(), value)]), cx));
+    }
+
+    /// Files of this Mac moved: what the window read itself is read again, once for many. `ours`: it was done in
+    /// Deckhand and shows at once. What others do is said when they are done: a build or a checkout makes
+    /// thousands of files.
+    fn files_moved(&mut self, moved: Moved, ours: bool, cx: &mut Context<Self>) {
+        self.moved |= moved;
+        if matches!(self.moved_soon, Some((true, _))) {
+            return;
+        }
+        let soon = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(if ours { OURS_FOR } else { OTHERS_FOR }).await;
+            drop(this.update(cx, |this, cx| {
+                this.moved_soon = None;
+                let Moved { files, git } = std::mem::take(&mut this.moved);
+                for (name, moved, times) in [("files_touched", files, 0), ("git_touched", git, 1)] {
+                    if moved {
+                        this.touched[times] += 1;
+                        this.set_ui(name, this.touched[times].into(), cx);
+                    }
+                }
+            }));
+        });
+        self.moved_soon = Some((ours, soon));
     }
 
     /// From now on the core's requests reach this Mac; `quiet`: for a scene script, which only hears of them.
@@ -851,6 +922,19 @@ impl DeckhandApp {
                 self.closing_cmds.insert(id.to_string(), tab);
             }
             surfaces.update(cx, |s, _| s.closing(tab));
+        }
+    }
+
+    /// The user starts a session, if this is that: its agent is the next one's default, once it is there.
+    pub fn note_start(&mut self, id: Option<&str>, by: &deckhand_shell::Origin, command: &Value) {
+        let harness = match command["type"].as_str() {
+            Some("new_chat") => Some(Harness::Pi),
+            // (none said: Claude Code)
+            Some("new_claude_session") => Harness::from_wire_name(command["harness"].as_str().unwrap_or("claude")),
+            _ => return,
+        };
+        if let (Some(id), Some(harness), false) = (id, harness, matches!(by, deckhand_shell::Origin::Mod(_))) {
+            self.starting.insert(id.into(), harness);
         }
     }
 
@@ -980,6 +1064,7 @@ impl DeckhandApp {
                     }
                     let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
                     self.note_close(id.as_deref(), &origin, &command, cx);
+                    self.note_start(id.as_deref(), &origin, &command);
                 }
             },
             Does::Replace => {
@@ -1635,6 +1720,7 @@ impl DeckhandApp {
         }
         self.sent.clear();
         self.closing_cmds.clear();
+        self.starting.clear();
         self.running.clear();
         // whose the prompts said they are stays so: no result says it any more
         for parked in std::mem::take(&mut self.parked) {
@@ -1809,6 +1895,16 @@ impl DeckhandApp {
         }
     }
 
+    /// Set up Deckhand opens by itself while there is no main folder, until it was done or closed once
+    /// (the core's `setup_due`). The core opens it, and so knows of it.
+    fn set_up_first(&mut self, settings: &Value) {
+        if !self.first_state || !settings.is_object() {
+            return;
+        }
+        let due = settings["home_dir"].as_str().unwrap_or_default().is_empty() && settings["setup_seen"] != true;
+        self.first_state = due && self.send_command(&json!({ "type": "setup_sheet", "open": true })).is_none();
+    }
+
     /// state.full, state.delta: the confirmations with their tokens and what a mod asks, which no view has.
     fn on_state(&mut self, full: bool, text: &str, cx: &mut Context<Self>) {
         #[derive(Default, serde::Deserialize)]
@@ -1824,6 +1920,7 @@ impl DeckhandApp {
             confirmations: Option<Option<Confirmations>>,
             #[serde(deserialize_with = "there")]
             mods: Option<Option<Mods>>,
+            settings: Value,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -1842,9 +1939,12 @@ impl DeckhandApp {
         if !full && ![r#""confirmations""#, r#""mods""#].iter().any(|name| text.contains(name)) {
             return; // most deltas: not read twice
         }
-        let Sections { confirmations, mods } = match serde_json::from_str::<Msg>(text) {
+        let Sections { confirmations, mods, .. } = match serde_json::from_str::<Msg>(text) {
             // (a full has every section there is)
-            Ok(Msg { state, .. }) if full => Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()) },
+            Ok(Msg { state, .. }) if full => {
+                self.set_up_first(&state.settings["settings"]);
+                Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()), ..Default::default() }
+            }
             Ok(msg) => msg.sections,
             Err(why) => return eprintln!("Deckhand: what the core asks cannot be read: {why}"),
         };
@@ -1895,6 +1995,10 @@ impl DeckhandApp {
             && let Some(surfaces) = &self.surfaces
         {
             surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        }
+        // (another machine has an agent of its own used last)
+        if let Some(harness) = self.starting.remove(id).filter(|_| result.ok && result.machine.is_empty()) {
+            self.link.send(&out::window_command("", &WindowCommand::SetLastHarness { harness }, true));
         }
         self.note_asker(id, result, cx);
         if let Some(request) = host::script_request(id) {
@@ -3869,9 +3973,10 @@ mod link_tests {
         link.sent();
         for op in WindowOp::ALL.iter().filter(|op| !matches!(op, WindowOp::Quit | WindowOp::ViewedFrom)) {
             hear(&mut cx, &view, &[&json!({"type": "window.request", "id": "q1", "request": {"op": op.wire_name(), "text": "https://example.test"}}).to_string()]);
-            let sent = link.sent();
+            // (what a request opens may have a question of its own for the core: Setup does)
+            let sent: Vec<Value> = link.sent().into_iter().filter(|m| m["type"] == "window.reply").collect();
             assert_eq!(sent.len(), 1, "{}: one reply: {sent:?}", op.wire_name());
-            assert_eq!((&sent[0]["type"], &sent[0]["id"]), (&json!("window.reply"), &json!("q1")));
+            assert_eq!(sent[0]["id"], "q1");
             let does = *op == WindowOp::OpenUrl || cfg!(target_os = "macos") && *op == WindowOp::ClipboardSecret;
             assert_eq!(sent[0]["reply"]["ok"], does, "{}", op.wire_name());
         }
@@ -4896,6 +5001,142 @@ mod link_tests {
             assert_eq!(now(&mut cx, 0, "sessions", "/p"), (true, false), "after {page}");
         }
         assert!(commands(&link.sent()).iter().all(|c| c["type"] != "set_layout"));
+    }
+
+    // Setup's Install: the core's command goes back to the core as the window's, from Deckhand's own panel alone.
+    #[test]
+    fn only_deckhands_own_panel_has_an_agent_installed() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut ask = |origin: Of, command: Value| {
+            cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            let sent = link.sent();
+            (sent[0]["type"].clone(), sent[0]["command"].clone())
+        };
+        let install = json!({ "type": "harness_install", "item": "claude", "command": "claude update" });
+        assert_eq!(ask(Of::Bundled, install.clone()), (json!("window.command"), json!({ "harness_install": { "item": "claude", "command": "claude update", "dismiss": false } })));
+        let close = json!({ "type": "harness_install", "item": "", "dismiss": true });
+        assert_eq!(ask(Of::Bundled, close), (json!("window.command"), json!({ "harness_install": { "item": "", "command": "", "dismiss": true } })));
+        for origin in [Of::UserOverride, Of::Mod("tidy".into())] {
+            assert_eq!(ask(origin, install.clone()), (json!("command"), install.clone()), "the core knows no such command of a script");
+        }
+    }
+
+    // The core takes it from the window alone: a panel's word for it is sent as the window's.
+    #[test]
+    fn a_warning_that_is_dismissed_is_dismissed_in_the_core() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut dismiss = |id: u64, origin: Of| {
+            cx.update(|cx| host.send(id, Request::Ui { origin, command: json!({ "type": "claude_status_dismiss", "tab_id": 70 }) }, cx));
+            link.sent()
+        };
+        let sent = dismiss(9, Of::Bundled);
+        assert_eq!((sent.len(), &sent[0]["type"], &sent[0]["command"]), (1, &json!("window.command"), &json!({ "claude_status_dismiss": { "tab_id": 70 } })));
+        assert_eq!(sent[0]["id"], "script:9", "its result is the script's");
+        assert_eq!(dismiss(10, Of::Mod("tidy".into()))[0]["type"], "command", "a mod's goes as anybody's, and the core refuses it");
+    }
+
+    #[test]
+    fn files_that_moved_are_read_again_once_for_many_and_at_once_for_deckhands_own() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let _link = AppLink::connect(&mut cx, &view);
+        let touched = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| ["files_touched", "git_touched"].map(|name| v.shell.read(cx).state()["ui"][name].as_u64().unwrap_or_default()));
+        let pass = |cx: &mut HeadlessAppContext, time: Duration| {
+            cx.advance_clock(time);
+            cx.run_until_parked();
+        };
+        let others = |cx: &mut HeadlessAppContext, files, git| cx.update(|cx| view.update(cx, |v, cx| v.files_moved(Moved { files, git }, false, cx)));
+        let ask = |op: &str, count: u64| json!({ "type": "window.request", "id": "q", "request": { "op": op, "path": "/p/a.txt", "count": count } }).to_string();
+
+        let own = [ask("path_changed", 0), ask("path_changed", 0), ask("files_deleted", 0)];
+        hear(&mut cx, &view, &own.each_ref().map(|text| &**text));
+        assert_eq!(touched(&cx), [0, 0]);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [1, 0]);
+        hear(&mut cx, &view, &[&ask("path_changed", 1)]);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [2, 1], "the core did something of git");
+
+        // a build: it is said when it is done
+        for _ in 0..60 {
+            others(&mut cx, true, false);
+            pass(&mut cx, Duration::from_millis(50));
+        }
+        assert_eq!(touched(&cx), [2, 1]);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [3, 1]);
+        others(&mut cx, false, true);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [3, 2]);
+
+        // the user's own does not wait for the others
+        others(&mut cx, true, false);
+        hear(&mut cx, &view, &[&ask("path_changed", 0)]);
+        others(&mut cx, false, true);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [4, 3]);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [4, 3], "and nothing is said twice");
+    }
+
+    // The core's own rule (`setup_due`, src/core/folders.odin), asked once in the window's life.
+    #[test]
+    fn set_up_opens_by_itself_only_without_a_main_folder_and_until_it_was_seen() {
+        for (home, seen, due) in [("", false, true), ("", true, false), ("/n", false, false), ("/n", true, false)] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            let link = AppLink::connect(&mut cx, &view);
+            link.sent();
+            let state = json!({ "type": "state.full", "state": { "settings": { "settings": { "home_dir": home, "setup_seen": seen } } } }).to_string();
+            hear(&mut cx, &view, &[&state]);
+            let asked = if due { vec![json!({ "type": "setup_sheet", "open": true })] } else { vec![] };
+            assert_eq!(commands(&link.sent()), asked, "{home:?} {seen}");
+            hear(&mut cx, &view, &[&state]);
+            assert!(commands(&link.sent()).is_empty(), "once");
+        }
+    }
+
+    // The rule of the window before this one: a session that started, by the user, on this Mac.
+    #[test]
+    fn the_agent_of_the_last_session_the_user_started_is_the_next_ones_default() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut told = |origin: Of, command: Value, results: &[Value]| {
+            link.sent();
+            cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            cx.update(|cx| view.update(cx, |_, _| {})); // the end of the turn, before any answer
+            let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+            let mut said = Vec::new();
+            for result in results {
+                hear(&mut cx, &view, &[&json!({ "type": "result", "id": id, "result": result }).to_string()]);
+                said.extend(link.sent().into_iter().filter(|m| m["type"] == "window.command").map(|m| m["command"].clone()));
+            }
+            said
+        };
+        let (new, ok) = (|more: Value| json!({ "type": "new_claude_session", "project_id": 3, "harness": more }), [json!({ "ok": true, "created_id": 7 })]);
+        let last = |harness: &str| vec![json!({ "set_last_harness": { "harness": harness } })];
+        assert_eq!(told(Of::Bundled, new("codex".into()), &ok), last("codex"));
+        assert_eq!(told(Of::UserOverride, json!({ "type": "new_claude_session", "project_id": 3 }), &ok), last("claude"));
+        assert_eq!(told(Of::Bundled, json!({ "type": "new_chat", "project_id": 3 }), &ok), last("pi"));
+        let none = Vec::<Value>::new();
+        assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": false, "error": "no" })]), none, "it did not start");
+        assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": true, "machine": "studio" })]), none, "on another machine");
+        assert_eq!(told(Of::Bundled, new("of a newer core".into()), &ok), none);
+        for other in [
+            json!({ "type": "new_claude_tab", "session": 7, "harness": "codex" }),
+            json!({ "type": "claude_resume", "claude_session_id": "a" }),
+            json!({ "type": "worktree_session", "project_id": 3 }),
+        ] {
+            assert_eq!(told(Of::Bundled, other.clone(), &ok), none, "{other}");
+        }
     }
 
     // Until the core's first answer; one that takes its time has its result later.

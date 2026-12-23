@@ -11,6 +11,7 @@ use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
 use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
+use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
@@ -90,12 +91,21 @@ impl Host {
     pub fn forward(&self, id: u64, origin: Origin, command: &Value, cx: &mut App) {
         let message = format!("{ID_PREFIX}{id}");
         let app = self.app.borrow().clone();
-        if !self.link.send(&out::command(&message, &command.to_string(), true, "")) {
+        let said = match as_the_windows(&origin, command) {
+            Some(own) => out::window_command(&message, &own, true),
+            None => out::command(&message, &command.to_string(), true, ""),
+        };
+        if !self.link.send(&said) {
             return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, NOT_CONNECTED))));
         }
         self.asks(&message, origin.clone(), command);
         let command = command.clone();
-        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(Some(&message), &origin, &command, cx))));
+        cx.defer(move |cx| {
+            drop(app.update(cx, |app, cx| {
+                app.note_close(Some(&message), &origin, &command, cx);
+                app.note_start(Some(&message), &origin, &command);
+            }))
+        });
     }
 
     /// A rename, once no unsaved text is in its way ([`rename`]). `save`: once that is saved.
@@ -159,6 +169,20 @@ pub(crate) fn refusal(command: &Value) -> Option<String> {
     }
     let token = ["confirm", "confirm_token"].into_iter().find(|key| command.get(key).is_some())?;
     Some(format!("a script may not send `{token}`: the user confirms in Deckhand's own prompt"))
+}
+
+/// What a panel may ask that the core takes from the window alone: it is sent as the window's own.
+/// Never for a mod, which the core refuses.
+fn as_the_windows(origin: &Origin, command: &Value) -> Option<WindowCommand> {
+    match command["type"].as_str().filter(|_| !matches!(origin, Origin::Mod(_)))? {
+        "claude_status_dismiss" => Some(WindowCommand::ClaudeStatusDismiss { tab_id: command["tab_id"].as_u64()? }),
+        // Setup's own press (`by_hand`). The core runs it only when its list says the same of the same item.
+        "harness_install" if *origin == Origin::Bundled => {
+            let text = |key: &str| command[key].as_str().unwrap_or_default().to_owned();
+            Some(WindowCommand::HarnessInstall { item: text("item"), command: text("command"), dismiss: command["dismiss"] == true })
+        }
+        _ => None,
+    }
 }
 
 /// A result as the script that asked gets it: that the user is asked, never the token of the answer.

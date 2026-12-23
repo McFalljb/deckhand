@@ -261,6 +261,8 @@ export default class KitGallery extends View {
 
     // overlays
     this.modal = OverlayState.new("modal");
+    this.working = OverlayState.new("modal");
+    this.works = false; // what holds that one
     this.jobName = InputState.new("Name the job", JOB.name);
     this.jobSchedule = SelectState.new(...SCHEDULES, JOB.schedule);
     this.jobPrompt = TextAreaState.new("What should it do?", JOB.prompt);
@@ -456,6 +458,7 @@ export default class KitGallery extends View {
     return specimen(
       "Overlays",
       Button.new("dialog-modal").label("Modal").on_click((_, cx) => this.open(cx, this.modal)),
+      Button.new("dialog-held").label("Held modal").on_click((_, cx) => ((this.works = true), this.open(cx, this.working))),
       Button.new("dialog-sheet").label("Sheet").on_click((_, cx) => this.open(cx, this.sheet)),
       Button.new("dialog-confirm").label("Confirm").on_click((_, cx) => this.open(cx, this.confirm)),
       Button.new("dialog-palette").label("Palette").on_click(() => this.palette.open()),
@@ -716,6 +719,14 @@ export default class KitGallery extends View {
         .child(field("Name", Input.new(this.jobName).label("Name").size("lg").invalid(nameless), "What the job is called in the sidebar.", nameless ? "A job needs a name." : ""))
         .child(field("Schedule", Select.new(this.jobSchedule).label("Schedule").size("lg").on_change((_, cx) => this.jobChanged(cx)), "In this Mac's time zone."))
         .child(field("Prompt", TextArea.new(this.jobPrompt).label("Prompt").height(96), "What the agent is told at the start of every run.")),
+      FormModal.new(this.working, "Update the agent")
+        .description("While it is held, Escape, ×, Cancel and a click outside do nothing.")
+        .held(this.works)
+        .submit_label("Done")
+        .submit_disabled(this.works)
+        .on_submit(() => this.working.commit())
+        .child(Text.new(this.works ? "The update is running. This stays open until it ends." : "The update ended. Every way out is there again.").wrap())
+        .child(Button.new("held-end").label("End the update").disabled(!this.works).on_click((_, cx) => this.set(cx, { works: false }))),
       FormSheet.new(this.sheet, "Session defaults")
         .description("What a new session starts with.")
         .submit_label("Save defaults")

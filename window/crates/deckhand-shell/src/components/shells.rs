@@ -33,6 +33,7 @@ fn form_methods() -> Vec<MethodDescriptor> {
         method("width", "Its width in pixels.", vec![number("pixels")]),
         method("height", "Explicit height in pixels. A sheet is always as tall as the window.", vec![number("pixels")]),
         switch("frameless", "Edge-to-edge modal without the default header, padding or Cancel/Submit footer."),
+        switch("held", "The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is then for what has the keyboard, such as a terminal."),
         handler("on_submit", "(cx: Context) => void", "Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`."),
         handler("on_close", "(committed: boolean, cx: Context) => void", "Runs when it closes: `true` after `state.commit()`, `false` when the user left it."),
     ]
@@ -48,8 +49,12 @@ macro_rules! form {
             let open = *slot.open.borrow();
             let children = built.request.take_children()?;
             let Some(id) = open else { return built.finish(div().absolute()) };
-            let mut this =
-                $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).frameless(built.on("frameless")).children(children);
+            let mut this = $form::new(&slot.overlays, id, built.arg_text(1))
+                .submit_disabled(built.on("submit_disabled"))
+                .submitting(built.on("submitting"))
+                .frameless(built.on("frameless"))
+                .held(built.on("held"))
+                .children(children);
             if let Some(text) = built.text("description") {
                 this = this.description(text);
             }
@@ -409,11 +414,19 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "DropArea",
             "Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.",
             vec![text("id")],
-            vec![files_dropped()],
+            vec![
+                files_dropped(),
+                handler("on_outside", "(folders: string[], files: string[], cx: Context) => void", "Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it."),
+            ],
             |mut built| {
-                let dropped = built.handler("on_drop")?;
+                let (dropped, outside) = (built.handler("on_drop")?, built.handler("on_outside")?);
+                if dropped.is_some() && outside.is_some() {
+                    // (both would take the same files, which ends the program)
+                    return built.finish(div().child("DropArea takes on_drop or on_outside, not both"));
+                }
                 let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
                 let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint, |_| true);
+                let over = takes_from_outside(over, outside, tint);
                 let children = built.request.take_children()?;
                 built.finish(div().relative().size_full().children(children).child(over))
             },

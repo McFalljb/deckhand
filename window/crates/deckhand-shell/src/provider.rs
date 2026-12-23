@@ -36,6 +36,8 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 /// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
 /// ([`crate::HostApi::send`] gets it as any other).
 pub const REVIEW_MOD: &str = "review_mod";
+/// The other command that only the user's own press may send: it runs what installs an agent.
+const HARNESS_INSTALL: &str = "harness_install";
 /// `command({type: "save_and_rename", from, to})`: a `rename_path` for which the window first saves what has
 /// unsaved text there. The answer to one it refused for that.
 pub const SAVE_AND_RENAME: &str = "save_and_rename";
@@ -354,9 +356,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.async_function("command", move |args| {
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
-        // the window's own, not the core's: one puts a prompt over everything, the other writes files
-        if let Some(own) = [REVIEW_MOD, SAVE_AND_RENAME].into_iter().find(|own| command["type"] == *own) {
-            by_hand(own)?;
+        // what installs an agent, and the window's own: one puts a prompt over everything, the other writes files
+        if let Some(kind) = [REVIEW_MOD, SAVE_AND_RENAME, HARNESS_INSTALL].into_iter().find(|kind| command["type"] == *kind) {
+            by_hand(kind)?;
         }
         to.send(request)
     });

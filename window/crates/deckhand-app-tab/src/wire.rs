@@ -149,6 +149,14 @@ fn capped(s: &str, max: usize) -> String {
     if s.len() <= max { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(max)]) }
 }
 
+impl AppBox {
+    /// What a comment on it names (app_comment_what, src/core/comments.odin).
+    pub fn what(&self) -> String {
+        let [x, y, w, h] = self.rect.map(|v| v as i64);
+        format!("box {:?} ({:?}) at {x},{y} {w}×{h}", self.label, self.id)
+    }
+}
+
 /// `{"boxes":[{id, label?, rect}]}`; entries without an id or a rect are left out. None: no list.
 pub fn boxes(text: &str) -> Option<Vec<AppBox>> {
     let message: Value = serde_json::from_str(text).ok()?;

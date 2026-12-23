@@ -135,8 +135,10 @@ const COMMANDS = new Map([...HOST.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map
 const ACTIONS = new Set([...HOST.slice(HOST.indexOf("type ActionId")).split(";")[0].matchAll(/"(\w+)"/g)].map(([, id]) => id));
 /** What the core's parser takes and its list does not say (`harness_ct`, src/core/claude.odin). */
 const UNLISTED: Record<string, string[]> = { new_claude_tab: ["harness"], focus_session: ["reopen"] };
+/** What the window sends to the core as its own when a panel asks it (`as_the_windows`, window/src/host.rs). */
+const WINDOWS = { claude_status_dismiss: ["tab_id"] };
 /** The commands the panel sends that are newer than that list, with their fields: the core's table has them, for the user here. */
-const SINCE = { peer_approve: ["mail_id"], peer_drop: ["mail_id"], peer_set_mute: ["tab_id", "muted"] };
+const SINCE = { ...WINDOWS, peer_approve: ["mail_id"], peer_drop: ["mail_id"], peer_set_mute: ["tab_id", "muted"] };
 const TABLE = readFileSync(`${ROOT}../../src/core/command_table.odin`, "utf8").split("\n");
 for (const [type, fields] of Object.entries(SINCE)) COMMANDS.set(type, fields.map((name) => ({ name, optional: false })));
 
@@ -281,7 +283,7 @@ describe("the panel's files", () => {
     expect(faults({ type: "close_tab", tab: 1 })).toEqual(["close_tab without tab_id", "close_tab with tab: 1"]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const row = TABLE.find((line) => line.includes(`type = "${type}"`))!;
-      expect([type, row.includes("who = .User_Here"), fields.every((name) => row.match(/args = "(.*?)"/)![1].includes(name))]).toEqual([type, true, true]);
+      expect([type, row.includes(type in WINDOWS ? "who = .Internal" : "who = .User_Here"), fields.every((name) => row.match(/args = "(.*?)"/)![1].includes(name))]).toEqual([type, true, true]);
     }
   });
 });
@@ -1224,7 +1226,7 @@ describe("the notices", () => {
     }
   });
 
-  test("a warning is dismissed here until it says something else, and the core is told nothing", async () => {
+  test("a warning is dismissed in the core, which says it no more", async () => {
     putTab(70, { harness_warnings: ["Hooks missing"], update_command: "claude update", hooks_silent: true });
     let copied = "";
     last(button("warning-copy"), "on_click")({}, { ...cx, write_to_clipboard: (text: string) => void (copied = text) });
@@ -1232,10 +1234,8 @@ describe("the notices", () => {
     await press("warning-settings");
     expect(took()).toEqual([{ type: "set_focus", widget: "settings:claude_status" }]);
     await press("warning-dismiss");
-    expect([says("Hooks missing"), took()]).toEqual([false, []]);
-    putTab(70, { harness_warnings: ["Too old"] });
-    expect(says("Too old")).toBe(true);
-    putTab(70, { kind: "pi" }); // pi's goes when it is put right
+    expect(took()).toEqual([{ type: "claude_status_dismiss", tab_id: 70 }]);
+    putTab(70, { harness_warnings: ["Too old"], kind: "pi" }); // pi's goes when it is put right
     expect([says("Too old"), has("warning-dismiss")]).toEqual([true, false]);
   });
 
@@ -1251,6 +1251,26 @@ describe("the notices", () => {
     beforeEach(() => {
       putTabs({ pending_comments: 2, session_comments: [{ id: 5, text: "Review layout", resolved: false }] });
       putTab(70, { comment_list: [{ id: 6, text: "Rename it", file: "a.ts", line: 3, resolved: false }, { id: 8, text: "hidden", resolved: false, redacted: true }] });
+    });
+
+    test("a click on a page's marker goes to its tab and opens that comment", async () => {
+      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 } });
+      await settle();
+      expect(took()).toEqual([{ type: "focus_tab", tab_id: 70 }]);
+      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Rename it"]);
+      // the same again leaves what is typed; anything else of `ui` asks for nothing
+      work.notices.text.set_value("Rename it to site");
+      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 }, ide_open: true });
+      await settle();
+      expect(took()).toEqual([]);
+      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 2 } });
+      await settle();
+      expect([took().length, work.notices.text.value()]).toEqual([1, "Rename it to site"]);
+      // one whose words are not all here is not opened
+      await press("comment-cancel");
+      setUi({ comment_ask: { tab_id: 70, comment_id: 8, n: 3 } });
+      await settle();
+      expect(has("comment-save")).toBe(false);
     });
 
     test("are listed when asked for, sent now, and deleted", async () => {

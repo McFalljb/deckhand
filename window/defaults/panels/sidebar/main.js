@@ -3,7 +3,7 @@
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
 import { View } from "gpui-kit";
-import { Area, Badge, BrandMark, Button, CommandPalette, Divider, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
+import { Area, Badge, BrandMark, Button, CommandPalette, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
@@ -959,6 +959,12 @@ export default class Sidebar extends View {
     return [this.header(at), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
   }
 
+  /** Folders of the Finder become projects. Files alone open, as they do anywhere else. */
+  async dropped(folders, files) {
+    for (const cwd of folders) await send({ type: "add_project", cwd });
+    if (folders.length === 0) for (const path of files) await send({ type: "open_workspace", path });
+  }
+
   render() {
     const found = this.read();
     const at = { ...found, query: "" }; // what is typed is for the search alone
@@ -966,7 +972,11 @@ export default class Sidebar extends View {
     return Panel.new()
       .w_full()
       .h_full()
-      .children(this.open.value ? this.bridge(at) : [this.rail(at)])
+      .child(
+        DropArea.new("sidebar-drop")
+          .on_outside((folders, files) => void this.dropped(folders, files))
+          .child(Stack.new().size_full().spacing("none").children(this.open.value ? this.bridge(at) : [this.rail(at)])),
+      )
       .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))
       .child(this.prompt.draw())

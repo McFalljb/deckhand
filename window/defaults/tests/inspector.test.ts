@@ -233,6 +233,13 @@ describe("the inspector", () => {
     expect(await ran("inspector-close")).toEqual(["toggle_right"]);
   });
 
+  test("takes a file that is dropped on it for nothing, so the window does not open it", () => {
+    open(Inspector);
+    const { drawn } = panel.render(cx);
+    expect(drawn.component).toBe("div");
+    expect(last(drawn, "on_drop")({ paths: ["/tmp/a.txt"] }, cx)).toBeUndefined();
+  });
+
   test("draws before the first view, and drawing does nothing but draw", () => {
     for (const slice of Object.keys(views)) views[slice] = {};
     open(Inspector);

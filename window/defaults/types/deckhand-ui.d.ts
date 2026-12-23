@@ -2360,7 +2360,7 @@ declare module "deckhand-ui" {
   /**
    * A form to finish or leave before anything else, drawn while its `OverlayState` is open.
    */
-  export type FormModalElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type FormModalElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "held" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * A sentence under the title.
      */
@@ -2393,6 +2393,10 @@ declare module "deckhand-ui" {
      * Edge-to-edge modal without the default header, padding or Cancel/Submit footer.
      */
     frameless(on?: boolean): FormModalElement;
+    /**
+     * The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is then for what has the keyboard, such as a terminal.
+     */
+    held(on?: boolean): FormModalElement;
     /**
      * Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`.
      */
@@ -2445,7 +2449,7 @@ declare module "deckhand-ui" {
   /**
    * A longer form beside the page it is about, drawn while its `OverlayState` is open.
    */
-  export type FormSheetElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type FormSheetElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "held" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * A sentence under the title.
      */
@@ -2478,6 +2482,10 @@ declare module "deckhand-ui" {
      * Edge-to-edge modal without the default header, padding or Cancel/Submit footer.
      */
     frameless(on?: boolean): FormSheetElement;
+    /**
+     * The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is then for what has the keyboard, such as a terminal.
+     */
+    held(on?: boolean): FormSheetElement;
     /**
      * Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`.
      */
@@ -2750,11 +2758,15 @@ declare module "deckhand-ui" {
   /**
    * Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.
    */
-  export type DropAreaElement = Omit<NativeElement, "on_drop" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type DropAreaElement = Omit<NativeElement, "on_drop" | "on_outside" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
      */
     on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): DropAreaElement;
+    /**
+     * Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it.
+     */
+    on_outside(handler: (folders: string[], files: string[], cx: Context) => void): DropAreaElement;
     /**
      * Not available on this component: `DropArea` does not declare `disabled`, and the runtime refuses it.
      */

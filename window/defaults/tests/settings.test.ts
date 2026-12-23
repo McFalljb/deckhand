@@ -208,6 +208,7 @@ mock.module("settings-test/deckhand", () => ({
   run: (id: string) => void ran.push(id),
   perfSnapshot: () => (measured++, snapshot),
   pickFolder: async () => folder,
+  Surface: { new: (...args: any[]) => element("Surface", args) },
   toast: (...args: any[]) => void toasts.push(args),
   store: {
     getState: () => now,
@@ -2413,8 +2414,9 @@ describe("the forms", () => {
 });
 
 describe("the setup checklist", () => {
-  const setup = async (more: any = {}) => {
+  const setup = async (more: any = {}, agents: any[] = []) => {
     await start({ ...CORE, desk: {}, ui: { welcome_open: true }, ...more });
+    replies.get_state = { focus: { agents } };
     [watches, sent] = [[], []];
     view = new Overlays();
     view.init(undefined, cx);
@@ -2426,9 +2428,10 @@ describe("the setup checklist", () => {
   const submit = async () => (last(form(), "on_submit")(cx), await settle());
   const buttons = () => ids().filter((id) => String(id).startsWith("setup-"));
 
-  test("opens without a command, and offers each agent what it needs", async () => {
+  test("opens by itself, and offers each agent what it needs", async () => {
     await setup();
-    expect(sent).toEqual([]);
+    expect(sent).toEqual([{ type: "get_state" }]); // for what the core would run
+    sent = [];
     expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["xl"]);
     // pi is there; Claude Code is too old, Antigravity is missing, Copilot is still looked for, Codex only wants a sign-in
     expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-install-agy", "setup-browse", "setup-main-folder"]);
@@ -2437,14 +2440,138 @@ describe("the setup checklist", () => {
     expect(sent).toEqual([{ type: "install_agy" }]); // the core asks first
     sent = [];
     await press("setup-check");
-    expect(sent).toEqual([{ type: "rescan" }, { type: "set_focus", widget: "setup" }]);
+    expect(sent).toEqual([{ type: "rescan" }, { type: "set_focus", widget: "setup" }, { type: "get_state" }]);
   });
 
-  test("copies the command to install or to update one, and runs none", async () => {
+  const AGENTS = [{ id: "claude", action: "update", command: "claude update", runnable: true }, { id: "codex", action: "none" }];
+  const installing = (status: string, more: any = {}) => ({ term_id: 88, item: "claude", status, code: 0, ...more });
+
+  test("updates an agent in a terminal below it, by the core's own command", async () => {
+    await setup({}, AGENTS);
+    expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-run-claude", "setup-install-agy", "setup-browse", "setup-main-folder"]);
+    sent = [];
+    await press("setup-run-claude");
+    expect(sent).toEqual([{ type: "harness_install", item: "claude", command: "claude update" }]);
+    setUi({ harness_run: installing("running") });
+    await settle();
+    expect(named("Surface").map((one) => one.args)).toEqual([["install-88", { kind: "terminal", tab: 88 }]]);
+    expect(["setup-run-claude", "setup-run-close"].map((id) => last(named("Button", id)[0], "disabled"))).toEqual([true, true]);
+    setUi({ harness_run: installing("failed", { code: 3 }) });
+    await settle();
+    expect(named("Text").some((one) => String(one.args[0]).includes("exit code 3"))).toBe(true);
+    sent = [];
+    await press("setup-run-close");
+    expect(changes()).toEqual([{ type: "harness_install", item: "", dismiss: true }]);
+    setUi({ harness_run: null });
+    await settle();
+    expect(named("Surface")).toEqual([]);
+  });
+
+  const held = () => last(form(), "held");
+  /** The user leaves it: Escape, Cancel, × or a click beside it. */
+  const leave = async () => (view.layers.welcome.close(), await settle());
+  const wait = async (ms: number) => {
+    const due = timers.filter((one) => one.ms === ms);
+    timers = timers.filter((one) => one.ms !== ms);
+    for (const { run } of due) run();
+    await settle();
+  };
+
+  test("has one way out beside its own button, and none while an install runs", async () => {
+    await setup({}, AGENTS);
+    expect([held(), last(form(), "footer_action"), ids().filter((id) => String(id).startsWith("welcome-"))]).toEqual([false, undefined, ["welcome-browse", "welcome-open"]]);
+    setUi({ harness_run: installing("running") });
+    await settle();
+    expect(held()).toBe(true);
+    // a folder can still be added: that alone does not close it
+    view.welcomeFolder.set_value("/code/one");
+    view.mainFolder.set_value("~/Notes");
+    replies.add_project = { created_id: 1 };
+    replies.set_home_dir = { ok: false, error: "no such folder" };
+    sent = [];
+    await submit();
+    expect([sent.map((one) => one.type), view.welcomeFolder.value(), view.mainFolder.value()]).toEqual([["set_home_dir"], "/code/one", "~/Notes"]);
+    view.mainFolder.set_value("");
+    await submit();
+    expect([sent.at(-1).type, view.welcomeFolder.value(), view.layers.welcome.is_open()]).toEqual(["add_project", "", true]);
+    setUi({ harness_run: installing("done") });
+    await settle();
+    expect(held()).toBe(false);
+    await leave();
+    expect([view.layers.welcome.is_open(), sent.at(-1)]).toEqual([false, { type: "setup_sheet", open: false }]);
+  });
+
+  test("keeps what was typed until the core has it closed", async () => {
+    await setup({}, AGENTS);
+    view.welcomeFolder.set_value("/code/one");
+    view.mainFolder.set_value("~/Notes");
+    const typed = () => [view.welcomeFolder.value(), view.mainFolder.value(), view.layers.welcome.is_open()];
+    // an install that this did not hear of yet
+    replies.setup_sheet = { ok: false, error: "an install is running" };
+    view.layers.welcome.close();
+    setUi({ harness_run: installing("running") });
+    await settle();
+    await settle();
+    expect(typed()).toEqual(["/code/one", "~/Notes", true]);
+    // without a core it closes all the same
+    setUi({ harness_run: null });
+    await settle();
+    replies.setup_sheet = { ok: false, error: "not connected" };
+    await leave();
+    expect(typed()).toEqual(["/code/one", "~/Notes", false]);
+    setUi({ welcome_open: true });
+    await settle();
+    delete replies.setup_sheet;
+    await leave();
+    expect(typed()).toEqual(["", "", false]);
+  });
+
+  test("asks again for what the core would run while it looks for the agents, a few times", async () => {
+    const asks = () => sent.filter((one) => one.type === "get_state").length;
     await setup();
-    replies.get_state = { focus: { agents: [{ id: "claude", command: "claude update" }] } };
+    expect([asks(), buttons().includes("setup-run-claude")]).toEqual([1, false]);
+    replies.get_state = { focus: { agents: AGENTS } };
+    await wait(150);
+    expect([asks(), buttons().includes("setup-run-claude"), timers]).toEqual([2, true, []]);
+    // none ever: it gives up
+    timers = [];
+    await setup();
+    for (let i = 0; i < 10 && timers.length > 0; i++) await wait(timers[0].ms);
+    expect([asks(), timers]).toEqual([5, []]);
+    // closed, it asks no more
+    await setup();
+    await leave();
+    await wait(150);
+    expect([asks(), timers]).toEqual([1, []]);
+  });
+
+  test("Check again, and a refusal, read anew what the core would run", async () => {
+    const now = () => last(named("Button", "setup-run-claude")[0], "on_click");
+    await setup({}, AGENTS);
+    const other = [{ ...AGENTS[0], command: "npm update claude" }];
+    // the core lets go of what it knew, and looks again
+    replies.get_state = { focus: { agents: [] } };
+    await press("setup-check");
+    replies.get_state = { focus: { agents: other } };
+    await wait(150);
+    now()({}, cx);
+    await settle();
+    expect(sent.at(-1)).toEqual({ type: "harness_install", item: "claude", command: "npm update claude" });
+    replies.harness_install = { ok: false, error: "The checklist changed: nothing was run" };
+    replies.get_state = { focus: { agents: AGENTS } };
+    now()({}, cx);
+    await settle();
+    expect(sent.slice(-2).map((one) => one.type)).toEqual(["harness_install", "get_state"]);
+    delete replies.harness_install;
+    now()({}, cx);
+    await settle();
+    expect(sent.at(-1).command).toBe("claude update");
+  });
+
+  test("copies the command to install or to update one, where the core runs none", async () => {
+    await setup({}, [{ id: "claude", action: "update", command: "brew upgrade claude", runnable: false }]);
     await press("setup-copy-claude");
-    expect([copied, sent]).toEqual([["claude update"], [{ type: "get_state" }]]); // the core knows how this one was installed
+    expect([copied, buttons().includes("setup-run-claude")]).toEqual([["brew upgrade claude"], false]); // the core knows how this one was installed
     await setup({ settings: { ...settings, harnesses: ["pi", "claude", "codex", "copilot"].map((id) => harness(id, { installed: false, state: "missing" })) } });
     const manifest = read("../../src/core/harness_manifest.odin") + read("../../src/core/codex.odin");
     for (const id of ["pi", "claude", "codex", "copilot"]) {
@@ -2452,7 +2579,7 @@ describe("the setup checklist", () => {
       await press(`setup-copy-${id}`);
       expect([id, copied.length, manifest.includes(copied[0])]).toEqual([id, 1, true]);
     }
-    expect(sent).toEqual([]);
+    expect(changes()).toEqual([]);
   });
 
   test("sets the main folder, and then adds the project", async () => {
@@ -2461,19 +2588,19 @@ describe("the setup checklist", () => {
     view.mainFolder.set_value("~/Deckhand");
     await press("setup-main-folder");
     const home = { type: "set_home_dir", path: "~/Deckhand", create: true };
-    expect([sent, view.mainFolder.value(), view.layers.welcome.is_open()]).toEqual([[home], "", true]);
+    expect([changes(), view.mainFolder.value(), view.layers.welcome.is_open()]).toEqual([[home], "", true]);
     // both that were typed and not saved, in their order; when the first is refused nothing is lost
     view.mainFolder.set_value("~/Deckhand");
     view.welcomeFolder.set_value("/code/one");
     replies.set_home_dir = { ok: false, error: "no such folder" };
     sent = [];
     await submit();
-    expect([sent, view.layers.welcome.is_open(), view.welcomeFolder.value()]).toEqual([[home], true, "/code/one"]);
+    expect([changes(), view.layers.welcome.is_open(), view.welcomeFolder.value()]).toEqual([[home], true, "/code/one"]);
     replies.set_home_dir = {};
     replies.add_project = { created_id: 1 };
     sent = [];
     await submit();
-    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }], false]);
+    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }, { type: "setup_sheet", open: false }], false]);
   });
 });
 

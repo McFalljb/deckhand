@@ -398,7 +398,7 @@ fn a_submodule_is_a_repository_of_its_own() {
     // and a folder that is a link isn't one
     fs::rename(place.at("r/lib/one"), place.at("one")).unwrap();
     symlink(place.at("one"), place.at("r/lib/one")).unwrap();
-    assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Command::Status, STATUS, "").is_err() == (sub.path == PathBuf::from("lib/one"))));
+    assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Command::Status, STATUS, "").is_err() == (sub.path == *"lib/one")));
 
     for text in ["[submodule \"x\"\n", "[submodule \"x\"]\npath\n"] {
         place.write("r/.gitmodules", text);

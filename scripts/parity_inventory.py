@@ -33,18 +33,20 @@ OUT = REPO / "docs/plans/v1-inventory.json"
 LOGIC = "v1-logic.json"  # beside it: as large as the rest, and read by another kind of reader
 
 # Fewer than this means that a pattern broke, not that v1 shrank: about nine tenths of what was there
-# at 80d1d947. Lower one only after reading why.
+# at v0.32.0, the last v1 release. Lower one only after reading why.
 FLOORS = {
-    "acp_method": 16, "agent_profile": 7, "agent_tool": 95, "authority": 477, "caller_kind": 43, "clamp": 571, "cli_kind": 20,
-    "cmd_part": 126, "command": 421, "command_field": 820, "confirm": 54, "default": 36, "default_arg": 984, "doc": 1164, "env": 106, "event": 13,
-    "extension": 12, "flag": 160, "formal": 8, "gateway_rule": 21, "guide": 1319, "harness_hook": 18, "hook": 34, "json_key": 1878, "limit": 1817, "logic": 5600,
-    "manual": 27, "menu_item": 106, "message": 2735, "mod_api": 26, "mod_capability": 8, "mod_command": 135, "mod_example": 4,
-    "mod_key": 29, "notice": 144, "panel": 13, "pi_command": 4, "pi_event": 120, "program": 281, "prompt": 4, "protocol_doc": 701,
-    "reply_field": 2117, "scene": 99, "setting": 63, "shortcut": 63, "skill": 7, "slot": 7, "state_field": 558, "state_section":
-    18, "store": 410, "table": 106, "test_hook": 46, "test_js": 1012, "test_odin": 1944, "test_py": 33, "test_rust": 684,
-    "test_shell": 266, "timer": 205, "unit_file": 83, "view_selector": 19, "web_client": 50, "web_code": 5, "web_header": 14,
-    "web_route": 10, "window_action": 217, "window_flag": 10, "window_message": 39, "window_op": 25, "window_own_action": 172,
-    "word": 351,
+    "acp_method": 16, "agent_profile": 7, "agent_tool": 95, "authority": 477, "caller_kind": 43, "clamp": 605,
+    "cli_kind": 20, "cmd_part": 126, "command": 421, "command_field": 828, "component": 73, "confirm": 56, "control": 986,
+    "default": 36, "default_arg": 1051, "doc": 1167, "env": 117, "event": 13, "extension": 12, "flag": 160, "formal": 8,
+    "gateway_rule": 23, "guide": 1411, "harness_hook": 18, "hook": 34, "json_key": 1878, "limit": 1939, "logic": 5664,
+    "look": 4, "manual": 27, "menu_item": 136, "message": 2924, "mod_api": 33, "mod_capability": 8, "mod_command": 135,
+    "mod_example": 4, "mod_key": 29, "native": 76, "notice": 191, "panel": 13, "pi_command": 4,
+    "pi_event": 120, "pill": 150, "program": 281, "prompt": 4, "protocol_doc": 701, "reply_field": 2120, "scene": 99,
+    "scene_step": 80, "setting": 63, "settings_page": 77, "shortcut": 72, "skill": 7, "slot": 7, "state_field": 558,
+    "state_section": 18, "store": 432, "table": 116, "test_hook": 46, "test_js": 1124, "test_odin": 1953, "test_py": 33,
+    "test_rust": 982, "test_shell": 268, "timer": 208, "unit_file": 84, "view_selector": 19, "web_client": 50,
+    "web_code": 5, "web_header": 14, "web_route": 10, "window_action": 258, "window_flag": 10, "window_key": 27,
+    "window_message": 39, "window_op": 25, "window_own_action": 205, "word": 402,
 }
 
 
@@ -58,7 +60,7 @@ class Source:
         self._pairs = self._scopes = None
         self.text = path.read_text(encoding="utf-8", errors="replace")
         self._lines = [m.end() for m in re.finditer("\n", self.text)]
-        self.lang = {".odin": "odin", ".rs": "rust"}.get(path.suffix, "js")
+        self.lang = {".odin": "odin", ".rs": "rust", ".c": "odin", ".m": "odin"}.get(path.suffix, "js")
         self.code, self.literals, self.plain = mask(self.text, self.lang)
         self.all_code, self.all_literals = self.code, self.literals
         if self.lang == "rust":  # its unit tests live in the file they test
@@ -492,6 +494,8 @@ def stores(inv):
                 names.add(v)  # upath(data, "updates"), stage_subdir = "codex-deckhand"
             if src.lang == "rust" and re.fullmatch(r"\.?[\w-][\w./-]+", v) and re.search(r"(?:\.join\(|\b[A-Z_]*(?:FILE|DIR)[A-Z_]*: &(?:'static )?str = )$", before):
                 names.add(v)  # dir.join("browser")
+            if src.lang == "rust":
+                names |= {"<name>." + kind for kind in re.findall(r"^\{\w*\}\.([a-z]+)$", v)}  # keys.error, beside keys.json
             if src.lang == "js" and re.fullmatch(r"\.?[\w-][\w./-]+", v) and re.search(r"\b(?:join|resolve)\((?:[^()]|\([^()]*\))*,\s*$", before):
                 names.add(v)  # join(dir, "profiles")
             for name in names:
@@ -531,6 +535,10 @@ def programs(inv):
         inv.add("cli_kind", m.group(), src.where(at + m.start()), "a shape of call and of output (format.odin)")
 
 
+# Where the window does actions itself: each word they know is an item of its own.
+OWN_ACTIONS = ("window/src/app.rs", "window/src/host.rs", "window/src/surfaces.rs")
+
+
 def window_program(inv):
     for src in inv.files("window/crates/deckhand-core-client/src/args.rs", "window/crates/deckhand-core-client/src/ctl.rs"):
         for a, _, v in src.literals:
@@ -544,7 +552,7 @@ def window_program(inv):
         category = re.search(r"C::(\w+)", m.group(1)).group(1)
         inv.add("window_action", ident, src.where(at + m.start()), f"{label} | {category} | keys {keys or 'none'} | command {command or 'none: the window itself'} | guide {section}")
     # what the window does itself for an action, and which command it makes of another
-    for path in ("window/src/app.rs", "window/src/host.rs", "window/src/surfaces.rs"):
+    for path in OWN_ACTIONS:
         src = inv.one(path)
         for m in re.finditer(r'^[ \t]*((?:"\s*"\s*\|\s*)*"\s*")\s*(?:if [^\n]*)?=>', src.code, re.M):
             line = src.text[m.start():src.text.index("\n", m.end())].strip()
@@ -565,6 +573,127 @@ def window_program(inv):
             inv.add("panel", p.name, f"window/defaults/panels/{p.name}/panel.json", (p / "panel.json").read_text())
     for m in re.finditer(r'"slot"\s*:\s*"(\w+)"', inv.read("window/defaults/layouts/main.json")):
         inv.once("slot", m.group(1), "window/defaults/layouts/main.json", "a place in the window's layout")
+
+
+def window_panels(inv):
+    """What the panels let someone do: the pages of Settings, what can be pressed or chosen, and the keys that are in no keys.json."""
+    path = "window/defaults/panels/settings/model.js"
+    src = inv.one(path)
+    places = {}  # {page or page.part: the settings of the core's registry on it}
+    for m in re.finditer(r'^\s+"?([\w.]+)"?: "([a-z][\w ]*)",$', src.inside(src.code.index("(", src.code.index("const PLACES ="))), re.M):
+        places[m.group(1)] = m.group(2)
+    for at, row in lists(src, "PAGES"):
+        page, label, _, words, group = strings(row)
+        inv.add("settings_page", page, src.where(at), f"{label} | in {group or 'no part of the list'} | found by {words} | settings {places.pop(page, 'none of the core')}")
+    for at, row in lists(src, "TABS"):
+        page = re.search(r"(\w+): $", src.text[:at]).group(1)
+        for n, label in enumerate(strings(row)):
+            inv.add("settings_page", f"{page}.{n}", src.where(at), f"{label} | settings {places.pop(f'{page}.{n}', 'none of the core')}")
+    for place, ids in places.items():  # Harnesses has a part for each harness
+        inv.add("settings_page", place, path, f"settings {ids}")
+    for at, row in lists(src, "MORE"):  # what is on a page and no setting of the core's; one row can stand for each harness
+        ident, place, label = [v for a, _, v in src.literals if a > at][:3]
+        inv.add("settings_page", f"{place}/{ident}".replace("harnesses.${id}", "harnesses"), src.where(at), f"{label} | {row}")
+
+    actions = {i["id"].partition(":")[2] for i in inv.items if i["kind"] == "window_action"}
+    for src in inv.files("window/defaults/panels/**/*.js", "window/defaults/lib/*.js"):
+        for m in re.finditer(r"[(\[{]", src.code):
+            # a list of the actions says again what each action's own item says
+            if (tone := re.match(rf'\[\s*"({TONES})",\s*(.*?"((?:[^"\\\\]|\\\\.)*)")', src.text[m.start():])) and "\n" not in tone.group(2):
+                inv.add("pill", f"{src.path}:{slug(tone.group(3), 40)}", src.where(m.start()), f"{tone.group(1)} | {tone.group(2)}")
+            elif (found := control(src, m.start())) and (found[0] not in actions or "=>" in found[1]):
+                inv.add("control", f"{src.path}:{found[0]}", src.where(m.start()), found[1])
+        for m in re.finditer(r"\bkey === ", src.code):
+            key = next((v for a, _, v in src.literals if a == m.end()), "")
+            if re.fullmatch(r"(?:(?:cmd|ctrl|alt|shift)-)+.+|f\d+|enter|escape|space|tab|menu|backspace|delete|left|right|up|down|home|end|pageup|pagedown", key):
+                end = src.text.index("\n", m.end())
+                inv.once("window_key", f"{src.path}:{src.scope(m.start())}:{key}", src.where(m.start()), src.text[m.start():end].strip())
+    for src in inv.files("window/src/**/*.rs", "window/crates/*/src/**/*.rs"):
+        for m in re.finditer(r"^[^\n]*\bKeyBinding::new\([^\n]*$", src.code, re.M):
+            inv.add("window_key", f"{src.path}:{src.scope(m.start())}", src.where(m.end()), src.text[m.start():m.end()].strip())
+
+
+def lists(src, name):
+    """[(offset, text)] of the lists in the panels' table `name`, also those that a call makes for each of something."""
+    at = re.search(r"[\[{]", src.code[src.code.index(f"const {name} = "):]).start() + src.code.index(f"const {name} = ")
+    out, i = [], at + 1
+    while i < src.pairs[at]:
+        if src.code[i] == "[" and not re.match(r'\["\s*"(?:, "\s*")*\]\.flatMap', src.code[i:]):
+            out.append((i, src.inside(i)))
+            i = src.pairs[i]
+        i += 1
+    return out
+
+
+def strings(text):
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', text)
+
+
+TONES = "neutral|accent|info|success|warning|danger"  # a state's colour, before its word: ["danger", "Timed out"]
+PRESSED = r"\b(?:Button|IconButton|Switch|Checkbox|Tabs|SegmentedControl|HeaderTabs|Select|FormModal|FormSheet|ConfirmModal|InlineEditRow|DropArea|CommandPalette|ContextMenu)\.new$"
+TELLS = re.compile(r"\s*\.(label|tooltip|disabled|confirm_label|submit_label|on_\w+)(\()")
+
+
+def control(src, at):
+    """(its name, what it says and does) of the control whose arguments the bracket at `at` holds; None when it is no control.
+    A control is a piece of the kit that is pressed or chosen from, or, for the panels' own helpers, menus and forms,
+    anything that starts with an id and a label: `button("save", "Save", …)`, `["hide", "Hide", …]`, `{ id: "a", label: "A" }`."""
+    inside, before = src.inside(at), src.code[max(0, at - 40):at]
+    piece = re.search(PRESSED, before)
+    head = re.match(r"""\s*(?:(?:id|key): )?(["`])((?:(?!\1)[^\\\n]|\\.)*)\1\s*,\s*(?:label: )?([^\n]*)""", inside)
+    if src.code[at] == "{" and not re.match(r"\s*(?:id|key): .*?, label: ", inside):
+        return None
+    if not piece and not (head and re.fullmatch(r"[a-z][\w.:${}()\[\]-]*", head.group(2)) and re.match(r"""[^,]*["`][A-Z$]""", head.group(3))):
+        return None
+    if not piece and re.search(r"\b(?:Icon|Badge|StatusPill|Text|describe|test|it|watch)(?:\.new)?$|=\s*$", before):
+        return None
+    said, end = [src.text[max(0, at - 24):at].split("\n")[-1].split(" ")[-1] + src.text[at] + inside], src.pairs.get(at, at) + 1
+    while piece and (m := re.compile(r"\s*\.\w+(\()").match(src.code, end)):
+        if TELLS.match(src.code, end):
+            said.append(src.text[end:m.end()].strip() + src.inside(m.start(1)) + ")")
+        end = src.pairs.get(m.start(1), m.start(1)) + 1
+    name = head.group(2) if head and re.match(r"[a-z]", head.group(2)) else slug(inside, 40)
+    return re.sub(r"\s+", "", name), cut(said, 200, 700)
+
+
+def window_looks(inv):
+    """What a theme, a layout, a panel or a mod's pane is made of."""
+    for p in sorted([*(inv.root / "window/defaults/themes").glob("*.json"), *(inv.root / "window/defaults/layouts").glob("*.json")]):
+        rel, text = p.relative_to(inv.root).as_posix(), p.read_text()
+        inv.add("look", rel.removeprefix("window/defaults/").removesuffix(".json"), rel, f"{json.loads(text).get('label', json.loads(text)['name'])} | sha {digest(text)}")
+    src = inv.one("window/defaults/types/deckhand-ui.d.ts")
+    for m in re.finditer(r"^  export const (\w+): \{[^\n]*new: ([^\n]*?) \};?$", src.text, re.M):
+        kind = re.search(rf"^  export (?:interface|type) {m.group(1)}(?:Element)?\b", src.code, re.M)
+        body = src.inside(src.code.index("{", src.code.index("> & " if "type" in kind.group() else " ", kind.end())))
+        methods = [name for name in dict.fromkeys(re.findall(r"^    (?:readonly )?(\w+)[(?:]", body, re.M)) if not name.startswith("__")]
+        inv.add("component", m.group(1), src.where(m.start()), f"{m.group(2)} | {' '.join(methods)} | sha {digest(body)}")
+    src = inv.one("window/defaults/types/gpui-kit.d.ts")
+    for m in re.finditer(r'^declare (?:module "\s*"|const|function|class|var)[^\n]*$', src.code, re.M):
+        name = re.sub(r"^declare (?:module|const|function|class|var) |[\"{]", "", src.text[m.start():m.end()]).split("(")[0].split(":")[0].strip()
+        body = src.inside(m.end() - 1) if src.code[m.end() - 1] == "{" else src.text[m.start():m.end()]
+        inv.once("component", f"gpui-kit:{name}", src.where(m.start()), f"{len(re.findall('export', body))} exports | sha {digest(body)}")
+
+
+def scene_steps(inv):
+    """What a scene script can do and check: each word of `autotest.rs` and `script_host.rs`."""
+    for src in (inv.one("window/src/autotest.rs"), *inv.files("window/src/script_host.rs", "window/src/script_host/*.rs")):
+        # an arm of its `match`: `"wait" =>`, or with the words after it, `("menu", [id]) =>`
+        for m in re.finditer(r'^[ \t]*(\(?)((?:"\s*"\s*\|\s*)*"\s*")\s*(?:,[^\n]*?\)\s*)?(?:if [^\n]*)?=>', src.code, re.M):
+            if m.group(1) or src.scope(m.start()) == "step_of" or "assert_" in src.text[m.start(2):m.end(2)]:
+                for word in strings(src.text[m.start(2):m.end(2)]):
+                    inv.once("scene_step", word, src.where(m.start()), src.text[m.start():src.text.index("\n", m.end())].strip()[:200])
+    src = inv.one("window/src/autotest.rs")
+    for m in re.finditer(r"\bmatches!\(\s*(?:tested|name),", src.code):
+        for word in strings(src.inside(m.start() + len("matches!"))):
+            inv.once("scene_step", f"assert_{word}", src.where(m.start()), "an assertion that `eventually` tries again")
+
+
+def native(inv):
+    """The C and Objective-C behind the core and the window: each function that Odin or Rust calls."""
+    for src in inv.files("src/**/*.m", "src/**/*.c"):
+        for m in re.finditer(r"^(?!static\b|return\b|typedef\b|else\b)[A-Za-z_][\w* ]*?\b(\w+)\([^;{]*\)\s*\{", src.code, re.M):
+            about = test_text(src, m.start(1))
+            inv.add("native", f"{src.path}:{m.group(1)}", src.where(m.start(1)), f"{src.text[m.start():m.end() - 1].strip()} | {about} | sha {digest(src.plain[m.start():src.pairs[m.end() - 1]])}")
 
 
 # ---- what agents get ----------------------------------------------------------------------------------
@@ -801,6 +930,15 @@ CONFIRM = re.compile(r"(?:^|\.)(?:\w*confirm\w*|ask_\w+|ctx\.ui\.(?:confirm|sele
 LOG_ONLY = re.compile(r"(?:^|\.)(?:log_ln|log_\w+|logf?|assertf?|panicf?|unreachable|debug_\w+|expect|unwrap_or_else|eprintln!|assert!|debug_assert!|panic!|println!|debug|unimplemented_contextless)$")
 
 
+def understood(src, a, b, line):
+    """Whether the word at `a` is one that a `case`, an arm of a `match` or a `return` holds."""
+    if src.lang == "odin":
+        return re.search(r"\bcase\s*(?:\"\s*\",\s*)*$|\breturn\b[^\n]*$", line)
+    # (the window's own actions have an item each: OWN_ACTIONS)
+    return src.lang == "rust" and src.path not in OWN_ACTIONS and re.search(r"^\s*(?:\|\s*)?(?:Some\()?(?:\"\s*\"\)?\s*\|\s*(?:Some\()?)*$", line) \
+        and re.match(r"\)?\s*(?:=>|\||if\b)", src.code[b:b + 40])
+
+
 def sentences(inv, src):
     if src.path in ("src/core/command_table.odin", "src/core/settings_registry.odin", "window/crates/deckhand-kit/src/actions.rs", "window/src/menubar.rs"):
         return  # inventoried row by row
@@ -818,7 +956,7 @@ def sentences(inv, src):
         else:
             if words and not LOG_ONLY.search(call):
                 said.setdefault(("message", src.scope(a)), []).append((a, v))
-            elif src.lang == "odin" and re.fullmatch(r"[a-z][a-z0-9_.-]{1,48}", v) and re.search(r"\bcase\s*(?:\"\s*\",\s*)*$|\breturn\b[^\n]*$", line):
+            elif re.fullmatch(r"[a-z][a-z0-9_.-]{1,48}", v) and understood(src, a, b, line):
                 # a bare word it understands or answers: a code, a verb, a value
                 said.setdefault(("word", src.scope(a)), []).append((a, v))
     for (kind, scope), found in said.items():
@@ -967,11 +1105,11 @@ def tests(inv):
                 inv.add("test_py", f"{rel}:{node.name}", f"{rel}:{node.lineno}", ast.get_docstring(node) or node.name)
         if not rel.endswith("_test.py"):
             inv.add("test_py", rel, rel, (ast.get_docstring(tree) or "").split("\n\n")[0])
-    for p in sorted([*(inv.root / "tests").glob("*.sh"), *(inv.root / "tests/scripts").glob("*")]):
+    for p in sorted([*(inv.root / "tests").glob("*.sh"), *(inv.root / "tests").glob("*_test.c"), *(inv.root / "tests/scripts").glob("*")]):
         rel = p.relative_to(inv.root).as_posix()
         if p.is_file():
-            comment = re.search(r"\A(?:#!.*\n)?((?:#.*\n)+|\"\"\".*?\"\"\")", p.read_text(errors="replace"), re.S)
-            inv.add("test_shell", rel, rel, re.sub(r"^#+ ?", "", comment.group(1), flags=re.M)[:400] if comment else p.name)
+            comment = re.search(r"\A(?:#!.*\n)?((?:#.*\n)+|(?://.*\n)+|\"\"\".*?\"\"\")", p.read_text(errors="replace"), re.S)
+            inv.add("test_shell", rel, rel, re.sub(r"^(?:#+|//+) ?", "", comment.group(1), flags=re.M)[:400] if comment else p.name)
     for p in sorted((inv.root / "tests/formal").rglob("*")):
         rel = p.relative_to(inv.root).as_posix()
         if p.is_file() and p.suffix in (".qnt", ".mjs", ".py", ".smt2") and "node_modules" not in rel:
@@ -1105,7 +1243,7 @@ def docs(inv):
 
 def build(source):
     inv = Inventory(source)
-    for part in (commands, protocol, state, settings, environment, stores, programs, window_program, agents, mods, web, trust, facts, logic, tests, scenes, docs):
+    for part in (commands, protocol, state, settings, environment, stores, programs, window_program, window_panels, window_looks, scene_steps, native, agents, mods, web, trust, facts, logic, tests, scenes, docs):
         part(inv)
     inv.items.sort(key=lambda i: (i["kind"], i["id"]))
     return inv.items
@@ -1139,6 +1277,8 @@ def second_counts(root):
         "test_odin": grep(r"@\(?\s*test\b|@\([^)]*\btest\b", "src/**/*.odin", "tools/**/*.odin", "tests/**/*.odin"),
         "test_rust": grep(r"^\s*#\[(\w+::)?test\b", "window/src/**/*.rs", "window/crates/**/*.rs"),
         "test_js": grep(r"^\s*(await )?(test|it)(\.\w+)*\(", "web/tests/**/*.ts", "window/defaults/**/*.test.ts", "integrations/**/*.test.ts", "tests/*_test.mjs"),
+        "look": grep(r'^  "name": "', "window/defaults/themes/*.json", "window/defaults/layouts/*.json"),
+        "component": grep(r"\bnew: \(", "window/defaults/types/deckhand-ui.d.ts") + grep(r"^declare ", "window/defaults/types/gpui-kit.d.ts"),
         "window_action": grep(r'^    a\("', "window/crates/deckhand-kit/src/actions.rs"),
         "agent_tool": grep(r"registerTool\(\{", "integrations/pi/**/*.ts", skip=r"/test/") + grep(r'^\t\{"\w+", "', "tools/deckhand-cli/mcp.odin"),
         "setting": grep(r'^\t\{id = "', "src/core/settings_registry.odin"),

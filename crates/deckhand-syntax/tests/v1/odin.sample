@@ -1,0 +1,43 @@
+// A small desk.
+package desk
+
+import "core:fmt"
+import rl "vendor:raylib"
+
+LIMIT :: 0x40
+NAME :: "desk\n"
+Id :: distinct u64
+Handle :: rawptr
+
+/* Kinds of pane. */
+Kind :: enum u8 { Shell, Editor = 2 }
+Kinds :: bit_set[Kind; u8]
+Pane :: struct($T: typeid) {
+	id:    Id `json:"id"`,
+	value: T,
+	next:  ^Pane(T),
+}
+Any :: union { int, string }
+Flags :: bit_field u8 { on: bool | 1 }
+
+@(private = "file")
+count: int = 3
+
+@(test)
+open :: proc(p: ^$P/Pane, names: ..string) -> (ok: bool, err: string) {
+	context.allocator = context.temp_allocator
+	defer delete(names)
+	for name, i in names {
+		if name == "" || i >= LIMIT do continue
+		switch x in p.value {
+		case int: fmt.println("int", x, 1.5e3, 'a', true, nil)
+		case: return false, `raw`
+		}
+	}
+	inner :: proc() {}
+	when ODIN_OS == .Darwin { inner() } else { #force_inline inner() }
+	return cast(bool)len(names) != 0, ""
+}
+close :: proc { close_one, close_all }
+foreign import lib "system:c"
+foreign lib { getpid :: proc() -> i32 --- }

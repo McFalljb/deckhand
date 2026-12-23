@@ -1,0 +1,14 @@
+/* A theme. */
+@import url("base.css");
+@charset "utf-8";
+:root { --gap: 12px; --colour: #ff8800; }
+@media (min-width: 40em) and (prefers-color-scheme: dark) {
+  .tab > a:hover, #main ~ p::before, input[type="text"] {
+    color: rgba(0, 0, 0, .5) !important;
+    margin: calc(var(--gap) * -1.5) auto;
+    content: "a\201C";
+  }
+}
+@keyframes slide { from { left: 0 } 50% { left: 10% } to { left: 100% } }
+@supports (display: grid) { * { display: grid } }
+@font-face { font-family: Desk; }

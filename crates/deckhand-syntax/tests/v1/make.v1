@@ -1,0 +1,68 @@
+0..18 Comment # Builds the desk.
+19..21 Constant CC
+22..24 Operator ?=
+25..30 String clang
+31..35 Constant OBJS
+36..38 Operator :=
+39..41 Punctuation $(
+41..49 Keyword patsubst
+49..58 String  %.c,%.o,
+58..60 Punctuation $(
+60..68 Keyword wildcard
+68..76 String  src/*.c
+76..78 Punctuation ))
+79..85 Keyword export
+91..98 Keyword include
+109..115 Constant .PHONY
+115..116 Punctuation :
+128..131 Constant all
+131..132 Punctuation :
+138..139 Punctuation |
+151..152 Punctuation :
+153..155 Punctuation $(
+155..159 Constant OBJS
+159..160 Punctuation )
+162..164 Punctuation $(
+164..166 Constant CC
+166..167 Punctuation )
+171..172 Punctuation $
+172..173 Operator @
+174..176 Punctuation $^
+182..183 Operator @
+194..196 Punctuation $(
+196..201 Keyword shell
+206..207 Punctuation )
+210..213 String %.o
+213..214 Punctuation :
+215..218 String %.c
+227..229 Punctuation $(
+229..231 Constant CC
+231..232 Punctuation )
+236..238 Punctuation $<
+242..243 Punctuation $
+243..244 Operator @
+246..250 Keyword ifeq
+251..254 Punctuation ($(
+254..259 Constant DEBUG
+259..261 Punctuation ),
+262..263 Punctuation )
+264..270 Constant CFLAGS
+271..273 Operator +=
+274..276 String -g
+277..281 Keyword else
+282..288 Constant CFLAGS
+289..291 Operator +=
+292..295 String -O2
+296..301 Keyword endif
+303..309 Keyword define
+315..325 String echo $(1)\n
+325..330 Keyword endef
+332..337 Constant clean
+342..344 Punctuation ::
+346..347 Operator -
+outline
+6-7 0 fn .PHONY
+8-9 0 fn all
+10-13 0 fn desk
+14-22 0 fn %.o
+27-29 0 fn clean test

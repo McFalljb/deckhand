@@ -1,0 +1,25 @@
+import type { Pane } from "./pane";
+/** What a pane is. */
+export interface Desk<T extends object = {}> extends Base {
+  readonly name: string;
+  panes?: Array<Pane>;
+  open(tab: T): Promise<void>;
+}
+export type Side = "left" | "right" | `${number}px`;
+export enum Kind { Shell = 1, Editor }
+declare module "desk" { function outside(a: number): void; }
+namespace Inner.Deep { export const x = 1; function helper(): void {} }
+
+@sealed
+export abstract class Tree<T> implements Desk<T> {
+  private static count: number = 0;
+  constructor(public readonly name: string, protected side?: Side) {}
+  abstract size(): number;
+  open = async (tab: T): Promise<void> => {};
+  close(force: boolean): asserts force is true { delete this.panes![0]; }
+}
+export function open(tab: unknown, n = 1): tab is Pane;
+export function open(tab: any) { return (tab as Pane) satisfies unknown; }
+const LIMITS = { a: 1, "b": /x/ } as const;
+let later = <T,>(x: T): T => x;
+abstract class Empty {}

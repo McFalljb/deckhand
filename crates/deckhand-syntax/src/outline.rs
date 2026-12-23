@@ -2,7 +2,7 @@
 
 use tree_sitter::{Node, Tree};
 
-use crate::languages::{GRAMMARS, Language};
+use crate::languages::Language;
 use crate::watch::Watch;
 use crate::{Refused, Symbol, SymbolKind};
 
@@ -126,7 +126,7 @@ impl Walk<'_> {
 }
 
 fn look_for(language: Language) -> LookFn {
-    match GRAMMARS[language.index()].name {
+    match language.name() {
         "odin" => odin,
         "go" => go,
         "rust" => rust,
@@ -327,7 +327,8 @@ fn declared_name(declarator: Node) -> Option<Node> {
         if NAMES.contains(&node.kind()) {
             return Some(node);
         }
-        match node.child_by_field_name("declarator").or_else(|| node.child_by_field_name("name")) {
+        let inner = if node.kind() == "reference_declarator" { node.named_child(0) } else { node.child_by_field_name("declarator") };
+        match inner.or_else(|| node.child_by_field_name("name")) {
             Some(inner) => node = inner,
             None => return first(node, &NAMES[..4]),
         }
@@ -404,7 +405,8 @@ fn make<'t>(node: Node<'t>, text: &str, _: Place) -> Look<'t> {
 
 fn dockerfile<'t>(node: Node<'t>, text: &str, _: Place) -> Look<'t> {
     match node.kind() {
-        "arg_instruction" => named(node, text, SymbolKind::Constant),
+        // `ENV A=1 B=2` has its names a level deeper
+        "arg_instruction" | "env_instruction" | "env_pair" if node.child_by_field_name("name").is_some() => named(node, text, SymbolKind::Constant),
         _ => Into,
     }
 }

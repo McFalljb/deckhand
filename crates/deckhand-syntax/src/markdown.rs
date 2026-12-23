@@ -232,30 +232,40 @@ fn bold(rest: &[u8], before: Option<u8>) -> Option<usize> {
     None
 }
 
-/// The outline: the headings that aren't in a list or a quote. A section ends where the next one begins that
-/// isn't below it.
+/// The outline: the headings that aren't in a list or a quote. What a heading is about ends before the next one
+/// that isn't below it.
 pub(crate) fn headings(tree: &Tree, text: &str, max: usize, watch: &Watch) -> Result<(Vec<Symbol>, bool), Refused> {
-    let mut outline = Outline::new(max);
-    let front_end = front_matter(text).map_or(0, |front| front.all.end);
-    section(tree.root_node(), text, front_end, &mut outline, watch)?;
-    Ok(outline.done())
+    let (front_end, last_line) = (front_matter(text).map_or(0, |front| front.all.end), 1 + text.matches('\n').count() as u32);
+    // one more than asked for: it ends those before it
+    let mut outline = Outline::new(max.saturating_add(1));
+    section(tree.root_node(), text, front_end, last_line, &mut outline, watch)?;
+    let (mut symbols, _) = outline.done();
+    let mut open: Vec<usize> = Vec::new();
+    for next in 0..symbols.len() {
+        let (line, depth) = (symbols[next].line, symbols[next].depth);
+        while let Some(above) = open.pop_if(|above| symbols[*above].depth >= depth) {
+            symbols[above].end_line = line - 1;
+        }
+        open.push(next);
+    }
+    let more = symbols.len() > max;
+    symbols.truncate(max);
+    Ok((symbols, more))
 }
 
 /// Sections nest by heading level, so at most six deep.
-fn section(node: Node, text: &str, front_end: usize, outline: &mut Outline, watch: &Watch) -> Result<(), Refused> {
+fn section(node: Node, text: &str, front_end: usize, last_line: u32, outline: &mut Outline, watch: &Watch) -> Result<(), Refused> {
     for child in node.named_children(&mut node.walk()) {
         watch.work(64)?;
         if outline.full() {
             break;
         }
         if child.kind() == "section" {
-            section(child, text, front_end, outline, watch)?;
+            section(child, text, front_end, last_line, outline, watch)?;
         } else if let Some((name, level)) = heading(child, text)
             && child.start_byte() >= front_end
         {
-            let to_the_end = node.end_byte() == text.len();
-            let end_line = if to_the_end { 1 + text.matches('\n').count() as u32 } else { lines(node).1 };
-            outline.add(name, SymbolKind::Heading, lines(child).0, end_line, level - 1);
+            outline.add(name, SymbolKind::Heading, lines(child).0, last_line, level - 1);
         }
     }
     Ok(())

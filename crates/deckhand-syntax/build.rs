@@ -7,10 +7,11 @@ fn main() {
     let grammars = here.join("../../vendor/tree-sitter/grammars");
     let mut build = cc::Build::new();
     build.warnings(false).flag_if_supported("-w");
+    build.include(grammars.join("typescript/src")); // for common/scanner.h; the others find their headers themselves
     for grammar in folders(&grammars) {
         let name = grammar.file_name().and_then(|n| n.to_str()).expect("an ASCII name").to_owned();
         if name == "common" {
-            continue; // what the two TypeScript scanners include
+            continue;
         }
         build.file(grammar.join("src/parser.c"));
         let (scanner, bounded) = (grammar.join("src/scanner.c"), here.join(format!("scanners/{name}.c")));

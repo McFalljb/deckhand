@@ -1,0 +1,39 @@
+0..28 Comment # syntax=docker/dockerfile:1
+29..32 Keyword ARG
+46..50 Keyword FROM
+78..81 Punctuation :${
+81..88 Constant VERSION
+88..89 Punctuation }
+94..95 Punctuation @
+119..121 Keyword AS
+128..133 Keyword LABEL
+145..151 String "desk"
+152..157 String "a b"
+158..161 String 'c'
+162..165 Keyword ENV
+180..181 Punctuation $
+181..185 Constant PATH
+195..202 Keyword WORKDIR
+208..212 Keyword COPY
+238..241 Keyword RUN
+289..292 Keyword RUN
+293..298 Keyword <<EOF
+299..306 String echo hi
+307..310 Keyword EOF
+311..317 Keyword EXPOSE
+329..335 Keyword VOLUME
+337..344 String "/data"
+346..350 Keyword USER
+357..358 Operator :
+366..377 Keyword HEALTHCHECK
+392..395 Keyword CMD
+422..425 Keyword ARG
+433..443 Keyword ENTRYPOINT
+445..451 String "desk"
+453..462 String "--serve"
+464..471 Keyword ONBUILD
+472..475 Keyword RUN
+481..491 Keyword STOPSIGNAL
+outline
+2-2 0 struct VERSION
+17-17 0 struct TARGET

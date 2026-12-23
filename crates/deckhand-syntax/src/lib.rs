@@ -122,15 +122,25 @@ pub struct Limits<'a> {
     /// Set it from another thread to stop the work.
     pub cancelled: &'a AtomicBool,
     /// Whether the time is up. Asked every few milliseconds at most, so it must be quick.
-    pub out_of_time: &'a dyn Fn() -> bool,
+    pub out_of_time: &'a (dyn Fn() -> bool + Sync),
 }
+
+/// Tree-sitter forgets a stack of parsed nodes by recursion, one call for each node, and overflowing the
+/// stack would end the process. So each text is read on a thread of its own, with room for the worst one. The
+/// system only provides what is touched.
+const STACK_BYTES: usize = 1 << 20;
+const STACK_BYTES_PER_BYTE: usize = 512;
 
 /// Why there is no [`Code`]. It is never half done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     TooLong,
+    /// It holds a NUL, so it is no text. Some grammars take that for the end and never come back.
+    NotText,
     OutOfTime,
     Cancelled,
+    /// The system has no room for another thread.
+    NoThread,
 }
 
 /// The grammars, each with its queries, compiled when first used. Make one and share it between threads.
@@ -150,6 +160,17 @@ impl Syntax {
         if text.len() > limits.bytes.min(u32::MAX as usize) {
             return Err(Refused::TooLong);
         }
+        if text.contains('\0') {
+            return Err(Refused::NotText);
+        }
+        let stack = STACK_BYTES + STACK_BYTES_PER_BYTE * text.len();
+        std::thread::scope(|scope| {
+            let reader = std::thread::Builder::new().name("syntax".into()).stack_size(stack).spawn_scoped(scope, || self.read_here(language, text, limits));
+            reader.map_err(|_| Refused::NoThread)?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+
+    fn read_here(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
         let watch = Watch::new(limits);
         watch.check()?;
         let tree = parse(language, text, &watch)?;
@@ -198,12 +219,20 @@ impl Code {
     }
 }
 
+/// Some grammars look ahead to the end of the text again and again, and Tree-sitter asks whether to go on only
+/// after a hundred such steps. So the text is handed over in pieces, and asking for one is a question too.
+const PIECE_BYTES: usize = 16 << 10;
+
 fn parse(language: Language, text: &str, watch: &Watch) -> Result<Tree, Refused> {
     let mut parser = Parser::new();
     parser.set_language(&language.grammar()).expect("the grammars fit this Tree-sitter: tested");
+    let mut piece = |at: usize, _| match watch.work(PIECE_BYTES) {
+        Ok(()) => text.as_bytes().get(at..text.len().min(at + PIECE_BYTES)).unwrap_or_default(),
+        Err(_) => &[], // the end, which stops every look ahead
+    };
     let mut go_on = |_: &_| -> ControlFlow<()> { watch.go_on() };
     let options = ParseOptions::new().progress_callback(&mut go_on);
-    let tree = parser.parse_with_options(&mut |at, _| text.as_bytes().get(at..).unwrap_or_default(), None, Some(options));
+    let tree = parser.parse_with_options(&mut piece, None, Some(options));
     watch.stopped()?;
     Ok(tree.expect("a parse with a language ends only when it is told to"))
 }

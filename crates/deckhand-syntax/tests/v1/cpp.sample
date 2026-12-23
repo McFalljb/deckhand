@@ -1,0 +1,32 @@
+#include <string>
+#define LIMIT 10
+namespace desk::panes {
+using Name = std::string;
+
+/// A pane.
+template <typename T>
+class Pane : public Base {
+public:
+	explicit Pane(T value) : value_(value) {}
+	~Pane() override = default;
+	bool operator==(const Pane &other) const { return value_ == other.value_; }
+	virtual int width() const noexcept { return this->value_; }
+private:
+	T value_ = nullptr;
+};
+
+struct Size { int w; int area() { return w * 2; } };
+enum class Side : char { Left, Right };
+union Bits { float f; int i; };
+}
+
+namespace { constexpr auto RAW = R"x(a "raw" text)x"; }
+
+int desk::panes::Tree::count(int n) {
+	auto twice = [=](int i) -> int { return i * 2; };
+	try { co_await go(); } catch (const std::exception &e) { throw; }
+	if constexpr (true) delete new int(0b11);
+	return static_cast<int>(twice(n)) + 1'000;
+}
+int *find() { return nullptr; }
+int &ref() { static int x; return x; }

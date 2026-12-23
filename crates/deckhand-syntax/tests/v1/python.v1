@@ -1,0 +1,149 @@
+0..22 Comment #!/usr/bin/env python3
+23..36 String """A desk."""
+37..41 Keyword from
+53..59 Keyword import
+72..78 Keyword import
+87..89 Keyword as
+100..104 Keyword from
+112..118 Keyword import
+119..126 Type TypeVar
+128..133 Constant LIMIT
+135..138 Type int
+139..140 Operator =
+141..145 Number 0x40
+151..155 Type Pair
+156..157 Type T
+159..160 Operator =
+167..168 Type T
+170..171 Type T
+174..191 Function @dataclass(frozen
+191..192 Operator =
+192..196 Constant True
+196..197 Function )
+198..203 Keyword class
+204..208 Type Pane
+209..213 Type Base
+224..225 Operator =
+225..229 Type Meta
+236..251 String """One pane."""
+262..265 Type str
+266..267 Operator =
+268..270 String "a
+270..272 Escape \t
+272..274 String b"
+280..283 Keyword def
+284..292 Function __init__
+299..300 Operator *
+316..317 Operator |
+318..322 Constant None
+323..324 Operator =
+325..329 Constant None
+331..333 Operator **
+341..343 Operator ->
+344..348 Constant None
+358..363 Function super
+366..374 Property __init__
+390..394 Property side
+395..396 Operator =
+397..399 String f"
+399..400 Punctuation {
+400..410 String side!r:>10
+410..411 Punctuation }
+411..415 String  of 
+415..416 Punctuation {
+416..421 Constant LIMIT
+421..422 String  
+422..423 Operator +
+423..424 String  
+424..425 Number 1
+425..426 Punctuation }
+426..427 String "
+433..442 Function @property
+447..452 Keyword async
+453..456 Keyword def
+457..462 Function width
+470..476 Keyword return
+477..482 Keyword await
+488..495 Property measure
+496..499 Number 1.5
+501..503 Number 2j
+510..515 Keyword class
+516..521 Type Inner
+531..534 Keyword def
+535..539 Function deep
+547..551 Keyword pass
+553..556 Keyword def
+557..565 Function open_tab
+573..574 Operator /
+576..577 Operator *
+584..585 Operator =
+585..590 Constant False
+597..600 Keyword def
+601..606 Function local
+610..616 Keyword return
+617..623 Keyword lambda
+629..631 Operator **
+632..633 Number 2
+638..641 Keyword for
+650..652 Operator in
+653..662 Function enumerate
+679..681 Keyword if
+687..693 Operator is not
+694..698 Constant None
+699..702 Operator and
+705..707 Operator in
+709..710 Number 1
+712..713 Number 2
+715..717 Operator or
+718..721 Operator not
+741..746 Function print
+756..757 Operator =
+757..759 String ""
+765..766 Operator =
+770..776 Property stderr
+786..790 Keyword elif
+791..801 Function isinstance
+808..812 Type Pane
+827..835 Keyword continue
+840..843 Keyword try
+853..857 Keyword with
+858..862 Function open
+868..872 Property join
+873..876 String "a"
+878..884 String r"b\d"
+887..889 Keyword as
+896..901 Keyword yield
+908..914 Keyword except
+916..923 Type OSError
+925..935 Type ValueError
+937..939 Keyword as
+951..956 Keyword raise
+957..969 Function RuntimeError
+970..974 String "no"
+976..980 Keyword from
+987..994 Keyword finally
+1004..1007 Keyword del
+1014..1015 Number 0
+1018..1024 Keyword global
+1025..1030 Constant LIMIT
+1035..1040 Keyword match
+1056..1060 Keyword case
+1062..1066 Type Pane
+1071..1072 Operator =
+1076..1077 Operator *
+1080..1082 Keyword if
+1086..1092 Keyword return
+1093..1097 Constant True
+1106..1110 Keyword case
+1114..1120 Keyword assert
+1123..1125 Operator ==
+1126..1140 Type NotImplemented
+1142..1146 String b"x"
+outline
+8-8 0 type Pair[T]
+11-23 0 class Pane
+15-17 1 method __init__
+20-20 1 method width
+22-23 1 class Inner
+23-23 2 method deep
+25-40 0 fn open_tab

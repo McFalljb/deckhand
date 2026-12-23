@@ -12,6 +12,10 @@ use crate::languages::{GRAMMARS, Language};
 use crate::watch::Watch;
 use crate::{Refused, Span, Token};
 
+/// How many matches may be unfinished at once. Broken code can start one with every word, and each step looks
+/// at them all. Past this the oldest are dropped and lose their colour; real code has far fewer.
+const MATCHES: u32 = 1024;
+
 /// A language's compiled query.
 pub(crate) struct Highlights {
     query: Query,
@@ -32,8 +36,10 @@ impl Highlights {
         let mut go_on = |_: &_| -> ControlFlow<()> { watch.go_on() };
         let options = QueryCursorOptions::new().progress_callback(&mut go_on);
         let mut cursor = QueryCursor::new();
+        cursor.set_match_limit(MATCHES);
         let mut captures = cursor.captures_with_options(&self.query, tree.root_node(), text.as_bytes(), options);
         while let Some((found, index)) = captures.next() {
+            watch.work(MATCHES as usize)?; // each may have looked at all of them
             let capture = &found.captures()[*index];
             let token = self.tokens[capture.index as usize];
             if token != Token::Plain {

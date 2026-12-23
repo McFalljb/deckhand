@@ -603,8 +603,8 @@ impl Driver {
                     host.log(&format!("done: {} asserts, {} failed", self.asserts, self.failures));
                     self.stopped = Some(self.quit(keep_core));
                 }
-                Ran::Done if is_input(&line.step) => return Next::Turn,
-                Ran::Done | Ran::Waits | Ran::Again | Ran::Missing(_) => {}
+                Ran::Done => return Next::Turn,
+                Ran::Waits | Ran::Again | Ran::Missing(_) => {}
             }
         }
     }
@@ -1689,13 +1689,15 @@ quit";
     }
 
     /// On the real executor: a wait is one timer, not a poll, and the task ends with the script.
-    /// What a key sends is sent at the end of the turn: a step that reads the core comes after it.
+    /// What a key sends is sent at the end of the turn, and what a view changes is drawn after it: every
+    /// step sees what the one before did.
     #[test]
-    fn an_input_ends_the_turn() {
+    fn a_step_ends_the_turn() {
         let mut host = Mock::new(state());
         let mut driver = Driver::new("s", "key a\nassert_state nothing <missing>\nquit");
         assert_eq!(driver.tick(&mut host), Next::Turn);
         assert!(!host.log.iter().any(|line| line.contains("assert")), "{:?}", host.log);
+        assert_eq!(driver.tick(&mut host), Next::Turn);
         assert_eq!(driver.tick(&mut host), Next::Quit { status: 0, keep_core: false });
     }
 

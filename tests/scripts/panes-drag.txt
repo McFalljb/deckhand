@@ -1,9 +1,9 @@
-# Moving tabs between panes (docs/plans/split-panes.md P5, through the Lua desk: deckhand.work's
-# tab strip and its Split right / Split down / Zoom buttons, the user's split_pane, move_tab and
-# equalize_panes, a divider's drag): a click on a tab shows it; a tab split out of its pane takes a
+# Moving tabs between panes (window/defaults/panels/work/main.js: the tab strip, the session's menu
+# with Split right / Split down / Zoom; the user's split_pane, move_tab and equalize_panes, a drag of
+# the line between two panes): a click on a tab shows it; a tab split out of its pane takes a
 # new pane of its own, focused; a tab moved onto another pane joins its strip at the place asked
 # (never before the pi tab); a pane left without tabs collapses; the pi tab moves to another pane
-# and splits one, staying tabs[0]; the strip's buttons split the focused pane with a new shell; Zoom
+# and splits one, staying tabs[0]; the menu splits the focused pane with a new shell; Zoom
 # fills the area and Unzoom brings the layout back; equalize evens a divider a drag moved. Run with
 # tests/scripts/panes.sh panes-drag.txt. ($last and $prev: what the last commands made: a
 # split_pane makes a pane.)
@@ -14,7 +14,7 @@ command {"type":"new_shell_tab","session":$session}
 waitstate 5000 open_sessions.0.tabs.# 3
 wait 500
 # tabs: pi, A ($prev), B ($last); B shown. A click on A in the strip: A shows, nothing moves
-clicknode tabs/tab:$prev
+clicknode strip-tab-$prev
 eventually
 assert_state open_sessions.0.active_tab $prev
 assert_state open_sessions.0.tabs.1.id $prev
@@ -41,11 +41,12 @@ assert_state open_sessions.0.panes.0.tabs.1 $prev
 assert_state open_sessions.0.focused_pane $last
 # Zoom is offered now there are two panes
 eventually
-clicknode address/pane_actions
+clicknode session-menu
 eventually
-assert_node pane_menu/zoom Zoom
+assert_drawn Zoom
 key escape
 eventually
+assert_not_drawn Zoom
 # B to the right pane's strip, after A
 ui_command {"type":"move_tab","tab_id":$prev,"pane":$last}
 waitstate 3000 open_sessions.0.panes.1.tabs.# 2
@@ -79,33 +80,44 @@ assert_state open_sessions.0.panes.0.tabs.# 1
 assert_state open_sessions.0.panes.1.tabs.# 1
 assert_state open_sessions.0.panes.2.tabs.0 $pitab
 shot panes-drag/three
-# a drag of the first divider (A's pane from 427 to 367 of the 854), then equalize: even again
+# a drag of the first line, then equalize: even again
 divider pane 0 -60
-waitstate 3000 open_sessions.0.layout.a.ratio 0.43
+waitstate 3000 open_sessions.0.layout.a.ratio 0.427
 ui_command {"type":"equalize_panes","session":$session}
 waitstate 3000 open_sessions.0.layout.a.ratio 0.5
-# the strip's Split down (no room to split a 427-point pane right): the focused pane splits with a
-# new shell under it (the second pane in layout order), which has the keyboard
+# the menu's Split down (there is no room to split half of the work to the right): the focused pane
+# splits with a new shell under it (the second pane in layout order), which has the keyboard
 assert_state open_sessions.0.focused_pane $pane0
-clicknode address/pane_actions
+ui_command {"type":"split_pane","direction":"right"}
+assert_result error not enough room
+clicknode session-menu
 eventually
-clicknode pane_menu/split_down
+assert_drawn Split down
+type split down
+key enter
 waitstate 5000 open_sessions.0.panes.# 4
 assert_state open_sessions.0.tabs.# 4
 assert_state open_sessions.0.layout.a.a.dir down
 assert_state open_sessions.0.active_tab $strip3
 assert_state open_sessions.0.focused_pane $pane1
 # Zoom: the focused pane fills the area, the others are not laid out; Unzoom brings them back
-clicknode address/pane_actions
 eventually
-clicknode pane_menu/zoom
+assert_view panes "focused":$pane1,
+clicknode session-menu
+eventually
+assert_drawn Zoom
+type zoom
+key enter
 waitstate 3000 open_sessions.0.zoomed_pane $pane1
-assert_state open_sessions.0.panes.0.rect.w <missing>
+waitstate 3000 open_sessions.0.panes.0.rect.w <missing>
 eventually
-clicknode address/pane_actions
+assert_view panes "zoomed":$pane1,
+clicknode session-menu
 eventually
-assert_node pane_menu/zoom Unzoom
-clicknode pane_menu/zoom
+assert_drawn Unzoom
+type unzoom
+key enter
 waitstate 3000 open_sessions.0.zoomed_pane <missing>
-assert_state open_sessions.0.panes.0.rect.w 427
+eventually
+assert_pane_cols 0
 quit

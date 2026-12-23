@@ -54,6 +54,21 @@ const MOD_BUDGETS: ScriptBudgets = ScriptBudgets { render: Duration::from_millis
 /// A panel's own mistake must not hang the window either.
 const PANEL_HEAP: usize = 512 << 20;
 const PANEL_BUDGETS: ScriptBudgets = ScriptBudgets { render: Duration::from_millis(500), event: Duration::from_secs(2), load: Duration::from_secs(5) };
+#[cfg(test)]
+thread_local! {
+    /// In a test with many loops a panel's events end as soon as a mod's. (What a panel's own time is, is for
+    /// `what_a_selector_throws_is_said_short`.)
+    pub static PANELS_LOOP: Cell<bool> = const { Cell::new(false) };
+}
+
+fn budgets(trust: &Trust) -> ScriptBudgets {
+    #[cfg(test)]
+    if PANELS_LOOP.get() {
+        return ScriptBudgets { event: MOD_BUDGETS.event, ..PANEL_BUDGETS };
+    }
+    if trust.is_mod() { MOD_BUDGETS } else { PANEL_BUDGETS }
+}
+
 /// A mod stopped this often is not run again until its files change.
 const STRIKES: u32 = 3;
 
@@ -522,7 +537,7 @@ impl Provider {
             components: components::registry(is_mod),
             shared,
             memory_limit: Some(if is_mod { MOD_HEAP } else { PANEL_HEAP }),
-            budgets: Some(if is_mod { MOD_BUDGETS } else { PANEL_BUDGETS }),
+            budgets: Some(budgets(&trust)),
             restricted: is_mod,
             on_error: Some(Rc::new(on_error)),
         };

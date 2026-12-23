@@ -22,7 +22,7 @@ use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::settings::EditorSettings;
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, KeyHeld, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
@@ -802,6 +802,7 @@ impl DeckhandApp {
         }
         let (session, tabs) = surfaces.on_screen();
         if self.recent.begin(session, &tabs, surfaces.active_tab(), back) {
+            cx.set_global(KeyHeld(true));
             let held = cx.background_executor().timer(HOLD);
             self.holding = Some(cx.spawn(async move |this, cx| {
                 held.await;
@@ -824,6 +825,9 @@ impl DeckhandApp {
     /// The walk is over, and nothing came of it.
     fn end_walk(&mut self, cx: &mut Context<Self>) {
         self.recent.leave();
+        if self.holding.is_some() {
+            cx.set_global(KeyHeld(false));
+        }
         self.holding = None;
         if std::mem::take(&mut self.listing) {
             self.set_ui("tab_switcher", Value::Null, cx);
@@ -3673,6 +3677,7 @@ mod link_tests {
         // nothing goes on behind a dialog
         desk.run("edit_ui");
         assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        desk.blur(); // (the dialog has the keyboard, not the terminal, where the shortcut is nothing)
         assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
         desk.run("edit_ui");
         assert!(!desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));

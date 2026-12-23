@@ -217,7 +217,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Keys(keys));
     cx.intercept_keystrokes(|event, window, cx| {
         // (the path to a prompt of the window's may lead through what is under it)
-        if window.has_active_prompt() {
+        if window.has_active_prompt() || crate::shells::key_held(cx) {
             return;
         }
         if let Some(command) = command_at(&event.keystroke, &event.context_stack, cx) {

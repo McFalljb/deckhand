@@ -49,7 +49,7 @@ fn same_key(written: &str, stroke: &Keystroke) -> bool {
 pub(crate) fn init(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
         let Some(keys) = event.context_stack.last().filter(|context| context.contains(CONTEXT)).and_then(|context| context.get("keys")) else { return };
-        if window.has_active_prompt() {
+        if window.has_active_prompt() || crate::shells::key_held(cx) {
             return;
         }
         if let Some(key) = keys.split_whitespace().find(|key| same_key(key, &event.keystroke)) {

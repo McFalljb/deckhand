@@ -1895,7 +1895,9 @@ impl Surfaces {
                 view.update(cx, |v, cx| v.set_mode(MarkdownMode::Source, window, cx));
             }
             // (a step from match to match in the bar's field goes on there)
-            if !(matches!(command, CodeCommand::FindNext | CodeCommand::FindPrevious) && code.read(cx).finding().is_some()) {
+            let shown = code.read(cx);
+            let bar = shown.comparison().map_or_else(|| shown.finding(), |diff| diff.read(cx).finding());
+            if !(matches!(command, CodeCommand::FindNext | CodeCommand::FindPrevious) && bar.is_some()) {
                 window.focus(&code.focus_handle(cx), cx);
             }
         }

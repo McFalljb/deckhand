@@ -18,6 +18,7 @@ use deckhand_editor::local_images::{self, IMAGES_MAX, LocalImages, Places};
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_editor::ops::Op;
 use deckhand_editor::palette::EditorPalette;
+use deckhand_kit::CodeCommand;
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
 use gpui_kit::component::input::{GutterColumn, InputHitArea};
 use gpui_kit::prelude::*;
@@ -390,8 +391,44 @@ fn text_the_core_kept_waits_for_the_users_choice() {
     assert!(!has(&mut desk, "recover-compare"));
     desk.on(window, |w, cx| w.click("recover-back", cx));
     assert!(has(&mut desk, "recover-compare"));
-    // not over what the user typed since
+    // while it is there the keys are the comparison's, not those of the text behind it
+    let patch = "@@ -1,2 +1,3 @@\n one\n+two\n more\n@@ -40,2 +41,3 @@\n far\n+two\n off\n";
     let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let git = GitBase { head: "before\n".into(), index: None };
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(git), cx)));
+    desk.wait(Duration::from_millis(1));
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        view.update(cx, |v, cx| v.find(false, w, cx));
+        editor.update(cx, |e, cx| e.focus(w, cx));
+    });
+    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some(Comparison { patch: patch.into(), whole: true }), cx)));
+    desk.cx.run_until_parked();
+    let diff = desk.cx.update(|cx| view.read(cx).comparison().unwrap().clone());
+    let hunk = |desk: &mut Desk| desk.cx.update(|cx| diff.read(cx).current_hunk().map(|h| h.new_start));
+    for (keys, at) in [("f7", 1), ("f7", 41), ("shift-f7", 1), ("alt-f5", 41)] {
+        desk.on(window, |w, cx| w.press(keys, cx));
+        assert_eq!(hunk(&mut desk), Some(at), "{keys}");
+    }
+    assert!(desk.cx.update(|cx| view.read(cx).peeked().is_none()), "the change in the text behind it is not gone to");
+    desk.on(window, |w, cx| w.press("cmd-f", cx));
+    desk.on(window, |w, cx| w.input("two", cx));
+    desk.settle();
+    let found = |desk: &mut Desk| desk.cx.update(|cx| diff.read(cx).finding().map(|bar| (bar.read(cx).found().len(), bar.read(cx).current())));
+    assert_eq!(found(&mut desk), Some((2, Some(0))));
+    for (keys, at) in [("cmd-g", 1), ("cmd-g", 0), ("shift-cmd-g", 1)] {
+        desk.on(window, |w, cx| w.press(keys, cx));
+        assert_eq!(found(&mut desk), Some((2, Some(at))), "{keys}");
+    }
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert!(found(&mut desk).is_none() && desk.cx.update(|cx| view.read(cx).finding().is_some()), "Escape closes the find that is seen");
+    // what would change the text does nothing to one that is not seen, and back in it the keys are the text's
+    desk.on(window, |w, cx| view.update(cx, |v, cx| v.run(CodeCommand::DeleteLine, w, cx)));
+    assert!(desk.cx.update(|cx| !view.read(cx).document().read(cx).sync().dirty()));
+    desk.on(window, |w, cx| w.click("recover-back", cx));
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_none()));
+    // not over what the user typed since
     desk.on(window, |w, cx| {
         editor.update(cx, |e, cx| e.focus(w, cx));
         w.input("x", cx);

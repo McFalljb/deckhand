@@ -133,8 +133,8 @@ impl CodeEditorView {
                 cx.defer_in(window, |this, window, cx| this.take_remote(window, cx))
             }),
             cx.subscribe_in(&doc, window, Self::on_sync),
-            cx.observe(&doc, |this, _, cx| {
-                this.follow_recoverable(cx);
+            cx.observe_in(&doc, window, |this, _, window, cx| {
+                this.follow_recoverable(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<Theme>(|this, cx| {
@@ -428,6 +428,16 @@ impl CodeEditorView {
 
     /// What a key, a menu, the toolbar or the palette asks of the editor.
     pub fn run(&mut self, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = self.comparison().filter(|_| command != CodeCommand::Save) {
+            // (it is what is seen: nothing is done to the text behind it)
+            return diff.update(cx, |diff, cx| match command {
+                CodeCommand::Find | CodeCommand::Replace => diff.find(window, cx),
+                CodeCommand::FindNext | CodeCommand::FindPrevious => diff.find_step(command == CodeCommand::FindPrevious, window, cx),
+                CodeCommand::NextChange => diff.next_hunk(cx),
+                CodeCommand::PreviousChange => diff.previous_hunk(cx),
+                _ => {}
+            });
+        }
         match command {
             CodeCommand::Save => {
                 self.save(window, cx);
@@ -488,9 +498,6 @@ impl CodeEditorView {
 
     /// Opens find, or goes back to it; `replaces`: with the field for what takes the matches' place.
     pub fn find(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, diff)) = &self.comparison {
-            return diff.update(cx, |diff, cx| diff.find(window, cx));
-        }
         let selections = self.editor.read(cx).selections();
         let main = selections[0].0.clone();
         let selected = if main.len() < 1000 { self.shown.slice(main).to_string() } else { String::new() };
@@ -726,7 +733,12 @@ impl CodeEditorView {
 
     // ---- the text the core kept ----
 
-    fn follow_recoverable(&mut self, cx: &mut Context<Self>) {
+    /// What that text changes in the file, while it is in the text's place.
+    pub fn comparison(&self) -> Option<&Entity<DiffView>> {
+        self.comparison.as_ref().map(|(_, diff)| diff)
+    }
+
+    fn follow_recoverable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc.read(cx);
         let (row, comparison) = (doc.recoverable().is_some(), doc.comparison().cloned());
         self.discards &= row;
@@ -734,6 +746,7 @@ impl CodeEditorView {
             return;
         }
         let path = doc.sync().path().to_owned();
+        let focused = self.focus_handle(cx).contains_focused(window, cx) || self.finding.as_ref().is_some_and(|f| f.bar.read(cx).is_typing(window, cx));
         self.comparison = comparison.map(|comparison| {
             let diff = cx.new(|cx| {
                 let mut diff = DiffView::new("", cx);
@@ -746,6 +759,9 @@ impl CodeEditorView {
             });
             (comparison, diff)
         });
+        if focused {
+            window.focus(&self.focus_handle(cx), cx);
+        }
     }
 
     /// Unsaved text from before the core stopped, and what can be done with it.
@@ -808,7 +824,10 @@ impl EventEmitter<EditorEvent> for CodeEditorView {}
 
 impl Focusable for CodeEditorView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).focus_handle(cx)
+        match self.comparison() {
+            Some(diff) => diff.focus_handle(cx),
+            None => self.editor.read(cx).focus_handle(cx),
+        }
     }
 }
 
@@ -847,7 +866,9 @@ impl Render for CodeEditorView {
             }
         }))
         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-            if this.goto_bar.is_some() {
+            if this.comparison.is_some() {
+                // (its own)
+            } else if this.goto_bar.is_some() {
                 cx.stop_propagation();
                 this.close_goto_bar(window, cx);
             } else if this.close_peek(cx) {

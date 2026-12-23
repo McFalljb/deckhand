@@ -81,12 +81,16 @@ eventually
 assert_not_drawn Pinned
 # Hide: gone from the list until hidden ones are shown too; Show brings it back
 rclicknode sessions/"Alpha work*"
+eventually
+assert_focused overlay-0/*
 type hide
 clicknode palette-results/hide
 eventually
 assert_no_node sessions/"Alpha work*"
 command {"type":"set_filter","show_hidden":true}
 rclicknode sessions/"Alpha work*"
+eventually
+assert_focused overlay-0/*
 type show
 eventually
 assert_node palette-results/hide Show
@@ -101,9 +105,13 @@ clicknode palette-results/unread
 waitstate 5000 open_sessions.0.tabs.0.agent_status.unseen true
 # ==== a project's menu, on its heading: Rename… ====
 clicknode filter-sessions
+eventually
+assert_focused overlay-0/*
 type group
 clicknode palette-results/grouped
 rclicknode more-group-project-*
+eventually
+assert_focused overlay-0/*
 type rename
 clicknode palette-results/rename
 eventually
@@ -112,9 +120,13 @@ key a cmd
 type Alpha One
 key enter
 eventually
+assert_no_node overlay-0/*
+eventually
 assert_node sessions/"Alpha One*" Alpha One|1
 # Cancel keeps the name
 rclicknode more-group-project-$project
+eventually
+assert_focused overlay-0/*
 type rename
 clicknode palette-results/rename
 eventually
@@ -179,6 +191,8 @@ assert_node tree/"b.txt" b.txt|Actions for b.txt
 assert_no_node tree/"a.txt"
 # ==== Close session, on its row: the core asks while something runs in it ====
 rclicknode sessions/"Plain session*"
+eventually
+assert_focused overlay-0/*
 type close
 clicknode palette-results/close
 waitstate 5000 pending_confirmations.# 1

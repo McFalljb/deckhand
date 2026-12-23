@@ -623,14 +623,17 @@ case "$MODE" in
   *) echo "usage: ./build.sh [release|debug|run|test|fake-app|scenes ARGS]"; exit 1 ;;
 esac
 
+verify_app() {
+  codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; return 1; }
+}
 if [ $WITH_CEF = 1 ]; then
   scripts/bundle-app.sh "$CEF" "$MACOS_MIN"
   # what the app ships: the CEF framework (prebuilt) and the helpers
   prepare scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
-  # nothing it loads is outside it, but what is part of macOS: it opens on any Mac
-  prepare scripts/check-linked-libs.sh build/Deckhand.app
   # the whole bundle, Deckhand Core.app in it, sealed as macOS will check it (under a second)
-  codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; exit 1; }
+  prepare verify_app
+  # nothing it loads is outside it, but what is part of macOS: it opens on any Mac
+  scripts/check-linked-libs.sh build/Deckhand.app
   prepared
 elif [ "$MODE" != test ]; then
   # a bare binary (DECKHAND_NO_CEF): sign with the window identifier so the separate core accepts it,

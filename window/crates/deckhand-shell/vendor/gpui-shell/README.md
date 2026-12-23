@@ -22,6 +22,7 @@ And without what Deckhand never runs, which only cost build time and size:
   the compiler a first draw took 200 to 500 ms longer, and a panel's drawing was slower even when warm;
 - the clients behind `fetch` and `WebSocket` (`reqwest`, `tungstenite`): the window grants no script the network, so
   both only ever refused, and still do, before anything else;
-- `src/host.rs` and `src/host/`, the command line that runs, packs and downloads applications.
+- `src/host.rs` and `src/host/`, the command line that runs, packs and downloads applications;
+- `crypto.subtle` and the rest of WebCrypto (`src/engine/quickjs/standard/crypto.rs` has what the types declare).
 
 To take a new upstream version: copy its `src`, then apply `git diff` of this folder against the last one.

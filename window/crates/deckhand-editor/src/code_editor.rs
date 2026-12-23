@@ -898,7 +898,7 @@ impl CodeEditorView {
         Some(
             bar(cx)
                 .bg(cx.theme().muted)
-                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(div().flex_1().min_w_0().truncate().child(deckhand_kit::read(text)))
                 .when(conflict, |bar| bar.child(ask("compare", "Compare", |s| s.compare("disk"))).child(ask("reload", "Reload", |s| s.reload())).child(ask("keep", "Keep Mine", |s| s.keep_mine()))),
         )
     }

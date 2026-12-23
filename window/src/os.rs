@@ -69,6 +69,12 @@ pub fn on_quit_event(ask: impl Fn() + 'static) {
     }
 }
 
+/// What a quit from the Dock runs, for a scene script. False: nobody asked for it.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+pub fn quit_event() -> bool {
+    ON_QUIT_EVENT.with(|on| on.get().map(|ask| ask()).is_some())
+}
+
 /// Gives a delegate's class `applicationShouldTerminate:`. False: it has one of its own.
 #[cfg(target_os = "macos")]
 fn hold_quit_events(class: &objc2::runtime::AnyClass) -> bool {
@@ -232,6 +238,14 @@ impl Machine {
             println!("[autotest] {what}: {with}");
         }
         self.quiet
+    }
+
+    /// Deckhand and this window to the front, with the keyboard.
+    pub fn come_forward(&mut self, window: &gpui_kit::Window, cx: &App) {
+        if !self.hush("activate", "Deckhand") {
+            cx.activate(true);
+            window.activate_window();
+        }
     }
 
     /// The system's own wish for less motion. (GPUI does not say it.)

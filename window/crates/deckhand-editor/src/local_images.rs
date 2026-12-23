@@ -203,6 +203,11 @@ impl LocalImages {
         self.held
     }
 
+    /// How many images are held now, each once however often the document has it.
+    pub fn shown(&self) -> usize {
+        self.entries.values().filter(|e| matches!(e.slot, Slot::Shown(_))).count()
+    }
+
     /// The image at `path` for the draw under way (None: on its way).
     pub fn get(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         if std::mem::take(&mut self.draw_over) {

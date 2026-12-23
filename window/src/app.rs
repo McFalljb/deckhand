@@ -582,9 +582,14 @@ impl WindowHost for Asks<'_, '_> {
         self.app.wear(mode, self.cx);
     }
 
-    fn setup_sheet(&mut self, op: SetupSheetOp, text: &str) {
+    fn setup_sheet(&mut self, op: SetupSheetOp, path: &str, text: &str) {
         match op {
-            SetupSheetOp::Begin => self.app.set_ui("welcome_open", true.into(), self.cx),
+            SetupSheetOp::Begin => {
+                if !path.is_empty() {
+                    self.app.set_ui("welcome_folder", json!({ "path": path, "why": text }), self.cx);
+                }
+                self.app.set_ui("welcome_open", true.into(), self.cx);
+            }
             SetupSheetOp::Failed => self.app.toast(Tone::Danger, text.to_owned(), self.cx),
             // the welcome says no error, and shows the harnesses as the core has them
             SetupSheetOp::ClearError | SetupSheetOp::DetectAgain => {}
@@ -1267,6 +1272,10 @@ impl DeckhandApp {
     }
 
     fn modifiers_changed(&mut self, held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        // (a terminal without the keyboard hears of ⌘ from nobody else)
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.modifiers_changed(held, cx));
+        }
         if self.recent.walk().is_some() && self.held_shortcut(cx).is_none_or(|shortcut| !recent_tabs::is_held(&shortcut, held)) {
             self.go_to_recent(window, cx);
         }
@@ -1446,6 +1455,7 @@ impl DeckhandApp {
             "edit_ui" => return Some(Does::Gallery),
             // (its key pressed again puts it away)
             "palette" if self.shell.read(cx).palette_open() => return Some(Does::Dismiss),
+            "settings" if self.shell.read(cx).settings_open() => return Some(Does::Dismiss),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
@@ -2083,7 +2093,7 @@ impl DeckhandApp {
             return true;
         }
         let notice = Prompt::Quit(QuitNotice { unsaved, job_draft, sessions_run_on, then: None });
-        self.layer.update(cx, |layer, cx| layer.open(notice, window, cx)).is_err()
+        self.layer.update(cx, |layer, cx| layer.ask_to_close(notice, window, cx)).is_err()
     }
 
     /// Closes the window, or else asks the user. What is being written comes first: nothing can be typed between
@@ -2113,8 +2123,7 @@ impl DeckhandApp {
                 // (a yes from before was for what there was then, and the user could go on typing)
                 (this.closing, this.leaving) = (false, false);
                 if !this.close(window, cx) {
-                    cx.activate(true);
-                    window.activate_window();
+                    this.machine.come_forward(window, cx);
                 }
             });
         })
@@ -2127,8 +2136,7 @@ impl DeckhandApp {
     #[cfg(any(target_os = "macos", test))]
     fn quit_from_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.close(window, cx) {
-            cx.activate(true);
-            window.activate_window();
+            self.machine.come_forward(window, cx);
         }
     }
 
@@ -2474,6 +2482,9 @@ impl DeckhandApp {
     }
 
     fn on_reconnecting(&mut self, why: String, cx: &mut Context<Self>) {
+        if TEST_HOOKS {
+            eprintln!("deckhand: reconnecting: {why}");
+        }
         self.on_waiting(ConnectionState::Reconnecting(why), cx);
     }
 
@@ -2488,6 +2499,9 @@ impl DeckhandApp {
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
         self.link_lost(cx);
+        if TEST_HOOKS {
+            eprintln!("deckhand: disconnected: {why}");
+        }
         self.set_connection(ConnectionState::Disconnected(why), cx);
     }
 
@@ -3066,8 +3080,13 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
 fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
     match command["type"].as_str()? {
         "set_focus" => match command["widget"].as_str()? {
+            // (what is typed next is for these: the terminal must not get it)
+            "palette" => Some(("palette_open", "palette_open_pending")),
+            "palette:open_file" => Some(("quick_open", "quick_open_pending")),
             "settings" => Some(("settings_open", "settings_pending")),
             "notifications" => Some(("notifications_open", "notifications_pending")),
+            "picker:projects" => Some(("projects_open", "projects_pending")),
+            "picker:chats" => Some(("chats_open", "chats_pending")),
             "usage" => Some(("usage_open", "usage_pending")),
             "fleet" => Some(("fleet_open", "fleet_pending")),
             "dry_dock" => Some(("dry_dock_open", "dry_dock_pending")),
@@ -7271,6 +7290,7 @@ mod link_tests {
             let Some(command) = host::command_of(action.id, &now) else { continue };
             let allowed = host::refusal(&command).is_none();
             for of in [Of::Bundled, Of::UserOverride] {
+                cx.update(|cx| view.update(cx, |v, cx| v.set_ui("palette_open", false.into(), cx))); // (open, its action closes it)
                 cx.update(|cx| view.update(cx, |_, cx| host.run_action(action, of, cx)));
                 assert_eq!(!commands(&link.sent()).is_empty(), allowed, "{}", action.id);
             }
@@ -7610,6 +7630,7 @@ mod link_tests {
         let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
         for _ in 0..2 {
             assert_eq!(desk.press("cmd-k"), [focus("palette")]);
+            assert_eq!(desk.ui("palette_open"), true, "before the core answers: what is typed next is for it");
             for (widget, asked) in [("palette", vec![focus("")]), ("", vec![])] {
                 desk.rev += 1;
                 let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});
@@ -7620,6 +7641,27 @@ mod link_tests {
                     assert_eq!(desk.press("cmd-k"), asked);
                 }
             }
+        }
+    }
+
+    /// So does the key of Settings: `again: back to the session` in the guide.
+    #[test]
+    fn the_key_of_settings_opens_and_closes_it() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
+        let press = |desk: &mut Desk| {
+            let mut asked = desk.press("cmd-,");
+            asked.dedup(); // (the panel says so as well)
+            asked
+        };
+        assert_eq!(press(&mut desk), [focus("settings")]);
+        for (widget, open, asked) in [("settings", true, focus("")), ("", false, focus("settings"))] {
+            desk.rev += 1;
+            let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": views}).to_string()]);
+            desk.settle();
+            assert_eq!(desk.ui("settings_open") == true, open);
+            assert_eq!(press(&mut desk), [asked]);
         }
     }
 
@@ -7739,6 +7781,9 @@ mod link_tests {
     fn set_up_opens_by_itself_only_without_a_main_folder_and_until_it_was_seen() {
         for (home, seen, due) in [("", false, true), ("", true, false), ("/n", false, false), ("/n", true, false)] {
             let (mut cx, _, view) = open_app(Launch::None);
+            // (the first link goes before it said anything)
+            assert!(commands(&AppLink::connect(&mut cx, &view).sent()).is_empty());
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
             let link = AppLink::connect(&mut cx, &view);
             link.sent();
             let state = json!({ "type": "state.full", "state": { "settings": { "settings": { "home_dir": home, "setup_seen": seen } } } }).to_string();
@@ -7747,6 +7792,10 @@ mod link_tests {
             assert_eq!(commands(&link.sent()), asked, "{home:?} {seen}");
             hear(&mut cx, &view, &[&state]);
             assert!(commands(&link.sent()).is_empty(), "once");
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            let link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&state]);
+            assert!(commands(&link.sent()).is_empty(), "once, whatever core it is");
         }
     }
 
@@ -8247,6 +8296,50 @@ mod link_tests {
         assert!(cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap(), "said already");
     }
 
+    // docs/GUIDE.md, "How Deckhand runs".
+    #[test]
+    fn quitting_again_closes_the_window_unless_work_is_lost() {
+        use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+        type Quits = fn(&mut HeadlessAppContext, AnyWindowHandle, &Entity<DeckhandApp>);
+        let key = |cx: &mut HeadlessAppContext, handle: AnyWindowHandle, is_held| {
+            let event = KeyDownEvent { keystroke: Keystroke::parse("cmd-q").unwrap(), is_held, prefer_character_input: false };
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event.to_platform_input(), cx)).unwrap();
+        };
+        let ways: [(&str, Quits); 3] = [
+            ("the key", |cx, handle, _| _ = cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(Keystroke::parse("cmd-q").unwrap(), cx)).unwrap()),
+            ("the menu", |cx, _, view| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("quit").unwrap(), None, cx)))),
+            ("the Dock", |cx, handle, view| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap()),
+        ];
+        for (way, quit) in ways {
+            for work in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let _link = AppLink::connect(&mut cx, &view);
+                cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.data_dir = Some(dir.path().into());
+                        v.start_menus(cx);
+                        v.link.set_facts(|f| f.unsaved = if work { vec!["/p/a.rs".into()] } else { vec![] });
+                    })
+                });
+                draw(&mut cx, handle);
+                quit(&mut cx, handle, &view);
+                draw(&mut cx, handle);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}");
+                quit(&mut cx, handle, &view);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}: too soon to have read it");
+                cx.advance_clock(crate::protected::ARM_DELAY);
+                draw(&mut cx, handle);
+                key(&mut cx, handle, true);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}: a key that is still held");
+                quit(&mut cx, handle, &view);
+                cx.run_until_parked();
+                assert_eq!(cx.update_window(handle, |_, _, _| ()).is_err(), !work, "{way}, with work to lose: {work}");
+                assert_eq!(dir.path().join(QUIT_NOTICE_FILE).exists(), !work, "{way}");
+            }
+        }
+    }
+
     // A scene script's whole run in this window: its steps reach the core and the panels as the user's
     // do, and the core goes with it.
     #[cfg(feature = "test-hooks")]
@@ -8325,6 +8418,26 @@ mod link_tests {
         );
         queue.close();
         ends(bridge);
+    }
+
+    // A field's menu is macOS's own: it would stand on the user's screen until they end it, and the scene with it.
+    #[test]
+    fn a_script_opens_no_menu_of_the_systems() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev + 1, "views": {"navigation": {"left_tab": "sessions", "focus_widget": "palette"}}}).to_string()]);
+        desk.settle();
+        for (step, status) in [("clicknode overlay-0/input-state", 0), ("rclicknode overlay-0/input-state", 1)] {
+            let mut driver = crate::autotest::Driver::new("scene.txt", &format!("{step}\nquit_window\n"));
+            let (handle, view, queue) = (desk.handle, desk.view.downgrade(), BridgeQueue::new());
+            let over = (0..200).find_map(|_| match desk.cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view, &queue, "/data", cx)) {
+                crate::autotest::Next::Quit { status, .. } => Some(status),
+                _ => {
+                    desk.cx.advance_clock(Duration::from_millis(100));
+                    None
+                }
+            });
+            assert_eq!(over, Some(status), "{step}");
+        }
     }
 
     // A long command's end has the core's number for it, not ours: the panel that asked hears it.

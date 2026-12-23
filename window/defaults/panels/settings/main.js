@@ -403,6 +403,7 @@ export default class Settings extends View {
       this.sync(s, true);
       this.offerScopes(s);
       this.shell.open();
+      if (!["project", "project_tools", "library", "tools"].includes(this.page)) this.search.focus(); // (these have a list of their own: list())
     } else if (was !== this.where) {
       this.sync(s);
     }
@@ -466,7 +467,7 @@ export default class Settings extends View {
       if (turning && this.up && targetOf(s)) {
         this.enter(s);
         setUi({});
-      }
+      } else if (widget === "" && focused(s)) setUi({}); // it is asked for again already, which follow() took for the old focus
     }
     if (!result.ok) toast(result.error || "The core refused it", "danger");
   }

@@ -1,170 +1,113 @@
-# The Projects tree, run 1 (tests/scripts/projects.sh). Fake pi prints "ARGS: ... CWD=...".
-wait 800
-# collapsed: repositories top-level; github and projects hold nested rows; the _scratch group row
-# is inside projects (its parent project); the temp and the missing folder are hidden
-assert_rows projects ~/workspace/projects/webstore,~/github/project1,~/github,~/workspace/projects/dataloader,~/workspace/pi-kit,~/github/project2,~/workspace/projects,~
+# The projects, run 1 (tests/scripts/projects.sh): every folder pi ran in is one, in the core's order, with only
+# its own sessions, which resume in exactly its folder; and the ways to the pages and dialogs beside them.
+# (Which folder is under which is src/core/project_tidy_test.odin's: the list is flat.) Fake pi prints
+# "ARGS: ... CWD=...".
+waitstate 8000 projects.# 18
 assert_state settings.tidy_projects true
-shot projects/collapsed
-# every row lists only its own sessions (select_project, as a row's click does; $projrowN: the
-# Nth row's project): github, then projects
-command {"type":"select_project","project_id":$projrow2}
+# ==== the list: the folders that are gone are not in it ====
+clicknode "Projects, 17"
 eventually
-assert_rows sessions Only github's own session
-command {"type":"select_project","project_id":$projrow6}
+assert_state focus.id picker:projects
+# its order is the core's, which knows every saved session: it sends that while its focus is here
 eventually
-assert_rows sessions Look around the projects folder
-# open projects: the _scratch group row and data/training-data are inside
-command {"type":"set_row_expanded","path":"$homedir/workspace/projects","expanded":true}
+assert_view workspaces "rank":17
+assert_no_node projects-shell/"unplugged*"
+assert_no_node projects-shell/"pd-scene-tidy-run*"
+# each has only its own sessions: ~/github has two repositories in it with sessions of theirs
+clicknode projects-shell/"github"
 eventually
-assert_state sidebar.expanded.0 $homedir/workspace/projects
-assert_rows projects ~/workspace/projects/webstore,~/github/project1,~/github,~/workspace/projects/dataloader,~/workspace/pi-kit,~/github/project2,~/workspace/projects,+_scratch/,+~/workspace/projects/data/training-data,~
-# open the group row, then the parent row of batch-run-1
-command {"type":"set_row_expanded","path":"$homedir/workspace/projects/_scratch","expanded":true}
+assert_drawn Only github's own session
+assert_not_drawn Project one work
+clicknode projects-shell/"project1"
 eventually
-assert_state sidebar.expanded.1 $homedir/workspace/projects/_scratch
-assert_rows projects ~/workspace/projects/webstore,~/github/project1,~/github,~/workspace/projects/dataloader,~/workspace/pi-kit,~/github/project2,~/workspace/projects,+_scratch/,++~/workspace/projects/_scratch/batch-run-1,++~/workspace/projects/_scratch/ev-b,++~/workspace/projects/_scratch/ev-c,+~/workspace/projects/data/training-data,~
-command {"type":"select_project","project_id":$projrow8}
+assert_drawn Project one work
+assert_not_drawn Only github's own session
+# the search finds one by a part of its name
+clicknode projects-shell/input-*
+type vs-steady
 eventually
-assert_rows sessions Plan the deep review
-command {"type":"set_row_expanded","path":"$homedir/workspace/projects/_scratch/batch-run-1","expanded":true}
-eventually
-assert_rows projects ~/workspace/projects/webstore,~/github/project1,~/github,~/workspace/projects/dataloader,~/workspace/pi-kit,~/github/project2,~/workspace/projects,+_scratch/,++~/workspace/projects/_scratch/batch-run-1,+++~/workspace/projects/_scratch/batch-run-1/try-C,+++~/workspace/projects/_scratch/batch-run-1/try-B,+++~/workspace/projects/_scratch/batch-run-1/A-long-review/fix2/fast-vs-steady,++~/workspace/projects/_scratch/ev-b,++~/workspace/projects/_scratch/ev-c,+~/workspace/projects/data/training-data,~
-shot projects/nested
-# a nested project: its own sessions; resume runs in exactly its folder
-command {"type":"select_project","project_id":$projrow9}
-eventually
-assert_rows sessions C: fast vs steady
-key k cmd
-eventually
-assert_focused deckhand.palette/query
-type projects
-eventually
-assert_palette 0 quick:projects
-key enter
-eventually
-assert_node resume:c1/copy/secondary pi · Resume
-shot projects/resume
-clicknode resume:c1
+assert_no_node projects-shell/"try-C"
+assert_node projects-shell/"Pin fast-vs-steady" Pin fast-vs-steady
+# a folder deep inside the others: its session resumes there
+key a cmd
+type try-c
+clicknode projects-shell/"try-C"
+clicknode projects-detail/"Resume C: fast vs steady*"
 waitfor ARGS: --session 15000
+assert_screen batch-run-1/try-C
 assert_state open_sessions.0.cwd $homedir/workspace/projects/_scratch/batch-run-1/try-C
-assert_rows open C: fast vs steady
-# the Bridge: the resumed session's row under its project, its view bar (Sort, Hidden, the
-# current session's …) and the filter menu beside the search field (All, Needs you, …)
 eventually
-assert_node group:*/row:$open0/session:$open0/copy/title C: fast vs steady
-assert_node deckhand.sidebar/view_bar Sessions|Sessions|Sort: Recent|Show hidden|More actions for current session
-clicknode filters/filters_more
+assert_no_node overlay-0/*
+assert_drawn C: fast vs steady
+# ==== the Bridge's filter ====
+clicknode filter-sessions
 eventually
-assert_node filter_menu All|Needs you|Working|Waiting|Pinned
+assert_node palette-results/attention By what needs you
+assert_node palette-results/pinned Pinned
+assert_node palette-results/sort-recent Recent|✓
 key escape
 eventually
-assert_no_node filter_menu
-clicknode view_bar/header/sort
-eventually
-assert_node sort_menu Recent|Name|Created|Needs you first|Group by project|Compact rows
-key escape
-eventually
-assert_no_node sort_menu
-shot projects/bridge
-# Global destinations replace the work area without covering the Bridge.
-clicknode deckhand.dry_dock_reopen/open_docks
-eventually
-assert_state layout.left_tab docks
-assert_node yard/header/title Dry Docks
-assert_no_node deckhand.work
-shot projects/yard
-clicknode banner/copy/head/actions/new
-eventually
-# The shared dialog header renders its title directly, without a nested heading.
-assert_node dry_dock_wizard/head/title Create Dry Dock
-shot projects/create-dock
-key escape
-eventually
-assert_no_node dry_dock_wizard
-clicknode yard/header/back_session
-eventually
-assert_state layout.left_tab sessions
-# A menu deep link shows Atlas without launching a real session.
-ui_command {"type":"set_focus","widget":"atlas"}
-eventually
-assert_node deckhand.atlas/header/section Across projects
-shot projects/atlas
-clicknode section:inbox
-eventually
-assert_node deckhand.atlas/header/section Inbox
-shot projects/inbox
-clicknode deckhand.dry_dock_reopen/open_docks
-eventually
-assert_state focus.id <missing>
-clicknode yard/header/back_session
-eventually
-assert_no_node deckhand.atlas
-ui_command {"type":"set_focus","widget":"atlas"}
-eventually
-clicknode session:$open0
-eventually
-assert_state focus.id <missing>
-assert_no_node deckhand.atlas
-clicknode open:picker
-eventually
-assert_state focus.id picker:new
-shot projects/start-work
-key escape
-eventually
-assert_state focus.id <missing>
-assert_no_node deckhand.picker
-clicknode open:projects
-eventually
-assert_state focus.id picker
-assert_drawn Projects
-shot projects/library
-key escape
-eventually
-assert_state focus.id <missing>
-assert_no_node deckhand.picker
-assert_not_screen ^[
-clicknode open:projects
-eventually
-# The link now opens Chats directly, without a second creation button.
-clicknode footer/chats
-eventually
-assert_state focus.id picker:chats
-assert_drawn Chats
-shot projects/chats
-key escape
-eventually
-assert_state focus.id <missing>
-assert_no_node deckhand.chats
-assert_no_node deckhand.picker
-assert_not_screen ^[
+assert_no_node overlay-0/*
+# ==== the command palette goes to them too ====
 menu palette
 eventually
-assert_state focus.id palette
-assert_no_node deckhand.chats
-assert_not_screen ^[
-shot projects/quick-switch
+assert_focused overlay-0/*
+type projects
+eventually
+assert_node palette-results/show_projects Projects|Every folder your agents worked in
+key enter
+eventually
+assert_state focus.id picker:projects
+assert_node projects-new New session…
 key escape
 eventually
-# Show hidden: the temp and the missing folder, tagged
-command {"type":"set_filter","show_hidden":true}
-wait 200
-shot projects/show-hidden
-command {"type":"set_filter","show_hidden":false}
-# the filter opens the rows above a match (the group's and the parent's)
-command {"type":"set_row_expanded","path":"$homedir/workspace/projects","expanded":false}
-command {"type":"set_row_expanded","path":"$homedir/workspace/projects/_scratch","expanded":false}
-command {"type":"set_filter","text":"vs-steady"}
+assert_state focus.id <missing>
+assert_no_node overlay-0/*
+# ==== the Dry Docks, over the work ====
+clicknode "Dry Docks*"
 eventually
-assert_rows projects ~/workspace/projects,+_scratch/,++~/workspace/projects/_scratch/batch-run-1,+++~/workspace/projects/_scratch/batch-run-1/A-long-review/fix2/fast-vs-steady
-shot projects/filter
-command {"type":"set_filter","text":""}
+assert_drawn New Dry Dock
+assert_node create-dock Create & open
+key escape
+eventually
+assert_no_node overlay-0/*
+# ==== Atlas: a link into one of its pages starts no session ====
+ui_command {"type":"set_focus","widget":"atlas:inbox"}
+eventually
+assert_drawn Nothing waits for you
+clicknode atlas-back
+eventually
+assert_no_node atlas-page
+# a session in the Bridge takes its place as well
+ui_command {"type":"set_focus","widget":"atlas:inbox"}
+eventually
+assert_drawn Nothing waits for you
+clicknode sessions/"C: fast vs steady*"
+eventually
+assert_no_node atlas-page
+assert_state focus.id <missing>
+# ==== New, and the chats: Escape closes each and never reaches the terminal ====
+clicknode new
+eventually
+assert_node palette-results/dock New Dry Dock|Folders from several places
+key escape
+eventually
+assert_no_node overlay-0/*
+clicknode "Chats*"
+eventually
+assert_state focus.id picker:chats
+assert_drawn No chats yet
+key escape
+eventually
+assert_state focus.id <missing>
+assert_no_node overlay-0/*
+assert_not_screen ^[
+# ==== what is kept for run 2 ====
 command {"type":"set_row_expanded","path":"$homedir/workspace/projects","expanded":true}
 command {"type":"set_row_expanded","path":"$homedir/workspace/projects/_scratch","expanded":true}
-# off: every folder a top-level row
+command {"type":"set_pinned","cwd":"$homedir/github/project2","pinned":true}
 ui_command {"type":"set_tidy_projects","on":false}
 eventually
 assert_state settings.tidy_projects false
-shot projects/tidy-off
-ui_command {"type":"set_tidy_projects","on":true}
 wait 1500
 quit

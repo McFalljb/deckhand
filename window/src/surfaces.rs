@@ -43,7 +43,8 @@ use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Size, Subscription, Task, WeakEntity, Window, px,
+    AnyView, AnyWindowHandle, App, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Modifiers, Pixels, Point, Size, Subscription, Task, WeakEntity, Window,
+    px,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -3126,6 +3127,21 @@ impl Surfaces {
         self.browsers.read(cx).view(tab_id).cloned()
     }
 
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn markdown(&self, tab_id: u64) -> Option<&Entity<MarkdownView>> {
+        match &self.files.get(&tab_id)?.view {
+            FileView::Markdown(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// A terminal on screen shows its links while ⌘ is held, also when the keyboard is elsewhere.
+    pub fn modifiers_changed(&self, now: Modifiers, cx: &mut Context<Self>) {
+        for terminal in self.visible.iter().filter_map(|tab| self.terminals.get(tab)) {
+            terminal.update(cx, |t, cx| t.modifiers_changed(now, cx));
+        }
+    }
+
     pub fn terminal(&self, tab_id: u64) -> Option<&Entity<TerminalView>> {
         self.terminals.get(&tab_id)
     }
@@ -4346,6 +4362,15 @@ pub mod tests {
         assert_eq!(tab_facts(&sent, 6).iter().map(|f| f["dirty"].clone()).collect::<Vec<_>>(), [json!(false)], "as it is mounted");
         let last = tab_facts(&sent, 11).pop().unwrap();
         assert_eq!((&last["dirty"], &last["md"]), (&json!(false), &json!({"line": 1, "links": 7, "headings": 2, "matches": -1})));
+        desk.with(|s, window, cx| {
+            let FileView::Markdown(view) = &s.files[&11].view else { panic!("a preview") };
+            view.clone().update(cx, |v, cx| {
+                v.find(window, cx);
+                v.finding().unwrap().clone().update(cx, |bar, cx| bar.show("a", window, cx));
+            });
+        });
+        let sent = desk.serve();
+        assert!(tab_facts(&sent, 11).pop().unwrap()["md"]["matches"].as_i64() > Some(0), "what find found: {sent:?}");
 
         for (tab_id, path) in [(6, "/p/a.rs"), (11, "/p/a.md")] {
             let last = |sent: Vec<Value>| tab_facts(&sent, tab_id).pop().map(|f| f["dirty"].clone());

@@ -1,12 +1,10 @@
 #!/bin/sh
-# The Projects tree (src/core/project_tidy.odin) in test mode: a fake HOME shaped
-# like a real one, a fake pi that prints its arguments and folder, a temp
-# data dir. Repositories are top-level rows, sibling folders in
-# ~/workspace/projects/_scratch share a group row inside projects, other subfolders nest
-# under their project; every row lists only its own sessions; a temp and a
-# missing folder are hidden until Show hidden; a nested session resumes in
-# its own folder. Run 2 relaunches: the opened rows stay open.
-# Screenshots go to build/shots/projects/. Usage: tests/scripts/projects.sh
+# The projects in test mode: a fake HOME shaped like a real one, a fake pi that
+# prints its arguments and folder, a temp data dir. Every folder pi ran in is
+# listed, in the core's order, with only its own sessions; a missing folder is
+# not; a session deep inside other projects resumes in its own folder. Run 2
+# relaunches: what was pinned, opened and turned off is kept.
+# Usage: tests/scripts/projects.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -30,7 +28,7 @@ session() {
     "$3" "$1" "$4" > "$f"
   touch -t "$(date -v-"$2"H +%Y%m%d%H%M.%S)" "$f"
 }
-repo() { mkdir -p "$1/.git"; }
+repo() { git -C "$1" init -q; } # (a .git that is empty: git goes on to the checkout this folder is in)
 H="$FAKE_HOME"
 P="$H/workspace/projects"
 session "$P" 10 p1 "Look around the projects folder"

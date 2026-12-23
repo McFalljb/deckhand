@@ -11,7 +11,7 @@ use std::{collections::HashSet, rc::Rc};
 pub use deckhand_kit::RunAction;
 use deckhand_kit::{ACTIONS, ActionSpec, action};
 use gpui_kit::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, NoAction, OsAction, Unbind, actions,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, NoAction, OsAction, Unbind, actions,
     component::{global_state::GlobalState, input},
 };
 
@@ -191,6 +191,12 @@ pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) 
     let own: [(&str, Box<dyn Action>); 4] = [("cmd-h", Box::new(Hide)), ("alt-cmd-h", Box::new(HideOthers)), ("cmd-m", Box::new(Minimize)), ("ctrl-cmd-f", Box::new(FullScreen))];
     bindings.extend(own.into_iter().filter_map(|(keys, action)| binding(keys, action, cx)));
     bindings
+}
+
+/// Whether this key is Quit's now.
+pub fn quits(key: &Keystroke, cx: &App) -> bool {
+    let quit = RunAction::new("quit").expect("it is in ACTIONS");
+    cx.all_bindings_for_input(std::slice::from_ref(key)).iter().any(|binding| binding.action().partial_eq(&quit))
 }
 
 /// The other way a key press reports a shortcut on a punctuation key: macOS gives `shift-cmd-]` as

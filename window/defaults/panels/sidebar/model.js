@@ -237,8 +237,9 @@ export function projectCount(places, hidden = false) {
 }
 
 /**
- * The projects, the pinned first, each with its open sessions and what they are up to. The core sends
- * its order only to its own picker, so `sort` is done here, over what the sessions say.
+ * The projects, the pinned first, each with its open sessions and what they are up to. While its focus is on
+ * the Projects dialog the core sends its own order (`rank`), which knows every saved session; else `sort` is
+ * done here, over what the sessions say.
  */
 export function projectRows({ places, open, history, query, machine, hidden, sort }) {
   const rows = [];
@@ -267,6 +268,7 @@ export function projectRows({ places, open, history, query, machine, hidden, sor
     created: (a, b) => b.project.id - a.project.id,
     attention: (a, b) => rank(a) - rank(b) || recent(a, b),
   }[sort] ?? recent;
+  if (rows.some(({ project }) => project.rank > 0)) return rows.sort((a, b) => (a.project.rank || Infinity) - (b.project.rank || Infinity) || recent(a, b));
   return rows.sort((a, b) => Number(!!b.project.pinned) - Number(!!a.project.pinned) || (a.project.pinned ? byPin(a.project, b.project) : order(a, b)));
 }
 

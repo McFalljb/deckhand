@@ -406,6 +406,11 @@ pub trait ScriptHost {
     fn node_texts(&mut self, keypath: &str, nth: usize) -> Option<String>;
     /// Its centre, when a click there reaches it; else why not.
     fn node_point(&mut self, keypath: &str, nth: usize) -> Result<NodePoint, String>;
+    /// Whether a right click there would open a menu of the system's: that one stands on the user's own
+    /// screen, though the window is out of sight, and waits for them.
+    fn has_system_menu(&mut self, _at: Point<Pixels>) -> bool {
+        false
+    }
     /// A variable the state does not hold: `datadir`, `projrow0`...
     fn var(&mut self, _name: &str) -> Option<String> {
         None
@@ -603,8 +608,8 @@ impl Driver {
                     host.log(&format!("done: {} asserts, {} failed", self.asserts, self.failures));
                     self.stopped = Some(self.quit(keep_core));
                 }
-                Ran::Done if is_input(&line.step) => return Next::Turn,
-                Ran::Done | Ran::Waits | Ran::Again | Ran::Missing(_) => {}
+                Ran::Done => return Next::Turn,
+                Ran::Waits | Ran::Again | Ran::Missing(_) => {}
             }
         }
     }
@@ -956,6 +961,7 @@ impl Driver {
             _ if node.veiled => return Ran::Missing(format!("{target}: still hidden with the pointer on it")),
             Gesture::Click => click(node.at, MouseButton::Left, 1, modifiers, host),
             Gesture::DoubleClick => click(node.at, MouseButton::Left, 2, modifiers, host),
+            Gesture::RightClick if host.has_system_menu(node.at) => return Ran::Failed(format!("rclicknode {target}: its menu is the system's, which a script never opens")),
             Gesture::RightClick => click(node.at, MouseButton::Right, 1, Modifiers::default(), host),
         }
         Ran::Done
@@ -1689,13 +1695,15 @@ quit";
     }
 
     /// On the real executor: a wait is one timer, not a poll, and the task ends with the script.
-    /// What a key sends is sent at the end of the turn: a step that reads the core comes after it.
+    /// What a key sends is sent at the end of the turn, and what a view changes is drawn after it: every
+    /// step sees what the one before did.
     #[test]
-    fn an_input_ends_the_turn() {
+    fn a_step_ends_the_turn() {
         let mut host = Mock::new(state());
         let mut driver = Driver::new("s", "key a\nassert_state nothing <missing>\nquit");
         assert_eq!(driver.tick(&mut host), Next::Turn);
         assert!(!host.log.iter().any(|line| line.contains("assert")), "{:?}", host.log);
+        assert_eq!(driver.tick(&mut host), Next::Turn);
         assert_eq!(driver.tick(&mut host), Next::Quit { status: 0, keep_core: false });
     }
 

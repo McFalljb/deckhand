@@ -1885,7 +1885,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// an install or update runs on the setup sheet: modal until it ends, for every caller (its terminal and ⌃C stay reachable)
 		if harness_run_holds_sheet() && c.widget != "setup" do return fail("an install is running on the setup sheet: wait for it, or ⌃C in its terminal"), false
 		if c.widget == state.focus_widget do return {ok = true}, false
-		if c.widget == "setup" do window_setup_sheet(.Begin) // the first-run sheet starts at step 1 (ui_setup.odin)
+		if c.widget == "setup" do setup_begin() // the first-run sheet (folders.odin)
 		state.focus_widget = strings.clone(c.widget)
 		if c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_open = true // its field must show
 		if c.widget == "jobs:new" do state.layout.left_tab = .Jobs

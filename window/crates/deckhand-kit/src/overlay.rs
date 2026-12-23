@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, Context, EventEmitter, FocusHandle, KeyBinding, Window, actions};
+use gpui_kit::{App, Context, EventEmitter, FocusHandle, KeyBinding, Subscription, Window, actions};
 
 actions!(deckhand_kit, [DismissOverlay]);
 
@@ -237,13 +237,14 @@ pub struct Overlays {
     stack: OverlayStack,
     focus: HashMap<OverlayId, LayerFocus>,
     discard_focus: LayerFocus,
+    focus_lost: Option<Subscription>,
 }
 
 impl EventEmitter<OverlayEvent> for Overlays {}
 
 impl Overlays {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { stack: OverlayStack::default(), focus: HashMap::new(), discard_focus: LayerFocus { handle: cx.focus_handle(), restore: None } }
+        Self { stack: OverlayStack::default(), focus: HashMap::new(), discard_focus: LayerFocus { handle: cx.focus_handle(), restore: None }, focus_lost: None }
     }
 
     pub fn stack(&self) -> &OverlayStack {
@@ -261,7 +262,18 @@ impl Overlays {
         let restore = window.focused(cx);
         window.focus(&handle, cx);
         self.focus.insert(id, LayerFocus { handle, restore });
+        self.focus_lost.get_or_insert_with(|| cx.on_focus_lost(window, Self::keep_focus));
         id
+    }
+
+    /// What had the keyboard is not drawn any more, as when a tab in a layer changes what the layer shows:
+    /// the topmost layer has it then, or Escape would not reach it.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = self.stack.discard.map(|_| &self.discard_focus.handle);
+        let Some(layer) = asked.or_else(|| self.focus_handle(self.stack.top()?.id)).cloned() else { return };
+        let near = window.focus_lost_restore_target(cx).filter(|near| layer.contains(near, window));
+        window.focus(&near.unwrap_or(layer), cx);
+        window.defer(cx, |window, _| window.refresh()); // (GPUI draws nothing for a focus that moves here)
     }
 
     pub fn set_dirty(&mut self, id: OverlayId, dirty: bool, cx: &mut Context<Self>) {

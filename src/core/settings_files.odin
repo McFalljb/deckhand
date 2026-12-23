@@ -1058,7 +1058,7 @@ atlas_reloadable :: proc() -> u64 {
 	return ht != nil && ht.status == .Running && ht.agent != .Unknown ? ht.id : 0
 }
 
-// Save_File saved path (editor_commands.odin): a file pi reads at start?
+// Doc_Save saved path (doc_service.odin; the window's save_file comes to that too): a file pi reads at start?
 // Then the hot-reload bar shows at once (reload.odin), for the pi tabs that
 // read it: Atlas's prompt only Atlas, a project's file that project's.
 settings_after_save :: proc(tab_id: u64, path: string) {

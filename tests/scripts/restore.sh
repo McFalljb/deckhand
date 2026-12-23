@@ -14,13 +14,15 @@ cd "$ROOT"
 W="$ROOT/build/restore"
 rm -rf "$W"
 mkdir -p "$W/home" "$W/data" "$W/alpha" "$W/beta"
-store() { # cwd id n
+store() { # cwd id n [title]
   d="$W/home/.pi/agent/sessions/--$(printf '%s' "${1#/}" | tr / -)--"
   mkdir -p "$d"
-  printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$2" "$1" > "$d/2026-10-30T10-00-$3-000Z_$2.jsonl"
+  f="$d/2026-10-30T10-00-$3-000Z_$2.jsonl"
+  printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$2" "$1" > "$f"
+  [ -z "${4:-}" ] || printf '{"type":"message","message":{"role":"user","content":"%s"}}\n' "$4" >> "$f"
 }
-store "$W/alpha" aaaa-1 01
-store "$W/beta" bbbb-2 02
+store "$W/alpha" aaaa-1 01 "Alpha work"
+store "$W/beta" bbbb-2 02 "Beta work"
 RT_BASE="${DECKHAND_RUNTIME_DIR:-}"
 rt_for() { # tag
   if [ -n "$RT_BASE" ]; then

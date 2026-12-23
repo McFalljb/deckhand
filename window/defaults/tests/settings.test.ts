@@ -48,7 +48,8 @@ function state(kind: string, args: any[]) {
   const initial = { InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
   const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
   const self: any = {
-    kind, args,
+    kind, args, focused: 0,
+    focus: () => void self.focused++,
     options: kind === "SelectState" ? (args[0] ?? []).map((value: string, i: number) => ({ value, label: args[1]?.[i] ?? value })) : ([] as any[]),
     current: initial,
     fire: (event: string) => (heard[event] ?? []).forEach((handler) => handler({}, cx)),
@@ -189,7 +190,7 @@ async function command(request: any) {
   await null; // it is sent when what runs now is done
   const known = (await held[request.type]?.shift()) ?? replies[request.type];
   const reply = request.compare && known?.tools && !known.compare ? { ...known, compare: COMPARED(known.tools) } : known;
-  if (request.type === "set_focus" && reply?.ok !== false) focus(request.widget); // a change comes before the result
+  if (request.type === "set_focus" && reply?.ok !== false && !reply?.told) focus(request.widget); // a change comes before the result (`told`: it came already)
   return reply?.ok === false ? reply : { ok: true, data: reply, created_id: reply?.created_id };
 }
 
@@ -501,6 +502,33 @@ describe("open and closed", () => {
     expect(now.ui.settings_open).toBe(false);
     expect(changes()).toEqual([]);
     closed();
+  });
+
+  test("what is typed as it opens is a search, where there is one", async () => {
+    const had = () => view.search.focused;
+    for (const [page, more] of [["appearance", 1], ["web", 1], ["library", 0], ["project", 0], ["tools", 0]] as const) {
+      const before = had();
+      setUi({ settings_open: true, settings_page: page });
+      await settle();
+      expect([page, view.page, had() - before]).toEqual([page, page, more]);
+      setUi({ ide_open: true });
+      await settle();
+      expect([page, had() - before]).toEqual([page, more]); // once: the keyboard is the user's then
+      await escape();
+    }
+  });
+
+  test("asked for again before the core knows that it closed, it opens again", async () => {
+    focus("settings");
+    await settle();
+    const answer = hold("set_focus");
+    await escape();
+    focus("");
+    focus("shortcuts"); // ⌘/, right after: this comes together with the answer to the closing, and is heard before it
+    await settle();
+    answer({ told: true });
+    await settle();
+    expect([shell().length, view.page, view.tab]).toEqual([1, "alerts", 1]);
   });
 
   test("the core's focus opens it at the setting it points at, and closing it gives the focus back", async () => {
@@ -2591,6 +2619,27 @@ describe("the setup checklist", () => {
       expect([id, copied.length, manifest.includes(copied[0])]).toEqual([id, 1, true]);
     }
     expect(changes()).toEqual([]);
+  });
+
+  test("offers the main folder the core found, and says how; what is typed stays, and so does what is set", async () => {
+    const found = { path: "/notes", why: "named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder" };
+    const why = () => named("Text", `Found: ${found.why}.`).length;
+    await setup({ ui: { welcome_open: true, welcome_folder: found } });
+    expect([view.mainFolder.value(), why(), last(form(), "submit_disabled"), last(form(), "submit_label")]).toEqual(["/notes", 1, false, "Use folder"]);
+    expect(now.ui.welcome_folder).toBeNull();
+    view.mainFolder.set_value("/mine");
+    await settle();
+    expect(why()).toBe(0);
+    // it opens by itself before the core has said, or is asked for again while it is open
+    setUi({ welcome_folder: found });
+    await settle();
+    expect(view.mainFolder.value()).toBe("/mine");
+    view.mainFolder.set_value("");
+    setUi({ welcome_folder: { path: "~/Deckhand", why: "" } });
+    await settle();
+    expect([view.mainFolder.value(), why()]).toEqual(["~/Deckhand", 0]);
+    await submit();
+    expect(changes()).toEqual([{ type: "set_home_dir", path: "~/Deckhand", create: true }, { type: "setup_sheet", open: false }]);
   });
 
   test("sets the main folder, and then adds the project", async () => {

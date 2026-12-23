@@ -1,233 +1,138 @@
-# The Settings overlay (tests/scripts/settings.sh): deckhand.settings, a modal dialog with a rail
-# of grouped sections, a live search over every registry setting, and Esc unwinding one layer at
-# a time. A `wait` after anything that closes an overlay.
-wait 1500
-assert_state open_sessions.# 1
-assert_window dark
-# ---- ⌘, opens it over the desk with the keyboard in its search
+# Settings (tests/scripts/settings.sh): a dialog over the window with a list of its pages, a search over every
+# setting, and pi's own files, which open in an editor tab. No page and no search ever shows a credential.
+waitstate 15000 open_sessions.# 1
+waitstate 15000 open_sessions.0.tabs.0.status running
+# ==== ⌘, opens it with the keyboard in its search, and pressed again closes it ====
 key comma cmd
 eventually
+assert_focused settings/*
 assert_state focus.id settings
-assert_menu settings_tab checked
-assert_focused nav/header/search
-assert_node header/breadcrumb Settings / Instructions
-assert_node header/scope Applies to|all projects|· showing|proj
-assert_no_node header/esc
-# A single close control belongs to the renderer; Esc exercises that same toggle.
-assert_in_window nav/done
-assert_drawn Shared AGENTS.md
-shot settings/page-dark
-assert_drawn Return to proj
-clicknode rail/section:instructions
+assert_node settings-return Return to proj
+key comma cmd
 eventually
-assert_drawn Nothing extra
-assert_drawn Add to shared
-assert_drawn Replace shared
-assert_node effective/head/title What pi will receive in proj
-shot settings/instructions-dark
-clicknode rail/section:atlas
+assert_state focus.kind terminal
+assert_no_node overlay-0/*
+key comma cmd
 eventually
-assert_node header/breadcrumb Settings / Atlas
-assert_node header/scope Applies to|all projects
+assert_focused settings/*
+# ==== its pages ====
+clicknode list/"Instructions"
+eventually
+assert_drawn What agents read before anything else.
+assert_node instructions-global-edit Edit…
+clicknode list/"Atlas & Jobs"
+clicknode atlas-kinds/"Memory"
+eventually
 assert_drawn Agent memory
-shot settings/atlas-dark
-clicknode rail/section:tools
+# one harness at a time: which is chosen stays while Settings goes elsewhere
+clicknode list/"Harnesses"
+clicknode settings-harnesses-*/"Claude Code*"
 eventually
-assert_drawn Where it applies
-assert_drawn Projects
-assert_no_node deckhand.navigation/tools
-assert_no_node deckhand.navigation/library
-shot settings/tools-dark
-clicknode query/compare
+assert_node claude-account-add Add account…
+assert_no_node pi-model-set
+clicknode list/"Appearance"
 eventually
-assert_drawn Compare projects
-assert_node overview/summary/count 0 2 projects and Dry Docks
-assert_node labels/ws:$project/summary/name proj
-assert_not_drawn No matching projects
-shot settings/overview-dark
-clicknode head/library
+assert_drawn Deckhand Signature
+clicknode list/"Harnesses"
 eventually
-assert_drawn Where it applies
-# ---- a section from the rail: Harnesses is one page. It opens on the harness New session lists
-# first (pi), beside the list; choosing another entry changes the details in place, with no
-# subpage to back out of, and the choice stays while Settings is open.
-clicknode rail/section:harnesses
+assert_node claude-account-add Add account…
+clicknode settings-harnesses-*/"pi*"
 eventually
-assert_node header/breadcrumb Settings / Harnesses / pi
-assert_no_node header/back
-assert_node control:pi_status/name pi
-assert_node setting:pi_ext_shell/head/title/label Background shells
-clicknode sub:claude
-eventually
-assert_node header/breadcrumb Settings / Harnesses / Claude Code
-assert_node control:claude_status/name Claude Code
-assert_no_node setting:pi_ext_shell
-assert_no_node header/back
-clicknode rail/section:atlas
-eventually
-clicknode rail/section:harnesses
-eventually
-assert_node header/breadcrumb Settings / Harnesses / Claude Code
-clicknode sub:overlays
-eventually
-assert_node header/breadcrumb Settings / Harnesses / Install rules
-assert_node sub:pi/copy/name pi
-clicknode sub:pi
-eventually
-assert_node header/breadcrumb Settings / Harnesses / pi
-assert_node setting:pi_ext_shell/head/title/label Background shells
+assert_node pi-model-set Change…
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
-shot settings/agents-dark
-# The last rail sections must be clickable without scrolling or searching.
-clicknode rail/section:safety
+# the last pages, their parts and the way out are in reach without a scroll
+clicknode list/"Safety & Agent Access"
+clicknode settings-safety-*/"Confirmations"
 eventually
-assert_not_drawn Create policy
-assert_no_node sub:policies
-clicknode sub:confirmations
+assert_drawn When Deckhand asks you
+clicknode list/"Notifications, Keys & Updates"
+clicknode alert-kinds/"Updates"
 eventually
-assert_drawn Caller confirmation rules
-assert_not_drawn Create policy
-clicknode rail/section:appearance
-eventually
-clicknode sub:updates
-eventually
-assert_node update_actions/check Check for updates
+assert_node update-check Check for Updates
 assert_drawn Deckhand development build
-clicknode header/back
+# the tools have a list of their own: by tool, and by project
+clicknode list/"Tool Library"
+clicknode library-by/"By project"
 eventually
-clicknode sub:keyboard
+assert_node settings-library/"proj*" proj
+clicknode settings-library/"All settings"
 eventually
-assert_drawn Keyboard & Menus
-# ---- the search follows each key: a pi extension's switch, the user's toggle for the pi tabs
-# started from now on
-clicknode nav/header/search
+assert_no_node settings-library
+# ==== the search finds a setting on whatever page it is, and goes there ====
+clicknode settings/*/input-*
 type monitors
 eventually
-assert_drawn 1 of 71 settings
-assert_node setting:pi_ext_shell/head/title/label Background shells
-assert_state settings.pi_extensions.shell true
-clicknode setting:pi_ext_shell/control:pi_ext_shell
-eventually
-assert_state settings.pi_extensions.shell false
-# (the switch drawn off before the next click)
-wait 300
-clicknode setting:pi_ext_shell/control:pi_ext_shell
-eventually
-assert_state settings.pi_extensions.shell true
-shot settings/search-dark
-clicknode jump:pi_ext_shell
-eventually
-assert_node header/breadcrumb Settings / Harnesses / pi
 assert_drawn Background shells
-clicknode nav/header/search
-type monitors
+clicknode list/"Background shells*"
 eventually
-assert_drawn 1 of 71 settings
-# the Esc button: the search first (Settings stays, on its section)
-clicknode header/back
+assert_drawn Background shells
+assert_state settings.pi_extensions.shell true
+clicknode pi_ext_shell-switch
+waitstate 5000 settings.pi_extensions.shell false
+wait 300
+clicknode pi_ext_shell-switch
+waitstate 5000 settings.pi_extensions.shell true
+# Escape gives the keyboard back to the terminal
+key escape
 eventually
-assert_no_node content/results
-assert_state focus.id settings
-wait 250
-# ---- Atlas’s Agent memory switch: found by the search, this Mac's only
-clicknode nav/header/search
-type agent memory
-eventually
-assert_drawn Agent memory
-assert_drawn Let agents read and write shared memory and skills across sessions
-assert_drawn Only you, at this Mac
-# a search that matches nothing says so; no credentials, whatever is typed
-clicknode header/back
-eventually
-clicknode nav/header/search
-type token
-eventually
-assert_not_drawn token.json
-assert_not_drawn DUMMY-AUTH-SECRET
-clicknode header/back
-eventually
-# ---- ⌘/: the same overlay on Keyboard & Menus (focus shortcuts); each menu's shortcuts as the
-# menu bar has them. A section picked there is ordinary Settings again, the keyboard on the rail
+assert_state focus.kind terminal
+assert_no_node overlay-0/*
+# ==== ⌘/ is Settings too, on the keyboard shortcuts ====
 key slash cmd
 eventually
 assert_state focus.id shortcuts
-assert_drawn Keyboard & Menus
-assert_drawn ⌘,
-shot settings/keyboard-dark
-clicknode rail/section:appearance
+assert_drawn Find an action
+assert_node shortcuts-open Open the palette
+# a page chosen there: ordinary Settings again. The search finds no credential, whatever is typed
+clicknode list/"Appearance"
 eventually
 assert_state focus.id settings
-assert_drawn Reduce motion
-# (the click keeps the keyboard off the search: a tab takes no focus)
-assert_focused -
-# ---- Close Settings itself (the keyboard returns to the pane)
-key escape
+clicknode settings/*/input-*
+type token
 eventually
-assert_state focus.kind terminal
-# ⌘, again shows it, ⌘, closes it
-key comma cmd
+assert_drawn Copy a control token
+assert_not_drawn token.json
+assert_not_drawn DUMMY-AUTH-SECRET
+key a cmd
+type agent memory
 eventually
-assert_state focus.id settings
-key comma cmd
-eventually
-assert_state focus.kind terminal
-wait 200
-# ---- pi's files from the palette: settings.json opens in an editor tab of the session
-key k cmd
-eventually
-assert_focused deckhand.palette/query
-type edit pi settings
-eventually
-assert_palette 0 action:edit_pi_settings
-key enter
-eventually
-assert_state open_sessions.0.tabs.# 2
+assert_node list/"Agent memory*" Agent memory|Atlas & Jobs › Memory
+clicknode suffix/clean
+# ==== pi's settings.json opens in an editor tab of the session ====
+clicknode list/"Sessions & Files"
+clicknode file-pi-settings-open
+waitstate 5000 open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.title settings.json
-wait 300
-# invalid JSON is not saved: the status line says where
+eventually
+assert_no_node overlay-0/*
+# invalid JSON is not saved, and the editor says where
+eventually
+assert_focused body-*/*
+eventually
+assert_drawn defaultProvider
 type x
 key s cmd
 eventually
-assert_notice not saved: invalid JSON at line 1, column 1
-shot settings/invalid-json
-# fixed: saved, and pi's reload is offered
+assert_drawn not saved: invalid JSON at line 1, column 1
+assert_state open_sessions.0.tabs.1.dirty true
+assert_state reload.from_save false
+# taken back and changed: saved, and pi's reload is offered
 key z cmd
+key down cmd
+key enter
 key s cmd
-wait 300
+waitstate 5000 reload.from_save true
+eventually
 assert_not_drawn not saved
-wait 300
-assert_state reload.from_save true
-# ---- the palette has the other files too
-key k cmd
-eventually
-assert_focused deckhand.palette/query
-type edit pi models
-eventually
-assert_palette 0 action:edit_pi_models
-key escape
-wait 200
-# ---- credential files never open, whoever asks
+assert_node strip-tab-$strip1 settings.json
+# ==== credential files never open, whoever asks ====
 command {"type":"open_file","path":"$homedir/.pi/agent/auth.json"}
 assert_result ok false
 assert_result error credentials file: managed by pi (/login), not opened
 ui_command {"type":"open_file","path":"$homedir/.pi/agent/prompts/token.json"}
 assert_result ok false
-# ---- only the user at this window opens it
+# ==== only the user at this window opens Settings ====
 command {"type":"set_focus","widget":"settings"}
 assert_result ok false
-# ---- light
-ui_command {"type":"set_appearance","mode":"light"}
-key comma cmd
-eventually
-clicknode rail/section:appearance
-eventually
-assert_window light
-shot settings/page-light
-clicknode rail/section:harnesses
-eventually
-shot settings/agents-light
-cpu_begin
-wait 1500
-cpu_end settings page idle
 quit

@@ -124,7 +124,10 @@ run() { # SCRIPT VERSION LOG [DIR: what `deckhand DIR` starts in; default the pr
     DECKHAND_UPDATE_URL="file://$W/rel/latest.json" DECKHAND_UPDATE_DOWNLOAD="file://$W/rel/download/" \
     DECKHAND_UPDATE_VERSION="$2" DECKHAND_UPDATE_APP="$W/install/Deckhand.app" \
     DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' "$BIN" ${4-"$PROJ"} > "$3" 2>&1 || true
-  # the core prints what it did (the relaunch, the handover) in its own log: read with the run's
+  # the core prints what it did (the relaunch, the handover) in its own log: read with the run's, once
+  # the core is through with it too (it ends a moment after its window)
+  i=0
+  while [ $i -lt 100 ] && pgrep -f "deckhand-core-serve serve --run $RUN" >/dev/null; do i=$((i + 1)); sleep 0.1; done
   if [ -f "$RUN/core.log" ]; then grep -v '^export DECKHAND_SOCKET=' "$RUN/core.log" >> "$3" || true; : > "$RUN/core.log"; fi # (not its control token)
 }
 fail=0

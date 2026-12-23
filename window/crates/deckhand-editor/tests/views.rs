@@ -69,6 +69,37 @@ fn keys_type_undo_redo_and_save_through_the_core() {
     assert!(desk.unsaved().is_empty());
 }
 
+/// What a right click in the text offers, each chosen as the system's menu does: its action, in the window. (No
+/// scene can: that menu would open on the user's own screen.)
+#[test]
+fn a_right_clicks_menu_acts_on_the_text() {
+    let text = "hello\nworld\n";
+    let mut desk = Desk::new(Core::new(text));
+    let (window, view) = desk.editor("/p/a.txt");
+    let items = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).context_items(cx));
+    let grey = |desk: &mut Desk| items(desk).into_iter().flatten().filter(|(_, enabled, _)| !enabled).map(|(label, ..)| label.to_string()).collect::<Vec<_>>();
+    let choose = |desk: &mut Desk, label: &str| {
+        let (_, enabled, does) = items(desk).into_iter().flatten().find(|(own, ..)| own == label).unwrap_or_else(|| panic!("no {label}"));
+        assert!(enabled, "{label}");
+        desk.on(window, |w, cx| w.dispatch_action(does, cx));
+        desk.settle();
+    };
+    assert_eq!(grey(&mut desk), ["Cut", "Copy"], "nothing is selected");
+    choose(&mut desk, "Select all");
+    assert_eq!(selections(&mut desk, &view)[0].0, 0..text.len());
+    assert_eq!(grey(&mut desk), Vec::<String>::new());
+    choose(&mut desk, "Copy");
+    assert_eq!(desk.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some(text));
+    choose(&mut desk, "Indent");
+    assert_ne!(desk.core.text, text);
+    choose(&mut desk, "Outdent");
+    assert_eq!(desk.core.text, text);
+    choose(&mut desk, "Cut");
+    assert_eq!(desk.core.text, "");
+    choose(&mut desk, "Paste");
+    assert_eq!(desk.core.text, text);
+}
+
 #[test]
 fn another_clients_edits_leave_the_caret_and_the_lines_in_view_where_they_are() {
     let text: String = (0..12_000).map(|i| format!("line {i}\n")).collect();
@@ -1671,6 +1702,16 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
         assert!(shown.contains(part), "{part:?} in {shown:?}");
     }
     assert!(!shown.contains("**") && !shown.contains("```"));
+    // what else is done with the file is the window's to do
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let runs = ran.clone();
+    desk.cx.update(|cx| {
+        cx.on_action(move |run: &deckhand_kit::RunAction, _: &mut App| runs.borrow_mut().push(run.spec().id.to_string()));
+    });
+    for button in ["markdown-find", "markdown-edit", "markdown-reveal"] {
+        desk.on(window, |w, cx| w.click(button, cx));
+    }
+    assert_eq!(*ran.borrow(), ["find_in_file", "markdown_edit", "reveal_file"]);
 
     // the source is the same document: typed there, seen in the preview, unsaved
     desk.on(window, |w, cx| w.click("source", cx));
@@ -1789,7 +1830,7 @@ fn a_note_wraps_and_its_source_has_one_toolbar() {
 
 #[test]
 fn a_section_link_scrolls_the_preview() {
-    let text: &'static str = format!("[down](#far-away)\n\n{}## Far away\n\nend\n", "filler\n\n".repeat(300)).leak();
+    let text: &'static str = format!("[down](#far-away)\n\n{0}## Far away\n\n{0}", "filler\n\n".repeat(300)).leak();
     let mut desk = Desk::new(Core::new(text));
     let doc = desk.document("/p/a.md", 1);
     let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
@@ -1802,7 +1843,7 @@ fn a_section_link_scrolls_the_preview() {
     for _ in 0..5 {
         desk.on(window, |_, _| {});
     }
-    assert!(top(&mut desk) > 200, "{}", top(&mut desk));
+    assert_eq!(top(&mut desk), 301, "the heading, and its section below it");
 }
 
 #[test]

@@ -522,6 +522,8 @@ const FOCUS: &[(&str, &str)] = &[
     ("settings", "settings"),
     ("quick_settings", "settings"),
     ("shortcuts", "shortcuts"),
+    ("show_projects", "picker:projects"),
+    ("show_chats", "picker:chats"),
     ("usage_page", "usage"),
     ("add_project", "picker:add_project"),
     ("rename_project", "picker:rename_project"),

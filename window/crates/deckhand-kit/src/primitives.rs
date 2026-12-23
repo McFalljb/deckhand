@@ -1236,6 +1236,9 @@ impl Toast {
             Tone::Danger => Notification::error(message.clone()),
             Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message.clone()),
         };
+        // (its message is drawn by the library, where no script can read it)
+        let said = message.clone();
+        let note = if scripted() { note.message("").content(move |_, _, _| read(said.clone())) } else { note };
         // An error stays until it is read.
         let goes = tone != Tone::Danger;
         Self { message, note: note.autohide(goes), goes }
@@ -1278,7 +1281,7 @@ impl Toast {
     pub fn show(self, window: &mut Window, cx: &mut App) {
         if scripted() {
             println!("[autotest] toast: {}", self.message);
-            LAST_TOAST.set(self.message); // the library draws it: nothing of it is `read`
+            LAST_TOAST.set(self.message);
         }
         window.push_notification(self.note, cx);
     }

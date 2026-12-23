@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SET_EDITOR, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::msg::out;
@@ -213,6 +213,20 @@ impl HostApi for Host {
                     };
                     app.shell().read(cx).reply(id, &said.to_string());
                 });
+            });
+        }
+        if command["type"] == SET_EDITOR {
+            // the window's own too: it keeps them
+            let app = self.app.borrow().clone();
+            return cx.defer(move |cx| {
+                let over = move |app: &mut DeckhandApp, done, cx: &mut Context<DeckhandApp>| {
+                    let said = match done {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(why) => json!({ "ok": false, "error": why }),
+                    };
+                    app.shell().read(cx).reply(id, &said.to_string());
+                };
+                let _ = app.update(cx, |app, cx| app.set_editor(&command, over, cx));
             });
         }
         let Some(why) = refusal(&command) else {
@@ -965,7 +979,7 @@ mod tests {
         // the prompt's own button, and what app.rs does itself
         assert_eq!(
             never,
-            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
+            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "recent_tab", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
             "an action that names a command, and never gets one"
         );
     }

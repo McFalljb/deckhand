@@ -38,6 +38,9 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 pub const REVIEW_MOD: &str = "review_mod";
 /// The other command that only the user's own press may send: it runs what installs an agent.
 const HARNESS_INSTALL: &str = "harness_install";
+/// `command({type: "set_editor", ...})`: some of the editor's settings, which the window keeps itself
+/// (`editor.json`; what they are now is `ui.editor`). Only from the user's own press.
+pub const SET_EDITOR: &str = "set_editor";
 /// `command({type: "save_and_rename", from, to})`: a `rename_path` for which the window first saves what has
 /// unsaved text there. The answer to one it refused for that.
 pub const SAVE_AND_RENAME: &str = "save_and_rename";
@@ -356,9 +359,10 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.async_function("command", move |args| {
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
-        // what installs an agent, and the window's own: one puts a prompt over everything, the other writes files
-        if let Some(kind) = [REVIEW_MOD, SAVE_AND_RENAME, HARNESS_INSTALL].into_iter().find(|kind| command["type"] == *kind) {
-            by_hand(kind)?;
+        // the window's own, and what installs an agent: one puts a prompt over everything, one runs a program,
+        // the others write files, or say what is written to them without a press
+        if let Some(own) = [REVIEW_MOD, SET_EDITOR, SAVE_AND_RENAME, HARNESS_INSTALL].into_iter().find(|own| command["type"] == *own) {
+            by_hand(own)?;
         }
         to.send(request)
     });

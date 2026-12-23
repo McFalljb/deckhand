@@ -76,7 +76,7 @@ async fn save_file(surfaces: &Entity<Surfaces>, file: &str, cx: &mut AsyncApp) -
     });
     let (tell, heard) = async_channel::unbounded();
     let _events = cx.update(|cx| cx.subscribe(&doc, move |_, event: &SyncEvent, _| drop(tell.try_send(event.clone()))));
-    let save = cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| if s.conflict() { None } else { s.save_op() })));
+    let save = cx.update(|cx| doc.update(cx, |d, cx| if d.sync().conflict() { None } else { d.save(cx) }));
     let ended = async {
         let Some(save) = save else { return Err("it changed on disk".to_owned()) };
         loop {

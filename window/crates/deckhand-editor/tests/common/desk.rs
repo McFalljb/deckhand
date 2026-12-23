@@ -10,6 +10,7 @@ use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::doc_store::{DocStore, Document};
 use deckhand_editor::doc_sync::DocCommand;
 use deckhand_editor::ops::Op;
+use deckhand_editor::settings::FileRules;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, HeadlessAppContext, Window, WindowBounds, WindowOptions, px, size};
 use gpui_platform_apple::AppleTextSystem;
@@ -25,6 +26,8 @@ pub struct Desk {
     pub apart: Vec<(&'static str, Core)>,
     pub sent: Rc<RefCell<VecDeque<(String, DocCommand)>>>,
     pub store: Entity<DocStore>,
+    /// What every file's rules are; None: they are not known, which a save waits for.
+    pub rules: Option<FileRules>,
 }
 
 fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
@@ -54,12 +57,21 @@ impl Desk {
             })
         });
         cx.update(|cx| store.update(cx, |s, cx| s.link_up(true, cx)));
-        Self { cx, core, links: Vec::new(), apart: Vec::new(), sent, store }
+        Self { cx, core, links: Vec::new(), apart: Vec::new(), sent, store, rules: Some(FileRules::default()) }
     }
 
     pub fn document(&mut self, path: &str, tab: u64) -> Entity<Document> {
-        let store = self.store.clone();
-        self.cx.update(|cx| store.update(cx, |s, cx| s.open(path, tab, cx)))
+        let (store, rules) = (self.store.clone(), self.rules);
+        self.cx.update(|cx| {
+            let doc = store.update(cx, |s, cx| s.open(path, tab, cx));
+            doc.update(cx, |d, cx| {
+                if let Some(rules) = rules.filter(|_| d.rules().is_none()) {
+                    let asked = d.ask_rules();
+                    d.set_rules(asked, rules, cx);
+                }
+            });
+            doc
+        })
     }
 
     pub fn window<V: Render + 'static>(&mut self, build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> (AnyWindowHandle, Entity<V>) {
@@ -80,7 +92,10 @@ impl Desk {
         let (window, view) = self.window(move |window, cx| CodeEditorView::new(doc, window, cx));
         self.settle();
         let editor = self.cx.update(|cx| view.read(cx).editor().clone());
-        self.on(window, |window, cx| editor.update(cx, |e, cx| e.focus(window, cx)));
+        self.on(window, |window, cx| {
+            window.activate_window();
+            editor.update(cx, |e, cx| e.focus(window, cx));
+        });
         (window, view)
     }
 
@@ -121,6 +136,9 @@ impl Desk {
         let store = self.store.clone();
         assert!(self.cx.update(|cx| store.update(cx, |s, cx| s.on_result(&id, &result, cx))));
         self.cx.run_until_parked();
+        if matches!(command, DocCommand::DocOpen { .. }) {
+            self.rows();
+        }
         true
     }
 
@@ -157,7 +175,8 @@ impl Desk {
 
     /// State.docs as the core has it now.
     pub fn rows(&mut self) {
-        let (store, rows) = (self.store.clone(), [self.core.row()]);
+        let store = self.store.clone();
+        let rows: Vec<_> = std::iter::once(&self.core).chain(self.apart.iter().map(|(_, core)| core)).map(Core::row).collect();
         self.cx.update(|cx| store.update(cx, |s, cx| s.on_rows(&rows, cx)));
         self.cx.run_until_parked();
     }

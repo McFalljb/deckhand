@@ -49,6 +49,7 @@ export const COMMANDS = {
     ["close_tab", "Close tab", "", "cmd-w"],
     ["next_tab", "Next tab", "", "shift-cmd-]"],
     ["prev_tab", "Previous tab", "", "shift-cmd-["],
+    ["recent_tab", "Last used tab", "Hold ⌃ to go further back", "ctrl-tab"],
   ],
   "IDE and files": [
     ["open_file", "Open file…", "By its name, with a line of it; or a session or a project", "cmd-p"],

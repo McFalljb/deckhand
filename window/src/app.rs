@@ -22,6 +22,7 @@ use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
+use deckhand_editor::settings::EditorSettings;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::{Harness, WindowCommand};
@@ -33,21 +34,32 @@ use deckhand_wire::result::{CommandResult, WireResult};
 use deckhand_wire::watcher::Moved;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Keystroke, KeystrokeEvent, Modifiers, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds,
+    WindowOptions, px, size,
+};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
+use crate::editor_file::{self, EditorFile};
 use crate::host::{self, Host, Now, Places, ProjectFiles, UserFiles};
 use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::recent_tabs::{self, Press, RecentTabs};
 use crate::rename;
 use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::watch::FileWatch;
 
 /// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
+
+/// ⌃Tab's list comes when ⌃ is held this long: a quick one only switches.
+const HOLD: Duration = Duration::from_millis(200);
+/// `editor.json` is read when nothing was written for this long.
+const EDITOR_FILE_SETTLES: Duration = Duration::from_millis(100);
 
 const DEFAULT_SHOT_PATH: &str = "deckhand-shot.png";
 const SHOT_SIZE: (u32, u32) = (960, 640);
@@ -309,6 +321,8 @@ enum Does {
     TermFind,
     /// the tab the user closed last comes back
     Reopen,
+    /// the tab used before this one, in the session on screen
+    Recent,
     /// the project's search, by the core's command, for what is selected in the editor
     Search(Value),
     /// the project's search with its Replace row, for what is selected in the editor
@@ -371,6 +385,20 @@ pub struct DeckhandApp {
     places: Option<Rc<Places>>,
     /// the tab that got the keyboard last because the core said so
     focused: u64,
+    /// the order of ⌃Tab, and the way through it while ⌃ is held
+    recent: RecentTabs,
+    /// ⌃ is held: its list comes once this is over
+    holding: Option<Task<()>>,
+    /// that list is on screen, as `ui.tab_switcher`
+    listing: bool,
+    /// how the user wants the editors
+    editor_file: EditorFile,
+    /// the last of what is done with it, one after another
+    editor_work: Option<Task<()>>,
+    /// The window closes when `editor_work` is over.
+    closing: bool,
+    /// hears of it when another program writes it, at these places
+    editor_watch: Option<(Vec<PathBuf>, FileWatch)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
     parked: Vec<Value>,
     /// whose script each of them is for, by its id, once a result said it. They outlive the link: the same
@@ -566,6 +594,10 @@ impl DeckhandApp {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.window_changed(window, cx);
                 this.look_up_files(cx); // another program may have made one
+                if window.is_window_active() {
+                    this.read_editor_file(cx);
+                    this.surfaces.iter().for_each(|surfaces| surfaces.update(cx, |s, cx| s.read_rules(cx)));
+                }
                 this.follow_motion(cx);
             })
             .detach();
@@ -580,6 +612,7 @@ impl DeckhandApp {
             cx.subscribe_in(&layer, window, |this: &mut Self, _, event, window, cx| match event {
                 ProtectedEvent::Answered(answer) => this.answered(answer, window, cx),
                 ProtectedEvent::EmergencyReset => this.reset_to_shipped(cx),
+                ProtectedEvent::Held(modifiers) => this.modifiers_changed(*modifiers, window, cx),
             })
             .detach();
             cx.observe_in(&layer, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
@@ -641,6 +674,13 @@ impl DeckhandApp {
                 surfaces: None,
                 places: None,
                 focused: 0,
+                recent: RecentTabs::default(),
+                holding: None,
+                listing: false,
+                editor_file: EditorFile::open(setup.data_dir.as_deref()),
+                editor_work: None,
+                closing: false,
+                editor_watch: None,
                 parked: Vec::new(),
                 askers: HashMap::new(),
                 reviewed: HashMap::new(),
@@ -677,8 +717,12 @@ impl DeckhandApp {
             }
         });
         host.set_app(app.downgrade());
+        app.update(cx, |app, cx| app.follow_editor_file(cx));
+        let (keys, own) = (app.downgrade(), window.window_handle());
+        // (what has the keyboard would take ⌃Tab too: a page, a terminal, an app)
+        deckhand_kit::hear_keys_first(move |event, window, cx| window.window_handle() == own && keys.update(cx, |app, cx| app.take_key(event, cx)).unwrap_or(false), cx);
         let closing = app.downgrade();
-        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx) && this.has_written(window, cx)).unwrap_or(true));
 
         #[cfg(all(feature = "test-hooks", unix))]
         {
@@ -724,6 +768,7 @@ impl DeckhandApp {
             let tab = this.active_tab(cx);
             this.placing.take_if(|(of, _)| *of != tab); // the user went on
             this.follow_focus(window, cx);
+            this.follow_recent(window, cx);
             this.update_menus(cx);
         })
         .detach();
@@ -833,6 +878,181 @@ impl DeckhandApp {
         self.command(&command, After::Nothing, cx);
     }
 
+    // ---- the editor's settings ----
+
+    /// The file is as it was read: the editors and the panels get it, and the user hears what is wrong with it.
+    fn follow_editor_file(&mut self, cx: &mut Context<Self>) {
+        if EditorSettings::of(cx) != self.editor_file.settings() {
+            cx.set_global(self.editor_file.settings().clone());
+        }
+        self.set_ui("editor", self.editor_file.view().into(), cx);
+        if self.editor_watch.as_ref().is_some_and(|(places, _)| *places != self.editor_file.places()) {
+            self.watch_editor_file(cx);
+        }
+        if !self.editor_file.problem().is_empty() {
+            self.toast(Tone::Warning, self.editor_file.problem().to_owned(), cx);
+        }
+    }
+
+    fn read_editor_file(&mut self, cx: &mut Context<Self>) {
+        self.at_editor_file(None, |_, _, _| (), cx);
+    }
+
+    /// The user's own press asks for it: [`deckhand_shell::SET_EDITOR`] with the settings that change. `over` hears
+    /// whether they are in the file: until then nothing goes by them, and nobody is shown them.
+    pub fn set_editor(&mut self, command: &Value, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let mut changes = command.as_object().cloned().unwrap_or_default();
+        changes.remove("type");
+        self.at_editor_file(Some(changes), over, cx);
+    }
+
+    /// Makes the changes in the file, or reads it again (`None`), after what was asked for before, and not on the
+    /// window's thread.
+    fn at_editor_file(&mut self, changes: Option<serde_json::Map<String, Value>>, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let before = self.editor_work.take();
+        self.editor_work = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(mut file) = this.read_with(cx, |this, _| this.editor_file.clone()) else { return };
+            let own = file.clone();
+            let held = cx.background_spawn(async move { changes.map(|changes| Ok((own.hold()?, changes))).transpose() }).await;
+            // (what has unsaved text is asked last: the user goes on meanwhile)
+            let Ok(unsaved) = this.read_with(cx, |this, cx| this.surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default()) else { return };
+            let work = cx.background_spawn(async move {
+                let done = held.and_then(|held| match held {
+                    Some(_) if file.is_among(&unsaved) => Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME)),
+                    Some((held, changes)) => file.change(&held, &changes, || ()),
+                    None => {
+                        file.read_again();
+                        Ok(())
+                    }
+                });
+                (file, done)
+            });
+            let (file, done) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let was = std::mem::replace(&mut this.editor_file, file);
+                if this.editor_file != was {
+                    this.follow_editor_file(cx);
+                }
+                over(this, done, cx);
+            });
+        }));
+    }
+
+    /// From now on what another program writes in the file counts at once, also where a link leads.
+    fn watch_editor_file(&mut self, cx: &mut Context<Self>) {
+        let places = self.editor_file.places();
+        let names: Vec<_> = places.iter().filter_map(|place| place.file_name().map(ToOwned::to_owned)).collect();
+        let folders = |places: &[PathBuf]| places.iter().filter_map(|place| place.parent().map(Into::into)).collect();
+        let mut watch = FileWatch::new(EDITOR_FILE_SETTLES, folders, move |path| names.iter().any(|name| path.file_name() == Some(name)), Self::read_editor_file, cx);
+        watch.sync(places.clone());
+        self.editor_watch = Some((places, watch));
+    }
+
+    // ---- ⌃Tab ----
+
+    /// The user sees the tab that has the keyboard: it is the one used last. One that opens behind it, or
+    /// while the window is not in front, is not.
+    fn follow_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
+        let surfaces = surfaces.read(cx);
+        self.recent.keep(|tab| surfaces.has_tab(tab));
+        let looked_at = window.is_window_active() && !surfaces.is_covered();
+        let (session, tab) = (surfaces.on_screen().0, surfaces.active_tab());
+        if looked_at && tab != 0 && places.has(tab) {
+            self.recent.saw(tab);
+        }
+        match self.recent.walk() {
+            Some((own, ..)) if looked_at && own == session => self.list_recent(cx), // (one of them may have closed)
+            _ => self.end_walk(cx),
+        }
+    }
+
+    /// The shortcut of ⌃Tab, while it is one that is held.
+    fn held_shortcut(&self, cx: &App) -> Option<Keystroke> {
+        recent_tabs::held(&self.shell.read(cx).keys().shortcut(deckhand_kit::action("recent_tab")?)?, cx.platform_info().os)
+    }
+
+    /// A key, before anything else hears of it. Whether it was ⌃Tab's: then nothing else does.
+    fn take_key(&mut self, event: &KeystrokeEvent, cx: &mut Context<Self>) -> bool {
+        let typed = &event.keystroke;
+        let walks = self.recent.walk().is_some();
+        if !walks && typed.modifiers == Modifiers::default() {
+            return false; // (nearly every key)
+        }
+        let Some(shortcut) = self.held_shortcut(cx) else { return false };
+        match recent_tabs::press(&shortcut, typed) {
+            Press::Step(back) if walks => self.recent.step(back),
+            // (⇧ with it is what it is elsewhere, if that is something)
+            Press::Step(true) if deckhand_kit::keys::is_used(event, cx) => return false,
+            Press::Step(back) => return self.start_walk(back, cx),
+            _ if !walks => return false,
+            // it was let go of where this window did not hear of it
+            _ if !recent_tabs::is_held(&shortcut, typed.modifiers) => {
+                self.end_walk(cx);
+                return false;
+            }
+            Press::Escape => self.end_walk(cx),
+            Press::Other => {} // it is nothing here, and must not go to the tab behind the list
+        }
+        self.list_recent(cx);
+        true
+    }
+
+    fn start_walk(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let Some(surfaces) = self.surfaces.as_ref().map(|surfaces| surfaces.read(cx)) else { return false };
+        if surfaces.is_covered() {
+            return true; // (the menu's own shortcut would switch the tab behind the dialog)
+        }
+        let (session, tabs) = surfaces.on_screen();
+        if self.recent.begin(session, &tabs, surfaces.active_tab(), back) {
+            let held = cx.background_executor().timer(HOLD);
+            self.holding = Some(cx.spawn(async move |this, cx| {
+                held.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.listing = true;
+                    this.list_recent(cx);
+                });
+            }));
+        }
+        true
+    }
+
+    /// The list on screen is the walk as it is now.
+    fn list_recent(&self, cx: &mut Context<Self>) {
+        if let Some((_, tabs, at)) = self.recent.walk().filter(|_| self.listing) {
+            self.set_ui("tab_switcher", json!({ "tabs": tabs, "at": at }), cx);
+        }
+    }
+
+    /// The walk is over, and nothing came of it.
+    fn end_walk(&mut self, cx: &mut Context<Self>) {
+        self.recent.leave();
+        self.holding = None;
+        if std::mem::take(&mut self.listing) {
+            self.set_ui("tab_switcher", Value::Null, cx);
+        }
+    }
+
+    fn modifiers_changed(&mut self, held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recent.walk().is_some() && self.held_shortcut(cx).is_none_or(|shortcut| !recent_tabs::is_held(&shortcut, held)) {
+            self.go_to_recent(window, cx);
+        }
+    }
+
+    /// ⌃ was let go of: to the tab the walk is at, with the keyboard.
+    fn go_to_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.recent.choose();
+        self.end_walk(cx);
+        let now = self.surfaces.as_ref().map_or(0, |surfaces| surfaces.read(cx).active_tab());
+        if let Some(tab) = chosen.filter(|tab| *tab != now) {
+            self.focus_tab(window, cx); // (from a list, where the keyboard would stay)
+            self.act(Does::Command(json!({ "type": "focus_tab", "tab_id": tab })), None, cx);
+        }
+    }
+
     // ---- what is on screen ----
 
     /// A tab the core gives the focus gets the keyboard, once it is on screen and nothing is over it.
@@ -878,7 +1098,9 @@ impl DeckhandApp {
         {
             surfaces.update(cx, |s, cx| s.set_covered(covered, cx));
             self.follow_focus(window, cx);
+            self.follow_recent(window, cx);
         }
+        self.follow_deciding(cx);
         if prompting {
             self.inspect.update(cx, |inspect, cx| inspect.interrupt(cx));
         }
@@ -887,6 +1109,17 @@ impl DeckhandApp {
 
     fn prompting(&self, cx: &App) -> bool {
         self.layer.upgrade().is_some_and(|layer| layer.read(cx).is_active())
+    }
+
+    /// Whether text may go is the user's to decide now, or the core is still to do what they said: until that
+    /// is over no file is saved by itself. (Whatever the prompt is about: a session, a folder and an agent's
+    /// command can have files in them too.)
+    fn follow_deciding(&self, cx: &mut Context<Self>) {
+        let answered = self.asked.values().any(|after| matches!(after, After::Confirmed(_)));
+        let deciding = self.leaving || self.prompting(cx) || answered || !self.closing_cmds.is_empty();
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.set_deciding(deciding, cx));
+        }
     }
 
     fn inspect_open(&self, cx: &App) -> bool {
@@ -915,13 +1148,14 @@ impl DeckhandApp {
         if command["type"] == "comments_ask_cancel" {
             self.closing_cmds.clear();
             surfaces.update(cx, |s, _| s.close_cancelled_all());
-            return;
+            return self.follow_deciding(cx);
         }
         if let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab") {
             if let Some(id) = id {
                 self.closing_cmds.insert(id.to_string(), tab);
             }
             surfaces.update(cx, |s, _| s.closing(tab));
+            self.follow_deciding(cx);
         }
     }
 
@@ -979,6 +1213,10 @@ impl DeckhandApp {
             "files_collapse_all" | "files_refresh" => return now.project_root().is_some().then_some(Does::Explorer(if id == "files_refresh" { "refresh" } else { "collapse" })),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
+            "recent_tab" => {
+                let surfaces = self.surfaces.as_ref()?.read(cx);
+                return (self.transport.is_some() && !surfaces.is_covered() && surfaces.on_screen().1.len() > 1).then_some(Does::Recent);
+            }
             "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.next_hunk(cx))),
             "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.previous_hunk(cx))),
             // (what is staged is unstaged by the first, as in the editor)
@@ -1148,6 +1386,14 @@ impl DeckhandApp {
                 }
                 self.update_menus(cx);
             }
+            // (chosen where there is nothing to hold: the menu, the palette)
+            Does::Recent => self.in_window(cx, |this, window, cx| {
+                let Some(surfaces) = this.surfaces.as_ref().map(|surfaces| surfaces.read(cx)).filter(|surfaces| !surfaces.is_covered()) else { return };
+                let (session, tabs) = surfaces.on_screen();
+                if this.recent.begin(session, &tabs, surfaces.active_tab(), false) {
+                    this.go_to_recent(window, cx);
+                }
+            }),
             Does::Close => self.in_window(cx, |this, window, cx| _ = this.close(window, cx)),
             Does::Gallery => {
                 let open = !self.gallery_open(cx);
@@ -1451,7 +1697,7 @@ impl DeckhandApp {
                         self.change_job_form(|was| format!("{}{GIVEN_UP}", was.trim_end_matches(GIVEN_UP)), cx);
                         self.command(command, After::GivenUp, cx);
                     }
-                    None if answer.choice() == Choice::Approve => self.leave(notice, window),
+                    None if answer.choice() == Choice::Approve => self.leave(notice, window, cx),
                     _ => {}
                 }
                 After::Nothing
@@ -1472,6 +1718,7 @@ impl DeckhandApp {
             Some(command) => self.command(&command, after, cx),
             None => {}
         }
+        self.follow_deciding(cx);
     }
 
     /// Another's rename that the user approved: not over unsaved text either ([`rename`]). It is over then,
@@ -1532,10 +1779,33 @@ impl DeckhandApp {
     /// Closes the window, or else asks the user.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let may = self.may_close(window, cx);
-        if may {
+        if may && self.has_written(window, cx) {
             window.remove_window();
         }
         may
+    }
+
+    /// Whether nothing is being written of the editor's settings; else the window is closed once it is, which is
+    /// soon, as if that was asked for then: there may be something to lose since.
+    fn has_written(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        let Some(work) = self.editor_work.take().filter(|work| !work.is_ready()) else { return true };
+        self.closing = true;
+        // (what the user agreed to lose is what there was then)
+        let loses = |this: &Self, cx: &App| (this.unsaved(), this.job_form(cx).unsaved);
+        let agreed = loses(self, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closing = false;
+                this.leaving &= loses(this, cx) == agreed;
+                this.close(window, cx);
+            });
+        })
+        .detach();
+        false
     }
 
     /// The Dock, a script or another app asks Deckhand to quit: as ⌘Q does, with the question where the
@@ -1618,14 +1888,16 @@ impl DeckhandApp {
         Ok(())
     }
 
-    fn leave(&mut self, notice: &QuitNotice, window: &mut Window) {
+    fn leave(&mut self, notice: &QuitNotice, window: &mut Window, cx: &mut Context<Self>) {
         self.leaving = true;
         if let Some(dir) = self.data_dir.as_ref().filter(|_| notice.sessions_run_on)
             && let Err(why) = std::fs::write(dir.join(QUIT_NOTICE_FILE), "shown\n")
         {
             eprintln!("Deckhand: {QUIT_NOTICE_FILE}: {why}"); // it is said again next time
         }
-        window.remove_window();
+        if self.has_written(window, cx) {
+            window.remove_window();
+        }
     }
 
     // ---- the core ----
@@ -1702,6 +1974,7 @@ impl DeckhandApp {
             places.set_window_visible(visible, cx);
         }
         self.follow_focus(window, cx);
+        self.follow_recent(window, cx);
     }
 
     /// The core went, for now or for good. What the tabs hold stays; what waits for an answer gets
@@ -1734,6 +2007,7 @@ impl DeckhandApp {
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_lost(cx));
         }
+        self.follow_deciding(cx);
         self.sync_prompts(cx);
     }
 
@@ -1989,12 +2263,11 @@ impl DeckhandApp {
         if result.pending && !finished {
             return;
         }
-        if let Some(tab) = self.closing_cmds.remove(id)
-            && !result.ok
-            && result.needs_confirmation.is_none()
-            && let Some(surfaces) = &self.surfaces
-        {
-            surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        if let Some(tab) = self.closing_cmds.remove(id) {
+            if let Some(surfaces) = self.surfaces.as_ref().filter(|_| !result.ok && result.needs_confirmation.is_none()) {
+                surfaces.update(cx, |s, _| s.close_cancelled(tab));
+            }
+            self.follow_deciding(cx);
         }
         // (another machine has an agent of its own used last)
         if let Some(harness) = self.starting.remove(id).filter(|_| result.ok && result.machine.is_empty()) {
@@ -2006,6 +2279,7 @@ impl DeckhandApp {
         }
         self.launch_added(id, result, cx);
         let Some(after) = self.asked.remove(id) else { return };
+        self.follow_deciding(cx);
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
@@ -2231,6 +2505,7 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
             app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
             app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);
+            app.watch_editor_file(cx);
         });
         cx.spawn(async move |cx| {
             let (window, app) = match opening.await {
@@ -3102,10 +3377,12 @@ mod tests {
 /// The bridge, the window and the shot over real Unix sockets.
 #[cfg(all(test, unix))]
 mod link_tests {
+    use std::cell::Cell;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
 
+    use deckhand_editor::settings::Autosave;
     use deckhand_wire::hello::HelloReply;
     use deckhand_wire::skew::Skew;
     use deckhand_wire::transport::Options;
@@ -3463,7 +3740,13 @@ mod link_tests {
 
     impl Desk {
         fn new(tabs: Value) -> Self {
+            Self::with_keys(tabs, "{}")
+        }
+
+        /// The user's `keys.json` is `keys`.
+        fn with_keys(tabs: Value, keys: &str) -> Self {
             let user = tempfile::tempdir().unwrap();
+            std::fs::write(user.path().join("keys.json"), keys).unwrap();
             super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
             let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
             let (surfaces, dir) = with_surfaces(&mut cx, handle, &view);
@@ -3476,7 +3759,7 @@ mod link_tests {
         }
 
         /// The core has these tabs now. Each: its id, its kind in State, and that kind's fields.
-        fn tabs(&mut self, tabs: Value) {
+        fn tabs(&mut self, tabs: Value) -> Vec<Value> {
             self.rev += 1;
             let rows = tabs.as_array().unwrap();
             let active = rows.first().map_or(json!(0), |t| t[0].clone());
@@ -3487,9 +3770,9 @@ mod link_tests {
             hear(
                 &mut self.cx,
                 &self.view,
-                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
+                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state, "docs": {"docs": [{"id": 3, "path": FILE, "tabs": [7], "rev": 1, "saved_rev": 1, "recovery": "eligible"}]}}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
             );
-            self.settle();
+            self.settle()
         }
 
         /// Draws until nothing moves, and does the document commands as the core would. What else was asked of it.
@@ -3758,6 +4041,12 @@ mod link_tests {
         let of: crate::surfaces::CommitFile = serde_json::from_value(json!({"root": "/nowhere", "commit": "0123456", "path": "a.rs"})).unwrap();
         desk.cx.update(|cx| desk.surfaces.update(cx, |s, cx| drop(s.mount_commit(of, cx))));
         assert_eq!(can(&mut desk), [true; 4]);
+        // and ⌃Tab goes on from under it to the tab used last (which closes it: ide/main.js)
+        let tabs = |front: u64| if front == 7 { json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]) } else { json!([[8, "shell_tab", {}], [7, "editor_tab", {"path": FILE}]]) };
+        desk.tabs(tabs(8));
+        desk.tabs(tabs(7));
+        assert_eq!(desk.press("ctrl-tab"), [] as [Value; 0]);
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
     }
 
     // The editor's question about one file is over once there is another.
@@ -3926,6 +4215,385 @@ mod link_tests {
         hear(&mut desk.cx, &desk.view, &[r#"{"type":"result","id":"s2","result":{"ok":false,"error":"refused"}}"#]);
         desk.tabs(json!([]));
         assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+    }
+
+    impl Desk {
+        /// ⌃ and what else is held now, and what was asked of the core for it.
+        fn hold(&mut self, keys: &'static str) -> Vec<Value> {
+            let modifiers = if keys.is_empty() { Modifiers::default() } else { Keystroke::parse(keys).unwrap().modifiers };
+            let event = gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent { modifiers, capslock: Default::default() });
+            self.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.settle()
+        }
+    }
+
+    /// With the keyboard in each kind of tab: nothing is asked of the core until ⌃ is let go of, and then only
+    /// for the tab used before this one. The list is there once ⌃ was held for a moment.
+    #[test]
+    fn ctrl_tab_goes_to_the_tab_used_last_wherever_the_keyboard_is() {
+        let all = [
+            json!([7, "editor_tab", {"path": FILE}]),
+            json!([8, "shell_tab", {}]),
+            json!([9, "browser_tab", {"url": "https://a.test"}]),
+            json!([10, "app_tab", {"argv": ["/bin/false"], "cwd": "/p", "app_status": "running"}]),
+            json!([11, "shell_tab", {}]),
+        ];
+        // (the core has them in this order, and the first has the focus)
+        let front = |id: u64| json!([all.iter().filter(|tab| tab[0] == id).chain(all.iter().filter(|tab| tab[0] != id)).collect::<Vec<_>>()][0]);
+        let go = |id: u64| json!({"type": "focus_tab", "tab_id": id});
+        let none: [Value; 0] = [];
+        let mut desk = Desk::new(front(10));
+        for (before, id) in [(10, 9), (9, 8), (8, 7), (7, 10)] {
+            desk.tabs(front(id));
+            assert!(desk.focused(id), "{id}");
+            // quick: no list
+            desk.hold("ctrl-a");
+            assert_eq!(desk.press("ctrl-tab"), none, "{id}: nothing is chosen yet");
+            assert_eq!(desk.ui("tab_switcher"), Value::Null);
+            assert_eq!(desk.hold(""), [go(before)], "{id}");
+            // held, there and back; a tab nobody looked at is last
+            desk.press("ctrl-tab");
+            desk.cx.advance_clock(HOLD);
+            desk.settle();
+            let list = desk.ui("tab_switcher");
+            assert_eq!((&list["at"], &list["tabs"][0], &list["tabs"][1], &list["tabs"][4]), (&json!(1), &json!(id), &json!(before), &json!(11)));
+            desk.press("ctrl-tab");
+            assert_eq!((desk.ui("tab_switcher")["at"].clone(), desk.hold("ctrl-shift-a")), (json!(2), vec![]));
+            desk.press("ctrl-shift-tab");
+            assert_eq!(desk.ui("tab_switcher")["at"], 1);
+            // another key is nobody's (⌃J joins lines in the editor), and Esc leaves it as it was
+            assert_eq!(desk.press("ctrl-j"), none);
+            assert_eq!(desk.press("ctrl-alt-cmd-a"), none); // (a menu's own)
+            desk.press("ctrl-escape");
+            assert_eq!((desk.ui("tab_switcher"), desk.hold("")), (Value::Null, vec![]), "{id}");
+            assert_eq!(desk.press("ctrl-j").iter().any(|asked| asked["type"] == "doc_edit"), id == 7, "{id}: the editor has its keys again");
+        }
+        // all the way around is no change
+        (0..5).for_each(|_| drop(desk.press("ctrl-tab")));
+        assert_eq!(desk.hold(""), none);
+        // from the menu and the palette it is one step
+        assert_eq!(desk.run("recent_tab"), [go(7)]);
+        assert_ne!(desk.press("ctrl-alt-cmd-a"), none, "the menu's keys are its own again");
+    }
+
+    #[test]
+    fn ctrl_tab_has_no_part_in_what_the_user_does_not_see() {
+        let (one, two, three) = (json!([7, "shell_tab", {}]), json!([8, "shell_tab", {}]), json!([9, "shell_tab", {}]));
+        let mut desk = Desk::new(json!([one]));
+        assert_eq!((desk.enabled(&["recent_tab"]), desk.press("ctrl-tab"), desk.hold("")), (vec![false], vec![], vec![]), "it is alone");
+        desk.tabs(json!([two, one]));
+        // the window is not in front: a tab the core brings there was not looked at
+        let other = desk.cx.open_window(size(px(100.), px(100.)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap();
+        desk.cx.update_window(other.into(), |_, window, _| window.activate_window()).unwrap();
+        desk.cx.run_until_parked();
+        assert!(!desk.cx.update_window(desk.handle, |_, window, _| window.is_window_active()).unwrap());
+        desk.tabs(json!([two, one, three])); // and one that opens behind it
+        desk.tabs(json!([one, two, three]));
+        assert_eq!(desk.cx.read_entity(&desk.view, |v, _| v.recent.order().to_vec()), [8, 7], "8 while it was in front, 7 before that");
+        desk.cx.update_window(desk.handle, |_, window, _| window.activate_window()).unwrap();
+        desk.settle();
+        assert_eq!((desk.enabled(&["recent_tab"]), desk.press("ctrl-tab"), desk.hold("")), (vec![true], vec![], vec![json!({"type": "focus_tab", "tab_id": 8})]));
+        desk.tabs(json!([two, one, three]));
+        // the tab it is at closes meanwhile
+        desk.press("ctrl-tab");
+        desk.tabs(json!([two, three]));
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 9})]);
+        // nothing goes on behind a dialog
+        desk.run("edit_ui");
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        desk.blur(); // (the dialog has the keyboard, not the terminal, where the shortcut is nothing)
+        assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
+        desk.run("edit_ui");
+        assert!(!desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        // a prompt comes over it: the walk is over, and the keys are the prompt's
+        desk.press("ctrl-tab");
+        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[r#"{"id":3,"token":"t","class":"tab_close","summary":"Close?","command":{"type":"close_tab","tab_id":9}}"#])]);
+        desk.settle();
+        assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
+        assert!(desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+    }
+
+    /// The user's own key for it is the switcher's alone, and with ⇧ whose it was before.
+    #[test]
+    fn a_key_the_user_gave_the_switcher_is_nobody_elses() {
+        let tabs = json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]);
+        let edits = |asked: &[Value]| asked.iter().filter(|asked| asked["type"] == "doc_edit").count();
+        // in an editor ⌥↑ moves a line, and ⌥⇧↑ copies it
+        let mut desk = Desk::with_keys(tabs.clone(), r#"{"recent_tab": "alt-down"}"#);
+        assert!(desk.focused(7));
+        assert_eq!(edits(&desk.press("alt-down")), 0);
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+        assert_eq!(edits(&desk.press("alt-shift-down")), 1);
+        assert!(desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        // (also when there is no other tab)
+        desk.tabs(json!([tabs[0]]));
+        assert_eq!((edits(&desk.press("alt-down")), desk.hold("")), (0, vec![]));
+
+        // a menu's: ⇧⌘E is the files
+        let mut desk = Desk::with_keys(tabs, r#"{"recent_tab": "cmd-e"}"#);
+        let asks = |desk: &mut Desk| desk.cx.read_entity(&desk.view, |v, _| v.explorer_asks);
+        let before = asks(&mut desk);
+        desk.press("shift-cmd-e");
+        assert!(asks(&mut desk) > before && desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        desk.press("cmd-e");
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+
+        // the first key of two is taken as well, and then the second
+        let mut desk = Desk::with_keys(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "ctrl-alt-j", "show_files": "ctrl-alt-shift-j ctrl-e"}"#);
+        let before = asks(&mut desk);
+        desk.press("ctrl-alt-shift-j");
+        assert!(asks(&mut desk) == before && desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        desk.press("ctrl-e");
+        assert!(asks(&mut desk) > before);
+        desk.press("ctrl-alt-j");
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+    }
+
+    #[test]
+    fn no_way_to_the_last_tab_leads_behind_a_dialog() {
+        let mut desk = Desk::with_keys(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "f6"}"#);
+        let go = [json!({"type": "focus_tab", "tab_id": 8})];
+        assert_eq!(desk.press("f6"), go);
+        desk.run("edit_ui");
+        desk.blur(); // (the dialog has the keyboard)
+        assert_eq!((desk.press("f6"), desk.run("recent_tab"), desk.enabled(&["recent_tab"])), (vec![], vec![], vec![false]));
+        assert!(!desk.focused(7), "the file does not take it");
+        desk.run("edit_ui");
+        // from the palette, which closes before it does it
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("palette_open", json!(true), cx)));
+        desk.settle();
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "Last used tab", cx)).unwrap();
+        assert_eq!(desk.press("enter"), go);
+    }
+
+    /// While the user is asked whether text may go nothing of it is saved. Discard discards; Cancel resumes.
+    #[test]
+    fn a_prompt_to_close_never_saves_what_it_asks_about() {
+        let settings = |autosave| EditorSettings { autosave, ..Default::default() };
+        let tabs = json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]);
+        let saves = |asked: Vec<Value>| asked.iter().filter(|asked| asked["type"] == "doc_save").count();
+        let after = |desk: &mut Desk, time: Duration| {
+            let mut asked = desk.settle();
+            desk.cx.advance_clock(time);
+            asked.extend(desk.settle());
+            saves(asked)
+        };
+        let long = Duration::from_secs(10);
+        for autosave in [Autosave::Pause, Autosave::Leave] {
+            for closes_tab in [false, true] {
+                for discards in [false, true] {
+                    let told = format!("{autosave:?}, a tab: {closes_tab}, discards: {discards}");
+                    let mut desk = Desk::new(tabs.clone());
+                    desk.cx.update(|cx| desk.view.update(cx, |_, cx| cx.set_global(settings(autosave))));
+                    desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+                    assert_eq!(after(&mut desk, Duration::ZERO), 0);
+                    let ask = json!({"type": "close_tab", "tab_id": 7});
+                    if closes_tab {
+                        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[&json!({"id": 3, "token": "t", "class": "tab_close", "summary": "Close?", "command": ask}).to_string()])]);
+                    } else {
+                        let view = desk.view.clone();
+                        assert!(!desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap());
+                    }
+                    assert_eq!(after(&mut desk, long), 0, "{told}: it is asked");
+                    let choice = if discards { Choice::Approve } else { Choice::Cancel };
+                    answer(&mut desk.cx, desk.handle, &desk.view, choice);
+                    if !discards {
+                        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[])]);
+                        // (the keyboard is in the file again; it goes elsewhere)
+                        let mut saved = after(&mut desk, long);
+                        desk.blur();
+                        saved += after(&mut desk, long);
+                        assert_eq!(saved, 1, "{told}");
+                    } else if closes_tab {
+                        // the core has not done it yet
+                        desk.cx.advance_clock(long);
+                        draw(&mut desk.cx, desk.handle);
+                        let mut asked = desk.settle();
+                        asked.extend(desk.tabs(json!([tabs[1]])));
+                        assert!(asked.iter().any(|asked| asked["type"] == "close_tab" && asked["confirm"] == "t"), "{told}: {asked:?}");
+                        assert_eq!(saves(asked) + after(&mut desk, long), 0, "{told}");
+                    } else {
+                        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "{told}: the window closed");
+                        desk.cx.advance_clock(long);
+                        desk.cx.run_until_parked();
+                        assert_eq!(saves(desk.link.sent().into_iter().map(|m| m["command"].clone()).collect()), 0, "{told}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The panel's change is not written under the text of an editor that has the same file with changes.
+    #[test]
+    fn a_setting_is_not_written_under_unsaved_text_of_its_file() {
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        let (dir, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (file, theirs) = (dir.path().join(editor_file::NAME), own.path().join("mine.json"));
+        std::fs::write(&theirs, "{}").unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        let change = |desk: &mut Desk| desk.set_editor(json!({"tab_size": 2}));
+        // (by the name it has where the link leads)
+        desk.tabs(json!([[7, "editor_tab", {"path": theirs.canonicalize().unwrap()}]]));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        desk.settle();
+        assert!(change(&mut desk).unwrap_err().contains("not saved"));
+        assert_eq!(desk.ui("editor")["tab_size"], 4, "the panels show what is so");
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
+        desk.press("cmd-s");
+        // (typed after the press, and before the window gets to write)
+        let answer = desk.ask_editor(json!({"tab_size": 2}));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        desk.cx.run_until_parked();
+        assert!(answer.take().unwrap().unwrap_err().contains("not saved"));
+        desk.press("cmd-s");
+        change(&mut desk).unwrap();
+        assert!(std::fs::read_to_string(&theirs).unwrap().contains("tab_size"));
+    }
+
+    impl Desk {
+        /// A press in Settings, up to its answer.
+        fn set_editor(&mut self, settings: Value) -> Result<(), String> {
+            let answer = self.ask_editor(settings);
+            self.cx.run_until_parked();
+            answer.take().expect("an answer")
+        }
+
+        fn ask_editor(&mut self, mut settings: Value) -> Rc<Cell<Option<Result<(), String>>>> {
+            settings["type"] = json!("set_editor");
+            let answer = Rc::new(Cell::new(None));
+            let to = answer.clone();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.set_editor(&settings, move |_, done, _| to.set(Some(done)), cx)));
+            answer
+        }
+    }
+
+    /// Another program has the lock, and is not waited for long: nothing is written, the user hears why, and the
+    /// panels show what is so all the while. The window goes on meanwhile.
+    #[test]
+    fn a_lock_on_the_editors_settings_does_not_hold_up_the_window() {
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(editor_file::NAME);
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        // (the lock is of the opened folder, not of the process: this is another program's to the window)
+        let theirs = std::fs::File::open(dir.path()).unwrap();
+        theirs.lock().unwrap();
+        let free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let let_go = std::thread::spawn({
+            let free = free.clone();
+            move || {
+                std::thread::sleep(Duration::from_secs(3));
+                free.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(theirs);
+            }
+        });
+        let answer = desk.ask_editor(json!({"autosave": "leave"}));
+        assert_eq!((desk.ui("editor")["autosave"].clone(), answer.take()), (json!("off"), None), "it is not in force yet");
+        desk.cx.run_until_parked();
+        assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "it waited for the lock");
+        assert!(answer.take().unwrap().unwrap_err().contains("Try again"));
+        assert_eq!((desk.ui("editor")["autosave"].clone(), file.exists()), (json!("off"), false));
+        let_go.join().unwrap();
+        // two presses at once are both written
+        let asked = [json!({"tab_size": 2}), json!({"wrap_code": true})].map(|settings| desk.ask_editor(settings));
+        desk.cx.run_until_parked();
+        assert!(asked.iter().all(|answer| answer.take() == Some(Ok(()))));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"tab_size": 2, "wrap_code": true}));
+    }
+
+    /// The window goes once what was chosen is in the file.
+    #[test]
+    fn closing_waits_for_a_setting_that_is_being_written() {
+        let desk = &mut Desk::new(json!([[8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        let _asked = desk.ask_editor(json!({"autosave": "leave"}));
+        let view = desk.view.clone();
+        let closes = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.close(window, cx))).unwrap();
+        for _again in 0..2 {
+            assert!(closes(desk));
+            assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), "the program would end, and the choice with it");
+        }
+        // what is written while it waits is asked about, as at any other time
+        let form = |desk: &mut Desk, state: &str| desk.cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", state.into(), cx)));
+        form(desk, "edit unsaved");
+        desk.cx.run_until_parked();
+        assert!(std::fs::read_to_string(dir.path().join(editor_file::NAME)).is_ok_and(|text| text.contains("leave")));
+        assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
+        answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
+        // … also when the user agreed to lose something else
+        for (agreed, then, asks) in [("edit", "edit unsaved", true), ("edit unsaved", "edit unsaved", false)] {
+            form(desk, agreed);
+            let _asked = desk.ask_editor(json!({"autosave": "pause"}));
+            let notice = QuitNotice { unsaved: vec![], job_draft: agreed != "edit", sessions_run_on: false, then: None };
+            desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.leave(&notice, window, cx))).unwrap();
+            form(desk, then);
+            desk.cx.run_until_parked();
+            assert_eq!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), asks);
+            if asks {
+                assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
+                answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
+            }
+        }
+        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "the window closed");
+    }
+
+    /// A press in Settings, the file, the panels, and an editor that is open: one is the others'.
+    #[test]
+    fn the_editors_settings_are_the_files_the_panels_and_the_open_editors() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(editor_file::NAME);
+        desk.cx.update(|cx| {
+            desk.view.update(cx, |v, cx| {
+                (v.data_dir, v.editor_file) = (Some(dir.path().into()), EditorFile::open(Some(dir.path())));
+                v.watch_editor_file(cx);
+            });
+        });
+        desk.set_editor(json!({"autosave": "leave", "final_newline": true})).unwrap();
+        assert_eq!(desk.ui("editor")["autosave"], "leave");
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"autosave": "leave", "final_newline": true}));
+        assert!(desk.set_editor(json!({"autosave": "always"})).is_err());
+
+        // the keyboard goes to the other tab: the file is saved, and nobody is told so
+        assert!(desk.focused(7));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        assert!(!desk.settle().iter().any(|asked| asked["type"] == "doc_save"));
+        let toasts = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap();
+        let before = toasts(&mut desk);
+        let mut asked = desk.tabs(json!([[8, "shell_tab", {}], [7, "editor_tab", {"path": FILE}]]));
+        asked.retain(|asked| asked["type"] == "doc_save");
+        assert_eq!((asked.len(), toasts(&mut desk)), (1, before), "{asked:?}");
+
+        // another program writes the file, and then breaks it: that is said once, and changes nothing
+        std::fs::write(&file, r#"{"tab_size": 8}"#).unwrap();
+        let mut until = |ready: &dyn Fn(&Value) -> bool| {
+            let late = Instant::now() + Duration::from_secs(20);
+            desk.cx.run_until_parked();
+            while !ready(&desk.ui("editor")) {
+                assert!(Instant::now() < late, "{}", desk.ui("editor"));
+                std::thread::sleep(Duration::from_millis(20));
+                desk.cx.run_until_parked();
+            }
+        };
+        until(&|editor| editor["tab_size"] == 8 && editor["autosave"] == "off");
+        std::fs::write(&file, "{").unwrap();
+        until(&|editor| editor["problem"].as_str().unwrap().contains("cannot be read") && editor["tab_size"] == 8);
+        // it is a link from now on: what is written where that leads counts too
+        let own = tempfile::tempdir().unwrap();
+        let theirs = own.path().join("mine.json");
+        std::fs::write(&theirs, r#"{"tab_size": 3}"#).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        until(&|editor| editor["tab_size"] == 3);
+        // (it is read once more when its folder begins to be watched: that is not what is meant)
+        std::thread::sleep(Duration::from_millis(1500));
+        until(&|editor| editor["tab_size"] == 3);
+        std::fs::write(&theirs, r#"{"tab_size": 5}"#).unwrap();
+        until(&|editor| editor["tab_size"] == 5);
+        assert_eq!(toasts(&mut desk), before + 1);
     }
 
     #[test]

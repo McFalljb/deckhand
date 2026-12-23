@@ -17,6 +17,7 @@ pub mod local_images;
 pub mod markdown_view;
 pub mod ops;
 pub mod palette;
+pub mod settings;
 
 /// What `work` gives, and how long this thread was at it: not what the machine gave to others meanwhile.
 #[cfg(test)]

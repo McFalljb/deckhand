@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -2986,6 +2986,27 @@ describe("the overlays", () => {
     expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette"]);
     expect(sent).toEqual([]);
     mountedOnce();
+  });
+
+  test("⌃Tab's list is there while the window says so, at the tab it says, and draws again for nothing else", async () => {
+    const tab = (id: number, more: any = {}) => ({ id, title: `Tab ${id}`, session: 1, kind: "shell", ...more });
+    const items = [...Array(30)].map((_, i) => tab(i + 1, i === 1 ? { kind: "editor", title: "a.rs", dirty: true } : i === 2 ? { waiting: true } : {}));
+    await open({}, { ...VIEWS, tabs: { ...VIEWS.tabs, items } });
+    const rows = () => named("HeldList").flatMap(({ calls }) => calls.filter(({ name }) => name === "option").map(({ args }) => [args[0], args[2]]));
+    expect(rows()).toEqual([]);
+    setUi({ tab_switcher: { tabs: [3, 2, 99, 1], at: 1 } });
+    // (99 has closed, and the core's list has it no more)
+    expect(rows()).toEqual([["Tab 3, waiting for you", false], ["a.rs, unsaved changes", true], ["Tab 1", false]]);
+    const was = redraws;
+    applyViewDelta({ type: "view.delta", rev: 1000, views: { status: { ...(VIEWS as any).status, left_width: 301 } } } as any);
+    expect(redraws).toBe(was);
+    // of many, those around the one it is at
+    for (const [at, first, end] of [[0, 1, 12], [15, 10, 21], [29, 19, 30]]) {
+      setUi({ tab_switcher: { tabs: items.map(({ id }) => id), at } });
+      expect([rows().length, rows()[0][0], rows().at(-1)![0], rows().filter(([, chosen]) => chosen)]).toEqual([12, `Tab ${first}`, `Tab ${end}`, [[`Tab ${at + 1}`, true]]]);
+    }
+    setUi({ tab_switcher: null });
+    expect([rows(), sent]).toEqual([[], []]);
   });
 
   test("the palette opens with its field, and its field goes with it", async () => {

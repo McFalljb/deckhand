@@ -58,6 +58,7 @@ const TREE: &str = r#"ui.Stack.new().size_full()
         .on_drop((paths, copy, cx) => { this.said = `${paths} on ${at} ${copy}`; cx.notify(); }))))
   .child(ui.ContextMenu.new(this.menu).on_run((id, cx) => { this.said = `ran ${id}`; cx.notify(); }))
   .child(ui.DropArea.new("drop").on_drop((paths, copy, cx) => { this.said = `${paths} in the area`; cx.notify(); }).h(20).child(ui.Button.new("under").label("under it").on_click((_, cx) => { this.said = "pressed"; cx.notify(); })))
+  .child(ui.HeldList.new("Over it, and pressed through").open(true).option("First", ui.Text.new("held 0"), false).option("Second", ui.Text.new("held 1"), true))
   .child(text(`said ${this.said}. rows ${this.first} to ${this.end}.`))"#;
 
 const INIT: &str = r#"
@@ -592,7 +593,7 @@ fn a_palette_that_closes_draws_its_panel_again() {
 #[test]
 fn a_code_editor_keeps_its_text_language_and_wrap() {
     let page = panel(
-        "this.code = ui.CodeEditorState.new('toml', 'Nothing yet', 'a = 1'); this.plain = ui.CodeEditorState.new('', '', 'x', false); this.shipped = ui.CodeEditorState.new(); this.heard = 0;
+        "this.code = ui.CodeEditorState.new('toml', 'Nothing yet', 'a = 1', true); this.plain = ui.CodeEditorState.new('', '', 'x', false); this.shipped = ui.CodeEditorState.new(); this.heard = 0;
         this.code.on('change', (_, cx) => { this.heard += 1; cx.notify(); });
         watch((s) => s.ui.step, (was, now) => { if (was === now) return true;
             if (now === 1) { this.code.set_value('b = 2'); this.code.set_soft_wrap(false); this.code.set_language('markdown'); }

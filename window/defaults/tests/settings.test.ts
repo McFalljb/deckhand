@@ -20,7 +20,7 @@ const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([,
 const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));
 /** The library's icons that Settings uses (`DeckhandAssets::has_icon` in deckhand-shell has all of lucide's), and Deckhand's own. */
-const ICONS = new Set([..."arrow-left arrow-right bell blocks book-open bot check chevron-down chevron-right circle-check circle-user close copy ellipsis folder folder-open globe layers layout-dashboard message-circle network package palette panel-right plus refresh-cw rotate-ccw search server settings square-terminal undo-2 wrench".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
+const ICONS = new Set([..."arrow-left arrow-right bell blocks book-open bot check chevron-down chevron-right circle-check circle-user close copy ellipsis file folder folder-open globe layers layout-dashboard message-circle network package palette panel-right plus refresh-cw rotate-ccw search server settings square-terminal undo-2 wrench".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 /** The core's registry of settings. */
 const REGISTRY = [...read("../../src/core/settings_registry.odin").matchAll(/^\t\{id = "(\w+)".* label = "([^"]*)".* kind = \.(\w+)/gm)].map(([, id, label, kind]) => ({ id, label, kind }));
 
@@ -243,6 +243,7 @@ const { steps } = (await import("../panels/settings/harnesses.js")) as any;
 const copy = mkdtempSync(`${tmpdir()}/overlays-`);
 for (const name of ["main.js", "model.js", "setup.js"])
   writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"'));
+writeFileSync(`${copy}/recent.js`, "export const switcherOf = () => null;\nexport const switcher = () => null;"); // nor ⌃Tab
 writeFileSync(`${copy}/find.js`, "export class Find { state = { is_open: () => false }; }"); // ⌘P has no part in this
 mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
 const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
@@ -354,7 +355,9 @@ const CORE = {
     log: { items: [{ change_id: 40, ts: 3, actor: "pi", action: "update", summary: "Changed review", undoable: true }] },
   },
   navigation: { focus_widget: "", left_tab: "sessions", left_open: true, home_open: false },
-  ui: {},
+  ui: {
+    editor: { autosave: "off", trim_spaces: false, final_newline: false, wrap_code: false, wrap_markdown: true, line_numbers: true, indent_guides: true, tab_size: 4, hard_tabs: false, problem: "", path: "/data/editor.json" },
+  },
 };
 
 // ---- what is on screen ----
@@ -762,7 +765,7 @@ describe("the pages", () => {
   test("are in groups, in one list", async () => {
     expect(rail().filter(({ component }) => component === "Text").map(({ args }) => args[0]).filter((text) => /^[A-Z]+$/.test(text))).toEqual(["WORKSPACE", "AGENTS", "SYSTEM"]);
     expect(rows().map(([label]) => label)).toEqual([
-      "Appearance", "Inspector & Layout", "Sessions & Files", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
+      "Appearance", "Inspector & Layout", "Sessions & Files", "Editor", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
     ]);
     await click("Safety & Agent Access");
     expect([view.page, rows().filter(([, selected]) => selected).map(([label]) => label)]).toEqual(["safety", ["Safety & Agent Access"]]);
@@ -926,6 +929,35 @@ describe("what is changed", () => {
       update({ settings: { ...settings, theme: saved } });
       expect([saved, chosen("theme"), cards("theme").length]).toEqual([saved, [theme], all]);
     }
+  });
+
+  test("the editor: the window's own, asked for before the press is over", async () => {
+    await open("editor");
+    const { problem: _, path: __, ...known } = CORE.ui.editor;
+    // (nothing is waited for: later the window refuses it)
+    last(named("Switch", "trim_spaces-toggle")[0], "on_change")(true, cx);
+    expect(sent).toEqual([{ type: "set_editor", trim_spaces: true }]);
+    await settle();
+    for (const id of ["final_newline", "wrap_code", "wrap_markdown", "line_numbers", "indent_guides"] as const) {
+      expect(last(named("Switch", `${id}-toggle`)[0], "checked")).toBe(known[id]);
+      await does("editor", () => flip(`${id}-toggle`, !known[id]), { type: "set_editor", [id]: !known[id] });
+    }
+    await does("editor", () => choose("autosave-when", "After a pause"), { type: "set_editor", autosave: "pause" });
+    await does("editor", () => choose("hard_tabs-with", "Tabs"), { type: "set_editor", hard_tabs: true });
+    await does("editor", () => choose("tab_size-width", "2"), { type: "set_editor", tab_size: 2 });
+    // a width of the user's own file is one to choose too
+    setUi({ editor: { ...known, tab_size: 3 } });
+    expect(named("SegmentedControl", "tab_size-width")[0].args[1]).toEqual(["2", "4", "8", "3"]);
+
+    replies.set_editor = { ok: false, error: "editor.json cannot be read" };
+    await flip("wrap_code-toggle", true);
+    expect(toasts).toEqual([["editor.json cannot be read", "danger"]]);
+    // a file that is wrong is said here, with the way to it
+    setUi({ editor: { ...known, problem: "editor.json cannot be read", path: "/data/editor.json" } });
+    await does("editor", () => press("editor-file"), { type: "open_file", path: "/data/editor.json" });
+    // the core opens it in Atlas's session when there is no other
+    update({ sessions: { current: 0, open: [] } });
+    await does("editor", () => press("editor-file"), { type: "open_file", path: "/data/editor.json", background: true });
   });
 
   test("the layout and the window's own files", async () => {
@@ -2743,6 +2775,8 @@ describe("a library with much in it", () => {
 const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
+/** The window's own, which the core never hears of (`window/src/editor_file.rs`). */
+const OWN = new Map([["set_editor", new Map(Object.keys(CORE.ui.editor).filter((key) => key !== "problem" && key !== "path").map((key) => [key, false]))]]);
 /** Arguments the core takes and its list of commands leaves out (`command_harness` in `src/core/harness.odin`). */
 const UNLISTED: Record<string, string[]> = { new_claude_session: ["harness"] };
 
@@ -2763,7 +2797,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     for (const { type, ...args } of sent) {
       types.add(type);
       expect(NEVER).not.toContain(type);
-      const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
+      const known = COMMANDS.get(type) ?? OWN.get(type) ?? UNRELEASED.get(type);
       expect([type, Boolean(known)]).toEqual([type, true]);
       expect([type, Object.keys(args).filter((arg) => !known!.has(arg) && !UNLISTED[type]?.includes(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
       expect([type, "confirm" in args, "confirm_token" in args]).toEqual([type, false, false]); // the window's own to send

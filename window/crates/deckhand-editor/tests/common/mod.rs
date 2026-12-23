@@ -122,6 +122,8 @@ pub struct Core {
     saved_is_base: bool,
     pub conflict: bool,
     pub readonly: bool,
+    /// Doc_Recovery, as State has it.
+    pub recovery: &'static str,
     pub attached: Vec<u64>,
     pub live: bool,
     history: Vec<Batch>,
@@ -134,6 +136,8 @@ pub struct Core {
     pub patches: Vec<DocPatch>,
     pub edits: usize,
     pub refusals: usize,
+    /// It saves nothing, and says this.
+    pub refuse_save: Option<&'static str>,
 }
 
 fn fail(why: &str) -> CommandResult {
@@ -156,6 +160,7 @@ impl Core {
             saved_is_base: true,
             conflict: false,
             readonly: false,
+            recovery: "eligible",
             attached: Vec::new(),
             live: true,
             history: Vec::new(),
@@ -166,12 +171,22 @@ impl Core {
             patches: Vec::new(),
             edits: 0,
             refusals: 0,
+            refuse_save: None,
         }
     }
 
     /// Its row in State.docs.
     pub fn row(&self) -> DocRow {
-        DocRow { id: self.id, rev: self.rev, saved_rev: self.saved_rev, dirty: self.dirty(), conflict: self.conflict, missing: self.disk.is_none(), ..Default::default() }
+        DocRow {
+            id: self.id,
+            rev: self.rev,
+            saved_rev: self.saved_rev,
+            dirty: self.dirty(),
+            conflict: self.conflict,
+            missing: self.disk.is_none(),
+            recovery: self.recovery.into(),
+            ..Default::default()
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -304,6 +319,11 @@ impl Core {
         Ok(self.rev)
     }
 
+    /// How many steps the window can undo.
+    pub fn undo_steps(&self) -> usize {
+        self.undo.iter().filter(|g| g.origin == WINDOW).count()
+    }
+
     fn take_disk(&mut self) {
         let disk = self.disk.clone().unwrap();
         if disk != self.text {
@@ -351,6 +371,9 @@ impl Core {
             DocUndo { .. } => rev(self.undo(WINDOW, false)),
             DocRedo { .. } => rev(self.undo(WINDOW, true)),
             DocSave { rev, overwrite_disk, .. } => {
+                if let Some(why) = self.refuse_save {
+                    return fail(why);
+                }
                 if *rev != self.rev {
                     return fail(&format!("rev {rev} is not the document's ({})", self.rev));
                 }

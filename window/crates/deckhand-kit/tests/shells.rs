@@ -165,7 +165,7 @@ impl Gallery {
             input: cx.new(|cx| InputState::new(window, cx).default_value("deckhand")),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             text: cx.new(|cx| TextareaState::new(window, cx).default_value("Check the build\nand say what broke.")),
-            code: CodeEditor::state("markdown", "# Steps\n\nCheck the build and say what broke.", true, window, cx),
+            code: CodeEditor::state("markdown", "# Steps\n\nCheck the build and say what broke.", Some(true), window, cx),
             select: Select::state(vec![SelectOption::new("opus", "Opus"), SelectOption::new("sonnet", "Sonnet")], Some("opus"), window, cx),
             table: DataTable::state(columns, rows, window, cx),
             rename: cx.new(|cx| InlineEditRow::new("Name", "Nightly check", &overlays, window, cx)),
@@ -1207,7 +1207,7 @@ impl Render for CodePage {
 #[test]
 fn a_code_editor_edits_wraps_and_finds() {
     let long = format!("one two one\n{}", "word ".repeat(400));
-    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, true, window, cx), readonly: false, disabled: false });
+    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, Some(true), window, cx), readonly: false, disabled: false });
     let rows = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).content_height_f64());
     let wraps = |h: &mut Harness<CodePage>| h.update(|p, _, cx| CodeEditor::soft_wrap(&p.code, cx));
     let first = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value().lines().next().unwrap().to_owned());
@@ -1226,7 +1226,7 @@ fn a_code_editor_edits_wraps_and_finds() {
     h.keys("cmd-z");
     assert_eq!(first(&mut h), "one two one");
     h.keys("escape cmd-up tab");
-    assert_eq!(first(&mut h), "  one two one");
+    assert_eq!(first(&mut h), "    one two one");
     h.keys("shift-tab");
     assert_eq!(first(&mut h), "one two one");
     h.keys("cmd-f");
@@ -1236,9 +1236,62 @@ fn a_code_editor_edits_wraps_and_finds() {
     assert_eq!(h.update(|p, _, cx| p.code.read(cx).language_name()), "toml");
 }
 
+/// One that is open follows the settings at once, and one that opens later has them.
+#[test]
+fn a_code_editor_is_as_the_settings_have_the_editors() {
+    use code::settings::EditorSettings;
+    const TEXT: &str = "a:\n  b:\n    c\n";
+    for opened_before in [true, false] {
+        for wrap in [None, Some(true), Some(false)] {
+            let told = format!("opened before: {opened_before}, wrap: {wrap:?}");
+            let set = |h: &mut Harness<CodePage>, change: &dyn Fn(&mut EditorSettings)| {
+                h.update(|_, _, cx| {
+                    let mut settings = EditorSettings::of(cx).clone();
+                    change(&mut settings);
+                    cx.set_global(settings);
+                });
+                h.settle();
+            };
+            let mut h = Harness::open(move |window, cx| {
+                if !opened_before {
+                    cx.set_global(EditorSettings { line_numbers: false, indent_guides: false, wrap_code: true, tab_size: 8, hard_tabs: true, ..Default::default() });
+                }
+                CodePage { code: CodeEditor::state("", TEXT, wrap, window, cx), readonly: false, disabled: false }
+            });
+            h.settle();
+            let look = |h: &mut Harness<CodePage>| {
+                let (tab, wraps) = h.update(|p, _, cx| (p.code.read(cx).indent_tab_size(), CodeEditor::soft_wrap(&p.code, cx)));
+                (h.cx.capture_screenshot(h.window).unwrap().into_raw(), (tab.tab_size, tab.hard_tabs, wraps))
+            };
+            let shipped = |h: &mut Harness<CodePage>| set(h, &|s| *s = EditorSettings::default());
+            let (first, was) = look(&mut h);
+            assert_eq!(was, (2, false, wrap.unwrap_or(!opened_before)), "{told}: its text says how it indents");
+            shipped(&mut h);
+            let (plain, _) = look(&mut h);
+            assert_eq!(first == plain, opened_before, "{told}: with numbers and guides");
+            for change in [(|s| s.line_numbers = false) as fn(&mut EditorSettings), |s| s.indent_guides = false] {
+                set(&mut h, &change);
+                assert!(look(&mut h).0 != plain, "{told}");
+                shipped(&mut h);
+                assert!(look(&mut h).0 == plain, "{told}");
+            }
+            // another text has its own word, or none
+            h.update(|p, window, cx| CodeEditor::set_value(&p.code, "a", window, cx));
+            set(&mut h, &|s| (s.tab_size, s.hard_tabs, s.wrap_code) = (8, true, true));
+            assert_eq!(look(&mut h).1, (8, true, wrap.unwrap_or(true)), "{told}");
+            // one that was turned over here stays until that is what changes
+            if wrap.is_none() {
+                h.update(|p, window, cx| CodeEditor::set_soft_wrap(&p.code, false, window, cx));
+                set(&mut h, &|s| s.tab_size = 2);
+                assert_eq!(look(&mut h).1, (2, true, false));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_code_editor_to_read_takes_no_edit() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", false, window, cx), readonly: true, disabled: false });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", Some(false), window, cx), readonly: true, disabled: false });
     h.settle();
     h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
     h.keys("x");
@@ -1268,7 +1321,7 @@ fn menu_keys(h: &mut Harness<CodePage>) -> Rc<RefCell<Vec<&'static str>>> {
 
 #[test]
 fn a_code_editors_keys_are_its_own_before_the_menus() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", true, window, cx), readonly: false, disabled: false });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", Some(true), window, cx), readonly: false, disabled: false });
     let ran = menu_keys(&mut h);
     let text = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value());
     let search = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).search_session().clone());
@@ -1316,7 +1369,7 @@ fn a_code_editors_keys_are_its_own_before_the_menus() {
 
 #[test]
 fn a_disabled_code_editor_has_no_find_and_no_wrap() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", true, window, cx), readonly: false, disabled: false });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", Some(true), window, cx), readonly: false, disabled: false });
     let now = |h: &mut Harness<CodePage>| {
         h.update(|p, _, cx| {
             let code = p.code.read(cx);

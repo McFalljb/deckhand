@@ -293,6 +293,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("tab_8", "Tab 8", C::Tabs, "cmd-8", "focus_tab", "Tabs"),
     a("tab_9", "Tab 9", C::Tabs, "cmd-9", "focus_tab", "Tabs"),
     a("next_tab", "Next tab", C::Tabs, "shift-cmd-]", "focus_tab", "Tabs"),
+    a("recent_tab", "Last used tab", C::Tabs, "ctrl-tab", "focus_tab", "Tabs"),
     a("next_session", "Next session", C::Sessions, "alt-cmd-down", "focus_session", "Projects, sessions and chats"),
     a("prev_tab", "Previous tab", C::Tabs, "shift-cmd-[", "focus_tab", "Tabs"),
     a("prev_session", "Previous session", C::Sessions, "alt-cmd-up", "focus_session", "Projects, sessions and chats"),

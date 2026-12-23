@@ -261,6 +261,17 @@ impl Guard {
         id_of(file).is_some_and(|id| self.ids.contains(&id))
     }
 
+    /// Opens the file that `path` is, or that a link there leads to, to read it, and says where it is. `None`
+    /// for one that is hidden by either name, is a sign-in file, is larger than `most` or is no file.
+    pub fn open_linked(&self, path: &Path, most: u64) -> Option<(File, PathBuf)> {
+        let real = path.canonicalize().ok().filter(|_| !self.hides(path))?;
+        let file = open_as_it_is(&real)?;
+        let about = file.metadata().ok()?;
+        // (it may have been swapped for another since)
+        let real = path_of(&file)?;
+        (about.is_file() && about.len() <= most && !self.is_sign_in(&about) && !self.hides(&real)).then_some((file, real))
+    }
+
     fn is_secret_place(&self, path: &str) -> bool {
         self.user.iter().filter_map(|home| under(path, home)).any(|rel| SECRET_PLACES.iter().any(|place| rel == *place || under(rel, place).is_some())) || path.contains("/library/keychains/")
     }
@@ -485,6 +496,15 @@ mod tests {
             assert!(!opens(name), "{name}");
         }
         assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");
+        // one that may be a link is where that leads, and what is hidden there stays so
+        let leads = |name: &str| guard.open_linked(&project.join(name), 1 << 20).map(|(_, at)| at);
+        std::fs::write(project.join(".env"), "KEY=1").unwrap();
+        std::os::unix::fs::symlink(project.join(".env"), project.join("env.txt")).unwrap();
+        assert_eq!((leads("a.txt"), leads("soft.txt"), leads("empty")), (Some(project.join("a.txt")), Some(project.join("a.txt")), Some(project.join("empty"))));
+        for name in ["hard.txt", "ssh/notes", ".env", "env.txt", "gone", "."] {
+            assert_eq!(leads(name), None, "{name}");
+        }
+        assert!(guard.open_linked(&project.join("a.txt"), 3).is_none());
     }
 
     #[cfg(unix)]

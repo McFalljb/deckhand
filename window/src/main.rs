@@ -10,6 +10,7 @@ mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
 mod closed_tabs;
+mod editor_file;
 mod git;
 mod host;
 mod inspect;
@@ -19,6 +20,7 @@ mod menubar;
 mod metal_tests;
 mod os;
 mod protected;
+mod recent_tabs;
 mod rename;
 mod replace;
 #[cfg(all(feature = "test-hooks", unix))]
@@ -26,6 +28,7 @@ mod script_host;
 mod surfaces;
 mod term_find;
 mod travel;
+mod watch;
 
 use deckhand_core_client::args::{self, Invocation};
 

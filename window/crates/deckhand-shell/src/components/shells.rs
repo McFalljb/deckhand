@@ -2,7 +2,7 @@
 
 use deckhand_kit::{
     Area, AreaScope, Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, HeaderTabs, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup,
-    SettingsNavItem, SettingsShell, TreeList, TreeRow, WorkspacePage, enter_area, header_bar,
+    SettingsNavItem, SettingsShell, TreeList, TreeRow, WorkspacePage, enter_area, header_bar, held_list,
 };
 use gpui_kit::{AppContext as _, Entity, component::input::InputState, div, prelude::*, px};
 use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, DraggedPaths, DraggedPathsPreview, MethodDescriptor};
@@ -144,6 +144,32 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         return all;
     }
     all.extend([
+        component(
+            "HeldList",
+            "What there is to choose from while a key is held, over the window. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.",
+            vec![text("label")],
+            vec![
+                switch("open", "It is there. Without this it is nothing at all."),
+                method(
+                    "option",
+                    "The next thing to choose: its name for a screen reader, what is drawn, and whether it is the one chosen.",
+                    vec![text("label"), element("content"), Arg::new("chosen", ArgumentSchema::Boolean)],
+                ),
+            ],
+            |mut built| {
+                if !built.on("open") {
+                    return built.finish(div().absolute());
+                }
+                let mut options = Vec::new();
+                for call in built.said.calls("option") {
+                    let content = built.request.resolve_element(call.get(1).context("an option has no content")?)?;
+                    options.push((as_text(given(call, 0)).unwrap_or_default(), content, matches!(given(call, 2), Some(ComponentArgument::Boolean(true)))));
+                }
+                let label = built.arg_text(0);
+                let list = built.request.with_window_app(|window, cx| Ok(held_list(label, options, window, cx)))?;
+                built.finish(div().absolute().child(list))
+            },
+        ),
         component(
             "Area",
             "A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. \

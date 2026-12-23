@@ -26,6 +26,7 @@ fn a_mod_sends_no_command_and_no_other_mods_action() {
         "return command({ type: 'close_session', session_id: 1 })",
         "return command({ type: 'mod.action', mod_id: 'tidy', action_id: 'x' })",
         "return action('refresh', 'other')",
+        "return command({ type: 'set_editor', autosave: 'pause' })",
         "return run('palette')",
         "return deckhand.toast('hello')",
         "return action('')",

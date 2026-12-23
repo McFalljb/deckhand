@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
+  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HeldList, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
   InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, MenuState, OverlayState, PaletteState, Panel, Row, RowList, RowListState, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
   SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, TreeList, TreeRow, TreeState, WorkspacePage,
 } from "deckhand-ui";
@@ -48,7 +48,7 @@ export const SECTIONS = [
       ["tabs", "Tabs", "tabs view"],
       ["switches", "Switch", "switch toggle on off disabled"],
       ["checks", "Checkbox", "checkbox checked disabled"],
-      ["dialogs", "Overlays", "formmodal formsheet confirmmodal commandpalette dialog button"],
+      ["dialogs", "Overlays", "formmodal formsheet confirmmodal commandpalette heldlist dialog button"],
       ["choice", "Choice", "row list radio select one harness disabled"],
     ],
   },
@@ -295,6 +295,7 @@ export default class KitGallery extends View {
       { id: "e", label: "Commits", heading: true },
       { id: "e1", label: "Keep the deck open while it loads", trail: "3d" },
     ]);
+    this.held = false;
     this.palette = PaletteState.new();
     this.palette.set_items(COMMANDS);
   }
@@ -458,10 +459,12 @@ export default class KitGallery extends View {
     return specimen(
       "Overlays",
       Button.new("dialog-modal").label("Modal").on_click((_, cx) => this.open(cx, this.modal)),
-      Button.new("dialog-held").label("Held modal").on_click((_, cx) => ((this.works = true), this.open(cx, this.working))),
+      Button.new("dialog-held-modal").label("Held modal").on_click((_, cx) => ((this.works = true), this.open(cx, this.working))),
       Button.new("dialog-sheet").label("Sheet").on_click((_, cx) => this.open(cx, this.sheet)),
       Button.new("dialog-confirm").label("Confirm").on_click((_, cx) => this.open(cx, this.confirm)),
       Button.new("dialog-palette").label("Palette").on_click(() => this.palette.open()),
+      // (what a held key shows: here the button does, and takes it away)
+      Button.new("dialog-held").label("Held list").selected(this.held).on_click((_, cx) => this.set(cx, { held: !this.held })),
     );
   }
 
@@ -761,6 +764,10 @@ export default class KitGallery extends View {
         .cancel_label("Keep job")
         .danger()
         .on_confirm(() => toast("Job deleted (preview only)", "danger")),
+      HeldList.new("Harnesses")
+        .open(this.held)
+        .option(HARNESSES[1][0], Text.new(HARNESSES[1][0]), false)
+        .option(HARNESSES[1][1], Text.new(HARNESSES[1][1]), true),
       ContextMenu.new(this.fileMenu).on_run((id) => toast(`Would run “${id}”`, "info")),
       CommandPalette.new(this.palette).on_run((id) => toast(`Would run “${COMMANDS.find((one) => one.id === id).label}”`, "info")),
     ];

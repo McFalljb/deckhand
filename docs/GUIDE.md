@@ -1475,11 +1475,17 @@ your previous tab.
   address field. Type an address and press Enter (or **Go**). See [Browser tabs](#browser-tabs).
 - **To switch tabs**, click one or press ⌘1–⌘9 in the visible strip; ⇧⌘] and ⇧⌘[ go to the next and previous tab.
   ⌥⌘↓ and ⌥⌘↑ go to the next and previous open session (Window menu).
+- **To go back to the tab you were just in**, press ⌃Tab (**Last used tab**, also in the Window menu and the
+  palette): it switches between the last two tabs you looked at in the session on screen, those of its IDE too. Keep ⌃ down
+  and press Tab again to go further back, ⌃⇧Tab to go the other way; let go of ⌃ to choose, or press Esc to stay. While you hold ⌃
+  for a moment, a list shows where you are. A tab an agent opens behind yours does not change the order. It works with the
+  keyboard in an editor, a terminal, a browser tab or an app tab, so no program in a tab gets ⌃Tab itself; give the action
+  another key, or none, in your [`keys.json`](#change-the-window) and it does. It does nothing while a dialog is open.
 - **To go back to the session you were just in**, press `` ⌥⌘` `` (**Recent session**, Window menu or the
   palette): it switches between the last two sessions you looked at, as ⌘-Tab does between apps,
   on this Mac or an online machine. `` ⌥⇧⌘` `` (**Least recent session**) goes to the one you looked at
   longest ago, so pressing it again walks through them all. (`` ⌘` `` alone stays macOS's: the next
-  window. ⌃⇥ stays the program's in the tab.)
+  window.)
 - **To go to an open session by its place**, press ⌥⌘1 to ⌥⌘6: the first to sixth row of the
   Bridge's current list, after sorting, filtering and folding. Each open session counts once,
   in Pinned, Recent or its machine group, never in more than one. With the navigator hidden or Open Sessions
@@ -2459,6 +2465,28 @@ Deckhand has a small code editor with syntax highlighting.
   stays on disk, yours stays unsaved in the editor, and you choose as when the file changes on disk
   (below). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
   meanwhile is left for you to choose.
+- **Autosave** is off until you choose it in **Settings › Editor**: **After a pause** saves a second after you stop
+  typing, **On leaving the file** when the keyboard goes to another tab, panel or app. It saves the text just as it is,
+  and only files you changed in this window. It stops for a file that changed on disk or is gone, and the bar over the
+  text asks you; Deckhand looks at the disk right before it writes, so only a program that writes in that same moment is
+  not seen. It leaves these to you: files that may hold a secret, files with a second name (a hard link), files on
+  another machine, and text that was recovered until you choose. It waits while you compose a character, and while
+  Deckhand asks you something, such as whether to close a tab with unsaved changes. It also waits while you replace in
+  the project, and while Git changes files for you: a switch of branch, a pull, a merge or a rebase started in Deckhand.
+- **Trim spaces at line ends** and **End the file with a new line**, in the same place, change the text when you save
+  (⌘S, Save all), not on autosave. ⌘Z right after it gives the text back as it was. Markdown keeps its spaces, where two
+  of them break a line, and a file that may hold a secret is never changed. When more than 1,000 places would change, the file is saved as it is, and Deckhand says so.
+  When the connection to Deckhand's background core is lost in the middle of it, the file is not saved and the editor
+  says so: look at the text, and save again. Autosave leaves that file alone until the connection is back and you type
+  in it again.
+- **Settings › Editor** also has whether long lines wrap (in code, in Markdown), line numbers, indent guides, and tabs
+  or spaces and the tab size for files that do not show their own. They count at once in every editor, also those outside
+  the IDE. A project's
+  `.editorconfig` goes before them (`indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`,
+  `insert_final_newline`), and counts as soon as it changes. The settings are kept in `editor.json` in Deckhand's data
+  folder, which you can edit too, or make a link to a file elsewhere; when it is not valid JSON, Deckhand says so and
+  leaves it as it is. When another program is writing it, or you have unsaved changes in it, a setting stays as it was
+  and Deckhand says why.
 - **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
   a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
   the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),
@@ -2637,9 +2665,9 @@ project when no session is open. Use **Session** to go back.
   Point at a result or a file to replace only that (⇧Enter in the list) or to leave it out (Space;
   Space again takes it back in). A file you leave out stays out whole, also when you change the
   words to put in. **Replace N in M files** does the rest; **Stop** ends it after the file it is
-  at. Only what is shown is replaced. A search you ask for while it runs starts at its end.
+  at, and does not wait for that one to be saved. Only what is shown is replaced. A search you ask for while it runs starts at its end.
   A file that is open changes in its tab: it is saved if it was saved, and stays unsaved if it was
-  not. ⌘Z there undoes it too. Other files are written on disk, each in one step.
+  not (with autosave on, it is saved a little later). ⌘Z there undoes it too. Other files are written on disk, each in one step.
   A file is left as it is, and named with the reason, when it changed since the search, has a
   conflict with the disk, is read-only, belongs to another user, has a second name (a hard link),
   is on a disk that cannot swap two files (such as ExFAT), is not UTF-8 text or would grow over
@@ -2886,8 +2914,8 @@ apply: on this Mac, or to all projects, with the current project's own choices s
 has them. **Return to _where you were_** at the foot of the rail (**Done** on a phone) closes
 Settings.
 
-The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
-**Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
+The rail has twelve sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
+**Sessions & files**, **Editor**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
 **Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
 templates and defaults; **Tool Library** for what is on in each project; **Machines** for Web & Phone; or **Safety** for agent
@@ -5634,6 +5662,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Minimize | ⌘M | |
 | Zoom |  | |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | round the tabs of the pane with the keyboard |
+| Last used tab | ⌃Tab | hold ⌃ and press Tab again to go further back |
 | Go to Tab ▸ Tab 1, Tab 2, Tab 3, Tab 4, Tab 5, Tab 6, Tab 7, Tab 8, Tab 9 | ⌘1, ⌘2, ⌘3, ⌘4, ⌘5, ⌘6, ⌘7, ⌘8, ⌘9 (⌘1–⌘9) | the pane with the keyboard's tabs; in the palette: run its rows |
 | Split pane right, Split pane down | ⌘D, ⇧⌘D | a new shell in the new pane |
 | Close pane (its tabs stay) | ⇧⌘W | its tabs join the pane next to it |
@@ -5803,6 +5832,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Cancel pending prompt |  | cancel the oldest pending prompt in the confirm bar |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | |
+| Last used tab | ⌃Tab | |
 | Next session, Previous session | ⌥⌘↓, ⌥⌘↑ | |
 | Next needing you, Previous needing you | ⌥⌘A, ⌥⇧⌘A | |
 | Recent session, Least recent session | `` ⌥⌘` ``, `` ⌥⇧⌘` `` | |

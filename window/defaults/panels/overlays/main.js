@@ -10,6 +10,7 @@ import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
 import { Find } from "./find.js";
 import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
+import { switcher, switcherOf } from "./recent.js";
 import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
@@ -72,6 +73,7 @@ export default class Overlays extends View {
       folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
     };
     this.offered = {};
+    this.switcher = watch(switcherOf, same);
 
     // what the core has moved: a shortcut, a menu item, the sidebar
     this.focus = watch((s) => opensFor(s.navigation.focus_widget, s.navigation.focus_target) || (s.navigation.focus_widget === "project_search" ? "project_search" : ""));
@@ -490,7 +492,7 @@ export default class Overlays extends View {
     Promise.resolve().then(() => this.sync());
     const { palette_open, quick_open, folder_open } = this.layers;
     // each is nothing at all while it is closed, and so is what holds them
-    return Stack.new()
+    const all = Stack.new()
       .absolute()
       .child(this.newSession())
       .child(this.welcome())
@@ -502,5 +504,6 @@ export default class Overlays extends View {
           .on_aside((id) => void this.choose("quick_open", id, true)),
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)));
+    return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }
 }

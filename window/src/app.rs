@@ -41,6 +41,7 @@ use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::rename;
 use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
@@ -385,8 +386,8 @@ pub struct DeckhandApp {
     user_files: UserFiles,
     /// the user said yes to closing
     leaving: bool,
-    /// ... and to losing the job that is written, for a command that ends the core: it is not held for that
-    draft_given_up: bool,
+    /// the confirmation the user approved last
+    approved: u64,
     /// How often the core asked something of the job's form, so that the same again is another.
     sheet_asks: u64,
     quit_requested: bool,
@@ -404,6 +405,17 @@ struct JobForm {
     dialog: bool,
     /// something in it would be lost
     unsaved: bool,
+    /// the user said yes to that, for the quit or the update that is on its way
+    given_up: bool,
+}
+
+/// What the window adds to the panel's word when the user gives a draft up. The panel says its own again
+/// with the next change of the form, and that takes it back.
+const GIVEN_UP: &str = ", given up";
+
+/// Whether a command ends the core, and the window with it.
+fn ends_core(command: &Value) -> bool {
+    matches!(command["type"].as_str(), Some("quit" | "update_install"))
 }
 
 /// Whose a new job is, as its form has it: the folder of a project, by that or by its name, or one of the
@@ -480,7 +492,8 @@ impl WindowHost for Asks<'_, '_> {
 
     /// A quit or an update that the user did not ask for in this window ([`DeckhandApp::asks_first`]).
     fn job_sheet_holds_quit(&mut self) -> bool {
-        let holds = self.app.job_form(self.cx).unsaved && !self.app.draft_given_up;
+        let form = self.app.job_form(self.cx);
+        let holds = form.unsaved && !form.given_up;
         if holds {
             self.app.toast(Tone::Danger, "The job you are writing is not saved. Save or discard it before quitting.", self.cx);
         }
@@ -492,7 +505,8 @@ impl WindowHost for Asks<'_, '_> {
             eprintln!("deckhand: core asked the window to quit: {why}");
         }
         // (the core did not hear of a draft when another window took its place: its text can still be copied)
-        let draft = self.app.job_form(self.cx).unsaved && !self.app.draft_given_up;
+        let form = self.app.job_form(self.cx);
+        let draft = form.unsaved && !form.given_up;
         self.app.quit_requested = !draft;
         if draft {
             self.app.on_disconnected(why.into(), self.cx);
@@ -560,7 +574,13 @@ impl DeckhandApp {
                     let open = this.job_form(cx).dialog;
                     this.link.set_facts(|f| f.job_sheet_open = open);
                 }
-                ShellEvent::ScriptFailed(why) => eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message),
+                ShellEvent::ScriptFailed(why) => {
+                    eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message);
+                    // (its draft may be there still, but nobody knows of its dialog, which holds the keyboard)
+                    if why.name.as_deref() == Some("jobs") {
+                        this.change_job_form(|was| was.replacen("new", "edit", 1), cx);
+                    }
+                }
             })
             .detach();
             Self {
@@ -600,7 +620,7 @@ impl DeckhandApp {
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
-                draft_given_up: false,
+                approved: 0,
                 sheet_asks: 0,
                 quit_requested: false,
                 machine: Machine::new(true),
@@ -1315,7 +1335,11 @@ impl DeckhandApp {
         let after = match answer.prompt() {
             Prompt::Confirmation(c) => {
                 let asked = self.parked.iter().map(|p| (p, &p["command"])).find(|(p, _)| p["id"] == c.id && answer.choice() != Choice::Approve);
-                self.draft_given_up &= answer.choice() == Choice::Approve;
+                if answer.choice() == Choice::Approve {
+                    self.approved = c.id;
+                } else {
+                    self.draft_counts(cx);
+                }
                 if let (Some(surfaces), Some((_, command))) = (&self.surfaces, asked)
                     && let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab")
                 {
@@ -1335,7 +1359,7 @@ impl DeckhandApp {
             Prompt::Quit(notice) => {
                 match &notice.then {
                     Some(command) if answer.choice() == Choice::Approve => {
-                        self.draft_given_up = true;
+                        self.change_job_form(|was| format!("{}{GIVEN_UP}", was.trim_end_matches(GIVEN_UP)), cx);
                         self.command(command, After::GivenUp, cx);
                     }
                     None if answer.choice() == Choice::Approve => self.leave(notice, window),
@@ -1354,9 +1378,29 @@ impl DeckhandApp {
             },
             _ => answer.command(),
         };
-        if let Some(command) = command {
-            self.command(&command, after, cx);
+        match command {
+            Some(command) if command["type"] == "rename_path" => self.approved_rename(command, after, cx),
+            Some(command) => self.command(&command, after, cx),
+            None => {}
         }
+    }
+
+    /// Another's rename that the user approved: not over unsaved text either ([`rename`]). It is over then,
+    /// as the question would be in the way of saving.
+    fn approved_rename(&mut self, command: Value, after: After, cx: &mut Context<Self>) {
+        let Some(surfaces) = self.surfaces.clone().filter(|surfaces| rename::may_wait(surfaces, cx)) else { return self.command(&command, after, cx) };
+        let id = self.approved;
+        cx.spawn(async move |this, cx| {
+            let ready = rename::ready(&surfaces, command["from"].as_str().unwrap_or_default().into(), false, cx).await;
+            this.update(cx, |this, cx| match ready {
+                Ok(()) => this.command(&command, after, cx),
+                Err(refused) => {
+                    this.toast(Tone::Danger, refused["error"].as_str().unwrap_or_default().to_owned(), cx);
+                    this.command(&json!({ "type": "cancel_confirmation", "id": id }), after, cx);
+                }
+            })
+        })
+        .detach();
     }
 
     fn tell_inspect(&self, ticket: u64, made: Option<u64>, cx: &mut Context<Self>) {
@@ -1367,14 +1411,17 @@ impl DeckhandApp {
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
             After::Nothing | After::Type { .. } => return,
-            After::GivenUp => return self.draft_given_up = false,
+            After::GivenUp => return self.draft_counts(cx),
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
                 if self.replied == *id {
                     self.replied = 0;
                 }
             }
-            After::Confirmed(id) => drop(self.layer.update(cx, |layer, _| layer.answer_failed(*id))),
+            After::Confirmed(id) => {
+                self.draft_counts(cx);
+                let _ = self.layer.update(cx, |layer, _| layer.answer_failed(*id));
+            }
             After::Reviewed(id) => drop(self.reviewed.remove(id)),
         }
         self.sync_prompts(cx);
@@ -1421,13 +1468,24 @@ impl DeckhandApp {
     fn job_form(&self, cx: &App) -> JobForm {
         let state = self.shell.read(cx).ui("job_form");
         let state = state.as_ref().and_then(Value::as_str).unwrap_or_default();
-        JobForm { dialog: state.starts_with("new"), unsaved: state.ends_with("unsaved") }
+        JobForm { dialog: state.starts_with("new"), unsaved: state.contains("unsaved"), given_up: state.ends_with(GIVEN_UP) }
+    }
+
+    fn change_job_form(&self, to: impl FnOnce(&str) -> String, cx: &mut Context<Self>) {
+        if let Some(Value::String(was)) = self.shell.read(cx).ui("job_form") {
+            self.set_ui("job_form", to(&was).into(), cx);
+        }
+    }
+
+    /// Nothing ends after all: a draft that was given up for it is one again.
+    fn draft_counts(&self, cx: &mut Context<Self>) {
+        self.change_job_form(|was| was.trim_end_matches(GIVEN_UP).into(), cx);
     }
 
     /// `command` ends the core, and with it the job that is written, which the core would refuse: the user is
     /// asked first, and it is sent once they gave that up. A mod's is left to the core.
     pub fn asks_first(&mut self, by: &deckhand_shell::Origin, command: &Value, cx: &mut Context<Self>) -> bool {
-        let ends = matches!(command["type"].as_str(), Some("quit" | "update_install")) && !matches!(by, deckhand_shell::Origin::Mod(_));
+        let ends = ends_core(command) && !matches!(by, deckhand_shell::Origin::Mod(_));
         if !ends || self.transport.is_none() || !self.job_form(cx).unsaved {
             return false;
         }
@@ -1442,6 +1500,10 @@ impl DeckhandApp {
         let (form, open) = (self.job_form(cx), ask["open"] == true);
         if open && form.dialog {
             return Err("the job sheet is open (save or cancel it first)".into());
+        }
+        const UNSAVED: &str = "Save or discard your job changes first";
+        if open && form.unsaved {
+            return Err(UNSAVED.into());
         }
         let text = |key: &str| ask[key].as_str().unwrap_or_default().trim().to_owned();
         let mut sheet = json!({ "open": open, "job": text("job"), "owner": "" });
@@ -1462,7 +1524,7 @@ impl DeckhandApp {
         }
         self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
         if !open && form.unsaved {
-            return Err("Save or discard your job changes first".into());
+            return Err(UNSAVED.into());
         }
         Ok(())
     }
@@ -1557,6 +1619,8 @@ impl DeckhandApp {
     /// none, and there is nothing to confirm.
     fn link_lost(&mut self, cx: &mut Context<Self>) {
         self.set_transport(None);
+        self.approved = 0; // (another core counts from the start)
+        self.draft_counts(cx);
         // an answer about a mod that the core may never have read is asked for again
         for after in std::mem::take(&mut self.asked).into_values() {
             match after {
@@ -1784,8 +1848,12 @@ impl DeckhandApp {
             return;
         }
         if let Some(confirmations) = confirmations {
-            self.parked = confirmations.unwrap_or_default().pending_confirmations;
+            let before = std::mem::replace(&mut self.parked, confirmations.unwrap_or_default().pending_confirmations);
             let ids: HashSet<u64> = self.parked.iter().filter_map(|c| c["id"].as_u64()).collect();
+            // (a quit that was refused elsewhere)
+            if before.iter().any(|c| ends_core(&c["command"]) && c["id"] != self.approved && c["id"].as_u64().is_some_and(|id| !ids.contains(&id))) {
+                self.draft_counts(cx);
+            }
             self.askers.retain(|id, _| ids.contains(id));
             // no script waits for a result: none of these is a script's, whoever asks the same later
             if self.host.is_settled() {
@@ -2110,7 +2178,7 @@ fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
 #[cfg(target_os = "macos")]
 fn ask_before_quit(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
     let (ask, asked) = async_channel::unbounded();
-    os::on_quit_event(move || drop(ask.try_send(())));
+    os::on_quit_event(move || _ = ask.try_send(()));
     cx.spawn(async move |cx| {
         while asked.recv().await.is_ok() {
             let heard = window.update(cx, |_, window, cx| app.update(cx, |app, cx| app.quit_from_outside(window, cx)));
@@ -5137,6 +5205,79 @@ mod link_tests {
         assert!(cx.update_window(handle, |_, _, _| ()).is_err(), "with nothing to lose it closes");
     }
 
+    // It is said for one quit or update of one draft, and ends with whichever of them ends first.
+    #[test]
+    fn a_draft_is_given_up_for_one_quit() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        let form = |cx: &mut HeadlessAppContext, state: &str| cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", state.into(), cx)));
+        let given_up = |cx: &mut HeadlessAppContext| {
+            draw(cx, handle);
+            cx.read_entity(&view, |v, cx| v.job_form(cx).given_up)
+        };
+        let last = |link: &AppLink| link.sent().into_iter().rfind(|m| m["type"] == "command").unwrap()["id"].clone();
+        let asks = r#"{"id":9,"token":"t9","class":"app_quit","summary":"Restart?","command":{"type":"update_install"}}"#;
+        // the user gives the draft up for an update, and the core has a question of its own
+        let give_up = |cx: &mut HeadlessAppContext| {
+            form(cx, "edit unsaved");
+            cx.update(|cx| view.update(cx, |v, cx| v.asks_first(&deckhand_shell::Origin::Bundled, &json!({"type": "update_install"}), cx)));
+            answer(cx, handle, &view, Choice::Approve);
+            let refused = json!({"type": "result", "id": last(&link), "result": {"ok": false, "error": "needs_confirmation", "needs_confirmation": {"token": "t9", "summary": "Restart?", "by": "user", "id": 9}}});
+            hear(cx, &view, &[&parked("state.delta", &[asks]), &refused.to_string()]);
+            assert!(given_up(cx) && prompt(cx, &view) == Some(PromptKey::Confirmation(9)));
+        };
+
+        give_up(&mut cx);
+        answer(&mut cx, handle, &view, Choice::Approve);
+        hear(&mut cx, &view, &[&parked("state.delta", &[])]);
+        assert!(given_up(&mut cx), "it goes on");
+        hear(&mut cx, &view, &[&json!({"type": "result", "id": last(&link), "result": {"ok": false, "error": "the update is gone"}}).to_string()]);
+        assert!(!given_up(&mut cx), "the update failed");
+
+        cx.update(|cx| view.update(cx, |v, _| v.approved = 0)); // (the core has another id for each)
+        give_up(&mut cx);
+        hear(&mut cx, &view, &[&parked("state.delta", &[])]);
+        assert!(!given_up(&mut cx), "refused elsewhere");
+
+        give_up(&mut cx);
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        assert!(!given_up(&mut cx), "refused here");
+        hear(&mut cx, &view, &[&parked("state.delta", &[])]);
+
+        give_up(&mut cx);
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        assert!(!given_up(&mut cx) && cx.read_entity(&view, |v, cx| v.job_form(cx).unsaved), "the core went");
+    }
+
+    // The rename of an agent, say: the file has text that nobody saved.
+    #[test]
+    fn an_approved_rename_waits_for_unsaved_text_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().canonicalize().unwrap().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let _surfaces = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        for (dirty, does) in [(true, "cancel_confirmation"), (false, "rename_path")] {
+            let docs = json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [{"id": 70, "path": file, "tabs": [], "dirty": dirty}]}}});
+            let id = 20 + u64::from(dirty);
+            let asks = json!({"id": id, "token": "t", "class": "fs_write", "summary": "rename?", "command": {"type": "rename_path", "from": file, "to": "/p/b.txt"}});
+            hear(&mut cx, &view, &[&docs.to_string(), &parked("state.delta", &[&asks.to_string()])]);
+            link.sent();
+            answer(&mut cx, handle, &view, Choice::Approve);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let sent = loop {
+                draw(&mut cx, handle);
+                if let Some(one) = commands(&link.sent()).pop() {
+                    break one;
+                }
+                assert!(Instant::now() < deadline, "nothing comes of it");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(sent["type"], does);
+        }
+    }
+
     // The panel is the bundled one: what the core asks of the form is done, and the core knows it is there.
     #[test]
     fn the_cores_job_sheet_is_the_panels_form() {
@@ -5172,6 +5313,10 @@ mod link_tests {
             assert!(!again.0 && again.1.contains("is open") && again.2, "{again:?}");
             assert_eq!(ask(&mut cx, json!({"open": false})), (true, String::new(), false));
         }
+        // another job's edit has a draft
+        cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", "edit unsaved".into(), cx)));
+        let said = ask(&mut cx, json!({"open": true, "job": "a1"}));
+        assert!(!said.0 && said.1.contains("Save or discard"), "{said:?}");
     }
 
     #[test]

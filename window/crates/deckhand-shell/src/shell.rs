@@ -673,6 +673,10 @@ impl Shell {
             None => self.panels.remove(name),
         };
         if let Some(Panel { view: Ok(view), .. }) = before {
+            // its form went with it, and the window goes by what it said of that (panels/jobs/form.js)
+            if name == "jobs" {
+                self.set_ui(Map::from_iter([("job_form".into(), Value::Null)]), cx);
+            }
             for provider in std::iter::once(&self.bundled).chain(&self.local) {
                 provider.retire(&view, window, cx);
             }

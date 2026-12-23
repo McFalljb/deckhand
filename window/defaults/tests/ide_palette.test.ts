@@ -1834,6 +1834,35 @@ describe("the explorer's files", () => {
       }
     });
 
+    test("a file is not replaced by one that does not come after all", async () => {
+      for (const copy of [false, true]) {
+        for (const come of [[], ["a.rs"]]) {
+          await open([]);
+          for (const [path, text] of [["docs/a.rs", "old a"], ["docs/b.rs", "old b"], ["a.rs", "new a"], ["b.rs", "new b"]]) disk.make(`${REPO}/${path}`, false, text);
+          ticks.forEach((tick) => tick());
+          await settle();
+          const before = disk.shot();
+          const { rename_path: rename, fs_copy: copies } = answers;
+          // (the user leaves the question whether it is saved first; a copy has none)
+          const comes = (one: any) => come.includes(one.from.split("/").pop());
+          answers.rename_path = (one) => (comes(one) ? rename(one) : { ok: false, error: "Not renamed", unsaved: [one.from] });
+          answers.fs_copy = (one) => (comes(one) ? copies(one) : { ok: false, error: "the disk is full" });
+          await drop([`${REPO}/a.rs`, `${REPO}/b.rs`], "docs", copy);
+          press("clash-replace");
+          await settle();
+          if (!copy) last(named("ConfirmModal", view.explorer.saving)[0], "on_close")(false, cx);
+          await settle();
+          const after = { ...before, ...(come.length > 0 && { [`${REPO}/docs/a.rs`]: "new a" }) };
+          if (come.length > 0 && !copy) delete after[`${REPO}/a.rs`];
+          expect([copy, come, disk.shot()]).toEqual([copy, come, after]);
+          for (let i = 0; i < 3; i++) await key("cmd-z");
+          Object.assign(answers, { rename_path: rename, fs_copy: copies });
+          for (let i = 0; i < 3; i++) await key("cmd-z");
+          expect([copy, come, disk.shot()]).toEqual([copy, come, before]);
+        }
+      }
+    });
+
     test("a name is taken however its letters are written, and one of two alike is no old file to replace", async () => {
       await open(["docs/", "docs/cafe\u0301.txt"]);
       const both = async (paths: string[], answer: string) => (await drop(paths, "docs"), press(answer), settle());

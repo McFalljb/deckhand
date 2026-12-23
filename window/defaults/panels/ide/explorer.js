@@ -507,8 +507,8 @@ export class Explorer {
     const clashes = places.filter((one) => one.clash);
     const answer = clashes.length > 0 ? await this.askClash(clashes, places.length, folder) : "keep";
     if (!answer) return [];
+    const there = new Map(names.map((name) => [sameName(name), `${folder}/${name}`]));
     if (answer === "replace") {
-      const there = new Map(names.map((name) => [sameName(name), `${folder}/${name}`]));
       const old = clashes.map((one) => there.get(sameName(baseName(one.to)))).filter(Boolean);
       if (old.length > 0 && !(await this.ops.trash(root, old))) return [];
       // (of two with one name the second is still kept beside the first)
@@ -530,6 +530,7 @@ export class Explorer {
       });
     if (wanted.length === 0) return [];
     const placed = copy ? await this.ops.copy(root, wanted) : await this.ops.move(root, wanted);
+    if (answer === "replace") await this.ops.putBack(root, wanted.slice(placed.length).flatMap((one) => there.get(sameName(baseName(one.to))) ?? []));
     await this.shown(placed);
     return placed;
   }

@@ -88,9 +88,9 @@ fn hold_quit_events(class: &objc2::runtime::AnyClass) -> bool {
         let held = event.is_some_and(is_plain_quit) && ON_QUIT_EVENT.with(|on| on.get().map(|ask| ask()).is_some());
         if held { CANCEL } else { NOW }
     }
-    let imp: extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize = should_terminate;
+    type ShouldTerminate = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize;
     // SAFETY: the function is what the types say: NSUInteger (id, SEL, id). A method is only added.
-    unsafe { ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), sel!(applicationShouldTerminate:), std::mem::transmute::<_, Imp>(imp), c"Q@:@".as_ptr()) }.as_bool()
+    unsafe { ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), sel!(applicationShouldTerminate:), std::mem::transmute::<ShouldTerminate, Imp>(should_terminate), c"Q@:@".as_ptr()) }.as_bool()
 }
 
 /// Whether an Apple event asks to quit, and gives no reason: a logout, a restart and a shutdown do.

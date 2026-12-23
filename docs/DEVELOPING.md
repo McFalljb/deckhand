@@ -629,7 +629,8 @@ another machine's headless core ([Building the Linux core](#building-the-linux-c
 builds the window's crates on Linux and Windows too, though Deckhand ships no window there.
 On Windows the window refuses, in words, what it cannot do safely there yet: listing, searching and
 replacing in files, comparing with HEAD, blame, a file's history and its diff in a commit, staging by
-lines, undoing a file operation, and changing the editor's settings.
+lines, undoing a file operation (what went to the Trash comes back), and changing the editor's
+settings.
 The platform pieces of the core (the PTY, launchd and systemd, signatures and peer checks) sit
 behind small files. The design of the process split is
 [docs/plans/background-core.md](plans/background-core.md), the window's is

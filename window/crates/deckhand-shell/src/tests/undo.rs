@@ -144,7 +144,7 @@ fn undoing_all_that_was_done_in_a_folder_is_how_it_was_and_again_how_it_became()
         for name in ["a", "src/b", "src/deep/c"] {
             fs::write(format!("{root}/{name}"), name).unwrap();
         }
-        let mut shots = vec![disk.shot()];
+        let (mut shots, mut did) = (vec![disk.shot()], vec![]);
         for step in 0..8 {
             let all = disk.shot();
             let Some((one, _)) = (!all.is_empty()).then(|| all[pick(all.len())].clone()) else { break };
@@ -160,7 +160,17 @@ fn undoing_all_that_was_done_in_a_folder_is_how_it_was_and_again_how_it_became()
             if order(&mut rig, &mut disk, &mut turn, does, given).0 == shots.len() {
                 shots.push(disk.shot());
                 kinds.insert(kind);
+                did.push(kind);
             }
+        }
+        if cfg!(not(unix)) {
+            // (no file is told from another there: what is in the Trash comes back, and nothing else is touched)
+            for _ in &did {
+                order(&mut rig, &mut disk, &mut turn, "back", json!([root, "undo"]));
+            }
+            let left = did.iter().rposition(|kind| *kind != "trash").map_or(0, |last| last + 1);
+            assert_eq!(disk.shot(), shots[left], "round {round}, back to {left} of {did:?}");
+            continue;
         }
         for _ in 0..2 {
             for (i, shot) in shots.iter().enumerate().rev().skip(1) {

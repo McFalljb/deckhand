@@ -534,7 +534,11 @@ describe("a session of another machine", () => {
     mirrored();
     await press("session-menu");
     expect(items().map((one) => one.id)).toEqual(["handoff", "restart", "close-session"]);
-    expect(draw().flatMap((one) => one.calls).filter((call) => ["drag_paths", "on_drop"].includes(call.name))).toEqual([]);
+    expect(draw().flatMap((one) => one.calls).filter((call) => call.name === "drag_paths")).toEqual([]);
+    // the Finder's files are nothing to it, and the window, which opens what nothing takes, does not hear of them
+    const drops = draw().filter((one) => last(one, "on_drop"));
+    drops.forEach((one) => last(one, "on_drop")({ paths: ["/a.txt"] }, cx));
+    expect([drops.map((one) => one.component), took()]).toEqual([["div"], []]);
     await press("tab-menu-7");
     expect(items().map((one) => one.id)).toEqual(["message", "restart", "close-session", "close-others"]);
   });
@@ -748,6 +752,10 @@ describe("what can be done with a tab", () => {
     expect(await drop(1)).toEqual([{ type: "send_text", tab_id: 70, text: "'/work/a b.rs' '/work/c.rs' " }]);
     putTab(70, { kind: "claude" });
     expect(await drop(1)).toEqual([{ type: "send_text", tab_id: 70, text: "'/work/a b.rs' '/work/c.rs' ", generated: true }]);
+    // the Finder's (`copy` is true): whole, also in the agent's folder, as Claude and pi take an image by its path
+    const own = `${SESSION.cwd}/shot.png`;
+    const dropped = async (outside: boolean) => (last(named("DropArea", "drop-1")[0], "on_drop")([own], outside, cx), await settle(), took()[0].text);
+    expect([await dropped(true), await dropped(false)]).toEqual([`'${own}' `, "shot.png "]);
     putTab(70, { status: "exited" });
     expect(await drop(1)).toEqual([]);
     putTab(72, { kind: "editor", title: "x.rs" });

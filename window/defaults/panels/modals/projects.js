@@ -4,7 +4,7 @@
 import { Badge, Button, Icon, IconButton, InputState, OverlayState, SegmentedControl, Stack, StatusPill } from "deckhand-ui";
 import { store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { browse, inner, lookAt, send, startIn } from "../sidebar/act.js";
+import { browse, inner, lookAt, placement, send, startIn } from "../sidebar/act.js";
 import { Prompt } from "../sidebar/dialogs.js";
 import { hideRow, newProject, pin, renameProject, starts } from "../sidebar/menus.js";
 import { ago, branchOf, gitNotes, harness, placesOf, projectRows, savedId, savedSessions } from "../sidebar/model.js";
@@ -145,7 +145,7 @@ export class Projects {
       header(
         { id: "projects", icon: dock ? "dry-dock" : "folder", title: name, about: project.cwd ?? project.label ?? "", close: this.close },
         !!machine && StatusPill.new(reachable ? "success" : "neutral", machine.name),
-        Button.new("projects-new").label(project.machine ? "New pi session" : "New session…").icon("plus").variant("primary").disabled(!this.startable(project)).on_click(() => this.start(project)),
+        Button.new("projects-new").label(project.machine ? "New pi session" : "New session…").icon("plus").variant("primary").disabled(!this.reachable(project)).on_click(() => this.start(project)),
       ),
       toolbar(
         !project.machine && !!project.cwd && tool("ide", "folder-open", "Open in IDE", () => this.host.leave("projects", () => browse(project.cwd))),
@@ -179,9 +179,8 @@ export class Projects {
     );
   }
 
-  /** On another machine only pi starts from here: what to start is not asked there. */
-  remote = (project) => starts(project).find(([id]) => id === "pi")?.[3];
-  startable = (project) => this.reachable(project) && (!project.machine || !!this.remote(project));
+  /** On another machine only pi starts from here: what to start is not asked there. Without pi too: its tab says how to install it, and the shell beside it is the way onto that machine. */
+  remote = (project) => ({ type: "new_chat", ...placement(project) });
 
   start(project) {
     if (project.machine) this.go(this.remote(project));
@@ -218,7 +217,7 @@ export class Projects {
     );
     // Enter in the search starts in the one that is shown
     return frame(this.modal, "Projects", "split")
-      .submit_disabled(!shown || !this.startable(shown.project))
+      .submit_disabled(!shown || !this.reachable(shown.project))
       .on_submit(() => this.start(shown.project))
       .child(list);
   }

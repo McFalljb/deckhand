@@ -53,78 +53,56 @@ waitstate 30000 machines.0.status online
 eventually 20000
 assert_rows machines m2:online:3
 assert_drawn m2
-assert_not_drawn M2
-assert_node machine:0/heading/machine_fold/copy/status this Mac
-# Right-click and click on the header open the same menu. This core accepts folders (#136).
-rclicknode machine:1/heading/machine_fold
+assert_node sessions/"m2, Online, 1" m2|1|Online
+assert_drawn This Mac
+# a right click on the machine's row opens the menu of its ⋯. This core accepts folders (#136).
+rclicknode sessions/"m2*"
 eventually
-assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Machines settings…
+assert_node palette-results/folder Add folder on m2…
+assert_node palette-results/page Open web page…
+assert_node palette-results/rename Rename…
+assert_node palette-results/remove Remove…
 key escape
 eventually
-assert_no_node machine_menu
-clicknode machine:1/heading/machine_more
+assert_no_node palette-results/folder
+clicknode sessions/more-machine-1
 eventually
-assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Machines settings…
-key escape
+assert_node palette-results/folder Add folder on m2…
+# its last row is the page of all machines
+clicknode palette-results/machines
 eventually
-assert_no_node machine_menu
-# This Mac's actions: add a machine or go to Settings, never a forwarded page.
-clicknode machine:0/heading/machine_more
-eventually
-assert_node machine_menu Add a machine…|Machines settings…
-assert_drawn Add a machine…
-assert_not_drawn Open web page…
-clicknode machine_menu/settings
-clicknode rail/section:machines
-eventually
-assert_node header/breadcrumb Settings / Machines
-# Settings now discloses the machine fields and submit control on request.
-clicknode setting:machine_add/add-machine
-eventually
-assert_node machine-form/actions/control:machine_add Add machine
-clicknode machine-form/actions/cancel
-assert_node machine:1/head/name m2
-assert_drawn Machines
-assert_not_drawn experimental
+assert_node machines-add Add machine
+assert_node machines-rename-1 Rename m2…
+assert_drawn Other computers you work on from here.
 assert_not_drawn via ·
-# Search for the switch: the host's protected confirmation must ask first.
-clicknode nav/header/search
-type allow other
+clicknode machines-close
 eventually
-assert_drawn Allow other
-clicknode setting:machines_reachable/control:machines_reachable
+assert_no_node machines-add
+# to let other machines in: the window's own prompt asks first
+key comma cmd
+clicknode list/"Web & Machines"
+clicknode web-kinds/"Machines"
+clicknode machines_reachable-switch
 eventually
 assert_state pending_confirmations.# 1
-assert_drawn Allow other machines to connect to this Mac?
-wait 500
-clickid confirm_no
+assert_state pending_confirmations.0.command.type set_machines_reachable
+# (its buttons take nothing in the first moment)
+wait 1000
+key escape
 waitstate 3000 pending_confirmations.# 0
 waitstate 3000 settings.machines_reachable false
-# Esc clears the search, then leaves the page
-key escape
+clicknode settings-close
 eventually
-assert_no_node content/results
-assert_state focus.id settings
-key escape
-eventually
-assert_no_node nav/rail
-assert_rows open -
-clicknode machine:1/group:*/row:*/session:*
+assert_no_node settings-close
+clicknode sessions/"Untitled session*"
 waitfor $ 20000
 eventually
-assert_node deckhand.location m2
-assert_node address/project_name proj2
+assert_node project proj2
 eventually 20000
 assert_rows machines m2:offline:3
-# The replica can change before the Bridge has drawn the offline header.
+# the state can change before the Bridge has drawn it
 eventually
-assert_node machine:1/heading/machine_fold/copy/status Offline
-assert_drawn Offline
-clicknode machine:1/heading/machine_more
-eventually
-assert_node machine_menu/connect Connect
-assert_drawn Connect
-key escape
+assert_node sessions/"m2, Offline, 1" m2|1|Offline
 eventually 20000
 assert_rows machines m2:online:3
 assert_clipboard -

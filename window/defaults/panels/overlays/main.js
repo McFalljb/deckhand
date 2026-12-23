@@ -3,13 +3,16 @@
 
 import { View } from "gpui-kit";
 import {
-  BrandMark, Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
+  BrandMark, Button, CommandPalette, ConfirmModal, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
+import { Prompt } from "../sidebar/dialogs.js";
+import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
-import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
+import { machineRows } from "./machines.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
 import { switcher, switcherOf } from "./recent.js";
 import { agents, mainFolder } from "./setup.js";
 
@@ -58,6 +61,9 @@ export default class Overlays extends View {
     this.cx = cx; // good across an `await`, which a handler's is not
 
     this.find = new Find(send);
+    this.asking = new Prompt(); // what a machine's row asks for
+    this.sure = OverlayState.new("modal");
+    this.question = null; // what `sure` asks: the title, the words, the yes, and its command
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -73,7 +79,7 @@ export default class Overlays extends View {
     // and the same value while it is not. Else every step of every agent would draw this again.
     this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text, JSON.stringify(s.ui.welcome_folder)].join());
     this.items = {
-      palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
+      palette_open: watch((s) => (s.ui.palette_open ? [...paletteItems(s), ...machineRows(s).map(({ does, ...row }) => row)] : null), same),
       folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
     };
     this.offered = {};
@@ -94,7 +100,8 @@ export default class Overlays extends View {
     this.ideOpen = watch((s) => s.ui.ide_open === true);
 
     // a new session
-    this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
+    this.on = 0; // the project the form was opened on: it stays among the choices
+    this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces, this.on || s.workspaces.selected).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
     this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness, home: homeOf(s.settings) } : NO_SETTINGS), shallow);
     this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
     /** The install that Setup shows. */
@@ -110,6 +117,7 @@ export default class Overlays extends View {
     this.prompt = TextAreaState.new("What should the agent do?");
     this.address = InputState.new("localhost:3000");
     for (const state of [this.folder, this.title, this.prompt, this.address]) state.on("change", (_, cx) => this.edited(cx));
+    this.elsewhere = ""; // why the form is not on the project that is selected
     this.sending = false;
     /** The sessions that started and are still to be told their name, and pi its prompt: `{ session, harness, title, prompt }`. */
     this.starting = [];
@@ -177,6 +185,7 @@ export default class Overlays extends View {
   show(id) {
     const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : id === "show_files" ? { explorer_ask: { what: "focus" } } : {};
     setUi({ ...OPENS[id], ...again });
+    if (id === "answer_action_item" && !store.getState().desk.right_open) void send({ type: "set_layout", right_open: true }); // the Inspector has it
   }
 
   /** What a layer has to choose from, when that is not what it has. */
@@ -187,7 +196,12 @@ export default class Overlays extends View {
     this.offered[name] = items;
     if (name !== "new_menu_open") return state.set_items(items);
     // the form opens on the project the sidebar is on; what is picked in it stays while it is open
-    const chosen = opening ? String(store.getState().workspaces.selected) : this.project.value();
+    const { workspaces, navigation } = store.getState();
+    const [on, chats] = [workspaces.items?.find((one) => one.id === workspaces.selected), workspaces.items?.find((one) => one.group === "chats" && !one.machine)];
+    const chat = navigation.focus_target === "new_chat";
+    if (opening) this.elsewhere = !chat && on?.machine ? `“${nameOf(on)}” is on another machine, and this starts on this Mac. The + beside it in the Bridge starts a session there.` : "";
+    if (opening) this.on = workspaces.selected;
+    const chosen = opening ? String(chat && chats ? chats.id : workspaces.selected) : this.project.value();
     this.project.set_options(items);
     const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
     if (value) this.project.set_value(value);
@@ -198,6 +212,7 @@ export default class Overlays extends View {
     this.shown[name] = false;
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
+    if (name === "new_menu_open") this.on = 0;
     const pending = isPending(name);
     setUi({ [name === "welcome" ? "welcome_open" : name]: null, ...(pending && { [`${name}_pending`]: null }) });
     if (name === "welcome") return this.setupClosed();
@@ -213,16 +228,37 @@ export default class Overlays extends View {
 
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
   async choose(name, id, aside = false) {
+    const front = store.getState().status.active_tab;
     const go = name === "quick_open" && this.find.chosen(id, aside);
     // (the window's BY_HAND: the press's own to ask for, before anything is waited for)
     const at_once = ["undo_replace", "take_back", "restart_session_holder"].includes(id);
     if (at_once) run(id);
     await this.closed(name);
     if (go) return void (await go());
-    const to = jump(id);
+    if (id === "new_chat") return newChat();
+    if (id === "new_session") return newSession();
+    if (id === "jobs_stop_all" || id === "claude_held_drop") return this.askFirst(id, front);
+    const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
+    if (machine?.ask) return this.asking.open(this.cx, machine.ask);
+    const to = machine?.command ?? jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
     else if (!at_once) run(/** @type {import("deckhand").ActionId} */ (id));
+  }
+
+  /** Asks before what cannot be taken back, in words that hold for whatever is there at the yes. `front`: the tab it was chosen on. */
+  askFirst(id, front) {
+    const { jobs, tabs } = store.getState();
+    if (id === "jobs_stop_all") {
+      if (jobs.items?.some((job) => job.running) === false) return toast("No job runs", "info");
+      this.question = { title: "Stop all running jobs?", message: "Every job that runs now will be stopped, whatever it is at.", yes: "Stop jobs", request: { type: "job_stop" } };
+    } else {
+      const tab = tabs.items?.find((one) => one.id === front);
+      if (tab?.kind !== "claude") return toast("“Claude: drop the waiting messages” cannot be done here now", "info");
+      if (!tab.machine && tab.held_texts?.count === 0) return toast("No message waits for Claude", "info"); // (another machine's count is always 0)
+      this.question = { title: "Drop the waiting messages?", message: "Every message that waits for Claude in this tab will be dropped, and not sent.", yes: "Drop messages", request: { type: "claude_held", tab_id: front, op: "drop" } };
+    }
+    this.sure.open();
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */
@@ -371,6 +407,7 @@ export default class Overlays extends View {
       })
       .child(field("Project", Select.new(this.project).label("Project").placeholder("No project yet").on_change((_, cx) => cx.notify()), add))
       .child(field("Start with", Stack.new().spacing("xxs").children(HARNESSES.map((one) => this.harnessRow(one)))))
+      .when(this.elsewhere !== "", (form) => form.child(hint(this.elsewhere, "warning")))
       .when(!request, (form) => form.child(hint(why, "warning")))
       .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))
       .when(canTell(harness), (form) => form.child(field("Title", Input.new(this.title).label("Title"))).child(field("Prompt", TextArea.new(this.prompt).label("Prompt").height(72), hint("Sent when the agent is ready. Optional."))));
@@ -531,7 +568,12 @@ export default class Overlays extends View {
           .on_run((id) => void this.choose("quick_open", id))
           .on_aside((id) => void this.choose("quick_open", id, true)),
       )
-      .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)));
+      .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
+      .child(this.asking.draw());
+    if (this.question) {
+      const { title, message, yes, request } = this.question;
+      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(() => void send(request)));
+    }
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }
 }

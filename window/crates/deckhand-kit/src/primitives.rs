@@ -4,7 +4,7 @@
 //! `Checkbox`, `Switch` and `Tooltip` need no opinion beyond the theme and are the library's own.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
     rc::Rc,
@@ -50,6 +50,20 @@ pub fn show_scripts() {
 
 pub fn scripted() -> bool {
     SCRIPTED.load(Ordering::Relaxed)
+}
+
+thread_local! {
+    static LAST_TOAST: Cell<SharedString> = Cell::default();
+}
+
+/// What the toast says that came last, while one is there; "": none is. For a script.
+pub fn shown_toast(window: &mut Window, cx: &mut App) -> SharedString {
+    if window.notifications(cx).is_empty() {
+        return SharedString::default();
+    }
+    let text = LAST_TOAST.take();
+    LAST_TOAST.set(text.clone());
+    text
 }
 
 /// Text that a script can read in the window (`assert_drawn`): what a control says goes through this, but
@@ -1208,6 +1222,7 @@ impl RenderOnce for HighlightedText {
 
 /// A passing message in the window's corner. Anything that needs an answer is a dialog instead.
 pub struct Toast {
+    message: SharedString,
     note: Notification,
     goes: bool,
 }
@@ -1222,10 +1237,11 @@ impl Toast {
             Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message.clone()),
         };
         // (its message is drawn by the library, where no script can read it)
-        let note = if scripted() { note.message("").content(move |_, _, _| read(message.clone())) } else { note };
+        let said = message.clone();
+        let note = if scripted() { note.message("").content(move |_, _, _| read(said.clone())) } else { note };
         // An error stays until it is read.
         let goes = tone != Tone::Danger;
-        Self { note: note.autohide(goes), goes }
+        Self { message, note: note.autohide(goes), goes }
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -1263,6 +1279,10 @@ impl Toast {
 
     /// Shows it. The window's root must be the library's `Root` (`gpui_kit::open_window` does this).
     pub fn show(self, window: &mut Window, cx: &mut App) {
+        if scripted() {
+            println!("[autotest] toast: {}", self.message);
+            LAST_TOAST.set(self.message);
+        }
         window.push_notification(self.note, cx);
     }
 }

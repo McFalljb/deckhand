@@ -458,6 +458,18 @@ describe("the session on screen", () => {
     expect([panel.answer.overlay.is_open(), panel.answer.text.value()]).toEqual([false, ""]);
   });
 
+  test("the palette's way to it opens the first that waits, and says when there is none", async () => {
+    asked({ free_text: true });
+    change({ ui: { answer_open: true } });
+    draw();
+    await settle();
+    expect([panel.answer.overlay.is_open(), form().args[1], views.ui.answer_open]).toEqual([true, "Which one?", null]);
+    change({ agents: { items: [AGENT] }, ui: { answer_open: true } });
+    draw();
+    await settle();
+    expect(told.filter(({ what }) => what === "toast").map(({ args }) => args[0])).toEqual(["No question is open here"]);
+  });
+
   test("an answer's words are as long as the core takes them, in bytes", async () => {
     asked({ mode: "open", options: [] });
     change({ agents: { items: [{ ...AGENT, state: "working", action_items: [item({ mode: "open", options: [] })] }] } });
@@ -586,6 +598,8 @@ describe("the update bar", () => {
       expect(named("Divider")).toHaveLength(1);
       if (state === "reconnecting") expect(ids()).toEqual([]);
       else expect(await ran("quit")).toEqual(["quit"]);
+      expect(ids().includes("connect-again")).toBe(["offline", "disconnected"].includes(state));
+      if (state === "offline") expect(await ran("connect-again")).toEqual(["connect_again"]);
       expect(ids().includes("take-back")).toBe(state === "viewed_elsewhere");
       if (state === "viewed_elsewhere") expect(await ran("take-back")).toEqual(["take_back"]);
     }

@@ -70,7 +70,8 @@ Drag a column divider to resize it; double-click to reset its width.
 - While sessions need you, a line under New… says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
-- Click the magnifying glass beside **Atlas** for **Quick switch** (⌘K).
+- Click the magnifying glass beside **Atlas** for **Search**: open and saved sessions, projects and chats
+  by name. Its **Commands** button is **Quick switch** (⌘K).
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
@@ -167,8 +168,8 @@ auto-focus the bar (showing an accent border and `Esc` / `Enter` hints) while no
 picker, menu or text field has focus — press **Enter** to confirm or **Esc** to cancel, or type
 anything / click away / switch tabs to yield focus straight back to your active terminal, editor,
 browser or app tab. Confirmations raised by agents, scripts, mods or remote clients never
-auto-focus the bar or intercept keys from your active tab: click **Confirm** / **Cancel**, click
-the bar to focus it, or run **Confirm pending prompt** / **Cancel pending prompt** from ⌘K.
+auto-focus the bar or intercept keys from your active tab: click **Confirm** / **Cancel**, or click
+the bar to focus it.
 
 ### Scroll lists and panels
 
@@ -598,8 +599,10 @@ Meanwhile what needs the core (typing in a terminal, closing or renaming tabs, t
 settings) is refused with "Not connected to Deckhand's background core yet. Try again in a
 moment." It is not kept for later; ⌘S still saves an open file. The window gives up only when no
 core answers for 15 seconds (a sleep of the Mac doesn't count) or six tries in a minute fail: then it
-says "Deckhand lost its background core", with the reason, how the connection ended, and where
-its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
+says "Not connected to Deckhand's core", with the reason; files with unsaved changes stay open so you
+can save them. When Deckhand opens and the core only takes long, as at a login while the Mac is busy,
+the window says that it is starting and goes on trying for about a minute. **Try Again** (the action
+**Connect again**) looks for it, and starts it, once the window has given up. If it keeps crashing (or never
 comes up), the window offers **Use Previous Core** (the one from before the last update). The palette's
 **Use previous core** does the same at any time, after it asked you; that choice holds until you
 install another version. A running core that is newer than the app you opened is only replaced after
@@ -1189,7 +1192,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   on a phone they are always shown. For the current session, use **…** in
   **Sessions**. In **Group by project**, the **…** on a project heading opens the same menu as
   its row in Projects or Start work. Choose New session, a new tab with a specific account,
-  **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer
+  or **New job for this project…**. Projects also offer
   Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Session
   info, [Peek](#peek) (open sessions that can be peeked), Mark as unread
   (open sessions; Mark as read when it is), **Message…** (its agent, [without opening the tab](#claude-code-tabs)), Hide, Restart session and Close session. Another
@@ -1665,8 +1668,9 @@ A browser tab shows a web page (Chromium, inside Deckhand). The bar above the pa
   **Close DevTools**) and **Show downloads folder**.
 - The palette has **Browser: back**, **Browser: forward** and **Browser: reload page** for the
   browser tab on screen, and **Browser: find in page**, **Browser: zoom in**, **Browser: zoom
-  out**, **Browser: actual size**, **Browser: DevTools**, **Browser: open in default browser**,
-  **Browser: open the blocked popup** and **Browser: show downloads folder**.
+  out**, **Browser: actual size**, **Browser: DevTools** and **Browser: open in default browser**.
+  A blocked popup and the downloads folder are the page's own bar's: **Open** beside **Popup blocked**, and
+  **⋯ → Show downloads folder**.
 
 **On the page:**
 
@@ -1925,14 +1929,9 @@ restarts never get it.
 
 **Flags for a tab.** To start Claude Code, Codex or pi with command-line flags of your own (a
 model, a permission mode, `--mcp-config`, Codex's `-m`, `-s`, `-a`, `-p`, `--search`, pi's
-`--model` or `--thinking`), use **New Claude tab with flags…**, **New Codex tab with flags…** or **New Antigravity tab with flags…**
-(the tab strip's **+** and a project's menu, while that agent is installed) or **New
-session with flags…** (the **+**, a project's menu, and **With flags…** at the end of
-the New session picker; with more than one agent installed it asks which: **pi with flags…**,
-**Claude Code with flags…**, **Codex with flags…**).
-A one-line field opens, filled with the flags you last used for that agent in this window; type
-them as on a command line (quotes work, `"be brief"` is one word; nothing is expanded: no `$VAR`,
-`~` or globs) and press Enter. Each agent's own rule applies: flags Deckhand sets itself, or that
+`--model` or `--thinking`), set them as its **Launch options** (Settings › Harnesses, for every
+project or for one). Type them as on a command line (quotes work, `"be brief"` is one word; nothing is
+expanded: no `$VAR`, `~` or globs) and press Enter. Each agent's own rule applies: flags Deckhand sets itself, or that
 pick another session, print instead of opening the agent's screen, or would turn off Deckhand's
 hooks or tools are refused, and the field's row says why before anything starts (it names the
 flag, never its value). Claude Code's own `--settings` is allowed, as your `settings.json` is: a flag or
@@ -2014,7 +2013,8 @@ Claude has finished its turn; not while it is starting or asking you something: 
 first). Text starting with `!`, `/`, `#` or `&` is never sent this way: Claude Code would run it
 as a command. When an agent resumes a Claude session, your extra flags are not used; only your
 own Resume brings them back. The palette has the
-same: **Claude: send the waiting message now** and **Claude: drop the waiting messages**.
+same: **Claude: send the waiting message now** and **Claude: drop the waiting messages**, which asks
+first.
 
 Closing a Claude tab asks first unless Claude is idle with nothing waiting. Its access to Deckhand
 ends when it closes or exits.
@@ -2105,7 +2105,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   you start Codex yourself (a new tab or session, your resume, a restored tab you show, your
   Restart), never to a tab Atlas, a script or an app starts, and not to a tab whose own flags pick
   a sandbox or approval mode.
-- **Extra flags** on a tab (yours only, as for Claude: **New Codex tab with flags…**, **Default
+- **Extra flags** on a tab (yours only, as for Claude: **Default
   Codex flags…**, see [Flags for a tab](#claude-code-tabs)) are checked against Codex's own: flags
   that would change Deckhand's hooks or tools, the tab's folder or Codex features (set those in your
   `~/.codex/config.toml`), or run a Codex command instead of the composer (`exec`, `login` …) are
@@ -2163,8 +2163,6 @@ default folder, and the tab says so.
 - **Start one**: **New session** and pick **Antigravity** (listed once agy is installed; once per
   account when you have several), **New Antigravity tab** in a project's menu, **New Antigravity tab
   here** in a session's menu, or the palette's **New Antigravity tab** (in the session on screen).
-  **New Antigravity tab with flags…** (the tab strip's **+**, a project's menu) asks
-  for flags first.
 - **Accounts**: Antigravity tabs share the accounts listed in Settings › Harnesses › Antigravity
   (`accounts.json`, see [Antigravity accounts](#antigravity-accounts)). With one account there is no
   account UI; with several, the picker and menus list each account and tabs show their account's
@@ -2205,8 +2203,7 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 
 - **Start one**: **New session** and pick **Copilot** (listed once `copilot` is installed),
   **New Copilot tab** in a project's menu, the tab strip's **+** menu or the
-  palette's **New Copilot tab** (in the session on screen). **New Copilot tab with flags…** (the
-  tab strip's **+**, a project's menu) asks for flags on one line first; **Default
+  palette's **New Copilot tab** (in the session on screen). **Default
   Copilot flags…** (Settings › Harnesses › Copilot, or the palette) sets defaults for every
   Copilot tab you start.
 - **Session resume**: Deckhand gives each tab its own UUID via `--session-id <uuid>`, records it
@@ -3129,8 +3126,6 @@ Finder** and **Copy path**. A file still to create has only **Copy path**. New f
 and Rename open a name field at the top of the page: Enter saves, Esc cancels. A new file opens
 in an editor tab.
 
-**Refresh settings files** (the palette) reads the files again and opens the page.
-
 ### Appearance
 
 Every look has a light and a dark palette. The phone's
@@ -4021,8 +4016,10 @@ button is hidden and ⌘J says so), running as a first-class multi-tab workspace
 Deckhand for you ("open the api project's last session", "which sessions are waiting?", "tell me
 when the build session finishes").
 
-- **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing ⌘J again
-  returns to your previous session). From ⌘K you can also go straight to a section: **Atlas:
+- **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing it again
+  returns to your previous session): its **Chat** opens, with the keyboard in it, also when you left
+  another of its tabs in front. The number beside the
+  button opens the **Inbox**. From ⌘K you can also go straight to a section: **Atlas:
   Chat**, **Atlas: Inbox**, **Atlas: Memory**,
   and **Atlas: Activity & Audit**; **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
@@ -4701,7 +4698,7 @@ Check new and changed jobs in the Jobs tab and the note itself.
   daily/weekly/monthly spending limit is reached, or the job note has an error), **Run now** is
   disabled and its tooltip explains why. **Stop run** (square) interrupts the current run without changing its schedule.
 - **Pause job** / **Resume job** one job, or **Pause all jobs** / **Resume all jobs** in the header (the palette:
-  "Pause all jobs", "Resume all jobs", "Stop all running jobs"). Resuming all does not undo individual pauses.
+  "Pause all jobs", "Resume all jobs", "Stop all running jobs", which asks first). Resuming all does not undo individual pauses.
 - Jobs run while the window is closed: Deckhand Core keeps their schedules
   ([How Deckhand runs](#how-deckhand-runs)). A run that was due while your Mac slept or Deckhand
   Core wasn't running (after Stop All Sessions, or a logout) runs late if it is only a little
@@ -4863,25 +4860,17 @@ what happened while you were looking elsewhere. To see what still needs a respon
 
 ### The palette (⌘K)
 
-**Quick switch** is the command palette. Press **⌘K**, click the magnifying glass in the
-Bridge, or use **Bridge actions → Search**. On a phone, expand the Bridge to find **Search**.
+**Quick switch** is the command palette: press **⌘K**.
 
-- **Return to work:** search for a conversation. Check its project and machine, then choose
-  **Open** for an open session or **Resume** for a saved one. The icon identifies the harness
-  when known; a folder marks other project sessions and a speech bubble marks chats.
-- **Start something:** choose **New…** or search for one of its five commands directly.
-- **Find a file:** press **⌘P** to skip unrelated commands and conversations.
+- **Return to work:** type the title of an open session. A project is found by its name in **⌘P**, and a
+  saved session or a chat in **Search**, the magnifying glass in the Bridge, which has all of them. **Open
+  file…**, the way to ⌘P, stays in the list whatever you type.
+- **Start something:** **New chat** starts one outside your projects with the agent you used last. **New
+  session** opens the form on the selected project; if that is on another machine, pi starts there.
+- **Find a file:** press **⌘P** to skip the commands.
 
 Type a few letters in order: `nsess` finds **New session**. Add a second word to narrow the results, for example a tab name and its session.
-Stronger matches come first. Up to eight recent choices break ties and appear first on reopening,
-followed by recently viewed sessions and chats, then saved conversations, newest first. Results
-appear immediately; history from the local index can arrive while you type.
-
-Quick switch skips saved Claude copies made by Pi’s Claude Bridge when it recognizes the
-Bridge ID or an older synthetic import. Older copies can appear briefly while Deckhand
-checks their origin in the background. Open sessions, pinned sessions and conversations
-started in Deckhand still appear. An SDK launch alone isn’t enough to hide a session.
-This affects only Quick switch, not Projects, transcripts or the memory index.
+Stronger matches come first.
 
 Use ↑/↓ or Tab to move (J/K also work on list rows, not while typing), Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
 aren't available right now. Actions use the same confirmations as their buttons. Settings files
@@ -4897,7 +4886,7 @@ On the Mac, type a machine name to connect, log in or remove it. For an online m
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
 on that machine when supported. The **Default flags…** actions include the harness name in the
 palette (for example, **Default Codex flags…**) and open **Launch options** on that page.
-**Open Machines**, **Add a machine…** and **Machines settings…** open the [Machines window](#work-on-another-machine). ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
+**Add a machine…** and **Machines settings…** open the [Machines window](#work-on-another-machine). ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
 On desktop web outside macOS, use **Ctrl+K**.
@@ -5769,13 +5758,14 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 
 ## All palette actions
 
-Everything ⌘K can run. Some only appear when they apply (for example Save needs an editor tab).
+Everything ⌘K can run, and after these your open sessions by name. One that does not apply now says so
+(for example Save needs an editor tab).
 
 | Action | Shortcut | What it does |
 |---|---|---|
 | New… | ⌘N | Choose what to start |
-| New chat |  | a new chat in the Chats folder |
-| New session | ⇧⌘N | opens New session with the project highlighted |
+| New chat |  | a new chat in the Chats folder, with the agent you used last |
+| New session | ⇧⌘N | opens New session with the project highlighted; from the palette, one on another machine starts pi there |
 | Chats folder… |  | pick the folder chats run in |
 | Chats folder: back to the default |  | undo the above |
 | New shell tab | ⌘T | a shell in the session's folder |
@@ -5784,38 +5774,38 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New Codex tab |  | Codex in the session on screen, with Deckhand's hooks and tools ([Codex tabs](#codex-tabs)) |
 | New Antigravity tab |  | agy in the session on screen, on agy's own sign-in ([Antigravity tabs](#antigravity-tabs)) |
 | New Copilot tab |  | GitHub Copilot CLI in the session on screen, with Deckhand's plugin and MCP server ([Copilot tabs](#copilot-tabs)) |
-| New session with flags…, New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags…, New Copilot tab with flags… |  | open the picker for a single start |
 | Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |
-| Claude: drop the waiting messages |  | the Claude tab's held messages are dropped |
+| Claude: drop the waiting messages |  | the Claude tab's held messages are dropped (asks first) |
 | Browser: back, Browser: forward, Browser: reload page |  | the browser tab on screen |
 | Browser: find in page | ⌘F in a browser tab | the find bar |
 | Browser: zoom in, Browser: zoom out, Browser: actual size | ⌘+, ⌘−, ⌘0 in a browser tab | the page's zoom |
 | Browser: DevTools |  | Chromium's DevTools for the page, in its own window |
 | Browser: open in default browser |  | the page's address in your default browser (web addresses only) |
-| Browser: open the blocked popup |  | the popup the page tried to open, in a new tab of the same session |
-| Browser: show downloads folder |  | the folder downloads go to, in Finder |
 | Browser: take over from the agent, Browser: hand back to the agent, Browser: stop the agent |  | the agent's strip on the browser tab on screen ([Browser tabs](#browser-tabs)) |
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
 | Machines settings… |  | the [Machines window](#work-on-another-machine) |
-| Connect to, Take back, Log in to, Remove machine |  | manage a machine by name; removal asks first |
-| Open web page on, Add folder on |  | open a port or add a folder on the named online machine |
+| Connect to, Take back, Log in to, Remove machine |  | a row for each machine, by its name, with what it needs now; removal asks first |
+| Open web page on, Add folder on |  | a row for each online machine: a port, or a folder there |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | close the session on screen (asks) |
+| Hand off session… |  | go on in another session, with a note |
+| Message an agent… |  | write to it without opening its tab |
 | Reopen closed tab | ⇧⌘T | the last tab you closed (its file, address or conversation; a shell: a new one in its folder) |
 | Show changes |  | the Changes tab of the session's checkout |
+| Review changes |  | the IDE's Changes: stage, revert and commit |
 | Ask Atlas… |  | switch to Atlas's Chat tab with the keyboard in it |
 | Atlas's model… |  | pi's model selector in Atlas |
 | Atlas: edit prompt |  | open ATLAS.md |
-| Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Activity & Audit |  | switch to Atlas and open that pinned tab |
+| Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Activity & Audit |  | switch to Atlas on that page |
 | Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Tool library → Crew, the Mods page, or All jobs |
-| Toggle Atlas | ⌘J | switch to Atlas or back to your previous session |
+| Toggle Atlas | ⌘J | switch to Atlas's chat, or back to your previous session |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |
 | Notifications |  | open the bell |
 | Notifications: mark all read |  | |
@@ -5835,8 +5825,6 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Badge the Dock icon |  | the number of sessions that need you on the Dock icon |
 | Toggle left column | ⌘B | |
 | Toggle right panels | ⌥⌘B | |
-| Confirm pending prompt |  | confirm the oldest pending prompt in the confirm bar |
-| Cancel pending prompt |  | cancel the oldest pending prompt in the confirm bar |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | |
 | Last used tab | ⌃Tab | |
@@ -5850,7 +5838,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Split pane right, Split pane down | ⌘D, ⇧⌘D | |
 | Close pane (its tabs stay) | ⇧⌘W | |
 | Even out panes |  | |
-| Zoom pane, Restore panes | ⇧⌘↩ | |
+| Zoom pane | ⇧⌘↩ | the pane with the keyboard fills the pane area; again: the layout comes back |
 | Focus pane left, Focus pane right, Focus pane up, Focus pane down | ⌃⌘←, ⌃⌘→, ⌃⌘↑, ⌃⌘↓ | |
 | Move tab to the pane left, Move tab to the pane right, Move tab to the pane above, Move tab to the pane below | ⌃⇧⌘←, ⌃⇧⌘→, ⌃⇧⌘↑, ⌃⇧⌘↓ | |
 | Deckhand user guide |  | this guide in a Markdown tab |
@@ -5865,7 +5853,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Edit global CLAUDE.md |  | Claude Code's instructions for every project |
 | Edit project Claude settings |  | the project's `.claude/settings.json` |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet |
-| Look: Study 06, Look: Graphite, Look: Warm, Look: Ghostty, Look: Standard, Look: Deckhand Signature |  | the look (Standard and Deckhand Signature, Deckhand 2.0's looks, have Graphite's and Study 06's colours for now) |
+| Look: Warm, Look: Ghostty, Look: Standard, Look: Deckhand Signature |  | the look |
 | Appearance: System, Appearance: Light, Appearance: Dark |  | light or dark |
 | Text size: Small, Text size: Medium, Text size: Default, Text size: Large |  | the chrome's text size |
 | Reduce motion |  | |
@@ -5880,22 +5868,23 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Refresh shell environment |  | ask your login shell for its environment again (started from the Dock or Finder); new tabs use it, open tabs keep theirs |
 | Tidy project list |  | on or off: see [A tidy project list](#a-tidy-project-list) |
 | Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & files) |
-| Run sessions in a background core |  | no effect any more: they always do ([How Deckhand runs](#how-deckhand-runs)) |
 | Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
 | Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
-| Detach window / Attach window |  | development builds only: the window plays gone, so agents' browser, app and file-view calls answer `no_window`; Attach window makes it the core's client again |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |
 | Check for Updates… |  | check for a newer Deckhand now ([Updates](#updates)) |
 | Check for updates automatically |  | on or off: the daily check ([Updates](#updates)) |
 | Restart to update Deckhand |  | once an update is downloaded and checked: install it and restart ([Updates](#updates)) |
+| Restart without mods |  | |
 | Restart pi tabs on the new pi |  | after a pi update: restart idle pi tabs on their sessions |
 | Restart Claude tabs for changed settings |  | the Claude bar's Restart |
 | Restart Claude tabs on the new Claude Code |  | the update bar's Restart |
 | Restart all Claude tabs |  | every running Claude tab; asks first |
 | Add project… |  | pick a folder |
+| Open in IDE… | ⌘O | a project, or any folder of this Mac |
+| Close the IDE |  | |
 | Filter projects and sessions | ⌥⇧⌘F | the navigator's filter field (it opens the left column); Esc clears it |
 | Clear filter |  | |
 | Filter: running, Filter: waiting for you, Filter: pinned |  | the quick filters |
@@ -5907,13 +5896,18 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Quit Deckhand and Stop All Sessions… |  | stops every session too, kept ones included (asks) |
 | Open file… | ⌘P | |
 | Save | ⌘S | |
+| Save all | ⌥⌘S | |
+| Show recovered files |  | unsaved text from before Deckhand stopped |
 | Find in file | ⌘F | |
+| Find and replace… | ⌥⌘F | |
+| Find next, Find previous | ⌘G, ⇧⌘G | |
 | Find in terminal | ⌘F in a terminal tab | search the terminal screen and scrollback |
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
 | Next search result, Previous search result | F4, ⇧F4 | open the next match of the project's search, or the one before |
 | Replace in project… | ⇧⌘H | replace text in project files, with a preview |
+| Undo replace in project |  | put back what the last one replaced |
 | Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
 | Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | |
@@ -5922,6 +5916,17 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Add cursor above | ⌥⌘↑ in editor | add a cursor on the line above the topmost cursor |
 | Add cursor below | ⌥⌘↓ in editor | add a cursor on the line below the bottommost cursor |
 | Toggle soft wrap |  | |
+| Show or hide whitespace |  | spaces and tabs as marks |
+| Toggle comment, Toggle block comment | ⌘/, ⌥⌘/ in editor | |
+| Move line up, Move line down | ⌥↑, ⌥↓ in editor | |
+| Duplicate line up, Duplicate line down | ⌥⇧↑, ⌥⇧↓ in editor | |
+| Delete line | ⇧⌘K in editor | |
+| Join lines | ⌃J in editor | the next line goes on in this one |
+| Indent, Outdent | ⌘], ⌘[ in editor | |
+| Expand selection, Shrink selection | ⌃⇧⌘→, ⌃⇧⌘← in editor | to the word, the brackets, the statement round it |
+| Go to matching bracket | ⇧⌘\ in editor | |
+| Fold, Unfold | ⌥⌘[, ⌥⌘] in editor | |
+| Fold all, Unfold all |  | |
 | Diff with HEAD |  | the file on screen against the last commit |
 | Next change | ⌥F5 or F7 in an editor or a diff | the next change since the last commit, in the editor or the diff on screen |
 | Previous change | ⌥⇧F5 or ⇧F7 there | |
@@ -5943,21 +5948,16 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New Dry Dock… |  | Create Dry Dock ([Dry Docks](#dry-docks)) |
 | Collapse all folders, Refresh files, Hide ignored files |  | the Files tab's project files |
 | Reveal active file in Files |  | open Files at the current editor’s file |
-| Reveal in Finder |  | the Files tab's project folder, or the editor's file |
-| Refresh settings files |  | read the settings files again and open the Settings page |
+| Reveal in Finder |  | the file on screen, or the project's folder |
 | Show jobs |  | jobs for this project; use All jobs in the Bridge for other projects |
 | Show mods |  | [the Mods page](#the-mods-page): every mod as a card |
 | New job |  | the job sheet: a form that writes a job note |
-| Answer open action item | | open the current agent’s first open question |
-| Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
-| Atlas Inbox: dismiss | D | dismiss the reviewed card and remember the decision |
-| Atlas Inbox: not now | X or Shift+D | dismiss the reviewed card just this once |
+| Answer open action item | | all of the first open question of the session on screen |
 | Set up Deckhand… |  | the first-run sheet (agents, main folder, a project) |
-| Choose the main folder…, Choose the chats folder… | | opens the Mac folder picker |
 | Main folder… |  | pick the main folder |
 | Edit chat instructions |  | the chats folder's AGENTS.md |
 | Pause all jobs, Resume all jobs |  | the kill switch for jobs |
-| Stop all running jobs |  | |
+| Stop all running jobs |  | asks first |
 
 ## Mods and capabilities
 

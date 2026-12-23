@@ -73,6 +73,7 @@ export default class Sidebar extends View {
     this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
     this.leftTab = watch((s) => s.desk.left_tab);
     this.homeOpen = watch((s) => s.desk.home_open === true);
+    this.noPi = watch((s) => (s.settings.harnesses ?? []).some((one) => one.id === "pi" && !one.installed)); // Atlas is a pi
     this.tab = watch((s) => s.ui.sidebar_tab ?? (OF_PROJECTS.has(s.desk.left_tab) ? "projects" : "sessions"));
     this.core = watch((s) => /** @type {any} */ (s.ui.core)?.detail);
     this.checkouts = watch((s) => s.files?.worktrees); // of the project on screen, as they change
@@ -887,12 +888,14 @@ export default class Sidebar extends View {
         Row.new()
           .spacing("xs")
           .child(Button.new("new").label("New…").icon("plus").variant("primary").flex_1().on_click((_, cx) => this.openMenu(cx, newMenu(this, at))))
-          .child(
-            Area.new("atlas").flex_1().min_w_0().child(
-              Row.new()
-                .spacing("xs")
-                .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).flex_1().on_click(() => run("ask_agent")))
-                .when(inbox > 0, (row) => row.child(Badge.new(short(inbox)).tone("accent"))),
+          .when(!this.noPi.value, (row) =>
+            row.child(
+              Area.new("atlas").flex_1().min_w_0().child(
+                Row.new()
+                  .spacing("xs")
+                  .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).flex_1().on_click(() => run("toggle_agent")))
+                  .when(inbox > 0, (row) => row.child(Row.new().flex_none().label(`${agent}: ${inbox} for you`).on_click(() => run("atlas_tab_inbox")).child(Badge.new(short(inbox)).tone("accent")))),
+              ),
             ),
           ),
       );
@@ -959,7 +962,7 @@ export default class Sidebar extends View {
       .inset("xs", "sm")
       .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
-      .child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("ask_agent"), "accent", this.homeOpen.value)))
+      .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
       .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
       .child(item("folder", "Projects", () => run("show_projects")))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))

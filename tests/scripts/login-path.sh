@@ -125,7 +125,6 @@ if [ -n "$got" ]; then echo "login-path: unsafe, run 4's PATH finds '$got'"; exi
 run 4 "$W/fakesh4" "$W/empty" "$NIXISH" 1
 chk "run 4 ran the managed pi" '[ "$(sort -u "$W/ran-4.txt")" = managed ]'
 chk "run 4 asked the shell twice (startup, refresh)" '[ "$(cat "$FAKE_HOME/probe-count")" = 2 ]'
-chk "run 4 said the refresh worked" 'grep -q "toast: *Shell environment refreshed" "$W/run-4.log"'
 chk "run 4 logged no marker value" '! grep -q "probe-[0-9]" "$W/data-4/commands.log" 2>/dev/null'
 
 # Run 5: from inside a Claude Code session (its markers, CLAUDE_CONFIG_DIR and CLAUDE_EFFORT

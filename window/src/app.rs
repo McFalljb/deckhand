@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use deckhand_browser::BrowserView;
 use deckhand_core_client::args::{AppArgs, ShotArgs};
 #[cfg(unix)]
-use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
+use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF, RECONNECT_BACKOFF_MAX};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::login::CORE_OTHER_LOGIN_TOAST;
@@ -300,6 +300,8 @@ enum After {
     Reviewed(String),
     /// the answer to this request of a mod's
     Replied(u64),
+    /// Atlas is there: its chat's tab, which the answer names, comes to the front
+    AtlasChat,
     /// a new shell for a mod's command pane: what is typed into it, and the pane's name
     Type { text: String, title: String },
     /// what Inspect UI waits for, by its ticket
@@ -315,6 +317,8 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
+    /// Atlas's session, and its chat's tab whichever was left in front there
+    AtlasChat,
     /// back to where the user was in the files (true), or forward
     Go(bool),
     /// ⌘P opens on the symbols of the file on screen
@@ -368,6 +372,8 @@ enum Does {
     PreviousCore,
     /// the view that another machine or a browser took
     TakeBack,
+    /// the core, once nothing dials it any more
+    ConnectAgain,
     /// the palette, with no core to have its focus on it
     Palette,
     /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
@@ -1456,11 +1462,13 @@ impl DeckhandApp {
             // (its key pressed again puts it away)
             "palette" if self.shell.read(cx).palette_open() => return Some(Does::Dismiss),
             "settings" if self.shell.read(cx).settings_open() => return Some(Does::Dismiss),
+            "toggle_agent" if now.view("status")["home_open"] != true => return self.transport.is_some().then_some(Does::AtlasChat),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
             "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
             "palette" if matches!(self.connection, ConnectionState::ViewedElsewhere(_)) => return Some(Does::Palette),
+            "connect_again" => return matches!(self.connection, ConnectionState::Disconnected(_)).then_some(Does::ConnectAgain),
             "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
@@ -1515,8 +1523,8 @@ impl DeckhandApp {
             "save_all" => return self.surfaces.as_ref()?.read(cx).unsaved(cx).then_some(Does::SaveAll),
             "recovered_files" => return (!self.surfaces.as_ref()?.read(cx).recoverable(cx).is_empty()).then_some(Does::Recovered),
             "reveal_file" => {
-                let (surfaces, tab, _) = shown?;
-                return surfaces.file_path(tab).map(|path| Does::Reveal(path.into()));
+                let file = shown.and_then(|(surfaces, tab, _)| surfaces.file_path(tab).map(str::to_owned));
+                return file.or_else(|| Some(now.project_root()?.to_str()?.to_owned())).map(Does::Reveal);
             }
             // (a Markdown tab turns its own over: `host::command_of`)
             "markdown_preview" if kind == Some(SurfaceKind::Editor) => {
@@ -1562,6 +1570,9 @@ impl DeckhandApp {
                     self.note_start(id.as_deref(), &origin, &command);
                 }
             },
+            Does::AtlasChat => {
+                self.command_of(script.unwrap_or(deckhand_shell::Origin::Bundled), &json!({ "type": "set_home", "open": true }), After::AtlasChat, cx);
+            }
             Does::Replace => {
                 self.search_steps += 1;
                 let partial = json!({ "ide_open": true, "ide_tab": "search", "ide_search_text": self.selected_words(&script, cx), "ide_replace_focus": self.search_steps });
@@ -1677,6 +1688,10 @@ impl DeckhandApp {
             Does::TakeBack => {
                 #[cfg(unix)]
                 self.dial_again(DialHow::Reconnect, cx);
+            }
+            Does::ConnectAgain => {
+                #[cfg(unix)]
+                self.dial_again(DialHow::Initial, cx);
             }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
@@ -2061,7 +2076,7 @@ impl DeckhandApp {
     /// The core did not take the answer: what it still waits for is asked again.
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
-            After::Nothing | After::Type { .. } => return,
+            After::Nothing | After::AtlasChat | After::Type { .. } => return,
             After::Answered { text, .. } => return self.reply_failed(text.clone(), NO_CORE, cx),
             After::Holder => self.holder_answered = 0,
             After::Opened(flags) => {
@@ -2430,6 +2445,10 @@ impl DeckhandApp {
             self.machine.badge(0);
         }
         self.approved = 0; // (another core counts from the start)
+        // its answer went with the link: add_project finds the project if it was added
+        if let Launch::Adding { dir, claude, .. } = &self.launch {
+            self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
+        }
         self.draft_counts(cx);
         // an answer about a mod that the core may never have read is asked for again
         for after in std::mem::take(&mut self.asked).into_values() {
@@ -2491,15 +2510,15 @@ impl DeckhandApp {
     }
 
     fn on_reconnecting(&mut self, why: String, cx: &mut Context<Self>) {
-        self.link_lost(cx);
-        // its answer went with the link: add_project finds the project if it was added
-        if let Launch::Adding { dir, claude, .. } = &self.launch {
-            self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
-        }
         if TEST_HOOKS {
             eprintln!("deckhand: reconnecting: {why}");
         }
-        self.set_connection(ConnectionState::Reconnecting(why), cx);
+        self.on_waiting(ConnectionState::Reconnecting(why), cx);
+    }
+
+    fn on_waiting(&mut self, connection: ConnectionState, cx: &mut Context<Self>) {
+        self.link_lost(cx);
+        self.set_connection(connection, cx);
     }
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
@@ -2516,6 +2535,7 @@ impl DeckhandApp {
             BridgeEvent::Connected(info, transport) => self.on_connected(info, transport, cx),
             BridgeEvent::Frames(frames) => self.on_frames(frames, cx),
             BridgeEvent::Reconnecting(why) => self.on_reconnecting(why, cx),
+            BridgeEvent::Starting => self.on_waiting(ConnectionState::Connecting("Deckhand's background core is starting. That takes longer while the Mac is busy.".into()), cx),
             BridgeEvent::Disconnected(why) => self.on_disconnected(why, cx),
             BridgeEvent::Ask(CoreQuestion::KeepsStopping { .. }) if std::mem::replace(&mut self.offered_previous, true) => {}
             BridgeEvent::Ask(question) => self.ask_about_core(question, cx),
@@ -2777,6 +2797,9 @@ impl DeckhandApp {
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
+        }
+        if let (true, After::AtlasChat) = (result.ok && result.created_id != 0, &after) {
+            return self.command(&json!({ "type": "focus_tab", "tab_id": result.created_id }), After::Nothing, cx);
         }
         if let After::Inspect(ticket) = after
             && (result.ok || result.needs_confirmation.is_some())
@@ -3115,6 +3138,9 @@ pub type Links = Rc<RefCell<Arc<BridgeQueue>>>;
 fn start_links<D: CoreDialer + Send + 'static>(links: Links, app: WeakEntity<DeckhandApp>, dialer: impl Fn(DialHow) -> D + 'static, cx: &mut App) {
     let of = app.clone();
     let dials: Dials = Rc::new(move |how, cx| {
+        if of.upgrade().is_none() {
+            return; // the window went meanwhile
+        }
         let queue = BridgeQueue::new();
         links.replace(queue.clone()).close();
         if let Err(err) = spawn_core_bridge(queue.clone(), dialer(how)) {
@@ -3376,6 +3402,10 @@ fn core_info(link: &Link) -> CoreInfo {
     CoreInfo { version: link.hello.version.clone(), generation: link.hello.generation, peer_pid: link.peer.pid, core_id: link.hello.core.clone(), replaced_other_login: link.replaced_other_login }
 }
 
+/// How long the first dial is tried again for a core that is only slow, as at a login.
+#[cfg(unix)]
+const SLOW_START_FOR: Duration = Duration::from_secs(60);
+
 /// Which dial this is (client_core.odin's client_core_connect, client_core_reconnect).
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3384,6 +3414,8 @@ enum DialHow {
     Initial,
     /// never a handover: the core that answers is the supervisor's or a successor's
     Reconnect,
+    /// never a launch either: the old core, or the supervisor, starts the one that a handover named
+    Successor,
     /// as the first, and the core of a newer generation is handed over too
     HandOver,
     /// ...with the core from before the last update, from now on
@@ -3431,6 +3463,12 @@ fn way_back(e: &DialError, chosen: bool, ask: impl FnOnce() -> Option<SuperviseS
     ask().filter(|st| st.previous && !st.core).map(|st| CoreQuestion::KeepsStopping { crashes: st.crashes })
 }
 
+/// Whether the core that did not answer in time is still on its way. `ask`: as `way_back`'s.
+#[cfg(unix)]
+fn starts(e: &DialError, ask: impl FnOnce() -> Option<SuperviseStatus>) -> bool {
+    e.slow && ask().map_or(e.runs, |st| !st.gave_up && (st.core || st.crashes > 0 || e.runs))
+}
+
 #[cfg(unix)]
 fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, DialError> {
     use deckhand_core_client::client::{self, CORE_HANDOVER_WAIT, Dial, handover_to};
@@ -3448,13 +3486,15 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
     let spec = LaunchSpec { gui, ..Default::default() };
 
     let mut launch_fn = || client_core_launch(&exe, &run, &data, &env, &spec);
-    let launch_opt: Option<client::LaunchFn<'_>> = if bundled.is_some() { Some(&mut launch_fn) } else { None };
+    let launch_opt: Option<client::LaunchFn<'_>> = if bundled.is_some() && how != DialHow::Successor { Some(&mut launch_fn) } else { None };
 
     let mut dial = Dial::new(&run, os::app_version(), launch_opt);
     dial.env = env.clone();
     dial.start_wait = start_wait;
-    if how == DialHow::Reconnect {
-        return dial.dial();
+    match how {
+        DialHow::Reconnect => return dial.dial(),
+        DialHow::Successor => return dial.dial().and_then(client::successor),
+        _ => {}
     }
 
     let use_previous = core_use_previous_serve(&data).is_some();
@@ -3475,6 +3515,8 @@ pub enum BridgeEvent {
     Connected(CoreInfo, Arc<Transport>),
     Frames(Vec<OwnedFrame>),
     Reconnecting(String),
+    /// the first dial goes on: the core is only slow
+    Starting,
     Disconnected(String),
     /// after a Disconnected: what the user can do about it
     Ask(CoreQuestion),
@@ -3653,6 +3695,10 @@ trait CoreDialer {
     fn first(&self) -> DialHow {
         DialHow::Initial
     }
+    /// Whether this failure is of a core that is only slow to come up ([`starts`]).
+    fn starts(&mut self, e: &DialError) -> bool {
+        starts(e, || None)
+    }
     /// What the user can do about this failure, now that nothing is dialled any more.
     fn way_back(&mut self, _: &DialError) -> Option<CoreQuestion> {
         None
@@ -3682,6 +3728,10 @@ impl CoreDialer for CoreDial {
         self.first
     }
 
+    fn starts(&mut self, e: &DialError) -> bool {
+        starts(e, || holder_supervise_ask(&CoreHome::of_this_user().ok()?.run, "status"))
+    }
+
     fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
         let home = CoreHome::of_this_user().ok()?;
         way_back(e, core_use_previous_serve(&home.data).is_some(), || holder_supervise_ask(&home.run, "status"))
@@ -3700,16 +3750,34 @@ fn spawn_core_bridge(tx: Arc<BridgeQueue>, mut dialer: impl CoreDialer + Send + 
 /// until the policy gives up (and what the user can do about it is asked), the core says quit, another viewer takes it, or the window goes.
 #[cfg(unix)]
 fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
-    let first = dialer.first();
-    let mut lost = match attach(tx, dialer, first) {
-        Attach::Up(transport) => match pump(tx, &transport, None) {
-            Pumped::Lost(why) => why,
-            Pumped::State | Pumped::Stopped => return,
-        },
-        Attach::NoState(why) => why,
-        // no core to begin with (15 s and its launches are in the dial), or one this window can't use
-        Attach::NotDialled(e) => return give_up(tx, dialer, e),
-        Attach::Stopped => return,
+    let (begun, mut how, mut wait) = (dialer.now(), dialer.first(), RECONNECT_BACKOFF);
+    let mut lost = loop {
+        let e = match attach(tx, dialer, how) {
+            Attach::Up(transport) => match pump(tx, &transport, None) {
+                Pumped::Lost(why) => break why,
+                Pumped::State | Pumped::Stopped => return,
+            },
+            Attach::NoState(e) if !e.slow => break e.why,
+            // no core to begin with (15 s and its launches are in the dial), or one this window can't use
+            Attach::NoState(e) | Attach::NotDialled(e) => e,
+            Attach::Stopped => return,
+        };
+        if dialer.now().duration_since(begun) + wait >= SLOW_START_FOR || !dialer.starts(&e) {
+            return give_up(tx, dialer, e);
+        }
+        if !tx.push(BridgeEvent::Starting) {
+            return;
+        }
+        dialer.pause(tx, wait);
+        if tx.is_closed() {
+            return;
+        }
+        wait = (wait * 2).min(RECONNECT_BACKOFF_MAX);
+        if e.handed_over {
+            how = DialHow::Successor;
+        } else if how == DialHow::Previous {
+            how = DialHow::Initial; // it is chosen by now
+        }
     };
     // one for every outage: a link that comes up and drops again spends the same minute's budget
     let mut reconnect = Reconnect::default();
@@ -3756,9 +3824,9 @@ fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconne
                 stopped = true;
                 Ok(())
             }
-            Attach::NoState(why) => {
+            Attach::NoState(e) => {
                 last = DialError::default();
-                Err((why, false))
+                Err((e.why, false))
             }
             Attach::NotDialled(e) => {
                 last = e;
@@ -3792,7 +3860,7 @@ enum Attach {
     Up(Arc<Transport>),
     NotDialled(DialError),
     /// it answered the hello, then sent no state (client_core_subscribe)
-    NoState(String),
+    NoState(DialError),
     Stopped,
 }
 
@@ -3813,8 +3881,9 @@ fn attach(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, how: DialHow) -> Attach
         Pumped::State => Attach::Up(transport),
         Pumped::Stopped => Attach::Stopped,
         Pumped::Lost(why) => {
+            let slow = !transport.is_closed();
             transport.close(); // the core sees the end and lets it go
-            Attach::NoState(format!("Deckhand's background core sent no state ({why})"))
+            Attach::NoState(DialError { why: format!("Deckhand's background core sent no state ({why})"), slow, runs: slow, ..Default::default() })
         }
     }
 }
@@ -4097,11 +4166,13 @@ mod link_tests {
         dials: Vec<(DialHow, u64)>,
         /// what the session holder's supervisor says of its core
         supervisor: Option<SuperviseStatus>,
+        /// how long a dial that fails takes on that clock
+        takes: Duration,
     }
 
     impl<F: FnMut(usize) -> Result<Link, DialError>> ScriptedDialer<F> {
         fn new(script: F) -> Self {
-            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new(), supervisor: None }
+            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new(), supervisor: None, takes: Duration::ZERO }
         }
     }
 
@@ -4109,7 +4180,10 @@ mod link_tests {
         fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
             self.dials.push((how, self.paused.as_millis() as u64));
             assert!(self.dials.len() <= 20, "dialled without end: {:?}", self.dials);
-            (self.script)(self.dials.len() - 1)
+            (self.script)(self.dials.len() - 1).inspect_err(|_| self.paused += self.takes)
+        }
+        fn starts(&mut self, e: &DialError) -> bool {
+            starts(e, || self.supervisor.clone())
         }
         fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
             way_back(e, false, || self.supervisor.clone())
@@ -4143,6 +4217,7 @@ mod link_tests {
             BridgeEvent::Connected(..) => "connected".into(),
             BridgeEvent::Frames(_) => "frames".into(),
             BridgeEvent::Reconnecting(_) => "reconnecting".into(),
+            BridgeEvent::Starting => "starting".into(),
             BridgeEvent::Disconnected(why) => format!("disconnected: {why}"),
             BridgeEvent::Ask(question) => format!("asks: {question:?}"),
         })
@@ -4227,6 +4302,75 @@ mod link_tests {
         let mut dialer = ScriptedDialer { supervisor: status(false, true), ..ScriptedDialer::new(|_| Err(refused.clone())) };
         let events = bridge_events(&mut dialer);
         assert!(matches!(&events[..], [said] if said.contains("(pid 4711)") && said.contains("session holder does not keep ends")), "{events:?}");
+    }
+
+    // At a login the core can take longer than a dial waits: the window goes on, says that it starts, and gives
+    // up after a minute. What no time can help keeps its answer.
+    #[test]
+    fn a_core_that_is_only_slow_is_waited_for() {
+        let slow = |runs| DialError { slow: true, runs, ..dial_error("no", true) };
+        let status = |core, crashes, gave_up| Some(SuperviseStatus { core, crashes, gave_up, previous: true });
+        let takes = CORE_START_WAIT;
+        for (runs, supervisor) in [(true, None), (true, status(false, 0, false)), (false, status(true, 0, false)), (false, status(false, 2, false))] {
+            let script = |n: usize| if n < 3 { Err(slow(runs)) } else { says_and_drops(&[VIEW_FULL, QUIT]) };
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), takes, ..ScriptedDialer::new(script) };
+            assert_eq!(bridge_events(&mut dialer)[..4], ["starting", "starting", "starting", "connected"], "{runs} {supervisor:?}");
+            assert_eq!(dialer.dials, [0, 15_250, 30_750, 46_750].map(|at| (DialHow::Initial, at)), "each wait is twice the one before");
+
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), takes, ..ScriptedDialer::new(|_| Err(slow(runs))) };
+            let events = bridge_events(&mut dialer);
+            assert_eq!((dialer.dials.len(), &events[..4]), (4, &["starting", "starting", "starting", "disconnected: no"].map(String::from)[..]), "it never comes");
+            // one that listens and says nothing is dialled more often, and no longer
+            let mut dialer = ScriptedDialer { supervisor, takes: Duration::from_millis(5_050), ..ScriptedDialer::new(|_| Err(slow(runs))) };
+            bridge_events(&mut dialer);
+            let last = dialer.dials.last().unwrap().1;
+            assert!((50_000..60_000).contains(&last), "{:?}", dialer.dials);
+        }
+        // the choice of the previous core is made once
+        struct Chosen<F>(ScriptedDialer<F>);
+        impl<F: FnMut(usize) -> Result<Link, DialError>> CoreDialer for Chosen<F> {
+            fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
+                self.0.dial(how)
+            }
+            fn first(&self) -> DialHow {
+                DialHow::Previous
+            }
+            fn starts(&mut self, e: &DialError) -> bool {
+                self.0.starts(e)
+            }
+            fn pause(&mut self, tx: &BridgeQueue, d: Duration) {
+                self.0.pause(tx, d);
+            }
+        }
+        let mut dialer = Chosen(ScriptedDialer::new(|n| if n == 0 { Err(slow(true)) } else { says_and_drops(&[VIEW_FULL, QUIT]) }));
+        run_bridge(&BridgeQueue::new(), &mut dialer);
+        assert_eq!(dialer.0.dials, [(DialHow::Previous, 0), (DialHow::Initial, 250)]);
+
+        // a handover's successor is the old core's to start, or the supervisor's: it is waited for and never launched here
+        let successor = DialError { handed_over: true, ..slow(false) };
+        let script = |n| match n {
+            0 => Err(successor.clone()),
+            1 => Err(slow(false)),
+            _ => says_and_drops(&[VIEW_FULL, QUIT]),
+        };
+        let mut dialer = ScriptedDialer { supervisor: status(false, 2, false), ..ScriptedDialer::new(script) };
+        bridge_events(&mut dialer);
+        assert_eq!(dialer.dials, [(DialHow::Initial, 0), (DialHow::Successor, 250), (DialHow::Successor, 750)]);
+
+        let refused = DialError { refused_identity_pid: Some(4711), ..dial_error("no", false) };
+        let newer = DialError { newer_generation: true, ..dial_error("no", false) };
+        for (error, supervisor) in [
+            (refused, status(true, 0, false)),
+            (newer, status(true, 0, false)),
+            (dial_error("no", true), status(true, 0, false)), // it says why it does not start
+            (slow(true), status(false, 6, true)),             // crashed for good
+            (slow(false), status(false, 0, false)),           // nothing starts one
+            (slow(false), None),
+        ] {
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), ..ScriptedDialer::new(|_| Err(error.clone())) };
+            assert!(bridge_events(&mut dialer)[0].starts_with("disconnected"), "{error:?} {supervisor:?}");
+            assert_eq!(dialer.dials.len(), 1);
+        }
     }
 
     /// A window whose dials all fail, or end, as `script` says, and how each was dialled.
@@ -4345,6 +4489,19 @@ mod link_tests {
         lost.ended(1);
         lost.run("take_back");
         assert_eq!(lost.ended(1).len(), 1, "nobody has it");
+        lost.run("connect_again");
+        assert_eq!(lost.ended(2), [DialHow::Initial; 2], "as when Deckhand opens");
+
+        // the window closes on the way there: nothing is started behind it
+        let Dialling { mut cx, handle, view, dialled } = lost;
+        let (dials, app) = (cx.read_entity(&view, |v, _| v.dials.clone().unwrap()), view.downgrade());
+        drop(view);
+        cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert!(app.upgrade().is_none());
+        cx.update(|cx| dials(DialHow::Initial, cx));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(dialled.lock().unwrap().len(), 2);
     }
 
     /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.
@@ -4735,14 +4892,23 @@ mod link_tests {
 
     impl Desk {
         fn new(tabs: Value) -> Self {
-            Self::with_keys(tabs, "{}")
+            Self::made(tabs, "{}", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))")
+        }
+
+        /// The pane of its tabs draws `body`.
+        fn drawn(tabs: Value, body: &str) -> Self {
+            Self::made(tabs, "{}", body)
         }
 
         /// The user's `keys.json` is `keys`.
         fn with_keys(tabs: Value, keys: &str) -> Self {
+            Self::made(tabs, keys, "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))")
+        }
+
+        fn made(tabs: Value, keys: &str, body: &str) -> Self {
             let user = tempfile::tempdir().unwrap();
             std::fs::write(user.path().join("keys.json"), keys).unwrap();
-            super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
+            super::tests::fixture_panel(user.path(), "panes", "work", body);
             Self::open(tabs, user, WINDOW_MIN)
         }
 
@@ -4970,6 +5136,45 @@ mod link_tests {
             assert_eq!(desk.run(id), [json!({ "type": "open_file", "path": path, "session": 1 })], "{id}");
         }
         assert_eq!(desk.enabled(&["edit_pi_models", "agent_prompt"]), [true, true]);
+    }
+
+    #[test]
+    fn the_finder_shows_the_file_in_front_or_the_projects_folder() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
+        let shown = |desk: &Desk| {
+            desk.cx.read_entity(&desk.view, |v, cx| match v.does("reveal_file", &v.now(cx), cx) {
+                Some(Does::Reveal(path)) => path,
+                _ => "nothing".into(),
+            })
+        };
+        assert_eq!(shown(&desk), FILE);
+        desk.tabs(json!([[7, "shell_tab", {}]]));
+        assert_eq!(shown(&desk), "nothing", "a session with no project");
+        let views = json!({
+            "status": {"current_session": 1, "active_tab": 7, "session_project": 2},
+            "tabs": {"main_tab": 0, "items": [{"id": 7, "session": 1, "set": "", "pane": 1, "kind": "shell"}]},
+            "workspaces": {"items": [{"id": 2, "machine": 0, "cwd": "/p"}]},
+        });
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.full", "rev": desk.rev + 1, "views": views}).to_string()]);
+        assert_eq!(shown(&desk), "/p");
+    }
+
+    /// The Finder's files over a terminal are the pane's round it (`takesFiles`, panels/work/main.js): the
+    /// terminal, which is drawn over that, does not swallow them.
+    #[test]
+    fn files_from_the_finder_reach_the_pane_through_its_terminal() {
+        use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+        let surface = "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))";
+        let typed = "void deckhand.command({ type: 'send_text', tab_id: 7, text: paths.join(' ') })";
+        let mut desk = Desk::drawn(json!([[7, "shell_tab", {}]]), &format!("ui.DropArea.new('pane').on_drop((paths) => {{ {typed}; }}).child({surface})"));
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.terminal(7).is_some()), "it is on screen");
+        let position = gpui_kit::point(px(320.), px(240.));
+        let paths = ExternalPaths(["/d/a b.png".into(), "/d/c".into()].into_iter().collect());
+        for event in [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }] {
+            desk.cx.update_window(desk.handle, |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx)).unwrap();
+            draw(&mut desk.cx, desk.handle);
+        }
+        assert_eq!(desk.settle(), [json!({ "type": "send_text", "tab_id": 7, "text": "/d/a b.png /d/c" })]);
     }
 
     #[test]
@@ -6600,6 +6805,33 @@ mod link_tests {
         sent.iter().filter(|m| m["type"] == "command").map(|m| m["command"].clone()).collect()
     }
 
+    // ⌘J, the Atlas button and ⌘K, whatever tab of Atlas's was left in front. Nothing else that opens it moves its tab.
+    #[test]
+    fn toggle_atlas_is_its_chat_and_back() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        let toggle = |cx: &mut HeadlessAppContext, open: bool| {
+            let views = json!({"status": {"home_open": open}, "atlas": {"open": open, "tab": 90}});
+            hear(cx, &view, &[&json!({"type": "view.full", "rev": 1, "views": views}).to_string()]);
+            link.sent();
+            cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("toggle_agent").unwrap(), None, cx)));
+            let sent = link.sent();
+            assert_eq!(commands(&sent), [json!({"type": "set_home", "open": !open})]);
+            sent.iter().find(|m| m["type"] == "command").unwrap()["id"].clone()
+        };
+        let answered = |cx: &mut HeadlessAppContext, id: Value, result: Value| {
+            hear(cx, &view, &[&json!({"type": "result", "id": id, "result": result}).to_string()]);
+            commands(&link.sent())
+        };
+        // the answer says which tab its chat is; where Atlas does not start, the user stays
+        let id = toggle(&mut cx, false);
+        assert_eq!(answered(&mut cx, id, json!({"ok": true, "created_id": 91})), [json!({"type": "focus_tab", "tab_id": 91})]);
+        let id = toggle(&mut cx, false);
+        assert!(answered(&mut cx, id, json!({"ok": false, "error": "could not start the agent's pi", "created_id": 91})).is_empty());
+        let id = toggle(&mut cx, true);
+        assert!(answered(&mut cx, id, json!({"ok": true})).is_empty());
+    }
+
     #[test]
     fn the_dir_argument_adds_its_project_then_starts_a_session() {
         assert_eq!(Launch::from_args(AppArgs::default()), Launch::None);
@@ -6629,8 +6861,14 @@ mod link_tests {
         let (mut cx, _, view) = open_app(launch_at("/p", false));
         let link = AppLink::connect(&mut cx, &view);
         assert_eq!(commands(&link.sent()).len(), 1);
-        // the link went before the answer: asked again on the next one
-        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        // the link went before the answer, for now or for good, or to another viewer: asked again on the next one
+        let viewed = r#"{"type":"window.request","id":"","request":{"op":"viewed_from","text":"studio"}}"#;
+        let ends: [fn(&mut DeckhandApp, &mut Context<DeckhandApp>); 2] = [|v, cx| v.on_reconnecting("lost".into(), cx), |v, cx| v.on_disconnected("no state".into(), cx)];
+        for end in ends {
+            cx.update(|cx| view.update(cx, end));
+            assert_eq!(commands(&AppLink::connect(&mut cx, &view).sent()), [json!({"type": "add_project", "cwd": "/p"})]);
+        }
+        hear(&mut cx, &view, &[viewed]);
         let link = AppLink::connect(&mut cx, &view);
         let sent = link.sent();
         assert_eq!(commands(&sent), [json!({"type": "add_project", "cwd": "/p"})]);
@@ -7165,6 +7403,27 @@ mod link_tests {
         }
     }
 
+    // ⌘K runs its rows as a script does: one that a script may not send would only say no.
+    #[test]
+    fn no_row_of_the_palette_is_refused_for_what_it_sends() {
+        let model = include_str!("../defaults/panels/overlays/model.js");
+        let rows: Vec<&str> = model.lines().filter_map(|line| line.strip_prefix("    [\"")?.split_once("\", \"")).map(|(id, _)| id).filter(|id| deckhand_kit::action(id).is_some()).collect();
+        assert!(rows.len() > 150, "{rows:?}");
+        let mut sent = HashSet::new();
+        for kind in ["browser", "claude", "pi", "shell", "app", "markdown", "editor", "changes"] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            let views = json!({ "status": { "current_session": 1, "active_tab": 11 }, "tabs": { "items": [{ "id": 11, "session": 1, "kind": kind }] } });
+            hear(&mut cx, &view, &[&json!({ "type": "view.full", "rev": 1, "views": views }).to_string()]);
+            let now = cx.read_entity(&view, |v, cx| v.now(cx));
+            for id in &rows {
+                let Some(command) = host::command_of(id, &now) else { continue };
+                assert_eq!(host::refusal(&command), None, "{id}");
+                sent.insert(*id);
+            }
+        }
+        assert!(["browser_back", "claude_held_drop", "jobs_stop_all"].iter().all(|id| sent.contains(id)) && sent.len() > 90, "{}", sent.len());
+    }
+
     // Scripts that ask the same kind of thing at once: each question says whose it is, and one that may
     // be of either says the less trusted.
     #[test]
@@ -7433,13 +7692,15 @@ mod link_tests {
             ("sessions", "atlas", "memory", false),
             ("sessions", "fleet", "", false),
             ("sessions", "usage", "", false),
-            ("sessions", "", "", true),
+            ("sessions", "atlas", "inbox", true),
         ] {
             core(&mut cx, left, widget, target, home);
             assert!(covered(&mut cx), "{left} {widget}:{target} {home}");
             // Atlas's chat is a tab
             core(&mut cx, "sessions", "atlas", "chat", home);
             assert!(!covered(&mut cx), "{left} {widget}:{target} {home}: it went");
+            core(&mut cx, "sessions", "", "", true);
+            assert!(!covered(&mut cx), "\u{2318}J has the keyboard in Atlas's terminal");
         }
     }
 

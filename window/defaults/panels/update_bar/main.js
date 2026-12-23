@@ -9,8 +9,8 @@ import { shallow } from "../../lib/store.js";
 
 /**
  * What is said while there is no link. `offline` is the window's word for having given up
- * (`ConnectionState::said`, window/src/app.rs). It does not dial again by itself then: what can be done is
- * asked by the window. Nor does it after another viewer took the desk: only the user takes it back.
+ * (`ConnectionState::said`, window/src/app.rs). It does not dial again by itself then: the user tries again, and
+ * what else can be done is asked by the window. Nor does it after another viewer took the desk: only the user takes it back.
  */
 const LINK = {
   reconnecting: { tone: "warning", icon: "refresh-cw", title: "Reconnecting to Deckhand's core…" },
@@ -79,6 +79,7 @@ export default class UpdateBar extends View {
     if (!said) return null;
     const { again, back, ...rest } = said;
     const actions = again ? [Button.new("quit").label("Quit Deckhand").size("sm").on_click(() => run("quit"))] : [];
+    if (again && !back) actions.push(Button.new("connect-again").label("Try Again").size("sm").variant("primary").on_click(() => run("connect_again")));
     if (back) actions.push(Button.new("take-back").label("Take Back").size("sm").variant("primary").tooltip("Show your sessions here again").on_click(() => run("take_back")));
     return this.line({ ...rest, detail: [detail, again].filter(Boolean).join(". ") }, actions);
   }

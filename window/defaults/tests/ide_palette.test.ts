@@ -299,6 +299,7 @@ function follow(all: Look[], request: any) {
 let replaces: Look[] = [];
 const WINDOW = {
   replace: (request: any) => follow(replaces, request),
+  store,
   copyFiles: (paths: string[]) => void (board = [...paths]),
   copiedFiles: async () => board,
   fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
@@ -317,9 +318,9 @@ const WINDOW = {
   },
 };
 
-const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { EDITOR_KEYS }] = await load(
+const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { machineRows }, { EDITOR_KEYS }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
-  "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/settings/shortcuts.js",
+  "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
 );
 
 /** Every element under one, itself first, wherever it was given. */
@@ -2980,6 +2981,35 @@ describe("replacing what the search found", () => {
   });
 });
 
+test("the palette has each machine by name, with what it needs now, and asks for a port or a folder there", async () => {
+  const machines = [{ no: 7, name: "box", status: "offline", action: "Connect" }, { no: 8, name: "mini", status: "online", action: "", hub_add_project: true }, { no: 9, name: "far", status: "needs_login", action: "Log in…" }, { no: 10, name: "raw", status: "not_installed", action: "Install…" }];
+  const views = { ...VIEWS, workspaces: { ...VIEWS.workspaces, machines } };
+  const rows = (allowed = {}) => machineRows({ workspaces: { machines, allowed } }).map((one: any) => one.label);
+  expect(rows()).toEqual(["Connect to box", "Remove machine box", "Open web page on mini", "Add folder on mini", "Remove machine mini", "Log in to far", "Remove machine far", "Remove machine raw"]);
+  expect(rows({ machine_remove: false, machine_login: false })).toEqual(["Connect to box", "Open web page on mini", "Add folder on mini"]);
+  start(Overlays, { palette_open: true }, views);
+  await settle();
+  const choose = async (id: string) => (last(named("CommandPalette")[0], "on_run")(id, cx), await settle());
+  await choose("machine-back:7");
+  await choose("machine-remove:8");
+  expect(sent).toEqual([{ type: "machine_connect", no: 7 }, { type: "machine_remove", no: 8 }]);
+  await choose("machine-folder:8");
+  view.asking.field.set_value("~/work");
+  answers.add_project = () => ({ ok: false, error: "no such folder" });
+  view.asking.submit(cx);
+  await settle();
+  // the core says it in a toast of its own (`route_toast`): here it is only at the field
+  expect([sent.at(-1), view.asking.problem, toasts]).toEqual([{ type: "add_project", cwd: "~/work", machine: 8 }, "no such folder", []]);
+});
+
+test("the palette's way to an open question shows the Inspector, which has it", async () => {
+  start(Overlays, { palette_open: true });
+  await settle();
+  last(named("CommandPalette")[0], "on_run")("answer_action_item", cx);
+  await settle();
+  expect([store.getState().ui.answer_open, sent.at(-1)]).toEqual([true, { type: "set_layout", right_open: true }]);
+});
+
 test.each(["undo_replace", "take_back", "restart_session_holder"])("the palette does %s by the press itself, before anything is waited for", async (id) => {
   start(Overlays, { palette_open: true });
   await settle();
@@ -2992,6 +3022,7 @@ test.each(["undo_replace", "take_back", "restart_session_holder"])("the palette 
 test.each([
   ["take_back", { core: { state: "viewed_elsewhere" } }, { core: { state: "connected" } }],
   ["restart_session_holder", { holder_restart: true }, {}],
+  ["use_previous_core", { core: { state: "connected" } }, { core: { state: "offline" } }],
 ])("the palette has %s only while it can be done", (id, can, cannot) => {
   const has = (ui: any) => model.paletteItems({ ui, sessions: { open: [] }, workspaces: { items: [] } }).some((one: any) => one.id === id);
   expect([has(can), has(cannot)]).toEqual([true, false]);
@@ -3023,8 +3054,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
+    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });
@@ -3128,6 +3159,111 @@ describe("the overlays", () => {
     const keys = { ...JSON.parse(read("keys.json")), ...Object.fromEntries(EDITOR_KEYS.map(([id, , shortcut]: string[]) => [id, shortcut])) };
     expect(own.filter((item: any) => item.shortcut !== keys[item.id]).map((item: any) => [item.id, item.shortcut, keys[item.id]])).toEqual([]);
     expect(items.filter((item: any) => item.section === "Open sessions").map((item: any) => [item.label, item.detail])).toEqual([["Fix the handshake", "deckhand · Codex"]]);
+  });
+
+  describe("⌘K starts and stops as the buttons do", () => {
+    const CHATS = { id: 4, label: "Chats", machine: 0, group: "chats", cwd: "/me/Chats" };
+    const FAR = { ...PROJECT, id: 6, display: "far", machine: 8, launch_revision: "r" };
+    const run = async (id: string, views: any = {}) => {
+      sent.length = ran.length = 0;
+      await open({ palette_open: true }, { ...VIEWS, workspaces: { ...VIEWS.workspaces, items: [PROJECT, CHATS, FAR] }, ...views });
+      await choose("palette_open", id);
+    };
+    const on = (selected: number) => ({ workspaces: { selected, items: [PROJECT, CHATS, FAR], machines: [{ no: 8, name: "box" }] } });
+    const question = () => named("ConfirmModal").find((one) => one.args[0].is_open());
+    const waiting = (count: number, more: any = {}) => ({ status: { active_tab: 80 }, tabs: { items: [{ id: 80, session: 8, kind: "claude", machine: 0, held_texts: { count }, ...more }] } });
+
+    test("a new chat is outside the projects, with the last agent", async () => {
+      await run("new_chat");
+      expect([sent, opened()]).toEqual([[{ type: "new_claude_session", project_id: 4 }], []]);
+      await run("new_chat", { workspaces: { selected: 1, items: [PROJECT] } });
+      expect([sent, toasts]).toEqual([[], [["The Chats folder is not available", "danger"]]]);
+    });
+
+    test("a new session is on the selected project, on its own machine", async () => {
+      await run("new_session", on(1));
+      expect([sent, opened(), view.project.value()]).toEqual([[], ["new_menu_open"], "1"]);
+      await run("new_session", on(6));
+      expect([sent, opened()]).toEqual([[{ type: "new_chat", project_id: 6, launch_revision: "r" }], []]);
+    });
+
+    test("the form says it when the selected project is not one of its own; a new chat's is on Chats", async () => {
+      const says = () => named("Text").some((one) => String(one.args[0]).includes("“far” is on another machine"));
+      for (const [focus_target, selected, project, said] of [["new_session", 6, "1", true], ["new_session", 1, "1", false], ["new_chat", 6, "4", false]] as const) {
+        await open({}, { ...VIEWS, ...on(selected), navigation: { focus_widget: "picker", focus_target } });
+        expect([focus_target, opened(), view.project.value(), says()]).toEqual([focus_target, ["new_menu_open"], project, said]);
+      }
+    });
+
+    test("what cannot be taken back is always asked about, in words that hold for whatever is there at the yes", async () => {
+      const jobs = (...running: boolean[]) => ({ jobs: { items: running.map((on, i) => ({ id: `${i}`, running: on })) } });
+      const STOP = [["Stop all running jobs?", "Every job that runs now will be stopped, whatever it is at."], { type: "job_stop" }] as const;
+      const DROP = [["Drop the waiting messages?", "Every message that waits for Claude in this tab will be dropped, and not sent."], { type: "claude_held", tab_id: 80, op: "drop" }] as const;
+      for (const [id, views, [words, command], later] of [
+        ["jobs_stop_all", jobs(true, false), STOP, jobs(true, true)],
+        ["jobs_stop_all", jobs(true), STOP, jobs(false)],
+        ["claude_held_drop", waiting(1), DROP, waiting(2)],
+        ["claude_held_drop", waiting(0, { machine: 8 }), DROP, waiting(0)], // how many wait there is not known here
+        ["claude_held_drop", waiting(1), DROP, { status: { active_tab: 81 }, tabs: { items: [{ id: 81, kind: "claude" }] } }], // its own tab, gone or not
+      ] as const) {
+        await run(id, views);
+        expect([id, question()!.args.slice(1), sent, ran]).toEqual([id, [...words], [], []]);
+        show(later);
+        await settle();
+        expect([id, question()!.args.slice(1), sent, ran]).toEqual([id, [...words], [], []]);
+        const yes = last(question(), "on_confirm");
+        question()!.args[0].dismiss();
+        await settle();
+        expect([id, question(), sent]).toEqual([id, undefined, []]); // no
+        yes(cx);
+        await settle();
+        expect([id, sent, ran]).toEqual([id, [command], []]);
+      }
+    });
+
+    test("it is about the tab that was in front when it was chosen, not one that came there since", async () => {
+      let answer: any;
+      answers.set_focus = () => new Promise((done) => (answer = done));
+      await run("claude_held_drop", { ...waiting(1), navigation: { focus_widget: "palette" } });
+      show({ status: { active_tab: 81 }, tabs: { items: [...waiting(1).tabs.items, { id: 81, kind: "claude", held_texts: { count: 5 } }] } });
+      answer({ ok: true });
+      delete answers.set_focus;
+      await settle();
+      last(question(), "on_confirm")(cx);
+      await settle();
+      expect(sent.at(-1)).toEqual({ type: "claude_held", tab_id: 80, op: "drop" });
+    });
+
+    test("with nothing to stop or drop it says so, and sends nothing", async () => {
+      for (const [id, views, said] of [
+        ["jobs_stop_all", { jobs: { items: [{ id: "a", running: false }] } }, "No job runs"],
+        ["jobs_stop_all", { jobs: { items: [] } }, "No job runs"],
+        ["claude_held_drop", waiting(0), "No message waits for Claude"],
+        ["claude_held_drop", waiting(0, { kind: "shell" }), "“Claude: drop the waiting messages” cannot be done here now"],
+      ] as const) {
+        toasts.length = 0;
+        await run(id, views);
+        expect([id, sent, ran, question(), toasts]).toEqual([id, [], [], undefined, [[said, "info"]]]);
+      }
+    });
+
+    test("the form is on the project it was opened for, also one that is hidden", async () => {
+      const HIDDEN = { ...PROJECT, id: 9, display: "tidied", hidden: true };
+      const items = [PROJECT, HIDDEN, { ...HIDDEN, id: 10 }];
+      const shown = () => [view.project.value(), view.project.options.map((one: any) => one.value)];
+      await open({ new_menu_open: true }, { ...VIEWS, workspaces: { selected: 9, items } });
+      expect(shown()).toEqual(["9", ["1", "9"]]);
+      show({ workspaces: { selected: 1, items } }); // something else selects another meanwhile
+      await settle();
+      expect(shown()).toEqual(["9", ["1", "9"]]);
+    });
+
+    test("whatever is typed, there is the way to ⌘P, which has the projects by name", async () => {
+      await run("open_file");
+      const { items } = layer("palette_open");
+      expect(items.filter((one: any) => one.always).map((one: any) => [one.id, one.detail])).toEqual([["open_file", "By its name, with a line of it; or a session or a project"]]);
+      expect(model.foundItems({ ...VIEWS, ...on(1) }, "deck", []).map((one: any) => one.id)).toContain("project:1");
+    });
   });
 
   describe("Go to file", () => {

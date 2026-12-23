@@ -443,10 +443,9 @@ fn a_page_over_the_window_is_told_of_as_it_comes_and_goes() {
     for (left, widget, target) in [("files", "", ""), ("tools", "palette", ""), ("sessions", "atlas", "chat"), ("sessions", "atlas:chat", ""), ("docks", "picker", "new")] {
         assert_eq!(open(&mut rig, json!({ "navigation": nav(left, widget, target) }), json!({})), (false, 0), "{left} {widget}:{target}");
     }
-    // Home is Atlas's page, but for its chat (either after Atlas steps aside, or while focused on atlas:chat)
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({})), (true, 1));
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({ "atlas_aside": true })), (false, 1));
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({ "atlas_aside": false })), (true, 1));
+    // Home is Atlas's chat, which is a tab
+    assert!(!open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({})).0);
+    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "inbox"), "atlas": home(true) }), json!({})), (true, 1));
     assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "chat"), "atlas": home(true) }), json!({})), (false, 1));
 }
 
@@ -600,7 +599,7 @@ fn only_the_windows_own_panels_look_into_files() {
 /// It writes to the user's files: only the window's own panel may, in the handler of what the user did.
 #[test]
 fn only_the_users_press_in_the_windows_own_panel_replaces_in_files() {
-    let init = "this.said = []; this.ask = () => { for (const does of [() => deckhand.replace({ plan: 1, out: [] }), () => run('undo_replace'), () => run('take_back'), () => run('restart_session_holder')]) try { does(); this.said.push('asked'); } catch (e) { this.said.push(String(e)); } cx.notify(); }; this.ask(); this.later = async () => { await null; this.ask(); };";
+    let init = "this.said = []; this.ask = () => { for (const does of [() => deckhand.replace({ plan: 1, out: [] }), () => run('undo_replace'), () => run('take_back'), () => run('connect_again'), () => run('restart_session_holder')]) try { does(); this.said.push('asked'); } catch (e) { this.said.push(String(e)); } cx.notify(); }; this.ask(); this.later = async () => { await null; this.ask(); };";
     let source = panel(init, "div().id('all').size_full().on_click(() => { this.ask(); void this.later(); }).child(text(this.said.join()))");
     let done = |rig: &Rig| (rig.host.replaces.borrow().len(), rig.host.ran.borrow().len());
 
@@ -608,12 +607,12 @@ fn only_the_users_press_in_the_windows_own_panel_replaces_in_files() {
     assert_eq!(done(&rig), (0, 0), "it is no press that makes a panel");
     rig.press(600., 400.);
     rig.settle();
-    assert_eq!(done(&rig), (1, 3), "the press alone, and not what comes after it: {}", rig.tree("own"));
+    assert_eq!(done(&rig), (1, 4), "the press alone, and not what comes after it: {}", rig.tree("own"));
 
     let mut rig = Rig::new(&[], &in_slot("mine", "work", &source));
     rig.press(600., 400.);
     rig.settle();
-    assert_eq!(done(&rig), (0, 3), "a panel of the user's own may undo, take the view and restart the holder: {}", rig.tree("mine"));
+    assert_eq!(done(&rig), (0, 4), "a panel of the user's own may undo, take the view, connect and restart the holder: {}", rig.tree("mine"));
 
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
     let source = source.replace("import * as ui", "import * as own").replace("watch, command, action, run, setUi, store", "action, run");

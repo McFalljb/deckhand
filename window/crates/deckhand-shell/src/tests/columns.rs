@@ -147,7 +147,7 @@ fn the_inspector_is_there_only_with_something_to_inspect() {
         // everything the last one had goes first
         let mut all = json!({ "navigation": nav("sessions", "", ""), "sessions": { "current": 0 }, "atlas": { "open": false }, "files": {}, "desk": { "left_open": true, "right_open": true } });
         all.as_object_mut().unwrap().extend(views.as_object().unwrap().clone());
-        let mut slice = json!({ "jobs_open": null, "mods_open": null, "atlas_open": null, "atlas_aside": null, "settings_open": null });
+        let mut slice = json!({ "jobs_open": null, "mods_open": null, "atlas_open": null, "settings_open": null });
         slice.as_object_mut().unwrap().extend(ui.as_object().unwrap().clone());
         rev += 1;
         rig.delta(rev, all);
@@ -166,7 +166,7 @@ fn the_inspector_is_there_only_with_something_to_inspect() {
         (json!({ "sessions": session, "navigation": nav("sessions", "atlas", "chat"), "atlas": { "open": true } }), json!({})),
         (json!({ "files": { "workspace": "/p" } }), json!({})),
         (json!({ "desk": { "left_open": true, "right_open": true, "workspace": "p" } }), json!({})),
-        (json!({ "atlas": { "open": true } }), json!({ "atlas_aside": true })),
+        (json!({ "atlas": { "open": true } }), json!({})),
     ] {
         assert!(shown(views.clone(), ui.clone()), "{views} {ui}");
     }
@@ -179,7 +179,7 @@ fn the_inspector_is_there_only_with_something_to_inspect() {
         (json!({ "sessions": session, "navigation": nav("mods", "", "") }), json!({})),
         (json!({ "sessions": session, "navigation": nav("services", "", "") }), json!({})),
         (json!({ "sessions": session, "navigation": nav("sessions", "atlas", "memory") }), json!({})),
-        (json!({ "sessions": session, "atlas": { "open": true } }), json!({ "atlas_aside": false })),
+        (json!({ "atlas": { "open": true } }), json!({ "atlas_open": true })),
         (json!({ "sessions": session }), json!({ "jobs_open": true })),
         (json!({ "sessions": session }), json!({ "mods_open": true })),
         (json!({ "sessions": session }), json!({ "atlas_open": true })),

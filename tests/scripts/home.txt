@@ -24,10 +24,16 @@ type hello home
 wait 300
 assert_screen hello home
 shot home/open
-# Atlas top bar & tab bar: Inspect UI in header, Restart beside Chat, no Model button in tab bar
-assert_no_node tab_bar/model_picker
-assert_node header/inspect_ui Inspect UI · point at an element or region
-assert_node tab_bar/sections/list/restart Restart Atlas
+# Atlas's bar: its chat and its pages, and what is done with its session
+assert_node atlas-tabs/0 Chat
+assert_node atlas-tabs/1 Inbox
+assert_node inspect-ui Inspect UI
+clicknode session-menu
+eventually
+assert_node palette-results/restart Restart session
+key escape
+eventually
+assert_no_node palette-results/restart
 # agent_model_picker: pi's model selector key (Ctrl+L) into Atlas's terminal
 # once pi reports its status (the fake echoes it as ^L)
 ui_command {"type":"agent_model_picker"}
@@ -66,7 +72,7 @@ type in the session
 wait 300
 assert_screen in the session
 # the sidebar's Atlas button and the palette switch to Atlas again
-clicknode deckhand.bridge/primary/atlas
+clicknode atlas
 wait 300
 assert_state home.open true
 key j cmd
@@ -74,10 +80,10 @@ wait 300
 assert_state home.open false
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused input-state
 type ask atlas
 eventually
-assert_palette 0 action:ask_agent
+assert_drawn Ask Atlas…
 key enter
 eventually
 assert_state home.open true
@@ -93,66 +99,67 @@ key j cmd
 wait 300
 assert_state home.open false
 # close_session from the session row: asks while pi's status is unknown
-# Projects now groups the action and harness on the second line.
-clicknode open:projects
+clicknode "Projects, 1"
 eventually
-assert_node resume:dddd-4/copy/secondary pi · Resume
-clicknode resume:dddd-4
+assert_node projects-new New session…
+clicknode projects-detail/"Resume Untitled session*"
 eventually
 assert_state open_sessions.# 3
 assert_state current_session $session
-hovernode group:*/row:*/session:$session
-wait 200
-shot home/session-row-hover
-rclicknode group:*/row:*/session:$session
-clicknode row_menu/close
-wait 300
-assert_state pending_confirmations.# 1
+clicknode sessions/more-session-$session
+eventually
+assert_node palette-results/close Close session|p05-proj
+shot home/session-row-menu
+clicknode palette-results/close
+waitstate 5000 pending_confirmations.# 1
 assert_state pending_confirmations.0.command.type close_session
 shot home/close-session-confirm
-clickid confirm_yes
-wait 300
-assert_state pending_confirmations.# 0
+# (its buttons take nothing in the first moment; Cancel is the one that is chosen)
+wait 1000
+key tab
+key enter
+waitstate 3000 pending_confirmations.# 0
 assert_state open_sessions.# 2
 assert_state open_sessions.1.home true
 # the palette's Close session on the remaining one, then confirm
 command {"type":"pi.status","tab_id":$pitab,"agent":"idle","waiting":false}
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused input-state
 type close session
 eventually
-assert_palette 0 action:close_session
+assert_drawn Close session
 key enter
 eventually
 assert_state open_sessions.# 1
 assert_state current_session 0
-# a second click on the bar right after it changes is ignored (double-click)
+# a second Enter right after the question changes is ignored (a double press)
 command {"type":"new_chat","project_id":$project}
 command {"type":"new_shell_tab","session":$session}
 command {"type":"send_text","tab_id":$last,"text":"sleep 300\n"}
 command {"type":"new_shell_tab","session":$session}
 command {"type":"send_text","tab_id":$last,"text":"sleep 300\n"}
 wait 600
+# (both are asked by command: a question takes every key, ⌘W too)
 command {"type":"close_tab","tab_id":$last}
-command {"type":"focus_tab","tab_id":$pitab}
-key 2 cmd
-key w cmd
-wait 300
+command {"type":"close_tab","tab_id":$prev}
 assert_state pending_confirmations.# 2
-clickid confirm_yes
+wait 1000
+key tab
+key enter
 wait 50
-clickid confirm_yes
+key tab
+key enter
 wait 100
 assert_state pending_confirmations.# 1
-wait 400
-clickid confirm_yes
-wait 200
-assert_state pending_confirmations.# 0
+wait 1000
+key tab
+key enter
+waitstate 3000 pending_confirmations.# 0
+eventually
 assert_state open_sessions.1.tabs.# 1
 # Home survives: the button still shows it
 key j cmd
-wait 300
-assert_state home.open true
+waitstate 5000 home.open true
 shot home/home-only
 quit

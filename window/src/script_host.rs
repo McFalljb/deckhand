@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_core_client::env::{Env, Hook};
+use deckhand_core_client::env::Env;
 use deckhand_terminal::StreamState;
 use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 mod idle;
 mod markdown;
+mod marks;
 mod panes;
 
 use crate::app::{BridgeQueue, DeckhandApp, Links};
@@ -90,7 +91,8 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
     let Some(driver) = Driver::from_env(env) else { return };
     deckhand_kit::show_scripts();
     deckhand_shell::observe_named_elements();
-    let data_dir = env.hook(Hook::DataDir);
+    // (the core's own when the scene names none)
+    let data_dir = deckhand_core_client::paths::data_dir(env).map(|dir| dir.display().to_string()).unwrap_or_default();
     if let Some(app) = app.upgrade() {
         Desk { cx, window, app, queue: links.borrow().clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
     }
@@ -379,7 +381,7 @@ impl ScriptHost for Desk<'_> {
         }
         let watched = self.in_window(|window, cx| surfaces.update(cx, |s, cx| s.watch_terminal(tab, window, cx)));
         let terminal = watched.as_ref().and_then(|(t, _)| t.read(self.cx).terminal());
-        terminal.and_then(|t| t.plain_text().ok()).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()
+        terminal.and_then(|t| t.unwrapped_text().ok()).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()
     }
 
     fn drawn_texts(&mut self) -> Vec<String> {
@@ -521,7 +523,7 @@ impl ScriptHost for Desk<'_> {
                 if holds { Ok(format!("{id} {want}")) } else { Err(format!("{id} is not {want}")) }
             }),
             ("assert_focused", [path]) => self.focused(path),
-            _ => return self.pane_check(verb, rest),
+            _ => return self.pane_check(verb, rest).or_else(|| self.mark_check(verb, rest)),
         })
     }
 }

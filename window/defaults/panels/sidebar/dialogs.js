@@ -58,9 +58,11 @@ export class Prompt {
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok, needs_confirmation } = await send(request);
+      // (what another machine refuses, this Mac's core says itself: `route_toast`, src/core/machine_route.odin)
+      const { ok, needs_confirmation, error } = await (request.machine ? command : send)(request);
       if (this.question !== question) return; // it was left, and may ask for something else by now
       this.sending = false;
+      if (request.machine && !ok && !needs_confirmation) this.problem = error || "Deckhand could not do that";
       if (ok || needs_confirmation) this.modal.commit();
       if (ok) question.then?.();
       cx.notify();

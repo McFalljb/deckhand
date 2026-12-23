@@ -67,6 +67,11 @@ pub struct DialError {
     pub why: String,
     /// it waited its whole start wait and no core said its hello (a reconnect's one final failure)
     pub timed_out: bool,
+    /// nothing but the time was against it: a core may still come up. `runs`: one does, or this window launched it
+    pub slow: bool,
+    pub runs: bool,
+    /// it was for the successor of a core that was handed over: that is never this window's to launch
+    pub handed_over: bool,
     /// a core from before the bundle id flip refused this window: its pid (the user is told which it is)
     pub refused_identity_pid: Option<i32>,
     /// the core is of a newer generation, and it was not said to hand it over
@@ -124,7 +129,11 @@ fn hello(d: &Dial<'_>, mut s: UnixStream, token: &str) -> Result<Link, DialError
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let nl = loop {
-        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| DialError::new("the background core did not answer the hello"))?;
+        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| DialError {
+            slow: true,
+            runs: true,
+            ..DialError::new("the background core did not answer the hello")
+        })?;
         s.set_read_timeout(Some(left)).map_err(|_| closed())?;
         let n = match s.read(&mut chunk) {
             Ok(0) => return Err(closed()),
@@ -233,10 +242,12 @@ impl<'a> Dial<'a> {
             }
             if Instant::now() >= deadline {
                 let mut why = if self.launch.is_some() { "Deckhand's background core did not start within 15 s" } else { "Deckhand's new background core did not start within 15 s" }.to_string();
+                // (each launch after the first is refused while that core is not on core.sock yet: instance_message, src/core/instance.odin)
+                let slow = refused.as_ref().is_none_or(|r| r.contains("deckhand-core-serve") && r.contains("holds core.lock"));
                 if let Some(r) = refused {
                     why = format!("{why}. It said: {}", r.trim_end_matches('.'));
                 }
-                return Err(DialError { timed_out: true, ..DialError::new(why) });
+                return Err(DialError { timed_out: true, slow, runs: self.launch.is_some(), ..DialError::new(why) });
             }
             std::thread::sleep(DIAL_POLL);
         }
@@ -277,6 +288,14 @@ pub fn handover_to(
         return keep_or_fail();
     }
     Ok(Some("current"))
+}
+
+/// The core that came after a handover, if this window can work with it.
+pub fn successor(link: Link) -> Result<Link, DialError> {
+    match core_skew_message(link.skew) {
+        Some(why) => Err(DialError { newer_generation: link.skew == Skew::CoreNewerGeneration, ..DialError::new(why) }),
+        None => Ok(link),
+    }
 }
 
 /// core_handover{to} on a link that is up (not subscribed yet), then the wait for the old core
@@ -335,9 +354,9 @@ pub fn connect(d: &mut Dial<'_>, decide: impl FnOnce(&Link) -> Result<Option<&'s
     // the successor is the old core's to start: this one redial never launches; the caller's
     // launch stays for later reconnects (a crash)
     let launch = d.launch.take();
-    let r = d.dial();
+    let r = d.dial().and_then(successor);
     d.launch = launch;
-    r
+    r.map_err(|e| DialError { handed_over: true, ..e })
 }
 
 /// At most RECONNECTS_MAX reconnects in any RECONNECTS_PER window that starts at the first one.
@@ -655,6 +674,46 @@ mod tests {
         assert_eq!(d.dial().err().unwrap().why, "Deckhand's new background core did not start within 15 s");
     }
 
+    // What time alone can still help: a core that listens and has no answer yet, and one on its way to its socket.
+    #[test]
+    fn a_core_that_only_takes_long_is_slow() {
+        let t = short_tmp();
+        write_token(t.path());
+        let silent = UnixListener::bind(t.path().join(CORE_SOCK)).unwrap();
+        let mut d = Dial::new(t.path(), "", None);
+        d.peer_check = any_peer;
+        d.other_login = never_other;
+        d.hello_wait = Duration::from_millis(50);
+        let e = d.dial().err().unwrap();
+        assert!(e.slow && e.runs && !e.timed_out, "{e:?}");
+        drop(silent);
+
+        // each launch after the first finds the lock taken, by the core of the first one or by another program
+        let locked = |by: &str| format!("Deckhand is already running (or pi-desk is using the same data): process 7 ({by}) holds core.lock. Quit it first.");
+        for (said, slow) in [
+            (String::new(), true),
+            (locked("/D/core/current/Deckhand Core.app/Contents/MacOS/deckhand-core-serve"), true),
+            (locked("/Applications/Deckhand.app/Contents/MacOS/Deckhand"), false),
+            ("An older Deckhand is running with the same data. Quit it first.".into(), false),
+        ] {
+            let t = short_tmp();
+            let mut launch = || {
+                if !said.is_empty() {
+                    std::fs::write(t.path().join(CORE_REFUSED_FILE), &said).unwrap();
+                }
+                Ok(())
+            };
+            let mut d = Dial::new(t.path(), "", Some(&mut launch));
+            d.start_wait = Duration::from_millis(100);
+            let e = d.dial().err().unwrap();
+            assert_eq!((e.slow, e.runs, e.timed_out), (slow, true, true), "{e:?}");
+        }
+        let mut d = Dial::new(t.path(), "", None);
+        d.start_wait = Duration::from_millis(50);
+        let e = d.dial().err().unwrap();
+        assert!(e.slow && !e.runs, "whether another starts it is the supervisor's to say: {e:?}");
+    }
+
     #[test]
     fn handover_decisions() {
         let bundled = Path::new("/B/deckhand-core-serve");
@@ -675,13 +734,12 @@ mod tests {
         assert_eq!(handover_to(Skew::CoreNewerGeneration, false, Some(bundled), false, yes, ok_install), Ok(Some("current")));
     }
 
-    #[test]
-    fn connect_hands_an_older_core_over_and_dials_its_successor() {
-        let t = short_tmp();
-        write_token(t.path());
-        let run = t.path().to_path_buf();
+    /// A core that takes its handover and goes; `comes`: what its successor says, if one is there then.
+    fn core_handed_over(run: &Path, comes: Option<&'static str>) -> std::thread::JoinHandle<String> {
+        write_token(run);
+        let at = run.to_path_buf();
         let older = r#"{"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.3.0"}}}"#;
-        let old = fake_core(t.path(), older, move |s| {
+        fake_core(run, older, move |s| {
             // takes core_handover{current}, says ok, starts its successor on a fresh core.sock, goes
             let mut stream = deckhand_wire::Stream::default();
             let mut r = s.try_clone().unwrap();
@@ -698,10 +756,32 @@ mod tests {
             deckhand_wire::frame::encode(&mut reply, JSON_CHANNEL, Kind::Data, br#"{"type":"result","id":"handover","result":{"ok":true}}"#);
             let mut w: &UnixStream = s;
             w.write_all(&reply).unwrap();
-            std::fs::remove_file(run.join(CORE_SOCK)).unwrap();
-            fake_core(&run, READY, |_| {});
+            std::fs::remove_file(at.join(CORE_SOCK)).unwrap();
+            if let Some(reply) = comes {
+                fake_core(&at, reply, |_| {});
+            }
             s.shutdown(std::net::Shutdown::Both).unwrap(); // the old core goes
-        });
+        })
+    }
+
+    const OLDER_TO_CURRENT: fn(&Link) -> Result<Option<&'static str>, String> = |l| handover_to(l.skew, false, Some(Path::new("/b")), false, &mut |_| false, &mut |_| Ok(PathBuf::new()));
+
+    #[test]
+    fn a_successor_that_is_slow_is_known_as_one() {
+        let t = short_tmp();
+        let old = core_handed_over(t.path(), None);
+        let mut launch = || panic!("the successor is not this window's to launch");
+        let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
+        (d.peer_check, d.other_login, d.start_wait) = (any_peer, never_other, Duration::from_millis(100));
+        let e = connect(&mut d, OLDER_TO_CURRENT, Duration::from_secs(60)).err().unwrap();
+        assert!(e.handed_over && e.slow && !e.runs, "{e:?}");
+        old.join().unwrap();
+    }
+
+    #[test]
+    fn connect_hands_an_older_core_over_and_dials_its_successor() {
+        let t = short_tmp();
+        let old = core_handed_over(t.path(), Some(READY));
         let mut launched = 0;
         let mut launch = || {
             launched += 1;
@@ -710,7 +790,7 @@ mod tests {
         let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
         d.peer_check = any_peer;
         d.other_login = never_other;
-        let link = connect(&mut d, |l| handover_to(l.skew, false, Some(Path::new("/b")), false, &mut |_| false, &mut |_| Ok(PathBuf::new())), Duration::from_secs(60)).unwrap();
+        let link = connect(&mut d, OLDER_TO_CURRENT, Duration::from_secs(60)).unwrap();
         assert_eq!(link.hello.version, "0.4.0", "the successor's link");
         old.join().unwrap();
         // the successor redial launched nothing, but the caller's launch stays: a later crash
@@ -722,6 +802,37 @@ mod tests {
         assert!(d.dial().err().unwrap().timed_out);
         drop(d);
         assert_eq!(launched, 1, "only the reconnect after the crash launched");
+    }
+
+    // After a handover the old core may have come back in place of its successor: this window cannot work with every one.
+    #[test]
+    fn a_core_this_window_cannot_work_with_is_no_successor() {
+        for (reply, skew) in [
+            (READY, Skew::Ok),
+            (r#"{"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.3.0"}}}"#, Skew::CoreOlder),
+            (r#"{"result":{"ok":true,"data":{"framed":true,"generation":0,"version":"0.3.0"}}}"#, Skew::CoreOlderGeneration),
+            (r#"{"result":{"ok":true,"data":{"framed":true,"generation":99,"version":"9.0.0"}}}"#, Skew::CoreNewerGeneration),
+        ] {
+            let t = short_tmp();
+            write_token(t.path());
+            let core = fake_core(t.path(), reply, |_| {});
+            let mut d = Dial::new(t.path(), "0.4.0", None);
+            (d.peer_check, d.other_login) = (any_peer, never_other);
+            let link = d.dial().unwrap();
+            assert_eq!(link.skew, skew);
+            let said = successor(link).err().map(|e| (e.why, e.slow, e.newer_generation));
+            assert_eq!(said, core_skew_message(skew).map(|why| (why.into(), false, skew == Skew::CoreNewerGeneration)));
+            core.join().unwrap();
+
+            // also at the first dial after the handover
+            let t = short_tmp();
+            let old = core_handed_over(t.path(), Some(reply));
+            let mut d = Dial::new(t.path(), "0.4.0", None);
+            (d.peer_check, d.other_login) = (any_peer, never_other);
+            let said = connect(&mut d, OLDER_TO_CURRENT, Duration::from_secs(60)).map(|_| ()).map_err(|e| (e.why, e.slow, e.handed_over));
+            assert_eq!(said, core_skew_message(skew).map_or(Ok(()), |why| Err((why.into(), false, true))));
+            old.join().unwrap();
+        }
     }
 
     #[test]

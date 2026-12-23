@@ -163,9 +163,9 @@ const DECKHAND = {
   },
 };
 
-const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { starts }] = await load(
+const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
-  "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js",
+  "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
 );
 
 // ---- looking at a panel ----
@@ -539,7 +539,7 @@ describe("the rail, while the column is shut", () => {
 
   test("goes to each of them", () => {
     for (const label of tips()) click(label);
-    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "ask_agent", "show_projects", "notifications", "settings"], true]);
+    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "toggle_agent", "show_projects", "notifications", "settings"], true]);
     expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
     // over the window: the column stays shut
     expect([store.getState().ui, sent]).toEqual([{ fleet_open: true }, []]);
@@ -553,10 +553,17 @@ describe("the header", () => {
     change((v) => (v.attention.inbox_pending = 120));
     expect(["4", "99+"].filter((n) => named("Badge", n).length === 0)).toEqual([]);
     for (const id of ["bell", "hide-bridge", "atlas", "search-open"]) press(id);
-    expect([ran, panel.searchModal.is_open(), panel.search.focused]).toEqual([["notifications", "toggle_left", "ask_agent"], true, true]);
+    expect([ran, panel.searchModal.is_open(), panel.search.focused]).toEqual([["notifications", "toggle_left", "toggle_agent"], true, true]);
     expect(last(button("atlas"), "selected")).toBe(false);
     change((v) => ((v.desk.home_open = true), (v.sessions.agent_name = "Skipper")));
     expect([last(button("atlas"), "selected"), last(button("atlas"), "label")]).toEqual([true, "Skipper"]);
+    click("Skipper: 120 for you");
+    expect(ran.at(-1)).toBe("atlas_tab_inbox");
+    // Atlas is a pi: without one there is no way to it here
+    change((v) => (v.settings.harnesses = [{ id: "pi", installed: false }]));
+    expect(button("atlas")).toBeUndefined();
+    change((v) => (v.desk.left_open = false));
+    expect(rows()).not.toContain("Skipper, 120 for you");
   });
 
   test("has Skipper in full colour beside the name, not an icon in one ink", () => {
@@ -1120,6 +1127,14 @@ describe("other machines", () => {
     submit();
     await settled();
     expect(lastSent()).toEqual({ type: "add_project", cwd: "~/work", machine: 8 });
+    // refused there: this Mac's core has a toast for it (`route_toast`), so there is none of the panel's
+    press("folder-machine-8");
+    answers.add_project = { ok: false, error: "no such folder" };
+    panel.prompt.field.set_value("/gone");
+    submit();
+    await settled();
+    expect([toasts, texts().includes("no such folder")]).toEqual([[], true]);
+    panel.prompt.modal.close();
     expect(button("prompt-browse")).toBeUndefined(); // the chooser is this Mac's
     change((v) => v.workspaces.items.push({ id: 20, name: "far", cwd: "/far", machine: 8 }));
     expect([texts().includes("Nothing open"), button("folder-machine-8")]).toEqual([true, undefined]);
@@ -1355,6 +1370,17 @@ describe("the pages at the bottom", () => {
     // another machine says what it has itself, and starts no Copilot; the folder is the one that was listed
     change((v) => (v.workspaces.machines = [{ no: 8, harnesses: { pi: true, claude: false, codex: true, agy: false } }]));
     expect(agents({ id: 6, machine: 8, launch_revision: "r" })).toEqual([["pi", { type: "new_chat", project_id: 6, launch_revision: "r" }], ["codex", { type: "new_claude_session", project_id: 6, launch_revision: "r", harness: "codex" }]]);
+  });
+
+  test("a new session in a project of another machine starts there, from its button, its menu and New…", async () => {
+    const far = { id: 6, name: "far", cwd: "/far", machine: 8, launch_revision: "r" };
+    change((v) => ((v.workspaces.items = [...v.workspaces.items, far]), (v.workspaces.selected = 6)));
+    for (const start of [() => startIn(far), newSession]) {
+      sent = [];
+      await start();
+      await settled();
+      expect([sent, store.getState().ui.new_menu_open]).toEqual([[{ type: "new_chat", project_id: 6, launch_revision: "r" }], undefined]);
+    }
   });
 
   test("Projects and Chats open over the window, and the sessions stay listed", () => {

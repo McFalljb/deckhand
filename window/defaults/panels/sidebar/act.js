@@ -56,8 +56,15 @@ export async function lookAt(cx, project, told) {
   }
 }
 
-/** Shows the form for a new session on a project: it opens on the one that is selected. */
+/** What binds a session on another machine to its folder as it is listed now. */
+export const placement = ({ id, launch_revision }) => ({ project_id: id, ...(launch_revision && { launch_revision }) });
+
+/**
+ * Shows the form for a new session on a project: it opens on the one that is selected. The form has this Mac's
+ * alone: on another machine pi starts, as from the Projects dialog.
+ */
 export async function startIn(project) {
+  if (project.machine) return void (await send({ type: "new_chat", ...placement(project) }));
   const { ok } = await send({ type: "select_project", project_id: project.id });
   if (ok) setUi({ new_menu_open: true });
 }

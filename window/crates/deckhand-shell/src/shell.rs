@@ -865,14 +865,13 @@ impl Shell {
     }
 
     /// Whether a page (Jobs, Mods, Atlas, Services) is over the work: what opens each, as their `isOpen` in
-    /// `window/defaults/panels` have it. Atlas's chat is no page: it is Home's tab, on screen.
+    /// `window/defaults/panels` have it. Atlas's chat is no page: it is Home's tab, on screen while Home is.
     pub fn canvas_page_open(&self) -> bool {
         let (widget, target) = (self.text("navigation.focus_widget"), self.text("navigation.focus_target"));
         let chat = widget == "atlas:chat" || widget == "atlas" && target == "chat";
         !chat && ["jobs", "services", "atlas"].iter().any(|page| widget.starts_with(page))
             || ["ui.jobs_open", "ui.mods_open", "ui.atlas_open"].into_iter().any(|path| self.is_on(path))
             || ["jobs", "all_jobs", "services", "mods"].contains(&self.text("navigation.left_tab").as_str())
-            || self.is_on("atlas.open") && !chat && !self.is_on("ui.atlas_aside")
     }
 
     /// Whether something of the panels' own is over the tabs: a page, or Settings, Fleet or Usage.
@@ -921,7 +920,7 @@ impl Shell {
             && !self.canvas_page_open()
             && (self.look("sessions.current").and_then(|id| id.as_u64()).is_some_and(|id| id > 0)
                 || ["desk.workspace", "files.workspace"].into_iter().any(|path| !self.text(path).is_empty())
-                || self.is_on("atlas.open") && self.is_on("ui.atlas_aside"))
+                || self.is_on("atlas.open"))
     }
 
     /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].

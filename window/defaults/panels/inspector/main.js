@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
-import { command, run, toast, watch } from "deckhand";
+import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
@@ -40,9 +40,18 @@ export default class Inspector extends View {
     this.drafts = new Map();
     this.sending = false;
     this.answer = new Answer(this);
+    this.wanted = watch((s) => s.ui.answer_open === true);
     this.details = OverlayState.new("modal");
     /** The worker or the shell whose details are open, by its key. */
     this.inspected = "";
+  }
+
+  /** The palette's "Answer open action item": all of the first question that waits. After a draw, which changes nothing. */
+  answerFirst() {
+    setUi({ answer_open: null });
+    const agent = this.agents.value.find((one) => one.action_items?.some((item) => item.status === "open"));
+    if (!agent || !this.mayAnswer.value) return toast("No question is open here", "info");
+    this.answer.open(this.cx, agent, agent.action_items.find((item) => item.status === "open"));
   }
 
   // ---- what its sections share ----
@@ -147,6 +156,7 @@ export default class Inspector extends View {
   }
 
   render(cx) {
+    if (this.wanted.value) Promise.resolve().then(() => this.wanted.value && this.answerFirst());
     const panel = Panel.new()
       .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))

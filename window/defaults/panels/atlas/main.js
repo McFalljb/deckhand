@@ -41,8 +41,6 @@ export default class Atlas extends View {
     this.cx = cx;
     this.tab = "inbox"; // the one that was asked for last
     this.on = ""; // the one that is shown, "" while this is closed
-    this.aside = false; // Home stays on screen without this page over it, until it is left
-    this.told = store.getState().ui.atlas_aside === true; // what the window was told last of that
     this.was = {}; // what `follow` read last
     this.claimed = []; // the focuses this page asked for itself, until the core tells of them
 
@@ -66,20 +64,8 @@ export default class Atlas extends View {
     this.follow();
   }
 
-  /**
-   * Reads from the state whether it shows, and which tab, and tells the window when Home is on screen
-   * without this page over it: `ui.atlas_aside`, which `Shell::page_open` reads.
-   */
+  /** Reads from the state whether it shows, and which tab. Home by itself is Atlas's chat, which is no page of this. */
   follow() {
-    this.read();
-    const aside = this.aside && !this.on;
-    // by what this said last, not by what is there: with another of this over the store, as after a reload, each would undo the other's for ever
-    if (aside === this.told) return;
-    this.told = aside;
-    setUi({ atlas_aside: aside });
-  }
-
-  read() {
     const state = store.getState();
     const { was } = this;
     const now = {
@@ -94,12 +80,13 @@ export default class Atlas extends View {
       tab: String(state.ui.atlas_tab),
     };
     this.was = now;
-    if (was.home && !now.home) this.aside = false;
 
-    if (now.home && was.home && now.front !== was.front) {
-      if (now.front) Object.assign(this, { tab: now.front, aside: false });
-      else if (!this.aside) return this.chat(false); // from a page's tab to another of Atlas's own
+    if (now.home && now.front !== was.front) {
+      if (now.front) return this.pick(now.front);
+      if (was.home && (now.asked || now.wants)) return this.chat(false); // from a page's tab to another of Atlas's own
     }
+    // Atlas's session, whatever page was over the work: the tab in front there (⌘J has the chat's own come there), or the chat for one that is a page
+    if (now.home && was.home === false && !now.wants && (now.asked || now.front)) return this.chat(now.front !== "");
 
     const mine = now.focus === was.focus ? -1 : this.claimed.lastIndexOf(now.focus);
     if (mine >= 0) this.claimed.splice(0, mine + 1);
@@ -114,7 +101,7 @@ export default class Atlas extends View {
     const leftHome = was.home && !now.home && was.asked && !now.wants;
     if (otherTab || otherSession || leftHome) return this.away();
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
-    this.show(now.asked || now.wants || (now.home && !this.aside) ? this.tab : "");
+    this.show(now.asked || now.wants ? this.tab : "");
   }
 
   show(tab) {
@@ -141,7 +128,7 @@ export default class Atlas extends View {
     });
   }
 
-  /** A form of a page closed: what was asked for meanwhile can show. */
+  /** What was asked for meanwhile can show: a form of a page closed, or a page. */
   settled(cx) {
     this.follow();
     cx.notify();
@@ -174,7 +161,7 @@ export default class Atlas extends View {
   /** Closes it for something else, and leaves Home as it is. */
   away() {
     this.close(false);
-    this.step(store.getState().atlas.open === true);
+    this.settled(this.cx);
   }
 
   /** Goes on to something else: a session, Settings, a page of the browser. */
@@ -185,23 +172,17 @@ export default class Atlas extends View {
 
   /** Atlas's chat: Home's session, in the work area. `front`: the chat's own tab too, not the one that is there. */
   chat(front = true) {
+    const before = this.on;
     this.close(false);
-    this.step(true);
+    this.settled(this.cx);
     ask(this.cx, { type: "set_home", open: true }, undefined, (why) => {
-      this.step(false);
+      if (before) this.pick(before);
       this.refused(why);
     });
     const state = store.getState();
     const { tab } = state.atlas;
     const active = activeOf(state);
     if (front && tab && active && active !== tab) ask(this.cx, { type: "focus_tab", tab_id: tab });
-  }
-
-  /** Whether Home may be on screen without this page over it. */
-  step(aside) {
-    this.aside = aside;
-    this.follow();
-    this.cx.notify();
   }
 
   // ---- drawing ----

@@ -15,17 +15,17 @@ key enter
 waitfor MARK=probe-1 10000
 assert_screen LE TOOL OK
 shot login-path/merged
-# Refresh shell environment from Quick switch: the shell is asked again (probe-2)
+# Refresh shell environment from the palette: the shell is asked again (probe-2)
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused input-state
 type Refresh shell environment
 eventually
-assert_palette 0 action:refresh_shell_env
-hovernode results/action:refresh_shell_env
+assert_drawn Asks your login shell again
 shot login-path/refresh-row
-clicknode results/action:refresh_shell_env
-wait 1500
+key enter
+eventually
+assert_toast Shell environment refreshed
 shot login-path/refreshed
 # a new shell tab gets the new answer
 command {"type":"new_shell_tab","session":$session}

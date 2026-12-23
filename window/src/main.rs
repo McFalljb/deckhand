@@ -22,6 +22,7 @@ mod os;
 #[path = "../crates/tests/program.rs"]
 mod program;
 mod protected;
+mod rename;
 mod replace;
 #[cfg(all(feature = "test-hooks", unix))]
 mod script_host;

@@ -80,7 +80,7 @@ fn changes(a: &[&str], b: &[&str], steps: usize) -> Changes {
     let mut all: Changes = Vec::new();
     let (mut old, mut new) = (0, 0);
     // (by the lengths alone: the empty side of an op may be given a place that is not its own)
-    for op in (Look { left: steps, exact: true }).diff(a, b) {
+    for op in (Look { left: steps, exact: true }).lines(a, b) {
         let (from, to) = ((old, new), (old + op.old_range().len(), new + op.new_range().len()));
         (old, new) = to;
         match all.last_mut() {

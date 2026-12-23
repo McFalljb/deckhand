@@ -1534,6 +1534,74 @@ describe("Jobs", () => {
     expect(isClosed()).toBe(true);
   });
 
+  // It asks before it closes, and lets the core quit or not: what it goes by is told by the form alone.
+  test("the window knows of a form that is open, and whether something would be lost with it", async () => {
+    const { form, path } = await editable();
+    const told = () => store.getState().ui.job_form ?? null;
+    expect(told()).toBe(null);
+    await press("job-edit");
+    expect(told()).toBe("edit");
+    form.steps[0].text.set_value("Two");
+    await settle();
+    expect(told()).toBe("edit unsaved");
+    slice("navigation", { left_tab: "sessions" });
+    setUi({ jobs_open: false });
+    await settle();
+    expect(told()).toBe("edit unsaved"); // its page is closed, and it is kept
+    setUi({ jobs_open: true });
+    const answer = hold("job_save");
+    await press("job-form-save");
+    form.steps[0].text.set_value("One"); // (as it was: what becomes of the save is not known yet)
+    await settle();
+    expect(told()).toBe("edit unsaved");
+    form.steps[0].text.set_value("Two");
+    await answer(0, { path });
+    await settle();
+    expect(told()).toBe(null);
+
+    await press("jobs-new");
+    expect(told()).toBe("new");
+    form.name.set_value("Half a job");
+    await settle();
+    expect(told()).toBe("new unsaved");
+    form.name.set_value("");
+    await settle();
+    expect(told()).toBe("new");
+    await cancel(form.overlay);
+    expect(told()).toBe(null);
+  });
+
+  test("the core's job_sheet: a new job of whom it says, the edit of one, and the end of either after its own question", async () => {
+    const { form } = await editable();
+    let n = 0;
+    const sheet = async (ask: any) => (setUi({ job_sheet: { job: "", owner: "", ...ask, n: ++n } }), settle());
+    for (const [owner, has] of [["atlas", "atlas"], ["~/work/deckhand", "~/work/deckhand"], ["none", "none"]]) {
+      await sheet({ open: true, owner });
+      expect([form.overlay.shown, form.owner.value()]).toEqual([true, has]);
+      const closed = last(named("FormModal", form.overlay)[0], "on_close");
+      await sheet({ open: false });
+      expect(form.overlay.shown).toBe(false);
+      closed(false, cx); // (as the kit does then)
+      await settle();
+    }
+    await sheet({ open: true, job: "a1" });
+    expect([form.editing, panel.chosen]).toEqual(["0:a1", "0:a1"]);
+    form.steps[0].text.set_value("Two");
+    // a draft is in the way, also while its page is closed
+    setUi({ jobs_open: false });
+    slice("navigation", { left_tab: "sessions" });
+    await sheet({ open: false });
+    await discard(false);
+    expect([form.editing, form.steps[0].text.value()]).toEqual(["0:a1", "Two"]);
+    await sheet({ open: false });
+    await discard(true);
+    expect(form.editing).toBe("");
+    // what was asked before is not asked again by a change of something else
+    slice("jobs", { unread: 0 });
+    await settle();
+    expect(form.is_open()).toBe(false);
+  });
+
   test("the core's own way to a new job opens the form once", async () => {
     await open(Jobs, {}, { navigation: { focus_widget: "jobs", focus_target: "new", left_tab: "jobs" } });
     expect(panel.form.overlay.shown).toBe(true);

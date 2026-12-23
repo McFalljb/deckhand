@@ -111,7 +111,7 @@ impl Settings {
             AgentRole::Job => {
                 let mut capabilities = everything();
                 capabilities.insert(Capability::Services, Decision::Deny);
-                RolePolicy { control: Control::Workspace, reach: Reach::PairedMachines, capabilities, acts: acts(Who::Control) }
+                RolePolicy { control: Control::Workspace, reach: Reach::AllLocal, capabilities, acts: acts(Who::Control) }
             }
         };
         let roles = AgentRole::ALL.iter().map(|it| (*it, role(*it))).collect();

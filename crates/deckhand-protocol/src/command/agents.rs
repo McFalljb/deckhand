@@ -8,7 +8,7 @@ use crate::{
     caller::Placement,
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MachineId, MailId, PluginId, ProjectId, SessionId, TabId},
     macros::{args, choice, union, wire},
-    policy::AgentRights,
+    policy::Bounds,
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
 };
 
@@ -18,7 +18,7 @@ args! {
     pub struct AgentStart {
         harness: HarnessId, place: AgentPlace
         ; key: Line, title: Line, prompt: Text, profile: Line, model: Line, thinking: Line, account: AccountName, folder: FileArg,
-          flags: Vec<String>, rights: AgentRights, placement: Placement, required_tools: Vec<Line>, launch_revision: Line,
+          flags: Vec<String>, rights: Bounds, placement: Placement, required_tools: Vec<Line>, launch_revision: Line,
           use_default_for_now: bool, size: StartSize
     }
     /// A subagent of the caller.

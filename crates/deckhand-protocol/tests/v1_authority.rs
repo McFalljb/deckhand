@@ -1,5 +1,6 @@
-//! What v1 let each caller do, against what v2 lets them: `tests/authority/matrix.golden` is v1's own list of every
-//! command and caller. Each difference is named here with its reason, so none comes about by itself.
+//! What v1 let each caller do, against what v2 lets them. `tests/authority/matrix.golden` is v1's own list of every
+//! command and caller, `v1/confirms.txt` says which of them asked, and `v1/refuses.txt` what the handlers refused
+//! after that. Each difference is named here with its reason, so none comes about by itself.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,20 +32,86 @@ enum Who1 {
     Browser,
     Elsewhere,
     Atlas,
-    /// Atlas, about something on another machine.
+    /// Atlas, as the machine sees it that another one's Atlas asks.
     AtlasAway,
     Job,
-    JobAway,
     Tab,
-    TabAway,
     Script,
-    ScriptAway,
     Content,
     Plugin,
-    PluginAway,
 }
 use Who1::*;
-const EVERYBODY: [Who1; 14] = [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, JobAway, Tab, TabAway, Script, ScriptAway, Content, Plugin, PluginAway];
+const EVERYBODY: [Who1; 9] = [Here, Browser, Elsewhere, Atlas, Job, Tab, Script, Content, Plugin];
+
+/// What a line of `refuses.txt` says when all of `when` is so.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rule {
+    Refuses,
+    Asks,
+    Class(Class),
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum When {
+    Beyond(Reach),
+    Foreign,
+    TakenOver,
+    Muted,
+    OtherAccount,
+    ToAtlas(bool),
+    Guarded,
+    Window,
+    Wide,
+    Strict,
+    StrictMemory,
+    StrictSkills,
+    SkillsBelowFree,
+}
+impl When {
+    fn read(word: &str) -> Option<Self> {
+        if let Some(reach) = word.strip_prefix("beyond ") {
+            return Some(Self::Beyond(serde_json::from_value(serde_json::json!(reach)).unwrap()));
+        }
+        Some(match word {
+            "always" => return None,
+            "foreign" => Self::Foreign,
+            "taken_over" => Self::TakenOver,
+            "muted" => Self::Muted,
+            "other_account" => Self::OtherAccount,
+            "atlas" => Self::ToAtlas(true),
+            "not atlas" => Self::ToAtlas(false),
+            "guarded" => Self::Guarded,
+            "window" => Self::Window,
+            "wide" => Self::Wide,
+            "level=strict" => Self::Strict,
+            "memory=strict" => Self::StrictMemory,
+            "skills=strict" => Self::StrictSkills,
+            "skills<free" => Self::SkillsBelowFree,
+            _ => panic!("{word}"),
+        })
+    }
+    fn so(&self, at: Reach, is: &Is, settings: &Settings) -> bool {
+        match self {
+            Self::Beyond(reach) => at > *reach,
+            Self::Foreign => matches!(is, Is::Thing { started: false, .. } | Is::Agent { started: false, .. }),
+            Self::TakenOver => matches!(is, Is::Thing { taken_over: true, .. } | Is::Agent { taken_over: true, .. }),
+            Self::Muted => matches!(is, Is::Agent { muted: true, .. }),
+            Self::OtherAccount => matches!(is, Is::Agent { other_account: true, .. }),
+            Self::ToAtlas(yes) => matches!(is, Is::Agent { atlas: true, .. }) == *yes,
+            Self::Guarded => matches!(is, Is::Setting { guarded: true, .. }),
+            Self::Window => matches!(is, Is::Setting { window: true, .. }),
+            Self::Wide => matches!(is, Is::Extent { wide: true }),
+            Self::Strict => settings.level == Level::Strict,
+            Self::StrictMemory => settings.atlas_memory == Level::Strict,
+            Self::StrictSkills => settings.atlas_skills == Level::Strict,
+            Self::SkillsBelowFree => settings.atlas_skills < Level::Free,
+        }
+    }
+}
+struct Handler {
+    who: Vec<Who1>,
+    rule: Rule,
+    when: Vec<When>,
+}
 
 struct V1 {
     may: BTreeMap<String, BTreeSet<Who1>>,
@@ -53,6 +120,52 @@ struct V1 {
     of: BTreeMap<CommandName, Vec<String>>,
     /// The capability a plugin needed. None: any would do.
     plugin: BTreeMap<String, Option<PluginCapability>>,
+    /// What each command's handler does by itself, and `*` for all of them.
+    handlers: BTreeMap<String, Vec<Handler>>,
+}
+
+/// `refuses.txt`, and the commands whose lines say how far a tab's agent went.
+fn handlers() -> (BTreeMap<String, Vec<Handler>>, BTreeSet<String>) {
+    let (mut all, mut of_tabs): (BTreeMap<String, Vec<Handler>>, _) = (BTreeMap::new(), BTreeSet::new());
+    for line in read("tests/v1/refuses.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let parts: Vec<&str> = line.split(" | ").collect();
+        assert!(parts[4].contains(".odin:"), "{line}");
+        let who = parts[1].split(' ').flat_map(|word| match word {
+            "others" => vec![Atlas, AtlasAway, Job, Tab, Script, Plugin],
+            "everyone" => vec![Here, Browser, Elsewhere, Atlas, AtlasAway, Job, Tab, Script, Plugin],
+            "here" => vec![Here],
+            "browser" => vec![Browser],
+            "elsewhere" => vec![Elsewhere],
+            "atlas" => vec![Atlas],
+            "atlas_away" => vec![AtlasAway],
+            "job" => vec![Job],
+            "tab" => vec![Tab],
+            "script" => vec![Script],
+            "plugin" => vec![Plugin],
+            _ => panic!("{line}"),
+        });
+        let who: Vec<Who1> = who.collect();
+        let rule = match parts[0].split_once(' ') {
+            None if parts[0] == "refuses" => Rule::Refuses,
+            None if parts[0] == "asks" => Rule::Asks,
+            Some(("class", class)) => Rule::Class(serde_json::from_value(serde_json::json!(class)).unwrap()),
+            // What the table can't know. Whose it is now is written at the end.
+            _ => {
+                assert!(parts[0] == "holds" && parts[5].starts_with('W'), "{line}");
+                continue;
+            }
+        };
+        for command in parts[2].split(' ') {
+            if who == [Tab] || who.contains(&Tab) && parts[3] == "always" {
+                of_tabs.insert(command.to_string());
+            }
+            if parts[3] != "nothing" {
+                let when = parts[3].split(" & ").filter_map(When::read).collect();
+                all.entry(command.into()).or_default().push(Handler { who: who.clone(), rule, when });
+            }
+        }
+    }
+    (all, of_tabs)
 }
 
 fn v1() -> V1 {
@@ -96,8 +209,6 @@ fn v1() -> V1 {
             (Atlas, yes("ctl") || yes("atlas")),
             (AtlasAway, yes("ctlhub")),
             (Job, job),
-            // (a job's commands went out as Atlas's did)
-            (JobAway, job && yes("ctlhub")),
             (Tab, yes("panel") || yes("claude")),
             (Script, yes("script")),
             (Content, yes("app") || yes("host")),
@@ -113,7 +224,7 @@ fn v1() -> V1 {
     }
     // Asked of v1 with arguments, further down in the same file.
     for command in ["memory_search", "memory_sessions", "memory_query", "memory_describe"] {
-        may.insert(command.into(), [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, JobAway, Tab, Script].into());
+        may.insert(command.into(), [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, Tab, Script].into());
     }
     may.get_mut("memory_search").unwrap().insert(Plugin);
     plugin.insert("memory_search".into(), Some(PluginCapability::ReadState));
@@ -133,106 +244,102 @@ fn v1() -> V1 {
         named.for_each(|name| of.entry(name).or_default().push(id.clone()));
     }
     of.entry(CommandName::AgentDismissBanner).or_default().push("claude_status_dismiss".into());
-    V1 { may, class: class.collect(), of, plugin }
+    let (handlers, of_tabs) = handlers();
+    let silent: Vec<_> = may.iter().filter(|(command, may)| may.contains(&Tab) && !of_tabs.contains(*command) && !command.contains('{')).map(|(command, _)| command.as_str()).collect();
+    assert!(silent.is_empty(), "how far did a tab's agent get with these? {silent:?}");
+    let unknown: Vec<_> = handlers.keys().filter(|command| *command != "*" && !may.contains_key(*command)).collect();
+    assert!(unknown.is_empty(), "v1 has no such command: {unknown:?}");
+    V1 { may, class: class.collect(), of, plugin, handlers }
 }
 fn cells_of_plugin(line: &str) -> &str {
     line.split_whitespace().last().unwrap()
 }
 
-/// About the most ordinary thing of its kind.
-fn target(command: CommandName, at: Reach, started: bool) -> Target {
-    let is = match row(command).about {
-        About::Itself => Is::Itself,
-        About::Deckhand => Is::Deckhand,
-        About::Thing => Is::Thing { started, taken_over: false },
-        About::Shared => Is::Shared,
-        About::LibraryItem => Is::LibraryItem { granted: false },
-        About::Agent => Is::Agent { started, taken_over: false, muted: false, other_account: false, atlas: false },
-        About::NewAgent => Is::NewAgent { beside: true },
-        About::Job => Is::Job,
-        About::JobText => Is::JobText { beyond_author: false },
-        About::App => Is::App { listed: true },
-        About::Setting => Is::Setting { guarded: false, window: false },
-        About::Extent => Is::Extent { wide: false },
-    };
-    Target::new(at, is)
+/// Everything a command can be about, the most ordinary thing of its kind first. (A saved grant is left out: it
+/// answers what would be asked, as it did in v1.)
+fn all_facts(about: About) -> Vec<Is> {
+    let agent = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
+    match about {
+        About::Itself => vec![Is::Itself],
+        About::Deckhand => vec![Is::Deckhand],
+        About::Thing => [(false, false), (true, false), (true, true)].map(|(started, taken_over)| Is::Thing { started, taken_over }).into(),
+        About::Shared => vec![Is::Shared],
+        About::LibraryItem => vec![Is::LibraryItem { granted: false }],
+        About::Agent => vec![
+            agent,
+            Is::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false },
+            Is::Agent { started: true, taken_over: true, muted: false, other_account: false, atlas: false },
+            Is::Agent { started: false, taken_over: false, muted: true, other_account: false, atlas: false },
+            Is::Agent { started: false, taken_over: false, muted: false, other_account: true, atlas: false },
+            Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: true },
+        ],
+        About::NewAgent => [false, true].map(|beside| Is::NewAgent { beside }).into(),
+        About::Job => vec![Is::Job],
+        About::JobText => [false, true].map(|beyond_author| Is::JobText { beyond_author }).into(),
+        About::App => [true, false].map(|listed| Is::App { listed }).into(),
+        About::Setting => [(false, false), (true, false), (true, true)].map(|(guarded, window)| Is::Setting { guarded, window }).into(),
+        About::Extent => [false, true].map(|wide| Is::Extent { wide }).into(),
+    }
 }
 
 fn rights(policy: &Policy, role: AgentRole) -> AgentRights {
     policy.rights(role, Confinement::None, true).unwrap()
 }
 
-fn asks(who: Who1, policy: &Policy, command: CommandName, started: bool) -> Verdict {
-    let here = target(command, Reach::OwnSession, started);
-    let there = target(command, Reach::PairedMachines, started);
-    let agent = |role, target: &Target| decide(Asker::Agent(&rights(policy, role)), command, target);
+fn asks(who: Who1, policy: &Policy, agents: &[AgentRights; 3], command: CommandName, target: &Target) -> Verdict {
+    let agent = |role: AgentRole| decide(Asker::Agent(&agents[role as usize]), command, target);
     match who {
-        Here => decide(Asker::UserHere, command, &here),
-        Browser => decide(Asker::UserInBrowser, command, &here),
-        Elsewhere => decide(Asker::UserElsewhere, command, &here),
-        Atlas => agent(AgentRole::Atlas, &here),
-        AtlasAway => agent(AgentRole::Atlas, &there),
-        Job => agent(AgentRole::Job, &here),
-        JobAway => agent(AgentRole::Job, &there),
-        Tab => agent(AgentRole::TabAgent, &here),
-        TabAway => agent(AgentRole::TabAgent, &there),
-        Script => decide(Asker::Script(&policy.scripts), command, &here),
-        ScriptAway => decide(Asker::Script(&policy.scripts), command, &there),
-        PluginAway => decide(Asker::Plugin(PluginCapability::ALL), command, &there),
-        Content => decide(Asker::Content, command, &here),
-        Plugin => decide(Asker::Plugin(PluginCapability::ALL), command, &here),
+        Here => decide(Asker::UserHere, command, target),
+        Browser => decide(Asker::UserInBrowser, command, target),
+        Elsewhere => decide(Asker::UserElsewhere, command, target),
+        Atlas | AtlasAway => agent(AgentRole::Atlas),
+        Job => agent(AgentRole::Job),
+        Tab => agent(AgentRole::TabAgent),
+        Script => decide(Asker::Script(policy), command, target),
+        Content => decide(Asker::Content, command, target),
+        Plugin => decide(Asker::Plugin(PluginCapability::ALL), command, target),
     }
 }
 
-/// The most v1 let anybody do with this command: what its handlers decided on top of the matrix, too.
-fn before(v1: &V1, old: &str, who: Who1, settings: &Settings) -> Decision {
-    let user = matches!(who, Here | Browser | Elsewhere);
-    // machine_route.odin: on another machine only the user and what Deckhand itself started for them.
-    if matches!(who, TabAway | ScriptAway | PluginAway) {
-        return Decision::Deny;
-    }
+/// The most v1 let anybody do with this command.
+fn before(v1: &V1, old: &str, who: Who1, target: &Target, settings: &Settings) -> Decision {
+    let here = before_at(v1, old, who, target.at, &target.is, settings);
+    // Another machine's core looked at it once more, as at what came from a machine it is paired with.
+    let there = match who {
+        _ if target.at < Reach::PairedMachines => return here,
+        Here | Browser => Elsewhere,
+        Atlas => AtlasAway,
+        _ => return here,
+    };
+    here.min(before_at(v1, old, there, Reach::AllLocal, &target.is, settings))
+}
+
+fn before_at(v1: &V1, old: &str, who: Who1, at: Reach, is: &Is, settings: &Settings) -> Decision {
     if !v1.may.get(old).is_some_and(|may| may.contains(&who)) {
         return Decision::Deny;
     }
-    let unless_strict = |dial| if dial == Level::Strict { Decision::Deny } else { Decision::Allow };
-    let level = match old {
-        // customization.odin: customization_caller_may_mutate, customization_gate_or_queue
-        "skill_set_scope" | "skill_trust_assets" | "skills_trust_all" | "skill_adopt" | "skills_adopt_all" | "instructions_set" | "instructions_adopt" => match who {
-            Here => Decision::Allow,
-            Browser | Elsewhere | AtlasAway => Decision::Deny,
-            _ if settings.atlas_skills == Level::Free => Decision::Allow,
-            _ => Decision::Ask,
-        },
-        // worktrees.odin and dry_dock.odin: asked for in a browser, and agreed to at the window
-        "worktree_cleanup" | "dry_dock_create" | "dry_dock_add_resource" | "dry_dock_remove_resource" | "dry_dock_recipe_save" | "dry_dock_recipe_delete" if who == Browser => Decision::Ask,
-        _ if user => Decision::Allow,
-        "worktree_cleanup" if !matches!(who, Atlas) => Decision::Deny,
-        // harness_overlay.odin: apply_harness_overlay_set, apply_harness_overlay_remove
-        "harness_overlay_set" | "harness_overlay_remove" if who != Plugin => Decision::Deny,
-        // skills.odin and memory_tree.odin: a write on Strict
-        "skill_write" => unless_strict(settings.atlas_skills),
-        "memory_note" | "memory_write" | "remember" => unless_strict(settings.atlas_memory),
-        // peer_mail.odin: Awaiting_Approval
-        "peer_send" | "peer_ask" if settings.level == Level::Strict => Decision::Ask,
-        // claude_reload.odin and reload.odin: force_ask
-        "claude_restart_changed" => Decision::Ask,
-        "pi_reload_all" if matches!(who, Atlas | AtlasAway | Job | JobAway) => Decision::Ask,
-        _ => Decision::Allow,
-    };
-    // dead_tab.odin asks for these two, and the command table doesn't say so.
-    let class = if matches!(old, "pi_restart" | "claude_restart") { Some(Class::SessionRestart) } else { v1.class.get(old).copied() };
+    let (mut most, mut class) = (Decision::Allow, v1.class.get(old).copied());
+    for handler in ["*", old].iter().filter_map(|command| v1.handlers.get(*command)).flatten() {
+        if handler.who.contains(&who) && handler.when.iter().all(|when| when.so(at, is, settings)) {
+            match handler.rule {
+                Rule::Refuses => return Decision::Deny,
+                Rule::Asks => most = Decision::Ask,
+                Rule::Class(as_this) => class = Some(as_this),
+            }
+        }
+    }
     let mode = |who: Who, class: Class| if settings.confirm[who as usize][class as usize] == Mode::Ask { Decision::Ask } else { Decision::Allow };
     let asks = match (class, who) {
         (None, _) | (_, Here | Browser | Elsewhere) => Decision::Allow,
-        (Some(Class::Delete), Job | JobAway) => Decision::Deny,
-        (Some(class), Atlas | AtlasAway | Job | JobAway) => mode(Who::Control, class),
-        (Some(class), Tab | TabAway) => mode(Who::Panel, class),
-        (Some(class), Script | ScriptAway) => mode(Who::Script, class),
-        (Some(_), Plugin | PluginAway | Content) => Decision::Ask,
+        (Some(Class::Delete), Job) => Decision::Deny,
+        (Some(class), Atlas | AtlasAway | Job) => mode(Who::Control, class),
+        (Some(class), Tab) => mode(Who::Panel, class),
+        (Some(class), Script) => mode(Who::Script, class),
+        (Some(_), Plugin | Content) => Decision::Ask,
     };
     // Nobody is there to answer for a job.
-    match level.min(asks) {
-        Decision::Ask if matches!(who, Job | JobAway) => Decision::Deny,
+    match most.min(asks) {
+        Decision::Ask if who == Job => Decision::Deny,
         all => all,
     }
 }
@@ -245,134 +352,245 @@ fn now(verdict: &Verdict) -> Decision {
     }
 }
 
-/// Every setting v1 could have for these: all levels and dials, each with every table that is one mode all over
-/// (a command only ever looks at one cell of it), and each level's own table with every single cell changed.
+/// The settings v1 could have that make a difference here: every level with every dial for notes and skills, each with
+/// every table that is one mode all over (a command only ever looks at one cell of it); every level with every dial for
+/// plugins; and v1's first table with every single cell changed.
 fn all_settings() -> Vec<Settings> {
     let mut all = vec![];
-    for (level, mods) in pairs() {
-        for (atlas_memory, atlas_skills) in pairs() {
-            all.extend(Mode::ALL.iter().map(|mode| Settings { level, mods, atlas_memory, atlas_skills, confirm: [[*mode; Class::ALL.len()]; Who::ALL.len()] }));
-        }
-    }
     for level in Level::ALL {
-        let own = Settings::level(*level);
-        all.push(own.clone());
-        for (who, class) in Who::ALL.iter().flat_map(|who| Class::ALL.iter().map(move |class| (*who, *class))) {
-            for mode in Mode::ALL {
-                let mut changed = own.clone();
-                changed.confirm[who as usize][class as usize] = *mode;
-                all.push(changed);
-            }
+        for (atlas_memory, atlas_skills) in Level::ALL.iter().flat_map(|one| Level::ALL.iter().map(move |other| (*one, *other))) {
+            all.extend(Mode::ALL.iter().map(|mode| Settings { atlas_memory, atlas_skills, confirm: [[*mode; Class::ALL.len()]; Who::ALL.len()], ..Settings::level(*level) }));
+        }
+        all.extend(Level::ALL.iter().map(|mods| Settings { mods: *mods, ..Settings::level(*level) }));
+    }
+    let first = Settings::level(Level::Balanced);
+    for (who, class) in Who::ALL.iter().flat_map(|who| Class::ALL.iter().map(move |class| (*who, *class))) {
+        for mode in Mode::ALL.iter().filter(|mode| **mode != first.confirm[who as usize][class as usize]) {
+            let mut changed = first.clone();
+            changed.confirm[who as usize][class as usize] = *mode;
+            all.push(changed);
         }
     }
     all
 }
-fn pairs() -> Vec<(Level, Level)> {
-    Level::ALL.iter().flat_map(|one| Level::ALL.iter().map(move |other| (*one, *other))).collect()
-}
 
 /// Every difference, with its reason. `more`: v1 refused or asked. `less`: v1 allowed it, as it came. `part`: one
-/// command now does what several did, and v1 refused or asked for some of them. `new`: v1 had nothing like it.
-const NAMED: &[(&str, &[Who1], &str, &str)] = &[
+/// command now does what several did, and v1 refused or asked for some of them. `new`: v1 had nothing like it. The third
+/// column says about what and how far away, if it isn't everywhere (`place`); `@local` is all of this machine.
+const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     // ---- more, for others than the user
     (
         "more",
         &[Atlas, Job],
+        "@local",
         "agent.report panel.set panel.remove action_item.set comment.take",
         "§3.14 A, E: every agent reports for itself, whatever its harness. In v1 only a tab's bridge had a name of its own",
     ),
-    ("more", &[Job], "agent.list agent.reply agent.inbox agent.mail_cancel", "§3.14 C: a job's agent has an id, and so an inbox. The nine tools are for every agent"),
-    ("more", &[AtlasAway, JobAway], "agent.list", "§3.13: the reach PairedMachines covers other agents"),
-    ("more", &[Tab, Job], "memory.forget", "§3.16 A, C: an agent may remove notes of its own project"),
-    ("more", &[Tab], "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
-    ("more", &[Atlas, Job, Tab, Script, Plugin], "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
+    ("more", &[Job], "@local", "agent.list agent.reply agent.inbox agent.mail_cancel", "§3.14 C: a job's agent has an id, and so an inbox. The nine tools are for every agent"),
+    ("more", &[Atlas], "@paired_machines", "agent.list", "§3.13: the reach PairedMachines covers other agents"),
+    ("more", &[Tab], "foreign muted @own_session..linked_projects, atlas @local", "agent.status", "§3.14 C: of the agents it sees in agent.list, which said as much in v1 (peer_list)"),
+    ("more", &[Job, Tab], "@own_session..same_project", "memory.forget", "§3.16 A, C: an agent may remove notes of its own project"),
+    ("more", &[Tab], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
+    ("more", &[Atlas, Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
     // ---- more, for the user
-    ("more", &[Elsewhere], "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "§3.11, D10: from the window of a paired machine"),
-    ("more", &[Here, Browser, Elsewhere], "agent.list agent.dismiss_banner request.cancel", "the user reads and closes what is theirs"),
-    ("more", &[Here], "holder.restart", "§3.4: the user may end the holder; v1 did it when it had to"),
+    ("more", &[Elsewhere], "@local", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "§3.11, D10: from the window of a paired machine"),
+    ("more", &[Here], "@paired_machines", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "the same, as this window sees it"),
+    ("more", &[Browser], "", "memory.note skill.write", "§3.13: the settings are about agents. On Strict v1 refused whoever wasn't at the window"),
+    ("more", &[Elsewhere], "@local", "memory.note skill.write", "the same"),
+    ("more", &[Here], "@paired_machines", "memory.note skill.write", "the same"),
+    ("more", &[Here, Browser], "", "agent.list agent.dismiss_banner request.cancel", "the user reads and closes what is theirs"),
+    ("more", &[Elsewhere], "@local", "agent.list agent.dismiss_banner request.cancel", "the same"),
+    ("more", &[Here], "@local", "holder.restart", "§3.4: the user may end the holder; v1 did it when it had to"),
+    ("more", &[Here], "@local", "plugin.report_error", "§3.10 B: a panel's code runs in the window, and reports as it"),
     // ---- new
-    ("new", &[Here, Browser, Elsewhere, Atlas, Job, Tab, Script, Plugin], "request.outcome", "§3.4: what became of one's own request"),
-    ("new", &[Atlas, Job, Tab], "ask_user", "§3.14 C"),
-    ("new", &[Here, Atlas, Job, Tab], "memory.pin", "§3.16 B: asks, except on Free"),
-    ("new", &[Here, Browser, Elsewhere], "ask.answer confirm.accept doc.image", "the user's answers, and #633"),
+    ("new", &[Here, Browser], "", "request.outcome", "§3.4: what became of one's own request"),
+    ("new", &[Elsewhere, Atlas, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),
+    ("new", &[Atlas, Job, Tab], "@local", "ask_user", "§3.14 C"),
+    ("new", &[Here, Atlas], "@local", "memory.pin", "§3.16 B: asks, except on Free"),
+    ("new", &[Job, Tab], "@own_session..same_project", "memory.pin", "the same, and §3.16 C: for notes of its own project"),
+    ("new", &[Here, Browser], "", "ask.answer confirm.accept doc.image", "the user's answers, and #633"),
+    ("new", &[Elsewhere], "@local", "ask.answer confirm.accept doc.image", "the same"),
     // ---- one command for several
+    ("part", &[Tab], "@own_session..linked_projects", "agent.start", "§3.7: v1's pi_tab_open, which a tab's agent had, and new_chat, which it hadn't. What it starts gets at most its own rights"),
+    ("part", &[Plugin], "@local", "agent.start", "the same: new_chat, which plugins had, and pi_tab_open, which they hadn't"),
+    ("part", &[Here, Browser], "", "agent.send wait comment.add agent.held", "§3.7: the user had the one of v1's commands, and the other was an agent's mail or the core's own step"),
+    ("part", &[Elsewhere], "@local", "agent.send wait comment.add agent.held", "the same"),
+    ("part", &[Here], "@local", "agent.install agent.move", "§3.7: v1's install_agy, for every harness; and pi_handoff, whose second half was the other core's"),
+    ("part", &[Browser], "", "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
+    ("part", &[Elsewhere], "@local", "memory.note", "the same"),
+    ("part", &[Here], "@paired_machines", "memory.note", "the same"),
+    ("part", &[Here], "window @local, guarded, plain @paired_machines", "setting.set", "§3.7: v1 had a command for each setting. Notifications are set at the machine's own window"),
+    ("part", &[Browser], "guarded plain", "setting.set", "the same, and never notifications"),
+    ("part", &[Elsewhere], "guarded plain @local", "setting.set", "the same"),
+    ("part", &[Here], "guarded window @local", "agent.configure", "§3.7: the flags and the account, which v1's commands for the model didn't change"),
+    ("part", &[Elsewhere], "@local", "agent.restart file.reveal memory.search", "§3.7, §3.16 A: v1 let another machine do it by one of its commands, and not by the other"),
+    ("part", &[Here, Browser], "@paired_machines", "agent.restart memory.search", "the same, as this machine sees it"),
+    ("part", &[Here], "@paired_machines", "file.reveal", "the same"),
+    ("part", &[Tab], "started @own_session", "tab.close", "§3.7: app_close, for the app tabs it opened itself"),
+    ("part", &[Atlas], "started taken_over, atlas foreign @paired_machines", "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt. On Strict each asks"),
+    ("part", &[Job, Script, Plugin], "atlas foreign started taken_over @local", "agent.send", "the same"),
+    ("part", &[Tab], "foreign started taken_over @own_session..linked_projects, atlas @local", "agent.send", "the same"),
+    ("part", &[Job, Script, Plugin], "atlas foreign muted started taken_over @local", "wait", "§3.7: peer_wait and the waits for one's own agents"),
     (
         "part",
-        &[Tab, Plugin],
-        "agent.start",
-        "§3.7: v1's pi_tab_open, which a tab's agent had, and new_chat, which it hadn't. What it starts gets at most its own rights, and it can't start one farther than it reaches",
+        &[Job, Script, Plugin],
+        "atlas foreign muted started taken_over @local",
+        "agent.restart",
+        "§3.7: pi_restart, with restart_session and its likes, which only Atlas had. Each asks as pi_restart did",
     ),
-    // ---- the same, for the user
-    ("part", &[Here, Browser, Elsewhere], "agent.send wait comment.add agent.held", "§3.7: the user had the one of v1's commands, and the other was an agent's mail or the core's own step"),
-    ("part", &[Here], "agent.install", "§3.7: as v1's install_agy, for every harness"),
-    ("part", &[Browser, Elsewhere], "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
-    ("part", &[Browser, Elsewhere], "setting.set", "§3.7: v1's set_notifications and set_notify were the window's, and still are: `Setting { window }`"),
-    ("part", &[Elsewhere], "agent.restart file.reveal memory.search", "§3.7, §3.16 A: v1 let another machine do it by one of its commands, and not by the other"),
-    ("part", &[Tab], "tab.close", "§3.7: app_close, for the app tabs it opened itself. Others take more control"),
-    ("part", &[Atlas, AtlasAway, JobAway, Job, Tab, Script, Plugin], "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt. On Strict each asks"),
-    ("part", &[Job, Tab, Script, Plugin], "wait", "§3.7: peer_wait and the waits for one's own agents"),
-    ("part", &[AtlasAway, JobAway, Job, Script, Plugin], "agent.restart", "§3.7: pi_restart, with restart_session and its likes, which only Atlas had. Each asks as pi_restart did"),
-    ("part", &[Atlas], "agent.configure", "§3.7: the flags and the account stay the user's: `Setting { guarded }`"),
-    ("part", &[Atlas, AtlasAway, JobAway, Job, Script, Plugin], "setting.set", "§3.7: how things look. The others are `guarded`"),
-    ("part", &[Atlas, AtlasAway, JobAway, Job, Script, Plugin], "plugin.action", "§3.10 B: it runs as the plugin, whoever asks"),
-    ("part", &[AtlasAway, JobAway, Job, Script], "file.reveal", "§3.7: reveal and reveal_in_finder"),
-    ("part", &[AtlasAway, JobAway, Job, Tab, Script, Plugin], "memory.search", "§3.16 A: a list without words is a search, too. What is found depends on the caller, as in v1"),
-    ("part", &[Plugin], "memory.open doc.save doc.reload doc.keep", "§3.7: v1 had an older and a newer command for each, and plugins had the older"),
+    ("part", &[Atlas], "atlas foreign muted started taken_over @paired_machines", "agent.restart", "the same: from another machine it had only pi_restart"),
+    ("part", &[Tab], "foreign muted started taken_over @own_session..linked_projects, atlas @local", "wait", "the same, for the agents it sees"),
+    ("part", &[Atlas], "atlas foreign muted started taken_over @paired_machines", "wait", "the same"),
+    ("part", &[Atlas], "plain @local", "agent.configure", "§3.7: the model and its thinking. The flags and the account stay the user's: `Setting { guarded }`"),
+    ("part", &[Atlas], "plain", "setting.set", "§3.7: how things look. The others are `guarded`"),
+    ("part", &[Job, Script, Plugin], "plain @local", "setting.set", "the same"),
+    ("part", &[Atlas], "", "plugin.action", "§3.10 B: it runs as the plugin, whoever asks"),
+    ("part", &[Job, Script, Plugin], "@local", "plugin.action", "the same"),
+    ("part", &[Atlas], "@paired_machines", "file.reveal memory.search", "§3.7, §3.16 A: it had one of the two from another machine"),
+    ("part", &[Job, Script], "@local", "file.reveal", "§3.7: reveal and reveal_in_finder"),
+    ("part", &[Script, Plugin], "@local", "memory.search", "§3.16 A: a list without words is a search, too. What is found depends on the caller, as in v1"),
+    ("part", &[Job, Tab], "@own_session..linked_projects", "memory.search", "the same"),
+    ("part", &[Plugin], "@local", "memory.open doc.save doc.keep", "§3.7: v1 had an older and a newer command for each, and plugins had the older"),
+    ("part", &[Plugin], "foreign started @local", "doc.reload", "the same"),
     // ---- less
-    ("less", &[Atlas], "service.save", "§3.13: approving a service is the trust root's"),
-    ("less", &[Atlas], "memory.lock", "§3.16 C: what is locked is the user's"),
-    ("less", &[Browser, Elsewhere], "update.install", "§3.13: updating Deckhand is the trust root's"),
-    ("less", &[Browser, Elsewhere], "agent.move", "§3.7: from the machine it leaves. The other core's part isn't a command"),
-    ("less", &[AtlasAway, Job, JobAway, Tab, Script, Browser, Elsewhere], "memory.sql", "§3.16 A: for the user and Atlas"),
-    ("less", &[AtlasAway, JobAway, Script], "memory.note", "§3.16 C: neither a script nor an agent of another machine changes notes"),
-    ("less", &[AtlasAway, JobAway], "help wait confirm.cancel", "an agent asks these of its own machine, about whatever machine"),
-    ("less", &[Atlas, AtlasAway, JobAway, Job, Script], "doc.save", "§3.7: doc_save asked outside the agent's own project, and the older save_file didn't"),
-    ("less", &[Here, Script], "agent.report", "§3.14 A: only the agent's own integration knows. v1's own tests used it"),
-    ("less", &[Script], "comment.take", "the same"),
-    ("less", &[Browser, Elsewhere], "agent.rule_set agent.rule_remove", "v1's handler refused them, too (apply_harness_overlay_set)"),
-    ("less", &[Atlas, AtlasAway, JobAway, Browser, Elsewhere, Job, Script, Tab], "plugin.report_error", "§3.10 B: a plugin's own"),
-    (
-        "less",
-        &[Here, Browser, Elsewhere, Atlas, AtlasAway, JobAway, Job, Tab, Script],
-        "plugin.bar_set plugin.bar_remove plugin.style_set plugin.style_clear plugin.register_action plugin.prompt plugin.exec plugin.exec_status plugin.exec_cancel plugin.store",
-        "§3.10 B, C: a plugin's own, by its token",
-    ),
+    ("less", &[Atlas], "@local", "service.save", "§3.13: approving a service is the trust root's"),
+    ("less", &[Atlas], "@local", "memory.lock", "§3.16 C: what is locked is the user's"),
+    ("less", &[Browser], "", "update.install", "§3.13: updating Deckhand is the trust root's"),
+    ("less", &[Elsewhere], "@local", "update.install", "the same"),
+    ("less", &[Here], "@paired_machines", "update.install", "the same: another machine is updated by machine.update"),
+    ("less", &[Browser], "@local", "worktree.remove", "it asked, and the window agreed. That one command isn't worth a rule of its own"),
+    ("less", &[Elsewhere], "@local", "agent.move", "§3.7: from the machine it leaves. The other core's part isn't a command"),
+    ("less", &[Browser], "", "memory.sql", "§3.16 A: for the user at the window, and Atlas"),
+    ("less", &[Elsewhere, Job, Script], "@local", "memory.sql", "the same"),
+    ("less", &[Tab], "@own_session..linked_projects", "memory.sql", "the same"),
+    ("less", &[Here, Atlas], "@paired_machines", "memory.sql", "the same: each machine's own"),
+    ("less", &[Atlas], "@paired_machines", "memory.note", "§3.16 C: an agent of another machine changes no notes"),
+    ("less", &[Script], "@local", "memory.note", "§3.16 C: nor does a script"),
+    ("less", &[Job, Tab], "@linked_projects..all_local", "memory.note", "§3.16 C: only notes of its own project. In v1 a project was only a word in the note"),
+    ("less", &[Job], "@all_local", "memory.search memory.open", "§3.16 C: a job's agent sees what an agent of its project sees"),
+    ("less", &[Atlas], "@paired_machines", "help confirm.cancel", "an agent asks these of its own machine, about whatever machine"),
+    ("less", &[Atlas], "", "doc.save", "§3.7: doc_save asked outside the agent's own project, and the older save_file didn't"),
+    ("less", &[Job, Script], "@local", "doc.save", "the same"),
+    ("less", &[Atlas], "beyond_author", "job.create", "D19: outside its author's limits it asks, except on Free"),
+    ("less", &[Script, Plugin], "beyond_author @local", "job.create", "the same"),
+    ("less", &[Atlas], "beyond_author @local", "job.save", "the same"),
+    ("less", &[Atlas], "taken_over", "tab.close session.close doc.reload", "§3.13: once the user has typed there, only they close it. v1 had this for pi_tab_close alone"),
+    ("less", &[Script, Plugin], "taken_over @local", "tab.close session.close doc.reload", "the same"),
+    ("less", &[Atlas], "muted other_account", "agent.send", "§3.13: a muted tab is left alone, and another account's agents aren't seen. v1 had this for mail, and not for pi_prompt"),
+    ("less", &[Job, Script, Plugin], "muted other_account @local", "agent.send", "the same"),
+    ("less", &[Atlas], "other_account", "wait agent.status agent.rename agent.reload agent.restart", "the same"),
+    ("less", &[Job, Script], "other_account @local", "wait agent.status", "the same"),
+    ("less", &[Plugin], "other_account @local", "wait", "the same"),
+    ("less", &[Tab], "other_account @local, foreign muted started taken_over @all_local", "wait", "the same, and §3.13: it sees agents as far as it reaches"),
+    ("less", &[Job, Script, Plugin], "other_account @local", "agent.rename", "the same"),
+    ("less", &[Script, Plugin], "other_account @local", "agent.restart agent.reload", "the same"),
+    ("less", &[Atlas], "atlas foreign muted other_account", "agent.stop", "§3.7: v1 only ended agents that an agent had started. For any other it asks, as closing its tab did"),
+    ("less", &[Job, Script], "atlas foreign muted other_account @local", "agent.stop", "the same"),
+    ("less", &[Tab], "@all_local", "agent.start", "§3.13: it starts one no farther away than it reaches"),
+    ("less", &[Tab], "started taken_over @all_local", "agent.send agent.status", "the same"),
+    ("less", &[Tab], "started @all_local", "agent.stop", "the same"),
+    ("less", &[Tab], "@same_project..all_local", "file.show", "§3.13: a file outside its own session's folder takes more control"),
+    ("less", &[Tab], "foreign taken_over @own_session", "tab.close", "§3.13: a tab it didn't open itself takes more control"),
+    ("less", &[Here, Script], "@local", "agent.report", "§3.14 A: only the agent's own integration knows. v1's own tests used it"),
+    ("less", &[Script], "@local", "comment.take", "the same"),
 ];
+
+/// What sets this one apart from the first of its kind.
+fn fact(is: &Is) -> &'static str {
+    match is {
+        Is::Thing { taken_over: true, .. } | Is::Agent { taken_over: true, .. } => "taken_over",
+        Is::Thing { started: true, .. } | Is::Agent { started: true, .. } => "started",
+        Is::Agent { muted: true, .. } => "muted",
+        Is::Agent { other_account: true, .. } => "other_account",
+        Is::Agent { atlas: true, .. } => "atlas",
+        Is::Thing { .. } | Is::Agent { .. } => "foreign",
+        Is::NewAgent { beside: true } => "beside",
+        Is::JobText { beyond_author: true } => "beyond_author",
+        Is::App { listed: false } => "unlisted",
+        Is::Setting { window: true, .. } => "window",
+        Is::Setting { guarded: true, .. } => "guarded",
+        Is::Extent { wide: true } => "wide",
+        _ => "plain",
+    }
+}
+
+/// Where a difference is: nothing if it is everywhere, else about what and how far away.
+fn place(about: About, found: &BTreeSet<(Reach, &'static str)>) -> String {
+    let all: BTreeSet<&str> = all_facts(about).iter().map(fact).collect();
+    let mut places: BTreeMap<Vec<Reach>, Vec<&str>> = BTreeMap::new();
+    for it in &all {
+        let ats: Vec<Reach> = found.iter().filter(|(_, fact)| fact == it).map(|(at, _)| *at).collect();
+        if !ats.is_empty() {
+            places.entry(ats).or_default().push(it);
+        }
+    }
+    let name = |at: &Reach| serde_json::to_value(at).unwrap().as_str().unwrap().to_string();
+    let texts = places.iter().map(|(ats, facts)| {
+        let about = if facts.len() < all.len() { facts.join(" ") } else { String::new() };
+        let (first, last) = (&ats[0], &ats[ats.len() - 1]);
+        assert_eq!(ats.len(), *last as usize - *first as usize + 1, "with a gap: {found:?}");
+        let far = match (ats.len(), last) {
+            _ if ats.len() == Reach::ALL.len() => String::new(),
+            (1, _) => format!("@{}", name(first)),
+            (_, Reach::AllLocal) if *first == Reach::OwnSession => "@local".into(),
+            _ => format!("@{}..{}", name(first), name(last)),
+        };
+        format!("{about} {far}").trim().to_string()
+    });
+    let texts = texts.collect::<Vec<_>>().join(", ");
+    if texts.is_empty() { texts } else { format!(" {texts}") }
+}
 
 #[test]
 fn every_difference_from_v1_is_named() {
     let v1 = v1();
     assert!(v1.may.len() > 450 && v1.class.len() > 60 && v1.of.len() > 330, "{} {} {}", v1.may.len(), v1.class.len(), v1.of.len());
     assert!(NAMED.iter().all(|(.., why)| why.len() > 7));
-    let named: BTreeSet<String> =
-        NAMED.iter().flat_map(|(word, who, commands, _)| commands.split_whitespace().flat_map(move |command| who.iter().map(move |who| format!("{word} {who:?} {command}")))).collect();
-    let mut found = BTreeSet::new();
+    let named: BTreeSet<String> = NAMED
+        .iter()
+        .flat_map(|(word, who, place, commands, _)| {
+            let place = if place.is_empty() { String::new() } else { format!(" {place}") };
+            commands.split_whitespace().flat_map(move |command| {
+                let place = place.clone();
+                who.iter().map(move |who| format!("{word} {who:?} {command}{place}"))
+            })
+        })
+        .collect();
+    type Asked = (&'static str, Who1, CommandName);
+    let mut found: BTreeMap<Asked, BTreeSet<(Reach, &'static str)>> = BTreeMap::new();
     let usual = Settings::level(Level::Balanced);
     for settings in all_settings() {
         let policy = settings.policy();
+        let agents = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| rights(&policy, role));
         for command in CommandName::ALL {
             let olds = v1.of.get(command).map_or(&[][..], Vec::as_slice);
-            for who in EVERYBODY {
-                let now = now(&asks(who, &policy, *command, true));
-                let olds: Vec<Decision> = olds.iter().map(|old| before(&v1, old, who, &settings)).collect();
-                let most = olds.iter().max().copied().unwrap_or(Decision::Deny);
-                let least = olds.iter().min().copied().unwrap_or(Decision::Deny);
-                let word = if olds.is_empty() {
-                    if now > Decision::Deny { "new" } else { continue }
-                } else if now > most {
-                    "more"
-                } else if now > least {
-                    // v1 had several commands for it, and not each was for this caller.
-                    "part"
-                } else if now < most && settings == usual {
-                    "less"
-                } else {
-                    continue;
-                };
-                found.insert(format!("{word} {who:?} {command}"));
+            for (at, is) in Reach::ALL.iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (*at, is))) {
+                let target = Target::new(at, is);
+                for who in EVERYBODY {
+                    let now = now(&asks(who, &policy, &agents, *command, &target));
+                    let (mut most, mut least) = (Decision::Deny, Decision::Allow);
+                    for old in olds {
+                        let then = before(&v1, old, who, &target, &settings);
+                        (most, least) = (most.max(then), least.min(then));
+                    }
+                    let word = if olds.is_empty() {
+                        if now > Decision::Deny { "new" } else { continue }
+                    } else if now > most {
+                        "more"
+                    } else if now > least {
+                        // v1 had several commands for it, and not each was for this caller.
+                        "part"
+                    } else if now < most && settings == usual {
+                        "less"
+                    } else {
+                        continue;
+                    };
+                    found.entry((word, who, *command)).or_default().insert((at, fact(&is)));
+                }
             }
         }
     }
+    let found: BTreeSet<String> = found.iter().map(|((word, who, command), at)| format!("{word} {who:?} {command}{}", place(row(*command).about, at))).collect();
     let unnamed: Vec<_> = found.difference(&named).map(String::as_str).collect();
     let gone: Vec<_> = named.difference(&found).map(String::as_str).collect();
     assert!(unnamed.is_empty() && gone.is_empty(), "not named:\n{}\nnamed, and not there:\n{}", unnamed.join("\n"), gone.join("\n"));
@@ -390,7 +608,8 @@ fn a_plugin_needs_the_capability_it_needed() {
             Plugins::With(capability) => [Some(capability)].into(),
         };
         // (which command replaced which decides for these: nothing of v1's can do all the new one does)
-        let merged = matches!(command, CommandName::RequestCancel | CommandName::SettingSet);
+        // (and §3.10 C gives each plugin a store, one without a panel included)
+        let merged = matches!(command, CommandName::RequestCancel | CommandName::SettingSet | CommandName::PluginStore);
         assert!(now == needed || merged || needed.len() > 1 && now.is_subset(&needed), "{command}: {needed:?} before, {now:?} now");
         looked += now.len();
     }

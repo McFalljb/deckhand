@@ -1,0 +1,143 @@
+# What v1's handlers refused by themselves, after its command table (tests/authority/matrix.golden) had let a
+# command through. Read from src/core at v0.32.0. `tests/v1_authority.rs` compares v2 with both.
+#
+# refuses | who | commands | when | where
+# asks    | who | commands | when | where        the user is asked, whatever their settings say
+# class C | who | commands | when | where        it asks as this class does, and the command table doesn't say so
+# holds   | who | commands | what | where | lane  the table can't know it, so that lane's code has to hold it
+#
+# who: here, browser, elsewhere, atlas, atlas_away (Atlas, asked from another machine), job, tab, script, plugin; or
+# `others` for everybody but the user, `everyone`. A `*` is every command.
+# when: `always`, `beyond REACH`, `foreign` (the caller didn't start it), a fact of v2's `Is` (`wide`, `guarded`, …),
+# or what a setting says (`skills=strict`, `skills<free`, …); several with ` & `. `nothing`: v1 had no such limit.
+# Every command that a tab's agent could send says how far that went.
+
+# ---- how far a tab's agent reached
+refuses | tab | get_state | beyond own_session | commands.odin:2013
+refuses | tab | app_close app_restart app_input app_events app_call app_screenshot | beyond own_session | tabhost_route.odin:1087
+refuses | tab | new_app_tab app_declared | beyond own_session | app_tab_core.odin:194
+refuses | tab | browser_open | beyond own_session | tabhost_route.odin:957
+refuses | tab | browser_navigate browser_back browser_forward browser_reload browser_stop browser_read browser_screenshot browser_wait browser_console browser_network browser_click browser_hover browser_type browser_press browser_scroll browser_select browser_upload | beyond own_session | tabhost_route.odin:983
+refuses | tab | browser_tabs browser_comments | beyond own_session | tabhost_route.odin:607
+refuses | tab | changes_open | beyond own_session | changes.odin:995
+refuses | tab | list_worktrees | beyond same_project | fs_model.odin:425
+refuses | tab | skill_list skills_inventory | beyond same_project | skills.odin:1914
+refuses | tab | catalog_list | beyond same_project | tool_catalog.odin:835
+refuses | tab | memory_note memory_nap memory_loaded memory_recall | beyond same_project | memory_tree.odin:186, skills.odin:3587, memory_write.odin:2107
+refuses | tab | memory_search memory_sessions memory_query memory_describe memory_open memory_read_session memory_timeline | beyond linked_projects | memory_index.odin:4254, memory_tree.odin:187
+refuses | tab | peer_send peer_ask | beyond linked_projects & not atlas | peer_mail.odin:668
+refuses | tab | peer_list | beyond linked_projects | peer_mail.odin:1661
+refuses | tab | pi_tab_close pi_tab_send pi_tab_status | foreign | peer_pi.odin:359
+# (a tab's agent could also show a file from outside its project, and start an agent in any project that is a git repository)
+refuses | tab | show_file pi_tab_open | nothing | show_file.odin:76, peer_pi.odin:306
+# (a note had a project's name only as a word in it)
+refuses | tab | memory_write remember | nothing | memory_write.odin:1338
+# (about the caller itself, or the same for the whole machine)
+refuses | tab | describe list_commands peer_reply peer_wait peer_cancel peer_pending peer_read job_list job_runs job_run_report mod_list mod_check | nothing | commands.odin:2015
+refuses | tab | harness_capabilities harness_overlay_list instructions_get adoption_list skill_lint skill_record_use subagent_profiles_get | nothing | commands.odin:2338
+refuses | tab | skill_write skill_set_scope skill_trust_assets skills_trust_all skill_adopt skills_adopt_all instructions_set instructions_adopt | nothing | customization.odin:442
+refuses | tab | claude.attached claude.background claude.model claude.session claude.subagent claude.task claude.todos claude.turn claude.usage claude.comments pi.attached pi.session pi.status panel.set panel.remove action_items.set | nothing | commands.odin:1450
+
+# ---- other machines
+refuses | job | * | beyond all_local | jobs_control.odin:148
+# (the user's window kept what it only shows: select_project, copy_selection, focus_session, terminal_link)
+refuses | elsewhere atlas_away tab script plugin | * | beyond all_local | machine_route.odin:314
+refuses | here browser atlas | pi_handoff pi_handoff_part | beyond all_local | machine_route.odin:307
+
+# ---- agents to each other
+refuses | everyone | peer_send peer_ask | muted | peer_mail.odin:1551
+refuses | everyone | peer_send peer_ask peer_list | other_account | peer_mail.odin:672
+refuses | everyone | peer_send peer_ask | atlas & level=strict | peer_mail.odin:677
+refuses | others | pi_tab_close | taken_over | peer_pi.odin:740
+asks | everyone | peer_send peer_ask | level=strict & not atlas | peer_mail.odin:1601
+holds | others | pi_tab_close | not while the user has comments waiting in that tab | peer_pi.odin:743 | W3-B
+holds | tab | pi_tab_open | not by an agent whose tab an agent opened: `AgentRights::opens_tabs` | peer_pi.odin:523 | W1-A
+holds | tab | pi_tab_open pi_tab_close pi_tab_send pi_tab_status | the started agent belongs to the conversation that started it: not to the next one in that tab | peer_pi.odin:363 | W4-E
+holds | atlas tab | peer_wait peer_reply peer_cancel | only who asked waits or cancels, and only who was asked answers | peer_mail.odin:1703 | W4-E
+holds | others | claude_prompt pi_prompt send_text pi_rename claude_wait_idle comments_send_now pi_tab_status | nobody acts on their own tab | commands.odin:1818, claude.odin:1221, claude_wait.odin:101, comments.odin:690, pi_rename.odin:69 | W2-A
+holds | others | close_session close_tab pi_reload_all restart_session | nobody closes or restarts their own tab or session | commands.odin:1733, commands.odin:1771, dead_tab.odin:385 | W2-A
+
+# ---- Atlas's own session
+refuses | others | set_home | guarded | commands.odin:3618
+holds | others | set_home start_home focus_session | Atlas itself and plugins neither open it nor put it in front | commands.odin:3861 | W3-B
+holds | others | new_claude_tab rename_project focus_tab keep_tab move_tab split_pane close_pane focus_pane set_split equalize_panes zoom_pane new_shell_tab send_text close_session close_tab pi_prompt claude_prompt show_no_session next_needing_you | nothing in Atlas's session is changed or shown, except by the user | fs_model.odin:307, commands.odin:1698, commands.odin:1711 | W3-B
+holds | others | show_file open_file markdown_open browser_open new_app_tab changes_open changes_list app_close | tabs in Atlas's session are only for the user and for who runs in it | commands.odin:3611 | W3-B
+
+# ---- what the user looks at, and their settings
+refuses | others | set_focus | guarded | commands.odin:1871
+holds | elsewhere | set_focus | Settings and the project search open only at the machine itself | commands.odin:1876 | W2-F
+holds | everyone | set_focus | not while a sheet that has to be closed first is open | commands.odin:1882 | W5-B
+holds | atlas atlas_away job | set_focus | not while the user types to Atlas | commands.odin:1870 | W3-B
+holds | others | session_info | only the user sends it to the agent | session_info.odin:171 | W3-B
+refuses | everyone | set_appearance set_dim_panes set_reduce_motion set_terminal_text_size set_text_size set_theme | guarded | command_table.odin:130
+refuses | everyone | set_appearance set_dim_panes set_reduce_motion set_terminal_text_size set_text_size set_theme set_close_confirm set_keep_sessions set_tidy_projects | window | command_table.odin:71
+# (neither is a setting, so no fact of a setting of the window's is ever so)
+refuses | browser elsewhere | set_home set_focus | window | commands.odin:1862
+refuses | everyone | set_harness_model set_project_harness | guarded | command_table.odin:141
+refuses | browser elsewhere | mod_open | wide | mod_open.odin:263
+refuses | browser elsewhere | set_mods_paused restart_without_mods | wide | safety_dial.odin:288
+refuses | browser elsewhere | job_sheet | always | commands.odin:2347
+refuses | elsewhere | terminal_link | always | tabhost_route.odin:651
+refuses | here browser | pi_handoff_part | always | pi_handoff.odin:286
+refuses | browser | grant_create grant_resume | wide | delegation.odin:999
+refuses | elsewhere atlas_away | grant_create grant_list grant_pause grant_resume grant_revoke grant_narrow grant_undo_group | always | delegation.odin:996
+refuses | browser elsewhere | ledger_undo | wide | ledger.odin:3358
+holds | others browser elsewhere | cancel_confirmation | only the user at the machine itself names a question by its number | commands.odin:1933 | W2-A
+holds | others | cancel_confirmation | a caller cancels only its own | commands.odin:3203 | W2-A
+holds | here browser elsewhere | claude_restart_changed claude_restart_anyway restart_session pi_reload_all remove_antigravity_account changes_discard set_claude_default_flags set_machines_reachable machine_remove set_web_access worktree_cleanup | the user is asked, too: it can't be undone, or opens the machine | dead_tab.odin:412, commands.odin:2377, web.odin:529, agy_accounts.odin:1098 | W2-A
+
+# ---- agents and their settings
+class session_restart | others | pi_restart claude_restart | always | dead_tab.odin:412
+asks | others | claude_restart_changed | always | claude_reload.odin:603
+asks | atlas atlas_away job | pi_reload_all | always | reload.odin:404
+holds | atlas atlas_away job plugin | new_chat new_claude_tab new_claude_session | only the user and scripts choose an agent's flags | commands.odin:1680, claude.odin:988 | W3-C
+holds | browser elsewhere others | new_chat new_claude_tab new_claude_session | what holds for one start only is chosen at the machine itself | harness_project.odin:318 | W3-C
+holds | others | claude_restart | only the user picks another model while restarting | claude_panels.odin:964 | W3-C
+refuses | browser elsewhere atlas atlas_away job tab script | harness_overlay_set harness_overlay_remove | always | harness_overlay.odin:787
+
+# ---- files, documents and git
+holds | browser elsewhere others | list_dir find_files create_file create_dir rename_path fs_copy delete_path restore_path reveal reveal_in_finder open_file files_expand files_collapse_all files_reveal files_set_root doc_open changes_list diff_file list_worktrees new_shell_tab new_claude_tab new_claude_session worktree_session | only inside a project, never in `.git`; to change it, not the project's folder itself either | fs_model.odin:408 | W3-A
+holds | browser elsewhere others | doc_open doc_save list_dir show_file open_file fs_copy delete_path | no keys, sign-ins or other secrets, by the name given and by the real path | doc_service.odin:1222, fs_model.odin:1061, show_file.odin:97 | W3-A
+holds | browser elsewhere others | doc_save create_file create_dir rename_path fs_copy delete_path restore_path | Atlas's files and its review prompts are the user's | doc_service.odin:1293, fs_model.odin:254 | W3-A
+holds | job | save_file doc_save create_file create_dir rename_path fs_copy delete_path | nothing of a job, nor a folder that holds one | jobs_control.odin:158 | W3-A
+holds | atlas atlas_away tab job plugin | show_file | nothing on a volume that can hang, and no more than a few tabs | show_file.odin:92 | W3-A
+holds | browser elsewhere others | files_reveal markdown_open | only the user names the tab instead of a path | files.odin:144, tabhost_route.odin:698 | W3-A
+holds | elsewhere others | add_project | only the user at the machine names a Dry Dock by its number | commands.odin:1597 | W3-A
+# (from a browser the window was asked)
+asks | browser | worktree_cleanup | always | worktrees.odin:747
+refuses | job script tab plugin elsewhere atlas_away | worktree_cleanup | always | worktrees.odin:744
+refuses | browser elsewhere atlas_away | dry_dock_create dry_dock_add_resource dry_dock_remove_resource dry_dock_recipe_save dry_dock_recipe_delete | always | dry_dock.odin:856
+
+# ---- pages
+holds | others | browser_open browser_navigate | only the user opens a `file:` address | tabhost_route.odin:990 | W3-E
+holds | atlas job plugin | browser_open new_app_tab | who has no session names one: never whatever is on screen | tabhost_route.odin:963 | W3-E
+holds | everyone | terminal_link markdown_link | only http, https and mailto | tabhost_route.odin:660 | W3-E
+
+# ---- memory
+# (memory_write and remember: what every agent has read to it at its start. The rest could be written on Strict, too)
+refuses | others browser elsewhere | memory_note | memory=strict | memory_tree.odin:205
+refuses | others browser elsewhere | memory_write remember | memory=strict | memory_write.odin:1380
+holds | others browser elsewhere | memory_search memory_sessions memory_open memory_read_session | what a tool printed only for the user, Atlas and the project's own agents; other accounts only for the user and Atlas | memory_read_session.odin:1194, memory_index.odin:4290 | W3-D
+holds | others browser elsewhere | memory_write memory_note remember | none that says it is the user's; from outside text only on Free; so many a day | memory_write.odin:1287, memory_write.odin:1356, memory_tree.odin:205 | W3-D
+holds | others browser elsewhere | memory_write skill_write | what is locked, and the lock, are the user's | memory_write.odin:1314, skills.odin:2125 | W3-D, W4-C
+refuses | browser elsewhere atlas_away tab script plugin job | memory_curate | always | memory_curate.odin:67
+
+# ---- skills and the rest of the library
+refuses | others browser elsewhere | skill_write | skills=strict | skills.odin:2133
+refuses | browser elsewhere atlas_away plugin | skill_set_scope skill_trust_assets skills_trust_all skill_adopt skills_adopt_all instructions_set instructions_adopt | always | customization.odin:446
+asks | atlas job tab script | skill_set_scope skill_trust_assets skills_trust_all skill_adopt skills_adopt_all instructions_set instructions_adopt | skills<free | customization.odin:466
+refuses | browser elsewhere atlas_away | catalog_set_activation catalog_set_activations catalog_set_policy setup_template_save setup_template_unlink prompt_create | always | tool_catalog.odin:1014, tool_catalog.odin:1055, setup_templates.odin:363, setup_templates.odin:463, catalog_sources.odin:523
+refuses | browser elsewhere atlas_away | instruction_plan setup_template_apply setup_template_sync | wide | tool_catalog.odin:1516, setup_templates.odin:406, setup_templates.odin:449
+refuses | browser elsewhere atlas_away job tab script plugin | skill_remove skill_purge skill_verify adoption_restore adoption_purge rejection_restore subagent_profile_set subagent_profile_create subagent_profile_clone subagent_profile_delete subagent_profile_archive subagent_profile_purge subagent_adopt subagents_adopt_all | always | customization_skills.odin:951, skill_verify.odin:1383, customization.odin:1730, rejections.odin:345, subagent_profiles.odin:1962
+refuses | browser elsewhere others | proposal_approve proposal_dismiss | always | pending_proposals.odin:880
+holds | others browser elsewhere | skill_list subagent_profiles_get skill_set_scope | only the user at the machine opens one to edit it, and only as it was when they opened it | skills.odin:1970, subagent_profiles.odin:1498, customization_skills.odin:1402 | W4-C
+holds | tab atlas_away | subagent_profiles_get | another project's own instructions and paths aren't in it | subagent_profiles.odin:1344 | W4-C
+holds | everyone | skill_adopt instructions_adopt skill_remove | nothing of Deckhand's own folders, and nothing through a link | customization_skills.odin:1634, customization.odin:1477 | W4-C
+
+# ---- jobs and plugins
+refuses | job | job_create job_save job_delete job_set_enabled job_owner_reassign job_run_now job_stop jobs_pause jobs_resume job_mark_read job_follow_up job_sheet set_pi_path set_job_limits | always | jobs_control.odin:145
+holds | others | job_run_now | a paused or disabled job is run only by the user | jobs.odin:397 | W4-F
+holds | job | get_state | nothing at all once its run has ended | jobs_control.odin:141 | W2-A
+refuses | here browser elsewhere atlas atlas_away job tab script | mod_exec mod_exec_status mod_exec_cancel mod_register_action mod_report_error mod_ui_prompt mod_panel_set mod_panel_remove bar.set bar.remove mod_style_set mod_style_clear | always | mod_exec.odin:154, mod_host.odin:3714, mod_host.odin:3764, mod_host.odin:3788, mod_surfaces.odin:447
+holds | plugin | mod.command mod_report_error | only for itself | mod_caller.odin:307 | W4-I
+holds | browser elsewhere others | mod_propose | not in place of a plugin the user made, nor as one of theirs | mod_host.odin:3225, mod_host.odin:3235 | W4-I

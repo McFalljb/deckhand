@@ -805,11 +805,12 @@ export type AgentRequest = { id: RequestId, agent: AgentId, rights: AgentRights,
 export type AgentRestart = { which: AgentSet, pick_model?: boolean, losing_work?: boolean, };
 export type AgentResume = { conversation: ConversationId, session?: SessionId, account?: AccountName, size?: StartSize, };
 /**
- * What one running agent may do, as the machine it runs on worked it out. A capability or act that isn't
- * there is denied. `opens_tabs`: it wasn't itself opened by an agent. `shell`: it has one. `given_less`: than
- * the settings allow, by whoever started it.
+ * What one running agent may do, as the machine it runs on worked it out: the least of all of these.
+ * `bounds`: what no setting of this machine changes, since whoever started it chose so, or its own machine says
+ * so. `set`: the settings here, for its own role and for those of the agents it was started by.
+ * `opens_tabs`: it wasn't itself opened by an agent.
  */
-export type AgentRights = { role: AgentRole, level: Level, control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, confinement: Confinement, shell: boolean, opens_tabs: boolean, given_less: boolean, };
+export type AgentRights = { role: AgentRole, opens_tabs: boolean, bounds: Bounds, set: Array<RoleRights>, };
 /**
  * What an agent is here for. Each has a policy of its own.
  */
@@ -834,7 +835,7 @@ export type AgentSetReply = { now: Array<AgentId>, once_idle: Array<AgentId>, ca
 /**
  * `key`: the caller's own name for this agent. The same key again gives the one already running.
  */
-export type AgentStart = { harness: HarnessId, place: AgentPlace, key?: Line, title?: Line, prompt?: Text, profile?: Line, model?: Line, thinking?: Line, account?: AccountName, folder?: FileArg, flags?: Array<string>, rights?: AgentRights, placement?: Placement, required_tools?: Array<Line>, launch_revision?: Line, use_default_for_now?: boolean, size?: StartSize, };
+export type AgentStart = { harness: HarnessId, place: AgentPlace, key?: Line, title?: Line, prompt?: Text, profile?: Line, model?: Line, thinking?: Line, account?: AccountName, folder?: FileArg, flags?: Array<string>, rights?: Bounds, placement?: Placement, required_tools?: Array<Line>, launch_revision?: Line, use_default_for_now?: boolean, size?: StartSize, };
 export type AgentStarted = { agent: AgentId, tab?: TabId, session?: SessionId, conversation?: ConversationId, already_running?: boolean, warnings?: Array<Line>, };
 export type AgentStatus = { agent: AgentRef, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, };
@@ -925,6 +926,10 @@ export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail
  */
 export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
 export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
+/**
+ * The most an agent gets, whatever is set. A capability or act that isn't there is denied. `shell`: it has one.
+ */
+export type Bounds = { level: Level, control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, confinement: Confinement, shell: boolean, };
 export type BranchRow = { name: Line, current: boolean, subject?: Line, committed?: Wall, };
 export type BrowserAnswerDialog = { tab: TabId, accept: boolean, text?: Text, };
 export type BrowserAnswerPermission = { tab: TabId, allow: boolean, };
@@ -2011,6 +2016,11 @@ export type RevealPath = { path: HostPath, };
  * What agents of one role may do. A capability or act that isn't there is denied.
  */
 export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, };
+/**
+ * What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
+ * so they reach less far from here (`Reach::carried_to`).
+ */
+export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, };
 /**
  * How much there is, how much this would make it, and how much there may be.
  */

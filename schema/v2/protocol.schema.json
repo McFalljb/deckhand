@@ -1210,56 +1210,29 @@
     },
     "AgentRights": {
       "additionalProperties": false,
-      "description": "What one running agent may do, as the machine it runs on worked it out. A capability or act that isn't\nthere is denied. `opens_tabs`: it wasn't itself opened by an agent. `shell`: it has one. `given_less`: than\nthe settings allow, by whoever started it.",
+      "description": "What one running agent may do, as the machine it runs on worked it out: the least of all of these.\n`bounds`: what no setting of this machine changes, since whoever started it chose so, or its own machine says\nso. `set`: the settings here, for its own role and for those of the agents it was started by.\n`opens_tabs`: it wasn't itself opened by an agent.",
       "properties": {
-        "acts": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Decision"
-          },
-          "type": "object"
-        },
-        "capabilities": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Decision"
-          },
-          "type": "object"
-        },
-        "confinement": {
-          "$ref": "#/$defs/Confinement"
-        },
-        "control": {
-          "$ref": "#/$defs/Control"
-        },
-        "given_less": {
-          "type": "boolean"
-        },
-        "level": {
-          "$ref": "#/$defs/Level"
+        "bounds": {
+          "$ref": "#/$defs/Bounds"
         },
         "opens_tabs": {
           "type": "boolean"
         },
-        "reach": {
-          "$ref": "#/$defs/Reach"
-        },
         "role": {
           "$ref": "#/$defs/AgentRole"
         },
-        "shell": {
-          "type": "boolean"
+        "set": {
+          "items": {
+            "$ref": "#/$defs/RoleRights"
+          },
+          "type": "array"
         }
       },
       "required": [
         "role",
-        "level",
-        "control",
-        "reach",
-        "capabilities",
-        "acts",
-        "confinement",
-        "shell",
         "opens_tabs",
-        "given_less"
+        "bounds",
+        "set"
       ],
       "type": "object"
     },
@@ -1933,7 +1906,7 @@
         "rights": {
           "anyOf": [
             {
-              "$ref": "#/$defs/AgentRights"
+              "$ref": "#/$defs/Bounds"
             },
             {
               "type": "null"
@@ -3163,6 +3136,49 @@
         "signed_out"
       ],
       "type": "string"
+    },
+    "Bounds": {
+      "additionalProperties": false,
+      "description": "The most an agent gets, whatever is set. A capability or act that isn't there is denied. `shell`: it has one.",
+      "properties": {
+        "acts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "object"
+        },
+        "capabilities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "object"
+        },
+        "confinement": {
+          "$ref": "#/$defs/Confinement"
+        },
+        "control": {
+          "$ref": "#/$defs/Control"
+        },
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "reach": {
+          "$ref": "#/$defs/Reach"
+        },
+        "shell": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "level",
+        "control",
+        "reach",
+        "capabilities",
+        "acts",
+        "confinement",
+        "shell"
+      ],
+      "type": "object"
     },
     "BranchRow": {
       "properties": {
@@ -8123,7 +8139,7 @@
             "rights": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/AgentRights"
+                  "$ref": "#/$defs/Bounds"
                 },
                 {
                   "type": "null"
@@ -30111,6 +30127,31 @@
         "reach",
         "capabilities",
         "acts"
+      ],
+      "type": "object"
+    },
+    "RoleRights": {
+      "additionalProperties": false,
+      "description": "What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,\nso they reach less far from here (`Reach::carried_to`).",
+      "properties": {
+        "allows": {
+          "$ref": "#/$defs/RolePolicy"
+        },
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "over_link": {
+          "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole"
+        }
+      },
+      "required": [
+        "role",
+        "level",
+        "allows",
+        "over_link"
       ],
       "type": "object"
     },

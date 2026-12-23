@@ -172,8 +172,10 @@ fn an_agents_command_is_never_read_as_the_users() {
     let command = json!({ "type": "tab.close", "tab": "tab_1" });
     let rights_of = |role: &str, capability: &str| {
         json!({
-            "role": role, "level": "balanced", "control": "own_work", "reach": "own_session", "capabilities": { capability: "ask" }, "acts": {},
-            "confinement": "none", "shell": true, "opens_tabs": true, "given_less": false
+            "role": role, "opens_tabs": true, "set": [],
+            "bounds": {
+                "level": "balanced", "control": "own_work", "reach": "own_session", "capabilities": { capability: "ask" }, "acts": {}, "confinement": "none", "shell": true
+            }
         })
     };
     let rights = rights_of("tab_agent", "workspace");

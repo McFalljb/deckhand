@@ -148,13 +148,18 @@ args! {
     /// A role that isn't there may nothing.
     pub struct Policy { level: Level, roles: BTreeMap<AgentRole, RolePolicy>, scripts: ScriptPolicy }
 
-    /// What one running agent may do, as the machine it runs on worked it out. A capability or act that isn't
-    /// there is denied. `opens_tabs`: it wasn't itself opened by an agent. `shell`: it has one. `given_less`: than
-    /// the settings allow, by whoever started it.
-    pub struct AgentRights {
-        role: AgentRole, level: Level, control: Control, reach: Reach, capabilities: BTreeMap<Capability, Decision>, acts: BTreeMap<Act, Decision>,
-        confinement: Confinement, shell: bool, opens_tabs: bool, given_less: bool
+    /// The most an agent gets, whatever is set. A capability or act that isn't there is denied. `shell`: it has one.
+    pub struct Bounds {
+        level: Level, control: Control, reach: Reach, capabilities: BTreeMap<Capability, Decision>, acts: BTreeMap<Act, Decision>, confinement: Confinement, shell: bool
     }
+    /// What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
+    /// so they reach less far from here (`Reach::carried_to`).
+    pub struct RoleRights { role: AgentRole, level: Level, allows: RolePolicy, over_link: bool }
+    /// What one running agent may do, as the machine it runs on worked it out: the least of all of these.
+    /// `bounds`: what no setting of this machine changes, since whoever started it chose so, or its own machine says
+    /// so. `set`: the settings here, for its own role and for those of the agents it was started by.
+    /// `opens_tabs`: it wasn't itself opened by an agent.
+    pub struct AgentRights { role: AgentRole, opens_tabs: bool, bounds: Bounds, set: Vec<RoleRights> }
 }
 
 // ---- changing it
@@ -232,8 +237,10 @@ impl Policy {
 
     /// What an agent of this role gets that the user or Deckhand itself starts. Unless the role is missing.
     pub fn rights(&self, role: AgentRole, confinement: Confinement, shell: bool) -> Option<AgentRights> {
-        let RolePolicy { control, reach, capabilities, acts } = self.roles.get(&role)?.clone();
-        Some(AgentRights { role, level: self.level, control, reach, capabilities, acts, confinement, shell, opens_tabs: true, given_less: false })
+        Some(AgentRights { role, opens_tabs: true, bounds: Bounds { confinement, shell, ..Bounds::none() }, set: vec![self.role_rights(role)?] })
+    }
+    fn role_rights(&self, role: AgentRole) -> Option<RoleRights> {
+        Some(RoleRights { role, level: self.level, allows: self.roles.get(&role)?.clone(), over_link: false })
     }
 }
 
@@ -342,77 +349,165 @@ pub struct Starting<'a> {
     pub policy: &'a Policy,
     pub confinement: Confinement,
     pub shell: bool,
-    /// Fewer rights, if the parent wants that.
-    pub asked: Option<&'a AgentRights>,
+    /// Less than it could have, if the parent wants that.
+    pub asked: Option<&'a Bounds>,
+}
+
+fn decided<K: Ord>(decisions: &BTreeMap<K, Decision>, it: K) -> Decision {
+    decisions.get(&it).copied().unwrap_or(Decision::Deny)
+}
+
+impl Bounds {
+    /// Nothing is held back.
+    pub fn none() -> Self {
+        Self {
+            level: Level::Free,
+            control: Control::Deckhand,
+            reach: Reach::PairedMachines,
+            capabilities: Capability::ALL.iter().map(|it| (*it, Decision::Allow)).collect(),
+            acts: Act::ALL.iter().map(|it| (*it, Decision::Allow)).collect(),
+            confinement: Confinement::None,
+            shell: true,
+        }
+    }
+    pub fn capability(&self, capability: Capability) -> Decision {
+        decided(&self.capabilities, capability)
+    }
+    pub fn act(&self, act: Act) -> Decision {
+        decided(&self.acts, act)
+    }
+    fn both(&self, other: &Self) -> Self {
+        Self {
+            level: self.level.min(other.level),
+            control: self.control.min(other.control),
+            reach: self.reach.min(other.reach),
+            capabilities: Capability::ALL.iter().map(|it| (*it, self.capability(*it).min(other.capability(*it)))).collect(),
+            acts: Act::ALL.iter().map(|it| (*it, self.act(*it).min(other.act(*it)))).collect(),
+            confinement: self.confinement.max(other.confinement),
+            shell: self.shell && other.shell,
+        }
+    }
+}
+
+impl RoleRights {
+    /// How far the agent gets from where it is, if this were set for the role.
+    fn carried(&self, set: Reach) -> Reach {
+        if self.over_link { set.carried_to(Reach::LinkedProjects).unwrap_or(Reach::OwnSession) } else { set }
+    }
+    /// The least to set for the role so that the agent gets that far.
+    fn reach_for(&self, at: Reach) -> Reach {
+        *Reach::ALL.iter().find(|set| self.carried(**set) >= at).expect("the farthest gets everywhere")
+    }
 }
 
 impl AgentRights {
+    fn least<T: Ord>(&self, bound: T, set: impl Fn(&RoleRights) -> T) -> T {
+        self.set.iter().map(set).fold(bound, T::min)
+    }
+    pub fn level(&self) -> Level {
+        self.least(self.bounds.level, |it| it.level)
+    }
+    pub fn control(&self) -> Control {
+        self.least(self.bounds.control, |it| it.allows.control)
+    }
+    pub fn reach(&self) -> Reach {
+        self.least(self.bounds.reach, |it| it.carried(it.allows.reach))
+    }
     pub fn capability(&self, capability: Capability) -> Decision {
-        self.capabilities.get(&capability).copied().unwrap_or(Decision::Deny)
+        self.least(self.bounds.capability(capability), |it| decided(&it.allows.capabilities, capability))
     }
     pub fn act(&self, act: Act) -> Decision {
-        self.acts.get(&act).copied().unwrap_or(Decision::Deny)
+        self.least(self.bounds.act(act), |it| decided(&it.allows.acts, act))
+    }
+    /// All of it at once, for another machine: there it is what no setting changes.
+    pub fn all(&self) -> Bounds {
+        Bounds {
+            level: self.level(),
+            control: self.control(),
+            reach: self.reach(),
+            capabilities: Capability::ALL.iter().map(|it| (*it, self.capability(*it))).collect(),
+            acts: Act::ALL.iter().map(|it| (*it, self.act(*it))).collect(),
+            ..self.bounds.clone()
+        }
     }
 
     /// The rights of an agent that this one starts: a subagent, a tab, a session, one on another machine, or
     /// one for a job. Never more than its own, and never less confined. `None`: it may not start one there.
+    ///
+    /// The user can change the settings while the child runs, and it follows them (§3.13). So the core (W2-A) keeps
+    /// `place`, `asked` and the rest of `Starting` with every agent. After a change it asks `Policy::rights` for those
+    /// at the top again, and then this for each child, from its parent's new rights. `None` means that the settings
+    /// no longer let the parent reach there: such a child may nothing.
     pub fn child(&self, starting: &Starting<'_>) -> Option<Self> {
         // Whoever a job starts has nobody to ask either.
         let role = if self.role == AgentRole::Job { AgentRole::Job } else { AgentRole::TabAgent };
-        let set = starting.policy.rights(role, starting.confinement, starting.shell)?;
-        let mut child = self.elsewhere(starting.place, &set)?;
-        if let Some(asked) = starting.asked {
-            child = child.narrowed(asked);
+        let reach = self.reach().carried_to(starting.place)?;
+        let (mut bounds, mut set) = if starting.place == Reach::PairedMachines {
+            (Bounds { reach, ..self.all() }, vec![])
+        } else {
+            let reach = self.bounds.reach.carried_to(starting.place)?;
+            (Bounds { reach, ..self.bounds.clone() }, self.set.clone())
+        };
+        set.iter_mut().for_each(|it| it.over_link |= starting.place == Reach::LinkedProjects);
+        let own = starting.policy.role_rights(role)?;
+        if !set.contains(&own) {
+            set.push(own);
         }
-        child.opens_tabs &= !starting.beside;
-        child.given_less = !set.is_within(&Self { opens_tabs: true, ..child.clone() });
+        bounds.confinement = bounds.confinement.max(starting.confinement);
+        bounds.shell &= starting.shell;
+        if let Some(asked) = starting.asked {
+            bounds = bounds.both(asked);
+        }
+        let child = Self { role, opens_tabs: self.opens_tabs && !starting.beside, bounds, set };
         debug_assert!(child.is_within(self));
         Some(child)
     }
 
     /// What this agent may do on another machine that it reaches: `policy` is that machine's.
     pub fn visiting(&self, policy: &Policy) -> Option<Self> {
-        let set = policy.rights(self.role, self.confinement, self.shell)?;
-        let visitor = self.elsewhere(Reach::PairedMachines, &set)?;
-        Some(Self { given_less: !set.is_within(&Self { opens_tabs: true, ..visitor.clone() }), ..visitor })
-    }
-
-    fn elsewhere(&self, place: Reach, set: &Self) -> Option<Self> {
-        let reach = self.reach.carried_to(place)?.min(set.reach);
-        Some(Self { role: set.role, reach, ..self.narrowed(set) })
-    }
-
-    /// What both allow, for this agent.
-    pub fn narrowed(&self, to: &Self) -> Self {
-        fn both<K: Ord + Copy>(one: &BTreeMap<K, Decision>, other: &BTreeMap<K, Decision>) -> BTreeMap<K, Decision> {
-            one.iter().filter_map(|(key, decision)| Some((*key, *decision.min(other.get(key)?)))).collect()
-        }
-        Self {
-            role: self.role,
-            level: self.level.min(to.level),
-            control: self.control.min(to.control),
-            reach: self.reach.min(to.reach),
-            capabilities: both(&self.capabilities, &to.capabilities),
-            acts: both(&self.acts, &to.acts),
-            confinement: self.confinement.max(to.confinement),
-            shell: self.shell && to.shell,
-            opens_tabs: self.opens_tabs && to.opens_tabs,
-            given_less: self.given_less,
-        }
+        let bounds = Bounds { reach: self.reach().carried_to(Reach::PairedMachines)?, ..self.all() };
+        Some(Self { role: self.role, opens_tabs: self.opens_tabs, bounds, set: vec![policy.role_rights(self.role)?] })
     }
 
     /// Whether it allows nothing that `other` doesn't.
     pub fn is_within(&self, other: &Self) -> bool {
-        let capabilities = Capability::ALL.iter().all(|it| self.capability(*it) <= other.capability(*it));
-        let acts = Act::ALL.iter().all(|it| self.act(*it) <= other.act(*it));
-        let flags = self.shell <= other.shell && self.opens_tabs <= other.opens_tabs && self.confinement >= other.confinement;
-        capabilities && acts && flags && self.level <= other.level && self.control <= other.control && self.reach <= other.reach
+        let (own, others) = (self.all(), other.all());
+        // Nobody is there for a job, so it may less than others with the same rights.
+        let role = self.role == AgentRole::Job || other.role != AgentRole::Job;
+        role && self.opens_tabs <= other.opens_tabs && own.both(&others) == own
+    }
+
+    /// The settings that have to change until all of them allow something: `lift` names the one of a role, or none if
+    /// that role's allows it. `None`: no setting helps, since the bounds don't allow it.
+    pub(crate) fn lifts(&self, in_bounds: bool, lift: impl Fn(&RoleRights) -> Option<SettingRef>) -> Option<Vec<SettingRef>> {
+        in_bounds.then(|| {
+            let mut all = vec![];
+            for setting in self.set.iter().filter_map(lift) {
+                if !all.contains(&setting) {
+                    all.push(setting);
+                }
+            }
+            all
+        })
+    }
+    pub(crate) fn lifts_reach(&self, at: Reach) -> Option<Vec<SettingRef>> {
+        self.lifts(self.bounds.reach >= at, |it| {
+            let short = it.carried(it.allows.reach) < at;
+            let needed = self.set.iter().filter(|other| other.role == it.role).map(|it| it.reach_for(at)).max()?;
+            short.then_some(SettingRef::Reach(ReachSetting { role: it.role, needed }))
+        })
+    }
+    /// The same agent, if the user chose this preset.
+    pub(crate) fn under(&self, level: Level) -> Self {
+        let preset = Policy::preset(level);
+        let set = self.set.iter().filter_map(|it| Some(RoleRights { over_link: it.over_link, ..preset.role_rights(it.role)? }));
+        Self { set: set.collect(), ..self.clone() }
     }
 }
 
 impl ScriptPolicy {
     pub fn act(&self, act: Act) -> Decision {
-        self.acts.get(&act).copied().unwrap_or(Decision::Deny)
+        decided(&self.acts, act)
     }
 }
 

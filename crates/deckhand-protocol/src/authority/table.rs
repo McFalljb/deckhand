@@ -30,7 +30,7 @@ const WINDOWS: Users = Users { here: true, browser: false, elsewhere: true };
 const NOBODY: Users = Users { here: false, browser: false, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
-    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, yes_here: false, scripts: false, plugins: Plugins::Never }
+    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, plugins: Plugins::Never }
 }
 const fn trust_root(users: Users) -> Row {
     Row { trust_root: true, ..row(users, About::Deckhand, Agents::Never) }
@@ -79,8 +79,8 @@ impl Row {
     const fn about(self, about: About) -> Self {
         Self { about, ..self }
     }
-    const fn yes_here(self) -> Self {
-        Self { yes_here: true, ..self }
+    const fn lasting(self) -> Self {
+        Self { effect: Effect::Lasts, ..self }
     }
     const fn asks(self, asks: Asks) -> Self {
         Self { asks, ..self }
@@ -102,15 +102,15 @@ pub const fn of(command: CommandName) -> Row {
     use PluginCapability::{Display, Exec, FileWrite, Focus, HarnessRules, Network, ReadState, RunProcess, SendText};
     match command {
         // The workspace
-        StateGet => own(Workspace, Itself).plugin(ReadState),
+        StateGet => own(Workspace, Thing).plugin(ReadState),
         Help => Row { scripts: true, ..itself(ALL) }.plugin(ReadState),
-        ProjectAdd | ProjectRename => workspace(Workspace, Thing).plugin(FileWrite),
+        ProjectAdd | ProjectRename => workspace(Workspace, Thing).lasting().plugin(FileWrite),
         ProjectSelect => workspace(Workspace, Thing).plugin(Focus),
         ProjectForgetMissing => deckhand(OWNER, Workspace, Deckhand).act(WriteLibrary),
         ProjectRescan => workspace(Workspace, Deckhand).plugin(RunProcess),
         WorkspaceOpen | WorkspaceForget | FolderSet => user(HERE),
-        WorktreeList => own(Git, Itself).plugin(ReadState),
-        WorktreeRemove => deckhand(OWNER, Git, Thing).act(Delete).writes_files().yes_here(),
+        WorktreeList => own(Git, Shared).plugin(ReadState),
+        WorktreeRemove => deckhand(HERE, Git, Thing).act(Delete).writes_files(),
         WorktreeSession => workspace(Workspace, NewAgent).plugin(RunProcess),
 
         SessionOpen => workspace(Workspace, NewAgent).plugin(RunProcess),
@@ -124,18 +124,23 @@ pub const fn of(command: CommandName) -> Row {
         ShellOpen => workspace(Workspace, Thing).starts_programs().plugin(RunProcess),
         TabClose => workspace(Workspace, Thing).act(CloseTab).or_what_it_started().plugin(RunProcess),
         TabFocus | TabKeep | PaneFocus | PaneZoom => workspace(Workspace, Thing).plugin(Focus),
-        TabMove | PaneSplit | PaneClose | PaneResize | PaneEqualize => workspace(Workspace, Thing).plugin(RunProcess),
+        // (without a tab it opens a shell)
+        PaneSplit => Row { effect: Effect::MayStartPrograms, ..workspace(Workspace, Thing) }.plugin(RunProcess),
+        TabMove | PaneClose | PaneResize | PaneEqualize => workspace(Workspace, Thing).plugin(RunProcess),
         TerminalCopySelection => workspace(Workspace, Thing),
-        TerminalOpenLink => user(ALL),
+        TerminalOpenLink => user(OWNER),
         TerminalSendText => workspace(Workspace, Thing).starts_programs().plugin(SendText),
 
         // What a client shows
-        ViewFocus | ViewPanel | ViewPanelCollapse => workspace(Workspace, Itself).plugin(Focus),
-        ViewLayout | ViewFold | ViewExpandRow | ViewSort | ViewFilter | ViewLeftTab => workspace(Workspace, Itself).plugin(Display),
+        ViewFocus => workspace(Workspace, Setting).plugin(Focus),
+        ViewPanel | ViewPanelCollapse => workspace(Workspace, Itself).plugin(Focus),
+        ViewExpandRow => workspace(Workspace, Thing).plugin(Display),
+        ViewLayout | ViewFold | ViewSort | ViewFilter | ViewLeftTab => workspace(Workspace, Itself).plugin(Display),
         ViewSidebar | ViewPage => user(OWNER),
         ViewPageDetail => workspace(Workspace, Itself),
 
-        HomeShow | HomeStart => workspace(Workspace, Itself),
+        HomeShow => workspace(Workspace, Setting),
+        HomeStart => workspace(Workspace, Itself),
         HomePickModel => user(ALL),
         HomeSetModel | HomeSetName => deckhand(OWNER, Workspace, Deckhand).act(ChangeSettings),
         HomeOverview => deckhand(OWNER, Workspace, Deckhand),
@@ -149,7 +154,7 @@ pub const fn of(command: CommandName) -> Row {
         RequestCancel | RequestOutcome => Row { scripts: true, plugins: Plugins::Itself, ..itself(ALL) },
 
         // Settings and Deckhand itself
-        SettingSet => workspace(Workspace, Setting).plugin(Display),
+        SettingSet => workspace(Workspace, Setting).lasting().plugin(Display),
         PolicySet | TokenCopyControl => trust_root(HERE),
         SetupOpen => user(ALL),
         SetupRefreshShellEnv => deckhand(OWNER, Workspace, Deckhand),
@@ -179,9 +184,10 @@ pub const fn of(command: CommandName) -> Row {
         AgentSend => own(Agents, Agent).act(MessageAgent).plugin(SendText),
         AgentReply | AgentInbox | AgentMailCancel => itself(NOBODY),
         AgentStatus => own(Agents, Agent),
-        AgentList => own(Agents, Itself).no_scripts(),
+        AgentList => own(Agents, Shared).no_scripts(),
         AgentMailApprove | AgentMailDrop | AgentMute => user(HERE),
-        Wait => Row { scripts: true, ..itself(ALL) }.plugin(ReadState),
+        // (it tells what the agents it names came to. Without any, it is about what the caller started)
+        Wait => own(Agents, Agent).plugin(ReadState),
         AskUser => itself(NOBODY),
 
         AgentAccountAdd | AgentAccountSetDefault => trust_root(HERE),
@@ -233,11 +239,11 @@ pub const fn of(command: CommandName) -> Row {
         ChangesStage | ChangesUnstage | ChangesStageHunk | ChangesDiscard | ChangesCommit => user(ALL),
         ChangesDiffFile => workspace(Git, Thing).plugin(Focus),
 
-        DockCreate | DockAddResource => deckhand(OWNER, Files, Thing).act(WriteFiles).writes_files().yes_here(),
+        DockCreate | DockAddResource => deckhand(HERE, Files, Thing).act(WriteFiles).writes_files(),
         DockList => deckhand(OWNER, Files, Deckhand),
-        DockRemoveResource => deckhand(OWNER, Files, Thing).act(Delete).writes_files().yes_here(),
-        DockRecipeSave => deckhand(OWNER, Files, Deckhand).act(WriteLibrary).yes_here(),
-        DockRecipeDelete => deckhand(OWNER, Files, Deckhand).act(Delete).yes_here(),
+        DockRemoveResource => deckhand(HERE, Files, Thing).act(Delete).writes_files(),
+        DockRecipeSave => deckhand(HERE, Files, Deckhand).act(WriteLibrary),
+        DockRecipeDelete => deckhand(HERE, Files, Deckhand).act(Delete),
 
         // Pages and apps
         BrowserOpen | BrowserNavigate | BrowserBack | BrowserForward | BrowserReload | BrowserStop | BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork
@@ -263,7 +269,8 @@ pub const fn of(command: CommandName) -> Row {
         MemoryRebuild => workspace(Memory, Deckhand).plugin(RunProcess),
         MemorySetRetention | MemoryLinkProjects => deckhand(HERE, Memory, Deckhand).act(ChangeSettings),
 
-        SkillList | SkillLint | SkillRecordUse => own(Library, Itself),
+        SkillList => own(Library, Shared),
+        SkillLint | SkillRecordUse => own(Library, Itself),
         SkillWrite => own(Library, LibraryItem).act(WriteSkill),
         SkillScope | SkillTrust | SkillAdopt => own(Library, LibraryItem).act(Customise).users(HERE),
         SkillGraduate | SkillRemove => deckhand(HERE, Library, LibraryItem).act(WriteLibrary),
@@ -272,11 +279,12 @@ pub const fn of(command: CommandName) -> Row {
         SubagentList => own(Library, Itself),
         SubagentSet | SubagentCreate | SubagentClone | SubagentDelete | SubagentArchive | SubagentAdopt => deckhand(HERE, Library, LibraryItem).act(WriteLibrary),
 
-        LibraryInstructions | LibraryTools | LibraryAdoptions => own(Library, Itself),
+        LibraryTools => own(Library, Shared),
+        LibraryInstructions | LibraryAdoptions => own(Library, Itself),
         LibraryInstructionsSet | LibraryInstructionsAdopt => own(Library, LibraryItem).act(Customise).users(HERE),
-        LibraryInstructionPlan | LibraryTemplateApply | LibraryTemplateSync => deckhand(OWNER, Library, LibraryItem).act(WriteFiles).writes_files(),
-        LibraryToolActivate | LibraryTemplateSave | LibraryTemplateUnlink => deckhand(OWNER, Library, LibraryItem).act(WriteLibrary),
-        LibraryToolPolicy => deckhand(OWNER, Library, Deckhand).act(ChangeSettings),
+        LibraryInstructionPlan | LibraryTemplateApply | LibraryTemplateSync => deckhand(OWNER, Library, Extent).act(WriteFiles).writes_files(),
+        LibraryToolActivate | LibraryTemplateSave | LibraryTemplateUnlink => deckhand(HERE, Library, LibraryItem).act(WriteLibrary),
+        LibraryToolPolicy => deckhand(HERE, Library, Deckhand).act(ChangeSettings),
         LibraryPromptCreate | LibraryAdoptionRestore => deckhand(HERE, Library, LibraryItem).act(WriteLibrary),
         LibraryAdoptionPurge => deckhand(HERE, Library, LibraryItem).act(Delete),
 
@@ -291,16 +299,17 @@ pub const fn of(command: CommandName) -> Row {
 
         // Jobs, services and plugins
         JobList | JobRuns | JobReport => own(Jobs, Itself).plugin(ReadState),
-        JobFollowUp | JobEdit | JobSetLimits => user(ALL),
+        JobFollowUp | JobSetLimits => user(ALL),
         JobRun => workspace(Jobs, Job).starts_programs().plugin(RunProcess),
-        JobStop | JobPause => workspace(Jobs, Job).plugin(RunProcess),
+        JobStop => workspace(Jobs, Job).plugin(RunProcess),
+        JobPause => workspace(Jobs, Job).lasting().plugin(RunProcess),
         JobResume | JobEnable | JobSetOwner => deckhand(OWNER, Jobs, Job).act(WriteLibrary),
         JobSave => deckhand(HERE, Jobs, JobText).act(WriteLibrary).starts_programs(),
         JobCreate => workspace(Jobs, JobText).starts_programs().plugin(FileWrite),
         JobMarkRead => workspace(Jobs, Job).plugin(Display),
         JobDelete => workspace(Jobs, Job).act(Delete).plugin(FileWrite),
         JobOpen => workspace(Jobs, Thing).plugin(Focus),
-        JobSetPiPath => user(HERE),
+        JobEdit | JobSetPiPath => user(HERE),
 
         ServiceList | ServiceStop => workspace(Services, Deckhand),
         ServiceStart | ServiceRestart => workspace(Services, Deckhand).starts_programs(),
@@ -310,13 +319,16 @@ pub const fn of(command: CommandName) -> Row {
 
         PluginList | PluginCheck => own(Library, Itself),
         PluginReload | PluginSetEnabled | PluginAllowHideRows => user(HERE),
-        PluginPropose => workspace(Library, Itself),
+        PluginPropose => workspace(Library, Itself).lasting(),
         PluginApprove => trust_root(WINDOWS),
-        PluginDisable | PluginRevert | PluginOpen => user(ALL),
-        PluginPauseAll => user(ALL).about(Extent),
+        PluginDisable | PluginRevert => user(ALL),
+        PluginPauseAll | PluginOpen => user(ALL).about(Extent),
         PluginAction => workspace(Workspace, Itself).plugin(Display),
         PluginPromptReply => user(HERE),
-        PluginRegisterAction | PluginPrompt | PluginBarSet | PluginBarRemove | PluginStyleSet | PluginStyleClear | PluginStore => plugins(Display),
+        PluginRegisterAction | PluginPrompt | PluginBarSet | PluginBarRemove | PluginStyleSet | PluginStyleClear => plugins(Display),
+        // (its own store, and no capability: a plugin without a panel keeps its data, too)
+        PluginStore => Row { plugins: Plugins::Itself, ..user(NOBODY) },
+        // (a panel's code runs in the window, and reports as it)
         PluginReportError => Row { plugins: Plugins::Itself, ..user(HERE) },
         PluginExec | PluginExecStatus | PluginExecCancel => plugins(Exec),
     }

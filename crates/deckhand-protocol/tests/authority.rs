@@ -1,6 +1,9 @@
 //! Who may do what (docs/plans/rust-core-rewrite.md §3.13), over every command and every small case.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs,
+};
 
 use deckhand_protocol::{
     agent::Confinement,
@@ -11,8 +14,8 @@ use deckhand_protocol::{
     id::{AgentId, PluginId, ProjectId, SandboxId},
     plugin::PluginCapability,
     policy::{
-        Act, AgentRights, Capability, Control, Decision, Level, Policies, Policy, PolicyAct, PolicyApprove, PolicyCapability, PolicyChange, PolicyControl, PolicyFollow, PolicyPreset, PolicyReach,
-        PolicyRevoke, PolicyScript, Preset, Reach, SettingRef, Starting,
+        Act, AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyAct, PolicyApprove, PolicyCapability, PolicyChange, PolicyControl, PolicyFollow, PolicyPreset,
+        PolicyReach, PolicyRevoke, PolicyScript, Preset, Reach, RolePolicy, SettingRef, Starting,
     },
     settings::SettingName,
     text::{Line, Wall},
@@ -64,13 +67,27 @@ fn kinds() -> Vec<CommandName> {
     CommandName::ALL.iter().copied().filter(|command| seen.insert(format!("{:?}", Row { users: row(StateGet).users, plugins: Plugins::Never, scripts: false, ..row(*command) }))).collect()
 }
 
-fn same_everywhere(role: AgentRole, level: Level, decision: Decision, act: Decision, control: Control, reach: Reach) -> Policy {
+/// Settings that say this for every role, and for scripts.
+fn same_everywhere(level: Level, decision: Decision, act: Decision, control: Control, reach: Reach) -> Policy {
     let mut policy = Policy::preset(level);
-    let own = policy.roles.get_mut(&role).unwrap();
-    own.capabilities = Capability::ALL.iter().map(|it| (*it, decision)).collect();
-    own.acts = Act::ALL.iter().map(|it| (*it, act)).collect();
-    (own.control, own.reach) = (control, reach);
+    policy.scripts.acts = Act::ALL.iter().map(|it| (*it, act)).collect();
+    for own in policy.roles.values_mut() {
+        *own = RolePolicy { control, reach, capabilities: Capability::ALL.iter().map(|it| (*it, decision)).collect(), acts: policy.scripts.acts.clone() };
+    }
     policy
+}
+/// As much as any setting gives.
+fn all_allowed(level: Level) -> Policy {
+    same_everywhere(level, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::PairedMachines)
+}
+fn everything(role: AgentRole, level: Level) -> AgentRights {
+    all_allowed(level).rights(role, Confinement::None, true).unwrap()
+}
+/// The same agent, held back by whoever started it.
+fn bounded(rights: AgentRights, change: impl Fn(&mut Bounds)) -> AgentRights {
+    let mut rights = rights;
+    change(&mut rights.bounds);
+    rights
 }
 
 struct Given {
@@ -81,8 +98,8 @@ impl Holds for Given {
     fn agent(&self, agent: &AgentId) -> Option<&AgentRights> {
         (agent.to_string() == "agt_1").then_some(&self.rights)
     }
-    fn scripts(&self) -> &deckhand_protocol::policy::ScriptPolicy {
-        &self.policy.scripts
+    fn everywhere(&self) -> &Policy {
+        &self.policy
     }
     fn plugin(&self, plugin: &PluginId) -> Option<&[PluginCapability]> {
         (plugin.to_string() == "clock").then_some(PluginCapability::ALL)
@@ -91,12 +108,7 @@ impl Holds for Given {
 
 #[test]
 fn a_sandbox_a_page_and_a_stranger_get_nothing() {
-    let given = Given {
-        rights: same_everywhere(AgentRole::TabAgent, Level::Free, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::PairedMachines)
-            .rights(AgentRole::TabAgent, Confinement::None, true)
-            .unwrap(),
-        policy: policy(),
-    };
+    let given = Given { rights: everything(AgentRole::TabAgent, Level::Free), policy: policy() };
     let agent = |id: &str, role| Caller::Agent { agent: id.parse().unwrap(), role };
     let nobodies = [
         Caller::Sandboxed { sandbox: SandboxId(1), session: "ses_1".parse().unwrap() },
@@ -145,12 +157,11 @@ fn the_trust_root_is_the_users_whatever_is_set() {
         PluginApprove,
     ];
     assert_eq!(BTreeSet::from_iter(roots), BTreeSet::from(named));
-    let scripts = same_everywhere(AgentRole::Atlas, Level::Free, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::PairedMachines).scripts;
+    let scripts = all_allowed(Level::Free);
     for command in named {
         for target in targets(command, Reach::ALL) {
             for role in AgentRole::ALL {
-                let all = same_everywhere(*role, Level::Free, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::PairedMachines).rights(*role, Confinement::None, true).unwrap();
-                assert_eq!(code(&ask(&all, command, target)), Some(ErrorCode::UserOnly), "{command}: {role:?}");
+                assert_eq!(code(&ask(&everything(*role, Level::Free), command, target)), Some(ErrorCode::UserOnly), "{command}: {role:?}");
             }
             for asker in [Asker::UserInBrowser, Asker::Script(&scripts), Asker::Plugin(PluginCapability::ALL)] {
                 let Verdict::Refuse(refusal) = decide(asker, command, &target) else { panic!("{command}: {asker:?}") };
@@ -163,53 +174,102 @@ fn the_trust_root_is_the_users_whatever_is_set() {
     }
 }
 
-/// Whatever the refusal names is changed, as the user would, and then it isn't refused any more. And every
-/// setting it names is needed.
+/// How an agent came to be, so that it can be worked out again after the settings changed.
+type Made = Box<dyn Fn(&Policy) -> Option<AgentRights>>;
+
+/// Agents of every role; some started by another, with fewer rights along each axis; and some from another machine.
+fn agents() -> Vec<(String, Made)> {
+    let mut all: Vec<(String, Made)> = vec![];
+    let of = |policy: &Policy, role| policy.rights(role, Confinement::None, true);
+    all.extend(AgentRole::ALL.iter().map(|role| (format!("{role:?}"), Box::new(move |policy: &Policy| of(policy, *role)) as Made)));
+    let start = |parent: &AgentRights, place, policy: &Policy, asked: Option<&Bounds>| parent.child(&Starting { place, beside: false, policy, confinement: Confinement::None, shell: true, asked });
+    type Fewer = (&'static str, fn(&mut Bounds));
+    let fewer: [Fewer; 7] = [
+        ("nothing", |_| ()),
+        ("level", |it| it.level = Level::Strict),
+        ("control", |it| it.control = Control::OwnWork),
+        ("reach", |it| it.reach = Reach::SameProject),
+        ("no areas", |it| it.capabilities.clear()),
+        ("asks in every area", |it| it.capabilities.values_mut().for_each(|decision| *decision = Decision::Ask)),
+        ("asks for every act", |it| it.acts.values_mut().for_each(|decision| *decision = Decision::Ask)),
+    ];
+    for (what, change) in fewer {
+        let mut asked = Bounds::none();
+        change(&mut asked);
+        for (role, place) in [(AgentRole::Atlas, Reach::LinkedProjects), (AgentRole::Job, Reach::OwnSession)] {
+            let asked = asked.clone();
+            all.push((format!("started by {role:?} with less: {what}"), Box::new(move |policy| start(&of(policy, role)?, place, policy, Some(&asked)))));
+        }
+        // Its own machine's settings are out of reach here, and so are what stands in the way.
+        let mut home = everything(AgentRole::Atlas, Level::Free);
+        change(&mut home.bounds);
+        all.push((format!("from another machine with less: {what}"), Box::new(move |policy| home.visiting(policy))));
+    }
+    all.push((
+        "started by one that Atlas started in a linked project".into(),
+        Box::new(move |policy| start(&start(&of(policy, AgentRole::Atlas)?, Reach::SameProject, policy, None)?, Reach::LinkedProjects, policy, None)),
+    ));
+    all
+}
+
+/// Whatever the refusal names is changed, as the user would, and then it isn't refused any more. Every setting it names
+/// is needed. And where it names none, since whoever started the agent gave it less, no setting would help.
 #[test]
 fn a_refusal_names_every_setting_it_takes_and_no_other() {
     let places = [Reach::OwnSession, Reach::LinkedProjects, Reach::PairedMachines];
     let mut all = vec![];
-    for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
+    for level in Level::ALL {
         for (capability, act) in Decision::ALL.iter().flat_map(|one| Decision::ALL.iter().map(move |other| (*one, *other))) {
-            all.extend(Control::ALL.iter().flat_map(|control| places.map(|reach| (role, Policies::new(same_everywhere(role, level, capability, act, *control, reach))))));
+            all.extend(Control::ALL.iter().flat_map(|control| places.map(|reach| Policies::new(same_everywhere(*level, capability, act, *control, reach)))));
         }
     }
-    let now = |role, policies: &Policies, command, target| ask(&policies.everywhere.rights(role, Confinement::None, true).unwrap(), command, target);
-    let (mut lifted, mut sizes) = (0, BTreeMap::new());
-    for (n, command) in kinds().into_iter().enumerate() {
+    let agents = agents();
+    let made: Vec<Vec<Option<AgentRights>>> = agents.iter().map(|(_, make)| all.iter().map(|policies| make(&policies.everywhere)).collect()).collect();
+    let most: Vec<_> = agents.iter().map(|(_, make)| Level::ALL.iter().filter_map(|level| make(&all_allowed(*level))).collect::<Vec<_>>()).collect();
+    let (mut lifted, mut sizes, mut given_less) = (0, BTreeMap::new(), BTreeSet::new());
+    let mut turn = 0;
+    for command in kinds() {
         // The facts that no setting lifts have tests of their own.
         let fixed = |is: &Is| {
             matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. })
                 || matches!(is, Is::Agent { taken_over, muted, other_account, .. } if *taken_over || *muted || *other_account)
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
-            for (i, (role, policies)) in all.iter().enumerate() {
-                // (few rules look at the level)
-                if policies.everywhere.level != Level::Balanced && row(command).asks == Asks::ByAct && !matches!(target.is, Is::Agent { .. } | Is::JobText { .. } | Is::LibraryItem { .. }) {
-                    continue;
-                }
-                let before = now(*role, policies, command, target);
-                let Verdict::Refuse(refusal) = &before else { continue };
-                let Some(lift) = refusal.lift() else { continue };
-                let settings: Vec<&SettingRef> = std::iter::once(&lift.setting).chain(&lift.also).collect();
-                let with = |left_out: Option<usize>| {
-                    let mut policies = policies.clone();
-                    let rest = settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out);
-                    rest.for_each(|(_, setting)| policies.change(None, setting.change().unwrap(), Wall(0)).unwrap());
-                    now(*role, &policies, command, target)
-                };
-                let after = with(None);
-                assert!(!matches!(after, Verdict::Refuse(_)), "{command} {target:?} {role:?}: {refusal:?} was lifted, and now {after:?}");
-                lifted += 1;
-                *sizes.entry(settings.len()).or_insert(0) += 1;
-                if (n + i) % 5 == 0 {
-                    let needless = (0..settings.len()).find(|left_out| !matches!(with(Some(*left_out)), Verdict::Refuse(_)));
-                    assert_eq!(needless, None, "{command} {target:?} {role:?}: {settings:?}");
+            for (n, (who, make)) in agents.iter().enumerate() {
+                for (policies, rights) in all.iter().zip(&made[n]) {
+                    // (every seventeenth: which ones changes from one command and agent to the next)
+                    turn += 1;
+                    let Some(rights) = rights.as_ref().filter(|_| turn % 17 == 0) else { continue };
+                    let Verdict::Refuse(refusal) = ask(rights, command, target) else { continue };
+                    if refusal.code() == ErrorCode::GivenLess {
+                        given_less.insert(who);
+                        let helps = most[n].iter().find(|most| !matches!(ask(most, command, target), Verdict::Refuse(_)));
+                        assert_eq!(helps, None, "{command} {target:?} {who}: a setting would have helped");
+                        continue;
+                    }
+                    let Some(lift) = refusal.lift() else { continue };
+                    let settings: Vec<&SettingRef> = std::iter::once(&lift.setting).chain(&lift.also).collect();
+                    let with = |left_out: Option<usize>| {
+                        let mut policies = policies.clone();
+                        let rest = settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out);
+                        rest.for_each(|(_, setting)| policies.change(None, setting.change().unwrap(), Wall(0)).unwrap());
+                        // (`None`: whoever started it doesn't get there any more)
+                        make(&policies.everywhere).is_some_and(|rights| !matches!(ask(&rights, command, target), Verdict::Refuse(_)))
+                    };
+                    assert!(with(None), "{command} {target:?} {who}: {refusal:?} was lifted, and it is still refused");
+                    lifted += 1;
+                    *sizes.entry(settings.len()).or_insert(0) += 1;
+                    if turn % 5 == 0 {
+                        let needless = (0..settings.len()).find(|left_out| with(Some(*left_out)));
+                        assert_eq!(needless, None, "{command} {target:?} {who}: {settings:?}");
+                    }
                 }
             }
         }
     }
     assert!(lifted > 10_000 && sizes.len() >= 4, "{lifted}: {sizes:?}");
+    // (whoever Atlas or another machine sends may in no case go on to a third one)
+    assert!(given_less.len() > 14 && !given_less.iter().any(|who| AgentRole::ALL.iter().any(|role| **who == format!("{role:?}"))), "{given_less:?}");
 }
 
 #[test]
@@ -219,27 +279,38 @@ fn a_switch_that_is_off_is_named_with_the_rest() {
     let lift = refusal.lift().unwrap();
     assert_eq!(refusal.code(), ErrorCode::SwitchedOff);
     assert!(matches!(&lift.setting, SettingRef::Switch(switch) if switch.command == MemorySetEnabled));
-    assert!(matches!(&lift.also[..], [SettingRef::Reach(reach)] if reach.needed == Reach::AllLocal), "{lift:?}");
-    let scripts = policy().scripts;
-    assert_eq!(code(&decide(Asker::Script(&scripts), MemorySearch, &off)), Some(ErrorCode::SwitchedOff));
+    assert!(matches!(&lift.also[..], [SettingRef::Control(control), SettingRef::Reach(reach)] if (control.needed, reach.needed) == (Control::Deckhand, Reach::AllLocal)), "{lift:?}");
+    assert_eq!(code(&decide(Asker::Script(&policy()), MemorySearch, &off)), Some(ErrorCode::SwitchedOff));
     assert_eq!(code(&decide(Asker::Plugin(PluginCapability::ALL), MemorySearch, &off)), Some(ErrorCode::SwitchedOff));
     assert_eq!(decide(Asker::UserHere, MemoryNote, &off), Verdict::Allow);
 }
 
 // ---- the rules that no matrix loosens
-/// As much as any setting gives.
-fn everything(role: AgentRole, level: Level) -> AgentRights {
-    same_everywhere(role, level, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::PairedMachines).rights(role, Confinement::None, true).unwrap()
-}
-
 #[test]
 fn a_job_that_can_do_more_than_its_author_asks_except_on_free() {
+    let job = |beyond_author| Target::new(Reach::OwnSession, Is::JobText { beyond_author });
     for (level, verdict) in [(Level::Strict, Verdict::Ask), (Level::Balanced, Verdict::Ask), (Level::Free, Verdict::Allow)] {
         for command in [JobCreate, JobSave] {
-            assert_eq!(ask(&everything(AgentRole::Atlas, level), command, Target::new(Reach::OwnSession, Is::JobText { beyond_author: true })), verdict);
-            assert_eq!(ask(&everything(AgentRole::Atlas, level), command, Target::new(Reach::OwnSession, Is::JobText { beyond_author: false })), Verdict::Allow);
+            assert_eq!(ask(&everything(AgentRole::Atlas, level), command, job(true)), verdict);
+            assert_eq!(ask(&everything(AgentRole::Atlas, level), command, job(false)), Verdict::Allow);
         }
         assert_eq!(ask(&everything(AgentRole::Atlas, level), MemoryPin, Target::new(Reach::OwnSession, Is::Shared)), verdict);
+        // It is the same job, whoever writes it.
+        assert_eq!([true, false].map(|beyond| decide(Asker::Script(&all_allowed(level)), JobCreate, &job(beyond))), [verdict, Verdict::Allow]);
+    }
+    assert_eq!([true, false].map(|beyond| decide(Asker::Plugin(PluginCapability::ALL), JobCreate, &job(beyond))), [Verdict::Ask, Verdict::Allow]);
+}
+
+/// What always asks, asks everybody but the user.
+#[test]
+fn what_stops_several_agents_always_asks() {
+    let always: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).asks == Asks::Always).collect();
+    assert_eq!(always, [AgentReload]);
+    let free = all_allowed(Level::Free);
+    for target in targets(AgentReload, &[Reach::OwnSession]).into_iter().filter(|target| !matches!(target.is, Is::Agent { other_account: true, .. })) {
+        for asker in [Asker::Agent(&everything(AgentRole::Atlas, Level::Free)), Asker::Script(&free), Asker::Plugin(PluginCapability::ALL)] {
+            assert_eq!(decide(asker, AgentReload, &target), Verdict::Ask, "{asker:?}");
+        }
     }
 }
 
@@ -258,13 +329,13 @@ fn a_job_neither_writes_runs_nor_deletes_and_is_never_left_waiting() {
         }
     }
     let file = |harmless| Target { harmless, ..Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false }) };
-    assert_eq!(code(&ask(&everything(AgentRole::Job, Level::Free), FileTrash, file(false))), Some(ErrorCode::UserOnly));
-    assert_eq!(ask(&everything(AgentRole::Job, Level::Free), FileTrash, file(true)), Verdict::Allow);
+    assert_eq!(BOTH.map(|harmless| code(&ask(&everything(AgentRole::Job, Level::Free), FileTrash, file(harmless)))), [Some(ErrorCode::UserOnly); 2]);
 }
 
 #[test]
 fn nobody_gets_past_what_confines_them() {
-    let confined = |confinement, shell| AgentRights { confinement, shell, ..everything(AgentRole::Atlas, Level::Free) };
+    let confined = |confinement, shell| bounded(everything(AgentRole::Atlas, Level::Free), |it| (it.confinement, it.shell) = (confinement, shell));
+    let mut lasting = BTreeSet::new();
     for command in CommandName::ALL.iter().filter(|command| matches!(row(**command).agents, Agents::May { .. })) {
         for target in targets(*command, &[Reach::OwnSession, Reach::SameProject]) {
             let may = |confinement, shell| !matches!(ask(&confined(confinement, shell), *command, target), Verdict::Refuse(_));
@@ -273,17 +344,75 @@ fn nobody_gets_past_what_confines_them() {
             }
             let listed = target.is == Is::App { listed: true };
             let near = target.at == Reach::OwnSession;
-            let expected = match row(*command).effect {
-                Effect::None => [true, true, true, true],
-                Effect::Programs => [listed, false, false, false],
-                Effect::Files => [near, false, false, true],
+            let lasts = !may(Confinement::ReadOnly, true);
+            let [sandboxed, without_shell] = match row(*command).effect {
+                Effect::None | Effect::Lasts => [true, true],
+                Effect::MayStartPrograms if target.harmless => [true, true],
+                Effect::Programs | Effect::MayStartPrograms => [listed, false],
+                Effect::Files => [near, true],
             };
-            let found = [may(Confinement::Sandboxed, true), may(Confinement::ReadOnly, true), may(Confinement::NotKnown, true), may(Confinement::None, false)];
-            assert_eq!(found, expected, "{command} {target:?}: in a sandbox, read-only, not known, without a shell");
+            assert_eq!([may(Confinement::Sandboxed, true), may(Confinement::None, false)], [sandboxed, without_shell], "{command} {target:?}: in a sandbox, without a shell");
+            assert_eq!(may(Confinement::NotKnown, true), !lasts, "{command} {target:?}: what nobody knows counts as read-only");
+            if sandboxed && lasts {
+                lasting.insert(*command);
+            }
         }
     }
+    // What a read-only agent may not, by name, though no program and no file is named: §3.16 C, and v1's own tools.
+    let written = [
+        ProjectAdd,
+        ProjectRename,
+        ProjectForgetMissing,
+        HomeSetModel,
+        HomeSetName,
+        SettingSet,
+        AgentConfigure,
+        MemoryNote,
+        MemoryForget,
+        MemoryPin,
+        MemoryMove,
+        MemorySetRetention,
+        MemoryLinkProjects,
+        SkillWrite,
+        SkillScope,
+        SkillTrust,
+        SkillAdopt,
+        SkillGraduate,
+        SkillRemove,
+        SkillPurge,
+        SubagentSet,
+        SubagentCreate,
+        SubagentClone,
+        SubagentDelete,
+        SubagentArchive,
+        SubagentAdopt,
+        SubagentPurge,
+        LibraryInstructionsSet,
+        LibraryInstructionsAdopt,
+        LibraryToolActivate,
+        LibraryToolPolicy,
+        LibraryPromptCreate,
+        LibraryTemplateSave,
+        LibraryTemplateUnlink,
+        LibraryAdoptionRestore,
+        LibraryAdoptionPurge,
+        LedgerUndo,
+        ProposalRestore,
+        DockRecipeSave,
+        DockRecipeDelete,
+        JobResume,
+        JobEnable,
+        JobSetOwner,
+        JobPause,
+        JobDelete,
+        ServiceDelete,
+        PluginPropose,
+    ];
+    let files = |command: &CommandName| matches!(row(*command).effect, Effect::Files | Effect::Programs);
+    assert_eq!(lasting.iter().copied().filter(|command| !files(command)).collect::<BTreeSet<_>>(), BTreeSet::from(written));
     // The commands that start a program or write a file, by name: a new one has to be looked at.
     let with = |effect| CommandName::ALL.iter().copied().filter(|command| row(*command).effect == effect).collect::<BTreeSet<_>>();
+    assert_eq!(with(Effect::MayStartPrograms), BTreeSet::from([PaneSplit]));
     assert_eq!(with(Effect::Programs), BTreeSet::from([ShellOpen, TerminalSendText, AppOpen, AppRestart, SkillVerify, JobRun, JobSave, JobCreate, ServiceStart, ServiceRestart]));
     let files = [
         WorktreeRemove,
@@ -329,7 +458,7 @@ fn between_agents_v1s_limits_hold_on_every_level() {
         let atlas = ask(&agent, AgentSend, to(|it| it[4] = true));
         assert_eq!(code(&atlas), (*level == Level::Strict).then_some(ErrorCode::NotPermitted), "{level:?}");
 
-        let opened = AgentRights { opens_tabs: false, ..agent };
+        let opened = AgentRights { opens_tabs: false, ..agent.clone() };
         for (beside, expected) in [(true, Some(ErrorCode::UserOnly)), (false, None)] {
             assert_eq!(code(&ask(&opened, AgentStart, Target::new(Reach::OwnSession, Is::NewAgent { beside }))), expected);
         }
@@ -342,7 +471,7 @@ fn a_grant_answers_a_question_and_nothing_else() {
     let item = |granted| Target::new(Reach::OwnSession, Is::LibraryItem { granted });
     for level in Level::ALL {
         for (capability, act) in Decision::ALL.iter().flat_map(|one| Decision::ALL.iter().map(move |other| (*one, *other))) {
-            let agent = same_everywhere(AgentRole::Atlas, *level, capability, act, Control::Deckhand, Reach::PairedMachines).rights(AgentRole::Atlas, Confinement::None, true).unwrap();
+            let agent = same_everywhere(*level, capability, act, Control::Deckhand, Reach::PairedMachines).rights(AgentRole::Atlas, Confinement::None, true).unwrap();
             let (without, with) = (ask(&agent, SkillWrite, item(false)), ask(&agent, SkillWrite, item(true)));
             match capability.min(act) {
                 Ask if *level != Level::Strict => assert_eq!((without, with), (Verdict::Ask, Verdict::Granted)),
@@ -351,9 +480,79 @@ fn a_grant_answers_a_question_and_nothing_else() {
         }
     }
     // It widens neither what an agent may handle, nor what is the user's.
-    let tab = everything(AgentRole::TabAgent, Level::Balanced);
-    let tab = AgentRights { control: Control::OwnWork, ..tab };
+    let tab = same_everywhere(Level::Balanced, Allow, Allow, Control::OwnWork, Reach::PairedMachines).rights(AgentRole::TabAgent, Confinement::None, true).unwrap();
     assert_eq!(code(&ask(&tab, SkillPurge, item(true))), Some(ErrorCode::NotPermitted));
+    // For a job, to be asked is enough where a grant answers.
+    let job = same_everywhere(Level::Balanced, Deny, Ask, Control::Deckhand, Reach::PairedMachines).rights(AgentRole::Job, Confinement::None, true).unwrap();
+    let needed = |granted| {
+        let Verdict::Refuse(refusal) = ask(&job, SkillWrite, item(granted)) else { panic!() };
+        let lift = refusal.lift().unwrap();
+        (matches!(&lift.setting, SettingRef::Capability(it) if it.needed == if granted { Ask } else { Allow }), lift.also.len())
+    };
+    assert_eq!([needed(true), needed(false)], [(true, 0), (true, 1)]);
+}
+
+/// §3.16 C: outside its own project only Atlas changes notes, and links are for reading.
+#[test]
+fn a_link_is_for_reading() {
+    let at = |at| Target::new(at, Is::Shared);
+    let far = [Reach::LinkedProjects, Reach::AllLocal];
+    for level in Level::ALL {
+        for role in [AgentRole::TabAgent, AgentRole::Job] {
+            let mut policy = Policy::preset(*level);
+            policy.roles.get_mut(&role).unwrap().reach = Reach::AllLocal;
+            let agent = policy.rights(role, Confinement::None, true).unwrap();
+            for command in [MemoryNote, MemoryForget, MemoryPin] {
+                assert!(far.iter().all(|far| matches!(ask(&agent, command, at(*far)), Verdict::Refuse(_))), "{level:?} {role:?}: {command}");
+            }
+            for command in [MemorySearch, MemoryOpen] {
+                assert_eq!(far.map(|far| ask(&agent, command, at(far)) == Verdict::Allow), [true, false], "{level:?} {role:?}: {command}");
+            }
+        }
+        if *level > Level::Strict {
+            assert!(far.iter().all(|far| ask(&rights_on(*level, AgentRole::Atlas), MemoryNote, at(*far)) == Verdict::Allow));
+        }
+    }
+}
+fn rights_on(level: Level, role: AgentRole) -> AgentRights {
+    Policy::preset(level).rights(role, Confinement::None, true).unwrap()
+}
+
+/// Reach isn't looked at for a row about the caller itself. So one that names a thing which can be somebody else's is
+/// here with its reason, or is about that thing.
+#[test]
+fn what_is_about_the_caller_names_nothing_of_others() {
+    const NAMED: &[(CommandName, &str)] = &[(AgentReport, "its own conversation, in the words of its harness"), (PluginAction, "where the plugin's own code is to act, with the plugin's rights")];
+    let schema = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/v2/protocol.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    fn types<'a>(schema: &'a serde_json::Value, at: &'a serde_json::Value, seen: &mut BTreeSet<&'a str>) {
+        match at {
+            serde_json::Value::Object(fields) => {
+                for (name, value) in fields {
+                    match value.as_str().and_then(|to| to.strip_prefix("#/$defs/")).filter(|_| name == "$ref") {
+                        Some(to) if seen.insert(to) => types(schema, &schema["$defs"][to], seen),
+                        Some(_) => {}
+                        None => types(schema, value, seen),
+                    }
+                }
+            }
+            serde_json::Value::Array(all) => all.iter().for_each(|value| types(schema, value, seen)),
+            _ => {}
+        }
+    }
+    let of_somebody = ["FileArg", "HostPath", "ProjectId", "SessionId", "ConversationId", "TabId", "PaneId", "AgentId", "AgentRef"];
+    let mut found = vec![];
+    for command in CommandName::ALL.iter().copied().filter(|command| row(*command).about == About::Itself && row(*command).agents != Agents::Never) {
+        let arguments = &schema["commands"][command.as_str()]["arguments"];
+        assert!(arguments.is_object(), "{command}");
+        let mut seen = BTreeSet::new();
+        types(&schema, arguments, &mut seen);
+        if of_somebody.iter().any(|name| seen.contains(name)) {
+            found.push(command);
+        }
+    }
+    assert_eq!(found, NAMED.iter().map(|(command, _)| *command).collect::<Vec<_>>());
+    assert!(NAMED.iter().all(|(_, why)| why.len() > 7));
 }
 
 #[test]
@@ -365,7 +564,7 @@ fn only_the_user_changes_what_isnt_about_looks() {
             assert_eq!(code(&ask(&everything(AgentRole::Atlas, *level), command, target(true))), Some(ErrorCode::UserOnly));
         }
     }
-    assert_eq!(code(&decide(Asker::Script(&policy().scripts), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
+    assert_eq!(code(&decide(Asker::Script(&policy()), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
     assert_eq!(code(&decide(Asker::Plugin(PluginCapability::ALL), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
     let looks: Vec<_> = SettingName::ALL.iter().filter(|name| Is::setting(**name) == Is::Setting { guarded: false, window: false }).map(|name| name.as_str()).collect();
     assert_eq!(looks, ["theme", "appearance", "text_size", "terminal_text_size", "reduce_motion", "dim_panes"]);
@@ -386,19 +585,32 @@ fn a_question_is_answered_where_the_command_could_have_come_from() {
     assert!(!may_answer(Asker::Core, AppQuit, &service));
 }
 
-/// What v1 refused a browser by a command's arguments, or let it ask for and not agree to.
+/// Nowhere has the user more than at the window: for every command, fact and distance by itself.
 #[test]
-fn a_browser_asks_and_the_window_says_yes() {
-    let here_only: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).yes_here).collect();
-    assert_eq!(here_only, [WorktreeRemove, DockCreate, DockAddResource, DockRemoveResource, DockRecipeSave, DockRecipeDelete]);
-    for command in here_only {
-        for target in targets(command, &[Reach::OwnSession]) {
-            assert_eq!(decide(Asker::UserInBrowser, command, &target), Verdict::Ask, "{command}");
-            assert!(!may_answer(Asker::UserInBrowser, command, &target) && may_answer(Asker::UserHere, command, &target), "{command}");
+fn no_place_of_the_user_gets_more_than_the_window() {
+    let mut less = 0;
+    for command in CommandName::ALL {
+        for target in targets(*command, Reach::ALL) {
+            let gets = |asker| rank(&decide(asker, *command, &target));
+            let (here, browser, elsewhere) = (gets(Asker::UserHere), gets(Asker::UserInBrowser), gets(Asker::UserElsewhere));
+            assert!(here != 1 && browser <= here && elsewhere <= here, "{command} {target:?}");
+            less += usize::from(browser < here) + usize::from(elsewhere < here);
+            // What goes on to another machine is looked at there once more, and then comes from elsewhere.
+            if target.at == Reach::PairedMachines {
+                let there = decide(Asker::UserElsewhere, *command, &Target { at: Reach::AllLocal, ..target });
+                assert_eq!((here, elsewhere), (rank(&there), 0), "{command} {target:?}");
+            }
         }
     }
+    assert!(less > 500, "{less}");
+}
+
+/// What a command's arguments make the window's alone.
+#[test]
+fn a_browser_gets_the_narrow_form() {
     let extents: BTreeSet<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).about == About::Extent).collect();
-    assert_eq!(extents, BTreeSet::from([LedgerUndo, GrantCreate, GrantResume, PluginPauseAll]));
+    let library = [LibraryInstructionPlan, LibraryTemplateApply, LibraryTemplateSync];
+    assert_eq!(extents, BTreeSet::from([LedgerUndo, GrantCreate, GrantResume, PluginPauseAll, PluginOpen]).union(&BTreeSet::from(library)).copied().collect());
     for command in extents {
         let as_far = |wide| Target::new(Reach::OwnSession, Is::Extent { wide });
         for asker in [Asker::UserInBrowser, Asker::UserElsewhere] {
@@ -420,45 +632,50 @@ fn from_here_to_another_machine() {
     for command in [ServiceStart, ServiceList, HomeSetModel, MemoryRebuild] {
         assert_eq!(matches!(ask(&atlas, command, there(Is::Deckhand)), Verdict::Refuse(_)), command != MemoryRebuild, "{command}");
     }
-    let near = AgentRights { reach: Reach::AllLocal, ..atlas };
-    assert_eq!(code(&ask(&near, StateGet, there(Is::Itself))), Some(ErrorCode::OutOfReach), "another machine's desk isn't its own");
-    assert_eq!(ask(&near, StateGet, Target::ITSELF), Verdict::Allow);
+    let near = same_everywhere(Level::Free, Decision::Allow, Decision::Allow, Control::Deckhand, Reach::AllLocal).rights(AgentRole::Atlas, Confinement::None, true).unwrap();
+    assert_eq!(code(&ask(&near, AgentCapabilities, there(Is::Itself))), Some(ErrorCode::OutOfReach), "what another machine can do isn't its own");
+    assert_eq!(ask(&near, AgentCapabilities, Target::ITSELF), Verdict::Allow);
+    for asker in [Asker::UserHere, Asker::UserInBrowser] {
+        let (there, here) = (decide(asker, ServiceStart, &there(Is::Deckhand)), decide(asker, ServiceStart, &Target::new(Reach::AllLocal, Is::Deckhand)));
+        assert_eq!((there == Verdict::Allow, here), (asker == Asker::UserHere, Verdict::Allow), "D10");
+    }
+    // A job stays on its machine, whatever the preset.
+    for level in Level::ALL {
+        let shell = there(Is::Thing { started: false, taken_over: false });
+        assert_eq!(code(&ask(&rights_on(*level, AgentRole::Job), ShellOpen, shell)), Some(ErrorCode::OutOfReach));
+    }
 }
 
 // ---- what an agent starts
 const PLACES: &[Reach] = Reach::ALL;
 
-fn some_rights() -> impl Strategy<Value = AgentRights> {
+fn some_bounds() -> impl Strategy<Value = Bounds> {
     let decision = prop::sample::select(Decision::ALL);
     (
         prop::collection::btree_map(prop::sample::select(Capability::ALL), decision.clone(), 0..10),
         prop::collection::btree_map(prop::sample::select(Act::ALL), decision, 0..13),
-        prop::sample::select(AgentRole::ALL),
         prop::sample::select(Level::ALL),
         prop::sample::select(Control::ALL),
         prop::sample::select(Reach::ALL),
         prop::sample::select(&[Confinement::None, Confinement::Sandboxed, Confinement::ReadOnly, Confinement::NotKnown][..]),
-        any::<(bool, bool)>(),
+        any::<bool>(),
     )
-        .prop_map(|(capabilities, acts, role, level, control, reach, confinement, (shell, opens_tabs))| AgentRights {
-            role,
-            level,
-            control,
-            reach,
-            capabilities,
-            acts,
-            confinement,
-            shell,
-            opens_tabs,
-            given_less: false,
-        })
+        .prop_map(|(capabilities, acts, level, control, reach, confinement, shell)| Bounds { level, control, reach, capabilities, acts, confinement, shell })
 }
-fn as_policy(rights: &AgentRights) -> Policy {
-    let mut policy = Policy::preset(rights.level);
+/// Settings that say this for every role.
+fn as_policy(to: &Bounds) -> Policy {
+    let mut policy = Policy::preset(to.level);
     for own in policy.roles.values_mut() {
-        (own.control, own.reach, own.capabilities, own.acts) = (rights.control, rights.reach, rights.capabilities.clone(), rights.acts.clone());
+        *own = RolePolicy { control: to.control, reach: to.reach, capabilities: to.capabilities.clone(), acts: to.acts.clone() };
     }
     policy
+}
+/// An agent that got one part from the settings and another from whoever started it.
+fn some_rights() -> impl Strategy<Value = AgentRights> {
+    (some_bounds(), some_bounds(), prop::sample::select(AgentRole::ALL), any::<bool>()).prop_map(|(bounds, set, role, opens_tabs)| {
+        let made = as_policy(&set).rights(role, set.confinement, set.shell).unwrap();
+        AgentRights { opens_tabs, bounds, ..made }
+    })
 }
 
 fn rank(verdict: &Verdict) -> u8 {
@@ -475,14 +692,15 @@ proptest! {
     /// parent asked for.
     #[test]
     fn a_child_never_gets_more_than_its_parent(
-        parent in some_rights(), there in some_rights(), asked in prop::option::of(some_rights()), place in prop::sample::select(PLACES), beside: bool, command in prop::sample::select(CommandName::ALL), seed: usize,
+        parent in some_rights(), there in some_bounds(), asked in prop::option::of(some_bounds()), place in prop::sample::select(PLACES), beside: bool, command in prop::sample::select(CommandName::ALL), seed: usize,
     ) {
         let policy = as_policy(&there);
         let child = parent.child(&Starting { place, beside, policy: &policy, confinement: there.confinement, shell: there.shell, asked: asked.as_ref() });
-        prop_assert_eq!(child.is_some(), place <= parent.reach);
+        prop_assert_eq!(child.is_some(), place <= parent.reach());
         let Some(child) = child else { return Ok(()) };
         prop_assert!(child.is_within(&parent), "{child:?}");
-        prop_assert!(asked.is_none_or(|asked| child.is_within(&asked)));
+        let within = asked.is_none_or(|bounds| child.is_within(&AgentRights { bounds, set: vec![], ..parent.clone() }));
+        prop_assert!(within);
         prop_assert!(!(beside && child.opens_tabs));
         prop_assert_eq!(child.role == AgentRole::Job, parent.role == AgentRole::Job);
 
@@ -493,7 +711,7 @@ proptest! {
         // What is the caller's own is for each its own.
         let at = if from_child.is == Is::Itself { from_child.at } else { seen_from_parent(place, from_child.at) };
         let from_parent = Target { at, ..from_child };
-        let near = !matches!(row(command).about, About::Thing | About::App) || from_parent.at == from_child.at || parent.control >= Control::Workspace;
+        let near = !matches!(row(command).about, About::Thing | About::App) || from_parent.at == from_child.at || parent.control() >= Control::Workspace;
         // (a job's extra rules are for both, or for neither)
         if near {
             let (child, parent) = (ask(&child, command, from_child), ask(&parent, command, from_parent));
@@ -502,12 +720,12 @@ proptest! {
     }
 
     #[test]
-    fn a_visitor_gets_what_both_machines_allow(home in some_rights(), there in some_rights()) {
+    fn a_visitor_gets_what_both_machines_allow(home in some_rights(), there in some_bounds()) {
         let visitor = home.visiting(&as_policy(&there));
-        prop_assert_eq!(visitor.is_some(), home.reach == Reach::PairedMachines);
+        prop_assert_eq!(visitor.is_some(), home.reach() == Reach::PairedMachines);
         if let Some(visitor) = visitor {
-            prop_assert!(visitor.is_within(&home) && visitor.reach <= there.reach && visitor.control <= there.control && visitor.level <= there.level);
-            prop_assert!(visitor.reach < Reach::PairedMachines, "it doesn't go on from there");
+            prop_assert!(visitor.is_within(&home) && visitor.reach() <= there.reach && visitor.control() <= there.control && visitor.level() <= there.level);
+            prop_assert!(visitor.reach() < Reach::PairedMachines, "it doesn't go on from there");
             prop_assert!(Capability::ALL.iter().all(|it| visitor.capability(*it) <= there.capability(*it)));
         }
     }
@@ -555,20 +773,35 @@ fn reach_is_a_set_inside_the_parents() {
     assert_eq!(met.len(), 15, "every reach at every place it includes");
 }
 
+/// The settings change while agents run. Worked out again from the top, each has what it would have if it were started
+/// now: what the core has to do is said at `AgentRights::child`.
 #[test]
-fn whoever_was_given_less_is_told_so() {
-    let start = |policy, asked| rights(AgentRole::TabAgent).child(&Starting { place: Reach::SameProject, beside: true, policy, confinement: Confinement::None, shell: true, asked }).unwrap();
-    let policy = policy();
-    let equal = start(&policy, None);
-    assert!(!equal.given_less);
-    let shown = Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false });
-    assert_eq!(code(&ask(&equal, PaneSplit, shown)), Some(ErrorCode::NotPermitted));
-    let asked = AgentRights { capabilities: BTreeMap::new(), ..rights(AgentRole::TabAgent) };
-    let less = start(&policy, Some(&asked));
-    assert!(less.given_less);
-    // No setting would lift it, so none is named.
-    let Verdict::Refuse(refusal) = ask(&less, BrowserOpen, shown) else { panic!() };
-    assert_eq!((refusal.code(), refusal.lift()), (ErrorCode::GivenLess, None));
+fn a_running_agent_follows_the_settings() {
+    let asked = Bounds { control: Control::Workspace, ..Bounds::none() };
+    let chain = |policy: &Policy| {
+        let start = |parent: &AgentRights, place, asked| parent.child(&Starting { place, beside: true, policy, confinement: Confinement::None, shell: true, asked });
+        let atlas = policy.rights(AgentRole::Atlas, Confinement::None, true)?;
+        let child = start(&atlas, Reach::LinkedProjects, Some(&asked))?;
+        start(&child, Reach::SameProject, None)
+    };
+    let mut policies = Policies::new(policy());
+    let before = chain(&policies.everywhere).unwrap();
+    let role = AgentRole::TabAgent;
+    policies.change(None, PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), Wall(0)).unwrap();
+    policies.change(None, PolicyChange::Capability(PolicyCapability { role: AgentRole::Atlas, capability: Capability::Files, decision: Decision::Deny }), Wall(0)).unwrap();
+    let after = chain(&policies.everywhere).unwrap();
+    assert_eq!((before.control(), after.control()), (Control::OwnWork, Control::Workspace), "more, as far as whoever started it allowed");
+    assert_eq!((before.capability(Capability::Files), after.capability(Capability::Files)), (Decision::Allow, Decision::Deny), "never more than whoever started it");
+    policies.change(None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::SameProject }), Wall(0)).unwrap();
+    assert_eq!(chain(&policies.everywhere), None, "nobody may start one there any more");
+}
+
+/// A job's agent may less than another with the same rights, since nobody is there for it.
+#[test]
+fn a_job_isnt_an_agent_like_others() {
+    let [atlas, tab, job] = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| everything(role, Level::Free));
+    assert!(job.is_within(&tab) && job.is_within(&atlas) && tab.is_within(&atlas));
+    assert!(!tab.is_within(&job) && !atlas.is_within(&job));
 }
 
 // ---- the settings themselves
@@ -590,7 +823,7 @@ fn the_presets_are_v1s_levels() {
     }
     // A stricter level gives nobody more.
     for role in AgentRole::ALL {
-        let of = |level| Policy::preset(level).rights(*role, Confinement::None, true).unwrap();
+        let of = |level| rights_on(level, *role);
         assert!(of(Level::Strict).is_within(&of(Level::Balanced)) && of(Level::Balanced).is_within(&of(Level::Free)), "{role:?}");
     }
 }

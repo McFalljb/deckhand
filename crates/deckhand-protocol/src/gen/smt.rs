@@ -12,7 +12,7 @@ use crate::{
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
-    policy::{Act, AgentRights, Capability, Control, Decision, Level, Policy, PolicyChange, PolicyPreset, Reach, ScriptPolicy, Starting},
+    policy::{Act, AgentRights, Bounds, Capability, Control, Decision, Level, Policy, PolicyChange, PolicyPreset, Reach, RolePolicy, ScriptPolicy, Starting},
 };
 
 /// Where the files are, from the repository's root.
@@ -68,9 +68,15 @@ fn row_json(row: &Row) -> Value {
             Agents::May { capability, control, started } => json!({ "capability": capability, "control": control, "started": started }),
         },
         "act": row.act,
-        "effect": match row.effect { Effect::None => "none", Effect::Files => "files", Effect::Programs => "programs" },
+        "effect": match row.effect {
+            Effect::None => "none",
+            Effect::Lasts => "lasts",
+            Effect::Files => "files",
+            Effect::Programs => "programs",
+            Effect::MayStartPrograms => "may_start_programs",
+        },
+        "lasts": row.lasts(),
         "asks": match row.asks { Asks::ByAct => "by_act", Asks::UnlessFree => "unless_free", Asks::Always => "always" },
-        "yes_here": row.yes_here,
         "scripts": row.scripts,
         "plugins": match row.plugins { Plugins::Never => json!("never"), Plugins::Itself => json!("itself"), Plugins::With(capability) => json!(capability) },
         "local_only": row.local_only(),
@@ -122,27 +128,28 @@ fn answer(verdict: &Verdict) -> &'static str {
     }
 }
 
-/// As much as settings can give an agent of this role.
-fn everything(role: AgentRole) -> AgentRights {
-    AgentRights {
-        role,
-        level: Level::Free,
-        control: Control::Deckhand,
-        reach: Reach::PairedMachines,
-        capabilities: Capability::ALL.iter().map(|it| (*it, Decision::Allow)).collect(),
-        acts: Act::ALL.iter().map(|it| (*it, Decision::Allow)).collect(),
-        confinement: Confinement::None,
-        shell: true,
-        opens_tabs: true,
-        given_less: false,
+/// The same decision for every area and act.
+fn all_of(level: Level, control: Control, reach: Reach, capability: Decision, act: Decision) -> Bounds {
+    let capabilities = Capability::ALL.iter().map(|it| (*it, capability)).collect();
+    Bounds { level, control, reach, capabilities, acts: Act::ALL.iter().map(|it| (*it, act)).collect(), ..Bounds::none() }
+}
+/// Settings that give every role this.
+fn set_to(to: &Bounds) -> Policy {
+    let mut policy = Policy::preset(to.level);
+    for own in policy.roles.values_mut() {
+        *own = RolePolicy { control: to.control, reach: to.reach, capabilities: to.capabilities.clone(), acts: to.acts.clone() };
     }
+    policy
+}
+fn rights(role: AgentRole, to: &Bounds) -> AgentRights {
+    set_to(to).rights(role, to.confinement, to.shell).expect("every role is there")
 }
 
 /// The most each caller can get for a command, whatever is set and whatever it is about: on this machine, and
 /// on another. Who isn't named gets nothing.
 fn most(command: CommandName) -> Value {
-    let agents = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(everything);
-    let scripts = ScriptPolicy { acts: agents[0].acts.clone() };
+    let agents = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| rights(role, &Bounds::none()));
+    let scripts = Policy { level: Level::Free, scripts: ScriptPolicy { acts: Bounds::none().acts }, ..Policy::preset(Level::Free) };
     let askers = [
         ("here", Asker::UserHere),
         ("browser", Asker::UserInBrowser),
@@ -179,48 +186,42 @@ fn authority() -> String {
         .map(|_| {
             let command = choices.of(&may);
             let (capability, act) = (choices.of(&often), choices.of(&often));
-            let rights = AgentRights {
-                role: choices.of(AgentRole::ALL),
-                level: choices.of(Level::ALL),
-                control: choices.of(Control::ALL).max(choices.of(Control::ALL)),
-                reach: choices.of(Reach::ALL).max(choices.of(Reach::ALL)),
-                capabilities: Capability::ALL.iter().map(|it| (*it, capability)).collect(),
-                acts: Act::ALL.iter().map(|it| (*it, act)).collect(),
-                confinement: choices.of(CONFINEMENTS).min(choices.of(CONFINEMENTS)),
-                shell: choices.yes() || choices.yes(),
-                opens_tabs: choices.yes(),
-                given_less: false,
-            };
+            let (role, level) = (choices.of(AgentRole::ALL), choices.of(Level::ALL));
+            let (control, reach) = (choices.of(Control::ALL).max(choices.of(Control::ALL)), choices.of(Reach::ALL).max(choices.of(Reach::ALL)));
+            let (confinement, shell) = (choices.of(CONFINEMENTS).min(choices.of(CONFINEMENTS)), choices.yes() || choices.yes());
+            let rights = AgentRights { opens_tabs: choices.yes(), ..rights(role, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }) };
             let target = Target { harmless: choices.yes(), ..Target::new(choices.of(Reach::ALL).min(choices.of(Reach::ALL)), choices.of(&all_facts(row(command).about))) };
             let mut is: Vec<_> = facts(target.is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
-            let flags = [("harmless", target.harmless), ("shell", rights.shell), ("opens_tabs", rights.opens_tabs)];
+            let flags = [("harmless", target.harmless), ("shell", shell), ("opens_tabs", rights.opens_tabs)];
             is.extend(flags.into_iter().filter(|(_, there)| *there).map(|(name, _)| name));
-            let scales = json!([rights.role, rights.level, rights.control, rights.reach, capability, act, rights.confinement, target.at]);
+            let scales = json!([role, level, control, reach, capability, act, confinement, target.at]);
             json!([command, scales, is, answer(&decide(Asker::Agent(&rights), command, &target))]).to_string()
         })
         .collect();
     lines(json!({ "scales": scales() }), &[("commands", commands.collect()), ("examples", examples), ("users", user_examples())])
 }
 
-/// What the user may from each of their places, where it isn't the same for all a command can be about.
+/// What the user may from each of their places, for everything a command can be about.
 fn user_examples() -> Vec<String> {
-    let several = |command: &&CommandName| row(**command).yes_here || matches!(row(**command).about, About::Extent | About::Setting);
     let mut examples = vec![];
-    for command in CommandName::ALL.iter().filter(several) {
+    for command in CommandName::ALL {
         for (at, is) in [Reach::OwnSession, Reach::PairedMachines].into_iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (at, is))) {
             let there: Vec<_> = facts(is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
+            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. }) || there.is_empty();
             for (place, asker) in [("here", Asker::UserHere), ("browser", Asker::UserInBrowser), ("elsewhere", Asker::UserElsewhere)] {
-                examples.push(json!([command, place, at, there, answer(&decide(asker, *command, &Target::new(at, is)))]).to_string());
+                let answer = answer(&decide(asker, *command, &Target::new(at, is)));
+                if of_users {
+                    examples.push(json!([command, place, at, there, answer]).to_string());
+                }
             }
         }
     }
     examples
 }
 
-fn some_rights(choices: &mut Choices) -> AgentRights {
+fn some_bounds(choices: &mut Choices) -> Bounds {
     let often = [Decision::Allow, Decision::Allow, Decision::Ask, Decision::Deny];
-    AgentRights {
-        role: choices.of(AgentRole::ALL),
+    Bounds {
         level: choices.of(Level::ALL),
         control: choices.of(Control::ALL),
         reach: choices.of(Reach::ALL),
@@ -228,33 +229,38 @@ fn some_rights(choices: &mut Choices) -> AgentRights {
         acts: [Act::Delete, Act::CloseTab].map(|it| (it, choices.of(&often))).into(),
         confinement: choices.of(CONFINEMENTS),
         shell: choices.yes(),
-        opens_tabs: choices.yes(),
-        given_less: false,
     }
 }
-fn rights_json(rights: &AgentRights) -> Value {
-    let named = |capability, act| json!([rights.capability(capability), rights.act(act)]);
+fn bounds_json(to: &Bounds) -> Value {
+    let named = |capability, act| json!([to.capability(capability), to.act(act)]);
     json!({
-        "role": rights.role, "level": rights.level, "control": rights.control, "reach": rights.reach, "confinement": rights.confinement,
-        "one": named(Capability::Files, Act::Delete), "other": named(Capability::Git, Act::CloseTab), "shell": rights.shell, "opens_tabs": rights.opens_tabs,
+        "level": to.level, "control": to.control, "reach": to.reach, "confinement": to.confinement,
+        "one": named(Capability::Files, Act::Delete), "other": named(Capability::Git, Act::CloseTab), "shell": to.shell,
     })
 }
+fn rights_json(rights: &AgentRights) -> Value {
+    let mut json = bounds_json(&rights.all());
+    (json["role"], json["opens_tabs"]) = (json!(rights.role), json!(rights.opens_tabs));
+    json
+}
 
-/// What `AgentRights::child` makes of a parent, the settings where the child works, and what was asked for.
+/// What `AgentRights::child` makes of a parent, the settings where the child works, and what was asked for. And what
+/// `AgentRights::visiting` makes of an agent and the settings of another machine.
 fn capabilities() -> String {
     let mut choices = Choices(7);
     let examples: Vec<_> = (0..120)
         .map(|_| {
-            let (parent, there) = (some_rights(&mut choices), some_rights(&mut choices));
-            let asked = choices.yes().then(|| some_rights(&mut choices));
+            let there = some_bounds(&mut choices);
+            let parent = AgentRights { opens_tabs: choices.yes(), ..rights(choices.of(AgentRole::ALL), &some_bounds(&mut choices)) };
+            let asked = choices.yes().then(|| some_bounds(&mut choices));
             let (place, beside) = (choices.of(Reach::ALL), choices.yes());
-            let mut policy = Policy::preset(there.level);
-            for own in policy.roles.values_mut() {
-                (own.control, own.reach, own.capabilities, own.acts) = (there.control, there.reach, there.capabilities.clone(), there.acts.clone());
-            }
+            let policy = set_to(&there);
             let child = parent.child(&Starting { place, beside, policy: &policy, confinement: there.confinement, shell: there.shell, asked: asked.as_ref() });
-            json!({ "parent": rights_json(&parent), "there": rights_json(&there), "asked": asked.as_ref().map(rights_json), "place": place, "beside": beside, "child": child.as_ref().map(rights_json) })
-                .to_string()
+            json!({
+                "parent": rights_json(&parent), "there": bounds_json(&there), "asked": asked.as_ref().map(bounds_json), "place": place, "beside": beside,
+                "child": child.as_ref().map(rights_json), "visitor": parent.visiting(&policy).as_ref().map(rights_json),
+            })
+            .to_string()
         })
         .collect();
     lines(json!({ "scales": scales() }), &[("examples", examples)])
@@ -280,9 +286,18 @@ fn safety_dial() -> String {
         .collect();
     let every =
         Level::ALL.iter().flat_map(|level| Level::ALL.iter().flat_map(move |mods| Level::ALL.iter().flat_map(move |memory| Level::ALL.iter().map(move |skills| (*level, *mods, *memory, *skills)))));
+    let mut choices = Choices(11);
     let examples = every.map(|(level, mods, atlas_memory, atlas_skills)| {
-        let policy = v1::Settings { level, mods, atlas_memory, atlas_skills, ..v1::Settings::level(level) }.policy();
-        json!({ "level": level, "mods": mods, "memory": atlas_memory, "skills": atlas_skills, "now": policy.level, "atlas": acts(AgentRole::Atlas, &policy), "tab_agent": acts(AgentRole::TabAgent, &policy) }).to_string()
+        let confirm = [(); v1::Who::ALL.len()].map(|()| [(); v1::Class::ALL.len()].map(|()| choices.of(v1::Mode::ALL)));
+        let policy = v1::Settings { level, mods, atlas_memory, atlas_skills, confirm }.policy();
+        let confirm: BTreeMap<_, BTreeMap<_, _>> = v1::Who::ALL.iter().map(|who| (*who, v1::Class::ALL.iter().map(|class| (*class, confirm[*who as usize][*class as usize])).collect())).collect();
+        json!({
+            "level": level, "mods": mods, "memory": atlas_memory, "skills": atlas_skills, "confirm": confirm, "now": policy.level,
+            "atlas": acts(AgentRole::Atlas, &policy), "tab_agent": acts(AgentRole::TabAgent, &policy), "script": policy.scripts.acts,
+        })
+        .to_string()
     });
-    lines(json!({ "scales": scales(), "presets": presets }), &[("examples", examples.collect())])
+    let mut scales = scales();
+    scales["mode"] = json!(v1::Mode::ALL);
+    lines(json!({ "scales": scales, "presets": presets }), &[("examples", examples.collect())])
 }

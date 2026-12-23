@@ -1,7 +1,6 @@
-//! What a fork takes along has to be `Send`, as `deckhand_os::fork` says.
+//! What a fork takes along has to be `Send`.
+use deckhand_os::process::fork;
 use deckhand_trust::secframework::NotForked;
-
-fn fork<T: Send>(_state: T, _child: fn(T) -> !) {}
 
 fn keeper(_proof: NotForked) -> ! {
     std::process::exit(0)
@@ -12,6 +11,6 @@ fn keeper_with_a_borrowed_one(_proof: &NotForked) -> ! {
 
 fn main() {
     let proof = NotForked::proof().unwrap();
-    fork(&proof, keeper_with_a_borrowed_one);
-    fork(proof, keeper);
+    let _ = fork(&proof, keeper_with_a_borrowed_one);
+    let _ = fork(proof, keeper);
 }

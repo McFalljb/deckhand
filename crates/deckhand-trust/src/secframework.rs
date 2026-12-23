@@ -17,7 +17,7 @@ use darwin as system;
 
 /// The proof that this process may use the Security framework. A forked process can't make one: the kernel knows that
 /// it hasn't run another program since. And it can't bring one along: it is neither `Send` nor `Sync`, and what goes
-/// through a fork (`deckhand_os::fork`) has to be `Send`.
+/// through a fork (`deckhand_os::process::fork`) has to be `Send`.
 #[derive(Debug)]
 pub struct NotForked(PhantomData<*const ()>);
 

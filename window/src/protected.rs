@@ -1095,15 +1095,12 @@ impl Render for ProtectedHostLayer {
             },
         );
         let palette = self.look.palette(appearance(window, cx));
-        let labels = self
-            .labels
-            .iter()
-            .map(|label| {
-                let (panel, own) = (label.panel, label.origin == Origin::UserOverride);
-                // a panel's buttons are at its top: the badge of one the user changed is out of their way
-                let corner = div().absolute().top(panel.top()).left(panel.left()).w(panel.size.width).h(panel.size.height).flex().justify_end();
-                corner.when(own, |this| this.items_end()).when(!own, |this| this.items_start()).p(px(4.)).child(origin_badge(&label.origin, palette))
-            });
+        let labels = self.labels.iter().map(|label| {
+            let (panel, own) = (label.panel, label.origin == Origin::UserOverride);
+            // a panel's buttons are at its top: the badge of one the user changed is out of their way
+            let corner = div().absolute().top(panel.top()).left(panel.left()).w(panel.size.width).h(panel.size.height).flex().justify_end();
+            corner.when(own, |this| this.items_end()).when(!own, |this| this.items_start()).p(px(4.)).child(origin_badge(&label.origin, palette))
+        });
         // The last child, in every round: it is drawn after whatever the content defers, however deep and at
         // any priority.
         let labels = (!self.labels.is_empty()).then(|| {

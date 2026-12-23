@@ -429,12 +429,15 @@ impl Run {
         loop {
             self.next(cx).await?;
             if let Ok(made) = made.try_recv() {
-                return match () {
-                    () if self.stop.is_closed() => Err(STOPPED),
-                    // (what is ready is heard before the clock is)
-                    () if cx.background_executor().now() >= self.until => Err(NO_ANSWER),
-                    () => Ok(made),
-                };
+                if self.stop.is_closed() {
+                    return Err(STOPPED);
+                }
+                // (what is ready is heard before the clock is)
+                if cx.background_executor().now() >= self.until {
+                    self.stop.close();
+                    return Err(NO_ANSWER);
+                }
+                return Ok(made);
             }
         }
     }
@@ -885,10 +888,10 @@ mod tests {
 
     #[test]
     fn nothing_is_changed_after_it_was_stopped_or_its_time_is_up() {
-        for (open, stops) in [(&["a.rs"][..], true), (&[], true), (&["a.rs"], false)] {
+        for (open, stops) in [(&["a.rs"][..], true), (&[], true), (&["a.rs", "b.rs"], false)] {
             let mut stopped_before = false;
             for step in 0.. {
-                let mut bench = Bench::new(&[("a.rs", "foo\n")], open);
+                let mut bench = Bench::new(&[("a.rs", "foo\n"), ("b.rs", "foo\n")][..open.len().max(1)], open);
                 let (plan, _) = bench.search("bar");
                 let (tell, _told) = async_channel::unbounded();
                 let (surfaces, ended) = (bench.desk.surfaces.clone(), bench.ended.clone());
@@ -911,6 +914,11 @@ mod tests {
                 // (its time runs from when it is the file's turn)
                 assert!(kept || !stops && !stopped_before, "{open:?}, {stops}, after {step} steps");
                 stopped_before |= kept && before == "foo\n";
+                if kept && open.len() > 1 {
+                    let next = bench.path("b.rs");
+                    let next = bench.desk.with(|s, _, cx| s.docs().read(cx).get(&next, cx).map(|doc| doc.read(cx).sync().text().to_string()));
+                    assert_eq!(next.as_deref(), Some("foo\n"), "nor the next one, after {step} steps");
+                }
                 if !on || before == "bar\n" {
                     break;
                 }

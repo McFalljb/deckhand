@@ -51,8 +51,6 @@ ui_command {"type":"set_remote_machines","on":true}
 waitstate 5000 settings.remote_machines true
 ui_command {"type":"machine_add","name":"m2","target":"","via":"$W/via.sh"}
 waitstate 30000 machines.0.status online
-# nothing is open: the first run's page is over the window
-clicknode welcome-dismiss
 # a folder that is not there: that core says so, nothing is added
 rclicknode sessions/"m2*"
 clicknode palette-results/folder

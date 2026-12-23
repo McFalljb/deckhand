@@ -70,6 +70,8 @@ pub struct DialError {
     /// nothing but the time was against it: a core may still come up. `runs`: one does, or this window launched it
     pub slow: bool,
     pub runs: bool,
+    /// it was for the successor of a core that was handed over: that is never this window's to launch
+    pub handed_over: bool,
     /// a core from before the bundle id flip refused this window: its pid (the user is told which it is)
     pub refused_identity_pid: Option<i32>,
     /// the core is of a newer generation, and it was not said to hand it over
@@ -346,7 +348,7 @@ pub fn connect(d: &mut Dial<'_>, decide: impl FnOnce(&Link) -> Result<Option<&'s
     let launch = d.launch.take();
     let r = d.dial();
     d.launch = launch;
-    r
+    r.map_err(|e| DialError { handed_over: true, ..e })
 }
 
 /// At most RECONNECTS_MAX reconnects in any RECONNECTS_PER window that starts at the first one.
@@ -724,13 +726,12 @@ mod tests {
         assert_eq!(handover_to(Skew::CoreNewerGeneration, false, Some(bundled), false, yes, ok_install), Ok(Some("current")));
     }
 
-    #[test]
-    fn connect_hands_an_older_core_over_and_dials_its_successor() {
-        let t = short_tmp();
-        write_token(t.path());
-        let run = t.path().to_path_buf();
+    /// A core that takes its handover and goes; `comes`: its successor is there then.
+    fn core_handed_over(run: &Path, comes: bool) -> std::thread::JoinHandle<String> {
+        write_token(run);
+        let at = run.to_path_buf();
         let older = r#"{"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.3.0"}}}"#;
-        let old = fake_core(t.path(), older, move |s| {
+        fake_core(run, older, move |s| {
             // takes core_handover{current}, says ok, starts its successor on a fresh core.sock, goes
             let mut stream = deckhand_wire::Stream::default();
             let mut r = s.try_clone().unwrap();
@@ -747,10 +748,32 @@ mod tests {
             deckhand_wire::frame::encode(&mut reply, JSON_CHANNEL, Kind::Data, br#"{"type":"result","id":"handover","result":{"ok":true}}"#);
             let mut w: &UnixStream = s;
             w.write_all(&reply).unwrap();
-            std::fs::remove_file(run.join(CORE_SOCK)).unwrap();
-            fake_core(&run, READY, |_| {});
+            std::fs::remove_file(at.join(CORE_SOCK)).unwrap();
+            if comes {
+                fake_core(&at, READY, |_| {});
+            }
             s.shutdown(std::net::Shutdown::Both).unwrap(); // the old core goes
-        });
+        })
+    }
+
+    const OLDER_TO_CURRENT: fn(&Link) -> Result<Option<&'static str>, String> = |l| handover_to(l.skew, false, Some(Path::new("/b")), false, &mut |_| false, &mut |_| Ok(PathBuf::new()));
+
+    #[test]
+    fn a_successor_that_is_slow_is_known_as_one() {
+        let t = short_tmp();
+        let old = core_handed_over(t.path(), false);
+        let mut launch = || panic!("the successor is not this window's to launch");
+        let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
+        (d.peer_check, d.other_login, d.start_wait) = (any_peer, never_other, Duration::from_millis(100));
+        let e = connect(&mut d, OLDER_TO_CURRENT, Duration::from_secs(60)).err().unwrap();
+        assert!(e.handed_over && e.slow && !e.runs, "{e:?}");
+        old.join().unwrap();
+    }
+
+    #[test]
+    fn connect_hands_an_older_core_over_and_dials_its_successor() {
+        let t = short_tmp();
+        let old = core_handed_over(t.path(), true);
         let mut launched = 0;
         let mut launch = || {
             launched += 1;
@@ -759,7 +782,7 @@ mod tests {
         let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
         d.peer_check = any_peer;
         d.other_login = never_other;
-        let link = connect(&mut d, |l| handover_to(l.skew, false, Some(Path::new("/b")), false, &mut |_| false, &mut |_| Ok(PathBuf::new())), Duration::from_secs(60)).unwrap();
+        let link = connect(&mut d, OLDER_TO_CURRENT, Duration::from_secs(60)).unwrap();
         assert_eq!(link.hello.version, "0.4.0", "the successor's link");
         old.join().unwrap();
         // the successor redial launched nothing, but the caller's launch stays: a later crash

@@ -3387,6 +3387,8 @@ enum DialHow {
     Initial,
     /// never a handover: the core that answers is the supervisor's or a successor's
     Reconnect,
+    /// never a launch either: the old core, or the supervisor, starts the one that a handover named
+    Successor,
     /// as the first, and the core of a newer generation is handed over too
     HandOver,
     /// ...with the core from before the last update, from now on
@@ -3457,12 +3459,12 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
     let spec = LaunchSpec { gui, ..Default::default() };
 
     let mut launch_fn = || client_core_launch(&exe, &run, &data, &env, &spec);
-    let launch_opt: Option<client::LaunchFn<'_>> = if bundled.is_some() { Some(&mut launch_fn) } else { None };
+    let launch_opt: Option<client::LaunchFn<'_>> = if bundled.is_some() && how != DialHow::Successor { Some(&mut launch_fn) } else { None };
 
     let mut dial = Dial::new(&run, os::app_version(), launch_opt);
     dial.env = env.clone();
     dial.start_wait = start_wait;
-    if how == DialHow::Reconnect {
+    if matches!(how, DialHow::Reconnect | DialHow::Successor) {
         return dial.dial();
     }
 
@@ -3742,7 +3744,9 @@ fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
             return;
         }
         wait = (wait * 2).min(RECONNECT_BACKOFF_MAX);
-        if how == DialHow::Previous {
+        if e.handed_over {
+            how = DialHow::Successor;
+        } else if how == DialHow::Previous {
             how = DialHow::Initial; // it is chosen by now
         }
     };
@@ -4313,6 +4317,17 @@ mod link_tests {
         run_bridge(&BridgeQueue::new(), &mut dialer);
         assert_eq!(dialer.0.dials, [(DialHow::Previous, 0), (DialHow::Initial, 250)]);
 
+        // a handover's successor is the old core's to start, or the supervisor's: it is waited for and never launched here
+        let successor = DialError { handed_over: true, ..slow(false) };
+        let script = |n| match n {
+            0 => Err(successor.clone()),
+            1 => Err(slow(false)),
+            _ => says_and_drops(&[VIEW_FULL, QUIT]),
+        };
+        let mut dialer = ScriptedDialer { supervisor: status(false, 2, false), ..ScriptedDialer::new(script) };
+        bridge_events(&mut dialer);
+        assert_eq!(dialer.dials, [(DialHow::Initial, 0), (DialHow::Successor, 250), (DialHow::Successor, 750)]);
+
         let refused = DialError { refused_identity_pid: Some(4711), ..dial_error("no", false) };
         let newer = DialError { newer_generation: true, ..dial_error("no", false) };
         for (error, supervisor) in [
@@ -4447,6 +4462,17 @@ mod link_tests {
         assert_eq!(lost.ended(1).len(), 1, "nobody has it");
         lost.run("connect_again");
         assert_eq!(lost.ended(2), [DialHow::Initial; 2], "as when Deckhand opens");
+
+        // the window closes on the way there: nothing is started behind it
+        let Dialling { mut cx, handle, view, dialled } = lost;
+        let (dials, app) = (cx.read_entity(&view, |v, _| v.dials.clone().unwrap()), view.downgrade());
+        drop(view);
+        cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert!(app.upgrade().is_none());
+        cx.update(|cx| dials(DialHow::Initial, cx));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(dialled.lock().unwrap().len(), 2);
     }
 
     /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.
@@ -4462,17 +4488,6 @@ mod link_tests {
     }
 
     #[test]
-
-        // the window closes on the way there: nothing is started behind it
-        let Dialling { mut cx, handle, view, dialled } = lost;
-        let (dials, app) = (cx.read_entity(&view, |v, _| v.dials.clone().unwrap()), view.downgrade());
-        drop(view);
-        cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
-        cx.run_until_parked();
-        assert!(app.upgrade().is_none());
-        cx.update(|cx| dials(DialHow::Initial, cx));
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(dialled.lock().unwrap().len(), 2);
     fn the_core_before_the_last_update_is_used_by_a_yes() {
         let handover = json!({ "type": "core_handover", "to": "previous" });
         for (choice, want) in [(Choice::Approve, vec![handover]), (Choice::Cancel, vec![])] {

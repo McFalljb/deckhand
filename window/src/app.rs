@@ -477,6 +477,11 @@ impl DeckhandApp {
             cx.subscribe_in(&layer, window, |this: &mut Self, _, event, window, cx| match event {
                 ProtectedEvent::Answered(answer) => this.answered(answer, window, cx),
                 ProtectedEvent::EmergencyReset => this.reset_to_shipped(cx),
+                ProtectedEvent::Modifiers(now) => {
+                    if let Some(surfaces) = &this.surfaces {
+                        surfaces.update(cx, |s, cx| s.modifiers_changed(*now, cx));
+                    }
+                }
             })
             .detach();
             cx.observe_in(&layer, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
@@ -1472,11 +1477,17 @@ impl DeckhandApp {
         if let Launch::Adding { dir, claude, .. } = &self.launch {
             self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
         }
+        if TEST_HOOKS {
+            eprintln!("deckhand: reconnecting: {why}");
+        }
         self.set_connection(ConnectionState::Reconnecting(why), cx);
     }
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
         self.link_lost(cx);
+        if TEST_HOOKS {
+            eprintln!("deckhand: disconnected: {why}");
+        }
         self.set_connection(ConnectionState::Disconnected(why), cx);
     }
 

@@ -885,6 +885,17 @@ fn links() {
     );
     d.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
     assert!(d.with(|v, _, _| v.hovered_link().is_none()));
+    // the keyboard is elsewhere, and the pointer rests on the link
+    let typed = d.typed();
+    d.with(|_, window, cx| window.blur(cx));
+    d.draw();
+    d.with(|v, _, cx| v.modifiers_changed(cmd, cx));
+    d.draw();
+    assert!(d.with(|v, _, _| v.hovered_link().is_some()));
+    d.with(|v, _, cx| v.modifiers_changed(none, cx));
+    d.draw();
+    assert!(d.with(|v, _, _| v.hovered_link().is_none()));
+    assert_eq!(d.typed(), typed, "the program is told of no key");
 }
 
 /// Whether a file is there is asked off the window's thread: until the answer comes there is no link, and

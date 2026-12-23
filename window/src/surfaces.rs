@@ -42,7 +42,9 @@ use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_ma
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Subscription, Task, WeakEntity, Window, px};
+use gpui_kit::{
+    AnyView, AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Modifiers, Pixels, Point, Subscription, Task, WeakEntity, Window, px,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -2920,6 +2922,13 @@ impl Surfaces {
     /// None: the core has no such browser tab.
     pub fn mount_browser_tab(&self, tab_id: u64, cx: &App) -> Option<Entity<BrowserView>> {
         self.browsers.read(cx).view(tab_id).cloned()
+    }
+
+    /// A terminal on screen shows its links while ⌘ is held, also when the keyboard is elsewhere.
+    pub fn modifiers_changed(&self, now: Modifiers, cx: &mut Context<Self>) {
+        for terminal in self.visible.iter().filter_map(|tab| self.terminals.get(tab)) {
+            terminal.update(cx, |t, cx| t.modifiers_changed(now, cx));
+        }
     }
 
     pub fn terminal(&self, tab_id: u64) -> Option<&Entity<TerminalView>> {

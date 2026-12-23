@@ -536,7 +536,8 @@ impl TerminalView {
         self.flush(cx);
     }
 
-    fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
+    /// Its own listener calls this while it has the keyboard; else whoever shows it does.
+    pub fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.modifiers, now);
         if before == now {
             return;
@@ -1398,7 +1399,19 @@ impl Render for TerminalView {
             })
             .when_some(tip, |d, tip| {
                 d.child(
-                    div().absolute().left(px(8.0)).bottom(px(8.0)).max_w(relative(0.9)).px(px(8.0)).py(px(3.0)).rounded(px(4.0)).bg(raised).text_color(text).text_size(px(12.0)).truncate().child(tip),
+                    div()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .max_w(relative(0.9))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(raised)
+                        .text_color(text)
+                        .text_size(px(12.0))
+                        .truncate()
+                        .child(deckhand_kit::read(tip)),
                 )
             })
     }

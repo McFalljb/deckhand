@@ -39,9 +39,9 @@ use std::{
 use deckhand_kit::theme::{ActiveTheme, DEFAULT_THEME, DeckhandTheme, Palette, ThemeAppearance, ThemeRegistry};
 use gpui_kit::{
     AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox,
-    HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
-    PinchEvent, Pixels, Point, PromptLevel, PromptResponse, Role, ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, UTF16Selection, WeakEntity, Window, canvas, deferred, div, point,
-    prelude::*, px,
+    HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent,
+    MousePressureEvent, MouseUpEvent, PinchEvent, Pixels, Point, PromptLevel, PromptResponse, Role, ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, UTF16Selection, WeakEntity, Window,
+    canvas, deferred, div, point, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -487,6 +487,8 @@ pub enum ProtectedEvent {
     Answered(Answer),
     /// `ctrl-alt-shift-escape`: go back to the bundled UI, whatever the user's or a mod's does.
     EmergencyReset,
+    /// What is held now of ⌘, ⌥, ⌃ and ⇧. GPUI tells only what has the keyboard, and what is around it.
+    Modifiers(Modifiers),
 }
 
 /// Why the prompt on screen may not be what the user is answering.
@@ -1113,6 +1115,7 @@ impl Render for ProtectedHostLayer {
             .relative()
             .capture_key_down(cx.listener(Self::take_key))
             .capture_key_up(cx.listener(Self::take_key_up))
+            .on_modifiers_changed(cx.listener(|_, event: &ModifiersChangedEvent, _, cx| cx.emit(ProtectedEvent::Modifiers(event.modifiers))))
             .when_some(self.inspect.clone(), |this, inspect| this.on_modifiers_changed(move |event, window, cx| inspect.update(cx, |inspect, cx| inspect.on_modifiers(event, window, cx))))
             .child(gates.absolute())
             .children(self.inspect.clone())
@@ -1626,6 +1629,7 @@ mod tests {
             cx.subscribe(&layer, move |_, event: &ProtectedEvent, _| {
                 events.borrow_mut().push(match event {
                     ProtectedEvent::EmergencyReset => ProtectedEvent::EmergencyReset,
+                    ProtectedEvent::Modifiers(now) => ProtectedEvent::Modifiers(*now),
                     ProtectedEvent::Answered(a) => ProtectedEvent::Answered(Answer { prompt: a.prompt.clone(), choice: a.choice, typed: a.typed.clone() }),
                 });
             })

@@ -15,6 +15,7 @@ import unittest.mock
 from pathlib import Path
 
 OLD_BUILD = 1577836800
+ONE, TWO, OLD = "1" * 16, "2" * 16, "0" * 16
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import odin_build
@@ -159,17 +160,18 @@ class Kept(unittest.TestCase):
         if target:
             for path, text in {
                 "debug/.cargo-lock": "", ".rustc_info.json": "{}", "debug/incremental/kit-1/x": "", "debug/deckhand": "ours",
-                "debug/deps/libserde-1.rlib": "serde", "debug/deps/libdeckhand_kit-1.rlib": "ours", "debug/deps/deckhand-1": "ours", "debug/deps/libghostty_sys-1.rlib": "ours",
-                "debug/build/gpui-1/output": f"cargo::metadata=root={root}/window/vendor/gpui", "debug/build/deckhand-editor-1/output": "", "debug/build/ghostty-sys-1/output": f"{root}",
-                "debug/.fingerprint/serde-1/lib-serde": "", "debug/.fingerprint/deckhand-editor-1/run-build-script-build-script-build": "",
-                "debug/.fingerprint/deckhand-editor-2/lib-deckhand_editor": "", "debug/.fingerprint/ghostty-sys-1/run-build-script-build-script-build": "",
+                f"debug/deps/libserde-{ONE}.rlib": "serde", f"debug/deps/libdeckhand_kit-{ONE}.rlib": "ours", f"debug/deps/deckhand-{ONE}": "ours", f"debug/deps/libghostty_sys-{ONE}.rlib": "ours",
+                f"debug/deps/libserde-{OLD}.rlib": "an older one", f"debug/deps/libproptest-{TWO}.rlib": "tests",
+                f"debug/build/gpui-{ONE}/output": f"cargo::metadata=root={root}/window/vendor/gpui", f"debug/build/deckhand-editor-{ONE}/output": "", f"debug/build/ghostty-sys-{ONE}/output": f"{root}",
+                f"debug/.fingerprint/serde-{ONE}/lib-serde": "", f"debug/.fingerprint/deckhand-editor-{ONE}/run-build-script-build-script-build": "",
+                f"debug/.fingerprint/deckhand-editor-{TWO}/lib-deckhand_editor": "", f"debug/.fingerprint/ghostty-sys-{ONE}/run-build-script-build-script-build": "",
             }.items():
                 (root / "window/target" / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / "window/target" / path).write_text(text)
         return root
 
     def keep(self, root, kind="build"):
-        return window_cargo.keep(kind, window_cargo.look(root), root, self.kept)
+        return window_cargo.keep(kind, window_cargo.look(root), {ONE, TWO} if kind == "test" else {ONE}, root, self.kept)
 
     def files(self, root):
         target = root / "window/target"
@@ -179,8 +181,8 @@ class Kept(unittest.TestCase):
         self.assertTrue(self.keep(self.checkout("one")))
         two = self.checkout("two", target=False)
         self.assertTrue(window_cargo.restore(two, self.kept))
-        self.assertEqual(self.files(two), {"deps/libserde-1.rlib", "build/gpui-1/output", "build/deckhand-editor-1/output", ".fingerprint/serde-1/lib-serde", ".fingerprint/deckhand-editor-1/run-build-script-build-script-build"})
-        self.assertEqual((two / "window/target/debug/build/gpui-1/output").read_text(), f"cargo::metadata=root={two}/window/vendor/gpui")
+        self.assertEqual(self.files(two), {f"deps/libserde-{ONE}.rlib", f"build/gpui-{ONE}/output", f"build/deckhand-editor-{ONE}/output", f".fingerprint/serde-{ONE}/lib-serde", f".fingerprint/deckhand-editor-{ONE}/run-build-script-build-script-build"})
+        self.assertEqual((two / f"window/target/debug/build/gpui-{ONE}/output").read_text(), f"cargo::metadata=root={two}/window/vendor/gpui")
         # the sources it was made from look old, so that cargo takes it; an edit does not
         source = two / window_cargo.FOLDERS[0] / "a.rs"
         self.assertEqual(source.stat().st_mtime, window_cargo.OLD)
@@ -210,8 +212,41 @@ class Kept(unittest.TestCase):
         one = self.checkout("one")
         before = window_cargo.look(one)
         (one / window_cargo.FOLDERS[0] / "a.rs").write_text("changed")
-        self.assertFalse(window_cargo.keep("build", before, one, self.kept))
+        self.assertFalse(window_cargo.keep("build", before, {ONE}, one, self.kept))
         self.assertFalse(self.kept.exists())
+
+    def test_the_two_kinds_of_two_checkouts_make_one_copy(self):
+        self.keep(self.checkout("one"))
+        three = self.checkout("three")
+        (three / f"window/target/debug/build/gpui-{TWO}").mkdir()
+        (three / f"window/target/debug/build/gpui-{TWO}/output").write_text(f"cargo::metadata=root={three}/window/vendor/gpui")
+        self.assertTrue(window_cargo.wanted("test", three, self.kept))
+        self.assertTrue(self.keep(three, "test"))
+        self.assertFalse(window_cargo.wanted("test", three, self.kept) or window_cargo.wanted("build", three, self.kept))
+        two = self.checkout("two", target=False)
+        self.assertTrue(window_cargo.restore(two, self.kept))
+        deps = {file for file in self.files(two) if file.startswith("deps/")}
+        self.assertEqual(deps, {f"deps/libserde-{ONE}.rlib", f"deps/libproptest-{TWO}.rlib"}, "and nothing older")
+        for number in (ONE, TWO):
+            self.assertEqual((two / f"window/target/debug/build/gpui-{number}/output").read_text(), f"cargo::metadata=root={two}/window/vendor/gpui")
+        # (cargo builds what is older than a thing it needs)
+        self.assertEqual(len({(two / "window/target/debug" / file).stat().st_mtime for file in self.files(two)}), 1)
+
+    def test_what_a_file_that_is_not_in_the_key_went_into_is_not_kept(self):
+        one = self.checkout("one")
+        listed, said = one / f"window/target/debug/deps/serde-{ONE}.d", one / f"window/target/debug/build/gpui-{ONE}/output"
+        for file, text in [(listed, "x: src/new.rs\n\nsrc/new.rs:\n"), (listed, f"x: {one}/schema/a.json\n\n{one}/schema/a.json:\n"), (said, f"cargo:rerun-if-changed={one}/src/a.m\n")]:
+            file.write_text(text)
+            self.assertFalse(self.keep(one), text)
+            file.write_text("")
+        listed.write_text(f"x: vendor/a.rs\n\nvendor/a.rs:\n{one}/window/target/debug/build/gpui-{ONE}/out/made.rs:\n/elsewhere/lib.rs:\n")
+        said.write_text("cargo:rerun-if-changed=src/its-own.c\n")
+        self.assertTrue(self.keep(one))
+
+    def test_what_a_build_used_is_read_from_what_cargo_says(self):
+        self.assertEqual(window_cargo.used([
+            "   Compiling serde", json.dumps({"reason": "compiler-artifact", "filenames": [f"/t/debug/deps/libserde-{ONE}.rlib", f"/t/debug/deps/libserde-{ONE}.rmeta"]}),
+            json.dumps({"reason": "build-script-executed", "out_dir": f"/t/debug/build/ring-{TWO}/out"}), json.dumps({"reason": "build-finished"})]), {ONE, TWO})
 
     def test_each_kind_of_build_is_kept_once_and_the_old_go(self):
         one = self.checkout("one")

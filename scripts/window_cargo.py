@@ -34,7 +34,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MACOS_MIN = "14.0"  # build.sh's
 KEPT = 3
-LIMIT = 3 << 30  # bytes: a target folder that has grown past this has old builds in it, which are not kept
 OLD = 1577836800  # 2020-01-01
 # the sources in the repository that the kept dependencies are made of: folders, then files
 FOLDERS = ["window/vendor", "window/crates/deckhand-shell/vendor"] + [f"vendor/tree-sitter/grammars/{name}/src" for name in ("dockerfile", "ini", "objc", "odin")]
@@ -107,7 +106,17 @@ def locked(path, how=fcntl.LOCK_EX):
 
 def clone(source, to):
     """A copy that shares the disk's blocks until either changes, with the files' times."""
-    subprocess.run(["/bin/cp", "-cRp", str(source), str(to)], check=True)
+    subprocess.run(["/bin/cp", "-cRp", *map(str, source if isinstance(source, list) else [source]), str(to)], check=True)
+
+
+def moved(kept, was, now):
+    """What a build script said of the checkout it ran in is so of this one."""
+    for said in glob.glob(f"{glob.escape(str(kept))}/debug/build/*/output"):
+        text = Path(said).read_bytes()
+        if was != now and was.encode() in text:
+            times = os.stat(said)
+            Path(said).write_bytes(text.replace(was.encode(), now.encode()))
+            os.utime(said, ns=(times.st_atime_ns, times.st_mtime_ns))
 
 
 def restore(root=ROOT, kept=None):
@@ -127,14 +136,7 @@ def restore(root=ROOT, kept=None):
         new = target / ".kept.new"
         shutil.rmtree(new, ignore_errors=True)
         clone(source, new)
-        # what a build script said of the checkout it ran in is so of this one
-        was = (new / "root").read_text()
-        for said in glob.glob(str(new / "debug/build/*/output")):
-            text = Path(said).read_bytes()
-            if was.encode() in text:
-                times = os.stat(said)
-                Path(said).write_bytes(text.replace(was.encode(), str(root).encode()))
-                os.utime(said, ns=(times.st_atime_ns, times.st_mtime_ns))
+        moved(new, (new / "root").read_text(), str(root))
         # cargo goes by the files' times: these are the sources the copy was made from
         files, folders = sources(root)
         for path in [*files, *folders]:
@@ -146,7 +148,6 @@ def restore(root=ROOT, kept=None):
             return False
         os.replace(new / ".rustc_info.json", target / ".rustc_info.json")
         os.replace(new / "debug", target / "debug")
-        (target / ".kept.seen").write_text(f"{look(root)} {(new / 'kinds').read_text()}")
         shutil.rmtree(new)
         os.utime(source)  # (used: the last to go)
     print(f"window_cargo.py: compiled dependencies from {source}", flush=True)
@@ -178,6 +179,23 @@ def tidy(root=ROOT):
     return old
 
 
+def wanted(kind, root=ROOT, kept=None):
+    """Whether what this kind of build compiled is not kept yet."""
+    kept = kept or cache()
+    kinds = kept and kept / key(root) / "kinds"
+    return bool(kept) and not (kinds.exists() and kind in kinds.read_text().split())
+
+
+def used(messages):
+    """The hashes of all that a build is made of, from cargo's --message-format=json."""
+    found = set()
+    for line in messages:
+        said = json.loads(line) if line.startswith("{") else {}
+        for path in [*said.get("filenames", []), said.get("out_dir", "")]:
+            found.update(re.findall(r"-([0-9a-f]{16})(?=[/.]|$)", path))
+    return found
+
+
 def ours(path):
     """Whether this file or folder of target/debug/{deps,build,.fingerprint} is of a crate of ours and not kept."""
     if not OURS.match(path.name):
@@ -188,61 +206,71 @@ def ours(path):
     return True
 
 
-def keep(kind, before, root=ROOT, kept=None):
-    """After cargo succeeded: keeps its dependencies, if they are not kept yet with this KIND of build.
-    `before`: look() from before cargo ran, so that what it compiled is what is there now."""
+def strangers(debug, root):
+    """The files of the repository that these dependencies were made from and KEY does not know."""
+    files, folders = sources(root)
+    known, said = {str(path) for path in [*files, *folders]}, set()
+    for listed in (debug / "deps").glob("*.d"):  # (from window/)
+        said.update(line[:-1].replace("\\ ", " ") for line in listed.read_text().splitlines() if line.endswith(":"))
+    for output in debug.glob("build/*/output"):  # (a path that is not absolute is in the crate's own folder)
+        said.update(re.findall(r"^cargo::?rerun-if-changed=(/.*)$", output.read_text(errors="replace"), re.M))
+    paths = {os.path.normpath(root / "window" / path) for path in said}
+    return {path for path in paths if path.startswith(f"{root}/") and not path.startswith(f"{root}/window/target/")} - known
+
+
+def keep(kind, before, hashes, root=ROOT, kept=None):
+    """After cargo succeeded: keeps the dependencies it used (`used`), beside those of the other KIND of
+    build, if they are not kept yet. `before`: look() from before cargo ran, so that what it compiled is
+    what is there now."""
     kept, target = kept or cache(), root / "window/target"
-    if not kept or not (target / "debug/deps").is_dir():
-        return False
-    if look(root) != before:
-        return False
-    # (which kinds of build this target folder has, for sources that look like this)
-    seen = target / ".kept.seen"
-    had = set(seen.read_text().split()) if seen.exists() else set()
-    had = had - {before} if before in had else set()
-    if kind in had:
+    if not kept or not (target / "debug/deps").is_dir() or look(root) != before:
         return False
     name = key(root)
     place = kept / name
-    kinds = {kind} | had
-    there = set((place / "kinds").read_text().split()) if (place / "kinds").exists() else set()
-    if kinds <= there:
-        seen.write_text(" ".join([before, *sorted(kinds)]))
-        return False
-    kept.mkdir(parents=True, exist_ok=True)
-    new = Path(tempfile.mkdtemp(prefix=".new-", dir=kept))
-    try:
-        with open(target / "debug/.cargo-lock", "a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # (cargo's own: nobody builds here meanwhile)
-            except OSError:
+    with locked(kept / ".lock"):
+        there = set((place / "kinds").read_text().split()) if place.exists() else set()
+        if kind in there:
+            return False
+        new = Path(tempfile.mkdtemp(prefix=".new-", dir=kept))
+        try:
+            with open(target / "debug/.cargo-lock", "a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # (cargo's own: nobody builds here meanwhile)
+                except OSError:
+                    return False
+                if there:
+                    clone(place / "debug", new / "debug")
+                for folder in ("deps", "build", ".fingerprint"):
+                    to = new / "debug" / folder
+                    to.mkdir(parents=True, exist_ok=True)
+                    wanted = [path for path in (target / "debug" / folder).iterdir()
+                              if (found := re.search(r"-([0-9a-f]{16})(\.|$)", path.name)) and found[1] in hashes and not ours(path) and not (to / path.name).exists()]
+                    for some in range(0, len(wanted), 500):
+                        clone(wanted[some : some + 500], to)
+                clone([target / ".rustc_info.json"], new / ".rustc_info.json")
+            if other := strangers(new / "debug", root):
+                print(f"window_cargo.py: dependencies not kept: {min(other)} is not among FILES and FOLDERS", file=sys.stderr)
                 return False
-            (new / "debug").mkdir()
-            for folder in ("deps", "build", ".fingerprint"):
-                to = new / "debug" / folder
-                clone(target / "debug" / folder, to)
-                for path in list(to.iterdir()):
-                    if ours(path):
-                        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
-            clone(target / ".rustc_info.json", new / ".rustc_info.json")
-        if sum(path.stat().st_size for path in (new / "debug/deps").iterdir()) > LIMIT:
-            return False
-        (new / "root").write_text(str(root))
-        (new / "kinds").write_text(" ".join(sorted(kinds)))
-        if look(root) != before or key(root) != name:
-            return False
-        with locked(kept / ".lock"):
-            if place.exists():
+            was = (place / "root").read_text() if there else str(root)
+            moved(new, str(root), was)
+            # (one time for all: cargo builds again what is older than something it needs, and these may be
+            # of two checkouts)
+            now = time.time()
+            for folder, _, names in os.walk(new / "debug"):
+                for file in names:
+                    os.utime(Path(folder, file), (now, now), follow_symlinks=False)
+            (new / "root").write_text(was)
+            (new / "kinds").write_text(" ".join(sorted({kind} | there)))
+            if look(root) != before or key(root) != name:
+                return False
+            if there:
                 os.replace(place, new.with_suffix(".old"))
             os.replace(new, place)
             entries = sorted((p for p in kept.iterdir() if not p.name.startswith(".")), key=lambda p: p.stat().st_mtime, reverse=True)
-            left = [p for p in kept.glob(".new-*") if p.suffix == ".old" or p.stat().st_mtime < time.time() - 86400]
-            gone = entries[KEPT:] + left
-            for path in gone:
+            for path in [*entries[KEPT:], *(p for p in kept.glob(".new-*") if p != new)]:
                 shutil.rmtree(path, ignore_errors=True)
-        seen.write_text(" ".join([before, *sorted(kinds)]))
-    finally:
-        shutil.rmtree(new, ignore_errors=True)
+        finally:
+            shutil.rmtree(new, ignore_errors=True)
     print(f"window_cargo.py: compiled dependencies kept in {place}", flush=True)
     return True
 
@@ -263,8 +291,9 @@ def main():
     code = subprocess.run(argv, cwd=ROOT / "window", env=env).returncode
     if code == 0:
         tidy()
-        if kind:
-            keep(kind, before)
+        if kind and wanted(kind):
+            said = subprocess.run([*argv, "--message-format=json"], cwd=ROOT / "window", env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            keep(kind, before, used(said.stdout.splitlines()))
     return code
 
 

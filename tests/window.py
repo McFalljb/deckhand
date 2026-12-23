@@ -194,8 +194,9 @@ def main():
     before = window_cargo.look()
     with concurrent.futures.ThreadPoolExecutor(args.programs) as pool:
         build = subprocess.Popen(**cargo("--no-run", "--message-format=json-render-diagnostics", *chosen), cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
-        started, tests = set(), []
+        started, tests, said = set(), [], []
         for line in build.stdout:
+            said.append(line)
             found = program(json.loads(line)) if line.startswith("{") else None
             if found and found[1] not in started:
                 name, path, folder = found
@@ -223,7 +224,7 @@ def main():
     if not started:
         print("window.py: cargo named no test program", file=sys.stderr)
     if set(names) == set(crates(None)):
-        window_cargo.keep("test", before)
+        window_cargo.keep("test", before, window_cargo.used(said))
     return 0 if started and all(ok for _, _, ok in ended) else 1
 
 

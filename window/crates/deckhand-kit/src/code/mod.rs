@@ -12,7 +12,7 @@ pub mod language;
 pub mod syntax;
 
 use gpui_kit::{
-    Action, App, Context, Entity, Focusable as _, Global, KeyBinding, Keystroke, Task, Window,
+    Action, App, Context, Entity, Focusable as _, Global, KeyBinding, Keystroke, KeystrokeEvent, Task, Window,
     base::input::{AddCursorAbove, AddCursorBelow},
     component::input::{EditorState, Indent, InputEditsEvent, Outdent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, SelectToEnd, SelectToStart},
     prelude::*,
@@ -190,8 +190,8 @@ struct Keys(Vec<(KeyBinding, &'static CommandRow)>);
 impl Global for Keys {}
 
 /// The command `stroke` is, with the caret in a place of these key contexts.
-fn command_at(stroke: &Keystroke, contexts: &[gpui_kit::KeyContext], cx: &App) -> Option<CodeCommand> {
-    let within = |name: &str| contexts.iter().any(|context| context.contains(name));
+pub(crate) fn command_at(event: &KeystrokeEvent, cx: &App) -> Option<CodeCommand> {
+    let within = |name: &str| event.context_stack.iter().any(|context| context.contains(name));
     if !within(CODE_CONTEXT) {
         return None;
     }
@@ -201,7 +201,7 @@ fn command_at(stroke: &Keystroke, contexts: &[gpui_kit::KeyContext], cx: &App) -
         Place::File => within(FILE_CONTEXT),
     };
     let keys = &cx.global::<Keys>().0;
-    keys.iter().find(|(key, row)| here(row.place) && key.match_keystrokes(std::slice::from_ref(stroke)) == Some(false)).map(|(_, row)| row.command)
+    keys.iter().find(|(key, row)| here(row.place) && key.match_keystrokes(std::slice::from_ref(&event.keystroke)) == Some(false)).map(|(_, row)| row.command)
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -215,20 +215,13 @@ pub(crate) fn init(cx: &mut App) {
         keys.extend(row.keys.iter().map(|key| (binding(key, row.command), row)));
     }
     cx.set_global(Keys(keys));
-    cx.intercept_keystrokes(|event, window, cx| {
-        // (the path to a prompt of the window's may lead through what is under it)
-        if window.has_active_prompt() || crate::shells::key_held(cx) {
-            return;
-        }
-        if let Some(command) = command_at(&event.keystroke, &event.context_stack, cx) {
-            // (now: what is typed next is typed after it)
-            if let Some(focused) = window.focused(cx) {
-                focused.dispatch_action(&RunCode(command), window, cx);
-                cx.stop_propagation();
-            }
-        }
-    })
-    .detach();
+}
+
+pub(crate) fn take_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) -> bool {
+    let Some((command, focused)) = command_at(event, cx).zip(window.focused(cx)) else { return false };
+    // (now: what is typed next is typed after it)
+    focused.dispatch_action(&RunCode(command), window, cx);
+    true
 }
 
 /// The commands of one editor: what they need to know from one press to the next.

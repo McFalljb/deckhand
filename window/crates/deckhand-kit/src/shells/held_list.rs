@@ -1,18 +1,7 @@
-use gpui_kit::{AnyElement, App, Global, IntoElement, ParentElement as _, Point, Role, SharedString, Styled as _, Window, anchored, deferred, div, prelude::*, px};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Point, Role, SharedString, Styled as _, Window, anchored, deferred, div, prelude::*, px};
 
 use super::card;
 use crate::theme::KitThemeExt as _;
-
-/// Whether a key is held that such a list is of: every other press is then the window's, before an editor's
-/// or a list's own keys, which are taken before the window hears of them.
-#[derive(Default)]
-pub struct KeyHeld(pub bool);
-
-impl Global for KeyHeld {}
-
-pub(crate) fn key_held(cx: &App) -> bool {
-    cx.try_global::<KeyHeld>().is_some_and(|held| held.0)
-}
 
 /// One thing of a [`held_list`]: its name for a screen reader, what is drawn, and whether it is the one chosen.
 pub type HeldOption = (SharedString, AnyElement, bool);

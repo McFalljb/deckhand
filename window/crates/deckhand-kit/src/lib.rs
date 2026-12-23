@@ -10,6 +10,7 @@
 //! - [`row_list`]: a long list of rows under headings, as a search's results.
 //! - [`overlay`]: what Escape does, and the unsaved-changes guard.
 //! - [`code`]: what a code editor does beyond the component's own.
+//! - [`keys`]: who gets a key press.
 //! - [`actions`]: every user-facing action, once.
 //!
 //! Call [`init`] after `gpui_kit::init`, then [`apply_theme`] when the look or appearance changes.
@@ -23,6 +24,7 @@ pub mod brand;
 pub mod code;
 pub mod contrast;
 pub mod fuzzy;
+pub mod keys;
 pub mod menu;
 pub mod overlay;
 pub mod palette;
@@ -37,6 +39,7 @@ pub use area::{AreaScope, header_bar};
 pub use brand::{BrandMark, BrandMarkSize};
 pub use code::{CodeCommand, CodeTools, RunCode};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
+pub use keys::hear_keys_first;
 pub use menu::{ContextMenu, MenuEvent, MenuItem};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
@@ -54,6 +57,6 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.set_global(ThemeRegistry::builtin());
     overlay::init(cx);
     code::init(cx);
-    tree::init(cx);
+    keys::init(cx);
     apply_theme(DEFAULT_THEME, ThemeAppearance::default(), cx);
 }

@@ -109,7 +109,6 @@ impl Syntax {
 struct Unclosed {
     comment: usize,
     address: usize,
-    code: usize,
     stars: usize,
     underscores: usize,
 }
@@ -154,11 +153,8 @@ fn paint_inline(text: &str, colours: &mut [Token], watch: &Watch) -> Result<(), 
             }
             Some(b'`') => {
                 let ticks = rest.iter().take_while(|b| **b == b'`').count();
-                let end = if ticks > 1 || at >= unclosed.code { code(rest, ticks) } else { None };
-                watch.work(end.unwrap_or(rest.len().min(PAIR_BYTES)))?;
-                if ticks == 1 && end.is_none() {
-                    unclosed.code = line.end;
-                }
+                let end = code(rest, ticks);
+                watch.work(end.unwrap_or(rest.len()))?;
                 (end.unwrap_or(ticks), end.map(|_| Token::String))
             }
             Some(b'[' | b'!') if last_link.is_some_and(|last| at < last) => {
@@ -201,6 +197,7 @@ fn find(text: &[u8], what: &[u8]) -> Option<usize> {
 
 /// `` `code` ``, with as many backticks at its end as at its start
 fn code(rest: &[u8], ticks: usize) -> Option<usize> {
+    // to the line's end for a single one: when nothing closes it there is no other single one, so that happens once
     let limit = if ticks == 1 { rest.len() } else { rest.len().min(ticks + PAIR_BYTES) };
     let mut at = ticks;
     while at < limit {

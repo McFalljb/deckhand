@@ -240,9 +240,11 @@ impl Code {
 /// on; then each step of a query climbs from the innermost node to the outermost. In 198,000 files of packages at most
 /// 381 brackets were open at once.
 const MAX_BRACKETS: usize = 10_000;
-/// Operators in one expression nest too, and backticks, which don't say whether they open or close. The same files had
-/// at most 4,449 operators in one expression (a drawing in minified JavaScript) and 15,760 backticks.
-const MAX_MARKS: usize = 50_000;
+/// Operators in one expression nest too, and an error after them makes Tree-sitter go through them all many times. The
+/// same files had at most 4,449 in one expression (a drawing in minified JavaScript).
+const MAX_OPERATORS: usize = 20_000;
+/// Backticks don't say whether they open or close, so all of a text's count. The same files had at most 15,760.
+const MAX_BACKTICKS: usize = 50_000;
 
 /// Whether more is open at once than a parser copes with, whatever the language.
 fn too_deep(text: &str) -> bool {
@@ -259,7 +261,7 @@ fn too_deep(text: &str) -> bool {
             b'`' => (backticks, operand) = (backticks + 1, true),
             _ => operand = true,
         }
-        if brackets > MAX_BRACKETS || operators > MAX_MARKS || backticks > MAX_MARKS {
+        if brackets > MAX_BRACKETS || operators > MAX_OPERATORS || backticks > MAX_BACKTICKS {
             return true;
         }
     }

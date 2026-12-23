@@ -42,7 +42,7 @@ fn worked() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
-/// Twice what the slowest of them took on an idle machine.
+/// On an idle machine none of them took half of it.
 const MARGIN: Duration = Duration::from_secs(1);
 
 /// Reads `text` with half a second for it: it comes back at most `latest` after that, and takes less than 300 MB. Both this
@@ -76,14 +76,14 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
 /// The one kind of text that takes longer: up to 1.2 seconds were measured.
 #[test]
 fn a_hundred_thousand_labels_end_a_little_later() {
-    costs_little("go", &("a :".repeat(49_000) + "\n}"), Duration::from_secs(3));
+    costs_little("go", &("a:\n ".repeat(100_000) + "\n}"), Duration::from_secs(3));
 }
 
 /// Without our line in vendor/tree-sitter/rust these take 0.8 to 6 GB, in one step at the end that nothing can stop.
 #[test]
 fn syntax_errors_take_little_memory() {
-    for (name, piece) in [("c", "a=;"), ("javascript", "* - a="), ("objc", "-;"), ("shell", "|a"), ("typescript", "-;")] {
-        costs_little(name, &(repeated(piece, 24_000) + "\n}"), MARGIN);
+    for (name, piece, bytes) in [("c", "a=;", 24_000), ("javascript", "* - a=", 12_000), ("objc", "-;", 24_000), ("shell", "|a", 24_000), ("typescript", "-;", 24_000)] {
+        costs_little(name, &(repeated(piece, bytes) + "\n}"), MARGIN);
     }
 }
 
@@ -95,14 +95,16 @@ fn what_nests_too_deep_is_refused() {
         assert_eq!(read(&bracket.repeat(10_001)), Err(Refused::TooDeep));
     }
     assert_eq!(read(&"([{}])\n".repeat(10_000)), Ok(()));
-    for operator in ["<", "*", "-", "!", "=", ".", ":", "@", "`"] {
-        assert_eq!(read(&operator.repeat(50_000)), Ok(()), "{operator}");
-        assert_eq!(read(&operator.repeat(50_001)), Err(Refused::TooDeep), "{operator}");
+    for operator in ["<", "*", "-", "!", "=", ".", ":", "@"] {
+        assert_eq!(read(&operator.repeat(20_000)), Ok(()), "{operator}");
+        assert_eq!(read(&operator.repeat(20_001)), Err(Refused::TooDeep), "{operator}");
     }
     for end in [";", ",", "a\n", ")", "]", "}"] {
-        assert_eq!(read(&format!("{}{end}-", "-".repeat(50_000))), Ok(()), "{end:?}");
+        assert_eq!(read(&format!("{}{end}-", "-".repeat(20_000))), Ok(()), "{end:?}");
     }
-    assert_eq!(read(&"-- -\r\n\t".repeat(16_667)), Err(Refused::TooDeep), "lines of nothing else");
+    assert_eq!(read(&"-- -\r\n\t".repeat(6667)), Err(Refused::TooDeep), "lines of nothing else");
+    assert_eq!(read(&"`".repeat(50_000)), Ok(()));
+    assert_eq!(read(&"`".repeat(50_001)), Err(Refused::TooDeep));
 }
 
 /// A block that nests too deep ends only itself.

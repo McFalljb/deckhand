@@ -179,6 +179,7 @@ pub fn launch_direct(bin: &Path, run: &Path, data: &Path, env: &[(String, String
     cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(if secret.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(log).stderr(log2);
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
+        #[expect(clippy::disallowed_methods, reason = "goes when this start moves to posix_spawn (docs/plans/rust-core-rewrite.md, W2-F)")]
         cmd.pre_exec(|| {
             libc::setsid();
             let mut none: libc::sigset_t = std::mem::zeroed();

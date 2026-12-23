@@ -1,0 +1,15 @@
+[package]
+name = "deckhand-fake-app"
+description = "Tests only: a stand-in for a game engine in an app tab."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true

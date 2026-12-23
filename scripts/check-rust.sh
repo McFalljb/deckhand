@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# The root workspace's checks, as CI runs them, each after proving which version of its tool runs: cargo
+# takes a subcommand from $CARGO_HOME/bin before PATH, so an old `cargo clippy` there would run unseen.
+# The versions are those of rust-toolchain.toml and devbox.json.
+#
+#   scripts/check-rust.sh [STEP...]   fmt clippy test deny cli boundary (default: all of them)
+#
+# Without the pinned Rust on PATH it runs itself through devbox.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+if [ "$(rustc --version 2>/dev/null | cut -d' ' -f2)" != "$rust" ] && [ -z "${DEVBOX_SHELL_ENABLED:-}" ] && command -v devbox >/dev/null; then
+  exec devbox run -q -- "$0" "$@"
+fi
+
+is() { # WANT COMMAND...: its first line starts with WANT
+  local want=$1 got; shift
+  got=$("$@" 2>&1 | head -1) || true
+  case "$got " in "$want "*) echo "check-rust: $got" ;; *)
+    echo "check-rust: \`$*\` says \"$got\", not \"$want\": another copy comes first (look in ${CARGO_HOME:-~/.cargo}/bin)" >&2
+    exit 1 ;;
+  esac
+}
+tool() { is "$1 $(sed -n "s/^ *\"$1@\([^\"]*\)\".*/\1/p" devbox.json)" cargo "${1#cargo-}" --version; }
+
+is "rustc $rust" rustc --version
+is "channel = \"$rust\"" grep '^channel' window/rust-toolchain.toml
+for step in "${@:-fmt clippy test deny cli boundary}"; do
+  for step in $step; do
+    case "$step" in
+      fmt) cargo fmt --all --check ;;
+      clippy) # 1.98.1's Clippy calls itself 0.1.98
+        is "clippy 0.${rust%.*}" cargo clippy --version
+        cargo clippy --locked --workspace --all-targets --all-features -- -D warnings ;;
+      test)
+        tool cargo-nextest
+        cargo nextest run --locked --workspace --all-features ;;
+      deny)
+        tool cargo-deny
+        cargo deny --locked --all-features check ;;
+      cli) cargo build --locked --profile release-cli -p deckhand-cli ;;
+      boundary) scripts/check-rust-boundary.sh ;;
+      *) echo "check-rust: no step $step" >&2; exit 2 ;;
+    esac
+  done
+done
+echo "check-rust: ok"

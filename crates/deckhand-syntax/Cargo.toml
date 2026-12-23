@@ -1,0 +1,17 @@
+[package]
+name = "deckhand-syntax"
+description = "Highlighting and symbols, with Tree-sitter and the vendored grammars."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+
+[build-dependencies]
+cc.workspace = true

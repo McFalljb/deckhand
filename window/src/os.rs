@@ -140,6 +140,19 @@ impl Machine {
         board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
     }
 
+    /// The text on it, for a scene script.
+    #[cfg(feature = "test-hooks")]
+    pub fn clipboard_text(&self, cx: &App) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            // SAFETY: a constant of AppKit's.
+            return self.board().stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string());
+        }
+        #[cfg(not(target_os = "macos"))]
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
     #[cfg(not(target_os = "macos"))]
     pub fn clipboard_set(&mut self, text: &str, cx: &App) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));

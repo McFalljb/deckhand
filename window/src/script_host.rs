@@ -22,6 +22,7 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, PlatformInput, WeakEntity, Window};
 use serde_json::{Value, json};
 
+mod marks;
 mod panes;
 
 use crate::app::{BridgeQueue, DeckhandApp};
@@ -502,7 +503,7 @@ impl ScriptHost for Desk<'_> {
                 if holds { Ok(format!("{id} {want}")) } else { Err(format!("{id} is not {want}")) }
             }),
             ("assert_focused", [path]) => self.focused(path),
-            _ => return self.pane_check(verb, rest),
+            _ => return self.pane_check(verb, rest).or_else(|| self.mark_check(verb, rest)),
         })
     }
 }

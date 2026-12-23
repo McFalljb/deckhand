@@ -1,0 +1,648 @@
+//! The sandbox's contract, from outside: what a script may do, and that nothing it tries gets it further. Each case of
+//! an escape or a leak got through on stock QuickJS-NG 0.18.0, on a part of our patch or on a sandbox without that guard.
+//! Each engine that is dropped here also checks that nothing leaked (`Drop for Vm`).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::fmt::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::command::Command;
+use super::vm::{MAX_ERROR_BYTES, MAX_LOG_LINE, MAX_LOG_TOTAL, Stop, Vm};
+use super::*;
+
+/// Read from v1's folder, which the window's engine reads it from too.
+const FIXTURE: &str = include_str!("../../../../src/js_sandbox/conformance_fixture.js");
+const FIXTURE_EVENTS: [&str; 5] = ["tab.*", "session.idle", "check", "throws", "rejects"];
+/// For a test of another limit, on a busy machine too.
+const AMPLE: Duration = Duration::from_secs(50);
+
+// ---- the hosts ----------------------------------------------------------------------------------------------------
+
+/// The host that conformance_fixture.js asks for.
+#[derive(Default)]
+struct Fixture {
+    commands: Vec<String>,
+    logs: Vec<String>,
+    delay: Duration,
+}
+
+impl Host for Fixture {
+    fn call(&mut self, command: &str) -> Result<String, String> {
+        self.commands.push(command.into());
+        std::thread::sleep(self.delay);
+        let command: Value = serde_json::from_str(command).unwrap();
+        let data = match command["type"].as_str().unwrap() {
+            "get_state" => json!({ "version": 7, "sessions": [{ "id": 1, "name": "é ✓" }] }),
+            "mod_register_action" if command["action_id"] == "aliased" => json!({ "actions": ["menu.one", "menu.two"] }),
+            "mod_register_action" => json!({ "actions": [command["action_id"]] }),
+            "mod_exec" => json!({ "exec_id": 41 }),
+            "mod_ui_prompt" if command["kind"] == "pick" => json!({ "ok": true, "value": "b" }),
+            "mod_ui_prompt" => json!({ "ok": false, "reason": "cancelled" }),
+            "echo" => command,
+            "unreachable" => return Err("core closed connection".into()),
+            _ => return Ok(json!({ "ok": false, "error": "refused" }).to_string()),
+        };
+        Ok(json!({ "ok": true, "data": data }).to_string())
+    }
+
+    fn log(&mut self, line: &str) {
+        self.logs.push(line.into());
+    }
+}
+
+/// Answers every command the same way.
+struct Always<F>(F);
+
+impl<F: FnMut() -> Result<String, String>> Host for Always<F> {
+    fn call(&mut self, _: &str) -> Result<String, String> {
+        (self.0)()
+    }
+    fn log(&mut self, _: &str) {
+        let _ = (self.0)();
+    }
+}
+
+fn run(source: &str) -> Result<String, String> {
+    run_within(source, Budget::default())
+}
+
+fn run_within(source: &str, budget: Budget) -> Result<String, String> {
+    run_script(source, "test.js", &[], budget, &mut Fixture::default())
+}
+
+fn load(source: &str, budget: Budget, host: &mut dyn Host) -> Result<Worker, String> {
+    Worker::load(source, "m/worker/main.js", None, budget, host)
+}
+
+fn events(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+/// One failure for every case that is wrong, so that a run shows them all.
+fn all_right(cases: impl IntoIterator<Item = Result<(), String>>) {
+    let wrong: Vec<String> = cases.into_iter().filter_map(Result::err).collect();
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+fn right(ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(what()) }
+}
+
+// ---- what scripts and workers see -----------------------------------------------------------------------------------
+
+/// The steps are those at the top of conformance_fixture.js. window/crates/deckhand-shell/src/tests/conformance.rs is
+/// the same for the window's engine.
+#[test]
+fn conformance() {
+    let mut host = Fixture::default();
+    let mut worker = Worker::load(FIXTURE, "m/worker/main.js", events(&FIXTURE_EVENTS), Budget::default(), &mut host).unwrap();
+    for (event, json, action, fails) in [
+        ("tab.opened", r#"{"n":1}"#, "", ""),
+        ("tab.closed", r#"{"n":2}"#, "", ""),
+        ("session.idle", r#"{"n":3}"#, "", ""),
+        ("mod.action", r#"{"action_id":"menu.two"}"#, "menu.two", ""),
+        ("mod.exec.done", r#"{"exec_id":41,"code":0,"stdout":"out"}"#, "", ""),
+        ("throws", "{}", "", "TypeError: thrown on purpose"),
+        ("rejects", "{}", "", "Error: rejected on purpose"),
+        ("check", "{}", "", ""),
+    ] {
+        match worker.dispatch(event, json, action, &mut host) {
+            Ok(ran) => assert!(ran && fails.is_empty(), "{event}"),
+            Err(error) => {
+                assert!(!fails.is_empty() && error.starts_with(fails), "{event}: {error}");
+                assert!(event != "throws" || error.contains("m/worker/main.js:"), "where it was thrown: {error}");
+            }
+        }
+    }
+    assert_eq!(host.logs, ["logged\t{\"a\":1}\t2", "conformance: ok"]);
+    let all = host.commands.join("\n");
+    for want in [
+        r#"{"type":"mod_register_action","action_id":"own","title":"Own","subtitle":"Mine"}"#,
+        r#"{"type":"mod_exec","argv":["git","status","1"],"cwd":"/w","timeout_s":9}"#,
+        r#"{"type":"mod_ui_prompt","kind":"pick","prompt":"Which?","items":["a","b"]}"#,
+        r#"{"type":"notify_post","title":"hello"}"#,
+    ] {
+        assert!(all.contains(want), "{want} in:\n{all}");
+    }
+    assert_eq!(worker.dispatch("job.finished", "{}", "", &mut host), Ok(false), "an event nobody listens for");
+}
+
+#[test]
+fn script_results_and_errors() {
+    let args = ["alpha", "--b\"\\\n\u{1}é"].map(String::from);
+    let run = |source: &str| run_script(source, "test.js", &args, Budget::default(), &mut Fixture::default());
+    all_right(
+        [
+            ("return {a: 1, b: [null, undefined], c: undefined}", r#"{"a":1,"b":[null,null]}"#),
+            ("", "null"),
+            ("return (await deck.state()).version", "7"),
+            ("return deck.args", r#"["alpha","--b\"\\\n\u0001é"]"#),
+            ("#!/usr/bin/env deckhand\nreturn 1 // no newline at the end", "1"),
+            (r#"return "\ud800""#, r#""\ud800""#),
+            // a rejection handled in the same run is not an error
+            ("const p = Promise.reject(1); await null; p.catch(() => {}); return 2", "2"),
+            // however many wait for their handler at once
+            ("const all = Array.from({length: 500}, (_, i) => Promise.reject(i)); return (await Promise.allSettled(all)).length", "500"),
+        ]
+        .map(|(source, want)| {
+            let got = run(source);
+            right(got.as_deref() == Ok(want), || format!("{source}: {got:?}"))
+        }),
+    );
+    all_right(
+        [
+            ("\n\nthrow new RangeError('boom')", "RangeError: boom\n    at <anonymous> (test.js:3:"),
+            (r#"throw "text""#, "text"),
+            ("throw null", "null"),
+            (r#"throw """#, "(empty exception)"),
+            (r#"Promise.reject(""); return 1"#, "(empty exception)"),
+            (r#"Promise.reject(new Error("first")); throw """#, "(empty exception)"),
+            ("throw {toString() { throw 1 }}", "uncaught exception"),
+            ("return (", "SyntaxError"),
+            (r#"Promise.reject(new Error("floating")); return 1"#, "Error: floating"),
+            ("for (let i = 0; i < 100; i++) Promise.reject(i); return 1", "0"),
+            // one left out of many is still found
+            ("Array.from({length: 500}, (_, i) => Promise.reject(i)).filter((_, i) => i !== 57 && i !== 90).forEach((p) => p.catch(() => {}))", "57"),
+            ("await new Promise(() => {})", "waits for a promise"),
+            ("return () => 1", "no JSON form"),
+            ("return 1n", "TypeError"),
+            ("const a = []; a.push(a); return a", "TypeError"),
+            (r#"return "x".repeat(300000)"#, "exceeds 256 KiB"),
+            (r#"await deck.call({type: "unreachable"})"#, "Error: unreachable: core closed connection"),
+            (r#"await deck.call({type: "nope"})"#, "Error: nope: refused"),
+            (r#"deck.on("tab.opened", () => {})"#, "only in a mod"),
+            (r#"await deck.exec("ls")"#, "only in a mod"),
+        ]
+        .map(|(source, want)| {
+            let got = run(source);
+            let ok = got.as_ref().is_err_and(|error| error.contains(want) && !error.contains("deck:prelude") && error.len() <= MAX_ERROR_BYTES);
+            right(ok, || format!("{source}: {got:?}"))
+        }),
+    );
+}
+
+#[test]
+fn worker_load_failures() {
+    let within = |time, steps| Budget { time, steps, ..Budget::default() };
+    let (brief, ample) = (within(Duration::from_millis(100), u64::MAX), within(AMPLE, u64::MAX));
+    all_right(
+        [
+            (r#"deck.on("x", () => {}"#, ample, "SyntaxError"),
+            (r#"throw new Error("at load")"#, ample, "Error: at load"),
+            (r#"await null; throw new Error("later")"#, ample, "Error: later"),
+            (r#"import fs from "fs""#, ample, "could not load"),
+            ("while (true) {}", brief, "execution deadline exceeded"),
+            ("await new Promise(() => {})", ample, "waits for a promise"),
+            ("const a = []; for (;;) a.push({})", ample, "memory limit exceeded"),
+        ]
+        .map(|(source, budget, want)| {
+            let got = load(source, budget, &mut Fixture::default()).map(drop);
+            right(got.as_ref().is_err_and(|error| error.contains(want)), || format!("{source}: {got:?}"))
+        }),
+    );
+    assert!(check_syntax(r#"import "x"; let = 1"#, "f").is_err());
+    assert!(check_syntax(r#"import "x""#, "f").is_err());
+    assert_eq!(check_syntax("while (true) {} deck.nothing()", "f"), Ok(()), "parsed, never run");
+}
+
+/// `throw ""` is a failure for a worker as for a script, at the load and in a handler.
+#[test]
+fn empty_exceptions_are_errors() {
+    let host = &mut Fixture::default();
+    assert_eq!(load(r#"throw """#, Budget::default(), host).err().as_deref(), Some("(empty exception)"));
+    let source = r#"deck.on("throws", () => { throw "" }); deck.on("rejects", async () => { throw "" }); deck.on("fine", () => {})"#;
+    let mut worker = load(source, Budget::default(), host).unwrap();
+    for event in ["throws", "rejects"] {
+        assert_eq!(worker.dispatch(event, "{}", "", host), Err("(empty exception)".into()));
+    }
+    assert_eq!(worker.dispatch("fine", "{}", "", host), Ok(true));
+}
+
+#[test]
+fn log_is_one_clean_line_and_capped() {
+    let mut host = Fixture::default();
+    let source = r#"
+        console.log("a\n\x1b[31mb\tc\x7f\x9b2J", new Error("e").message);
+        deck.log("é".repeat(4096));
+        deck.log("\ud83d\ud83d half");
+        for (let i = 0; i < 200; i++) deck.log("x".repeat(4000));"#;
+    run_script(source, "test.js", &[], Budget::default(), &mut host).unwrap();
+    assert_eq!(host.logs[0], "a  [31mb\tc  2J\te");
+    assert_eq!(host.logs[1].len(), MAX_LOG_LINE);
+    assert_eq!(host.logs[2], "\u{fffd} half");
+    let total: usize = host.logs.iter().map(|line| line.len() + 1).sum();
+    assert!(total <= MAX_LOG_TOTAL && total > MAX_LOG_TOTAL - 2 * MAX_LOG_LINE, "{total}");
+}
+
+// ---- time -----------------------------------------------------------------------------------------------------------
+
+/// Each one ran past the deadline, for minutes or for ever, or shows that the ordinary ways are closed too.
+#[test]
+fn time_limit_has_no_escape() {
+    const LIMIT: Duration = Duration::from_millis(100);
+    let cases = [
+        "while (true) {}",
+        "for (;;) await null",
+        "(function f() { Promise.resolve().then(f) })()",
+        "try { while (true) {} } catch {} finally { while (true) {} }",
+        "for (;;) { try { while (true) {} } catch {} }",
+        "await (async () => { await null; while (true) {} })().catch(() => {}); return 1",
+        r#"({toString() { while (true) {} }}) + """#,
+        "return {toJSON() { while (true) {} }}",
+        "throw {toString() { while (true) {} }}",
+        "new Proxy({}, {ownKeys() { while (true) {} }}); for (const x of (function* () { while (true) yield 1 })()) {}",
+        "[].join.call({length: 2**53 - 1})",
+        "[].reverse.call({length: 2**53 - 1})",
+        "[].slice.call({length: 2**32 - 1})",
+        "[].splice.call({length: 2**53 - 1}, 0, 1)",
+        "[].shift.call({length: 2**53 - 1})",
+        "[].unshift.call({length: 2**53 - 3}, 1)",
+        "[].copyWithin.call({length: 2**53 - 1}, 0, 1)",
+        "[].indexOf.call({length: 2**53 - 1}, 1)",
+        "[].sort.call({length: 2**53 - 1})",
+        "Array(2**32 - 1).join()",
+        "[].values.call({length: 2**53 - 1}).drop(2**52).next()",
+        r#"const s = "a".repeat(4e6); s.indexOf("a".repeat(2e6) + "b")"#,
+        r#"const s = "a".repeat(4e6); s.includes("a".repeat(2e6) + "b")"#,
+        r#"const s = "a".repeat(4e6); s.split("a".repeat(2e6) + "b")"#,
+        r#"const s = "a".repeat(4e6); s.replaceAll("a".repeat(2e6) + "b", "")"#,
+        r#"const s = "a".repeat(3e6), x = s + "b", y = s + "c"; Array(1e5).fill(x).indexOf(y)"#,
+        r#"const s = "a".repeat(3e6), x = s + "b", y = s + "c"; Array(1e5).fill(x).includes(y)"#,
+        r#"const s = "a".repeat(3e6), x = s + "b", y = s + "c"; Array(1e5).fill(x).lastIndexOf(y)"#,
+        r#"const s = "a".repeat(3e6), x = s + "b", y = s + "c"; Array.from({length: 1e5}, (_, i) => i % 2 ? x : y).sort()"#,
+        r#"const s = "a".repeat(3e6); for (;;) s.toUpperCase()"#,
+        "const u = new Uint8Array(8e6); for (;;) u.indexOf(9)",
+        r#"/(a+)+$/.test("a".repeat(40) + "b")"#,
+        r#"/^(a*)*?(?:\1b)/.test("a".repeat(3e5))"#,
+    ];
+    all_right(cases.map(|source| {
+        let begun = Instant::now();
+        let got = run_within(source, Budget { time: LIMIT, steps: u64::MAX, ..Budget::default() });
+        let took = begun.elapsed();
+        let ok = got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())) && took < LIMIT + Duration::from_millis(900);
+        right(ok, || format!("{source}: {got:?} after {took:?}"))
+    }));
+}
+
+/// These took minutes: they are linear now, or refused at once.
+#[test]
+fn long_built_ins_are_not_quadratic() {
+    all_right(
+        [
+            r#""\u0300\u0316".repeat(3e5).normalize("NFC")"#,
+            r#"("a" + "\u0316\u0300".repeat(3e5)).normalize("NFD")"#,
+            r#"("\u0300".repeat(3e5) + "x").localeCompare("\u0300\u0316".repeat(3e5))"#,
+            "try { ((1n << 1000000n) - 1n).toString() } catch {}",
+        ]
+        .map(|source| {
+            let got = run_within(source, Budget { time: Duration::from_secs(2), steps: u64::MAX, ..Budget::default() });
+            right(got.is_ok(), || format!("{source}: {got:?}"))
+        }),
+    );
+    let sorts = r#"const marks = "a" + "\u0300\u0316".repeat(40) + "b"; return marks.normalize("NFD") === "a" + "\u0316".repeat(40) + "\u0300".repeat(40) + "b""#;
+    assert_eq!(run(sorts).as_deref(), Ok("true"));
+}
+
+/// A source with very many variables took seconds before its first instruction.
+#[test]
+fn time_limit_covers_the_parser() {
+    let mut source = String::from("let a");
+    (0..60_000).for_each(|i| write!(source, ",a{i}").unwrap());
+    (0..60_000).for_each(|i| write!(source, ";a{i}").unwrap());
+    let begun = Instant::now();
+    let got = run_within(&source, Budget { memory_bytes: 64 << 20, steps: u64::MAX, time: Duration::from_millis(100) });
+    assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{got:?}");
+    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn step_budget_and_prompt_waits() {
+    let mut vm = Vm::open(Budget { steps: 100_000, time: AMPLE, ..Budget::default() }).unwrap();
+    let error = run_script_in(&mut vm, "while (true) {}", "test.js", &[], &mut Fixture::default()).unwrap_err();
+    assert!(error.starts_with(Stop::Steps.text()) && error.contains("test.js:1:"), "{error}");
+    assert!((100_000..200_000).contains(&vm.steps()), "{}", vm.steps());
+
+    // the user's time answering a prompt is not the script's; a command's is
+    let slow = |source: &str| {
+        let mut host = Fixture { delay: Duration::from_millis(400), ..Fixture::default() };
+        run_script(source, "test.js", &[], Budget { time: Duration::from_millis(300), ..Budget::default() }, &mut host)
+    };
+    assert_eq!(slow(r#"return await deck.ui.pick({prompt: "?", items: ["a"]})"#).as_deref(), Ok(r#""b""#));
+    let got = slow("return await deck.state()");
+    assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{got:?}");
+}
+
+// ---- memory ---------------------------------------------------------------------------------------------------------
+
+#[test]
+fn memory_limit_has_no_escape() {
+    let budget = Budget { time: AMPLE, steps: u64::MAX, ..Budget::default() };
+    all_right(
+        [
+            "const a = []; while (true) a.push(new Array(1000).fill(1))",
+            "const a = []; for (;;) { try { a.push({}) } catch {} }",
+            r#"let s = "x".repeat(1e6); const a = []; for (;;) a.push(s + a.length + "y".repeat(1e5))"#,
+            "new Uint8Array(1e9)",
+            "Array(1e8).fill(0)",
+            r#""x".repeat(5e8).length"#,
+            "const m = new Map(); for (let i = 0; ; i++) m.set(i, i)",
+            "let a = []; for (let i = 0; i < 1e7; i++) a = [a]",
+            "const f = () => new Promise((r) => a.push(r)); const a = []; for (;;) f()",
+            r#""x".repeat(1e6).replaceAll("x", "y".repeat(100))"#,
+        ]
+        .map(|source| {
+            let mut vm = Vm::open(budget).unwrap();
+            let got = run_script_in(&mut vm, source, "test.js", &[], &mut Fixture::default());
+            let ok = got.as_ref().is_err_and(|error| error == Stop::Memory.text()) && vm.is_dead() && vm.peak_bytes() <= budget.memory_bytes;
+            right(ok, || format!("{source}: {got:?}, peak {}", vm.peak_bytes()))
+        }),
+    );
+    // garbage alone never ends a run: cycles are collected before the limit, not only past it
+    let garbage = "for (let i = 0; i < 3e5; i++) { const a = [new Array(10).fill(i)]; a.push(a) } return 1";
+    assert_eq!(run_within(garbage, budget).as_deref(), Ok("1"));
+}
+
+/// Memory running out at any point, the parser, the compiler and the host's functions included: an error, never a crash.
+#[test]
+fn memory_limit_at_every_size() {
+    let (mut loaded, mut refused) = (0, 0);
+    for memory_bytes in (16 * 1024..2 * 1024 * 1024).step_by(4001) {
+        let budget = Budget { memory_bytes, time: AMPLE, ..Budget::default() };
+        match Worker::load(FIXTURE, "f", events(&FIXTURE_EVENTS), budget, &mut Fixture::default()) {
+            Ok(_) => loaded += 1,
+            Err(error) => {
+                assert_eq!(error, Stop::Memory.text(), "{memory_bytes}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(loaded > 10 && refused > 10, "loaded {loaded}, refused {refused}");
+}
+
+/// Memory that runs out in one of the host's functions: as it reads the script's text, and as it hands over a reply.
+#[test]
+fn memory_limit_inside_the_host_functions() {
+    let small = Budget { memory_bytes: 1024 * 1024, ..Budget::default() };
+    let mut calls = 0;
+    let mut host = Always(|| {
+        calls += 1;
+        Ok("x".repeat(2 * 1024 * 1024))
+    });
+    // read back as UTF-8, this text takes twice its memory
+    let log = r#"const s = "é".repeat(4e5); deck.log(s)"#;
+    assert_eq!(run_script(log, "test.js", &[], small, &mut host), Err(Stop::Memory.text().into()));
+    let reply = r#"await deck.call({type: "x"})"#;
+    assert_eq!(run_script(reply, "test.js", &[], small, &mut host), Err(Stop::Memory.text().into()));
+    assert_eq!(calls, 1, "only the command got to the host");
+}
+
+#[test]
+fn worker_recovers_from_a_stop_and_dies_out_of_memory() {
+    let host = &mut Fixture::default();
+    let budget = Budget { memory_bytes: 2 * 1024 * 1024, steps: 5_000_000, time: AMPLE };
+    let source = r#"
+        let n = 0;
+        deck.on("spin", () => { while (true) {} });
+        deck.on("later", () => { Promise.resolve().then(() => { n = 10 }); while (true) {} });
+        deck.on("bomb", () => { const a = []; while (true) a.push({}); });
+        deck.on("count", () => { if (++n !== 2) throw new Error("n = " + n); });"#;
+    let mut worker = load(source, budget, host).unwrap();
+    let mut dispatch = |event| worker.dispatch(event, "{}", "", host);
+    let starts = |got: Result<bool, String>, want: &str| assert!(got.as_ref().is_err_and(|error| error.starts_with(want)), "{want}: {got:?}");
+    starts(dispatch("count"), "Error: n = 1");
+    starts(dispatch("spin"), Stop::Steps.text());
+    assert_eq!(dispatch("count"), Ok(true));
+    // the jobs of a run that was stopped go first in the next one
+    starts(dispatch("later"), Stop::Steps.text());
+    assert_eq!(dispatch("nothing"), Ok(false));
+    starts(dispatch("count"), "Error: n = 11");
+    assert_eq!(dispatch("bomb"), Err(Stop::Memory.text().into()));
+    assert_eq!(dispatch("count"), Err(Stop::Memory.text().into()));
+    assert!(worker.is_dead());
+}
+
+/// `Error.stackTraceLimit` owns the value it is set to: each one is freed, and not while its own `valueOf` runs. (A leak
+/// or a double free ends the process in `JS_FreeRuntime`.)
+#[test]
+fn stack_trace_limit_is_freed() {
+    assert_eq!(run("Error.stackTraceLimit = {}; Error.stackTraceLimit = 10; return Error.stackTraceLimit").as_deref(), Ok("10"));
+    let source = r#"
+        let calls = 0;
+        for (let i = 0; i < 100; i++) {
+            Error.stackTraceLimit = {big: new Array(100).fill(i), valueOf() { calls++; Error.stackTraceLimit = 5; return this.big.length }};
+            new Error("reads it");
+        }
+        Error.stackTraceLimit = {left: "in place"};
+        return calls"#;
+    assert_eq!(run(source).as_deref(), Ok("100"));
+}
+
+struct Counting;
+
+thread_local! {
+    /// The Rust memory that this thread holds, and the most it held.
+    static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+// SAFETY: it hands every call on to the system's allocator. Counting takes no memory.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let (held, most) = HELD.get();
+        HELD.set((held + layout.size(), most.max(held + layout.size())));
+        // SAFETY: the caller's promise is the same.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        let (held, most) = HELD.get();
+        HELD.set((held.saturating_sub(layout.size()), most));
+        // SAFETY: as above.
+        unsafe { System.dealloc(block, layout) }
+    }
+}
+
+/// What the sandbox copies out of the engine has the size of its limits, not of the script's strings, and isn't kept until
+/// the run ends. (The engine's own memory is C's, and not counted here.)
+#[test]
+fn host_memory_is_bounded() {
+    let most_held = |source: &str| {
+        let mut host = Always(|| Ok(r#"{"ok":true}"#.into()));
+        let (before, _) = HELD.get();
+        HELD.set((before, before));
+        let got = run_script(source, "test.js", &[], Budget { time: AMPLE, ..Budget::default() }, &mut host);
+        (HELD.get().1 - before, got)
+    };
+    let (held, got) = most_held(r#"const s = "x".repeat(4 << 20); for (let i = 0; i < 64; i++) console.log(s); return s.length"#);
+    assert!(got.is_ok() && held < 64 * 1024, "{held} bytes for logs: {got:?}");
+    let (held, got) = most_held(r#"const s = "x".repeat(200 * 1024); for (let i = 0; i < 100; i++) await deck.call({type: "echo", s})"#);
+    assert!(got.is_ok() && held < 512 * 1024, "{held} bytes for commands: {got:?}");
+    let (held, got) = most_held(r#"const s = "x".repeat(4 << 20); for (let i = 0; i < 20; i++) Promise.reject(s); throw new Error(s)"#);
+    assert!(got.is_err_and(|error| error.len() == MAX_ERROR_BYTES) && held < 64 * 1024, "{held} bytes for errors");
+}
+
+// ---- isolation ------------------------------------------------------------------------------------------------------
+
+/// A script never gets hold of the functions on the stack: with the host's own one it could send any text as a command.
+#[test]
+fn host_callback_stays_private() {
+    let mut host = Fixture::default();
+    let source = r#"
+        const taken = [];
+        Error.stackTraceLimit = 50;
+        Error.prepareStackTrace = (_, s) => { const f = s.map((f) => f.getFunction()); taken.push(...f); return f };
+        const keep = (e) => { if (typeof e.stack !== "string") taken.push(e.stack) };
+        for (const type of ["unreachable", "nope"]) await deck.call({type}).catch(keep); // thrown inside host.call
+        deck.log({toJSON() { keep(new Error("in deck.log")); const o = {}; Error.captureStackTrace(o); keep(o); return 1 }});
+        for (const f of taken) if (typeof f === "function") try { f('{"type":"get_state"}\n{"type":"forged"}', true) } catch {}
+        return taken.length"#;
+    assert_eq!(run_script(source, "test.js", &[], Budget::default(), &mut host).as_deref(), Ok("0"));
+    assert_eq!(host.commands.len(), 2, "{:?}", host.commands);
+}
+
+/// And the host's function refuses such text all the same.
+#[test]
+fn only_one_command_passes() {
+    let nested = |depth: usize| format!(r#"{{"type":"x","a":{}{}}}"#, "[".repeat(depth - 1), "]".repeat(depth - 1));
+    for (text, waits) in [
+        (r#"{"type":"get_state"}"#, false),
+        (r#"{"type":"mod_ui_prompt","kind":"input","prompt":"?"}"#, true),
+        (r#"{"type":"mod_ui_prompt","kind":"pick","prompt":"?"}"#, true),
+        (r#"{"type":"mod_ui_prompt","kind":"other"}"#, false),
+        (r#"{"type":"mod_ui_prompt","kind":1}"#, false),
+        (r#"{"type":"mod_exec","kind":"pick","cmd":"mod_ui_prompt"}"#, false),
+        (r#"{"type":"x","a":"[[[\"{{{\\"}"#, false),
+        (&nested(64), false),
+    ] {
+        assert_eq!(Command::read(text.as_bytes()), Some(Command { text: text.into(), waits }));
+    }
+    for text in [
+        r#"{"type":"get_state"},"id":"other""#, // closes the frame's command and goes on
+        r#"{"type":"get_state"} {"type":"x"}"#,
+        r#"{"type":"get_state"}}"#,
+        "{\"type\":\"get_state\"}\n", // ends the line
+        "{\n\"type\":\"get_state\"}",
+        r#"{"type":"get_state","type":"mod_exec"}"#, // which one counts depends on the reader
+        r#"{"type":"mod_ui_prompt","kind":"pick","kind":"other"}"#,
+        r#"{"type":1}"#,
+        "{}",
+        r#"[{"type":"get_state"}]"#,
+        r#"["get_state"]"#,
+        r#"["mod_ui_prompt","pick"]"#,
+        r#"{"type":"get_state""#,
+        r#""get_state""#,
+        "",
+        "\\",
+        &nested(65),
+    ] {
+        assert_eq!(Command::read(text.as_bytes()), None, "{text}");
+    }
+    assert_eq!(Command::read(b"{\"type\":\"\xff\"}"), None);
+}
+
+/// A script may cut an emoji in half. The host still gets text that any JSON reader takes.
+#[test]
+fn half_characters_are_replaced() {
+    let mut host = Fixture::default();
+    let source = r#"return (await deck.call({type: "echo", s: "🙂".slice(0, 1) + "a🙂\\ud83d", t: "🙂".slice(1)})).data"#;
+    let got = run_script(source, "test.js", &[], Budget::default(), &mut host).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "type": "echo", "s": "\u{fffd}a🙂\\ud83d", "t": "\u{fffd}" }));
+    let whole = br#"{"type":"\ud83d\ude42"}"#;
+    assert_eq!(Command::read(whole).unwrap().text.as_bytes(), whole);
+}
+
+/// Making the error that a refused call throws runs script code (the `valueOf` of Error.stackTraceLimit), which may call
+/// the host again: that must not change the first call's error.
+#[test]
+fn error_text_outlives_a_reentrant_call() {
+    let mut calls = 0;
+    let mut host = Always(|| {
+        calls += 1;
+        Err(if calls == 1 { "a".repeat(16) } else { "z".repeat(16) })
+    });
+    let source = r#"
+        let inside = false, nested = 0;
+        Error.stackTraceLimit = {valueOf() {
+            if (!inside) {
+                inside = true;
+                deck.call({type: "again"}).catch(() => {});
+                nested++;
+                inside = false;
+            }
+            return 10;
+        }};
+        let message = "";
+        try { await deck.call({type: "outer"}) } catch (e) { message = e.message }
+        return [message, nested > 0]"#;
+    assert_eq!(run_script(source, "test.js", &[], Budget::default(), &mut host).as_deref(), Ok(r#"["outer: aaaaaaaaaaaaaaaa",true]"#));
+    assert!(calls > 1, "the call inside valueOf reached the host");
+}
+
+/// The manifest's events hold against a worker that rewrites what the language gives everyone: `deck.on` doesn't use it,
+/// and an event that isn't declared doesn't enter the engine, whatever listens there.
+#[test]
+fn undeclared_events_never_reach_the_worker() {
+    let host = &mut Fixture::default();
+    let source = r#"
+        const on = deck.on, taken = [];
+        const yes = () => true;
+        const take = function (...a) { taken.push(this, a); return this };
+        const push = Array.prototype.push;
+        taken.push = push;
+        for (const name of ["includes", "some", "every", "indexOf", "push", "map", "filter", "forEach", "concat"]) Array.prototype[name] = take;
+        for (const name of ["startsWith", "endsWith", "includes", "slice"]) String.prototype[name] = yes;
+        Set.prototype.has = Map.prototype.has = yes;
+        Map.prototype.set = Map.prototype.get = Promise.prototype.then = take;
+        Function.prototype.call = Function.prototype.apply = Function.prototype.bind = take;
+        Object.defineProperty(Array.prototype, "0", {configurable: true, set() { taken.push(this) }});
+        for (const name of ["matcher", "handler", "job.finished"]) Object.defineProperty(Object.prototype, name, {configurable: true, set() { taken.push(this) }});
+        Array.isArray = yes;
+        JSON.parse = JSON.stringify = take;
+        globalThis.TypeError = globalThis.String = globalThis.Promise = globalThis.Array = globalThis.Object = take;
+        let refused = 0;
+        for (const name of ["job.finished", "*", "tab", "t*"]) try { on(name, () => deck.log("leaked")) } catch { refused++ }
+        on("tab.*", (event) => deck.log("tab " + event.n));
+        if (refused !== 4 || taken.length !== 0) throw new Error("refused " + refused + ", taken " + taken.length);"#;
+    let mut worker = Worker::load(source, "m/worker/main.js", events(&["tab.*"]), Budget::default(), host).unwrap();
+    for event in ["job.finished", "tab", "session.idle", "xtab.opened"] {
+        assert_eq!(worker.dispatch(event, "{}", "", host), Ok(false), "{event}");
+    }
+    assert_eq!(worker.dispatch("tab.opened", r#"{"n":1}"#, "", host), Ok(true));
+    assert_eq!(host.logs, ["tab 1"]);
+
+    // the sandbox's own filter, with a handler that would match
+    worker.events = events(&["session.idle"]);
+    assert_eq!(worker.dispatch("tab.opened", r#"{"n":2}"#, "", host), Ok(false));
+    assert_eq!(host.logs.len(), 1);
+
+    let declared = |names: &[&str], event| is_declared(events(names).as_deref(), event);
+    assert!(is_declared(None, "job.finished"), "a manifest that declares none: nothing is filtered");
+    assert!(!declared(&[], "job.finished") && declared(&[], "mod.action") && declared(&[], "mod.exec.done"));
+    assert!(declared(&["tab.opened"], "tab.opened") && !declared(&["tab.opened"], "tab.opened2") && declared(&["*"], "x"));
+}
+
+/// A host that panics: the engine's C frames are left first, the script can't go on with the host, and the worker still works.
+#[test]
+fn a_panic_of_the_host_goes_on_to_the_caller() {
+    let host = &mut Fixture::default();
+    let source = r#"
+        deck.on("ask", async () => { try { await deck.call({type: "x"}) } catch {} for (;;) { deck.log("again"); try { await deck.call({type: "y"}) } catch {} } });
+        deck.on("say", () => deck.log("said"));"#;
+    let mut worker = load(source, Budget::default(), host).unwrap();
+    let mut calls = 0;
+    let mut bad = Always(|| -> Result<String, String> {
+        calls += 1;
+        panic!("in the host")
+    });
+    let panic = catch_unwind(AssertUnwindSafe(|| worker.dispatch("ask", "{}", "", &mut bad))).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"in the host"));
+    assert_eq!(calls, 1);
+    assert_eq!(worker.dispatch("say", "{}", "", host), Ok(true));
+    assert_eq!(host.logs, ["said"]);
+}

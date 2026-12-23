@@ -2631,6 +2631,10 @@ memory_chunk_claude_transcript :: proc(
 
 // ---- pi JSONL parser ----
 
+// The indexed title of a pi transcript without one (Recent Sessions leaves it out).
+@(private = "package")
+PI_TRANSCRIPT_UNTITLED :: "Pi session"
+
 @(private = "package")
 memory_chunk_pi_transcript :: proc(
 	src: Memory_Source,
@@ -2783,7 +2787,7 @@ memory_chunk_pi_transcript :: proc(
 	if ctx.is_subagent && ctx.acc.agent_role == "" {
 		ctx.acc.agent_role = subagent_extract_role_from_path(src.subagent_run != "" ? src.subagent_run : src.path, alloc)
 	}
-	return transcript_finish(&ctx.output, src, st, collect_turns, partial_scan, "pi", raw_title, "Pi session")
+	return transcript_finish(&ctx.output, src, st, collect_turns, partial_scan, "pi", raw_title, PI_TRANSCRIPT_UNTITLED)
 }
 
 // ---- Codex rollout JSONL parser ----

@@ -950,8 +950,8 @@ impl DeckhandApp {
             "save_all" => return self.surfaces.as_ref()?.read(cx).unsaved(cx).then_some(Does::SaveAll),
             "recovered_files" => return (!self.surfaces.as_ref()?.read(cx).recoverable(cx).is_empty()).then_some(Does::Recovered),
             "reveal_file" => {
-                let (surfaces, tab, _) = shown?;
-                return surfaces.file_path(tab).map(|path| Does::Reveal(path.into()));
+                let file = shown.and_then(|(surfaces, tab, _)| surfaces.file_path(tab).map(str::to_owned));
+                return file.or_else(|| Some(now.project_root()?.to_str()?.to_owned())).map(Does::Reveal);
             }
             // (a Markdown tab turns its own over: `host::command_of`)
             "markdown_preview" if kind == Some(SurfaceKind::Editor) => {

@@ -280,6 +280,7 @@ function follow(all: Look[], request: any) {
 let replaces: Look[] = [];
 mock.module("deckhand", () => ({
   replace: (request: any) => follow(replaces, request),
+  store,
   copyFiles: (paths: string[]) => void (board = [...paths]),
   copiedFiles: async () => board,
   fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
@@ -303,6 +304,7 @@ const { changeGroups, folderOf, repoRoot, uncommitted } = (await import("../pane
 const { Ops } = (await import("../panels/ide/ops.js")) as any;
 const { pathsToType } = (await import("../lib/paths.js")) as any;
 const model = (await import("../panels/overlays/model.js")) as any;
+const { machineRows } = (await import("../panels/overlays/machines.js")) as any;
 const { EDITOR_KEYS } = (await import("../panels/settings/shortcuts.js")) as any;
 
 /** Every element under one, itself first, wherever it was given. */
@@ -2848,6 +2850,35 @@ describe("replacing what the search found", () => {
   });
 });
 
+test("the palette has each machine by name, with what it needs now, and asks for a port or a folder there", async () => {
+  const machines = [{ no: 7, name: "box", status: "offline", action: "Connect" }, { no: 8, name: "mini", status: "online", action: "", hub_add_project: true }, { no: 9, name: "far", status: "needs_login", action: "Log in…" }, { no: 10, name: "raw", status: "not_installed", action: "Install…" }];
+  const views = { ...VIEWS, workspaces: { ...VIEWS.workspaces, machines } };
+  const rows = (allowed = {}) => machineRows({ workspaces: { machines, allowed } }).map((one: any) => one.label);
+  expect(rows()).toEqual(["Connect to box", "Remove machine box", "Open web page on mini", "Add folder on mini", "Remove machine mini", "Log in to far", "Remove machine far", "Remove machine raw"]);
+  expect(rows({ machine_remove: false, machine_login: false })).toEqual(["Connect to box", "Open web page on mini", "Add folder on mini"]);
+  start(Overlays, { palette_open: true }, views);
+  await settle();
+  const choose = async (id: string) => (last(named("CommandPalette")[0], "on_run")(id, cx), await settle());
+  await choose("machine-back:7");
+  await choose("machine-remove:8");
+  expect(sent).toEqual([{ type: "machine_connect", no: 7 }, { type: "machine_remove", no: 8 }]);
+  await choose("machine-folder:8");
+  view.asking.field.set_value("~/work");
+  answers.add_project = () => ({ ok: false, error: "no such folder" });
+  view.asking.submit(cx);
+  await settle();
+  // the core says it in a toast of its own (`route_toast`): here it is only at the field
+  expect([sent.at(-1), view.asking.problem, toasts]).toEqual([{ type: "add_project", cwd: "~/work", machine: 8 }, "no such folder", []]);
+});
+
+test("the palette's way to an open question shows the Inspector, which has it", async () => {
+  start(Overlays, { palette_open: true });
+  await settle();
+  last(named("CommandPalette")[0], "on_run")("answer_action_item", cx);
+  await settle();
+  expect([store.getState().ui.answer_open, sent.at(-1)]).toEqual([true, { type: "set_layout", right_open: true }]);
+});
+
 test("the palette undoes a replace by the press itself, before anything is waited for", async () => {
   start(Overlays, { palette_open: true });
   await settle();
@@ -2883,8 +2914,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
+    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });

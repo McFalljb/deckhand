@@ -8,7 +8,9 @@ import {
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
+import { Prompt } from "../sidebar/dialogs.js";
 import { Find } from "./find.js";
+import { machineRows } from "./machines.js";
 import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isFirstRun, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
 import { agents, mainFolder } from "./setup.js";
 
@@ -48,6 +50,7 @@ export default class Overlays extends View {
     this.cx = cx; // good across an `await`, which a handler's is not
 
     this.find = new Find(send);
+    this.asking = new Prompt(); // what a machine's row asks for
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -63,7 +66,7 @@ export default class Overlays extends View {
     // and the same value while it is not. Else every step of every agent would draw this again.
     this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text].join());
     this.items = {
-      palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
+      palette_open: watch((s) => (s.ui.palette_open ? [...paletteItems(s), ...machineRows(s).map(({ does, ...row }) => row)] : null), same),
       folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
     };
     this.offered = {};
@@ -151,6 +154,7 @@ export default class Overlays extends View {
   show(id) {
     const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : id === "show_files" ? { explorer_ask: { what: "focus" } } : {};
     setUi({ ...OPENS[id], ...again });
+    if (id === "answer_action_item" && !store.getState().desk.right_open) void send({ type: "set_layout", right_open: true }); // the Inspector has it
   }
 
   /** What a layer has to choose from, when that is not what it has. */
@@ -190,7 +194,9 @@ export default class Overlays extends View {
     if (id === "undo_replace") run(id);
     await this.closed(name);
     if (go) return void (await go());
-    const to = jump(id);
+    const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
+    if (machine?.ask) return this.asking.open(this.cx, machine.ask);
+    const to = machine?.command ?? jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
     else if (id !== "undo_replace") run(/** @type {import("deckhand").ActionId} */ (id));
@@ -467,6 +473,7 @@ export default class Overlays extends View {
           .on_run((id) => void this.choose("quick_open", id))
           .on_aside((id) => void this.choose("quick_open", id, true)),
       )
-      .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)));
+      .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
+      .child(this.asking.draw());
   }
 }

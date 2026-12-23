@@ -673,6 +673,10 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "mark_unread" => (!on(status, "home_open")).then_some(json!({ "type": "set_unread", "tab_id": tab()?.id, "unread": true })),
         "markdown_preview" => tab().filter(|t| t.row["kind"] == "markdown").map(|t| json!({ "type": "markdown_view", "tab_id": t.id, "source": !on(t.row, "source") })),
         "markdown_edit" => Some(json!({ "type": "markdown_open", "tab": of_kind("markdown")? })),
+        "chat_instructions" => {
+            let chats = now.row("workspaces", "items", "group", &"chats".into()).filter(|p| p["machine"] == 0 && p["missing"] != true)?;
+            Some(now.open_file(&Path::new(chats["cwd"].as_str()?).join("AGENTS.md")))
+        }
         "user_guide" => session.map(|_| json!({ "type": "markdown_open", "guide": true })),
 
         "show_sessions" | "show_jobs" => Some(json!({ "type": "set_left_tab", "tab": id.trim_start_matches("show_") })),
@@ -926,7 +930,7 @@ mod tests {
             "tabs": { "main_tab": 10, "items": tabs },
             "panes": { "sessions": [{ "session": 1, "panes": [{ "id": 5, "left": 6, "right": 7, "up": 8, "down": 9 }, { "id": 6, "right": 5 }] }] },
             "sessions": { "view": "projects", "sort": "recent", "chat_sort": "attention", "open": sessions },
-            "workspaces": { "selected": 2, "sort": "name", "items": [{ "id": 2, "machine": 0, "cwd": project, "pinned": on, "hidden": false }] },
+            "workspaces": { "selected": 2, "sort": "name", "items": [{ "id": 2, "machine": 0, "cwd": project, "pinned": on, "hidden": false }, { "id": 3, "machine": 0, "group": "chats", "cwd": "/chats" }] },
             "files": { "hide_ignored": on },
         });
         let mut store = ViewStore::new();
@@ -1052,6 +1056,7 @@ mod tests {
             ("show_project_settings", json!({ "type": "set_focus", "widget": "settings:project_files" })),
             ("filter", json!({ "type": "set_focus", "widget": "sidebar_filter" })),
             ("shortcuts", json!({ "type": "set_focus", "widget": "shortcuts" })),
+            ("chat_instructions", json!({ "type": "open_file", "path": "/chats/AGENTS.md", "session": 1 })),
         ] {
             assert_eq!(command_of(id, &now), Some(command), "{id}");
         }

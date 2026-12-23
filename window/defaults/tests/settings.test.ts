@@ -241,8 +241,10 @@ const { steps } = (await import("../panels/settings/harnesses.js")) as any;
 // The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
 const copy = mkdtempSync(`${tmpdir()}/overlays-`);
 for (const name of ["main.js", "model.js", "setup.js"])
-  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"'));
-writeFileSync(`${copy}/find.js`, "export class Find { state = { is_open: () => false }; }"); // ⌘P has no part in this
+  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"').replace('"../sidebar/dialogs.js"', '"./dialogs.js"'));
+writeFileSync(`${copy}/find.js`, "export class Find { state = { is_open: () => false }; }"); // ⌘P and the palette's machines have no part in this
+writeFileSync(`${copy}/machines.js`, "export const machineRows = () => [];");
+writeFileSync(`${copy}/dialogs.js`, 'import { Stack } from "settings-test/deckhand-ui"; export class Prompt { draw = () => Stack.new(); }');
 mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
 const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
 rmSync(copy, { recursive: true });

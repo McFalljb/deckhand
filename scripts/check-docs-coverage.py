@@ -6,6 +6,7 @@ fails here until the docs mention it. What is read:
   window/crates/deckhand-kit/src/actions.rs  ACTIONS: label, default shortcut, docs section
   window/src/menubar.rs                      the menus' titles and shortcuts (when it exists)
   window/defaults/keys*.json                 the shortcuts (when they exist)
+  window/defaults/panels/overlays/*.js       ⌘K's rows: the same as the guide's palette table, both ways
 A table this cannot read, or a much shorter one than it was, is an error too: never a silent pass.
 
 Usage: scripts/check-docs-coverage.py [--root DIR]   (exit 1 and one line per gap; DIR: the repo)
@@ -24,6 +25,16 @@ COMMANDS = "src/core/command_table.odin"
 ACTIONS = "window/crates/deckhand-kit/src/actions.rs"
 MENUBAR = "window/src/menubar.rs"
 KEYS = "window/defaults/keys*.json"
+PALETTE, MACHINES = "window/defaults/panels/overlays/model.js", "window/defaults/panels/overlays/machines.js"
+PALETTE_TABLE = "## All palette actions"
+# The core still has these, and the window has no place for them: the guide does not promise them.
+NO_PLACE = {
+    "new_session_flags", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab_flags",
+    "confirm_pending", "cancel_pending", "settings_refresh", "atlas_inbox_approve", "atlas_inbox_dismiss",
+    "atlas_inbox_dismiss_once", "detach_window", "attach_window",
+}
+# In the guide, and in the palette once feat/gpui-gaps-3 is merged: this goes then.
+COMING = {"Use previous core", "Restart session holder"}
 
 # Commands of these callers need no docs: queries, a tab's own bridge, Deckhand itself... The rest do.
 DOCUMENTED_WHO = {"User", "User_Here", "Anyone"}
@@ -123,6 +134,26 @@ def read_commands(text: str) -> list[tuple[str, str]]:
     raise Unreadable(f"{COMMANDS}: COMMAND_SPECS has no end")
 
 
+def read_palette(text: str, machines: str) -> list[tuple[str, str]]:
+    """(id, words) of ⌘K's own rows, and the words before a machine's name."""
+    block = re.search(r"^export const COMMANDS = \{\n(.*?)^\};", text, re.S | re.M)
+    rows = re.findall(rf'^    \["(\w+)", {RUST_STR}', block.group(1), re.M) if block else []
+    back = re.search(r"^const BACK = \{(.*)\};$", machines, re.M)
+    words = re.findall(r': "([^"]+)"', back.group(1)) + re.findall(r'\["\w+", "([^"]+)", \{', machines) if back else []
+    if len(rows) < MIN_ACTIONS or len(words) < 4:
+        raise Unreadable(f"{PALETTE}, {MACHINES}: only {len(rows)} rows and {len(words)} of a machine read")
+    return rows + [("", one) for one in words]
+
+
+def read_palette_table(guide: str, known: set[str]) -> list[str]:
+    """The names in the first column. A cell has one, or some with commas between; `1–6` stands for six."""
+    table = guide.partition(PALETTE_TABLE)[2].partition("\n## ")[0]
+    cells = [line.split("|")[1].strip() for line in table.splitlines() if line.startswith("| ")][1:]
+    names = [name for cell in cells for name in ([cell] if cell in known else cell.split(", "))]
+    counted = [(re.fullmatch(r"(.* )(\d)–(\d)", name), name) for name in names]
+    return [one for m, name in counted for one in ([f"{m[1]}{n}" for n in range(int(m[2]), int(m[3]) + 1)] if m else [name])]
+
+
 def read_actions(text: str) -> list[dict]:
     block = re.search(r"pub const ACTIONS: &\[ActionSpec\] = &\[\n(.*?)^\];", text, re.S | re.M)
     if not block:
@@ -186,6 +217,8 @@ def check(root: pathlib.Path) -> tuple[list[str], str]:
     if len(actions) < MIN_ACTIONS:
         raise Unreadable(f"{ACTIONS}: only {len(actions)} actions read")
     for a in actions:
+        if a["id"] in NO_PLACE:
+            continue
         in_guide(a["label"], f"mention action {a['label']!r} ({a['id']})")
         if a["shortcut"]:
             shortcut(glyphs(a["shortcut"]), f"{glyphs(a['shortcut'])} ({a['id']})")
@@ -194,6 +227,16 @@ def check(root: pathlib.Path) -> tuple[list[str], str]:
     # the palette and the File menu share the documented name of ⌘O
     if not any(a["id"] == "open_folder" and a["label"] in FOLDER_LABELS for a in actions):
         gaps.append(f"{ACTIONS}: open_folder is not one of the documented folder actions")
+
+    palette = read_palette((root / PALETTE).read_text(), (root / MACHINES).read_text())
+    labels = {a["id"]: a["label"] for a in actions}
+    for own, words in palette:
+        if words != labels.get(own, words):
+            gaps.append(f"{PALETTE}: {own} is {words!r}, and {labels[own]!r} in ACTIONS")
+    offered = {words for _, words in palette}
+    promised = set(read_palette_table(guide, offered))
+    gaps += [f"{GUIDE}'s palette table has {name!r}, and ⌘K does not" for name in sorted(promised - offered - COMING)]
+    gaps += [f"{GUIDE}'s palette table does not have ⌘K's {name!r}" for name in sorted(offered - promised)]
 
     commands = read_commands((root / COMMANDS).read_text())
     if len(commands) < MIN_COMMANDS:
@@ -297,7 +340,12 @@ const MENUS: &[(&str, &[Item])] = &[
         ("an undocumented shortcut", insert(ACTIONS, table, row % ("Usage", "ctrl-alt-shift-cmd-y", "Usage")), "list shortcut ⌃⌥⇧⌘Y"),
         ("an action without its section", insert(ACTIONS, table, row % ("Usage", "", "Planted section")), "no heading 'Planted section'"),
         ("a folder action not in the guide", replace(GUIDE, "**Recent folders**", "Recent folders"), "folder action 'Recent folders'"),
-        ("⌘O under another name", replace(ACTIONS, '"open_folder", "Open in IDE…"', '"open_folder", "Usage"'), "open_folder is not"),
+        ("⌘O under another name", replace(ACTIONS, '"open_folder", "Open in IDE…"', '"open_folders", "Open in IDE…"'), "open_folder is not"),
+        ("a palette row the guide lacks", insert(PALETTE, "  Navigation: [\n", '    ["planted", "Planted row", "", ""],\n'), "does not have ⌘K's 'Planted row'"),
+        ("a palette row by another name", replace(ACTIONS, '"usage_page", "Usage"', '"usage_page", "Fleet"'), "usage_page is 'Usage'"),
+        ("a promised action ⌘K lacks", replace(GUIDE, "| Refresh usage |", "| Refresh usage, Planted name |"), "has 'Planted name', and ⌘K does not"),
+        ("a machine's row the guide lacks", replace(MACHINES, '"Remove machine"', '"Fleet"'), "'Remove machine', and ⌘K does not"),
+        ("a palette of another shape", replace(PALETTE, "export const COMMANDS", "export const ROWS"), Unreadable),
         ("a documented menu bar", write(MENUBAR, menubar % good_menu), None),
         *((f"a shortcut the guide has only as {keys}", both(cmd_y, insert(GUIDE, "\n", f"Press {keys}.\n")), "list shortcut ⌘Y")
           for keys in ("⇧⌘Y", "⌥⌘Y", "⌃⌘Y", "⌃⌥⇧⌘Y", "⌘Yes")),
@@ -332,7 +380,7 @@ const MENUS: &[(&str, &[Item])] = &[
     for name, plant, want in cases:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for path in (GUIDE, PROTOCOL, COMMANDS, ACTIONS):
+            for path in (GUIDE, PROTOCOL, COMMANDS, ACTIONS, PALETTE, MACHINES):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / path, root / path)
             plant(root)

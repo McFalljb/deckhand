@@ -415,7 +415,9 @@ export default class Overlays extends View {
       const plan = data?.focus?.agents ?? [];
       if (plan.length === 0) continue;
       this.plan = plan;
-      return this.cx.notify();
+      this.cx.notify();
+      // (one that it still looks for has no command yet, whatever the settings say of it by now)
+      if (!plan.some((it) => it.state === "unchecked")) return;
     }
   }
 

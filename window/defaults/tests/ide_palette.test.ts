@@ -1987,12 +1987,16 @@ describe("the search", () => {
     expect(search().words.focused).toBe(2);
   });
 
-  test("another checkout is looked through instead", async () => {
+  test("another checkout is looked through instead, and git is asked once how many files it changed", async () => {
+    answers.changes_list = () => ({ ok: true, data: { files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
     await open();
     await find("needle");
     setUi({ ide_root: "/work/other" });
     await settle();
     expect(looks.at(-1)!.request).toMatchObject({ root: "/work/other", text: "needle" });
+    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "Search"]);
+    await find("other");
+    expect(of("changes_list")).toEqual([{ type: "changes_list", path: "/work/other" }]);
   });
 });
 

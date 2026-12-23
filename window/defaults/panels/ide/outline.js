@@ -70,9 +70,9 @@ export class Outline {
       Divider.new(),
       Stack.new()
         .flex_none()
-        .inset("sm", "xs")
+        .inset("md", "xs")
         .child(Section.new("Outline").count(this.symbols.length).action(fold.size("sm").variant("ghost").on_click(() => setUi({ ide_outline_folded: folded ? null : true })))),
-      ...(folded ? [] : [RowList.new(this.list).h(Math.min(this.symbols.length, SHOWN) * ROW).flex_none().on_open((id) => this.open(id))]),
+      ...(folded ? [] : [Stack.new().flex_none().inset("xs", "none").child(RowList.new(this.list).h(Math.min(this.symbols.length, SHOWN) * ROW).on_open((id) => this.open(id)))]),
     ];
   }
 }

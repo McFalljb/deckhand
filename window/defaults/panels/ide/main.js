@@ -140,7 +140,8 @@ export default class Ide extends View {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
     if (files && ide_open && !["changes", "search"].includes(String(ide_tab))) void this.explorer.refresh();
-    if (this.asking || !ide_open || !root || ide_tab === "search" || this.streamed()) return;
+    // (Search needs no more than the count in the tab's name)
+    if (this.asking || !ide_open || !root || (ide_tab === "search" && this.listed.root === root) || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
     const { ok, data, error = "" } = await command({ type: "changes_list", path: root });

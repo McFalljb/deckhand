@@ -214,7 +214,7 @@ export class Search {
         .when(this.more, (stack) => stack.child(Text.new("There are more: use more exact words.").size("sm").ink("warning").wrap()))
         .when(error !== "", (stack) => stack.child(Text.new(error).size("sm").ink("danger").wrap())),
       hits.size > 0 || (empty && this.past.length > 0)
-        ? RowList.new(this.list).flex_1().min_h_0().on_open((id, aside) => this.open(id, aside))
+        ? Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.list).flex_1().min_h_0().on_open((id, aside) => this.open(id, aside)))
         : empty
           ? EmptyState.new("Search this project").icon("search")
           : this.stale || this.looking

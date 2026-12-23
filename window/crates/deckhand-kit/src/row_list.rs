@@ -229,6 +229,7 @@ impl RowList {
             .id(ElementId::Name(row.id.clone()))
             .h(px(ROW))
             .w_full()
+            .rounded(cx.kit().radius_sm())
             .px(px(s.sm))
             .pl(px(s.sm + LEVEL * row.depth.min(DEEPEST) as f32))
             .gap(px(s.xs))

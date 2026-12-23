@@ -89,6 +89,12 @@ The minimum macOS is 14.0 (`MACOS_MIN` in `build.sh`). `scripts/check-minos.sh` 
 on every native library the core links, and after bundling on every Mach-O in `Deckhand.app`, CEF
 included. Anything newer fails the build. Deckhand has not yet run on a real macOS 14 machine.
 
+Everything `Deckhand.app` needs is in it, except what is part of macOS (`/usr/lib` and
+`/System/Library`). `scripts/check-linked-libs.sh` fails the build if any program or library in the
+app would load something else, such as nix's or Homebrew's, and `scripts/release.sh` runs it again on
+the app it unpacks from the zip. `window/link/libiconv.tbd` makes the linker take macOS's `libiconv`
+under nix, whose own copy no other Mac has.
+
 ### The rename
 
 Deckhand was called pi-desk. Deckhand 0.1.6 and older update only to a bundle with the old bundle

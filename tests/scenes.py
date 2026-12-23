@@ -504,7 +504,7 @@ APP_INPUTS = ["src", "window/Cargo.toml", "window/Cargo.lock", "window/rust-tool
               "integrations/pi/lib", "integrations/pi/skills", "integrations/pi/prompts", "integrations/pi/rules",
               "integrations/pi/extensions.json",
               "integrations/pi/package.json", "integrations/pi/README.md", "build.sh", "scripts/bundle-app.sh", "scripts/sign.sh",
-              "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/cache-archive.sh",
+              "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/check-linked-libs.sh", "window/build.rs", "window/link", "scripts/cache-archive.sh",
               "scripts/build-sqlite.sh", "scripts/build-quickjs.sh", "scripts/build-zstd.sh", "scripts/build-tree-sitter.sh", "scripts/build-web.sh", "scripts/entitlements",
               "assets", "vendor", "web/src", "web/tools", "web/build.mjs", "web/index.html", "web/package.json",
               "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown"]

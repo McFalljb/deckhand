@@ -320,9 +320,11 @@ export function sessionItems({ sessions, workspaces }) {
     .map((one) => item(`session:${one.id}`, one.title || "Untitled session", "Open sessions", [names.get(one.project), NAMES[one.harness ?? one.agent]].filter(Boolean).join(" · ")));
 }
 
-/** Everything the palette runs. */
+/** Everything the palette runs. ⌘P's row is there whatever is typed: it has the projects and the files. */
 export const paletteItems = (state) => [
-  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.filter(([id]) => ONLY_WHEN[id]?.(state.ui) ?? true).map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
+  ...Object.entries(COMMANDS).flatMap(([section, rows]) =>
+    rows.filter(([id]) => ONLY_WHEN[id]?.(state.ui) ?? true).map(([id, label, detail, shortcut]) => ({ ...item(id, label, section, detail, shortcut), ...(id === "open_file" && { always: true }) })),
+  ),
   ...sessionItems(state),
 ];
 

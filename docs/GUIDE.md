@@ -70,7 +70,8 @@ Drag a column divider to resize it; double-click to reset its width.
 - While sessions need you, a line under New… says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
-- Click the magnifying glass beside **Atlas** for **Quick switch** (⌘K).
+- Click the magnifying glass beside **Atlas** for **Search**: open and saved sessions, projects and chats
+  by name. Its **Commands** button is **Quick switch** (⌘K).
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
@@ -4859,25 +4860,17 @@ what happened while you were looking elsewhere. To see what still needs a respon
 
 ### The palette (⌘K)
 
-**Quick switch** is the command palette. Press **⌘K**, click the magnifying glass in the
-Bridge, or use **Bridge actions → Search**. On a phone, expand the Bridge to find **Search**.
+**Quick switch** is the command palette: press **⌘K**.
 
-- **Return to work:** search for a conversation. Check its project and machine, then choose
-  **Open** for an open session or **Resume** for a saved one. The icon identifies the harness
-  when known; a folder marks other project sessions and a speech bubble marks chats.
-- **Start something:** choose **New…** or search for one of its five commands directly.
-- **Find a file:** press **⌘P** to skip unrelated commands and conversations.
+- **Return to work:** type the title of an open session. A project is found by its name in **⌘P**, and a
+  saved session or a chat in **Search**, the magnifying glass in the Bridge, which has all of them. **Open
+  file…**, the way to ⌘P, stays in the list whatever you type.
+- **Start something:** **New chat** starts one outside your projects with the agent you used last. **New
+  session** opens the form on the selected project; if that is on another machine, pi starts there.
+- **Find a file:** press **⌘P** to skip the commands.
 
 Type a few letters in order: `nsess` finds **New session**. Add a second word to narrow the results, for example a tab name and its session.
-Stronger matches come first. Up to eight recent choices break ties and appear first on reopening,
-followed by recently viewed sessions and chats, then saved conversations, newest first. Results
-appear immediately; history from the local index can arrive while you type.
-
-Quick switch skips saved Claude copies made by Pi’s Claude Bridge when it recognizes the
-Bridge ID or an older synthetic import. Older copies can appear briefly while Deckhand
-checks their origin in the background. Open sessions, pinned sessions and conversations
-started in Deckhand still appear. An SDK launch alone isn’t enough to hide a session.
-This affects only Quick switch, not Projects, transcripts or the memory index.
+Stronger matches come first.
 
 Use ↑/↓ or Tab to move (J/K also work on list rows, not while typing), Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
 aren't available right now. Actions use the same confirmations as their buttons. Settings files

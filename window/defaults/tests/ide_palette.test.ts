@@ -3179,6 +3179,13 @@ describe("the overlays", () => {
       await run("jobs_stop_all", { jobs: { items: [] } });
       expect([ran, question()]).toEqual([["jobs_stop_all"], undefined]);
     });
+
+    test("whatever is typed, there is the way to ⌘P, which has the projects by name", async () => {
+      await run("open_file");
+      const { items } = layer("palette_open");
+      expect(items.filter((one: any) => one.always).map((one: any) => [one.id, one.detail])).toEqual([["open_file", "By its name, with a line of it; or a session or a project"]]);
+      expect(model.foundItems({ ...VIEWS, ...on(1) }, "deck", []).map((one: any) => one.id)).toContain("project:1");
+    });
   });
 
   describe("Go to file", () => {

@@ -3131,6 +3131,7 @@ describe("the overlays", () => {
       await choose("palette_open", id);
     };
     const on = (selected: number) => ({ workspaces: { selected, items: [PROJECT, CHATS, FAR], machines: [{ no: 8, name: "box" }] } });
+    const question = () => named("ConfirmModal").find((one) => one.args[0].is_open());
 
     test("a new chat is outside the projects, with the last agent", async () => {
       await run("new_chat");
@@ -3152,6 +3153,31 @@ describe("the overlays", () => {
         await open({}, { ...VIEWS, ...on(selected), navigation: { focus_widget: "picker", focus_target } });
         expect([focus_target, opened(), view.project.value(), says()]).toEqual([focus_target, ["new_menu_open"], project, said]);
       }
+    });
+
+    test("what cannot be taken back is asked about first, with how much it is", async () => {
+      const jobs = { items: [{ id: "a", running: true }, { id: "b", running: true }, { id: "c", running: false }] };
+      const held = (count: number) => ({ status: { active_tab: 80 }, tabs: { items: [{ id: 80, session: 8, held_texts: { count } }] } });
+      for (const [id, views, message, command] of [
+        ["jobs_stop_all", { jobs }, "2 jobs", { type: "job_stop" }],
+        ["jobs_stop_all", { jobs: { items: jobs.items.slice(1) } }, "1 job ", { type: "job_stop" }],
+        ["claude_held_drop", held(3), "3 messages", { type: "claude_held", tab_id: 80, op: "drop" }],
+        ["claude_held_drop", held(1), "1 message ", { type: "claude_held", tab_id: 80, op: "drop" }],
+      ] as const) {
+        await run(id, views);
+        expect([id, sent, ran]).toEqual([id, [], []]);
+        expect(question()!.args[2]).toContain(message);
+        const yes = last(question(), "on_confirm");
+        question()!.args[0].dismiss();
+        await settle();
+        expect([id, sent, question()]).toEqual([id, [], undefined]); // no
+        yes(cx);
+        await settle();
+        expect([id, sent]).toEqual([id, [command]]);
+      }
+      // with none there is nothing to ask: the action itself does what it does
+      await run("jobs_stop_all", { jobs: { items: [] } });
+      expect([ran, question()]).toEqual([["jobs_stop_all"], undefined]);
     });
   });
 

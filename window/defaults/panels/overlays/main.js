@@ -3,7 +3,7 @@
 
 import { View } from "gpui-kit";
 import {
-  BrandMark, Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
+  BrandMark, Button, CommandPalette, ConfirmModal, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
@@ -12,7 +12,7 @@ import { Prompt } from "../sidebar/dialogs.js";
 import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
-import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, lossOf, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
 import { switcher, switcherOf } from "./recent.js";
 import { agents, mainFolder } from "./setup.js";
 
@@ -61,6 +61,8 @@ export default class Overlays extends View {
 
     this.find = new Find(send);
     this.asking = new Prompt(); // what a machine's row asks for
+    this.sure = OverlayState.new("modal");
+    this.loss = null; // what `sure` asks about
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -229,6 +231,8 @@ export default class Overlays extends View {
     if (go) return void (await go());
     if (id === "new_chat") return newChat();
     if (id === "new_session") return newSession();
+    this.loss = lossOf(id, store.getState());
+    if (this.loss) return this.sure.open();
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
     const to = machine?.command ?? jump(id);
@@ -545,6 +549,10 @@ export default class Overlays extends View {
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
       .child(this.asking.draw());
+    if (this.loss) {
+      const { title, message, label, command: request } = this.loss;
+      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(label).danger().on_confirm(() => void send(request)));
+    }
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }
 }

@@ -2012,7 +2012,8 @@ Claude has finished its turn; not while it is starting or asking you something: 
 first). Text starting with `!`, `/`, `#` or `&` is never sent this way: Claude Code would run it
 as a command. When an agent resumes a Claude session, your extra flags are not used; only your
 own Resume brings them back. The palette has the
-same: **Claude: send the waiting message now** and **Claude: drop the waiting messages**.
+same: **Claude: send the waiting message now** and **Claude: drop the waiting messages**, which asks
+first.
 
 Closing a Claude tab asks first unless Claude is idle with nothing waiting. Its access to Deckhand
 ends when it closes or exits.
@@ -4696,7 +4697,7 @@ Check new and changed jobs in the Jobs tab and the note itself.
   daily/weekly/monthly spending limit is reached, or the job note has an error), **Run now** is
   disabled and its tooltip explains why. **Stop run** (square) interrupts the current run without changing its schedule.
 - **Pause job** / **Resume job** one job, or **Pause all jobs** / **Resume all jobs** in the header (the palette:
-  "Pause all jobs", "Resume all jobs", "Stop all running jobs"). Resuming all does not undo individual pauses.
+  "Pause all jobs", "Resume all jobs", "Stop all running jobs", which asks first). Resuming all does not undo individual pauses.
 - Jobs run while the window is closed: Deckhand Core keeps their schedules
   ([How Deckhand runs](#how-deckhand-runs)). A run that was due while your Mac slept or Deckhand
   Core wasn't running (after Stop All Sessions, or a logout) runs late if it is only a little
@@ -5786,7 +5787,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |
-| Claude: drop the waiting messages |  | the Claude tab's held messages are dropped |
+| Claude: drop the waiting messages |  | the Claude tab's held messages are dropped (asks first) |
 | Browser: back, Browser: forward, Browser: reload page |  | the browser tab on screen |
 | Browser: find in page | ⌘F in a browser tab | the find bar |
 | Browser: zoom in, Browser: zoom out, Browser: actual size | ⌘+, ⌘−, ⌘0 in a browser tab | the page's zoom |
@@ -5963,7 +5964,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Main folder… |  | pick the main folder |
 | Edit chat instructions |  | the chats folder's AGENTS.md |
 | Pause all jobs, Resume all jobs |  | the kill switch for jobs |
-| Stop all running jobs |  | |
+| Stop all running jobs |  | asks first |
 
 ## Mods and capabilities
 

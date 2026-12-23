@@ -366,6 +366,18 @@ export function jump(id) {
   return null;
 }
 
+/** What ⌘K asks about first, as it cannot be taken back: the words, and the command. `null`: nothing is lost. */
+export function lossOf(id, state) {
+  const { jobs, tabs, status } = /** @type {any} */ (state);
+  const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const running = (jobs.items ?? []).filter((job) => job.running).length;
+  if (id === "jobs_stop_all" && running) return { title: "Stop all running jobs?", message: `${many(running, "job")} will be stopped now, whatever they are at.`, label: "Stop jobs", command: { type: "job_stop" } };
+  const tab = (tabs?.items ?? []).find((one) => one.id === status.active_tab);
+  const count = tab?.held_texts?.count;
+  if (id === "claude_held_drop" && count) return { title: "Drop the waiting messages?", message: `${many(count, "message")} for Claude will be dropped, and not sent.`, label: "Drop messages", command: { type: "claude_held", tab_id: tab.id, op: "drop" } };
+  return null;
+}
+
 /** What is typed to go to a file: its words, a line and a column, `main.rs:120:5`; `:120` is a line alone. */
 export function findPlan(typed) {
   const [, text, line, col] = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?:?$/s.exec(typed.trim());

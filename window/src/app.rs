@@ -30,7 +30,6 @@ use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
 use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
 use deckhand_wire::result::CommandResult;
-use deckhand_wire::watcher::FsWatcher;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -48,6 +47,7 @@ use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::recent_tabs::{self, Press, RecentTabs};
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::watch::FileWatch;
 
 /// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
@@ -361,8 +361,8 @@ pub struct DeckhandApp {
     listing: bool,
     /// how the user wants the editors
     editor_file: EditorFile,
-    /// hears of it when another program writes it
-    editor_watch: Option<(FsWatcher, Task<()>)>,
+    /// hears of it when another program writes it, at these places
+    editor_watch: Option<(Vec<PathBuf>, FileWatch)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
     parked: Vec<Value>,
     /// whose script each of them is for, by its id, once a result said it. They outlive the link: the same
@@ -696,13 +696,17 @@ impl DeckhandApp {
             cx.set_global(self.editor_file.settings().clone());
         }
         self.set_ui("editor", self.editor_file.view(), cx);
+        if self.editor_watch.as_ref().is_some_and(|(places, _)| *places != self.editor_file.places()) {
+            self.watch_editor_file(cx);
+        }
         if !self.editor_file.problem().is_empty() {
             self.toast(Tone::Warning, self.editor_file.problem().to_owned(), cx);
         }
     }
 
     fn read_editor_file(&mut self, cx: &mut Context<Self>) {
-        if self.editor_file.read_again() {
+        let was = self.editor_file.places();
+        if self.editor_file.read_again() || self.editor_file.places() != was {
             self.follow_editor_file(cx);
         }
     }
@@ -711,6 +715,9 @@ impl DeckhandApp {
     pub fn set_editor(&mut self, command: &Value, cx: &mut Context<Self>) -> Result<(), String> {
         let mut changes = command.as_object().cloned().unwrap_or_default();
         changes.remove("type");
+        if self.surfaces.as_ref().is_some_and(|surfaces| surfaces.read(cx).is_unsaved(&self.editor_file.places(), cx)) {
+            return Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME));
+        }
         let was = self.editor_file.view();
         let done = self.editor_file.change(&changes);
         if self.editor_file.view() != was {
@@ -719,29 +726,13 @@ impl DeckhandApp {
         done
     }
 
-    /// From now on what another program writes in the file counts at once.
+    /// From now on what another program writes in the file counts at once, also where a link leads.
     fn watch_editor_file(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = self.data_dir.clone() else { return };
-        let (tell, heard) = async_channel::unbounded();
-        let sink = Box::new(move |seen| {
-            if let WindowCommand::FsChanged { paths, .. } = seen
-                && paths.iter().any(|path| path.ends_with(editor_file::NAME))
-            {
-                let _ = tell.try_send(());
-            }
-        });
-        let Ok(mut watcher) = FsWatcher::new(EDITOR_FILE_SETTLES, sink).inspect_err(|why| eprintln!("Deckhand: {} is not watched: {why}", editor_file::NAME)) else { return };
-        for (folder, why) in watcher.sync(&[folder]) {
-            eprintln!("Deckhand: {} is not watched: {why}", folder.display());
-        }
-        let hearing = cx.spawn(async move |this, cx| {
-            while heard.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.read_editor_file(cx)).is_err() {
-                    return;
-                }
-            }
-        });
-        self.editor_watch = Some((watcher, hearing));
+        let places = self.editor_file.places();
+        let names: Vec<_> = places.iter().filter_map(|place| place.file_name().map(ToOwned::to_owned)).collect();
+        let mut watch = FileWatch::new(EDITOR_FILE_SETTLES, move |path| names.iter().any(|name| path.file_name() == Some(name)), Self::read_editor_file, cx);
+        watch.sync(places.iter().filter_map(|place| place.parent().map(Into::into)).collect());
+        self.editor_watch = Some((places, watch));
     }
 
     // ---- ⌃Tab ----
@@ -3813,6 +3804,27 @@ mod link_tests {
         }
     }
 
+    /// The panel's change is not written under the text of an editor that has the same file with changes.
+    #[test]
+    fn a_setting_is_not_written_under_unsaved_text_of_its_file() {
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        let (dir, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (file, theirs) = (dir.path().join(editor_file::NAME), own.path().join("mine.json"));
+        std::fs::write(&theirs, "{}").unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        let change = |desk: &mut Desk| desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_editor(&json!({"type": "set_editor", "tab_size": 2}), cx)));
+        // (by the name it has where the link leads)
+        desk.tabs(json!([[7, "editor_tab", {"path": theirs.canonicalize().unwrap()}]]));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        desk.settle();
+        assert!(change(&mut desk).unwrap_err().contains("not saved"));
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
+        desk.press("cmd-s");
+        change(&mut desk).unwrap();
+        assert!(std::fs::read_to_string(&theirs).unwrap().contains("tab_size"));
+    }
+
     /// A press in Settings, the file, the panels, and an editor that is open: one is the others'.
     #[test]
     fn the_editors_settings_are_the_files_the_panels_and_the_open_editors() {
@@ -3845,6 +3857,7 @@ mod link_tests {
         std::fs::write(&file, r#"{"tab_size": 8}"#).unwrap();
         let mut until = |ready: &dyn Fn(&Value) -> bool| {
             let late = Instant::now() + Duration::from_secs(20);
+            desk.cx.run_until_parked();
             while !ready(&desk.ui("editor")) {
                 assert!(Instant::now() < late, "{}", desk.ui("editor"));
                 std::thread::sleep(Duration::from_millis(20));
@@ -3854,7 +3867,19 @@ mod link_tests {
         until(&|editor| editor["tab_size"] == 8 && editor["autosave"] == "off");
         std::fs::write(&file, "{").unwrap();
         until(&|editor| editor["problem"].as_str().unwrap().contains("cannot be read") && editor["tab_size"] == 8);
-        assert_eq!((toasts(&mut desk), std::fs::read_to_string(&file).unwrap().as_str()), (before + 1, "{"));
+        // it is a link from now on: what is written where that leads counts too
+        let own = tempfile::tempdir().unwrap();
+        let theirs = own.path().join("mine.json");
+        std::fs::write(&theirs, r#"{"tab_size": 3}"#).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        until(&|editor| editor["tab_size"] == 3);
+        // (it is read once more when its folder begins to be watched: that is not what is meant)
+        std::thread::sleep(Duration::from_millis(1500));
+        until(&|editor| editor["tab_size"] == 3);
+        std::fs::write(&theirs, r#"{"tab_size": 5}"#).unwrap();
+        until(&|editor| editor["tab_size"] == 5);
+        assert_eq!(toasts(&mut desk), before + 1);
     }
 
     #[test]

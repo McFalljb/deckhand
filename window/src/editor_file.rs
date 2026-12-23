@@ -2,21 +2,30 @@
 //!
 //! It is an object, one key to a setting ([`KEYS`]). A key that is not there is as shipped, and one this
 //! window does not know stays as it is: a newer version, or another part of the window, has its own. It is
-//! written whole, beside itself, and then put in its place; what another program wrote meanwhile stays,
-//! but for the keys that were changed here. A file that is no JSON object is said to be wrong and is never
-//! written: the settings stay as they were until it is right again.
+//! written whole, beside itself, and then put in its place, if it still is what was read; else it is read
+//! again, and only the keys that were changed here are put in. (What another program writes between that last
+//! look and the change of names is lost: the system has no way to say "only if".) A file that is no JSON
+//! object is said to be wrong and is never written: the settings stay as they were until it is right again.
+//!
+//! It may be a link to where the user keeps it: that file is read and written, through the guard
+//! ([`deckhand_find::Guard::open_linked`]), and the link stays one.
 //!
 //! It is not in `ui/`, where agents and mods write. Panels hear of it as `ui.editor` ([`EditorFile::view`])
 //! and change it with [`deckhand_shell::SET_EDITOR`], which only the user's own press can send.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use deckhand_editor::settings::{Autosave, EditorSettings, TAB_SIZES};
 use serde_json::{Map, Value, json};
 
+use crate::look;
+
 pub const NAME: &str = "editor.json";
+const SIZE_MAX: u64 = 1 << 20;
+/// Another program that writes the file each time it is read is not waited for longer.
+const TRIES: usize = 10;
 const AUTOSAVE: [(&str, Autosave); 3] = [("off", Autosave::Off), ("pause", Autosave::Pause), ("leave", Autosave::Leave)];
 
 /// A setting's key: takes its value into the settings (false: it is no value of it), what it may be, and what it is.
@@ -67,13 +76,17 @@ fn object(text: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// None: there is no such file.
-fn text_of(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(why) if why.kind() == ErrorKind::NotFound => Ok(None),
-        Err(why) => Err(why.to_string()),
+/// The file's text and where it is, which is elsewhere than `path` if that is a link. None: there is none.
+type Found = Option<(String, PathBuf)>;
+
+fn find(path: &Path) -> Result<Found, String> {
+    if fs::symlink_metadata(path).is_err_and(|why| why.kind() == ErrorKind::NotFound) {
+        return Ok(None);
     }
+    let (mut file, real) = look::guard().open_linked(path, SIZE_MAX).ok_or("it is not a file that Deckhand may read, or leads to none")?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(|why| why.to_string())?;
+    Ok(Some((text, real)))
 }
 
 fn broken(why: &str) -> String {
@@ -84,6 +97,8 @@ fn broken(why: &str) -> String {
 pub struct EditorFile {
     /// None: there is no data folder.
     path: Option<PathBuf>,
+    /// Where it leads, if it is a link: as it was read last.
+    real: Option<PathBuf>,
     settings: EditorSettings,
     problem: String,
 }
@@ -97,6 +112,12 @@ impl EditorFile {
 
     pub fn settings(&self) -> &EditorSettings {
         &self.settings
+    }
+
+    /// The file by its name in the data folder, and by the one a link there leads to.
+    pub fn places(&self) -> Vec<PathBuf> {
+        let real = self.real.clone().filter(|real| self.path.as_ref().is_some_and(|path| path.is_symlink() && real != path));
+        self.path.iter().cloned().chain(real).collect()
     }
 
     /// What is wrong with the file; "": nothing.
@@ -115,15 +136,25 @@ impl EditorFile {
     /// Whether it is another than when it was read last.
     pub fn read_again(&mut self) -> bool {
         let Some(path) = &self.path else { return false };
-        let read = text_of(path).and_then(|text| text.map_or_else(|| Ok(Default::default()), |text| read(&text)));
+        let found = find(path);
+        if let Ok(found) = &found {
+            self.real = found.as_ref().map(|(_, real)| real.clone());
+        }
+        let read = found.and_then(|found| found.map_or_else(|| Ok(Default::default()), |(text, _)| read(&text)));
         let (settings, problem) = read.unwrap_or_else(|why| (self.settings.clone(), broken(&why)));
         let other = (&settings, &problem) != (&self.settings, &self.problem);
         (self.settings, self.problem) = (settings, problem);
         other
     }
 
-    /// Sets some of [`KEYS`]. `Err`, and nothing is written: one of them cannot be that, or the file is broken.
+    /// Sets some of [`KEYS`]. `Err`, and nothing is written: one of them cannot be that, the file is broken, or
+    /// it is not to be had alone.
     pub fn change(&mut self, changes: &Map<String, Value>) -> Result<(), String> {
+        self.change_after(changes, &mut || ())
+    }
+
+    /// (`read`: called each time the file was read, before it is written)
+    fn change_after(&mut self, changes: &Map<String, Value>, read: &mut dyn FnMut()) -> Result<(), String> {
         let mut tried = EditorSettings::default();
         for (name, value) in changes {
             let (key, take, may_be, _) = KEYS.iter().find(|(key, ..)| key == name).ok_or_else(|| format!("there is no editor setting `{name}`"))?;
@@ -131,38 +162,57 @@ impl EditorFile {
                 return Err(format!("{key} must be {may_be}"));
             }
         }
-        let path = self.path.as_ref().ok_or("Deckhand has no folder to keep it in")?;
-        // (a link to where the user keeps it stays one)
-        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let path = self.path.clone().ok_or("Deckhand has no folder to keep it in")?;
         let folder = path.parent().ok_or("Deckhand has no folder to keep it in")?;
-        fs::create_dir_all(folder).map_err(|why| why.to_string())?;
+        let not_written = |why: &dyn std::fmt::Display| format!("{NAME} was not written: {why}");
+        fs::create_dir_all(folder).map_err(|why| not_written(&why))?;
         // another Deckhand waits here until this one is done, and then reads what it wrote
-        let _held = File::open(folder).and_then(|folder| folder.lock().map(|()| folder));
-        let mut said = match text_of(&path).and_then(|text| text.as_deref().map_or_else(|| Ok(Map::new()), object)) {
-            Ok(said) => said,
-            Err(why) => {
+        let held = File::open(folder).map_err(|why| not_written(&why))?;
+        held.lock().map_err(|why| not_written(&why))?;
+        let mut found = find(&path);
+        for _ in 0..TRIES {
+            let said = found.as_ref().map_err(String::clone).and_then(|found| found.as_ref().map_or_else(|| Ok(Map::new()), |(text, _)| object(text)));
+            let mut said = said.map_err(|why| {
                 self.read_again();
-                return Err(broken(&why));
+                broken(&why)
+            })?;
+            read();
+            said.extend(changes.clone());
+            let now = || find(&path);
+            let to = found.as_ref().ok().and_then(Option::as_ref).map_or(&path, |(_, real)| real);
+            match write(to, &format!("{:#}\n", Value::Object(said)), || now() == found) {
+                Ok(true) => {
+                    self.read_again();
+                    return Ok(());
+                }
+                Ok(false) => found = now(),
+                Err(why) => return Err(not_written(&why)),
             }
-        };
-        said.extend(changes.clone());
-        write(&path, &format!("{:#}\n", Value::Object(said))).map_err(|why| format!("{NAME} was not written: {why}"))?;
-        self.read_again();
-        Ok(())
+        }
+        Err(not_written(&"another program is writing it. Try again"))
     }
 }
 
-/// The file is the old one or the new one, never a part.
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
+/// The file is the old one or the new one, never a part. False, and nothing is done: it is no more what was
+/// read (`is_as_read`, asked last).
+fn write(path: &Path, text: &str, is_as_read: impl Fn() -> bool) -> std::io::Result<bool> {
     let beside = path.with_file_name(format!(".{NAME}.{}", std::process::id()));
     let written = File::create(&beside).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
         if let Ok(was) = fs::metadata(path) {
             file.set_permissions(was.permissions())?;
         }
-        file.sync_all()
+        file.sync_all()?;
+        let same = is_as_read();
+        if same {
+            fs::rename(&beside, path)?;
+        }
+        Ok(same)
     });
-    written.and_then(|()| fs::rename(&beside, path)).inspect_err(|_| drop(fs::remove_file(&beside)))
+    if !matches!(written, Ok(true)) {
+        drop(fs::remove_file(&beside));
+    }
+    written
 }
 
 #[cfg(test)]
@@ -250,8 +300,70 @@ mod tests {
         let theirs = own.path().join("mine.json");
         fs::write(&theirs, "{}").unwrap();
         std::os::unix::fs::symlink(&theirs, dir.path().join(NAME)).unwrap();
-        EditorFile::open(Some(dir.path())).change(&changes(json!({ "tab_size": 2 }))).unwrap();
+        let mut file = EditorFile::open(Some(dir.path()));
+        file.change(&changes(json!({ "tab_size": 2 }))).unwrap();
         assert!(fs::read_to_string(&theirs).unwrap().contains("\"tab_size\": 2"));
         assert!(dir.path().join(NAME).is_symlink());
+        assert_eq!(file.places(), [dir.path().join(NAME), theirs.canonicalize().unwrap()]);
+        // one that leads nowhere is not made a file of its own
+        fs::remove_file(&theirs).unwrap();
+        assert!(file.change(&changes(json!({ "tab_size": 8 }))).is_err());
+        assert!(dir.path().join(NAME).is_symlink() && !theirs.exists());
+        assert_eq!(file.settings().tab_size, 2);
+    }
+
+    /// Neither read nor written, by whatever name.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_that_is_guarded_is_not_followed() {
+        let (dir, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let secret = own.path().join(".env");
+        fs::write(&secret, r#"{"tab_size": 2}"#).unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join(NAME)).unwrap();
+        let mut file = EditorFile::open(Some(dir.path()));
+        assert_eq!((file.settings(), file.problem().contains("may read")), (&EditorSettings::default(), true));
+        assert!(file.change(&changes(json!({ "tab_size": 8 }))).is_err());
+        assert_eq!(fs::read_to_string(&secret).unwrap(), r#"{"tab_size": 2}"#);
+    }
+
+    /// What another program, which knows of no lock, writes between the reading and the writing stays.
+    #[test]
+    fn what_is_written_meanwhile_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        let mut file = EditorFile::open(Some(dir.path()));
+        for before in [None, Some(r#"{"tab_size": 3}"#)] {
+            fs::remove_file(&path).ok();
+            before.into_iter().for_each(|text| fs::write(&path, text).unwrap());
+            let mut meanwhile = Some(r#"{"hard_tabs": true, "mine": 1}"#);
+            file.change_after(&changes(json!({ "wrap_code": true })), &mut || meanwhile.take().into_iter().for_each(|text| fs::write(&path, text).unwrap())).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&path).unwrap()).unwrap(), json!({ "hard_tabs": true, "mine": 1, "wrap_code": true }));
+        }
+        // half a file is left as it is, and one that is another each time is given up
+        let mut half = Some("{");
+        assert!(file.change_after(&changes(json!({ "wrap_code": false })), &mut || half.take().into_iter().for_each(|text| fs::write(&path, text).unwrap())).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        let mut n = 0;
+        fs::write(&path, "{}").unwrap();
+        let mut again = || {
+            n += 1;
+            fs::write(&path, format!("{{\"n\": {n}}}")).unwrap();
+        };
+        assert!(file.change_after(&changes(json!({ "wrap_code": false })), &mut again).unwrap_err().contains("Try again"));
+        assert_eq!((fs::read_to_string(&path).unwrap(), fs::read_dir(dir.path()).unwrap().count()), (format!("{{\"n\": {n}}}"), 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_no_lock_nothing_is_written() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = EditorFile::open(Some(dir.path()));
+        // a folder that can be written in, but not opened
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+        let refused = file.change(&changes(json!({ "tab_size": 2 })));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.unwrap_err().contains("was not written"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

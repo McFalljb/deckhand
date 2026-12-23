@@ -79,7 +79,7 @@ which project owns it and where it runs, then schedule it once or on a recurring
 ## How it works
 
 The native window is Rust on [GPUI](https://github.com/longbridge/gpui-kit), drawn by the GPU with no
-Electron or web view. Its panels are JavaScript you can change (QuickJS-JIT); approvals, input and
+Electron or web view. Its panels are JavaScript you can change (QuickJS); approvals, input and
 recovery stay in compiled code. Mods run apart from it, sandboxed in QuickJS-NG. Terminals use
 `libghostty-vt`. A background core, written in Odin, manages sessions and jobs, and a separate process
 holds the terminals so they can stay connected through a core update. [What survives a restart](docs/GUIDE.md#how-deckhand-runs).

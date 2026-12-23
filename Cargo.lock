@@ -570,6 +570,7 @@ dependencies = [
 name = "deckhand-holder-wire"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "proptest",
  "serde",
  "serde_json",
@@ -616,11 +617,11 @@ dependencies = [
 name = "deckhand-release"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "ed25519-dalek",
  "flate2",
  "proptest",
- "serde",
- "serde_json",
+ "rustix",
  "sha2",
  "tar",
  "tempfile",
@@ -681,8 +682,12 @@ dependencies = [
 name = "deckhand-trust"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "libc",
+ "rustix",
  "sha1_smol",
+ "tempfile",
+ "trybuild",
 ]
 
 [[package]]

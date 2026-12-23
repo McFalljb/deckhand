@@ -1,0 +1,537 @@
+{
+  "about": "The language between the core and the session holder, protocol v2. crates/deckhand-holder-wire/tests/schema.rs compares it with the code. From the first release on, 'frozen' never changes, and the rest only grows: no number gets another meaning.",
+  "codes": [
+    {
+      "code": 1,
+      "name": "Wire"
+    },
+    {
+      "code": 2,
+      "name": "Reserved"
+    },
+    {
+      "code": 3,
+      "name": "Upgrade"
+    },
+    {
+      "code": 4,
+      "name": "Busy"
+    },
+    {
+      "code": 5,
+      "name": "NotAttached"
+    },
+    {
+      "code": 6,
+      "name": "Lock"
+    },
+    {
+      "code": 16,
+      "name": "Message"
+    },
+    {
+      "code": 17,
+      "name": "NoChild"
+    },
+    {
+      "code": 18,
+      "name": "Kind"
+    },
+    {
+      "code": 19,
+      "name": "Confinement"
+    },
+    {
+      "code": 20,
+      "name": "Launch"
+    },
+    {
+      "code": 21,
+      "name": "NoRoom"
+    },
+    {
+      "code": 22,
+      "name": "Gap"
+    },
+    {
+      "code": 23,
+      "name": "InputFull"
+    },
+    {
+      "code": 24,
+      "name": "InputEnd"
+    },
+    {
+      "code": 25,
+      "name": "Confirm"
+    }
+  ],
+  "frozen": {
+    "HELLO": "number: the newest version the core speaks (its lower u32) and the oldest (its upper one). data: nothing, or the 32 bytes of a successor's secret",
+    "REFUSED": "key: the child, or 0 for the link. number: the code. data: the newest version the holder speaks (u32), then text for people",
+    "UPGRADE": "number: as in HELLO. data: the path of the new program",
+    "WELCOME": "number: the version both speak. data: the holder's instance (16 bytes), then the mark it was last told",
+    "handoff": {
+      "done": "444f4e45000000000000000000000000",
+      "dry": "44525920070000000100000001000000",
+      "give": "44484732050000002c01000000000000",
+      "go": "474f2020",
+      "take": "4448543200000000"
+    },
+    "header": "length u32 (of what follows it), type u8, child key u64 (0: none), number u64, data; little-endian",
+    "messages": [
+      {
+        "bytes": "110000000100000000000000000100000001000000",
+        "from": "core",
+        "says": "Hello { wire: Versions { oldest: 1, newest: 1 }, secret: None }"
+      },
+      {
+        "bytes": "3100000001000000000000000001000000010000000909090909090909090909090909090909090909090909090909090909090909",
+        "from": "core",
+        "says": "Hello { wire: Versions { oldest: 1, newest: 1 }, secret: Some([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]) }"
+      },
+      {
+        "bytes": "1500000004000000000000000001000000010000002f6e6577",
+        "from": "core",
+        "says": "Upgrade { wire: Versions { oldest: 1, newest: 1 }, program: \"/new\" }"
+      },
+      {
+        "bytes": "250000000200000000000000000100000000000000070707070707070707070707070707076d61726b",
+        "from": "holder",
+        "says": "Welcome { wire: 1, instance: Instance([7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]), mark: [109, 97, 114, 107] }"
+      },
+      {
+        "bytes": "170000000300000000000000000100000000000000010000006e6f",
+        "from": "holder",
+        "says": "Refused { key: None, code: Wire, wire: 1, text: \"no\" }"
+      },
+      {
+        "bytes": "170000000305000000000000001600000000000000010000006e6f",
+        "from": "holder",
+        "says": "Refused { key: Some(ChildKey(5)), code: Gap, wire: 1, text: \"no\" }"
+      }
+    ],
+    "types": [
+      {
+        "brings_the_lock": false,
+        "data_max": 4096,
+        "name": "Hello",
+        "type": 1
+      },
+      {
+        "brings_the_lock": false,
+        "data_max": 4096,
+        "name": "Welcome",
+        "type": 2
+      },
+      {
+        "brings_the_lock": false,
+        "data_max": 4096,
+        "name": "Refused",
+        "type": 3
+      },
+      {
+        "brings_the_lock": false,
+        "data_max": 4096,
+        "name": "Upgrade",
+        "type": 4
+      }
+    ]
+  },
+  "kinds": [
+    {
+      "kind": 1,
+      "name": "Terminal"
+    },
+    {
+      "kind": 2,
+      "name": "Service"
+    },
+    {
+      "kind": 3,
+      "name": "Stdio"
+    },
+    {
+      "kind": 4,
+      "name": "SandboxHelper",
+      "reserved": true
+    }
+  ],
+  "limits": {
+    "columns": 2000,
+    "errors_held": 65536,
+    "input_held": 8388608,
+    "label": 256,
+    "offset": 4611686018427387904,
+    "output_held": 1048576,
+    "path": 4096,
+    "rows": 1000,
+    "services": 1024,
+    "signal": 64,
+    "stdio": 1024,
+    "terminals": 4096,
+    "text": 1024
+  },
+  "messages": [
+    {
+      "bytes": "1500000020000000000000000000000000000000006d61726b",
+      "from": "core",
+      "says": "Stored { mark: [109, 97, 114, 107] }"
+    },
+    {
+      "bytes": "9b00000021050000000000000001000000000000007b2261726776223a5b222f62696e2f7368222c222d6c225d2c22656e76223a5b22413d31225d2c22637764223a222f746d70222c226c6162656c223a2261222c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c22636f6e66696e656d656e74223a7b7d7d",
+      "from": "core",
+      "says": "Spawn { key: ChildKey(5), launch: Launch { argv: [\"/bin/sh\", \"-l\"], env: [\"A=1\"], cwd: \"/tmp\", label: \"a\", role: Terminal(Size { columns: 80, rows: 24, width: 640, height: 384 }), confinement: Confinement } }"
+    },
+    {
+      "bytes": "a600000021050000000000000002000000000000007b2261726776223a5b222f62696e2f7368222c222d6c225d2c22656e76223a5b22413d31225d2c22637764223a222f746d70222c226c6162656c223a2261222c2273657276696365223a7b226c6f67223a222f72756e2f612e6c6f67222c2272756e5f6c6f636b223a222f72756e2f612e6c6f636b222c2273706563223a223166227d2c22636f6e66696e656d656e74223a7b7d7d",
+      "from": "core",
+      "says": "Spawn { key: ChildKey(5), launch: Launch { argv: [\"/bin/sh\", \"-l\"], env: [\"A=1\"], cwd: \"/tmp\", label: \"a\", role: Service(Service { log: \"/run/a.log\", run_lock: \"/run/a.lock\", spec: \"1f\" }), confinement: Confinement } }"
+    },
+    {
+      "bytes": "6200000021050000000000000003000000000000007b2261726776223a5b222f62696e2f7368222c222d6c225d2c22656e76223a5b22413d31225d2c22637764223a222f746d70222c226c6162656c223a2261222c22636f6e66696e656d656e74223a7b7d7d",
+      "from": "core",
+      "says": "Spawn { key: ChildKey(5), launch: Launch { argv: [\"/bin/sh\", \"-l\"], env: [\"A=1\"], cwd: \"/tmp\", label: \"a\", role: Stdio, confinement: Confinement } }"
+    },
+    {
+      "bytes": "110000002205000000000000000201000000000000",
+      "from": "core",
+      "says": "Confirm { key: ChildKey(5), offset: 258 }"
+    },
+    {
+      "bytes": "15000000230500000000000000020100000000000074657874",
+      "from": "core",
+      "says": "Input { key: ChildKey(5), piece: Piece { offset: 258, bytes: [116, 101, 120, 116] } }"
+    },
+    {
+      "bytes": "110000002405000000000000000601000000000000",
+      "from": "core",
+      "says": "CloseInput { key: ChildKey(5), offset: 262 }"
+    },
+    {
+      "bytes": "1600000025050000000000000006000000000000000174657874",
+      "from": "core",
+      "says": "InputIfIdle { key: ChildKey(5), ask: 6, needs: InFront, text: [116, 101, 120, 116] }"
+    },
+    {
+      "bytes": "1600000025050000000000000006000000000000000274657874",
+      "from": "core",
+      "says": "InputIfIdle { key: ChildKey(5), ask: 6, needs: LineEditing, text: [116, 101, 120, 116] }"
+    },
+    {
+      "bytes": "1900000026050000000000000000000000000000005000180080028001",
+      "from": "core",
+      "says": "Resize { key: ChildKey(5), size: Size { columns: 80, rows: 24, width: 640, height: 384 } }"
+    },
+    {
+      "bytes": "12000000270500000000000000020000000000000001",
+      "from": "core",
+      "says": "Signal { key: ChildKey(5), signal: 2, whom: Process }"
+    },
+    {
+      "bytes": "12000000270500000000000000020000000000000002",
+      "from": "core",
+      "says": "Signal { key: ChildKey(5), signal: 2, whom: Group }"
+    },
+    {
+      "bytes": "110000002805000000000000000000000000000000",
+      "from": "core",
+      "says": "Release { key: ChildKey(5) }"
+    },
+    {
+      "bytes": "110000002905000000000000000600000000000000",
+      "from": "core",
+      "says": "Front { key: ChildKey(5), ask: 6 }"
+    },
+    {
+      "bytes": "110000002a00000000000000000600000000000000",
+      "from": "core",
+      "says": "Ping { ask: 6 }"
+    },
+    {
+      "bytes": "160000002b000000000000000001000000000000002f636f7265",
+      "from": "core",
+      "says": "Supervise(Watch { program: \"/core\" })"
+    },
+    {
+      "bytes": "110000002b00000000000000000200000000000000",
+      "from": "core",
+      "says": "Supervise(Status)"
+    },
+    {
+      "bytes": "110000002b00000000000000000300000000000000",
+      "from": "core",
+      "says": "Supervise(UsePrevious)"
+    },
+    {
+      "bytes": "110000002c00000000000000000100000000000000",
+      "from": "core",
+      "says": "Goodbye(Stay)"
+    },
+    {
+      "bytes": "110000002c00000000000000000200000000000000",
+      "from": "core",
+      "says": "Goodbye(Successor)"
+    },
+    {
+      "bytes": "110000002c00000000000000000300000000000000",
+      "from": "core",
+      "says": "Goodbye(EndAll)"
+    },
+    {
+      "bytes": "110000002d00000000000000000000000000000000",
+      "from": "core",
+      "says": "KeepLock"
+    },
+    {
+      "bytes": "3a00000010000000000000000000000000000000007b22706964223a37302c227265766973696f6e223a312c226166746572223a226e6f7468696e67227d",
+      "from": "holder",
+      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Nothing, upgrade_failed: None })"
+    },
+    {
+      "bytes": "4f00000010000000000000000000000000000000007b22706964223a37302c227265766973696f6e223a312c226166746572223a226372617368222c22757067726164655f6661696c6564223a22776879227d",
+      "from": "holder",
+      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Crash, upgrade_failed: Some(\"why\") })"
+    },
+    {
+      "bytes": "cb00000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a227374617274696e67222c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
+      "from": "holder",
+      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Starting, program: None, input: Input { state: Open, accepted: 0, written: 0 }, output_base: 0, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+    },
+    {
+      "bytes": "0801000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a2272756e6e696e67222c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
+      "from": "holder",
+      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Running, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+    },
+    {
+      "bytes": "b100000011050000000000000002000000000000007b226c6162656c223a2261222c2270726f63657373223a7b226661696c6564223a7b2273746570223a2270726f6772616d222c226572726e6f223a327d7d2c22696e707574223a7b227374617465223a2262726f6b656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2261646f70746564223a747275657d",
+      "from": "holder",
+      "says": "Child { key: ChildKey(5), kind: Service, record: ChildRecord { label: \"a\", process: Failed { step: Program, errno: 2 }, program: None, input: Input { state: Broken, accepted: 0, written: 0 }, output_base: 0, age_ms: 1000, size: None, adopted: true } }"
+    },
+    {
+      "bytes": "e800000011050000000000000003000000000000007b226c6162656c223a2261222c2270726f63657373223a7b22656e646564223a7b22636f6465223a312c226f75745f656e64223a387d7d2c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a2262726f6b656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2261646f70746564223a747275657d",
+      "from": "holder",
+      "says": "Child { key: ChildKey(5), kind: Stdio, record: ChildRecord { label: \"a\", process: Ended { code: Some(1), signal: None, out_end: 8 }, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Broken, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: None, adopted: true } }"
+    },
+    {
+      "bytes": "110000001200000000000000000000000000000000",
+      "from": "holder",
+      "says": "Listed"
+    },
+    {
+      "bytes": "15000000130500000000000000020100000000000074657874",
+      "from": "holder",
+      "says": "Output { key: ChildKey(5), piece: Piece { offset: 258, bytes: [116, 101, 120, 116] } }"
+    },
+    {
+      "bytes": "15000000140500000000000000020100000000000074657874",
+      "from": "holder",
+      "says": "Errors { key: ChildKey(5), piece: Piece { offset: 258, bytes: [116, 101, 120, 116] } }"
+    },
+    {
+      "bytes": "12000000150500000000000000060000000000000001",
+      "from": "holder",
+      "says": "InputResult { key: ChildKey(5), ask: 6, result: Written }"
+    },
+    {
+      "bytes": "12000000150500000000000000060000000000000002",
+      "from": "holder",
+      "says": "InputResult { key: ChildKey(5), ask: 6, result: Busy }"
+    },
+    {
+      "bytes": "12000000150500000000000000060000000000000003",
+      "from": "holder",
+      "says": "InputResult { key: ChildKey(5), ask: 6, result: Gone }"
+    },
+    {
+      "bytes": "5000000016050000000000000006000000000000007b2267726f7570223a37372c226f776e223a747275652c2273616d655f70726f6772616d223a747275652c226c696e655f65646974696e67223a747275657d",
+      "from": "holder",
+      "says": "FrontIs { key: ChildKey(5), ask: 6, front: Front { group: 77, own: true, same_program: true, line_editing: true } }"
+    },
+    {
+      "bytes": "110000001700000000000000000600000000000000",
+      "from": "holder",
+      "says": "Pong { ask: 6 }"
+    },
+    {
+      "bytes": "4f00000018000000000000000000000000000000007b226174746163686564223a747275652c226661696c75726573223a302c22676176655f7570223a66616c73652c2270726576696f7573223a747275657d",
+      "from": "holder",
+      "says": "Supervision(Supervision { attached: true, failures: 0, gave_up: false, previous: true })"
+    },
+    {
+      "bytes": "110000001900000000000000000000000000000000",
+      "from": "holder",
+      "says": "Bye { secret: None }"
+    },
+    {
+      "bytes": "3100000019000000000000000000000000000000000909090909090909090909090909090909090909090909090909090909090909",
+      "from": "holder",
+      "says": "Bye { secret: Some([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]) }"
+    },
+    {
+      "bytes": "110000001a00000000000000000000000000000000",
+      "from": "holder",
+      "says": "LockHeld"
+    }
+  ],
+  "state": {
+    "bytes": "44485332010000007f0200007b22696e7374616e6365223a223037303730373037303730373037303730373037303730373037303730373037222c226d61726b223a223664363137323662222c2272756e5f646972223a222f72756e222c22646174615f646972223a222f64617461222c22736f636b6574223a222f72756e2f73222c22737563636573736f725f756e74696c223a6e756c6c2c227761746368223a7b2270726f6772616d223a22222c226661696c75726573223a302c22676176655f7570223a66616c73652c2273746172745f6174223a6e756c6c2c22617761697465645f73696e6365223a6e756c6c7d2c226368696c6472656e223a5b7b226b6579223a352c226b696e64223a22737464696f222c226c6162656c223a2261222c2270726f63657373223a2272756e6e696e67222c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c226c61756e63686564223a312c2273697a65223a6e756c6c2c2261646f70746564223a66616c73652c2272656c6561736564223a66616c73652c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a367d2c22636c6f73696e67223a747275652c22717565756564223a332c227175657565645f69665f69646c65223a302c226f75747075745f62617365223a332c226f7574707574223a332c226572726f72735f62617365223a302c226572726f7273223a307d5d2c2264657363726970746f7273223a5b5b226c697374656e6572222c305d2c5b22696e707574222c355d2c5b226f7574707574222c355d2c5b226572726f7273222c355d5d7d6162636f7574",
+    "version": 1
+  },
+  "types": [
+    {
+      "brings_the_lock": false,
+      "data_max": 16384,
+      "name": "Holder",
+      "type": 16
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 16384,
+      "name": "Child",
+      "type": 17
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Listed",
+      "type": 18
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 65536,
+      "name": "Output",
+      "type": 19
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 65536,
+      "name": "Errors",
+      "type": 20
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 1,
+      "name": "InputResult",
+      "type": 21
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 16384,
+      "name": "FrontIs",
+      "type": 22
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Pong",
+      "type": 23
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 16384,
+      "name": "Supervision",
+      "type": 24
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 32,
+      "name": "Bye",
+      "type": 25
+    },
+    {
+      "brings_the_lock": true,
+      "data_max": 0,
+      "name": "LockHeld",
+      "type": 26
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 64,
+      "name": "Stored",
+      "type": 32
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 1048576,
+      "name": "Spawn",
+      "type": 33
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Confirm",
+      "type": 34
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 65536,
+      "name": "Input",
+      "type": 35
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "CloseInput",
+      "type": 36
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 1048576,
+      "name": "InputIfIdle",
+      "type": 37
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 8,
+      "name": "Resize",
+      "type": 38
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 1,
+      "name": "Signal",
+      "type": 39
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Release",
+      "type": 40
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Front",
+      "type": 41
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Ping",
+      "type": 42
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 4096,
+      "name": "Supervise",
+      "type": 43
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Goodbye",
+      "type": 44
+    },
+    {
+      "brings_the_lock": true,
+      "data_max": 0,
+      "name": "KeepLock",
+      "type": 45
+    }
+  ],
+  "wire": {
+    "newest": 1,
+    "oldest": 1
+  }
+}

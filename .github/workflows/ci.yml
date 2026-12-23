@@ -11,6 +11,11 @@ on:
     paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md", "docs/plans/rust-core-parity.toml", "docs/plans/v1-*.json"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      rust_only:
+        description: Only the root Rust workspace and its rules (one Mac instead of six), for a lane of the v2 work
+        type: boolean
+        default: false
   schedule: # nightly on main: the window on Linux and Windows too
     - cron: "43 6 * * *"
 
@@ -28,6 +33,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  RUST_ONLY: ${{ inputs.rust_only }} # .github/scripts/ci-lanes.sh
   # build.sh and tests/unit.py use Odin's undocumented -internal-module-per-file for test/debug builds: re-check it when bumping
   ODIN_VERSION: dev-2026-09
   # sha256 of odin-macos-arm64-dev-2026-09.tar.gz (the release asset). Update with ODIN_VERSION.
@@ -44,7 +50,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       native: ${{ steps.changed.outputs.native }}
+      core: ${{ steps.changed.outputs.core }}
       window: ${{ steps.changed.outputs.window }}
+      crates: ${{ steps.changed.outputs.crates }}
       web: ${{ steps.changed.outputs.web }}
       pi: ${{ steps.changed.outputs.pi }}
       cef: ${{ steps.changed.outputs.cef }}
@@ -141,6 +149,9 @@ jobs:
         run: python3 -I tools/theme-sync.py --check
       - name: Every environment read names a known variable
         run: python3 -I scripts/check-env-reads.py && sh tests/check-env-reads-test.sh
+      # (in `unit checks` too, which a pull request that changes only the window leaves out)
+      - name: Every source file has its scenes, and what a pull request leaves out it cannot break
+        run: python3 -B tests/scenes.py --check-map && python3 -B tests/window_test.py -q && python3 -B tests/build_wiring_test.py -q
 
   # The window (window/, Rust and GPUI). macOS is what ships (scenes build makes the signed app bundle).
   # Linux and Windows only keep the crates portable: nightly and by hand, no pull request waits for them.
@@ -151,8 +162,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS in two parts (tests/window.py), the others whole
-        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]') }}
+        # macOS in two parts (tests/window.py), the others whole. A pull request that changes no crate of the
+        # second part leaves that out (ci-lanes.sh)
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || needs.paths.outputs.crates == 'true' && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]' || '[{"os":"macos-15","part":"1/2"}]') }}
     name: window (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -223,8 +235,8 @@ jobs:
       # deckhand-files is tested against the script of Pi's extension that shares a file with it
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
-      - name: Format, Clippy, tests and the CLI's own build
-        run: scripts/check-rust.sh fmt clippy test cli
+      - name: Format, Clippy, tests, the CLI's own build, and what the programs load
+        run: scripts/check-rust.sh fmt clippy test cli links
       # which tests passed where, for scripts/check-parity.py --ran
       - uses: actions/upload-artifact@v4
         if: always()
@@ -253,6 +265,8 @@ jobs:
         run: scripts/check-rust.sh boundary deny
       - name: Each of those rules refuses what is planted
         run: tests/check-rust-boundary-test.sh
+      - name: A program that loads what only its own machine has is refused
+        run: sh tests/check-linked-libs-test.sh
 
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:
@@ -311,6 +325,7 @@ jobs:
   # The small packages (src/js_sandbox, tools/deckhand-cli) run in `unit checks`. More shards: more
   # rows, each I/N of the same N.
   unit:
+    if: ${{ !inputs.rust_only }}
     runs-on: macos-15 # arm64
     timeout-minutes: 15
     strategy:
@@ -331,17 +346,17 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false", web: "true" }
       - name: The test binary (and the mod host and holder its tests run)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: ./build.sh test build ${{ matrix.pkg }}
       - name: Unit tests
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/unit.py --no-build --package ${{ matrix.pkg }} --shard ${{ matrix.shard }}
       # each chunk's seconds, for tests/unit-weights.json (tests/unit.py --merge-weights)
       - uses: actions/upload-artifact@v4
-        if: always() && steps.lanes.outputs.native == 'true'
+        if: always() && steps.lanes.outputs.core == 'true'
         continue-on-error: true
         with:
           name: unit-times-${{ matrix.id }}
@@ -357,6 +372,7 @@ jobs:
           if-no-files-found: ignore
 
   unit-checks:
+    if: ${{ !inputs.rust_only }}
     runs-on: macos-15 # arm64
     timeout-minutes: 15
     name: unit checks
@@ -372,10 +388,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false", web: "true" }
       - name: The other test and compiler checks (bindings, wires, parsers and holder, targets, link, CLI, JavaScript sandbox, guards)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: ./build.sh test checks
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
@@ -383,6 +399,7 @@ jobs:
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   # Two jobs at once: the core's unit tests (the longest build and run) and the rest.
   linux-core:
+    if: ${{ !inputs.rust_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     name: linux (core unit tests)
@@ -395,10 +412,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false" }
       - name: Build the core's test binary and the mod host its tests run
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: |
           mkdir -p build/logs
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
@@ -426,7 +443,7 @@ jobs:
           done
           exit $fail
       - name: The core's unit tests (parallel per-file processes)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: |
           python3 - <<'PY'
           import concurrent.futures as cf, glob, os, re, shutil, signal, subprocess, sys, tempfile, time
@@ -553,6 +570,7 @@ jobs:
           PY
 
   linux:
+    if: ${{ !inputs.rust_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -564,10 +582,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false" }
       - name: Build the core, the session holder and the test binaries (in parallel)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: |
           mkdir -p build/logs
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
@@ -607,7 +625,7 @@ jobs:
           done
           exit $fail
       - name: File I/O, transcript, wire, trust, parser and js_sandbox tests
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: |
           build/fsio-tests
           build/transcript-tests
@@ -617,74 +635,36 @@ jobs:
           build/parsers-tests
           build/js-sandbox-tests
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: TMPDIR="$RUNNER_TEMP" build/holder-tests
       - name: The core serves
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-core-smoke.py build/deckhand-core-serve
       - name: The core serves from the default dirs (~/.local/state/deckhand/run)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-core-smoke.py --default-dirs build/deckhand-core-serve
       - name: Sessions outlive the core (SIGTERM, kill -9)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-holder-smoke.py build/deckhand-core-serve
       - name: The systemd user unit (install, verify; then on demand from connect under the runner's own user manager)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: tests/linux-systemd-check.sh --real build/deckhand-core-serve
       - name: Sessions outlive systemctl --user stop (the holder in its own scope)
-        if: steps.lanes.outputs.native == 'true'
+        if: steps.lanes.outputs.core == 'true'
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 tests/linux-holder-smoke.py --systemd build/deckhand-core-serve
-
-  # Pull requests run the separate-core smoke scenes in one job, on the build of `scenes build`
-  # below (no CEF unless a browser/bundle file changed).
-  scenes:
-    needs: scenes-build
-    if: github.event_name == 'pull_request' && needs.scenes-build.outputs.native == 'true'
-    runs-on: macos-15
-    timeout-minutes: 15
-    env:
-      SCENE_JOBS: "2"
-      SCENE_TIMEOUT_X: "5"
-      SCENE_MAX_MINUTES: "10"
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup
-        with: { odin: "false", cef: "false" }
-      - uses: actions/download-artifact@v4
-        with: { name: scenes-build, path: "${{ runner.temp }}" }
-      - name: Unpack the build (this commit's, signed)
-        run: .github/scripts/unpack-scenes-build.sh
-      - name: Scenes (PR smoke)
-        run: |
-          python3 tests/scenes.py --pr-smoke --ci --list
-          python3 tests/scenes.py --pr-smoke --ci --no-build
-      - name: Chromium smoke test
-        if: needs.scenes-build.outputs.cef == 'true'
-        timeout-minutes: 3
-        run: sh tests/scripts/browser.sh browser
-      - name: Upload screenshots and logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scene-output
-          path: |
-            build/scenes
-            build/shots
-            build/**/*.log
-          if-no-files-found: ignore
 
   # Pushes to main and manual runs: every required scene, in the signed debug CEF app (the optimised
   # one is verified nightly in scenes-full.yml and by release.sh). One job builds it (the Rust window,
   # the core, the holder, the CLI and the mod host: ./build.sh); two run the scenes on that build. On
-  # a pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
+  # a pull request the job that builds runs the smoke scenes itself: handing the build to another took
+  # longer than they do, and that one had to wait for a Mac. With CEF only when `cef`.
   scenes-build:
+    if: ${{ !inputs.rust_only }}
     runs-on: macos-15
     timeout-minutes: 30
-    name: scenes build
+    name: ${{ github.event_name == 'pull_request' && 'scenes' || 'scenes build' }}
     outputs:
       native: ${{ steps.lanes.outputs.native }}
-      cef: ${{ steps.lanes.outputs.cef }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
@@ -707,8 +687,22 @@ jobs:
             DECKHAND_NO_CEF=1 ./build.sh debug
           fi
           ./build.sh fake-app
+      - name: Scenes (PR smoke)
+        if: github.event_name == 'pull_request' && steps.lanes.outputs.native == 'true'
+        timeout-minutes: 12
+        env:
+          SCENE_JOBS: "2"
+          SCENE_TIMEOUT_X: "5"
+          SCENE_MAX_MINUTES: "10"
+        run: |
+          python3 tests/scenes.py --pr-smoke --ci --list
+          python3 tests/scenes.py --pr-smoke --ci --no-build
+      - name: Chromium smoke test
+        if: github.event_name == 'pull_request' && steps.lanes.outputs.cef == 'true'
+        timeout-minutes: 3
+        run: sh tests/scripts/browser.sh browser
       - name: Pack the build for the scene jobs
-        if: steps.lanes.outputs.native == 'true'
+        if: github.event_name != 'pull_request' && steps.lanes.outputs.native == 'true'
         run: |
           git rev-parse HEAD > build/.ci-commit
           du -sh build/* | sort -h | tail -12
@@ -718,19 +712,22 @@ jobs:
             --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
           ls -l "$RUNNER_TEMP/scenes-build.tar.zst"
       - uses: actions/upload-artifact@v4
-        if: steps.lanes.outputs.native == 'true'
+        if: github.event_name != 'pull_request' && steps.lanes.outputs.native == 'true'
         with:
           name: scenes-build
           path: ${{ runner.temp }}/scenes-build.tar.zst
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - name: Upload logs on failure
+      - name: Upload screenshots and logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scenes-build-logs
-          path: build/**/*.log
+          name: scene-output
+          path: |
+            build/scenes
+            build/shots
+            build/**/*.log
           if-no-files-found: ignore
 
   scenes-main:
@@ -789,7 +786,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, window-defaults, window, rust, rust-rules, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, window-defaults, window, rust, rust-rules, web, pi, formal, unit, unit-checks, linux-core, linux, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

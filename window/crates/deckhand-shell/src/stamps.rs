@@ -30,7 +30,7 @@ fn stamp(path: &Path) -> Option<Value> {
     }
     let inside = inside(path);
     let empty = inside.as_ref().is_some_and(Vec::is_empty);
-    let state = inside.map(|all| {
+    let state: Option<String> = inside.map(|all| {
         let mut hash = Sha256::new();
         for (path, what) in all {
             // (each with its length: no two trees are one text)
@@ -39,7 +39,7 @@ fn stamp(path: &Path) -> Option<Value> {
                 hash.update(part);
             }
         }
-        format!("{:x}", hash.finalize())
+        hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
     });
     Some(json!({ "file": identity(&meta), "state": state, "empty": empty }))
 }

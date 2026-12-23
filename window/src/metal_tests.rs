@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -104,7 +104,17 @@ fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
     }
 }
 
-static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+/// A post-commit hook is the whole program's: it hears of the frames other tests draw too. So a test that
+/// counts frames has the GPU alone, and the others that draw with it share it.
+static GPU_TEST_LOCK: RwLock<()> = RwLock::new(());
+
+fn gpu_alone() -> RwLockWriteGuard<'static, ()> {
+    GPU_TEST_LOCK.write().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn gpu_shared() -> RwLockReadGuard<'static, ()> {
+    GPU_TEST_LOCK.read().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A headless window of `side` x `side` points that draws `buffer`.
 fn open_surface_window(buffer: CFRetained<CVPixelBuffer>, side: f32, radius: f32) -> (HeadlessAppContext, AnyWindowHandle) {
@@ -133,7 +143,7 @@ fn assert_px(img: &image::RgbaImage, x: u32, y: u32, want: [u8; 4], what: &str) 
 // or a copy made each frame: the bound texture's own IOSurface rules the copy out.
 #[test]
 fn bgra8_surface_samples_the_live_iosurface() {
-    let _gpu_guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _gpu_guard = gpu_alone();
     let (live, buffer) = make_bgra_surface(32, 32);
     let (mut cx, handle) = open_surface_window(buffer, 32.0, 0.0);
 
@@ -159,7 +169,7 @@ fn bgra8_surface_samples_the_live_iosurface() {
 // blending would multiply it by its alpha again: 0x40), and the window stays opaque.
 #[test]
 fn bgra8_surface_blends_premultiplied_alpha() {
-    let _gpu_guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _gpu_guard = gpu_alone();
     let (live, buffer) = make_bgra_surface(16, 16);
     live.fill([0x80, 0x00, 0x00, 0x80], [0x10, 0x40, 0x20, 0x40]);
     let (mut cx, handle) = open_surface_window(buffer, 16.0, 0.0);
@@ -173,7 +183,7 @@ fn bgra8_surface_blends_premultiplied_alpha() {
 // backdrop, and the antialiased edge lies between the two.
 #[test]
 fn bgra8_surface_rounded_corners_mask_premultiplied_color() {
-    let _gpu_guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _gpu_guard = gpu_alone();
     for (alpha, what) in [(0x80, "translucent"), (0xFF, "opaque")] {
         let (live, buffer) = make_bgra_surface(32, 32);
         live.fill([0x80, 0x00, 0x00, alpha], [0x80, 0x00, 0x00, alpha]);
@@ -199,7 +209,7 @@ fn bgra8_surface_rounded_corners_mask_premultiplied_color() {
 // show the producer's next colors (and deckhand_metal's own status assertion would fail).
 #[test]
 fn post_commit_hook_runs_after_the_frames_commit() {
-    let _gpu_guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _gpu_guard = gpu_alone();
     let (this_frame, next_frame) = ([0x10, 0x80, 0xC0, 0xFF], [0xD0, 0x20, 0x30, 0xFF]);
     let (live, buffer) = make_bgra_surface(16, 16);
     live.fill(this_frame, this_frame);
@@ -249,7 +259,7 @@ fn post_commit_hook_runs_after_the_frames_commit() {
 // unregister must find the registry unlocked.
 #[test]
 fn a_hook_may_own_another_hooks_guard() {
-    let _gpu_guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _gpu_guard = gpu_alone();
     struct Dropped(Arc<AtomicUsize>);
     impl Drop for Dropped {
         fn drop(&mut self) {

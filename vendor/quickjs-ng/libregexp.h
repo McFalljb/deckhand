@@ -69,6 +69,9 @@ int lre_parse_escape(const uint8_t **pp, int allow_utf16);
 bool lre_check_stack_overflow(void *opaque, size_t alloca_size);
 /* must be provided by the user, return non zero if time out */
 int lre_check_timeout(void *opaque);
+/* DECKHAND: must be provided by the user: a step of the compiler that costs about 'len' characters.
+   Non zero if time out: the compiler fails, and its caller throws what this threw */
+int lre_poll(void *opaque, uint32_t len);
 void *lre_realloc(void *opaque, void *ptr, size_t size);
 
 /* JS identifier test */

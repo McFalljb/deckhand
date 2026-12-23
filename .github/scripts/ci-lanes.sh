@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# ci.yml's lanes: which parts of CI a pull request's changed files need (native, window, web, pi, cef,
-# formal, rust, rules), written to $GITHUB_OUTPUT. Pushes and manual runs get every lane (pi=false: the pi job
+# ci.yml's lanes: which parts of CI a pull request's changed files need (native, core, window, crates,
+# web, pi, cef, formal, rust, rules), written to $GITHUB_OUTPUT. Pushes and manual runs get every lane (pi=false: the pi job
 # runs on native). Run by the `paths` job and, so that they need not wait for it, by the long macOS
 # and Linux jobs themselves as their first step after the checkout (fetch-depth 2 on a pull request).
-# Env: GITHUB_EVENT_NAME, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
+# RUST_ONLY=true (a manual run with rust_only): only rust, rules and formal.
+# Env: GITHUB_EVENT_NAME, RUST_ONLY, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
 set -euo pipefail
-native=true window=true web=true pi=false cef=true formal=true rust=true rules=true
-if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-  native=false window=false web=false pi=false cef=false formal=false rust=false rules=false
+native=true core=true window=true crates=true web=true pi=false cef=true formal=true rust=true rules=true
+if [[ "${RUST_ONLY:-}" == true ]]; then
+  native=false core=false window=false crates=false web=false cef=false
+elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+  native=false core=false window=false crates=false web=false pi=false cef=false formal=false rust=false rules=false
   # GitHub's pull_request checkout is a synthetic merge commit (HEAD^1 = base, HEAD^2 = PR head),
   # so HEAD^1 is always present at fetch-depth: 2 even when main advances past event.base.sha.
   # No rename detection so both paths of a move are considered.
@@ -25,34 +28,40 @@ if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       case "$path" in
         tests/formal/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|window/crates/deckhand-core-client/*|.github/workflows/ci.yml) formal=true ;;
       esac
-      # the window's own sources, and what its build and tests read outside window/
+      # the window's own sources, and what its build and tests read outside window/. `crates` is the second
+      # part of its tests (tests/window.py): no crate there uses the window itself, its shell or a panel, so
+      # a change to only those leaves that part out (tests/window_test.py keeps this true); main runs all
       case "$path" in
-        window/*|schema/*|src/native/*|src/js_sandbox/*|src/core/ui_view*|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/scripts/*.txt|tests/window.py|.github/*) window=true ;;
+        window/defaults/themes/*) window=true crates=true ;;
+        window/src/*|window/defaults/*|window/crates/deckhand-shell/src/*|tests/scripts/*.txt) window=true ;;
+        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/window.py|.github/*) window=true crates=true ;;
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in
-        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
+        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
       esac
       case "$path" in
         # a crate that the window is built with too (its lockfile names it) counts as the window's own
-        crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true native=true; fi ;;
-        Cargo.toml|.cargo/*) window=true ;; # what those crates inherit, and cargo's settings in window/
+        crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true crates=true native=true; fi ;;
+        Cargo.toml|.cargo/*) window=true crates=true ;; # what those crates inherit, and cargo's settings in window/
         Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|tests/check-rust*) ;;
-        docs/GUIDE.md|docs/PROTOCOL.md) native=true ;;
+        docs/GUIDE.md|docs/PROTOCOL.md) native=true core=true ;;
         docs/*|README.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|CLAUDE.md|LICENSE) ;;
         web/*) web=true ;;
         integrations/pi/*) pi=true ;;
-        tests/formal/traces/*) formal=true; native=true ;;
+        tests/formal/traces/*) formal=true; native=true core=true ;;
         tests/formal/*) formal=true ;;
-        *) native=true ;;
+        # the app, but nothing the core, the CLI or their tests read (tests/window_test.py keeps this true)
+        window/*) native=true ;;
+        *) native=true core=true ;;
       esac
     done < "$RUNNER_TEMP/paths"
     # Native changes can alter the web protocol; pi/JS tests run in the ubuntu pi job.
     if [[ "$native" == true ]]; then web=true; fi
   else
     echo "::warning::paths: could not compute PR diff (diff_base=${diff_base:-none}); falling back to all lanes"
-    native=true window=true web=true cef=true formal=true rust=true rules=true
+    native=true core=true window=true crates=true web=true cef=true formal=true rust=true rules=true
   fi
 fi
-printf 'native=%s\nwindow=%s\nweb=%s\npi=%s\ncef=%s\nformal=%s\nrust=%s\nrules=%s\n' "$native" "$window" "$web" "$pi" "$cef" "$formal" "$rust" "$rules" | tee -a "$GITHUB_OUTPUT"
+printf 'native=%s\ncore=%s\nwindow=%s\ncrates=%s\nweb=%s\npi=%s\ncef=%s\nformal=%s\nrust=%s\nrules=%s\n' "$native" "$core" "$window" "$crates" "$web" "$pi" "$cef" "$formal" "$rust" "$rules" | tee -a "$GITHUB_OUTPUT"

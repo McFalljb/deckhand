@@ -81,18 +81,18 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
 
 /// Opens a database of Deckhand's own, and makes it if there is none. `wait` is for another connection that writes.
 ///
-/// An error never changes the file: what is in a store that can't be read may be all there is.
+/// An error never changes the file or its log: what is in a store that can't be read may be all there is. A
+/// store that has to survive a power cut isn't opened on a disk that can't promise that.
 pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Result<Connection, OpenError> {
     let path = without_links(path)?;
     match File::options().write(true).create_new(true).mode(0o600).open(&path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
         _ => {}
     }
+    check_untouched(&path, schema)?;
     let mut connection = Connection::open_with_flags(&path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
     connection.busy_timeout(wait)?;
-    // (before anything is written, the change to a write-ahead log included)
-    let is_new = check(&connection, schema)? == 0;
     connection.pragma_update_and_check(None, "journal_mode", "wal", |row| {
         let mode: String = row.get(0)?;
         if mode == "wal" { Ok(()) } else { Err(rusqlite::Error::InvalidQuery) }
@@ -102,10 +102,29 @@ pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Resul
     connection.pragma_update(None, "fullfsync", is_full)?;
     connection.pragma_update(None, "checkpoint_fullfsync", is_full)?;
     bring_up_to_date(&mut connection, schema)?;
-    if is_new && is_full {
+    if is_full {
         sync_folder(folder_of(&path))?;
     }
     Ok(connection)
+}
+
+/// Refuses a database that isn't this one, or a newer one, and leaves it as it is. A usual connection would write an
+/// index for a log that another program left, and move that log into the file when it closes.
+fn check_untouched(path: &Path, schema: &Schema) -> Result<(), OpenError> {
+    let connection = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
+    guard(&connection)?;
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    // (one that this connection makes goes with it)
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, Path::new(&log).exists())?;
+    connection.busy_timeout(Duration::ZERO)?;
+    // whoever is alone with a log has its index in memory
+    connection.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))?;
+    match check(&connection, schema) {
+        // another connection has it open, and is the one that tidies up
+        Err(OpenError::Sql(error)) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(()),
+        version => version.map(drop),
+    }
 }
 
 /// Like [`open`], for what can be made again: a file that is damaged or of another version is replaced by an empty
@@ -145,9 +164,7 @@ pub fn open_to_read(path: &Path, wait: Duration) -> Result<Connection, OpenError
 /// program hasn't moved from its log into the file yet isn't seen, and a read while it writes may fail as
 /// [damage](is_damage); try again later then.
 pub fn open_foreign(path: &Path) -> Result<Connection, OpenError> {
-    if !path.is_absolute() {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
-    }
+    absolute(path)?;
     let mut connection = Connection::open_with_flags(immutable(path), flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI))?;
     guard(&connection)?;
     connection.authorizer(Some(|context: AuthContext<'_>| match context.action {
@@ -157,9 +174,14 @@ pub fn open_foreign(path: &Path) -> Result<Connection, OpenError> {
     Ok(connection)
 }
 
+/// Which folder a program happens to be in never says where a database is.
+fn absolute(path: &Path) -> io::Result<&Path> {
+    if path.is_absolute() { Ok(path) } else { Err(io::ErrorKind::InvalidInput.into()) }
+}
+
 /// The path with its real folder: SQLite refuses a link in any part of it, and `/tmp` is one on a Mac.
 fn without_links(path: &Path) -> io::Result<PathBuf> {
-    Ok(folder_of(path).canonicalize()?.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
+    Ok(folder_of(absolute(path)?).canonicalize()?.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
 }
 
 /// A path as a URI that tells SQLite that nobody writes to the file.

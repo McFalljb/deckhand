@@ -170,6 +170,44 @@ fn a_store_goes_forward_and_nothing_else_is_ever_written_over() {
     // another program's, without a mark
     fs::copy(summaries(folder.path()), &path).unwrap();
     refused(&NEXT, |error| matches!(error, OpenError::Another));
+    for schema in [&SCHEMA, &Schema { id: 0, steps: &[] }] {
+        let relative = Path::new("relative.db");
+        assert!(sqlite::open(relative, schema, Lasts::Crash, WAIT).is_err() && sqlite::open_cache(relative, schema, WAIT).is_err() && sqlite::open_to_read(relative, WAIT).is_err());
+        assert!(!relative.exists());
+    }
+}
+
+/// What a program leaves that ends without closing its database: the last changes are only in the log.
+#[test]
+fn a_store_that_is_refused_keeps_every_byte_and_its_log() {
+    let folder = folder();
+    let live = folder.path().join("live.db");
+    let writer = sqlite::open(&live, &NEXT, Lasts::Crash, WAIT).unwrap();
+    writer.execute("INSERT INTO a VALUES (1, 2)", []).unwrap();
+    let all = |of: &str| ["", "-wal", "-shm", "-journal"].map(|end| fs::read(folder.path().join(format!("{of}.db{end}"))).ok());
+    let left = all("live");
+    assert!(left[1].as_ref().is_some_and(|log| !log.is_empty()));
+    // with the log, without its index, and closed as it should be
+    for (n, files) in [vec![0, 1, 2], vec![0, 1], vec![0]].into_iter().enumerate() {
+        let path = folder.path().join(format!("{n}.db"));
+        let name = n.to_string();
+        if files.len() == 1 {
+            drop(sqlite::open(&path, &NEXT, Lasts::Crash, WAIT).unwrap());
+        } else {
+            for file in files {
+                fs::write(folder.path().join(format!("{n}.db{}", ["", "-wal", "-shm"][file])), left[file].as_ref().unwrap()).unwrap();
+            }
+        }
+        let before = all(&name);
+        for schema in [SCHEMA, Schema { id: 8, ..NEXT }] {
+            assert!(matches!(sqlite::open(&path, &schema, Lasts::PowerCut, WAIT), Err(OpenError::Newer | OpenError::Another)));
+            assert!(all(&name) == before, "{n}: {:?}", all(&name).map(|file| file.map(|bytes| bytes.len())));
+        }
+        assert_eq!(number(&sqlite::open(&path, &NEXT, Lasts::Crash, WAIT).unwrap(), "SELECT count(*) FROM a"), i64::from(n < 2));
+    }
+    // while another one has it open too
+    assert!(matches!(sqlite::open(&live, &SCHEMA, Lasts::Crash, WAIT), Err(OpenError::Newer)));
+    assert_eq!(number(&sqlite::open(&live, &NEXT, Lasts::Crash, WAIT).unwrap(), "SELECT count(*) FROM a"), 1);
 }
 
 #[test]
@@ -259,6 +297,13 @@ fn the_memory_store_keeps_what_exists_nowhere_else() {
     // the index has a chat's id: no later chat gets it
     store.execute_batch("DELETE FROM chat; INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('pi', 'd', '', 10, 1)").unwrap();
     assert_eq!(number(&store, "SELECT id FROM chat"), 3);
+    // and an owner's
+    let add = "INSERT INTO owner (kind, path, file) VALUES ('project', '/new', 'new')";
+    store.execute(add, []).unwrap();
+    let first = store.last_insert_rowid();
+    store.execute("DELETE FROM owner WHERE id = ?1", [first]).unwrap();
+    store.execute(add, []).unwrap();
+    assert!(store.last_insert_rowid() > first);
     healthy(&store);
 }
 
@@ -443,6 +488,13 @@ fn an_agents_query_has_an_end() {
     for sql in ["SELECT group_concat(body, ',') FROM events", &wide, &deep, &many, &long] {
         assert!(matches!(ask(sql), Err(QueryError::Sql(_))), "{}", &sql[..40]);
     }
-    // a row that no query could read isn't taken in
-    assert!(Snapshot::new("CREATE TABLE a (b TEXT)", &["a"], LIMITS, |a| a.execute("INSERT INTO a VALUES (?1)", ["x".repeat(9000)]).map(drop)).is_err());
+    // a row that no query could read isn't taken in, and one that is just as long as it may be is read
+    let of = |n: usize| {
+        let row = ["é".repeat(n / 2) + &"x".repeat(n % 2), "x".repeat(n)];
+        Snapshot::new("CREATE TABLE a (b TEXT, c TEXT, d INTEGER)", &["a"], LIMITS, |a| a.execute("INSERT INTO a VALUES (?1, ?2, 1)", row).map(drop))
+    };
+    assert!(of(8193).is_err());
+    let mut snapshot = of(8192).unwrap();
+    let answer = snapshot.query("SELECT b, length(c), instr(c, 'y'), substr(b, 1, 1) FROM a", || false).unwrap();
+    assert_eq!(answer.rows, [vec![Value::Text("é".repeat(4096)), Value::Integer(8192), Value::Integer(0), Value::Text("é".into())]]);
 }

@@ -19,7 +19,7 @@ const STORE_1: &str = "
 -- Whose a note is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
 -- What nobody can say is unknown, and only the user and Atlas see it.
 CREATE TABLE owner (
-  id   INTEGER PRIMARY KEY,
+  id   INTEGER PRIMARY KEY AUTOINCREMENT, -- (the index has it too: never given twice)
   kind TEXT NOT NULL CHECK (kind IN ('everyone', 'folder', 'project', 'unknown')),
   path TEXT CHECK (substr(path, 1, 1) = '/'),
   -- the name of its file of notes, without the end

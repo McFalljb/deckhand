@@ -134,13 +134,22 @@ impl Snapshot {
         let number = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         connection.execute_batch("PRAGMA temp_store = memory")?;
         connection.execute_batch(tables)?;
-        // (from here on, so that a row that no query could read fails now)
-        connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, number(limits.value_bytes))?;
         let transaction = connection.unchecked_transaction()?;
         fill(&transaction)?;
         transaction.commit()?;
+        // (so that a value that no query could read fails now, and not some query later)
+        for name in names {
+            let all = connection.prepare(&format!("SELECT * FROM {name}"))?;
+            let is_too_long: Vec<_> = all.column_names().map(|column| format!("octet_length(\"{column}\") > {}", limits.value_bytes)).collect();
+            let is_too_long = is_too_long.join(" OR ");
+            if connection.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {name} WHERE {is_too_long})"), [], |row| row.get(0))? {
+                return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_TOOBIG), Some(format!("a value in {name} is too long"))));
+            }
+        }
         connection.pragma_update(None, "query_only", true)?;
         for (limit, most) in [
+            // (for a value, and for the rows that SQLite makes on the way. The tables' own rows are longer)
+            (Limit::SQLITE_LIMIT_LENGTH, limits.value_bytes),
             (Limit::SQLITE_LIMIT_SQL_LENGTH, limits.sql_bytes),
             (Limit::SQLITE_LIMIT_COLUMN, limits.columns),
             (Limit::SQLITE_LIMIT_EXPR_DEPTH, limits.depth),

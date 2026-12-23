@@ -13,7 +13,7 @@ use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeApp
 use deckhand_wire::ViewStore;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -67,6 +67,8 @@ pub enum ShellEvent {
     KeysChanged,
     /// [`Shell::origin_labels`] are others now.
     OriginsChanged,
+    /// [`Shell::work_size`] is another now.
+    WorkResized,
     /// A script failed. It is contained: this is for the log.
     ScriptFailed(Failure),
 }
@@ -875,6 +877,11 @@ impl Shell {
         self.link.marks.borrow().values().cloned().collect()
     }
 
+    /// The size of the panel the tabs are in, as it was last drawn: what its panes share.
+    pub fn work_size(&self) -> Option<Size<Pixels>> {
+        self.link.work.get()
+    }
+
     /// What is on screen, for tests and `deckhand shot`'s log.
     pub fn state(&self) -> Value {
         let panels = self.panels.iter().map(|(name, panel)| (name.clone(), json!({ "slot": panel.manifest.slot, "user": panel.origin == Origin::UserOverride, "error": panel.view.as_ref().err() })));
@@ -1035,6 +1042,17 @@ impl Shell {
         recorder.note(panels.chain(panes), tabs);
     }
 
+    /// `work`, whose size the core has to know: it splits no pane that has no room for two.
+    fn measured(&self, work: AnyElement) -> AnyElement {
+        let link = self.link.clone();
+        let size = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            if link.work.replace(Some(bounds.size)) != Some(bounds.size) {
+                link.tell_in(cx, |_, cx| cx.emit(ShellEvent::WorkResized));
+            }
+        };
+        div().relative().size_full().child(work).child(canvas(size, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
+    }
+
     /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
     fn panel(&self, name: &str, panel: &Panel, fixed: bool, cx: &App) -> AnyElement {
         let drawn = match (&panel.timed, &panel.view) {
@@ -1048,6 +1066,7 @@ impl Shell {
             }
             (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
+        let drawn = if name == "work" { self.measured(drawn) } else { drawn };
         match &panel.origin {
             Origin::Bundled => drawn,
             origin => Marked { link: self.link.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),

@@ -4005,8 +4005,9 @@ button is hidden and ⌘J says so), running as a first-class multi-tab workspace
 Deckhand for you ("open the api project's last session", "which sessions are waiting?", "tell me
 when the build session finishes").
 
-- **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing ⌘J again
-  returns to your previous session). From ⌘K you can also go straight to a section: **Atlas:
+- **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing it again
+  returns to your previous session): its **Chat** opens, with the keyboard in it. The number beside the
+  button opens the **Inbox**. From ⌘K you can also go straight to a section: **Atlas:
   Chat**, **Atlas: Inbox**, **Atlas: Memory**,
   and **Atlas: Activity & Audit**; **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator

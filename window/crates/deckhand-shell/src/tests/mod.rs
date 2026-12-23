@@ -441,10 +441,9 @@ fn a_page_over_the_window_is_told_of_as_it_comes_and_goes() {
     for (left, widget, target) in [("files", "", ""), ("tools", "palette", ""), ("sessions", "atlas", "chat"), ("sessions", "atlas:chat", ""), ("docks", "picker", "new")] {
         assert_eq!(open(&mut rig, json!({ "navigation": nav(left, widget, target) }), json!({})), (false, 0), "{left} {widget}:{target}");
     }
-    // Home is Atlas's page, but for its chat (either after Atlas steps aside, or while focused on atlas:chat)
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({})), (true, 1));
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({ "atlas_aside": true })), (false, 1));
-    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({ "atlas_aside": false })), (true, 1));
+    // Home is Atlas's chat, which is a tab
+    assert!(!open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({})).0);
+    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "inbox"), "atlas": home(true) }), json!({})), (true, 1));
     assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "chat"), "atlas": home(true) }), json!({})), (false, 1));
 }
 

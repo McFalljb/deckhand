@@ -529,7 +529,7 @@ describe("the rail, while the column is shut", () => {
 
   test("goes to each of them", () => {
     for (const label of tips()) click(label);
-    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "ask_agent", "notifications", "settings"], true]);
+    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "toggle_agent", "notifications", "settings"], true]);
     expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
     // over the window: the column stays shut
     expect([store.getState().ui, sent]).toEqual([{ projects_open: true, fleet_open: true }, []]);
@@ -543,10 +543,17 @@ describe("the header", () => {
     change((v) => (v.attention.inbox_pending = 120));
     expect(["4", "99+"].filter((n) => named("Badge", n).length === 0)).toEqual([]);
     for (const id of ["bell", "hide-bridge", "atlas", "search-open"]) press(id);
-    expect([ran, panel.searchModal.is_open(), panel.search.focused]).toEqual([["notifications", "toggle_left", "ask_agent"], true, true]);
+    expect([ran, panel.searchModal.is_open(), panel.search.focused]).toEqual([["notifications", "toggle_left", "toggle_agent"], true, true]);
     expect(last(button("atlas"), "selected")).toBe(false);
     change((v) => ((v.desk.home_open = true), (v.sessions.agent_name = "Skipper")));
     expect([last(button("atlas"), "selected"), last(button("atlas"), "label")]).toEqual([true, "Skipper"]);
+    click("Skipper: 120 for you");
+    expect(ran.at(-1)).toBe("atlas_tab_inbox");
+    // Atlas is a pi: without one there is no way to it here
+    change((v) => (v.settings.harnesses = [{ id: "pi", installed: false }]));
+    expect(button("atlas")).toBeUndefined();
+    change((v) => (v.desk.left_open = false));
+    expect(rows()).not.toContain("Skipper, 120 for you");
   });
 
   test("has Skipper in full colour beside the name, not an icon in one ink", () => {

@@ -4971,13 +4971,15 @@ mod link_tests {
             ("sessions", "atlas", "memory", false),
             ("sessions", "fleet", "", false),
             ("sessions", "usage", "", false),
-            ("sessions", "", "", true),
+            ("sessions", "atlas", "inbox", true),
         ] {
             core(&mut cx, left, widget, target, home);
             assert!(covered(&mut cx), "{left} {widget}:{target} {home}");
             // Atlas's chat is a tab
             core(&mut cx, "sessions", "atlas", "chat", home);
             assert!(!covered(&mut cx), "{left} {widget}:{target} {home}: it went");
+            core(&mut cx, "sessions", "", "", true);
+            assert!(!covered(&mut cx), "\u{2318}J has the keyboard in Atlas's terminal");
         }
     }
 

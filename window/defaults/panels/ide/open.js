@@ -1,5 +1,6 @@
 // Opening a file of the project, in front or beside the one that is there.
 
+import { setUi } from "deckhand";
 import { store } from "../../lib/store.js";
 
 /**
@@ -8,6 +9,7 @@ import { store } from "../../lib/store.js";
  * @param {{ path: string, line?: number, col?: number, preview?: boolean }} file
  */
 export async function openFile(send, file, aside = false) {
+  if (store.getState().ui?.ide_commit) setUi({ ide_commit: null }); // it is over the tabs
   const { desk, panes, tabs } = /** @type {any} */ (store.getState());
   const answer = await send({ type: "open_file", ...file });
   if (!aside || !answer.ok) return answer;

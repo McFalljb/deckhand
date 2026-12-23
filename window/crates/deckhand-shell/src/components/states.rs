@@ -519,6 +519,7 @@ fn list_row(one: &ComponentDataValue) -> anyhow::Result<ListRow> {
         with: optional_string(field(one, "with"), "what a row's match is replaced with")?,
         acts: *field(one, "acts") == ComponentDataValue::Boolean(true),
         off: *field(one, "off") == ComponentDataValue::Boolean(true),
+        trail: optional_string(field(one, "trail"), "a row's trail")?,
     })
 }
 
@@ -533,7 +534,7 @@ fn row_button(one: &ComponentDataValue) -> anyhow::Result<RowButton> {
 }
 
 fn row_list() -> StateDescriptor {
-    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean }[]): void";
+    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean; trail?: string }[]): void";
     let rows = |args: &[ComponentDataValue]| list(arg(args, 0), "the rows")?.iter().map(list_row).collect::<anyhow::Result<Vec<_>>>();
     let id = |id: Option<&SharedString>| id.map_or(ComponentDataValue::Null, |id| ComponentDataValue::String(id.to_string()));
     StateDescriptor::new("RowListState", "RowListState", vec![text("label")], |arguments, window, cx| {

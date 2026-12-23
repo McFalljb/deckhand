@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    primitives::{ControlSize, IconButton},
+    primitives::{ControlSize, IconButton, seen},
     theme::{Color, KitThemeExt as _},
 };
 
@@ -456,6 +456,7 @@ impl RenderOnce for TreeRow {
             Some(dress) => dress(this),
             None => this,
         }
+        .map(seen)
     }
 }
 

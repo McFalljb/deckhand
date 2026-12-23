@@ -11,6 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Action, Anchor, App, Context, Focusable as _, SharedString, div, px};
 
+use crate::blame::Blames;
 use crate::code_editor::CodeEditorView;
 
 /// An item of a menu; None: a line between two groups.
@@ -155,6 +156,8 @@ impl CodeEditorView {
             None,
             Some(Item { label: "Wrap long lines".into(), ..Item::code(C::ToggleWrap) }.checked(self.soft_wrap(cx))),
             Some(Item { label: "Show whitespace".into(), ..Item::code(C::ToggleWhitespace) }.checked(shows)),
+            Some(Item::window("toggle_blame").checked(self.blames() == Blames::Line)),
+            Some(Item::window("toggle_blame_all").checked(self.blames() == Blames::All)),
             Some(Item::code(C::FoldAll)),
             Some(Item::code(C::UnfoldAll)),
             None,
@@ -166,7 +169,7 @@ impl CodeEditorView {
     /// What is done with the file, by the window.
     fn file_rows(&self) -> Vec<Row> {
         let preview = self.previews().then(|| Item::window("markdown_preview"));
-        preview.into_iter().chain(["diff_head", "files_reveal_active", "reveal_file"].map(Item::window)).map(Some).collect()
+        preview.into_iter().chain(["diff_head", "file_history", "files_reveal_active", "reveal_file"].map(Item::window)).map(Some).collect()
     }
 
     /// The menu of a right-click in the text.
@@ -190,6 +193,7 @@ impl CodeEditorView {
             Some(Item::code(C::Find)),
             Some(Item::code(C::GoToLine)),
             None,
+            Some(Item::window("show_commit")),
         ];
         rows.extend(self.file_rows());
         rows.into_iter().fold(menu, |menu, row| match row {

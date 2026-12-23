@@ -139,16 +139,15 @@ export function fileStamps(paths) {
 }
 
 /** Looks something up in the files of this Mac. `next()` waits for more of what it finds: `null` at its end. */
-export function look(request) {
-  return heard(host.look(JSON.stringify(request)));
-}
+export const look = (request) => following(host.look(JSON.stringify(request)));
 
 /** Replaces what a search found, or stops that. `next()` waits for how far it is: `null` at its end. */
-export function replace(request) {
-  return heard(host.replace(JSON.stringify(request)));
-}
+export const replace = (request) => following(host.replace(JSON.stringify(request)));
 
-function heard(id) {
+/** Has git do something. `next()` waits for how far it is, and at last for how it ended. */
+export const git = (request) => following(host.git(JSON.stringify(request)));
+
+function following(id) {
   return {
     next: async () => JSON.parse((await host.look_next(id)) ?? "null"),
     stop: () => void host.look_stop(id),

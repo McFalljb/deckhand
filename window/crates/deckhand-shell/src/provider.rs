@@ -178,7 +178,7 @@ impl Link {
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
     }
 
-    /// Starts `ask` ([`HostApi::look`] or [`HostApi::replace`]) once the script is done: its number, for [`Self::look_next`].
+    /// Starts `ask` ([`HostApi::look`], [`HostApi::replace`] or [`HostApi::git`]) once the script is done: its number, for [`Self::look_next`].
     fn look(self: &Rc<Self>, request: Value, ask: fn(&dyn HostApi, Value, Finds, &mut App)) -> Result<u64, HostError> {
         let id = self.next.replace(self.next.get() + 1);
         let (found, finds) = async_channel::unbounded();
@@ -371,7 +371,7 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         Ok(HostValue::Null)
     });
     let own_panels = matches!(trust, Trust::Bundled);
-    let (to, does, next, stop) = (link.clone(), link.clone(), link.clone(), link.clone());
+    let (to, does, gits, next, stop) = (link.clone(), link.clone(), link.clone(), link.clone(), link.clone());
     let module = module
         .function("look", move |args| {
             if !own_panels {
@@ -387,6 +387,15 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
             by_hand("replace()")?;
             let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
             Ok(HostValue::Number(does.look(request, |api, request, told, cx| api.replace(request, told, cx))? as f64))
+        })
+        .function("git", move |args| {
+            if !own_panels {
+                return Err(HostError::new("only Deckhand's own panels have git do something"));
+            }
+            // it changes files, and reaches the network
+            by_hand("git()")?;
+            let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
+            Ok(HostValue::Number(gits.look(request, |api, request, found, cx| api.git(request, found, cx))? as f64))
         })
         .async_function("look_next", move |args| {
             let id = args.number(0)?;

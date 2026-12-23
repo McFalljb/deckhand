@@ -38,13 +38,13 @@ mod views;
 pub use assets::DeckhandAssets;
 pub use check::Report;
 pub use files::install_guides;
+pub use gpui_shell::observe_named_elements;
 pub use inspect::{InspectRecorder, InspectedNode, PanelMeta};
 pub use keys::Keys;
 pub use layout::{Layout, Manifest, SLOTS};
 pub use provider::{Failure, REVIEW_MOD};
 pub use shell::{Shell, ShellEvent, ShellOptions, Watch};
 pub use surface::{Chosen, Copied, Finds, HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
-pub use gpui_shell::observe_named_elements;
 pub use trust::{Origin, Request, Trust};
 
 /// Call it once, after `gpui_kit::init` and `deckhand_kit::init`.

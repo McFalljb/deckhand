@@ -49,7 +49,7 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W1-A protocol | `rust/w1-a`, `rust/w1-a-fixes` | part 1's first review: blocked, 13 findings, all accepted (v1 arguments and results that got lost, documents, large views, numbers, negotiation); being fixed on `rust/w1-a-fixes` with a check over every argument and result field of v1. Part 2 (authority, policy, Z3) in work on `rust/w1-a`. The orchestrator merges the two; then a second review, then part 3 (agent catalogue, `Activity`) |
 | W1-B trust, holder wire, OS | `rust/w1-b` | second and last review: seven findings, all accepted, last fixes in work: a link never reads past the current frame, so a descriptor's owner is never a guess. Then the orchestrator's check, the full CI run (Windows!), merge |
 | W1-C files and stores | `rust/w1-c` | built (`75c2824f0`). First review round: blocked, 14 findings, all accepted; fix round in work, with git's `safe.directory` and moved submodules kept as in v1. Second round to come, with runs |
-| W1-D syntax | `rust/w1-d` | built (`4ca815e20`), 20 of 20 on Linux; Mac job is CI run 51414005232; first review in work |
+| W1-D syntax | `rust/w1-d` | built (`4ca815e20`), green on GitHub's Mac and Linux. First review: blocked, five findings, all accepted: time and memory of hostile texts aren't really bounded, and four of the Markdown code and its tests. Fix round in work |
 | W1-E release signing | merged (`d637ddabe`) | both review rounds done; green on GitHub's Mac and Linux at `d73220467`; no parity row open. For W6-C: how to pack the archive is in plan §3.6 |
 | W1-F JS sandbox | `rust/w1-f` | second review (Neon) approves. Before the merge: compiling a regular expression ignored the time limit, as in v1; being closed in `vendor/quickjs-ng/deckhand.patch` |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
@@ -88,6 +88,8 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
   hooks; ask the user when `Found::is_redirected`. For W3-D: an agent's SQL has no `LIKE` or `GLOB`, but `instr()`. `accounts::update` never waits: try again.
 - CI for a lane: `gh workflow run ci.yml --ref rust/LANE -f rust_only=true` (one Mac job instead of six). Pushing a lane's branch starts nothing by itself. A lane that touches something the window is built with (`deckhand-trust`, `vendor/quickjs-ng`, whatever `window/Cargo.lock` names) needs the full run, without `rust_only`: only that builds the window on Windows.
 - macOS 15 (GitHub's) refuses what macOS 27 allows: a folder its owner can't write can't be renamed there. A pass on the user's Mac is no proof for older systems.
+- Second reviews are done by a worker with the reviewers' model in a throwaway worktree (`WAVE-breaker.md` in the private working folder): the reviewer role can't change files, so it never planted a fault or ran an attack of its own.
+- For W3-A: syntax runs on a bounded number of background workers; a text that ran out of time stays plain and isn't read again until it changes.
 - A test ends what it starts, also when it fails: a guard right after the spawn, and children that end by themselves. For every lane with real processes (W2-B, W2-E, W4-G, the simulator's real runs).
 - For W2-A and W2-B: call `Links::next` until it is empty before the next read; if the answer to an `INPUT_IF_IDLE` is lost, its outcome is unknown.
 - For W2-A and W3-B, macOS: a shell whose file was replaced by an update counts as another program, so text that needs an idle shell is refused there.

@@ -62,8 +62,13 @@ fn pi_hides(rel: &str) -> bool {
     top || rel == "intercom" || rel.starts_with("intercom/") || parts.iter().any(|part| SECRET_FOLDERS.contains(part)) || name.starts_with("id_") || (data && name.contains("token"))
 }
 
-/// Whether a file's name (in lower case) alone says that it holds a secret.
-fn is_secret_name(name: &str) -> bool {
+/// Whether a file's name alone says that it holds a secret.
+pub fn is_secret_name(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| names_secret(&name.to_string_lossy().to_lowercase()))
+}
+
+/// The same of a name in lower case.
+fn names_secret(name: &str) -> bool {
     name.starts_with(".env")
         || WORDS.iter().any(|word| name.contains(word))
         || DOTFILES.contains(&name)
@@ -159,7 +164,7 @@ impl Guard {
     pub fn hides(&self, path: &Path) -> bool {
         let (Some(whole), Some(dir)) = (lower(path), path.parent()) else { return true };
         let name = whole.rsplit('/').next().unwrap_or_default();
-        if is_secret_name(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.files.contains(&whole) {
+        if names_secret(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.files.contains(&whole) {
             return true;
         }
         let hidden_in = |home: &Home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel));

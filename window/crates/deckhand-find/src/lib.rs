@@ -9,7 +9,7 @@ pub mod search;
 pub mod symbols;
 
 pub use files::list;
-pub use guard::{Guard, Places};
+pub use guard::{Guard, Places, is_secret_name};
 pub use search::{Found, Hit, Query, search};
 pub use symbols::{Symbol, symbols};
 

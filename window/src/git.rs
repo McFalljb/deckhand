@@ -13,6 +13,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use deckhand_find::is_secret_name;
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// More of a file than this is not compared.
 const TEXT_MAX: usize = 16 << 20;
@@ -37,7 +39,7 @@ impl Head {
 /// The file at `path` as HEAD of its checkout has it.
 pub fn head(path: &Path) -> Head {
     // by its name first: nothing of such a file is read
-    if secret(path) || path.canonicalize().is_ok_and(|real| secret(&real)) {
+    if is_secret_name(path) || path.canonicalize().is_ok_and(|real| is_secret_name(&real)) {
         return Head::none("This file may hold credentials: what is in it is not compared");
     }
     let Some((folder, name)) = place(path) else { return Head::none("The file's folder is gone") };
@@ -165,21 +167,6 @@ fn place(path: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
         Err(_) => path.parent()?.canonicalize().ok()?.join(path.file_name()?),
     };
     Some((real.parent()?.to_owned(), real.file_name()?.to_owned()))
-}
-
-/// Whether the name says the file holds secrets (`wt_secret_name`, src/core/worktrees.odin, by which the
-/// core hides a changed one).
-pub fn secret(path: &Path) -> bool {
-    const FILES: [&str; 10] = ["auth.json", ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto"];
-    const KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    const ENDS: [&str; 6] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"];
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    name.starts_with(".env")
-        || name.contains("secret")
-        || name.contains("credential")
-        || FILES.contains(&name.as_str())
-        || KEYS.iter().any(|key| name.starts_with(key))
-        || ENDS.iter().any(|end| name.ends_with(end))
 }
 
 /// What the file is called in HEAD, from the top of the checkout, when the index has it under a new name.

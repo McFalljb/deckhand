@@ -1138,7 +1138,7 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
    * host call and reports clearly once that call has returned — which is what
    * catches a `cx` stashed in a closure. This one names no call at all: it
    * resolves whichever is running when a member is used, and refuses only when
-   * none is.
+   * none is. Its `notify()` goes on meaning the view it was given to.
    *
    * It is what `init` receives, and what `cx.spawn` and `cx.timer` hand their
    * callbacks — the three places whose whole job is to set up or continue work

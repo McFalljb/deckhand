@@ -57,7 +57,7 @@ fn tip(label: &str, command: CodeCommand, cx: &App) -> String {
     keys.map_or(label.to_owned(), |keys| format!("{label}  {keys}"))
 }
 
-/// An item of a right click's menu: the label, whether it can be chosen now, and what it does.
+/// An item of the text's own menu: its label, whether it can be chosen now, and what it does.
 pub type MenuItem = (SharedString, bool, Box<dyn Action>);
 
 impl CodeEditorView {

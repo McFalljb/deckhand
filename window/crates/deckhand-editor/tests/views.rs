@@ -1702,7 +1702,7 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
         assert!(shown.contains(part), "{part:?} in {shown:?}");
     }
     assert!(!shown.contains("**") && !shown.contains("```"));
-    // what else is done with the file is the window's to do
+    // what else is done with this very file, whatever the window's own actions are about just now
     let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let runs = ran.clone();
     desk.cx.update(|cx| {
@@ -1711,7 +1711,9 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
     for button in ["markdown-find", "markdown-edit", "markdown-reveal"] {
         desk.on(window, |w, cx| w.click(button, cx));
     }
-    assert_eq!(*ran.borrow(), ["find_in_file", "markdown_edit", "reveal_file"]);
+    assert!(ran.borrow().is_empty(), "{ran:?}");
+    assert!(desk.on(window, |_, cx| view.read(cx).finding().is_some()));
+    assert_eq!(events.take(), [MarkdownEvent::Edit, MarkdownEvent::Reveal]);
 
     // the source is the same document: typed there, seen in the preview, unsaved
     desk.on(window, |w, cx| w.click("source", cx));
@@ -1798,6 +1800,32 @@ fn the_toolbar_steps_back_and_forth() {
         desk.settle();
         assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (want, want), "{id}");
     }
+}
+
+struct Narrow(Entity<CodeEditorView>);
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::div().w(px(300.)).h_full().child(self.0.clone())
+    }
+}
+
+#[test]
+fn a_files_long_name_gives_way_to_the_tools() {
+    // what is right of the name in a narrow bar, whatever the name is
+    let tools = |path: &str| {
+        let mut desk = Desk::new(Core::new("one\n"));
+        let doc = desk.document(path, 1);
+        let (window, _) = desk.window(move |window, cx| Narrow(cx.new(|cx| CodeEditorView::new(doc, window, cx))));
+        desk.settle();
+        let save = desk.on(window, |w, _| w.find("editor-save").bounds());
+        assert!(save.right() <= px(300.), "{save:?}");
+        let shot = desk.cx.capture_screenshot(window).unwrap();
+        let scale = shot.width() as f32 / 800.;
+        let at = |v: gpui_kit::Pixels| (f32::from(v) * scale) as u32;
+        image::imageops::crop_imm(&shot, at(save.left()), at(save.top()), at(save.size.width), at(save.size.height)).to_image()
+    };
+    assert!(tools("/p/a.rs") == tools("/p/a-name-that-is-much-too-long-for-this-pane-of-the-window.rs"), "the name is drawn over the tools");
 }
 
 #[test]
@@ -1932,6 +1960,39 @@ fn a_document_holds_so_many_images_and_so_many_bytes() {
     let many: Vec<PathBuf> = (0..IMAGES_MAX + 10).map(|i| dir.join(format!("no-{i}.png"))).chain([paths[0].clone(), paths[2].clone()]).collect();
     let shown = show(&mut desk, many);
     assert_eq!((shown[IMAGES_MAX + 10], shown[IMAGES_MAX + 11]), (true, false), "one there already, one too many");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What is on screen stays there until its new version was read.
+#[test]
+fn an_image_that_changed_on_disk_is_read_again() {
+    let dir = scratch("md-changes");
+    let path = dir.join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let mut desk = Desk::new(Core::new(""));
+    let images = desk.cx.update(|cx| cx.new(|cx| LocalImages::new(Places::under("/nobody"), 20 * 20 * 4, cx)));
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let view = Shown { images: images.clone(), paths: vec![path.clone()], got: got.clone() };
+    let (window, _view) = desk.window(move |_, _| view);
+    let mut until = |held: usize, shows: bool, blank: bool| {
+        for _ in 0..12_000 {
+            desk.on(window, |w, cx| w.simulate_next_frame(cx));
+            assert!(blank || got.borrow()[0].is_some(), "it went before the next was there");
+            if (desk.cx.update(|cx| images.read(cx).held()), got.borrow()[0]) == (held, Some(shows)) {
+                return desk.cx.update(|cx| images.update(cx, |images, cx| images.files_changed(cx)));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            desk.cx.update(|cx| images.update(cx, |images, cx| images.files_changed(cx)));
+        }
+        panic!("not {held} bytes and {shows}");
+    };
+    until(400, true, true);
+    std::fs::write(&path, png(20, 20)).unwrap();
+    until(1600, true, false);
+    std::fs::remove_file(&path).unwrap();
+    until(0, false, false);
+    std::fs::write(&path, png(10, 10)).unwrap();
+    until(400, true, false);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

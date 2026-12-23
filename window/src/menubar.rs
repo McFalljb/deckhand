@@ -196,7 +196,9 @@ pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) 
 /// Whether this key is Quit's now.
 pub fn quits(key: &Keystroke, cx: &App) -> bool {
     let quit = RunAction::new("quit").expect("it is in ACTIONS");
-    cx.all_bindings_for_input(std::slice::from_ref(key)).iter().any(|binding| binding.action().partial_eq(&quit))
+    let keymap = cx.key_bindings();
+    let (bound, _) = keymap.borrow().bindings_for_input(std::slice::from_ref(key), &[]);
+    bound.first().is_some_and(|binding| binding.action().partial_eq(&quit))
 }
 
 /// The other way a key press reports a shortcut on a punctuation key: macOS gives `shift-cmd-]` as

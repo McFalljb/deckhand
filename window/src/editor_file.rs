@@ -161,6 +161,9 @@ impl EditorFile {
     /// No other Deckhand writes it while this is kept. One that does so now is waited for, but not for long: not
     /// on the window's thread.
     pub fn hold(&self) -> Result<File, String> {
+        if cfg!(not(unix)) {
+            return Err(not_written(&"editor settings cannot be changed on this system yet")); // (nor could it be read again: `find`)
+        }
         let folder = self.path.as_deref().and_then(Path::parent).ok_or("Deckhand has no folder to keep it in")?;
         let held = fs::create_dir_all(folder).and_then(|()| File::open(folder)).map_err(|why| not_written(&why))?;
         let until = Instant::now() + LOCK_WAIT;
@@ -236,6 +239,16 @@ mod tests {
         value.as_object().unwrap().clone()
     }
 
+    #[cfg(not(unix))]
+    #[test]
+    fn where_it_cannot_be_held_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = EditorFile::open(Some(dir.path())).set(&changes(json!({ "tab_size": 2 }))).unwrap_err();
+        assert!(refused.contains("cannot be changed on this system"), "{refused}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)] // (elsewhere the settings cannot be changed)
     #[test]
     fn every_setting_goes_round_and_what_is_not_known_stays() {
         let dir = tempfile::tempdir().unwrap();
@@ -259,6 +272,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "nothing is left beside it");
     }
 
+    #[cfg(unix)] // (elsewhere the settings cannot be changed)
     #[test]
     fn a_broken_file_is_said_and_left_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
@@ -288,6 +302,7 @@ mod tests {
         assert!(EditorFile::open(None).set(&changes(json!({ "tab_size": 8 }))).is_err());
     }
 
+    #[cfg(unix)] // (elsewhere the settings cannot be changed)
     #[test]
     fn two_writers_keep_each_others_settings() {
         let dir = tempfile::tempdir().unwrap();
@@ -345,6 +360,7 @@ mod tests {
     }
 
     /// What another program, which knows of no lock, writes between the reading and the writing stays.
+    #[cfg(unix)] // (elsewhere the settings cannot be changed)
     #[test]
     fn what_is_written_meanwhile_is_not_written_over() {
         let dir = tempfile::tempdir().unwrap();

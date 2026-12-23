@@ -2,11 +2,12 @@
 # besides ~/.claude (looked for, never run). The sheet lists the agents; the accounts are
 # Settings › Harnesses' (the user's commands, as its rows run them): one added from a folder
 # outside HOME, one typed in without Claude Code's files (added anyway), Work renamed, Personal
-# removed, Work the default; Escape closes the sheet, the accounts as set.
+# removed, Work the default; Cancel closes the sheet, the accounts as set.
 eventually
 assert_state focus.id setup
 eventually
 assert_node setup-run-claude Install
+assert_node setup-copy-claude Copy command
 assert_state claude_accounts.# 3
 assert_state claude_accounts.0.label Claude
 assert_state claude_accounts.1.label Work
@@ -26,7 +27,7 @@ ui_command {"type":"remove_claude_account","account":"Personal"}
 assert_result ok true
 ui_command {"type":"set_claude_account_default","account":"Job"}
 assert_result ok true
-key escape
+clicknode overlay-0/"Cancel"
 eventually
 assert_state focus.kind terminal
 assert_state claude_accounts.# 4

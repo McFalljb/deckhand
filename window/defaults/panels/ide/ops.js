@@ -235,6 +235,7 @@ export class Ops {
     for (const [i, { path, stamp }] of items.entries()) {
       const name = baseName(path);
       if (!now[i]) return `${name} is gone`;
+      if (now[i].file === null) return "files cannot be told apart on this system";
       if (!stamp || now[i].file !== stamp.file) return `${name} is another file now`;
       if (kind === "there" && (stamp.state === null || now[i].state !== stamp.state)) return `${name} changed since`;
     }

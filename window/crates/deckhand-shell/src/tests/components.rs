@@ -243,7 +243,8 @@ fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
     const AREA: &str = "ui.Stack.new().size_full().child(ui.DropArea.new('area').h(100).on_outside((folders, files, cx) => { this.said = `${folders.map((one) => one.slice(-3))} ${files.map((one) => one.slice(-6))}`; cx.notify(); })).child(text(`said ${this.said}.`))";
     let (mut rig, gpu) = drawn(&panel(INIT, AREA));
     assert_eq!((drop_at(&mut rig, 50.), drop_at(&mut rig, 400.)), (0, 1));
-    assert!(rig.tree("page").contains("said /in /a.txt."), "{}", rig.tree("page"));
+    let said = "said /in /a.txt.".replace('/', std::path::MAIN_SEPARATOR_STR);
+    assert!(rig.tree("page").contains(&format!("{said:?}")), "{}", rig.tree("page"));
     drop((rig, gpu));
     // one that would take them twice takes nothing, and says why in its place
     let (mut rig, gpu) = drawn(&panel(INIT, "ui.DropArea.new('area').on_drop(() => {}).on_outside(() => {})"));

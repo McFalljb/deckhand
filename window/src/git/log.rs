@@ -24,8 +24,6 @@ const MESSAGE_MAX: usize = 64 << 10;
 /// So many digits, one of them no letter, are a hash and no word.
 const HASH_MIN: usize = 7;
 
-pub const SECRET: &str = "This file may hold credentials: what is in it is not shown";
-
 pub type Hides<'a> = &'a dyn Fn(&Path) -> bool;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -62,7 +60,7 @@ pub fn log(folder: &Path, asked: &Asked, hides: Hides, stop: &dyn Fn() -> bool) 
     let root = top(folder, stop)?;
     let at = At::new(&root, stop);
     if asked.path.is_some_and(|path| hides(&root.join(path))) {
-        return Err("This file may hold credentials: its history is not shown".into());
+        return Err(super::withheld("its history is not shown"));
     }
     let low = asked.text.trim().to_lowercase();
     let mut found = Vec::new();
@@ -267,7 +265,7 @@ pub fn patch(folder: &Path, hash: &str, path: &str, from: Option<&str>, hides: H
     let root = top(folder, stop)?;
     let at = At::new(&root, stop);
     if [Some(path), from].into_iter().flatten().any(|name| hides(&root.join(name))) {
-        return Err(SECRET.into());
+        return Err(super::withheld("what is in it is not shown"));
     }
     let hash = whole(&at, hash)?;
     let was = from.unwrap_or(path);

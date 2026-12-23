@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui_kit::{App, Context, EntityId, ImageCacheError, RenderImage, SvgRenderer, Task, Window};
 
@@ -168,6 +169,16 @@ struct Entry {
     slot: Slot,
     /// The draw it was last in.
     drawn: u64,
+    /// The file's, right before it was read.
+    stamp: Stamp,
+}
+
+/// Which version of a file is there; None: there is no file.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
 }
 
 /// One document's images.
@@ -239,7 +250,11 @@ impl LocalImages {
     }
 
     fn ask(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.entries.insert(path.to_owned(), Entry { slot: Slot::Waiting, drawn: self.draw });
+        self.entries.insert(path.to_owned(), Entry { slot: Slot::Waiting, drawn: self.draw, stamp: None });
+        self.queue_up(path, cx);
+    }
+
+    fn queue_up(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.queue.push_back(path.to_owned());
         if self.reading.is_none() {
             self.read_next(cx);
@@ -250,18 +265,23 @@ impl LocalImages {
     fn read_next(&mut self, cx: &mut Context<Self>) {
         self.reading = self.queue.pop_front().map(|path| {
             let (places, svg, file) = (self.places.clone(), cx.svg_renderer(), path.clone());
-            let loaded = cx.background_executor().spawn(async move { load(&file, &places, &svg) });
+            let loaded = cx.background_executor().spawn(async move { (stamp(&file), load(&file, &places, &svg)) });
             cx.spawn(async move |this, cx| {
-                let loaded = loaded.await;
+                let (stamp, loaded) = loaded.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.took(path, loaded, cx);
+                    this.took(path, stamp, loaded, cx);
                     this.read_next(cx);
                 });
             })
         });
     }
 
-    fn took(&mut self, path: PathBuf, loaded: Result<Arc<RenderImage>, String>, cx: &mut Context<Self>) {
+    fn took(&mut self, path: PathBuf, stamp: Stamp, loaded: Result<Arc<RenderImage>, String>, cx: &mut Context<Self>) {
+        // (it may be gone by now, and the version before this one was there until now)
+        let Some(entry) = self.entries.get_mut(&path) else { return };
+        entry.stamp = stamp;
+        let before = std::mem::replace(&mut entry.slot, Slot::Waiting);
+        self.let_go(before, cx);
         let slot = match loaded {
             Err(why) => Slot::Failed(ImageCacheError::Asset(why.into())),
             Ok(image) if self.make_room(size_of(&image), cx) => {
@@ -277,6 +297,24 @@ impl LocalImages {
         if let Some(view) = self.view {
             App::notify(cx, view);
         }
+        cx.notify();
+    }
+
+    /// The files it has asked for.
+    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.entries.keys()
+    }
+
+    /// Some of the files may be others by now: those that are, are read again.
+    pub fn files_changed(&mut self, cx: &mut Context<Self>) {
+        // (one that is being read right now may be half the old one: it is read once more)
+        let read: Vec<_> = self.entries.iter().filter(|(path, _)| !self.queue.contains(path)).map(|(path, e)| (path.clone(), e.stamp)).collect();
+        let changed = cx.background_executor().spawn(async move { read.into_iter().filter(|(path, was)| stamp(path) != *was).map(|(path, _)| path).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| {
+            let changed = changed.await;
+            let _ = this.update(cx, |this, cx| changed.iter().for_each(|path| this.queue_up(path, cx)));
+        })
+        .detach();
     }
 
     /// Lets go of the images longest off the screen until `need` more bytes fit.
@@ -291,11 +329,15 @@ impl LocalImages {
 
     fn forget(&mut self, path: &Path, cx: &mut App) {
         if let Some(entry) = self.entries.remove(path) {
-            if let Slot::Shown(image) = &entry.slot {
-                self.held -= size_of(image);
-            }
-            release(entry.slot, cx);
+            self.let_go(entry.slot, cx);
         }
+    }
+
+    fn let_go(&mut self, slot: Slot, cx: &mut App) {
+        if let Slot::Shown(image) = &slot {
+            self.held -= size_of(image);
+        }
+        release(slot, cx);
     }
 
     /// The document changed: images it may not name any more go, and those that failed are tried

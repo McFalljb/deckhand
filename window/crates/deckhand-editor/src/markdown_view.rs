@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use deckhand_kit::code::same_text;
-use deckhand_kit::{ControlSize, IconButton, RunAction};
+use deckhand_kit::{ControlSize, IconButton, action};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::editor_host::parse_markdown;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -48,6 +48,9 @@ pub enum MarkdownEvent {
     /// markdown_follow says what it is and opens it.
     LinkClicked(SharedString),
     ModeChanged(MarkdownMode),
+    /// Its buttons: this file, in a pane that has not the focus too.
+    Edit,
+    Reveal,
 }
 
 pub struct MarkdownView {
@@ -240,12 +243,19 @@ impl MarkdownView {
         let title = self.source.update(cx, |source, cx| source.title(caret, cx).into_any_element());
         // (the caret, the lines and what is found are the source's)
         let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.bar_tools(cx).into_any_element()));
-        let tool = |id: &'static str, icon: IconName, does: &'static str| {
-            let run = RunAction::new(does).expect("an action of the window");
-            IconButton::new(id, icon, run.spec().label).size(ControlSize::Sm).on_click(move |_, window, cx| window.dispatch_action(Box::new(run.clone()), cx))
+        // (not the window's actions themselves: those are about the tab the core has the focus on, which a click
+        // in another pane changes only later)
+        let tool = |id: &'static str, icon: IconName, like: &str, does: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
+            let label = action(like).expect("an action of the window").label;
+            IconButton::new(id, icon, label).size(ControlSize::Sm).on_click(cx.listener(move |this, _, window, cx| does(this, window, cx)))
         };
-        let page = (self.mode == MarkdownMode::Preview)
-            .then(|| [tool("markdown-find", IconName::Search, "find_in_file"), tool("markdown-edit", IconName::Pencil, "markdown_edit"), tool("markdown-reveal", IconName::FolderOpen, "reveal_file")]);
+        let page = (self.mode == MarkdownMode::Preview).then(|| {
+            [
+                tool("markdown-find", IconName::Search, "find_in_file", Self::find, cx),
+                tool("markdown-edit", IconName::Pencil, "markdown_edit", |_, _, cx| cx.emit(MarkdownEvent::Edit), cx),
+                tool("markdown-reveal", IconName::FolderOpen, "reveal_file", |_, _, cx| cx.emit(MarkdownEvent::Reveal), cx),
+            ]
+        });
         bar(cx).children(modes).child(title).children(tools).children(page.into_iter().flatten())
     }
 }
@@ -431,7 +441,8 @@ mod tests {
 
     #[test]
     fn only_local_images_are_read() {
-        let at = |url: &str| image_path(Path::new("/p/docs/a.md"), url).map(|p| p.to_string_lossy().into_owned());
+        // (`\` between folders is Windows' own)
+        let at = |url: &str| image_path(Path::new("/p/docs/a.md"), url).map(|p| if cfg!(windows) { p.to_string_lossy().replace('\\', "/") } else { p.to_string_lossy().into_owned() });
         assert_eq!(at("img/x%20y%23.png?raw=1#f").as_deref(), Some("/p/docs/img/x y#.png"));
         assert_eq!(at("/abs/x.JPG").as_deref(), Some("/abs/x.JPG"));
         for refused in

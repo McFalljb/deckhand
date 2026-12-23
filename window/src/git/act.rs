@@ -100,10 +100,10 @@ struct Request {
 fn own(root: &Path, paths: Vec<String>) -> Vec<String> {
     let within = |path: &str| {
         let path = Path::new(path);
-        let path = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+        let path = super::real(path.parent()?)?.join(path.file_name()?);
         let inside = path.strip_prefix(root).ok()?;
         let mut above = inside.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
-        (!above.any(|folder| root.join(folder).join(".git").exists())).then(|| inside.to_string_lossy().into_owned())
+        (!above.any(|folder| root.join(folder).join(".git").exists())).then(|| super::slashed(inside))
     };
     let mut seen = HashSet::new(); // (one file may be told of by two names)
     paths.iter().filter_map(|path| within(path)).filter(|path| seen.insert(path.clone())).collect()
@@ -176,7 +176,9 @@ impl Acts {
                     return Ok(());
                 }
                 let (paths, root) = (cx.update(|cx| unsaved(cx)), root.clone());
-                let files = background.spawn(async move { own(&root, paths) }).await;
+                // (elsewhere git may name the checkout otherwise, as on a network drive: no file would seem to be in it)
+                let files = background.spawn(async move { (cfg!(unix) || super::real(&root).as_ref() == Some(&root)).then(|| own(&root, paths)) }).await;
+                let files = files.ok_or_else(|| Trouble::new("failed", "Whether files here have text that is not saved cannot be told: use a terminal"))?;
                 if files.is_empty() { Ok(()) } else { Err(Trouble { files, ..Trouble::new("unsaved", "These files have text that is not saved") }) }
             };
             let done = async {

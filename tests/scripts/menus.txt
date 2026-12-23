@@ -123,7 +123,7 @@ eventually
 assert_no_node overlay-0/*
 eventually
 assert_node sessions/"Alpha One*" Alpha One|1
-# Cancel keeps the name
+# Cancel asks about what was typed, and keeps the name
 rclicknode more-group-project-$project
 eventually
 assert_focused overlay-0/*
@@ -134,6 +134,9 @@ assert_drawn Project name
 type Never this
 clicknode overlay-0/"Cancel"
 # (what was typed is asked about first)
+eventually
+assert_drawn Discard changes?
+clicknode discard-confirm
 eventually
 assert_drawn Discard changes?
 clicknode discard-confirm

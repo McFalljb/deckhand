@@ -393,7 +393,6 @@ fn a_press_is_refused_when_what_it_was_about_is_another() {
 }
 
 // To look at what is in the way takes as long as the repository is large.
-#[cfg(unix)]
 #[test]
 fn what_is_another_by_the_end_of_the_checks_is_not_changed() {
     for how in [How::Forward, How::Merge, How::Rebase] {
@@ -409,7 +408,12 @@ fn what_is_another_by_the_end_of_the_checks_is_not_changed() {
         assert!(refused.kind == "moved" && refused.why.contains("is on beside now"), "{how:?}: {refused:?}");
         assert_eq!(two.of("refs/heads/beside").commit, now.seen.at.unwrap());
     }
-    // git asks the user's own program how these are merged, while it only looks
+}
+
+// git asks the user's own program how files are merged, while it only looks.
+#[cfg(unix)] // (the program is a shell script)
+#[test]
+fn what_is_another_once_the_merge_was_looked_at_is_not_changed() {
     let two = Two::new();
     two.mine_commits(".gitattributes", "a.txt merge=slow\n");
     two.they_push("a.txt", "theirs\n");
@@ -599,7 +603,7 @@ fn a_switch_leaves_the_files_of_a_submodule_alone() {
     let (two, inner) = (Two::new(), Repo::new());
     inner.write("x", "1\n");
     inner.commit();
-    two.mine.git(&["-c", "protocol.file.allow=always", "submodule", "-q", "add", inner.path("").to_str().unwrap(), "sub"]);
+    two.mine.git(&["-c", "protocol.file.allow=always", "submodule", "-q", "add", root_of(&inner).to_str().unwrap(), "sub"]);
     two.mine.commit();
     two.mine.git(&["branch", "old"]);
     let sub = two.mine.path("sub");
@@ -617,7 +621,7 @@ fn branches_are_listed_and_only_a_merged_one_goes() {
     let two = Two::new();
     let root = two.root();
     let tree = tempfile::tempdir().unwrap();
-    let away = tree.path().canonicalize().unwrap().join("away");
+    let away = super::super::real(tree.path()).unwrap().join("away");
     two.mine.git(&["worktree", "add", "-q", "-b", "away", away.to_str().unwrap()]);
     two.mine.git(&["branch", "merged"]);
     create(&two.state(), "open", None, false).unwrap();
@@ -627,7 +631,7 @@ fn branches_are_listed_and_only_a_merged_one_goes() {
     let of = |name: &str| listed.iter().find(|one| one.name == name).unwrap();
     assert_eq!(listed.iter().map(|one| &*one.name).collect::<BTreeSet<_>>(), ["main", "away", "merged", "open", "origin/main"].into());
     assert_eq!((of("main").here, of("main").upstream.as_deref(), of("origin/main").remote.as_deref()), (true, Some("refs/remotes/origin/main"), Some("origin")));
-    assert_eq!((of("away").tree.as_deref(), of("open").tree.as_deref()), (away.to_str(), None));
+    assert_eq!((of("away").tree.as_deref(), of("open").tree.as_deref()), (Some(&*super::super::slashed(&away)), None));
     assert_eq!((of("merged").merged, of("open").merged, &*of("open").subject), (true, false, "a commit"));
     let press = |name: &str| Named { full: of(name).full.clone(), commit: of(name).commit.clone() };
     assert_eq!(kind(switch(&two.state(), &press("away"))), "failed", "it is checked out there");

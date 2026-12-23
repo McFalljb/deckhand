@@ -604,7 +604,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "new_browser_tab" => Some(json!({ "type": "browser_open", "session": session?, "url": "" })),
         "browser_back" | "browser_forward" | "browser_reload" | "browser_external" | "browser_agent_stop" => Some(json!({ "type": id, "tab_id": of_kind("browser")? })),
         "browser_zoom_in" | "browser_zoom_out" | "browser_zoom_reset" => Some(json!({ "type": "browser_zoom", "tab_id": of_kind("browser")?, "step": id.trim_start_matches("browser_zoom_") })),
-        "browser_devtools" => Some(json!({ "type": "browser_devtools", "tab_id": of_kind("browser")?, "x": -1, "y": -1 })),
+        "browser_devtools" => Some(json!({ "type": "browser_devtools", "tab_id": of_kind("browser")? })),
         "browser_agent_takeover" => Some(json!({ "type": "browser_agent_take_over", "tab_id": of_kind("browser")?, "on": true })),
         "browser_agent_handback" => Some(json!({ "type": "browser_agent_take_over", "tab_id": of_kind("browser")?, "on": false })),
         "browser_open_popup" => Some(json!({ "type": "browser_popup", "tab_id": of_kind("browser")?, "open": true })),
@@ -661,7 +661,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "move_tab_left" | "move_tab_right" | "move_tab_up" | "move_tab_down" => {
             let (tab, direction) = (tab()?, id.trim_start_matches("move_tab_"));
             Some(match Panes::of(now, tab.pane())?.beside(direction) {
-                Some(pane) => json!({ "type": "move_tab", "tab_id": tab.id, "pane": pane, "index": -1 }),
+                Some(pane) => json!({ "type": "move_tab", "tab_id": tab.id, "pane": pane }), // (after its last tab)
                 // as a new pane there, when it is not alone in its own
                 None if tab.strip().len() > 1 => json!({ "type": "split_pane", "pane": tab.pane(), "direction": direction, "tab_id": tab.id }),
                 None => return None,
@@ -889,8 +889,9 @@ mod tests {
             // the schema is not the core's own word on these (New_Claude_Tab, Markdown_Open)
             let off = |arg: &str| [("new_claude_tab", "harness"), ("markdown_open", "path")].iter().any(|(kind, own)| command["type"] == *kind && arg == *own);
             let args: Vec<&str> = one["args"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-            for (name, _) in command.as_object().unwrap().iter().filter(|(name, _)| *name != "type") {
+            for (name, value) in command.as_object().unwrap().iter().filter(|(name, _)| *name != "type") {
                 assert!(args.contains(&name.as_str()) || off(name), "{command}: it takes {args:?}");
+                assert!(value.as_i64().is_none_or(|n| n >= 0), "{command}: the core refuses a number below 0");
             }
             for need in one["args"].as_array().unwrap().iter().filter(|a| a["required"] == true).map(|a| a["name"].as_str().unwrap()) {
                 assert!(command.get(need).is_some() || off(need), "{command}: without {need}");
@@ -983,7 +984,7 @@ mod tests {
             ("recent_session", json!({ "type": "focus_session", "session": 2 })),
             ("close_tab", json!({ "type": "close_tab", "tab_id": 11 })),
             ("toggle_left", json!({ "type": "set_layout", "left_open": false })),
-            ("move_tab_right", json!({ "type": "move_tab", "tab_id": 11, "pane": 7, "index": -1 })),
+            ("move_tab_right", json!({ "type": "move_tab", "tab_id": 11, "pane": 7 })),
             ("keep_sessions", json!({ "type": "set_keep_sessions", "on": false })),
             ("codex_full_access", json!({ "type": "set_claude_default_flags", "harness": "codex", "skip_permissions": false })),
             ("dim_panes", json!({ "type": "set_dim_panes", "on": true })),

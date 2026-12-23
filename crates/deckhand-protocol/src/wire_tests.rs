@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use crate::{
     command::{Command, CommandArgs, CommandName, EachCommand, each_command},
     error::ErrorCode,
+    frame::{BadFrame, Frame},
+    hello::{FirstMessage, read_hello},
     id::{HasIds, MachineId, addressed_to, told_by},
     json,
-    limits::CORE_JSON,
+    limits::{CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, HELLO_BYTES_MAX},
     message::{ClientMessage, CoreMessage, Final, read_client, read_core, write},
     sample::{Sample, Source},
 };
@@ -141,6 +143,27 @@ fn a_bad_message_is_told_what_is_wrong() {
     assert_eq!(bad(b"{\"type\":\"state.subscribe\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"{\"type\":\"command\",\"type\":\"ping\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"not json").1, ErrorCode::BadMessage);
+}
+
+/// Each at its exact value, and one past it.
+#[test]
+fn the_limits_are_where_they_say() {
+    let nested = |depth: u32| format!("{{\"type\":\"ping\",\"n\":{}{}}}", "[".repeat(depth as usize - 1), "]".repeat(depth as usize - 1));
+    let keys = |count: u32| format!("{{\"type\":\"ping\",{}}}", (1..count).map(|i| format!("\"{i}\":0")).collect::<Vec<_>>().join(","));
+    let says = |text: String, words: &str| bad(text.as_bytes()).2.contains(words);
+    assert!(!says(nested(CLIENT_JSON.depth), "nested too deeply") && says(nested(CLIENT_JSON.depth + 1), "nested too deeply"));
+    assert!(!says(keys(CLIENT_JSON.keys), "too many keys") && says(keys(CLIENT_JSON.keys + 1), "too many keys"));
+
+    let header = |length: u32| [&[0, 0, 0, 0, 7][..], &length.to_le_bytes()].concat();
+    assert_eq!(Frame::split(&header(FRAME_BYTES_MAX), FRAME_BYTES_MAX), Ok(None), "it waits for the rest");
+    assert_eq!(Frame::split(&header(FRAME_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
+
+    let hello = |length: u32| {
+        let start = r#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"app","token":"t"}}"#;
+        read_hello(format!("{start}{}", " ".repeat(length as usize - start.len())).as_bytes())
+    };
+    assert!(matches!(hello(HELLO_BYTES_MAX), FirstMessage::Hello { .. }));
+    assert!(matches!(hello(HELLO_BYTES_MAX + 1), FirstMessage::Refuse(refused) if refused.refusal.code() == ErrorCode::TooLarge));
 }
 
 #[test]

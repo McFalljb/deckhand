@@ -380,6 +380,10 @@ pub struct DeckhandApp {
     /// what a mod asks the user, and the request that was answered here
     mod_prompt: Option<ModPrompt>,
     replied: u64,
+    /// the session holder from another build that the core asks about, and the one that was answered here
+    /// (their pids): each is asked about once
+    other_holder: Option<CoreQuestion>,
+    holder_answered: i64,
     system_light: bool,
     /// the menu bar is this window's
     menus: bool,
@@ -545,6 +549,8 @@ impl DeckhandApp {
                 wanted: HashSet::new(),
                 mod_prompt: None,
                 replied: 0,
+                other_holder: None,
+                holder_answered: 0,
                 system_light: is_light(window),
                 menus: false,
                 files: ProjectFiles::default(),
@@ -1172,6 +1178,7 @@ impl DeckhandApp {
             let waiting = waiting.filter(|m| this.reviewed.get(&m.id) != Some(&m.hash) && !this.wanted.contains(&m.id));
             let reviews: Vec<ModReview> = waiting.chain(wanted).collect();
             let mod_prompt = this.mod_prompt.clone().filter(|p| p.request_id != this.replied);
+            let other_holder = this.other_holder.clone();
             let asked = std::mem::replace(&mut this.reviewing, reviews.iter().map(|m| m.id.clone()).collect());
             layer.update(cx, |layer, cx| {
                 for id in asked.difference(&this.reviewing) {
@@ -1182,6 +1189,10 @@ impl DeckhandApp {
                     layer.open(Prompt::ModReview(review), window, cx);
                 }
                 layer.sync_mod_prompt(mod_prompt, window, cx);
+                match other_holder {
+                    Some(question) => layer.open(Prompt::Core(question), window, cx),
+                    None => layer.dismiss(&Prompt::Core(CoreQuestion::OtherHolder { pid: 0, sessions: 0 }).key(), window, cx),
+                }
             });
         });
     }
@@ -1299,13 +1310,16 @@ impl DeckhandApp {
     }
 
     fn answered_of_core(&mut self, question: &CoreQuestion, choice: Choice, cx: &mut Context<Self>) {
+        if let CoreQuestion::OtherHolder { pid, .. } = question {
+            (self.other_holder, self.holder_answered) = (None, *pid);
+        }
         #[cfg(unix)]
         if choice == Choice::Approve {
             match *question {
                 CoreQuestion::KeepsStopping { .. } => self.dial_again(DialHow::Previous, cx),
                 CoreQuestion::Newer => self.dial_again(DialHow::HandOver, cx),
                 CoreQuestion::Renamed { pid, start } => self.dial_again(DialHow::Restart { pid, start }, cx),
-                CoreQuestion::GoBack => {} // the core's to do
+                CoreQuestion::GoBack | CoreQuestion::OtherHolder { .. } => {} // the core's to do
             }
         }
         #[cfg(not(unix))]
@@ -1465,6 +1479,7 @@ impl DeckhandApp {
             }
         }
         self.host.link_lost();
+        self.other_holder = None;
         (self.mod_prompt, self.replied) = (None, 0); // (another core counts its requests from the start)
         self.shell.read(cx).link_lost();
         if let Some(surfaces) = &self.surfaces {
@@ -1657,6 +1672,7 @@ impl DeckhandApp {
         #[serde(default)]
         struct Confirmations {
             pending_confirmations: Vec<Value>,
+            holder_ask: Value,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -1680,7 +1696,10 @@ impl DeckhandApp {
             return;
         }
         if let Some(confirmations) = confirmations {
-            self.parked = confirmations.unwrap_or_default().pending_confirmations;
+            let Confirmations { pending_confirmations, holder_ask } = confirmations.unwrap_or_default();
+            let pid = holder_ask["pid"].as_i64().filter(|pid| *pid != 0 && *pid != self.holder_answered);
+            self.other_holder = pid.map(|pid| CoreQuestion::OtherHolder { pid, sessions: holder_ask["sessions"].as_i64().unwrap_or(0) });
+            self.parked = pending_confirmations;
             let ids: HashSet<u64> = self.parked.iter().filter_map(|c| c["id"].as_u64()).collect();
             self.askers.retain(|id, _| ids.contains(id));
             // no script waits for a result: none of these is a script's, whoever asks the same later
@@ -3229,6 +3248,43 @@ mod link_tests {
             let toasts = cx.update_window(handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap();
             assert_eq!(toasts, usize::from(replaced));
         }
+    }
+
+    // One question for each holder there is, whatever else the core says; and only the user's answer stops it.
+    #[test]
+    fn a_holder_from_another_build_is_asked_about_once() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let ask = |kind: &str, pid: i64| {
+            let sections = json!({ "confirmations": { "pending_confirmations": [], "holder_ask": { "pid": pid, "sessions": 2 } } });
+            json!({ "type": kind, (if kind == "state.full" { "state" } else { "sections" }): sections }).to_string()
+        };
+        let asked = Some(Prompt::Core(CoreQuestion::OtherHolder { pid: 0, sessions: 0 }).key());
+        let mut link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let hears = |cx: &mut HeadlessAppContext, message: String| {
+            hear(cx, &view, &[&message]);
+            draw(cx, handle);
+            prompt(cx, &view)
+        };
+        assert_eq!(hears(&mut cx, ask("state.full", 0)), None);
+        assert_eq!(hears(&mut cx, ask("state.delta", 41)), asked);
+        assert!(commands(&link.sent()).is_empty());
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "holder_replace", "stop": false })]);
+        assert_eq!(hears(&mut cx, ask("state.delta", 41)), None, "it was answered");
+
+        // it is there to ask about only while the core asks
+        assert_eq!(hears(&mut cx, ask("state.delta", 42)), asked);
+        assert_eq!(hears(&mut cx, ask("state.delta", 0)), None);
+        assert_eq!(hears(&mut cx, ask("state.delta", 42)), asked);
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        draw(&mut cx, handle);
+        assert_eq!(prompt(&cx, &view), None);
+        link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        assert_eq!(hears(&mut cx, ask("state.full", 42)), asked, "nobody answered");
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "holder_replace", "stop": true })]);
     }
 
     // Another viewer took the core, or it went for good: the socket and its threads go with the last

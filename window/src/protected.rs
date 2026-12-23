@@ -272,7 +272,7 @@ pub struct QuitNotice {
     pub sessions_run_on: bool,
 }
 
-/// What Deckhand asks about its own background core.
+/// What Deckhand asks about its own background core, or the session holder.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CoreQuestion {
     /// The core stopped this often in a row, and the one from before the last update is there.
@@ -283,6 +283,8 @@ pub enum CoreQuestion {
     Newer,
     /// The core of an earlier version does not accept this app by its new identifier.
     Renamed { pid: i32, start: i64 },
+    /// A session holder from another build runs, with this many sessions.
+    OtherHolder { pid: i64, sessions: i64 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -339,6 +341,7 @@ impl Prompt {
             Self::Core(CoreQuestion::KeepsStopping { .. } | CoreQuestion::GoBack) => "Use the previous background core?".into(),
             Self::Core(CoreQuestion::Newer) => "Use this older app's background core?".into(),
             Self::Core(CoreQuestion::Renamed { .. }) => "Restart Deckhand's background core?".into(),
+            Self::Core(CoreQuestion::OtherHolder { .. }) => "Stop the other session holder?".into(),
         }
     }
 
@@ -390,6 +393,7 @@ impl Prompt {
                 CoreQuestion::KeepsStopping { .. } | CoreQuestion::GoBack => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Use Previous Core")],
                 CoreQuestion::Newer => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Use This App's Core")],
                 CoreQuestion::Renamed { .. } => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Restart Background Core")],
+                CoreQuestion::OtherHolder { .. } => vec![(Choice::Cancel, "Keep It Running"), (Choice::Approve, "Stop It and Start a New One")],
             },
         }
     }
@@ -502,6 +506,7 @@ impl Answer {
                 Some(reply)
             }
             (Prompt::Quit(_), Choice::StopAll) => Some(json!({"type": "quit", "stop_sessions": true})),
+            (Prompt::Core(CoreQuestion::OtherHolder { .. }), choice) => Some(json!({"type": "holder_replace", "stop": choice == Choice::Approve})),
             (Prompt::Core(CoreQuestion::GoBack), Choice::Approve) => Some(json!({"type": "core_handover", "to": "previous"})),
             _ => None,
         }
@@ -1239,7 +1244,7 @@ impl Render for ProtectedOverlay {
             let (selected, hovered, pressed) =
                 (if asked.is_some() { choice == Choice::Approve } else { i == layer_state.selected }, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
             // (the sessions run on, whichever core has them)
-            let keeps_all = matches!(prompt, Prompt::Core(_));
+            let keeps_all = matches!(prompt, Prompt::Core(q) if !matches!(q, CoreQuestion::OtherHolder { .. }));
             let danger = choice != Choice::Cancel && asked.is_none() && !keeps_all;
             let s = &palette.status;
             let (rest, over, down, ink) = if danger {
@@ -1552,6 +1557,9 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
             CoreQuestion::Renamed { .. } => column
                 .child("Deckhand's app identifier changed in this version, and the background core of the earlier version does not accept this window.")
                 .child("It stops cleanly: sessions in the session holder keep running, running jobs stop. This version's core then starts and picks them up."),
+            CoreQuestion::OtherHolder { sessions, .. } => column
+                .child(format!("A session holder from another build of Deckhand is running, with {}. Stopping it ends them.", count(*sessions, "session")))
+                .child("If you keep it, they run on there. Deckhand then runs without a session holder: tabs you open now stop when Deckhand quits."),
         },
     }
 }

@@ -24,6 +24,7 @@ export class Prompt {
     this.field = InputState.new("");
     this.field.on("change", (_, cx) => {
       this.problem = "";
+      this.edited();
       cx.notify();
     });
     /** @type {Question | null} */
@@ -32,10 +33,16 @@ export class Prompt {
     this.sending = false;
   }
 
+  /** What is typed is asked about before it is lost. */
+  edited() {
+    this.modal.set_dirty(this.field.value() !== (this.question?.value ?? ""));
+  }
+
   open(cx, /** @type {Question} */ question) {
     Object.assign(this, { question, problem: "", sending: false });
     this.field.set_value(question.value ?? "");
     this.modal.open();
+    this.edited(); // (it was open already)
     this.field.focus();
     cx.notify();
   }
@@ -65,6 +72,7 @@ export class Prompt {
   /** A folder that was chosen is all there is to say: it is used at once, and stays in the field if it is refused. */
   chosen(cx, path) {
     this.field.set_value(path);
+    this.edited();
     this.submit(cx, path);
   }
 

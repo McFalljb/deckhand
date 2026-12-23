@@ -1,5 +1,5 @@
 //! app_screenshot's files: `<data>/apps/shots/<tab>-<n>.png`, the last few of a tab, none older
-//! than a day (an agent reads its file right after the reply).
+//! than a day (an agent reads its file right after the reply). And the picture a comment on a box carries.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,8 @@ use image::ImageEncoder as _;
 /// Screenshots kept per tab.
 const KEPT: u64 = 32;
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longer side of a comment's picture (COMMENT_CROP_SIDE, src/core/comments.odin).
+const CROP_SIDE: u32 = 1024;
 
 pub fn dir(data: &Path) -> PathBuf {
     data.join("apps").join("shots")
@@ -95,6 +97,39 @@ pub fn write(dir: &Path, tab_id: u64, n: u64, mut pixels: Vec<u8>, (width, heigh
         let _ = std::fs::remove_file(file(dir, tab_id, old));
     }
     Ok((path, png.len()))
+}
+
+/// A comment's picture, from BGRA rows. The core takes only this name, from this folder, and has the file
+/// from then on. (`a`: the crops of web pages are numbered by themselves, in the same process.)
+pub fn write_crop(data: &Path, n: u64, mut pixels: Vec<u8>, (width, height): (u32, u32)) -> io::Result<PathBuf> {
+    for px in pixels.as_chunks_mut::<4>().0 {
+        *px = [px[2], px[1], px[0], 255];
+    }
+    let mut picture = image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| io::Error::other("a frame of another size"))?;
+    let long = width.max(height);
+    if long > CROP_SIDE {
+        let scaled = |v: u32| (u64::from(v) * u64::from(CROP_SIDE) / u64::from(long)).max(1) as u32;
+        picture = image::imageops::thumbnail(&picture, scaled(width), scaled(height));
+    }
+    let dir = data.join("comments");
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir)?;
+    let path = dir.join(format!("c-{}-a{n}.png", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut png = io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).map_err(io::Error::other)?;
+    let written = options.open(&path).and_then(|mut f| f.write_all(png.get_ref()));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
 }
 
 /// Removes the screenshots nobody will read any more.

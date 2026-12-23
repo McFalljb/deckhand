@@ -1,6 +1,9 @@
 //! A terminal view in a real (headless) window: GPUI's layout, text and Metal renderer.
 #![cfg(target_os = "macos")]
 
+#[path = "../../tests/time_budget.rs"]
+mod time_budget;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +24,7 @@ use gpui_kit::{
 };
 use gpui_platform_apple::AppleTextSystem;
 
-/// One GPU, and a perf gate that wants it alone.
+/// One GPU, and a time budget that wants it alone.
 static ONE: Mutex<()> = Mutex::new(());
 const PAD: f32 = 10.0;
 
@@ -1101,16 +1104,8 @@ fn the_grid_follows_the_pane() {
 
 // ---- speed ----
 
-/// What this thread has computed: a frame's own cost, whatever else the machine is doing.
-fn cpu_time() -> Duration {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid clock and a place for its time.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
-    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-}
-
 /// Output that scrolls a full 120 by 40 grid of coloured text on coloured backgrounds, a frame at a time: parsing it, laying
-/// it out and painting it, all on one thread. The gate is on the 99th percentile of its time there,
+/// it out and painting it, all on one thread. The budget is for the 99th percentile of its time there,
 /// in the best of a few rounds: other work on the machine slows a round, a slower terminal all of them.
 #[test]
 fn scrolling_output_stays_within_a_frame() {
@@ -1142,28 +1137,38 @@ fn scrolling_output_stays_within_a_frame() {
     let mut d = Desk::new(120, 40, start.as_bytes());
     let mut next = 1000; // never a line twice, in any round
     let mut round = |lines: usize, frames: usize| {
-        let prepared = d.with(|v, _, _| v.stats().prepared);
         let (mut times, mut clock) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
         for f in 0..frames + 20 {
             let bytes: String = (next..next + lines).map(line).collect();
             next += lines;
+            let shaped = d.with(|v, _, _| v.stats().prepared);
             let view = d.view.clone();
             let took =
                 d.cx.update_window(d.window.into(), |_, window, cx| {
-                    let (start, cpu) = (Instant::now(), cpu_time());
+                    let (start, cpu) = (Instant::now(), time_budget::ran());
                     view.update(cx, |v, cx| v.on_frame(&Frame { channel: 3, kind: Kind::Data as u8, payload: bytes.as_bytes() }, cx));
                     window.draw(cx).clear(cx);
-                    (cpu_time() - cpu, start.elapsed())
+                    (time_budget::ran() - cpu, start.elapsed())
                 })
                 .unwrap();
             d.cx.run_until_parked();
+            // what the terminal left for the next frame, as it does when this one took long (on a busy machine):
+            // drawn before there is more, or lines go by that nobody sees
+            let read = |d: &Desk| d.sent.borrow().iter().filter(|o| o.kind == Kind::Credit).map(|o| u32::from_le_bytes(o.payload[..].try_into().unwrap())).sum::<u32>();
+            while read(&d) < bytes.len() as u32 {
+                let before = read(&d);
+                d.with(|_, _, cx| cx.notify()); // (the next frame's)
+                d.draw();
+                assert!(read(&d) > before, "a frame reads some of it");
+            }
+            d.sent.borrow_mut().clear();
+            let shaped = d.with(|v, _, _| v.stats().prepared) - shaped;
+            assert!(shaped >= lines as u64, "every new line is shaped: {shaped}");
             if f >= 20 {
                 times.push(took.0); // the first frames fill the caches
                 clock.push(took.1);
             }
         }
-        let prepared = d.with(|v, _, _| v.stats().prepared) - prepared;
-        assert!(prepared >= (lines * (frames + 20)) as u64, "every new line was shaped: {prepared}");
         let p99 = |v: &mut Vec<Duration>| {
             v.sort();
             v[v.len() * 99 / 100]
@@ -1190,6 +1195,6 @@ fn scrolling_output_stays_within_a_frame() {
     println!(
         "120x40, {build}: a line a frame p50 {line_p50:?} p99 {line_p99:?} (p99 by the clock {line_wall:?}); a whole screen a frame p50 {page_p50:?} p99 {page_p99:?} (p99 by the clock {page_wall:?})"
     );
-    assert!(line_p99 < limit, "a line a frame: p99 {line_p99:?}");
-    assert!(page_p99 < page_limit, "a whole screen a frame: p99 {page_p99:?}");
+    time_budget::expect("a line a frame, p99", line_p99, limit, time_budget::USER);
+    time_budget::expect("a whole screen a frame, p99", page_p99, page_limit, time_budget::USER);
 }

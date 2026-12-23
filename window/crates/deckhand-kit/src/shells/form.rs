@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::{
     area::header_bar,
-    overlay::{CONTEXT, CommitOutcome, DismissOverlay, OverlayId, Overlays},
+    overlay::{CONTEXT, CommitOutcome, DismissOverlay, EscapeOutcome, OverlayId, Overlays},
     primitives::{Button, ButtonVariant, ControlSize, IconButton, ScrollArea, read},
     theme::KitThemeExt as _,
 };
@@ -60,7 +60,9 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
         })
         .key_context(CONTEXT)
         .on_action(move |_: &DismissOverlay, window, cx| {
-            dismiss.update(cx, |overlays, cx| overlays.escape(window, cx));
+            if let EscapeOutcome::Held(_) = dismiss.update(cx, |overlays, cx| overlays.escape(window, cx)) {
+                cx.propagate(); // a terminal in it takes the key
+            }
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             outside.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
@@ -187,6 +189,7 @@ pub struct FormLayer<P: FormPlacement> {
     width: Pixels,
     height: Option<Pixels>,
     frameless: bool,
+    held: bool,
     placement: PhantomData<P>,
 }
 
@@ -206,6 +209,7 @@ impl<P: FormPlacement> FormLayer<P> {
             width: px(P::WIDTH),
             height: None,
             frameless: false,
+            held: false,
             placement: PhantomData,
         }
     }
@@ -263,6 +267,13 @@ impl<P: FormPlacement> FormLayer<P> {
         self.frameless = frameless;
         self
     }
+
+    /// The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is
+    /// then for what has the keyboard, such as a terminal.
+    pub fn held(mut self, held: bool) -> Self {
+        self.held = held;
+        self
+    }
 }
 
 impl<P: FormPlacement> ParentElement for FormLayer<P> {
@@ -274,6 +285,7 @@ impl<P: FormPlacement> ParentElement for FormLayer<P> {
 impl<P: FormPlacement> RenderOnce for FormLayer<P> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
+        self.overlays.update(cx, |overlays, _| overlays.set_held(id, self.held));
         let stack = self.overlays.read(cx).stack();
         let (dirty, blocked) = (stack.is_dirty(id), stack.dirty_child(id).is_some());
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
@@ -322,7 +334,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                         .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(read(self.title.clone())))
                         .when_some(self.description, |this, text| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(read(text)))),
                 )
-                .child(IconButton::new("form-close", IconName::Close, "Close").on_click(leave()));
+                .child(IconButton::new("form-close", IconName::Close, "Close").disabled(self.held).on_click(leave()));
             let body = v_flex().w_full().gap(px(s.lg)).p(px(s.lg)).children(self.body);
             let footer = h_flex()
                 .flex_none()
@@ -333,7 +345,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 .border_color(p.border.subtle.hsla())
                 .children(self.footer)
                 .child(div().flex_1().text_size(px(t.sm)).text_color(p.status.warning.hsla()).child(status))
-                .child(Button::new("form-cancel").label("Cancel").size(ControlSize::Lg).on_click(leave()))
+                .child(Button::new("form-cancel").label("Cancel").size(ControlSize::Lg).disabled(self.held).on_click(leave()))
                 .child(
                     Button::new("form-submit")
                         .label(self.submit_label)

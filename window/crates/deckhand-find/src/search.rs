@@ -540,10 +540,13 @@ fn excerpt(line: &[u8], start: usize, end: usize, before: usize) -> (String, [us
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)] // (as all that reads files here: elsewhere the guard hides every one)
     use crate::files::tests::project;
 
+    #[cfg(unix)]
     type Hits = Vec<(String, u64, usize, String)>;
 
+    #[cfg(unix)]
     fn found(root: &Path, guard: &Guard, query: Query) -> Result<(Hits, bool), String> {
         let mut all = Vec::new();
         let done = search(&Query { root: root.into(), ..query }, guard, &|| false, &mut |found| {
@@ -552,10 +555,12 @@ mod tests {
         Ok((all, done.more))
     }
 
+    #[cfg(unix)]
     fn places(root: &Path, guard: &Guard, query: Query) -> Vec<(String, u64, usize)> {
         found(root, guard, query).unwrap().0.into_iter().map(|(rel, line, column, _)| (rel, line, column)).collect()
     }
 
+    #[cfg(unix)]
     const FILES: [(&str, &str); 7] = [
         ("src/a.rs", "let needle = 1;\r\n\tété Needle needles\n"),
         ("docs/b.md", "a needle\n"),
@@ -566,6 +571,7 @@ mod tests {
         ("bin", "needle\0\n"),
     ];
 
+    #[cfg(unix)]
     #[test]
     fn finds_by_case_word_and_regex_at_its_line_and_column() {
         let (_dir, root, guard) = project(&FILES);
@@ -625,6 +631,7 @@ mod tests {
     }
 
     /// The order of the paths, whichever thread was first; and where it stops, it says so.
+    #[cfg(unix)]
     #[test]
     fn it_tells_in_order_and_stops() {
         let names: Vec<String> = (0..300).map(|i| format!("d{:02}/f{i:03}.txt", i % 7)).collect();

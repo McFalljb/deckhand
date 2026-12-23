@@ -148,8 +148,9 @@ pub struct Acts {
 }
 
 impl Acts {
-    /// `unsaved` names the files with text that is not saved, as they are when it is called.
-    fn start(&self, request: Value, found: Finds, unsaved: impl Fn(&App) -> Vec<String> + 'static, cx: &mut App) {
+    /// `unsaved` names the files with text that is not saved, as they are when it is called. `holds`: whether
+    /// files are being changed, when none may be saved by itself.
+    fn start(&self, request: Value, found: Finds, unsaved: impl Fn(&App) -> Vec<String> + 'static, holds: impl Fn(bool, &mut App) + 'static, cx: &mut App) {
         let refuse = |found: &Finds, trouble: Trouble| say(found, &said(&Err(trouble), None));
         let Request { root, seen, what } = match serde_json::from_value(request) {
             Ok(request) => request,
@@ -169,7 +170,7 @@ impl Acts {
         let running = self.running.clone();
         cx.spawn(async move |cx| {
             let background = cx.background_executor().clone();
-            // (asked again once it is fetched: that may have taken a while)
+            // (asked again right before files change: to fetch may have taken a while)
             let may = async |cx: &mut gpui_kit::AsyncApp| {
                 if !what.changes_files() {
                     return Ok(());
@@ -183,14 +184,22 @@ impl Acts {
                 let (at, saw, does, tells) = (root.clone(), seen.clone(), what.clone(), found.clone());
                 let to = background.spawn(async move { on_network(&repo::still(&at, &saw, false)?, &does, &stop, &tells) }).await?;
                 let fetched = matches!(what, Do::Pull);
-                if fetched {
-                    may(cx).await?;
-                }
                 let (at, does) = (root.clone(), what.clone());
-                if !matches!(what, Do::Fetch | Do::Push) {
-                    background.spawn(async move { here(&repo::still(&at, &seen, fetched)?, &does) }).await?;
+                if what.changes_files() {
+                    cx.update(|cx| holds(true, cx));
                 }
-                Ok(to)
+                let done = async {
+                    may(cx).await?;
+                    if !matches!(what, Do::Fetch | Do::Push) {
+                        background.spawn(async move { here(&repo::still(&at, &seen, fetched)?, &does) }).await?;
+                    }
+                    Ok(to)
+                }
+                .await;
+                if what.changes_files() {
+                    cx.update(|cx| holds(false, cx));
+                }
+                done
             }
             .await;
             running.borrow_mut().remove(&root);
@@ -201,7 +210,9 @@ impl Acts {
     }
 
     pub fn ask(&self, request: Value, found: Finds, surfaces: Option<Entity<Surfaces>>, cx: &mut App) {
-        self.start(request, found, move |cx| surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default(), cx);
+        let held = surfaces.clone();
+        let holds = move |hold, cx: &mut App| held.iter().for_each(|surfaces| surfaces.update(cx, |s, cx| s.hold_saves(hold, cx)));
+        self.start(request, found, move |cx| surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default(), holds, cx);
     }
 }
 
@@ -227,7 +238,7 @@ mod tests {
         request["seen"] = json!(repo::state(Path::new(request["root"].as_str().unwrap()), &|| false).unwrap().seen);
         let (found, finds) = async_channel::unbounded();
         let unsaved: Vec<String> = unsaved.iter().map(|path| path.to_str().unwrap().to_owned()).collect();
-        cx.update(|cx| acts.start(request, found, move |_| unsaved.clone(), cx));
+        cx.update(|cx| acts.start(request, found, move |_| unsaved.clone(), |_, _| (), cx));
         finds
     }
 
@@ -287,15 +298,19 @@ mod tests {
         repo.git(&["push", "-q", "-u", "origin", "HEAD:main"]);
         repo.git(&["reset", "-q", "--hard", "HEAD^"]);
         let (found, finds) = async_channel::unbounded();
-        let asked = std::cell::Cell::new(0);
+        let (asked, held) = (std::cell::Cell::new(0), Rc::new(RefCell::new(Vec::new())));
+        let (holds, at) = (held.clone(), held.clone());
         let typed = move |_: &App| {
             asked.set(asked.get() + 1);
+            // (nothing is saved by itself from before it is asked for the last time)
+            assert_eq!(*at.borrow(), vec![true; asked.get() - 1]);
             if asked.get() == 1 { vec![] } else { vec![file.to_str().unwrap().to_owned()] }
         };
         let acts = Acts::default();
         let seen = repo::state(&root, &|| false).unwrap().seen;
-        cx.update(|cx| acts.start(json!({"do": "pull", "root": root, "seen": seen}), found, typed, cx));
+        cx.update(|cx| acts.start(json!({"do": "pull", "root": root, "seen": seen}), found, typed, move |hold, _| holds.borrow_mut().push(hold), cx));
         let said = end(finds).await;
+        assert_eq!(*held.borrow(), [true, false]);
         assert_eq!((&said["kind"], &said["files"], &said["state"]["behind"]), (&json!("unsaved"), &json!(["a"]), &json!(1)), "{said}");
         assert_eq!(std::fs::read_to_string(repo.path("a")).unwrap(), "1\n");
         assert_eq!(end(ask(&acts, json!({"do": "pull", "root": root}), &[], cx)).await["state"]["behind"], 0);
@@ -320,15 +335,14 @@ mod tests {
         repo.git(&["branch", "-f", "beside", "main"]);
         repo.git(&["update-ref", "refs/remotes/origin/main", "main"]); // as before that push
         // (git has this at the end of what it fetched)
-        let hook = repo.write(".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/remotes && echo 'ref: refs/heads/beside' > .git/HEAD\nexit 0\n");
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        repo.program(".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/remotes && echo 'ref: refs/heads/beside' > .git/HEAD\nexit 0\n");
         let acts = Acts::default();
         let said = end(ask(&acts, json!({"do": "pull", "root": root}), &[], cx)).await;
         assert_eq!((&said["kind"], &said["state"]["branch"], &said["state"]["behind"]), (&json!("moved"), &json!("beside"), &json!(1)), "{said}");
         // and one that is another as it is pressed is not started at all
         let old = json!({"do": "abort", "root": root, "seen": {}});
         let (found, finds) = async_channel::unbounded();
-        cx.update(|cx| acts.start(old, found, |_| vec![], cx));
+        cx.update(|cx| acts.start(old, found, |_| vec![], |_, _| (), cx));
         assert_eq!(end(finds).await["kind"], "moved");
     }
 
@@ -342,8 +356,7 @@ mod tests {
         repo.commit();
         repo.git(&["init", "-q", "--bare", hub.path().to_str().unwrap()]);
         repo.git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
-        let hook = repo.write(".git/hooks/pre-push", "#!/bin/sh\necho 'Writing objects:  50% (1/2)' >&2\necho 'Writing objects:  50% (1/2)' >&2\n");
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        repo.program(".git/hooks/pre-push", "#!/bin/sh\necho 'Writing objects:  50% (1/2)' >&2\necho 'Writing objects:  50% (1/2)' >&2\n");
         let acts = Acts::default();
         // (it starts once this waits for it)
         let pushing = ask(&acts, json!({"do": "push", "root": root}), &[], cx);

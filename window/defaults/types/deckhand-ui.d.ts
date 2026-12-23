@@ -55,7 +55,7 @@ declare module "deckhand-ui" {
    */
   export const TextAreaState: { (placeholder?: string, value?: string): TextAreaState; new: (placeholder?: string, value?: string) => TextAreaState };
   /**
-   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for ""; it wraps unless `wrap` is false.
+   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for "". It looks as Settings has the editors (`ui.editor`); `wrap` says whether long lines wrap whatever is set there.
    */
   export interface CodeEditorState { readonly __gpuiComponentState: unique symbol;
     value(): string;
@@ -69,7 +69,7 @@ declare module "deckhand-ui" {
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for ""; it wraps unless `wrap` is false.
+   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for "". It looks as Settings has the editors (`ui.editor`); `wrap` says whether long lines wrap whatever is set there.
    */
   export const CodeEditorState: { (language?: string, placeholder?: string, value?: string, wrap?: boolean): CodeEditorState; new: (language?: string, placeholder?: string, value?: string, wrap?: boolean) => CodeEditorState };
   /**
@@ -1939,6 +1939,59 @@ declare module "deckhand-ui" {
    */
   export const DataTable: { new(state: TableState, label: string): DataTableElement; new: (state: TableState, label: string) => DataTableElement };
   /**
+   * What there is to choose from while a key is held, over the window. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.
+   */
+  export type HeldListElement = Omit<NativeElement, "open" | "option" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * It is there. Without this it is nothing at all.
+     */
+    open(on?: boolean): HeldListElement;
+    /**
+     * The next thing to choose: its name for a screen reader, what is drawn, and whether it is the one chosen.
+     */
+    option(label: string, content: Element, chosen: boolean): HeldListElement;
+    /**
+     * Not available on this component: `HeldList` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * What there is to choose from while a key is held, over the window. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.
+   */
+  export const HeldList: { new(label: string): HeldListElement; new: (label: string) => HeldListElement };
+  /**
    * A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. `none` is as if it were not there.
    */
   export type AreaElement = Omit<NativeElement, "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
@@ -2360,7 +2413,7 @@ declare module "deckhand-ui" {
   /**
    * A form to finish or leave before anything else, drawn while its `OverlayState` is open.
    */
-  export type FormModalElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type FormModalElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "held" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * A sentence under the title.
      */
@@ -2393,6 +2446,10 @@ declare module "deckhand-ui" {
      * Edge-to-edge modal without the default header, padding or Cancel/Submit footer.
      */
     frameless(on?: boolean): FormModalElement;
+    /**
+     * The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is then for what has the keyboard, such as a terminal.
+     */
+    held(on?: boolean): FormModalElement;
     /**
      * Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`.
      */
@@ -2445,7 +2502,7 @@ declare module "deckhand-ui" {
   /**
    * A longer form beside the page it is about, drawn while its `OverlayState` is open.
    */
-  export type FormSheetElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type FormSheetElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "held" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * A sentence under the title.
      */
@@ -2478,6 +2535,10 @@ declare module "deckhand-ui" {
      * Edge-to-edge modal without the default header, padding or Cancel/Submit footer.
      */
     frameless(on?: boolean): FormSheetElement;
+    /**
+     * The user cannot leave it now: not by Escape, ×, Cancel or a click outside. Say why in it. Escape is then for what has the keyboard, such as a terminal.
+     */
+    held(on?: boolean): FormSheetElement;
     /**
      * Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`.
      */
@@ -2750,11 +2811,15 @@ declare module "deckhand-ui" {
   /**
    * Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.
    */
-  export type DropAreaElement = Omit<NativeElement, "on_drop" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type DropAreaElement = Omit<NativeElement, "on_drop" | "on_outside" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
      */
     on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): DropAreaElement;
+    /**
+     * Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it.
+     */
+    on_outside(handler: (folders: string[], files: string[], cx: Context) => void): DropAreaElement;
     /**
      * Not available on this component: `DropArea` does not declare `disabled`, and the runtime refuses it.
      */

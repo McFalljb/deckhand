@@ -208,6 +208,7 @@ impl MarkdownView {
                         let _ = p.reveal_range(current, cx);
                     }
                 });
+                cx.notify(); // (how many there are is told, be it none)
             }
             FindEvent::Step { back } => self.find_step(*back, window, cx),
             FindEvent::Replace { .. } | FindEvent::Within(_) => {}
@@ -381,6 +382,7 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_budget;
 
     #[test]
     fn heading_ids_are_githubs() {
@@ -398,13 +400,15 @@ mod tests {
     fn thousands_of_the_same_heading_have_ids_at_once() {
         const N: usize = 20_000;
         let text = "# Same\n".repeat(N) + "# Same 5\n# Same-20000\n# Same\n# Same 5\n";
-        let (found, took) = crate::timed(|| headings(&text));
+        let start = time_budget::ran();
+        let found = headings(&text);
+        let took = time_budget::ran() - start;
         let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!((ids[0], ids[1], ids[N - 1]), ("same", "same-1", "same-19999"));
         assert_eq!(ids[N..], ["same-5-1", "same-20000", "same-20001", "same-5-2"]);
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
         // minutes when each looks through all before it, for every number
-        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        time_budget::expect("20,000 headings that are the same", took, std::time::Duration::from_millis(100), time_budget::REST);
     }
 
     #[test]

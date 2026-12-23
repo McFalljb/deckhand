@@ -33,8 +33,6 @@ NO_PLACE = {
     "confirm_pending", "cancel_pending", "settings_refresh", "atlas_inbox_approve", "atlas_inbox_dismiss",
     "atlas_inbox_dismiss_once", "detach_window", "attach_window",
 }
-# In the guide, and in the palette once feat/gpui-gaps-3 is merged: this goes then.
-COMING = {"Use previous core", "Restart session holder"}
 
 # Commands of these callers need no docs: queries, a tab's own bridge, Deckhand itself... The rest do.
 DOCUMENTED_WHO = {"User", "User_Here", "Anyone"}
@@ -235,7 +233,7 @@ def check(root: pathlib.Path) -> tuple[list[str], str]:
             gaps.append(f"{PALETTE}: {own} is {words!r}, and {labels[own]!r} in ACTIONS")
     offered = {words for _, words in palette}
     promised = set(read_palette_table(guide, offered))
-    gaps += [f"{GUIDE}'s palette table has {name!r}, and ⌘K does not" for name in sorted(promised - offered - COMING)]
+    gaps += [f"{GUIDE}'s palette table has {name!r}, and ⌘K does not" for name in sorted(promised - offered)]
     gaps += [f"{GUIDE}'s palette table does not have ⌘K's {name!r}" for name in sorted(offered - promised)]
 
     commands = read_commands((root / COMMANDS).read_text())

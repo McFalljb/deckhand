@@ -268,9 +268,9 @@ show_file_slow_paths_and_devices :: proc(t: ^testing.T) {
 	for p in ([]string{"/net/host/x.md", "/Volumes/USB/x.md", "/System/Volumes/Data/net/host/x.md"}) {
 		sf_refused(t, run_command(Show_File{path = p}, pi), "slow_path")
 	}
-	// a link to /Volumes: refused by its real path
+	// a link to /Volumes: refused by its real path (only a Mac has the folder: elsewhere the link leads nowhere)
 	posix.symlink("/Volumes", strings.clone_to_cstring(fmt.tprintf("%s/vol", cwd), context.temp_allocator))
-	sf_refused(t, run_command(Show_File{path = "vol/zz-none/x.md"}, pi), "slow_path")
+	sf_refused(t, run_command(Show_File{path = "vol/zz-none/x.md"}, pi), ODIN_OS == .Darwin ? "slow_path" : "no_such_file")
 	// an iCloud file not downloaded (dataless): refused, never read
 	saved := show_file_flags
 	defer show_file_flags = saved

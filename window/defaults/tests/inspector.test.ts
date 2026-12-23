@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
@@ -92,20 +93,8 @@ const MODULES: Record<string, any> = {
   },
 };
 
-/**
- * A panel's class, with the window's modules as they are here. Not `mock.module`: that is one for all
- * test files of the run, with the exports the first of them gave it.
- */
-async function load(name: string, file = "main") {
-  const { outputs } = await Bun.build({ entrypoints: [`${ROOT}panels/${name}/${file}.js`], external: Object.keys(MODULES), format: "cjs" });
-  const module = { exports: {} as any };
-  new Function("module", "exports", "require", await outputs[0].text())(module, module.exports, (id: string) => MODULES[id]);
-  return module.exports;
-}
-const { default: Inspector } = await load("inspector");
-const { default: UpdateBar } = await load("update_bar");
-const { default: StatusBar } = await load("status_bar");
-const Rail = await load("work", "rail"); // the agent sidebar while it is shut
+// (Rail: the agent sidebar while it is shut)
+const [{ default: Inspector }, { default: UpdateBar }, { default: StatusBar }, Rail] = await load(MODULES, "panels/inspector/main.js", "panels/update_bar/main.js", "panels/status_bar/main.js", "panels/work/rail.js");
 
 /** The views change as deltas do: only the slices given are new. True when the panel would draw again. */
 function change(slices: any): boolean {
@@ -231,6 +220,13 @@ describe("the inspector", () => {
   test("has a way to shut it", async () => {
     open(Inspector);
     expect(await ran("inspector-close")).toEqual(["toggle_right"]);
+  });
+
+  test("takes a file that is dropped on it for nothing, so the window does not open it", () => {
+    open(Inspector);
+    const { drawn } = panel.render(cx);
+    expect(drawn.component).toBe("div");
+    expect(last(drawn, "on_drop")({ paths: ["/tmp/a.txt"] }, cx)).toBeUndefined();
   });
 
   test("draws before the first view, and drawing does nothing but draw", () => {
@@ -602,6 +598,8 @@ describe("the update bar", () => {
       expect(named("Divider")).toHaveLength(1);
       if (state === "reconnecting") expect(ids()).toEqual([]);
       else expect(await ran("quit")).toEqual(["quit"]);
+      expect(ids().includes("take-back")).toBe(state === "viewed_elsewhere");
+      if (state === "viewed_elsewhere") expect(await ran("take-back")).toEqual(["take_back"]);
     }
     expect(change({ ui: { core: { state: "connected" } } })).toBe(true);
     expect(named("Divider")).toHaveLength(3);

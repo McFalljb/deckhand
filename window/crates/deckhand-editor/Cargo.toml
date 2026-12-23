@@ -13,6 +13,8 @@ deckhand-kit.workspace = true
 deckhand-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# what a project's .editorconfig says of a file
+ec4rs = "1.2"
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "webp"] }
 regex = "1"
 # the diff between two texts, and the one behind the git marks: the one gpui-component already uses
@@ -48,8 +50,11 @@ features = [
 cc = "1"
 
 [dev-dependencies]
-libc.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["time"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-fast-apple.workspace = true

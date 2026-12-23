@@ -384,18 +384,18 @@ fn code_editor() -> StateDescriptor {
     let arguments = vec![optional(text("language")), optional(text("placeholder")), optional(text("value")), wrap];
     StateDescriptor::new("CodeEditorState", "CodeEditorState", arguments, |arguments, window, cx| {
         let language = as_text(given(arguments, 0)).unwrap_or("markdown".into());
-        let wrap = !matches!(given(arguments, 3), Some(ComponentArgument::Boolean(false)));
+        let wrap = if let Some(ComponentArgument::Boolean(on)) = given(arguments, 3) { Some(*on) } else { None };
         let state = CodeEditor::state(&language, initial(arguments, 2), wrap, window, cx);
         state.update(cx, |state, cx| state.set_placeholder(initial(arguments, 1), window, cx));
         Ok(Box::new(state))
     })
-    .with_documentation("The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new(\"toml\", \"Placeholder\", \"a = 1\")`. Markdown when no language is said, plain text for \"\"; it wraps unless `wrap` is false.")
+    .with_documentation("The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new(\"toml\", \"Placeholder\", \"a = 1\")`. Markdown when no language is said, plain text for \"\". It looks as Settings has the editors (`ui.editor`); `wrap` says whether long lines wrap whatever is set there.")
     .with_methods(
         [
             reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
             StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
                 let value = string(arg(args, 0), "the value")?;
-                state.update(cx, |state, cx| state.set_value(value, window, cx));
+                CodeEditor::set_value(state, value, window, cx);
                 NOTHING
             }),
             StateMethodDescriptor::new::<S>("set_language", "(language: string): void", |state, args, _, cx| {

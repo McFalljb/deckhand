@@ -583,6 +583,7 @@ pub fn split(mut ops: Vec<Op>, max_ops: usize, max_bytes: usize) -> (Vec<Op>, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_budget;
 
     #[test]
     fn a_search_that_gives_up_says_so() {
@@ -641,8 +642,11 @@ mod tests {
     fn a_step_costs_the_same_however_long_the_lines_are() {
         let [a, b] = ["a", "b"].map(|end| "a".repeat(64 << 10) + end);
         let mut look = Look { left: 4 << 20, exact: true };
-        let (found, took) = crate::timed(|| look.lines(&[a.as_str(); 2048], &[b.as_str(); 2048]));
+        let start = time_budget::ran();
+        let found = look.lines(&[a.as_str(); 2048], &[b.as_str(); 2048]);
+        let took = time_budget::ran() - start;
         assert_eq!(found.len(), 1);
-        assert!(!look.exact && took < std::time::Duration::from_secs(1), "{took:?}");
+        assert!(!look.exact);
+        time_budget::expect("2,048 long lines that differ at their ends", took, std::time::Duration::from_millis(500), time_budget::REST);
     }
 }

@@ -7,8 +7,8 @@ else without interrupting a turn.
 ## Start your first session
 
 1. [Install Deckhand](#installing). In [Set up Deckhand](#the-first-run), choose a **Main folder**
-   for notes, chats and jobs. This is **not** the repository you want the agent to work in.
-   Check **Agents on this Mac** if you need to install an agent, then choose **Finish**.
+   for notes, chats and jobs, and press **Use folder**. This is **not** the repository you want the
+   agent to work in. Check **Agents on this Mac** if you need to install an agent, then close it.
 2. In the left sidebar (the **Bridge**), choose **New… → Add project…**. **Browse…** to your
    repository in the Mac's own folder chooser, or paste its full path. Adding a folder doesn't start an agent.
 3. Press **⇧⌘N** for **New session…**. Check the project, machine and agent (called a *harness*),
@@ -232,45 +232,29 @@ Coming from pi-desk: see [From pi-desk to Deckhand](#from-pi-desk-to-deckhand).
 
 ### The first run
 
-The first time Deckhand starts without a main folder, a **Set up Deckhand** dialog opens over the
-window. The orange-capped robot on Setup and the welcome screen is Skipper, Deckhand’s app icon.
-Choose a **Main folder**, then **Finish**. **More options** reveals Chats,
-Accounts and Layout. These steps and the agent checks are optional.
+While Deckhand has no main folder, **Set up Deckhand** opens over the window when it starts, until
+you add a project in it or close it once. The orange-capped robot on it is Skipper, Deckhand’s app
+icon. Every part of it is optional.
 
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
-  to ask. One agent is enough; Settings › **Harnesses** has each one's install and
-  update commands and its accounts. Expand an agent to review the exact command. On the
-  Mac, **Install** or **Update** runs it in Setup’s terminal. Type answers there or press
-  **Control-C** to interrupt it. Setup stays open until the command exits. **Show terminal**
-  reopens its output and **Check again** refreshes the checks. **Copy command** copies it
-  without running it; some package managers only offer that option.
+  to ask. One agent is enough; Settings › **Harnesses** has their accounts. The exact command is
+  under an agent that is missing or too old. **Install** or **Update** runs it in a terminal below
+  the agent: answer it there, or press **Control-C** to stop it. Setup stays open until the command
+  exits (Esc goes to the terminal), and **Close output** takes the terminal away. The button with two sheets copies the command
+  without running it; some package managers only offer that (**Copy update command**).
+  **Check again** looks for the agents anew. **Install agy…** downloads Antigravity from Google,
+  after asking you.
 - **Main folder**, where your notes, jobs, memory, Atlas's prompt and chats live (see
-  [Your folders](#your-folders)). The field holds the folder already set, else the one Deckhand
-  found, with why: a folder named in pi's global `AGENTS.md` (`~/.pi/agent/AGENTS.md`), else in
-  Claude Code's global `CLAUDE.md` (`~/.claude/CLAUDE.md`, or `$CLAUDE_CONFIG_DIR/CLAUDE.md`),
-  that has a `sessions/` folder. Those two files are the only ones it reads. pi's and Claude
-  Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
-  are never offered. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only the
-  older folder exists. Type any other path
-  (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
-  **Pick…** lists other eligible suggestions when available.
-- **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
-  for `chats/` inside the main folder.
-- **Accounts**: add a Claude Code, Codex or Antigravity folder, rename an account, choose a
-  default or remove it from Deckhand using the account’s **…** menu. **Cancel** discards
-  an unsaved name. Saved account changes apply immediately, even if you
-  later skip the folder choices. Adding a folder does not sign in.
-- **Layout**: check the proposed folders before finishing. Use the tabs to revisit a step.
-  Desktop browsers show a read-only Setup preview in Settings. Choose folders and manage
-  accounts on the Mac named in the preview. Returning to Settings leaves the Mac's Setup alone.
+  [Your folders](#your-folders)). Type a path (`~/…` or `/…`) or click **Browse…**, then **Use
+  folder**. Missing standard folders are made, empty; nothing already there is moved. Jobs stay off
+  until there is one. Settings has the folder for chats, and the others.
+- **Project folder**: the folder you work in. **Add project** keeps it in the sidebar; **Open
+  folder** only looks at its files. **Recent folders** has the ones you opened before.
 
-**Finish** (or Enter in the main field) checks both folders before changing either, makes
-missing standard folders (empty; nothing already there is moved) and closes the dialog.
-If a folder cannot be used, a notice says why. **Skip** (or Esc) closes it for good: jobs stay off, and
-the Jobs tab and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Appearance
-(**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up Deckhand…). Chats go to
-the main folder's `chats/` unless you pick another folder here or in Settings.
+**Cancel** (or Esc) closes it for good: it opens by itself no more. Reopen it any time from
+Settings › Appearance (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up
+Deckhand…).
 
 ### pi in Deckhand
 
@@ -282,8 +266,8 @@ is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as 
 
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,
-with **Copy update command** (`pi update --self`) and **Dismiss**; the setup sheet says so too, with
-**Update** for the layouts it can update. Update pi,
+with **Copy update command** (`pi update --self`) and **Dismiss**; Set up Deckhand says so too, with
+**Update** where Deckhand can run it. Update pi,
 then restart the tab.
 
 The Todos panel reads [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) and the
@@ -617,8 +601,12 @@ moment." It is not kept for later; ⌘S still saves an open file. The window giv
 core answers for 15 seconds (a sleep of the Mac doesn't count) or six tries in a minute fail: then it
 says "Deckhand lost its background core", with the reason, how the connection ended, and where
 its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
-comes up), the window offers **Use Previous Core** (the one from before the last update) . The palette's **Use previous core** does the first at any time;
-that choice holds until you install another version.
+comes up), the window offers **Use Previous Core** (the one from before the last update). The palette's
+**Use previous core** does the same at any time, after it asked you; that choice holds until you
+install another version. A running core that is newer than the app you opened is only replaced after
+you say so in the window's question. Your sessions in the session holder keep running; any terminal
+or agent that it does not keep ends, and the question says so. One from before Deckhand's app
+identifier changed is yours to end: the window says which process it is.
 
 **Settings that change this** (in Settings › Sessions & files and the palette; only you can change
 them):
@@ -1491,11 +1479,17 @@ your previous tab.
   address field. Type an address and press Enter (or **Go**). See [Browser tabs](#browser-tabs).
 - **To switch tabs**, click one or press ⌘1–⌘9 in the visible strip; ⇧⌘] and ⇧⌘[ go to the next and previous tab.
   ⌥⌘↓ and ⌥⌘↑ go to the next and previous open session (Window menu).
+- **To go back to the tab you were just in**, press ⌃Tab (**Last used tab**, also in the Window menu and the
+  palette): it switches between the last two tabs you looked at in the session on screen, those of its IDE too. Keep ⌃ down
+  and press Tab again to go further back, ⌃⇧Tab to go the other way; let go of ⌃ to choose, or press Esc to stay. While you hold ⌃
+  for a moment, a list shows where you are. A tab an agent opens behind yours does not change the order. It works with the
+  keyboard in an editor, a terminal, a browser tab or an app tab, so no program in a tab gets ⌃Tab itself; give the action
+  another key, or none, in your [`keys.json`](#change-the-window) and it does. It does nothing while a dialog is open.
 - **To go back to the session you were just in**, press `` ⌥⌘` `` (**Recent session**, Window menu or the
   palette): it switches between the last two sessions you looked at, as ⌘-Tab does between apps,
   on this Mac or an online machine. `` ⌥⇧⌘` `` (**Least recent session**) goes to the one you looked at
   longest ago, so pressing it again walks through them all. (`` ⌘` `` alone stays macOS's: the next
-  window. ⌃⇥ stays the program's in the tab.)
+  window.)
 - **To go to an open session by its place**, press ⌥⌘1 to ⌥⌘6: the first to sixth row of the
   Bridge's current list, after sorting, filtering and folding. Each open session counts once,
   in Pinned, Recent or its machine group, never in more than one. With the navigator hidden or Open Sessions
@@ -2467,6 +2461,28 @@ Deckhand has a small code editor with syntax highlighting.
   stays on disk, yours stays unsaved in the editor, and you choose as when the file changes on disk
   (below). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
   meanwhile is left for you to choose.
+- **Autosave** is off until you choose it in **Settings › Editor**: **After a pause** saves a second after you stop
+  typing, **On leaving the file** when the keyboard goes to another tab, panel or app. It saves the text just as it is,
+  and only files you changed in this window. It stops for a file that changed on disk or is gone, and the bar over the
+  text asks you; Deckhand looks at the disk right before it writes, so only a program that writes in that same moment is
+  not seen. It leaves these to you: files that may hold a secret, files with a second name (a hard link), files on
+  another machine, and text that was recovered until you choose. It waits while you compose a character, and while
+  Deckhand asks you something, such as whether to close a tab with unsaved changes. It also waits while you replace in
+  the project, and while Git changes files for you: a switch of branch, a pull, a merge or a rebase started in Deckhand.
+- **Trim spaces at line ends** and **End the file with a new line**, in the same place, change the text when you save
+  (⌘S, Save all), not on autosave. ⌘Z right after it gives the text back as it was. Markdown keeps its spaces, where two
+  of them break a line, and a file that may hold a secret is never changed. When more than 1,000 places would change, the file is saved as it is, and Deckhand says so.
+  When the connection to Deckhand's background core is lost in the middle of it, the file is not saved and the editor
+  says so: look at the text, and save again. Autosave leaves that file alone until the connection is back and you type
+  in it again.
+- **Settings › Editor** also has whether long lines wrap (in code, in Markdown), line numbers, indent guides, and tabs
+  or spaces and the tab size for files that do not show their own. They count at once in every editor, also those outside
+  the IDE. A project's
+  `.editorconfig` goes before them (`indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`,
+  `insert_final_newline`), and counts as soon as it changes. The settings are kept in `editor.json` in Deckhand's data
+  folder, which you can edit too, or make a link to a file elsewhere; when it is not valid JSON, Deckhand says so and
+  leaves it as it is. When another program is writing it, or you have unsaved changes in it, a setting stays as it was
+  and Deckhand says why.
 - **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
   a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
   the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),
@@ -2645,9 +2661,9 @@ project when no session is open. Use **Session** to go back.
   Point at a result or a file to replace only that (⇧Enter in the list) or to leave it out (Space;
   Space again takes it back in). A file you leave out stays out whole, also when you change the
   words to put in. **Replace N in M files** does the rest; **Stop** ends it after the file it is
-  at. Only what is shown is replaced. A search you ask for while it runs starts at its end.
+  at, and does not wait for that one to be saved. Only what is shown is replaced. A search you ask for while it runs starts at its end.
   A file that is open changes in its tab: it is saved if it was saved, and stays unsaved if it was
-  not. ⌘Z there undoes it too. Other files are written on disk, each in one step.
+  not (with autosave on, it is saved a little later). ⌘Z there undoes it too. Other files are written on disk, each in one step.
   A file is left as it is, and named with the reason, when it changed since the search, has a
   conflict with the disk, is read-only, belongs to another user, has a second name (a hard link),
   is on a disk that cannot swap two files (such as ExFAT), is not UTF-8 text or would grow over
@@ -2894,8 +2910,8 @@ apply: on this Mac, or to all projects, with the current project's own choices s
 has them. **Return to _where you were_** at the foot of the rail (**Done** on a phone) closes
 Settings.
 
-The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
-**Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
+The rail has twelve sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
+**Sessions & files**, **Editor**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
 **Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
 templates and defaults; **Tool Library** for what is on in each project; **Machines** for Web & Phone; or **Safety** for agent
@@ -3590,8 +3606,9 @@ remove them ([Work on another machine](#work-on-another-machine)). To remove one
 on it is deleted, and its sessions keep running there. An address can be pasted as
 `ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
-connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed from
-<this Mac>** with **Take Back**; its sessions keep running either way. A remote machine can never
+connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed elsewhere** and
+who has them, with **Take Back** (also **Take back the view** in its palette); its sessions keep
+running either way. A remote machine can never
 use this Mac's clipboard, open links, notify or ask for a confirmation here. Its sessions show in
 the sidebar ([Projects, sessions and chats](#projects-sessions-and-chats)).
 
@@ -4807,7 +4824,10 @@ what happened while you were looking elsewhere. To see what still needs a respon
   notification (or choose **Open**) to bring Deckhand forward and jump directly to that session and
   tab (or to the Jobs tab for a job notification). When a waiting session has a single open action
   item that accepts free text, its notification also offers an inline **Reply** action so you can
-  answer right from Notification Center. Pacing: at most one per session every 10 seconds, and in a
+  answer right from Notification Center; if the question changed or was answered meanwhile, or your
+  reply does not arrive, another notification says so, and the window has **Copy Reply**. (Once Deckhand's
+  background core restarted, or another conversation is in that tab, the notifications from before only
+  open Deckhand.) Pacing: at most one per session every 10 seconds, and in a
   burst the first two, then one "N sessions need you" summary. A build run from the repo (no app
   bundle) bounces the Dock icon instead. A job's finished run raises one only with its own
   `notify: always` ([Jobs](#jobs)). Upgrading keeps what you had: the old **Also notify in macOS**
@@ -5549,7 +5569,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | About Deckhand |  | |
 | Check for Updates… |  | checks now, whatever the setting ([Updates](#updates)) |
 | Settings… | ⌘, | the Settings page (again: back to the session) |
-| Set up Deckhand… |  | the first-run sheet: coding agents, main folder, chats (see [the first run](#the-first-run)) |
+| Set up Deckhand… |  | the first-run sheet: coding agents, main folder, a project (see [the first run](#the-first-run)) |
 | Edit UI… |  | the kit gallery: every control the window's panels are made of ([Change the window](#change-the-window)) |
 | Hide Deckhand | ⌘H | |
 | Hide Others | ⌥⌘H | |
@@ -5641,6 +5661,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Minimize | ⌘M | |
 | Zoom |  | |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | round the tabs of the pane with the keyboard |
+| Last used tab | ⌃Tab | hold ⌃ and press Tab again to go further back |
 | Go to Tab ▸ Tab 1, Tab 2, Tab 3, Tab 4, Tab 5, Tab 6, Tab 7, Tab 8, Tab 9 | ⌘1, ⌘2, ⌘3, ⌘4, ⌘5, ⌘6, ⌘7, ⌘8, ⌘9 (⌘1–⌘9) | the pane with the keyboard's tabs; in the palette: run its rows |
 | Split pane right, Split pane down | ⌘D, ⇧⌘D | a new shell in the new pane |
 | Close pane (its tabs stay) | ⇧⌘W | its tabs join the pane next to it |
@@ -5811,6 +5832,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Toggle right panels | ⌥⌘B | |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | |
+| Last used tab | ⌃Tab | |
 | Next session, Previous session | ⌥⌘↓, ⌥⌘↑ | |
 | Next needing you, Previous needing you | ⌥⌘A, ⌥⇧⌘A | |
 | Recent session, Least recent session | `` ⌥⌘` ``, `` ⌥⇧⌘` `` | |
@@ -5852,6 +5874,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
+| Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |
 | Check for Updates… |  | check for a newer Deckhand now ([Updates](#updates)) |
@@ -5933,7 +5956,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Show mods |  | [the Mods page](#the-mods-page): every mod as a card |
 | New job |  | the job sheet: a form that writes a job note |
 | Answer open action item | | all of the first open question of the session on screen |
-| Set up Deckhand… |  | the first-run sheet (Main, Chats, Accounts, Layout) |
+| Set up Deckhand… |  | the first-run sheet (agents, main folder, a project) |
 | Main folder… |  | pick the main folder |
 | Edit chat instructions |  | the chats folder's AGENTS.md |
 | Pause all jobs, Resume all jobs |  | the kill switch for jobs |

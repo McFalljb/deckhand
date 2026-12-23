@@ -1,5 +1,6 @@
 //! How much memory a search for a replace takes at most. It has a program of its own: what is counted is
 //! all that this one holds.
+#![cfg(unix)] // (elsewhere the guard hides every file)
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},

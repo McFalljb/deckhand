@@ -187,6 +187,17 @@ impl Layout {
         self.layers.iter().any(|node| node.shows(slot, look))
     }
 
+    /// How wide a row draws `slot` once it is shown.
+    pub fn width_of(&self, slot: &str, look: &impl Fn(&str) -> Option<Value>) -> Option<f32> {
+        fn node<'a>(of: &'a Node, slot: &str) -> Option<&'a Node> {
+            match of.kind() {
+                Kind::Slot(own) => (own == slot).then_some(of),
+                Kind::Row(nodes) | Kind::Column(nodes) => nodes.iter().find_map(|one| node(one, slot)),
+            }
+        }
+        node(&self.root, slot)?.size(look)
+    }
+
     /// The slots it has a place for.
     pub fn placed(&self) -> BTreeSet<String> {
         let mut seen = BTreeSet::new();

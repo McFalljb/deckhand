@@ -12,8 +12,8 @@ use std::{
 use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
 use deckhand_wire::ViewStore;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -67,6 +67,8 @@ pub enum ShellEvent {
     KeysChanged,
     /// [`Shell::origin_labels`] are others now.
     OriginsChanged,
+    /// Files of another program, dropped where nothing takes them.
+    Dropped(Vec<PathBuf>),
     /// [`Shell::work_size`] is another now.
     WorkResized,
     /// Something in the window's own state is another ([`Shell::ui`]).
@@ -902,6 +904,11 @@ impl Shell {
         }
     }
 
+    /// Whether the Usage dialog is open (`askers`, window/defaults/panels/modals/main.js).
+    pub fn usage_open(&self) -> bool {
+        self.is_on("ui.usage_open") || self.text("navigation.focus_widget") == "usage"
+    }
+
     /// Whether the user wants the inspector, and there is a thing on screen to inspect.
     fn inspector_shown(&self) -> bool {
         self.is_on("desk.right_open")
@@ -925,6 +932,21 @@ impl Shell {
     /// The size of the panel the tabs are in, as it was last drawn: what its panes share.
     pub fn work_size(&self) -> Option<Size<Pixels>> {
         self.link.work.get()
+    }
+
+    /// The room that is left of [`Self::work_size`] for the tab of a session with no other. Of one that is not
+    /// there yet too: the inspector, or the rail in its place, comes with it.
+    pub fn room_of_one(&self) -> Option<Size<Pixels>> {
+        // (HEADER and STRIP in window/defaults/panels/work/main.js, WIDTH in its rail.js, and a line beside each)
+        const OVER: f32 = 44.0 + 36.0;
+        const RAIL: f32 = 48.0 + 1.0;
+        let beside = match self.is_on("desk.right_open") {
+            false => RAIL,
+            true if self.inspector_shown() => 0.0,
+            true => self.layout.width_of("inspector", &|path| self.look(path)).map_or(0.0, |width| width + 1.0),
+        };
+        let left = |all: Pixels, less: f32| px((f32::from(all) - less).max(0.0));
+        self.work_size().map(|all| Size { width: left(all.width, beside), height: left(all.height, OVER) })
     }
 
     /// What is on screen, for tests and `deckhand shot`'s log.
@@ -1130,6 +1152,8 @@ impl Render for Shell {
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
         let root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers);
+        // (what is in it hears of a drop first, and what is over it, as a dialog, lets none through)
+        let root = root.on_drop(cx.listener(|_, dropped: &ExternalPaths, _, cx| cx.emit(ShellEvent::Dropped(dropped.paths().to_vec()))));
         let root = root.into_any_element();
         if !InspectRecorder::is_active(cx) {
             return root;

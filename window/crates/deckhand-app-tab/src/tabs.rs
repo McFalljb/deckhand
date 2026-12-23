@@ -67,6 +67,8 @@ pub(crate) struct Shared {
     pub options: RefCell<AppTabsOptions>,
     /// screenshots being written, each with a copy of its frame
     pub shots_running: Cell<usize>,
+    /// comments' pictures written so far
+    pub crops: Cell<u64>,
     service: RefCell<Option<FrameService>>,
 }
 
@@ -117,7 +119,7 @@ impl AppTabs {
         })
         .detach();
         Self {
-            shared: Rc::new(Shared { link: Box::new(link), options: RefCell::new(options), shots_running: Cell::new(0), service: RefCell::default() }),
+            shared: Rc::new(Shared { link: Box::new(link), options: RefCell::new(options), shots_running: Cell::new(0), crops: Cell::new(0), service: RefCell::default() }),
             tabs: BTreeMap::new(),
             closing: BTreeMap::new(),
         }

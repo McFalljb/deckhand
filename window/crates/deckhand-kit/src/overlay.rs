@@ -42,6 +42,8 @@ pub struct Overlay {
     pub kind: OverlayKind,
     /// It holds a draft that closing would lose.
     pub dirty: bool,
+    /// The user cannot leave it now: something in it has to end first.
+    pub held: bool,
 }
 
 /// What a request to leave the topmost layer did.
@@ -56,6 +58,8 @@ pub enum EscapeOutcome {
     ConfirmDiscard(OverlayId),
     /// "Discard changes?" was answered with no.
     KeptEditing(OverlayId),
+    /// This layer cannot be left now, so nothing closed. Escape is for what has the keyboard in it.
+    Held(OverlayId),
 }
 
 /// What closing a layer as saved did.
@@ -123,7 +127,7 @@ impl OverlayStack {
         }
         self.last_id += 1;
         let id = OverlayId(self.last_id);
-        self.layers.push(Overlay { id, kind, dirty: false });
+        self.layers.push(Overlay { id, kind, dirty: false, held: false });
         self.check();
         id
     }
@@ -131,6 +135,13 @@ impl OverlayStack {
     pub fn set_dirty(&mut self, id: OverlayId, dirty: bool) {
         if let Some(i) = self.position(id) {
             self.layers[i].dirty = dirty;
+        }
+    }
+
+    /// It cannot be left by the user until it is let go. Its owner can still end it: `commit`, `dismiss`.
+    pub fn set_held(&mut self, id: OverlayId, held: bool) {
+        if let Some(i) = self.position(id) {
+            self.layers[i].held = held;
         }
     }
 
@@ -151,6 +162,9 @@ impl OverlayStack {
     pub fn request_close(&mut self, id: OverlayId) -> EscapeOutcome {
         let Some(i) = self.position(id) else { return EscapeOutcome::Unhandled };
         let inline = self.layers[i].kind == OverlayKind::InlineEdit;
+        if let Some(held) = self.layers[i..].iter().rfind(|l| l.held) {
+            return EscapeOutcome::Held(held.id);
+        }
         if self.loses_draft(id) {
             self.discard = Some(id);
             self.check();
@@ -163,6 +177,10 @@ impl OverlayStack {
     /// "Discard" on the question: closes the layer it asked about, and everything above it.
     pub fn confirm_discard(&mut self) -> Option<OverlayId> {
         let id = self.discard?;
+        if self.layers.iter().any(|l| l.held && l.id >= id) {
+            self.discard = None; // it was let be left when it was asked
+            return None;
+        }
         self.close(id);
         Some(id)
     }
@@ -251,6 +269,11 @@ impl Overlays {
             self.stack.set_dirty(id, dirty);
             cx.notify();
         }
+    }
+
+    /// As its owner draws it: nothing is drawn again for it.
+    pub(crate) fn set_held(&mut self, id: OverlayId, held: bool) {
+        self.stack.set_held(id, held);
     }
 
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> EscapeOutcome {
@@ -390,6 +413,24 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_that_is_held_is_left_by_nobody_but_its_owner() {
+        let mut stack = OverlayStack::default();
+        let (page, form) = (stack.open(Sheet), stack.open(Modal));
+        stack.set_dirty(form, true);
+        stack.set_held(form, true);
+        assert_eq!((stack.escape(), stack.request_close(form), stack.request_close(page)), (Held(form), Held(form), Held(form)));
+        assert_eq!((stack.layers().len(), stack.discard_prompt()), (2, None), "and nothing is asked");
+        // what is over it is left as ever
+        let over = stack.open(Confirm);
+        assert_eq!((stack.escape(), stack.escape()), (Closed(over), Held(form)));
+        stack.set_held(form, false);
+        assert_eq!(stack.escape(), ConfirmDiscard(form));
+        stack.set_held(form, true); // while the question is there
+        assert_eq!((stack.confirm_discard(), stack.discard_prompt(), stack.is_open(form)), (None, None, true));
+        assert_eq!(stack.commit(form), Committed);
+    }
+
+    #[test]
     fn closing_a_form_with_a_draft_above_it_asks() {
         let mut stack = OverlayStack::default();
         let sheet = stack.open(Sheet);
@@ -442,18 +483,21 @@ mod tests {
         enum Op {
             Open(OverlayKind),
             Dirty(usize),
+            Hold(usize),
             Escape,
             Close(usize),
             Discard,
             Commit(usize),
             Dismiss(usize),
         }
-        const OPS: [Op; 13] = [
+        const OPS: [Op; 15] = [
             Op::Open(Modal),
             Op::Open(InlineEdit),
             Op::Dirty(0),
             Op::Dirty(1),
             Op::Dirty(2),
+            Op::Hold(0),
+            Op::Hold(1),
             Op::Escape,
             Op::Close(0),
             Op::Close(1),
@@ -478,9 +522,13 @@ mod tests {
                             stack.open(kind);
                             None
                         }
-                        Op::Dirty(i) | Op::Close(i) | Op::Commit(i) | Op::Dismiss(i) if at(i).is_none() => continue,
+                        Op::Dirty(i) | Op::Hold(i) | Op::Close(i) | Op::Commit(i) | Op::Dismiss(i) if at(i).is_none() => continue,
                         Op::Dirty(i) => {
                             stack.set_dirty(at(i).unwrap(), true);
+                            None
+                        }
+                        Op::Hold(i) => {
+                            stack.set_held(at(i).unwrap(), true);
                             None
                         }
                         Op::Close(i) => Some(stack.request_close(at(i).unwrap())),
@@ -521,6 +569,10 @@ mod tests {
                         };
                         assert!(meant, "{path:?} lost {lost:?}");
                     }
+                    for kept in before.layers().iter().filter(|l| l.held && !stack.is_open(l.id)) {
+                        let by_its_owner = matches!(op, Op::Commit(_) | Op::Dismiss(_)) || op == Op::Open(InlineEdit) && kept.kind == InlineEdit;
+                        assert!(by_its_owner, "{path:?} left {kept:?}");
+                    }
                     if op == Op::Escape {
                         let kept = before.layers().len().saturating_sub(1);
                         assert_eq!(stack.layers().get(..kept), before.layers().get(..kept), "{path:?} changed a layer below the top");
@@ -529,14 +581,17 @@ mod tests {
                     if let Some(outcome) = outcome {
                         reached.insert(std::mem::discriminant(&outcome));
                     }
-                    if op == Op::Discard && before.discard_prompt().is_some() {
-                        assert!(!stack.is_open(before.discard_prompt().unwrap()), "{path:?}");
+                    if op == Op::Discard
+                        && let Some(asked) = before.discard_prompt()
+                    {
+                        assert_eq!(stack.is_open(asked), before.layers().iter().any(|l| l.held && l.id >= asked), "{path:?}");
+                        assert_eq!(stack.discard_prompt(), None, "{path:?}");
                     }
                     next.push((stack, path));
                 }
             }
             frontier = next;
         }
-        assert_eq!((reached.len(), commits.len()), (5, 2), "some outcomes were never exercised");
+        assert_eq!((reached.len(), commits.len()), (6, 2), "some outcomes were never exercised");
     }
 }

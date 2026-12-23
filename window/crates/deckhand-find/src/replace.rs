@@ -4,24 +4,26 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
+    path::PathBuf,
+    sync::Arc,
+};
+#[cfg(unix)]
+use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{Read as _, Write as _},
-    ops::Range,
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
+#[cfg(unix)]
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Stat};
 use sha2::{Digest as _, Sha256};
 
-use crate::{
-    guard::{BESIDE, Guard, is_folder_at, open_as_it_is},
-    search::{FILE_MAX, Found},
-};
+#[cfg(unix)]
+use crate::guard::{BESIDE, Guard, is_folder_at, open_as_it_is};
+use crate::search::{FILE_MAX, Found};
 
 /// How much of the texts that were replaced, and of those in their place, one replace keeps for its undo.
 /// What is over it is not replaced.
@@ -224,6 +226,7 @@ pub const CHANGED: &str = "it changed meanwhile";
 pub(crate) const TOO_LARGE: &str = "it would be over 20 MB";
 
 /// A file that may be replaced in, whoever writes to it then.
+#[cfg(unix)]
 pub struct Target {
     file: File,
     before: Stat,
@@ -234,6 +237,7 @@ pub struct Target {
 
 /// The one gate: whether the file at `path`, which is where the search found it, may be replaced in. It is
 /// the user's own and has no other name; no link leads to it. Else why not.
+#[cfg(unix)]
 pub fn gate(root: &Path, guard: &Guard, path: &Path) -> Result<Target, &'static str> {
     if guard.hides(path) {
         return Err("it may hold credentials");
@@ -258,6 +262,7 @@ pub fn gate(root: &Path, guard: &Guard, path: &Path) -> Result<Target, &'static 
     Ok(Target { file, before, dir, name: name.to_owned() })
 }
 
+#[cfg(unix)]
 impl Target {
     fn text(&mut self) -> std::io::Result<Vec<u8>> {
         let mut text = Vec::new();
@@ -272,6 +277,7 @@ impl Target {
 }
 
 /// The new file, written beside the one it is for.
+#[cfg(unix)]
 pub struct Staged {
     dir: File,
     /// Where that is to be still.
@@ -287,6 +293,7 @@ pub struct Staged {
 }
 
 /// Which of the two files that are ours to delete.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Which {
     Searched,
@@ -295,9 +302,11 @@ enum Which {
 
 /// What lies beside was just looked at, and is one of the two. (It is deleted by its name: nobody writes to a
 /// hidden file of that name between the look and that.)
+#[cfg(unix)]
 struct Seen;
 
 /// Where [`Staged::commit`] is: another program may do anything there.
+#[cfg(unix)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Staged,
@@ -308,6 +317,7 @@ enum Step {
 }
 
 /// Writes what `job` makes of a file beside it, with its mode, its group and its attributes.
+#[cfg(unix)]
 pub fn stage(mut target: Target, job: &Job) -> Result<Staged, String> {
     let at = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
     let text = target.text().map_err(|error| error.to_string())?;
@@ -326,6 +336,7 @@ pub fn stage(mut target: Target, job: &Job) -> Result<Staged, String> {
     Ok(staged)
 }
 
+#[cfg(unix)]
 impl Staged {
     /// Puts the new file in the place of the old one, and gives what undoes it. The two are swapped, so
     /// that nothing is gone before it was looked at: if what comes out is not the very file that was
@@ -406,6 +417,7 @@ impl Staged {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Staged {
     fn drop(&mut self) {
         if let Some(seen) = self.lies(self.beside.as_ref(), Which::Ours) {
@@ -415,6 +427,7 @@ impl Drop for Staged {
 }
 
 /// Gives `made` what `file` has besides its text.
+#[cfg(unix)]
 fn like(file: &File, about: &Stat, made: &File) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -431,7 +444,41 @@ fn like(file: &File, about: &Stat, made: &File) -> std::io::Result<()> {
     Ok(rustix::fs::fchmod(made, Mode::from_raw_mode(about.st_mode))?)
 }
 
-#[cfg(test)]
+/// Where there is no way to swap two files and look at what came out, no file is replaced.
+#[cfg(not(unix))]
+mod nowhere {
+    use std::{convert::Infallible, path::Path};
+
+    use super::{Digest, Job};
+    use crate::guard::Guard;
+
+    pub struct Target(Infallible);
+    pub struct Staged(Infallible);
+
+    pub fn gate(_: &Path, _: &Guard, _: &Path) -> Result<Target, &'static str> {
+        Err("files cannot be replaced on this system")
+    }
+
+    impl Target {
+        pub fn has(self, _: &Digest) -> bool {
+            match self.0 {}
+        }
+    }
+
+    pub fn stage(target: Target, _: &Job) -> Result<Staged, String> {
+        match target.0 {}
+    }
+
+    impl Staged {
+        pub fn commit(self) -> Result<Job, String> {
+            match self.0 {}
+        }
+    }
+}
+#[cfg(not(unix))]
+pub use nowhere::{Staged, Target, gate, stage};
+
+#[cfg(all(test, unix))] // (each searches files and replaces in them, which is refused elsewhere)
 mod tests {
     use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _};
 
@@ -439,6 +486,7 @@ mod tests {
     use proptest::{prelude::*, sample::select};
 
     use super::*;
+    use crate::time_budget::ran;
     use crate::{
         Query,
         files::tests::project,
@@ -707,13 +755,6 @@ mod tests {
     /// a hundred.
     #[test]
     fn what_was_done_is_found_at_once_among_many_files() {
-        // (this thread's own time: others may be busy)
-        let now = || {
-            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: it writes one timespec.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) }, 0);
-            now.tv_sec * 1_000_000_000 + now.tv_nsec
-        };
         let took = |count: usize| {
             let edit = Edit { at: 0, old: "foo".into(), new: "bar".into() };
             let hit = crate::Hit { line: 1, column: 1, text: "foo".into(), at: [0, 3], with: None, edit: Some(edit) };
@@ -721,9 +762,9 @@ mod tests {
             let found: Vec<Found> = (0..count).map(file).collect();
             let mut plan = plan(Path::new(""), &found);
             let done: Vec<(Job, Job)> = plan.jobs(&HashSet::new(), None).into_iter().map(|job| (job.clone(), job.run(b"foo").unwrap().1)).collect();
-            let since = now();
+            let since = ran();
             assert!(done.iter().all(|(job, back)| plan.did(job, back).is_empty()));
-            let took = now() - since;
+            let took = ran() - since;
             assert!(plan.jobs(&HashSet::new(), None).is_empty());
             took
         };
@@ -738,9 +779,9 @@ mod tests {
             let done = |plan: &mut Plan, text: &str| {
                 let job = plan.jobs(&HashSet::new(), None).remove(0);
                 let (text, back) = job.run(text.as_bytes()).unwrap();
-                let since = now();
+                let since = ran();
                 plan.did(&job, &back);
-                (String::from_utf8(text).unwrap(), now() - since)
+                (String::from_utf8(text).unwrap(), ran() - since)
             };
             let mut first = plan(Path::new(""), &found("y", 1, &text));
             let (text, _) = done(&mut first, &text);
@@ -753,7 +794,7 @@ mod tests {
         for took in [&took as &dyn Fn(usize) -> _, &again] {
             let least = |count| (0..3).map(|_| took(count)).min().unwrap();
             let (few, many) = (least(1_000), least(10_000));
-            assert!(many < few * 50, "{few} ns, then {many}");
+            assert!(many < few * 50, "{few:?}, then {many:?}");
         }
     }
 

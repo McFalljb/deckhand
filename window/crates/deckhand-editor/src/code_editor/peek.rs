@@ -39,6 +39,11 @@ impl CodeEditorView {
         }
     }
 
+    /// How many lines were added, changed and removed since HEAD. None: not worked out for this text yet.
+    pub fn git_counts(&self) -> Option<[usize; 3]> {
+        self.base.as_ref().filter(|_| self.marks_hold()).map(|_| self.counts)
+    }
+
     /// Whether changes can be gone to: git has the file.
     pub fn has_git(&self) -> bool {
         self.git.is_some()
@@ -73,7 +78,15 @@ impl CodeEditorView {
         self.marks_task = Some(cx.spawn(async move |this, cx| {
             wait.await;
             let (of, git) = (text.clone(), base.clone());
-            let marks = cx.background_executor().spawn(async move { git_marks(&base, &text.to_string()) }).await;
+            let (marks, counts) = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = text.to_string();
+                    let marks = git_marks(&base, &text);
+                    let counts = git_marks::counts(&base, &text, &marks);
+                    (marks, counts)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 // (staged, or committed: the popover is of the same lines, if they are a change still)
                 let open = this.peeked().map(|m| (m.lines.clone(), m.staged));
@@ -81,7 +94,7 @@ impl CodeEditorView {
                     let at = |same: bool| marks.iter().position(|m| m.lines == lines && (m.staged == staged) == same);
                     at(true).or_else(|| at(false))
                 });
-                (this.marks, this.marked, this.base) = (marks, of, Some(git));
+                (this.marks, this.counts, this.marked, this.base) = (marks, counts, of, Some(git));
                 this.made += 1;
                 this.end_press(git_marks::STAGED_SINCE, cx);
                 this.show_marks(cx);

@@ -37,7 +37,13 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
 The branch is green in CI at `ecb6514fd` (W1-B, W1-E, W1-F, `main` up to #722; run 51440151054). Merged: W1-E, W1-B, W1-F. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review).
-Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, then W1-A's part 3 (catalogue, `Activity`) and W1-G; their briefs are written.
+Next: W1-C's merge, W1-D's second review. For W1-A, in this order:
+1. Part 2's worker finishes its fixes and merges part 1 into `rust/w1-a`; part 1's second review ends meanwhile.
+2. **The design review of all commands** (asked for by the user on 2026-12-23): one fresh reviewer, first without v1's names, then with them. Its result is judged by the
+   orchestrator. Same ability with a simpler command: done, with one line for each family in the changes file and the parity rows on `merged`. An ability that may not be
+   worth keeping: on the list under *For the user*, built as planned until they answer. It opens no decision again.
+3. One round of changes: those and the fixes of part 1's second review together. Report with numbers: commands before and after, what was joined, what was turned down and why.
+4. The last review of part 2, on the final commands. Then the merge, part 3 (catalogue, `Activity`) and W1-G; their briefs are written.
 
 ## Lanes
 | Lane | Branch | State |
@@ -75,6 +81,7 @@ Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, t
 - Yours to decide: whether to report Tree-sitter's memory flaw (W1-D) to its authors. We carry one changed line until they fix it.
 - Flaws of v1 that only v2 closes: a repository can make Deckhand's `git` run a program of its own, by its settings or by a `commondir`; a huge regular expression
   gets past a plugin's time limit; `agy-lock.ts` can take away a lock that is in use.
+- **Abilities that may not be worth keeping** (nothing is cut without your yes): the design review of the commands fills this list. Empty so far.
 - The weekly Chromium check turns red around 13 January if there is no newer stable build. Chrome's fixes of 15 and 17 December aren't in one yet.
 
 ## Found on the way

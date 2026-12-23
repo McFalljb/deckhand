@@ -35,7 +35,7 @@ Next: merge these, run CI on `feat/rust-core`, then Wave 1.
 | W0-F Chromium | `chore/chromium-update`, from the tag | in work; its own pull request to `main` |
 | W0-A workspace | `rust/w0-a` | in work |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local) | final run done at `d3b9c960c`: 13,293 runs with 28,596 kills, 0 wrong; every planted fault caught. Known limit: a dead holder **and** a store older than what happened repeats work (42 of 330). In its second review, then its text goes into §3.4, §4 and W1-B |
+| U10 crashes mid-message | `rust/spike-u10` (local) | final run done at `d3b9c960c`: 13,293 runs with 28,596 kills, 0 wrong; every planted fault caught. Known limit: a dead holder **and** a store older than what happened repeats work (42 of 330). **The second review is incomplete:** the reviewer's provider stopped it twice with a false *cybersecurity* flag. What it had reproduced by then (two small faults in the holder, one rule missing, four gaps in the checker) is being fixed. Then a simplifier, then its text goes into §3.4, §4 and W1-B |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes
@@ -43,6 +43,10 @@ Next: merge these, run CI on `feat/rust-core`, then Wave 1.
   "v1_commit": "…", "core_sha256": "…", "at": "<UTC time>"}}}`. `python3 tests/parity/run.py --digest NAME` prints a
   scenario's current digest; a recorded pass with another digest is stale.
 - A row's test is `parity:<name>`, or a v2 test with the v1 cases it re-uses and why the result can't be seen from outside.
+
+## For the user
+- Reviews by Astra of crash, process and security code can be stopped by OpenAI's filter, as happened to U10. W1-B, W2-B, W3-E and W4-G are of that kind. If it
+  happens there, the lane is marked *review incomplete* here. OpenAI offers its *Daybreak* access for such work; only the user can apply.
 
 ## Found on the way
 - 70 of v1's Odin tests have an indented `@(test)` (`src/fsio`, inside `when` blocks): a line-start regex misses them.

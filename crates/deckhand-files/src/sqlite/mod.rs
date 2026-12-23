@@ -88,12 +88,18 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
 ///
 /// A store that has to survive a power cut isn't opened on a disk that can't promise that.
 pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Result<Connection, OpenError> {
+    open_with(path, schema, lasts, wait, || {})
+}
+
+/// `looked` runs after the look, for the tests.
+fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, looked: impl FnOnce()) -> Result<Connection, OpenError> {
     let path = without_links(path)?;
     match File::options().write(true).create_new(true).mode(0o600).open(&path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
         _ => {}
     }
     look(&path, schema)?;
+    looked();
     let mut connection = Connection::open_with_flags(&path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
     set_wait(&connection, wait)?;
@@ -117,20 +123,14 @@ pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Resul
     Ok(connection)
 }
 
-/// The version of the tables that are there, or why it isn't this database. It changes nothing: each look sees more
-/// than the one before, and is only taken if nothing speaks against it. `None` if another connection has it open.
+/// The version of the tables that are there, or why it isn't this database. It changes nothing. `None` if another
+/// connection has it open.
 fn look(path: &Path, schema: &Schema) -> Result<Option<usize>, OpenError> {
-    // The file by itself, which says whose it is. (An error may only mean that the rest is in the log)
-    let alone = Connection::open_with_flags(immutable(path), flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI))?;
-    guard(&alone)?;
-    if let Err(error @ OpenError::Another) = check(&alone, schema) {
-        return Err(error);
-    }
     if has_journal_with_pages(path)? {
         return Err(OpenError::Another);
     }
-    // With its log. A usual connection would write an index for one that another program left, and move it into the
-    // file when it closes
+    // A usual connection would write an index for a log that another program left, and move it into the file when it
+    // closes
     let connection = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
     // (a log that this connection makes goes with it)
@@ -292,4 +292,26 @@ pub fn compact(connection: &Connection) -> rusqlite::Result<()> {
     let result = connection.execute_batch("VACUUM");
     connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other program was there at the first look, and is gone at the second: nobody else tidies up its log.
+    #[test]
+    fn a_store_is_kept_when_the_one_that_had_it_open_ends_meanwhile() {
+        const OLD: Schema = Schema { id: 7, steps: &["CREATE TABLE a (n)"] };
+        const NEW: Schema = Schema { id: 7, steps: &["CREATE TABLE a (n)", "INSERT INTO a VALUES (1)"] };
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.db");
+        let other = open(&path, &NEW, Lasts::Crash, Duration::ZERO).unwrap();
+        // (it ends without a last word)
+        other.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
+        let files = || ["", "-wal", "-journal"].map(|end| std::fs::read(beside(&path, end)).ok());
+        let before = files();
+        assert!(before[1].as_ref().is_some_and(|log| !log.is_empty()) && look(&path, &OLD).unwrap().is_none());
+        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, || drop(other)), Err(OpenError::Newer)));
+        assert!(files() == before);
+    }
 }

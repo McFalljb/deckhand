@@ -764,6 +764,12 @@ fn a_repository_without_commits_a_branch_or_a_remote() {
     assert_eq!((see(&root).upstream.as_deref(), see(&root).target), (Some("first"), None));
     let outside = tempfile::tempdir().unwrap();
     assert!(state(outside.path(), &|| false).unwrap_err().contains("not in a Git repository"));
+    // a folder with a line break in its name, in which a cherry-pick stopped
+    let odd = outside.path().canonicalize().unwrap().join("a\nb");
+    std::fs::rename(repo.path(""), &odd).unwrap();
+    std::fs::create_dir(repo.0.path()).unwrap(); // (its own to take away)
+    std::fs::write(odd.join(".git/CHERRY_PICK_HEAD"), "1").unwrap();
+    assert_eq!((&see(&odd).root, see(&odd).doing), (&odd, Some("cherry-pick")));
 }
 
 // The window asks this by itself, every few seconds.

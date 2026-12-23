@@ -559,7 +559,14 @@ jobs_first_check_waits_for_jobs_dir_then_retires_and_latches :: proc(t: ^testing
 	_ = os.write_entire_file(curator_path, transmute([]u8)seeded_note)
 	_ = os.write_entire_file(seed_marker, transmute([]u8)string("1\n"))
 
+	// a minute before 08:00 UTC, when the nap drainer that jobs_first_check seeds is due as well
+	DAY :: i64(24 * 60 * 60)
+	jobs_clock_offset += (DAY + 8 * 60 * 60 - 60 - jobs_now() % DAY) % DAY
 	now := jobs_now()
+	runs :: proc(id: string) -> bool {
+		run, _ := job_run_by_ref(jobs_run_ref(id))
+		return run != nil
+	}
 
 	// 1. Unconfigured jobs_dir: jobs_first_check MUST NOT latch or modify disk.
 	state.settings.home_dir = ""
@@ -593,11 +600,12 @@ jobs_first_check_waits_for_jobs_dir_then_retires_and_latches :: proc(t: ^testing
 
 	row_after := hx_row("atlas-weekly-curator")
 	testing.expect(t, row_after != nil && !row_after.enabled && !row_after.running, "rescanned as disabled and not running")
-	testing.expect(t, !jobs_any_running(), "retired curator job was not launched")
+	testing.expect(t, !runs("atlas-weekly-curator"), "retired curator job was not launched")
 
 	// 4. Subsequent jobs_check still does not launch it.
 	jobs_check(now + 60)
-	testing.expect(t, !jobs_any_running(), "subsequent jobs_check does not launch retired job")
+	testing.expect(t, !runs("atlas-weekly-curator"), "subsequent jobs_check does not launch retired job")
+	testing.expect(t, runs("memory-nap-drainer"), "it started what is due then")
 }
 
 // job_owner_reassign (W11): only the note's owner (for_project:) moves; its folder (where it

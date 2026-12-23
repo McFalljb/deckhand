@@ -1,0 +1,74 @@
+title = "One agent finds another, asks it a question and gets the answer"
+domain = "Pi, peer mail"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+
+[[step]]
+do = "start Claude Code"
+agent = "carol"
+
+# everything Bob and Carol use from here on, they were told themselves
+[[step]]
+do = "look for other agents"
+as = "bob"
+with = { conversation = "$carol" }
+exit = 0
+
+[[step]]
+do = "ask it"
+as = "bob"
+with = { question = "Which port does the API use?" }
+exit = 0
+# she is told that there is mail, not what it says: that she reads herself
+files."$agents/carol/heard" = { text = { present = true, lacks = "Which port" } }
+
+[[step]]
+do = "look at my mail"
+as = "carol"
+exit = 0
+
+[[step]]
+do = "read the question"
+as = "carol"
+exit = 0
+see = { "what it printed" = { has = "Which port does the API use?" } }
+
+[[step]]
+do = "answer it"
+as = "carol"
+with = { answer = "It listens on 8088" }
+exit = 0
+
+[[step]]
+do = "wait for the answer"
+as = "bob"
+exit = 0
+see = { "what it printed" = { has = "It listens on 8088" } }
+files."$agents/carol/heard" = { text = { present = true, lacks = "Which port" } }
+
+[v1.do."look for other agents"]
+cli = ["peer", "list"]
+keep = { to = "peers[session_id=$conversation].tab_id" }
+
+[v1.do."ask it"]
+cli = ["peer", "ask", "$to", "$question"]
+keep = { asked = "ask_id" }
+
+[v1.do."look at my mail"]
+cli = ["peer", "pending"]
+keep = { mail = "messages[0].mail_id", question_id = "messages[0].ask_id" }
+
+[v1.do."read the question"]
+cli = ["peer", "read", "$mail"]
+
+[v1.do."answer it"]
+cli = ["peer", "reply", "$question_id", "$answer"]
+
+[v1.do."wait for the answer"]
+cli = ["peer", "wait", "$asked"]

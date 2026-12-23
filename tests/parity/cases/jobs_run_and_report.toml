@@ -1,0 +1,32 @@
+title = "Atlas makes a job, it runs, and its report is there to read"
+domain = "Jobs, services"
+
+[[step]]
+do = "create a job"
+as = "atlas"
+with = { name = "Morning check", schedule = "manual", prompt = "REPORT All three checks passed." }
+see = { "the job's name" = "Morning check" }
+
+[[step]]
+do = "run the job now"
+events = [{ what = "a job finished", name = "Morning check", status = "ok" }]
+see = { "the job's report" = { has = "All three checks passed." } }
+
+[v1.do."create a job"]
+command = { type = "job_create", name = "$name", schedule = "$schedule", prompt = "$prompt" }
+keep = { note = "data.path" }
+
+[v1.do."run the job now"]
+find = { job = "jobs[path=$note].id" }
+command = { type = "job_run_now", job = "$job" }
+
+[v1.see."the job's name"]
+state = "jobs[path=$note].name"
+
+[v1.see."the job's report"]
+ask = { type = "job_run_report", job = "$job" }
+path = "summary"
+
+[v1.events."a job finished"]
+match = { event = "job.finished" }
+read = { name = "title", status = "status" }

@@ -1,0 +1,27 @@
+title = "Type to Claude Code: it hears it, and Deckhand sees the turn begin and end"
+domain = "Claude Code"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+
+[[step]]
+do = "type to Claude Code"
+with = { conversation = "$bob", text = "Fix the login page" }
+files."$agents/bob/heard" = { text = "Fix the login page\n" }
+events = ["a prompt was sent", { what = "an agent changed", to = "working" }, { what = "a turn ended", status = "idle" }]
+
+[v1.events."a prompt was sent"]
+match = { event = "prompt.submitted" }
+
+[v1.events."an agent changed"]
+match = { event = "tab.status_changed" }
+read = { to = "to" }
+
+[v1.events."a turn ended"]
+match = { event = "turn.finished" }
+read = { status = "status" }

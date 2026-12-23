@@ -1,0 +1,51 @@
+title = "The command line's exit code says whether it worked, and whether it was used wrongly"
+domain = "CLI"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "send another agent a message"
+as = "bob"
+with = { conversation = "$anna", text = "The build is green" }
+exit = 0
+files."$agents/anna/heard" = { text = { has = "The build is green" } }
+
+# it was understood, but can't be done
+[[step]]
+do = "send a message to nobody"
+as = "bob"
+with = { text = "Hello?" }
+exit = 1
+refused = "there is no such agent"
+same = ["$agents/anna/heard"]
+
+[[step]]
+do = "a command that isn't one"
+as = "bob"
+exit = 2
+refused = "there is no such command"
+same = ["$agents/anna/heard"]
+
+[v1.do."send another agent a message"]
+find = { to = "open_sessions[pi_session_id=$conversation].tabs[0].id" }
+cli = ["peer", "send", "$to", "$text"]
+
+[v1.do."send a message to nobody"]
+cli = ["peer", "send", "9999", "$text"]
+
+[v1.do."a command that isn't one"]
+cli = ["frobnicate"]
+
+[v1.refusals]
+"there is no such agent" = "target_unavailable"
+"there is no such command" = "unknown command"

@@ -1,0 +1,1137 @@
+#!/usr/bin/env python3
+"""Is everything v1 could do in v2, or changed on purpose? (docs/plans/rust-core-rewrite.md §5)
+
+docs/plans/v1-inventory.json and v1-logic.json say what v1 does; docs/plans/rust-core-parity.toml says
+what became of each part. This compares them, and needs neither v1's source nor anything built.
+
+  check-parity.py                     every item has exactly one answer; none is wrong. Open ones are counted
+  check-parity.py --source DIR        also: v1's source still is what the inventory says
+  check-parity.py --lane W3-A         also: nothing open in that lane, its v2 tests passed, and it changed only
+                  --ran FILE…         what a lane may, against REF (default: where this branch left
+                  [--base REF]        feat/rust-core), whose plan and inventory count. Prints what the parity
+                                      reviewer has to look at. FILE: JUnit XML, as the test runners write it
+  check-parity.py --gate              counts for each lane, and every unplanned loss by name
+  check-parity.py --final --ran FILE… --gate, with nothing open, every v2 test passed and the inventory frozen
+  check-parity.py sync                add an open row for each new item. Never changes a row there is
+  check-parity.py accept ID…          an item's text changed and its row still says the right thing. With a
+                                      group's id: every new or reworded item its pattern covers was looked at
+  check-parity.py --self-test         plant each fault in a copy and see its rule, and no other, say so
+  check-parity.py --mutants           switch off each rule in a copy of this script: the self-test must fail
+
+It stops mistakes, and shows the parity reviewer every shortcut. It can't stop somebody who rewrites it.
+
+Exit: 0 all right, 1 something is wrong, 3 --base has no parity file to compare with.
+
+A row: { id, fp, status, lane, v2, … }. A group is a row for many items that share one answer: `covers`
+is the pattern of their ids, `seen` the fingerprint of each one when somebody looked. So a new test in a
+group's file belongs to nobody until it is looked at. A lane may give items of its own group rows of their
+own; the group stays, with at least one. The fields:
+
+  fp        of the item's id and text: a changed limit, argument or sentence no longer fits its row
+  status    kept               it can be done in v2 (names, formats, wording and transport don't count)
+            merged             the same, as part of `into`: names from `known`, the list at the file's head
+            changed by plan    `plan` names the section or resolved decision, e.g. "§3.10 C, D8". Only for what
+                               the plan changes in what a person or an agent can do
+            legacy             `reason`: a format, name, workaround or inside of v1. Never something a
+                               person or an agent could do. Needs no test
+            lost               nobody planned it: needs the user's yes in `approval`: { id, who, date, what }
+  proposed  "loss: why" or "change: why": a question to the user, which the gate waits for
+  progress  "done", or left out while open. Done needs `test`: "parity:<scenario>" (tests/parity) or
+            "v2:<suite>::<name>", both as the runner writes them in its JUnit XML, or a list of them
+  no_v1_pass   for a kept or merged row without a parity scenario: why v1 can't be asked from outside,
+  v1_cases     and the ids of the inventory's items whose cases the v2 test took
+  held_by   for `logic`, a procedure of v1 that decides something: the behaviour rows that hold what it
+            decides. They have the tests, and are done before it is; if they are another lane's, so is it
+
+A merged row is held to the same proof as a kept one. Folding ten commands into one is where half of a
+job goes missing, and the scenario compares outcomes, so the new name is no excuse. What the plan changed
+is tested against the plan; it needs a test, but no pass on v1.
+"""
+import argparse
+import collections
+import concurrent.futures
+import contextlib
+import fnmatch
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import xml.etree.ElementTree
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+ROWS = "docs/plans/rust-core-parity.toml"
+INVENTORY = "docs/plans/v1-inventory.json"
+LOGIC = "docs/plans/v1-logic.json"
+PLAN = "docs/plans/rust-core-rewrite.md"
+RUNNER = "tests/parity"
+TRUNK = "feat/rust-core"
+# What a lane may not touch, because it would be judging itself; and what is told when it does.
+JUDGES = [INVENTORY, LOGIC, "scripts/check-parity.py", "scripts/parity_inventory.py"]
+TOLD = [PLAN, RUNNER]
+
+STATUSES = ("kept", "merged", "changed by plan", "legacy", "lost")
+FIELDS = {"id", "status", "lane", "v2", "into", "plan", "reason", "proposed", "progress", "test",
+          "no_v1_pass", "v1_cases", "held_by", "note"}
+OF_A_ROW, OF_A_GROUP = {"fp", "what", "where"}, {"covers", "seen"}
+WHICH = {"id", "covers", "seen", "fp"}  # which items a row answers for; the rest is the answer
+A_LANE_FILLS_IN = {"progress", "test", "no_v1_pass", "v1_cases", "held_by", "note"}
+A_LANE_MAY_SAY = {"status", "plan", "reason", "into"}  # listed in its report, for the parity reviewer
+PRINT_DIGITS = 16  # of a fingerprint. At 6, 23 pairs of items shared one
+
+
+def fingerprint(item):
+    return hashlib.sha256(f"{item['id']}\0{item['text']}".encode()).hexdigest()[:PRINT_DIGITS]
+
+
+def pattern(group):
+    return re.compile("|".join(fnmatch.translate(c) for c in group.get("covers", "").split()) or r"(?!)").match
+
+
+def listed(row, field):
+    value = row.get(field) or []
+    return [value] if isinstance(value, str) else value
+
+
+def said(row, field):
+    """Whether the field holds words, not only a character that makes it look filled in."""
+    return len(re.findall(r"[^\W_]{2,}", str(row.get(field, "")))) >= 2
+
+
+# Every rule by name. The self-test plants a fault for each; --mutants switches each off to see that it does.
+RULES = """
+files.unreadable item.twice item.collision item.reworded item.two-answers item.no-row row.no-id row.twice row.for-nothing
+group.gone group.covers group.mixed behaviour.words behaviour.reworded approval.words row.field row.status row.lane
+row.progress row.proposed merged.target legacy.reason legacy.authority plan.place lost.unapproved logic.held-by done.no-test test.missing
+test.no-pass test.not-passed test.v1-reason test.v1-cases lane.unknown lane.open lane.judge lane.known lane.approves
+lane.group lane.removed lane.other lane.moved lane.reworded gate.question final.open final.not-frozen
+source.unreadable source.too-few source.new source.gone source.changed
+told.table told.file told.new told.split told.status told.asks told.note told.excuse
+""".split()
+OFF = ""
+
+
+class Report:
+    """What is wrong, and what the reader is told."""
+
+    def __init__(self):
+        self.faults, self.told = [], []
+
+    def fault(self, rule, text):
+        assert rule in RULES, rule
+        if rule != OFF:
+            (self.told if rule.startswith("told.") else self.faults).append((rule, text))
+
+
+class Parity:
+    """The rows, the inventory and the plan: of one tree, or as `read` finds them at a commit."""
+
+    def __init__(self, root, rows=None, read=None):
+        self.root = pathlib.Path(root)
+        read = read or (lambda path: (self.root / path).read_text())
+        data = tomllib.loads(rows if rows is not None else read(ROWS))
+        self.known, self.rows, self.groups, self.approvals = data.get("known", []), data.get("row", []), data.get("group", []), data.get("approval", [])
+        inventory, logic = json.loads(read(INVENTORY)), json.loads(read(LOGIC))
+        self.frozen, self.items = inventory["frozen"] and logic["frozen"], inventory["items"] + logic["items"]
+        self.by_print = {fingerprint(i): i["id"] for i in self.items}
+        self.plan = read(PLAN)
+
+    def is_logic(self, row):
+        """By the items it answers for, never by its pattern: only procedures can be held by a behaviour."""
+        return all(i.startswith("logic:") for i in self.ids_of(row))
+
+    def all(self):
+        return self.rows + self.groups
+
+    def ids_of(self, row):
+        """The items it answers for."""
+        return [self.by_print[s] for s in row["seen"].split() if s in self.by_print] if "seen" in row else [row.get("id", "")]
+
+    def owners(self):
+        """{item id: the first row or group that answers for it}, behaviours included."""
+        by_print = {s: g for g in reversed(self.groups) for s in g.get("seen", "").split()}
+        out = {i["id"]: g for i in self.items if (g := by_print.get(fingerprint(i)))}
+        return out | {r["id"]: r for r in reversed(self.rows) if "id" in r}
+
+
+def is_open(row):
+    return row.get("progress") != "done" and row.get("status") not in ("legacy", "lost")
+
+
+def size(row):
+    return len(row["seen"].split()) if "seen" in row else 1
+
+
+# ---- the checks ----------------------------------------------------------------------------------
+
+def check_items(p, report):
+    """Every item has exactly one row or group, and that answer was given for this text."""
+    ids = {i["id"] for i in p.items}
+    if len(ids) < len(p.items):
+        report.fault("item.twice", "two items of the inventory have the same id")
+    for item in p.items:
+        if (other := p.by_print[fingerprint(item)]) != item["id"]:
+            report.fault("item.collision", f"two items share a fingerprint, so make it longer: {item['id']} and {other}")
+    names = collections.Counter(r.get("id") for r in p.all())
+    for name, n in names.items():
+        if not name:
+            report.fault("row.no-id", f"{n} rows or groups have no id")
+        elif n > 1:
+            report.fault("row.twice", f"{n} rows or groups are called {name}")
+    owned, matchers = collections.defaultdict(list), [(g, pattern(g)) for g in p.groups]
+    for g, match in matchers:
+        held = p.ids_of(g)
+        if len(held) < size(g) or not held:
+            report.fault("group.gone", f"{g.get('id')}: {size(g) - len(held)} of its {size(g)} items are gone from the inventory or reworded")
+        if len({i.startswith("logic:") for i in held}) > 1:
+            report.fault("group.mixed", f"{g.get('id')}: procedures (logic) and other items need different proof, so different groups")
+        for i in held:
+            owned[i].append(g.get("id"))
+            if not match(i):
+                report.fault("group.covers", f"{g.get('id')}: `covers` doesn't cover {i}")
+    rows = {r["id"]: r for r in p.rows if "id" in r}
+    for item in p.items:
+        row, groups = rows.get(item["id"]), owned.get(item["id"], [])
+        if row and row.get("fp") != fingerprint(item):
+            report.fault("item.reworded", f"changed in v1 since its row was written: {item['id']}\n      now: {item['text'][:300]}")
+        if len(groups) + bool(row) > 1:
+            report.fault("item.two-answers", f"{item['id']} has a row and groups that answer for it: {' '.join(groups)}")
+        elif not row and not groups:
+            near = next((g for g, match in matchers if match(item["id"])), None)
+            report.fault("item.no-row", f"no row: {item['id']}" + (f"\n      new or reworded beside {near['id']}" if near else "") + f"\n      {item['text'][:200]}")
+    for row in p.rows:
+        if row.get("id", "").startswith("behaviour:"):
+            if not said(row, "what") or not row.get("where", "").strip():
+                report.fault("behaviour.words", f"{row['id']}: a behaviour says `what` it is and `where` v1 does it")
+            elif row.get("fp") != fingerprint({"id": row["id"], "text": f"{row['what']} | {row['where']}"}):
+                report.fault("behaviour.reworded", f"reworded behaviour: {row['id']}")
+        elif "id" in row and row["id"] not in ids:
+            report.fault("row.for-nothing", f"a row for nothing in the inventory: {row['id']}")
+
+
+def check_rows(p, report, ran, closing):
+    """Each answer's own words: status, lane, plan, approvals and tests. ran: what the runners wrote.
+    closing(row): whether this run is the one that lets it count as done, so its tests have to be in there."""
+    plan, parity, approved = Plan(p.plan), Scenarios(p), set()
+    rows, owners = {r.get("id"): r for r in p.rows}, p.owners()
+    ids = {i["id"] for i in p.items} | rows.keys()
+    for a in p.approvals:
+        if not all(str(a.get(f, "")).strip() for f in ("id", "who", "date", "what")):
+            report.fault("approval.words", f"an approval needs id, who, date and what: {a}")
+        approved.add(a.get("id"))
+    for row in p.all():
+        who, status = row.get("id"), row.get("status")
+        for field in row.keys() - FIELDS - (OF_A_GROUP if "seen" in row and who not in rows else OF_A_ROW):
+            report.fault("row.field", f"{who}: has no field {field}")
+        if status not in STATUSES:
+            report.fault("row.status", f"{who}: unknown status {status!r}")
+        if row.get("lane") not in plan.lanes:
+            report.fault("row.lane", f"{who}: unknown lane {row.get('lane')!r}")
+        if row.get("progress", "done") != "done":
+            report.fault("row.progress", f"{who}: progress is \"done\" or left out")
+        if status == "merged":
+            into = [x.strip() for x in row.get("into", "").split(",")]
+            for target in into:
+                if target not in p.known:
+                    report.fault("merged.target", f"{who}: merged into {target!r}, which is not in `known`")
+        if status == "legacy" and not said(row, "reason"):
+            report.fault("legacy.reason", f"{who}: legacy needs a reason")
+        if status == "legacy" and (live := [i for i in p.ids_of(row) if i.startswith("authority:") and owners.get(i.replace("authority:", "command:"), row)["status"] != "legacy"]):
+            report.fault("legacy.authority", f"{who}: the command stays, so who may send it does too: {' '.join(live)}")
+        if status == "changed by plan":
+            for place in [x.strip() for x in row.get("plan", "").split(",")]:
+                if why := plan.missing(place):
+                    report.fault("plan.place", f"{who}: changed by plan, but {place or '(nothing)'} {why}")
+        if status == "lost" and who not in approved:
+            report.fault("lost.unapproved", f"unplanned loss the user has not approved: {who}")
+        if "proposed" in row and not (re.match(r"(loss|change): ", row["proposed"]) and said(row, "proposed")):
+            report.fault("row.proposed", f'{who}: proposed is "loss: why" or "change: why"')
+        if row.get("progress") != "done" or status in ("legacy", "lost"):
+            continue
+        if p.is_logic(row):
+            held = [rows.get(b, {}) for b in listed(row, "held_by") if b.startswith("behaviour:")]
+            if not held or len(held) < len(listed(row, "held_by")) or any(b.get("status", "lost") in ("legacy", "lost") for b in held):
+                report.fault("logic.held-by", f"{who}: done, but `held_by` doesn't name the behaviour rows that hold it")
+            elif closing(row) and any(is_open(b) for b in held):
+                report.fault("logic.held-by", f"{who}: held by a behaviour that is open itself: {' '.join(b['id'] for b in held if is_open(b))}")
+            continue
+        tests, v1 = listed(row, "test"), status != "changed by plan"
+        if not tests:
+            report.fault("done.no-test", f"done without a test: {who}")
+        for test in tests:
+            if test.startswith("parity:"):
+                if test[7:] not in parity.names:
+                    report.fault("test.missing", f"{who}: {test} is no scenario of tests/parity")
+                elif v1 and (why := parity.no_pass(test[7:])):
+                    report.fault("test.no-pass", f"{who}: {test} {why}")
+            elif not re.fullmatch(r"v2:\S.*::\S.*", test):
+                report.fault("test.missing", f'{who}: {test} is not "parity:<scenario>" or "v2:<suite>::<name>"')
+            elif closing(row) and not ran.get(test):
+                report.fault("test.not-passed", f"{who}: {test} " + ("failed" if test in ran else "isn't among the results: --ran FILE"))
+        if tests and v1 and not any(t.startswith("parity:") for t in tests):
+            if not said(row, "no_v1_pass"):
+                report.fault("test.v1-reason", f"{who}: neither a pass on v1 nor the reason there is none (no_v1_pass)")
+            if not listed(row, "v1_cases") or any(c not in ids for c in listed(row, "v1_cases")):
+                report.fault("test.v1-cases", f"{who}: `v1_cases` doesn't name items of the inventory")
+
+
+def results(files):
+    """{"v2:<suite>::<name>": whether it passed}, from the runners' JUnit XML. A skipped test did not run."""
+    ran = {}
+    for file in files:
+        for suite in xml.etree.ElementTree.parse(file).iter("testsuite"):
+            for case in suite.findall("testcase"):
+                said_of = {child.tag for child in case}
+                if "skipped" not in said_of:
+                    test = f"v2:{suite.get('name')}::{case.get('name')}"
+                    ran[test] = ran.get(test, True) and not said_of & {"failure", "error"}
+    return ran
+
+
+class Plan:
+    """The places a `changed by plan` can name, and the lanes there are."""
+
+    def __init__(self, text):
+        self.sections = set(re.findall(r"^#{3,4} (\d+\.\d+) ", text, re.M))
+        self.headings = {h.strip().lower() for h in re.findall(r"^#{3,4} (?:\d+\.\d+ )?(.+)$", text, re.M)}
+        self.parts = {(s, letter) for s, body in re.findall(r"^### (\d+\.\d+) .*?\n(.*?)(?=^#{2,3} |\Z)", text, re.M | re.S) for letter in re.findall(r"^\*\*([A-Z])\. ", body, re.M)}
+        resolved = re.search(r"^### Resolved\n(.*?)(?=^#|\Z)", text, re.M | re.S)
+        self.resolved = set(re.findall(r"^\| \*\*(D\d+)\*\*", resolved.group(1) if resolved else "", re.M))
+        self.open = set(re.findall(r"^\| (D\d+) \|", text, re.M))
+        self.lanes = set(re.findall(r"\*\*(W\d-[A-Z])\b", text))
+
+    def missing(self, place):
+        """Why the plan has no such place; None when it has."""
+        if m := re.fullmatch(r"§(\d+(?:\.\d+)?)(?: ([A-Z]))?", place):
+            if m.group(1) not in self.sections:
+                return "is a whole chapter: name the section" if "." not in m.group(1) else "is no section of the plan"
+            return None if not m.group(2) or m.groups() in self.parts else "is no part of that section"
+        if re.fullmatch(r"D\d+", place):
+            if place in self.open:
+                return "is a decision still open"
+            return None if place in self.resolved else "is no decision of the plan"
+        return None if place.lower() in self.headings else "is no heading of the plan"
+
+
+class Scenarios:
+    """The parity scenarios there are, and which passed on v1 as they are written now."""
+
+    def __init__(self, p):
+        self.root = p.root
+        named = sorted({t[7:] for r in p.all() if r.get("progress") == "done" for t in listed(r, "test") if t.startswith("parity:")})
+        self.names = {line.split()[0] for line in self.runner("--list").splitlines() if line.strip()} if named else set()
+        path = p.root / RUNNER / "v1-passes.json"
+        self.passes = json.loads(path.read_text())["scenarios"] if named and path.exists() else {}
+        ask = [s for s in named if s in self.names and s in self.passes]
+        with concurrent.futures.ThreadPoolExecutor(16) as pool:
+            self.digests = dict(zip(ask, pool.map(lambda s: self.runner("--digest", s).strip(), ask)))
+
+    def runner(self, *args):
+        """What the parity runner says ('' when it can't: that proves nothing)."""
+        run = subprocess.run([sys.executable, "-B", str(self.root / RUNNER / "run.py"), *args], capture_output=True, text=True)
+        return run.stdout if run.returncode == 0 else ""
+
+    def no_pass(self, name):
+        """Why this scenario proves nothing about v1; None when it passed there as it is now."""
+        if name not in self.passes:
+            return "has no recorded pass on v1"
+        return None if self.digests.get(name) == self.passes[name]["digest"] else "was changed after it passed on v1 (a stale pass)"
+
+
+# ---- what a lane changed ---------------------------------------------------------------------------
+
+def check_lane(p, before, lane, changed_files, report):
+    """The answer for each item before and after, whatever rows and groups hold it."""
+    for r in p.all():
+        if r.get("lane") == lane and is_open(r):
+            report.fault("lane.open", f"open in {lane}: {r['id']}")
+    for path in changed_files:
+        if path in JUDGES:
+            report.fault("lane.judge", f"a lane can't change {path}")
+        else:
+            report.fault("told.file", f"changed: {path}")
+    if p.known != before.known:
+        report.fault("lane.known", f"a lane can't change `known`: {' '.join(sorted(set(p.known) ^ set(before.known)))}")
+    for a in p.approvals + before.approvals:
+        if a not in p.approvals or a not in before.approvals:
+            report.fault("lane.approves", f"a lane can't add, change or remove an approval: {a.get('id')}: {a.get('what')} ({a.get('who')})")
+    patterns = {g.get("id"): g.get("covers") for g in p.groups}
+    for g in before.groups:
+        if patterns.get(g["id"]) != g["covers"]:
+            report.fault("lane.group", f"a group keeps its id and its pattern, whatever is split off: {g['id']}")
+
+    was, now = before.owners(), p.owners()
+    found = collections.defaultdict(list)  # the same change of many items is one line
+    for item in sorted(was.keys() | now.keys()):
+        a, b = was.get(item), now.get(item)
+        if a is None:
+            if item.startswith("behaviour:"):
+                found["told.new" if b.get("lane") == lane else "lane.other", b["id"], b.get("what")].append(item)
+            continue
+        if b is None:
+            if item.startswith("behaviour:"):  # else check_items says it
+                found["lane.removed", a["id"], ""].append(item)
+            continue
+        fields = {f for f in (a.keys() | b.keys()) - WHICH if a.get(f) != b.get(f)}
+        change = "; ".join(f"{f}: {a.get(f)!r} -> {b.get(f)!r}" for f in sorted(fields - {"progress", "test"}))
+        if a.get("lane") != lane:
+            if fields or a["id"] != b["id"]:
+                found["lane.other", a["id"], f"is {a.get('lane')}'s: {change or 'closed or split'}"].append(item)
+            continue
+        if a["id"] != b["id"]:
+            found["told.split", a["id"], "has a row or group of its own now"].append(item)
+        if "lane" in fields:
+            found["lane.moved", a["id"], change].append(item)
+        elif reworded := fields - A_LANE_FILLS_IN - A_LANE_MAY_SAY - ({"proposed"} if "proposed" not in a else set()):
+            found["lane.reworded", a["id"], f"{', '.join(sorted(reworded))}: {change}"].append(item)
+        else:
+            if fields & A_LANE_MAY_SAY:
+                found["told.status", a["id"], f"{a['status']} -> {b['status']}: {b.get('plan') or b.get('reason') or b.get('into')}"].append(item)
+            if "proposed" in fields:
+                found["told.asks", a["id"], b["proposed"]].append(item)
+            if "note" in fields and "note" in a:
+                found["told.note", a["id"], f"{a['note']!r} -> {b.get('note')!r}"].append(item)
+    words = {"lane.removed": "row removed", "lane.other": "another lane's row",
+             "lane.moved": "only the trunk gives an item to another lane", "lane.reworded": "row reworded", "told.new": "new row", "told.note": "a note of the trunk's"}
+    for (rule, owner, change), items in sorted(found.items(), key=str):
+        which = items[0] + (f" and {len(items) - 1} more" if len(items) > 1 else "") + (f" of {owner}" if owner.startswith("group:") else "")
+        report.fault(rule, f"{words.get(rule, 'changed')}: {which}: {change}")
+
+    # whoever wrote it when: what the lane's word stands for
+    excuses, proofs, answers = collections.Counter(), collections.Counter(), {"test": collections.Counter(), "held_by": collections.Counter()}
+    for r in p.all():
+        if r.get("lane") == lane:
+            proofs[proof(p, r)] += size(r)
+            if proof(p, r) in ("a pass on v1", "a v2 test alone", "changed by plan", "held by a behaviour"):
+                field = "held_by" if p.is_logic(r) else "test"
+                answers[field].update({x: size(r) for x in set(listed(r, field))})
+                if "no_v1_pass" in r:
+                    excuses[r["no_v1_pass"]] += size(r)
+    for why, n in excuses.most_common():
+        report.fault("told.excuse", f"not tried on v1, {n} items: {why}")
+    statuses = [collections.Counter(r["status"] for r in owners.values() if r["lane"] == lane) for owners in (was, now)]
+    table = [f"{'items by status':24}" + ", ".join(f"{s} {statuses[0][s]} -> {statuses[1][s]}" for s in STATUSES),
+             f"{'items closed by':24}" + ", ".join(f"{what} {n}" for what, n in proofs.most_common()),
+             f"{'notes changed or gone':24}{sum(len(items) for (rule, *_), items in found.items() if rule == 'told.note')} items"]
+    for field, what in (("test", "tests"), ("held_by", "behaviours")):
+        table += [f"{f'{what}, by items' if not n else '':24}{count:6}  {x}" for n, (x, count) in enumerate(answers[field].most_common(10))]
+    for line in table:
+        report.fault("told.table", line)
+
+
+def proof(p, row):
+    """What closed it."""
+    if is_open(row):
+        return "nothing: open"
+    if row["status"] in ("legacy", "lost", "changed by plan"):
+        return row["status"]
+    if p.is_logic(row):
+        return "held by a behaviour"
+    return "a pass on v1" if any(t.startswith("parity:") for t in listed(row, "test")) else "a v2 test alone"
+
+
+def git(root, *args, check=True):
+    run = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    if check and run.returncode:
+        sys.exit(f"check-parity: git {' '.join(args)}: {run.stderr.strip()}")
+    return run.stdout if run.returncode == 0 else None
+
+
+class NoBase(Exception):
+    pass
+
+
+def at_base(root, ref):
+    """The parity files where this branch began, and the files that matter that changed since."""
+    ref = ref or git(root, "merge-base", "HEAD", TRUNK).strip()
+
+    def read(path):
+        text = git(root, "show", f"{ref}:{path}", check=False)
+        if text is None:
+            raise NoBase(f"{ref[:12]} has no {path}, so there is nothing to compare a lane with. Merge {TRUNK} once W0-B is on it, or say --base")
+        return text
+    paths = ["--", *JUDGES, *TOLD]
+    changed = git(root, "diff", "--name-only", ref, *paths) + git(root, "ls-files", "--others", "--exclude-standard", *paths)
+    return Parity(root, read=read), read, sorted(set(changed.split("\n")) - {""})
+
+
+# ---- v1's source -----------------------------------------------------------------------------------------
+
+def check_source(p, source, report):
+    """Every difference between v1's source and the inventory, by name."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(REPO / "scripts"))
+    import parity_inventory
+    try:
+        items = parity_inventory.build(source)
+    except SystemExit as e:
+        return report.fault("source.unreadable", f"v1's source can't be read: {e}")
+    if few := parity_inventory.too_few(items):
+        return report.fault("source.too-few", f"the extractor finds too few: {'; '.join(few)}")
+    old, new = {i["id"]: i for i in p.items}, {i["id"]: i for i in items}
+    for i in sorted(new.keys() - old.keys()):
+        report.fault("source.new", f"new in v1's source: {i}\n      {new[i]['where']}: {new[i]['text'][:200]}")
+    for i in sorted(old.keys() - new.keys()):
+        report.fault("source.gone", f"gone from v1's source: {i}")
+    for i in sorted(old.keys() & new.keys()):
+        if old[i]["text"] != new[i]["text"]:
+            report.fault("source.changed", f"changed in v1's source: {i}\n      was: {old[i]['text'][:200]}\n      now: {new[i]['text'][:200]}")
+
+
+# ---- writing the file --------------------------------------------------------------------------------------
+
+HEADER = """\
+# What became of everything v1 does (docs/plans/rust-core-rewrite.md §5). One row for each item of
+# v1-inventory.json and v1-logic.json, one line for each row, grouped by kind. scripts/check-parity.py
+# checks it and says what each field means; `check-parity.py sync` adds rows for new items and writes this
+# file's layout. `v2` names what does it in v2, where that is known. A row without `progress` is open.
+"""
+KNOWN = """\
+# What a row can be merged into: v2's commands, native tools and view fields, as this plan has them so far.
+# Only the trunk changes this list. Once the catalogue is generated (W1-A), it is the catalogue's.
+"""
+ORDER = ("id", "covers", "status", "lane", "v2", "into", "plan", "reason", "proposed", "what", "where", "progress", "test", "held_by", "no_v1_pass", "v1_cases", "note", "fp", "seen")
+
+
+def render(p):
+    def line(row):
+        # a field this script doesn't know is written too: check_rows names it, nothing drops it
+        fields = [f for f in ORDER if f in row] + sorted(f for f in row if f not in ORDER)
+        return "  { " + ", ".join(f"{f} = {json.dumps(row[f], ensure_ascii=False)}" for f in fields) + " },"
+
+    def sections(rows, kind_of):
+        kinds = collections.defaultdict(list)
+        for r in rows:
+            kinds[kind_of(r)].append(r)
+        for kind in sorted(kinds, key=lambda k: (k != "behaviour", k)):
+            yield f"  # ---- {kind}: {len(kinds[kind])} ----"
+            yield from (line(r) for r in sorted(kinds[kind], key=lambda r: (r.get("covers", ""), r.get("id", ""))))
+    out = [HEADER, KNOWN + "known = [", *(f"  {json.dumps(k)}," for k in p.known), "]", ""]
+    if p.approvals:
+        out += ["# Losses nobody planned that the user has said yes to. Only the user's word goes here.", "approval = [", *(line(a) for a in p.approvals), "]", ""]
+    out += ["row = [", *sections(p.rows, lambda r: r.get("id", "?").split(":")[0]), "]", "",
+            "# Groups: one answer for all of a file's tests or decisions, or for what its code says and nothing else does.",
+            "group = [", *sections(p.groups, lambda g: g["covers"].split(":")[0].replace("*", "facts of a source file")), "]", ""]
+    return "\n".join(out)
+
+
+def lane_of(item, p, owned):
+    """The lane that has the item of its kind whose id is most like it: a first guess, for a person to read."""
+    known = [i for i in p.items if i["id"] in owned]
+    nearest = max(known, key=lambda i: (i["kind"] == item["kind"], len(os.path.commonprefix([i["id"], item["id"]]))))
+    return owned[nearest["id"]]["lane"]
+
+
+def sync(p):
+    """Open rows for what has none, and those rows. Everything already there stays word for word."""
+    owned = p.owners()
+    added = [{"id": i["id"], "status": "kept", "lane": lane_of(i, p, owned), "fp": fingerprint(i)} for i in p.items if i["id"] not in owned]
+    p.rows = p.rows + added
+    (p.root / ROWS).write_text(render(p))
+    return added
+
+
+def accept(p, ids):
+    """The user of this command has read the new text: the answer still fits. Says what each one took."""
+    items, owned, took = {i["id"]: i for i in p.items}, p.owners(), []
+    for row in p.all():
+        if row["id"] not in ids:
+            continue
+        if "seen" in row:
+            new = [i for i in p.items if i["id"] not in owned and pattern(row)(i["id"])]
+            owned |= {i["id"]: row for i in new}  # so that a second group can't take them too
+            row["seen"] = " ".join([s for s in row["seen"].split() if s in p.by_print] + [fingerprint(i) for i in new])
+            took += [f"{row['id']} takes {i['id']}" for i in new]
+        else:
+            row["fp"] = fingerprint(items.get(row["id"]) or {"id": row["id"], "text": f"{row.get('what')} | {row.get('where')}"})
+            took.append(row["id"])
+    if gone := set(ids) - {r["id"] for r in p.all()} or not ids:
+        sys.exit(f"check-parity: accept takes ids of rows and groups, {'not ' + ' '.join(gone) if ids else 'and there is none'}: nothing written")
+    (p.root / ROWS).write_text(render(p))
+    return took
+
+
+# ---- running it ------------------------------------------------------------------------------------------------
+
+def gate(p, report):
+    """What the user reads at a wave's gate, and what stops it."""
+    lanes = collections.defaultdict(collections.Counter)
+    for row in p.all():
+        lanes[row["lane"]][row["status"]] += size(row)
+        lanes[row["lane"]]["open"] += size(row) * is_open(row)
+    columns = (*STATUSES, "open")
+    print(f"{'lane':8}" + "".join(f"{c:>17}" for c in columns) + "   (items of v1)")
+    for lane in sorted(lanes):
+        print(f"{lane:8}" + "".join(f"{lanes[lane][c]:17}" for c in columns))
+    print(f"{'all':8}" + "".join(f"{sum(l[c] for l in lanes.values()):17}" for c in columns))
+    lost = [r for r in p.all() if r["status"] == "lost"]
+    print(f"\nlosses nobody planned, approved by the user: {len(lost)}")
+    for r in lost:
+        print(f"  {r['id']}")
+    for r in p.all():
+        if "proposed" in r:
+            report.fault("gate.question", f"waits for the user: {r['id']}: {r['proposed']}")
+
+
+def run(root, source=None, lane=None, base=None, want_gate=False, final=False, ran=()):
+    """A report of everything that is wrong, and of what the reader has to know."""
+    report = Report()
+    try:
+        p = Parity(root)
+        if lane:
+            before, read, changed = at_base(root, base)
+            # judged by the plan and the inventory it started from, whatever it did to its own copies
+            p = Parity(root, rows=(p.root / ROWS).read_text(), read=read)
+        ran = results(p.root / file for file in ran)
+    except (OSError, tomllib.TOMLDecodeError, json.JSONDecodeError, KeyError, xml.etree.ElementTree.ParseError) as e:
+        report.fault("files.unreadable", f"can't read the parity files: {e}")
+        return report
+    check_items(p, report)
+    check_rows(p, report, ran, closing=lambda row: final or lane and row.get("lane") == lane)
+    if source:
+        check_source(p, source, report)
+    if lane and lane not in Plan(p.plan).lanes:
+        report.fault("lane.unknown", f"no lane {lane} in the plan")
+    elif lane:
+        check_lane(p, before, lane, changed, report)
+    if want_gate or final:
+        gate(p, report)
+    open_rows = [r for r in p.all() if is_open(r)]
+    if final:
+        for r in open_rows:
+            report.fault("final.open", f"open: {r['id']}")
+        if not p.frozen:
+            report.fault("final.not-frozen", "the inventory is not frozen: it has to be of the last v1 release")
+    print(f"{len(p.items)} items of v1 in {len(p.rows)} rows and {len(p.groups)} groups; {len(open_rows)} open, {len(p.all()) - len(open_rows)} closed")
+    if not (lane or final) and (n := len({t for r in p.all() if r.get("progress") == "done" for t in listed(r, "test") if t.startswith("v2:")})):
+        print(f"{n} v2 tests are named by closed rows. Whether they pass, only --lane and --final look at, with --ran")
+    return report
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    a.add_argument("do", nargs="?", choices=["sync", "accept"])
+    a.add_argument("ids", nargs="*")
+    a.add_argument("--source")
+    a.add_argument("--lane")
+    a.add_argument("--base")
+    a.add_argument("--gate", action="store_true")
+    a.add_argument("--final", action="store_true")
+    a.add_argument("--self-test", action="store_true")
+    a.add_argument("--mutants", action="store_true")
+    a.add_argument("--ran", nargs="+", default=[], metavar="FILE", help="JUnit XML of the v2 tests, for --lane and --final")
+    a = a.parse_args()
+    if a.mutants:
+        return mutants()
+    if a.self_test:
+        return self_test(a.source)
+    if a.do == "sync":
+        added = sync(Parity(REPO))
+        print(f"{len(added)} rows added" + "".join(f"\n  {r['lane']} {r['id']}" for r in added[:200]))
+        return 0
+    if a.do == "accept":
+        print("\n".join(accept(Parity(REPO), a.ids)))
+        return 0
+    try:
+        report = run(REPO, a.source, a.lane, a.base, a.gate, a.final, [os.path.abspath(f) for f in a.ran])
+    except NoBase as e:
+        print(f"check-parity: {e}", file=sys.stderr)
+        return 3
+    if a.lane:
+        print(f"for {a.lane}'s parity reviewer: {len(report.told)} things")
+    for _, line in sorted(report.told, key=lambda told: told[0] != "told.table"):
+        print("  " + line)
+    for rule, line in report.faults[:300]:
+        print(f"  [{rule}] {line}")
+    if report.faults:
+        print(f"check-parity: {len(report.faults)} problems" + (" (the first 300 shown)" if len(report.faults) > 300 else ""))
+    return 1 if report.faults else 0
+
+
+# ---- does this script catch what it says? -------------------------------------------------------------------------
+
+STAND_IN_RUNNER = """import hashlib, pathlib, sys
+cases = pathlib.Path(__file__).parent / "cases"
+print("\\n".join(f.stem for f in cases.iterdir()) if sys.argv[1] == "--list" else hashlib.sha256((cases / (sys.argv[2] + ".toml")).read_bytes()).hexdigest())
+"""
+A_TEST = "v2:deckhand-core::it_works"
+RAN = """<testsuites><testsuite name="deckhand-core">
+<testcase name="it_works"/><testcase name="it_fails"><failure/></testcase><testcase name="not_yet"><skipped/></testcase>
+</testsuite></testsuites>"""
+
+
+class Tree:
+    """A small copy of the real files: a few items of each kind, with their real answers, one of them done."""
+
+    def __init__(self, at):
+        self.root = at
+        real = Parity(REPO)
+        by_kind = collections.defaultdict(list)
+        for item in real.items:
+            by_kind[item["kind"]].append(item)
+        # from the front and the back of each kind, so that both rows and groups are in
+        items = [i for all_ in by_kind.values() for i in {id(i): i for i in [*all_[:3], *all_[-3:]]}.values()]
+        legacy = next(g for g in real.groups if g["status"] == "legacy" and g["covers"].startswith("test_odin:"))
+        named = {s for g in [legacy, procedures(real), group_of(real, "W3-A"), group_of(real, "W4-A")] for s in g["seen"].split()[:12]}
+        items += [i for i in real.items if fingerprint(i) in named and i not in items]
+        prints = {fingerprint(i) for i in items}
+        ids = {i["id"] for i in items}
+        real.rows = [r for r in real.rows if r["id"] in ids or r["id"].startswith("behaviour:")]
+        for r in real.rows:
+            r.pop("proposed", None)
+        for g in real.groups:
+            g["seen"] = " ".join(s for s in g["seen"].split() if s in prints)
+        real.groups = [g for g in real.groups if g["seen"]]
+        real.items = items
+        first(real, "kept", ids_from="command:").update(progress="done", test="parity:stage_one_hunk")
+        lost = first(real, "kept")
+        lost.update(status="lost")
+        real.approvals = [{"id": lost["id"], "who": "the user", "date": "2027-01-01", "what": "it may go"}]
+        (at / "docs/plans").mkdir(parents=True)
+        (at / "scripts").mkdir()
+        (at / "ran.xml").write_text(RAN)
+        (at / PLAN).write_text(real.plan)
+        for judge in JUDGES[2:]:
+            (at / judge).write_text((REPO / judge).read_text())
+        cases = at / RUNNER / "cases"
+        cases.mkdir(parents=True)
+        (at / RUNNER / "run.py").write_text(STAND_IN_RUNNER)
+        (cases / "stage_one_hunk.toml").write_text("steps = 1\n")
+        passed = hashlib.sha256(b"steps = 1\n").hexdigest()
+        (at / RUNNER / "v1-passes.json").write_text(json.dumps({"scenarios": {"stage_one_hunk": {"digest": passed}}}))
+        shutil.copyfile(cases / "stage_one_hunk.toml", cases / "never_ran.toml")
+        for args in (["init", "-q"], ["add", "scripts"], ["commit", "-m", "before there was a list"]):
+            git(at, *self.me, *args)
+        write(at, real)
+        for args in (["add", "-A"], ["commit", "-m", "base"]):
+            git(at, *self.me, *args)
+
+    me = ["-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+
+
+def write(root, p):
+    (root / ROWS).write_text(render(p))
+    for path, logic in ((INVENTORY, False), (LOGIC, True)):
+        (root / path).write_text(json.dumps({"frozen": p.frozen, "items": [i for i in p.items if (i["kind"] == "logic") == logic]}))
+
+
+def first(p, status="kept", lane=None, ids_from="", done=False):
+    """The first row of its kind, never a behaviour or a procedure unless asked."""
+    return next(r for r in p.rows if r["status"] == status and is_open(r) != done and lane in (None, r["lane"])
+                and r["id"].startswith(ids_from) and (ids_from or not r["id"].startswith(("behaviour:", "logic:"))))
+
+
+def group_of(p, lane):
+    """A group of that lane which is no list of procedures: its largest."""
+    return max((g for g in p.groups if g["lane"] == lane and g["status"] == "kept" and not g["covers"].startswith("logic:")), key=size)
+
+
+def procedures(p):
+    return next(g for g in p.groups if g["covers"].startswith("logic:") and g["lane"] == "W3-A")
+
+
+def planted():
+    """(what goes wrong, how: a change to a fresh copy, how it is run, [(rule, words)] that must be said and nothing else)."""
+    lane, final = {"lane": "W3-A", "base": "HEAD", "ran": ["ran.xml"]}, {"final": True, "ran": ["ran.xml"]}
+    USUAL = [("told.excuse", ""), ("told.table", "")]  # what a lane that is finished always says here
+
+    def on(change, *which, **more):
+        return lambda t, p: change(first(p, *which, **more))
+
+    def set_(*which, ids_from="", done=False, **fields):
+        return on(lambda r: r.update(fields), *which, ids_from=ids_from, done=done)
+
+    def finished(test, *which, **fields):
+        return set_(*which, progress="done", test=test, **fields)
+    excuse = {"no_v1_pass": "can't be seen outside", "v1_cases": ["behaviour:attach-reopens-views"]}
+
+    def finish(p, lane="W3-A"):
+        for r in p.all():
+            if lane in (None, r["lane"]) and is_open(r):
+                r.update(progress="done", **({"held_by": [holder(p)["id"]]} if (r.get("covers") or r["id"]).startswith("logic:") else {"test": A_TEST, **excuse}))
+
+    def holder(p):
+        """The behaviour that holds all procedures here; never the one that `behaviour` finds."""
+        return [r for r in p.rows if r["id"].startswith("behaviour:") and r["lane"] == "W3-A" and r["status"] == "kept"][-1]
+
+    def bypass(p, rows, covers):
+        """What the lane finished with a test goes without one, with a pattern that says it is a procedure."""
+        for r in rows:
+            if r["lane"] == "W3-A" and r.get("test") == A_TEST and r is not holder(p):
+                del r["test"]
+                r.update(held_by=[holder(p)["id"]], covers=covers + r.get("covers", ""))
+
+    def in_lane(change):
+        """A lane that finished its rows, and did one thing more."""
+        return lambda t, p: (finish(p), change(t, p))[1]
+
+    def item(p, r):
+        return next(i for i in p.items if i["id"] == r["id"])
+
+    def behaviour(p, lane="W3-A"):
+        return next(r for r in p.rows if r["id"].startswith("behaviour:") and r["lane"] == lane)
+
+    def lose(r):
+        r.update(status="lost")
+
+    def approval(r):
+        return {"id": r["id"], "who": "the user", "date": "2027-01-01", "what": "it goes"}
+
+    def new_behaviour(lane):
+        r = {"id": "behaviour:new", "status": "kept", "lane": lane, "what": "something else it does", "where": "x.odin", "progress": "done", "test": A_TEST, **excuse}
+        return r | {"fp": fingerprint({"id": r["id"], "text": f"{r['what']} | {r['where']}"})}
+
+    def split(t, p, of="W3-A", **fields):
+        """One item leaves its group for a row of its own."""
+        g = group_of(p, of)
+        print_, _, g["seen"] = g["seen"].partition(" ")
+        i = next(i for i in p.items if fingerprint(i) == print_)
+        p.rows.append({**{k: v for k, v in g.items() if k not in WHICH}, "id": i["id"], "fp": print_, **fields})
+
+    def edit(path, change):
+        return lambda t, p: (t.root / path).write_text(change((t.root / path).read_text()))
+
+    def both(*changes):
+        return lambda t, p: [c(t, p) for c in changes]
+
+    def held_by_legacy(t, p):
+        b = holder(p)
+        b.update(status="legacy", reason="an old format")
+        procedures(p).update(progress="done", held_by=[b["id"]])
+
+    def stale(text):
+        passes = json.loads(text)
+        passes["scenarios"]["stage_one_hunk"]["digest"] = "0" * 64
+        return json.dumps(passes)
+
+    def gone(t, p):
+        (t.root / RUNNER / "cases/stage_one_hunk.toml").unlink()
+    legacy_group = lambda p: next(g for g in p.groups if g["status"] == "legacy" and g["covers"].startswith("test_odin:"))
+    new_test = lambda t, p: p.items.append({"id": legacy_group(p)["covers"].replace("*", "a_value_is_clamped"), "kind": "test_odin", "where": "x", "text": "new"})
+    noted = lambda p: next(r for r in p.all() if r["lane"] == "W3-A" and "note" in r)
+    known = lambda t, p: p.known.append("agent.everything")
+    approve = lambda t, p, **f: (r := first(p), lose(r), p.approvals.append({**approval(r), **f}))
+    return [
+        ("a clean lane", in_lane(lambda t, p: None), lane, USUAL),
+        ("a file that can't be read", edit(ROWS, lambda s: s + "["), {}, [("files.unreadable", "can't read the parity files")]),
+        # one answer for each item
+        ("a row removed", lambda t, p: p.rows.remove(first(p)), {}, [("item.no-row", "no row: ")]),
+        ("a row for nothing", lambda t, p: p.rows.append({**first(p), "id": "command:never_was"}), {}, [("row.for-nothing", "command:never_was")]),
+        ("a row twice", lambda t, p: p.rows.append(dict(first(p))), {}, [("row.twice", "2 rows or groups are called ")]),
+        ("a group's name twice", lambda t, p: p.groups[1].update(id=p.groups[0]["id"]), {}, [("row.twice", "2 rows or groups are called group:")]),
+        ("a row without an id", lambda t, p: p.rows.append({k: v for k, v in behaviour(p).items() if k != "id"}), {}, [("row.no-id", "1 rows or groups have no id")]),
+        ("an item in two groups", lambda t, p: p.groups.append({**p.groups[0], "id": "group:again"}), {}, [("item.two-answers", "group:again")]),
+        ("an item in a group and a row", lambda t, p: p.rows.append({"id": (i := next(i for i in p.items if fingerprint(i) in p.groups[0]["seen"].split()))["id"], "fp": fingerprint(i), "status": "kept", "lane": "W3-A"}), {}, [("item.two-answers", "has a row and groups")]),
+        ("a group that names an item twice", lambda t, p: p.groups[0].update(seen=p.groups[0]["seen"] + " " + p.groups[0]["seen"].split()[0]), {}, [("item.two-answers", "groups that answer for it: group:")]),
+        ("an empty group", lambda t, p: p.groups.append({**p.groups[0], "id": "group:empty", "seen": ""}), {}, [("group.gone", "group:empty: 0 of its 0 items")]),
+        ("a group that covers nothing", lambda t, p: p.groups[0].update(covers=""), {}, [("group.covers", "`covers` doesn't cover ")]),
+        ("an item of a group is gone", lambda t, p: p.items.remove(next(i for i in p.items if fingerprint(i) == p.groups[0]["seen"].split()[0])), {}, [("group.gone", "1 of its ")]),
+        ("a new test in a legacy group's file", new_test, {}, [("item.no-row", "a_value_is_clamped\n      new or reworded beside group:")]),
+        ("v1's text changed", lambda t, p: item(p, first(p)).update(text="8 instead of 16"), {}, [("item.reworded", "changed in v1 since its row was written: ")]),
+        ("an item twice", lambda t, p: p.items.append(dict(p.items[0])), {}, [("item.twice", "the same id")]),
+        ("a reworded behaviour", lambda t, p: behaviour(p).update(what="something easier"), {}, [("behaviour.reworded", "reworded behaviour: behaviour:")]),
+        ("a behaviour that says nothing", lambda t, p: behaviour(p).update(what=" "), {}, [("behaviour.words", "a behaviour says `what`")]),
+        # its words
+        ("an unknown lane", set_(lane="W9-Z"), {}, [("row.lane", "unknown lane 'W9-Z'")]),
+        ("an unknown status", set_(status="replaced"), {}, [("row.status", "unknown status 'replaced'")]),
+        ("a misspelled field", set_(reasn="x"), {}, [("row.field", "has no field reasn")]),
+        ("a row with a pattern", set_(covers="logic:"), {}, [("row.field", "has no field covers")]),
+        ("half done", set_(progress="almost"), {}, [("row.progress", 'progress is "done" or left out')]),
+        ("legacy without a reason", set_(status="legacy"), {}, [("legacy.reason", "legacy needs a reason")]),
+        ("legacy: who may send a command that stays", lambda t, p: next(g for g in p.groups if g["covers"] == "authority:*" and g["status"] == "kept").update(status="legacy", reason="an old command"), {}, [("legacy.authority", "so who may send it does too: authority:")]),
+        ("legacy for a blank", set_(status="legacy", reason=" "), {}, [("legacy.reason", "legacy needs a reason")]),
+        ("merged into nothing", set_(status="merged"), {}, [("merged.target", "merged into ''")]),
+        ("merged into something unknown", set_(status="merged", into="job.run, job.fly"), {}, [("merged.target", "merged into 'job.fly'")]),
+        ("a plan section that isn't there", set_(status="changed by plan", plan="§3.99"), {}, [("plan.place", "§3.99 is no section of the plan")]),
+        ("a whole chapter of the plan", set_(status="changed by plan", plan="§3"), {}, [("plan.place", "§3 is a whole chapter")]),
+        ("a whole chapter by its name", set_(status="changed by plan", plan="3. v2 Architecture"), {}, [("plan.place", "is no heading of the plan")]),
+        ("a part of a section that isn't there", set_(status="changed by plan", plan="§3.10 Z"), {}, [("plan.place", "§3.10 Z is no part of that section")]),
+        ("a plan decision still open", set_(status="changed by plan", plan="D16"), {}, [("plan.place", "D16 is a decision still open")]),
+        ("a plan decision that isn't there", set_(status="changed by plan", plan="D99"), {}, [("plan.place", "D99 is no decision of the plan")]),
+        ("a planned change with no place", set_(status="changed by plan"), {}, [("plan.place", "(nothing) is no heading of the plan")]),
+        ("a plan that ends with its decisions", both(set_(status="changed by plan", plan="D8"), edit(PLAN, lambda s: s[:s.index("### Open\n")])), {}, []),
+        ("an unapproved loss", on(lose), {}, [("lost.unapproved", "unplanned loss the user has not approved: ")]),
+        ("an approved loss", approve, {}, []),
+        ("an approval with no name", lambda t, p: approve(t, p, who=" "), {}, [("approval.words", "an approval needs id, who, date and what")]),
+        ("a question to the user", set_(proposed="loss: nobody uses it"), {"want_gate": True}, [("gate.question", "waits for the user: ")]),
+        ("a question that asks nothing", set_(proposed="loss: "), {}, [("row.proposed", "proposed is")]),
+        # its test
+        ("done without a test", set_(progress="done"), {}, [("done.no-test", "done without a test: ")]),
+        ("a test in words", finished("tested by hand", **excuse), {}, [("test.missing", 'tested by hand is not "parity:<scenario>"')]),
+        ("a v2 test", finished(A_TEST, **excuse), {}, []),
+        ("a kept row whose test never ran on v1", finished(A_TEST, v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1 nor the reason there is none")]),
+        ("a blank for why it never ran on v1", finished(A_TEST, **{**excuse, "no_v1_pass": " "}), {}, [("test.v1-reason", "neither a pass on v1")]),
+        ("a merged row whose test never ran on v1", finished(A_TEST, "merged", v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1")]),
+        ("v1 cases that aren't there", finished(A_TEST, **{**excuse, "v1_cases": ["test_odin:x"]}), {}, [("test.v1-cases", "doesn't name items of the inventory")]),
+        ("a planned change with a v2 test", finished(A_TEST, "changed by plan"), {}, []),
+        ("a planned change with a scenario", finished("parity:never_ran", "changed by plan"), {}, []),
+        ("a planned change with an empty scenario", finished("parity:", "changed by plan"), {}, [("test.missing", "parity: is no scenario")]),
+        ("a planned change with a scenario that isn't there", finished("parity:nonexistent", "changed by plan"), {}, [("test.missing", "parity:nonexistent is no scenario")]),
+        ("a scenario with no pass on v1", finished("parity:never_ran"), {}, [("test.no-pass", "parity:never_ran has no recorded pass on v1")]),
+        ("a stale pass", edit(f"{RUNNER}/v1-passes.json", stale), {}, [("test.no-pass", "was changed after it passed on v1 (a stale pass)")]),
+        ("a scenario that is gone", gone, {}, [("test.missing", "parity:stage_one_hunk is no scenario")]),
+        ("a procedure with nothing that holds it", lambda t, p: procedures(p).update(progress="done"), {}, [("logic.held-by", "doesn't name the behaviour rows")]),
+        ("a procedure held by something else", lambda t, p: procedures(p).update(progress="done", held_by=[first(p)["id"]]), {}, [("logic.held-by", "doesn't name the behaviour rows")]),
+        ("a procedure held by what is legacy", held_by_legacy, {}, [("logic.held-by", "doesn't name the behaviour rows")]),
+        ("procedures and tests in one group", lambda t, p: (g := procedures(p), o := group_of(p, "W3-A"), g.update(covers="*", seen=g["seen"] + " " + o["seen"]), p.groups.remove(o)), {}, [("group.mixed", "need different proof")]),
+        # what a lane may do
+        ("a lane that isn't there", lambda t, p: None, {"lane": "W8-Q", "base": "HEAD"}, [("lane.unknown", "no lane W8-Q in the plan")]),
+        ("a base from before there was a list", lambda t, p: None, {"lane": "W3-A", "base": "HEAD~1"}, [("no-base", "there is nothing to compare a lane with")]),
+        ("a lane without results", in_lane(lambda t, p: None), {**lane, "ran": []}, [("test.not-passed", "it_works isn't among the results"), *USUAL]),
+        ("results that can't be read", edit("ran.xml", lambda s: s[:-9]), lane, [("files.unreadable", "can't read the parity files")]),
+        ("a test nobody wrote", in_lane(lambda t, p: behaviour(p).update(test=A_TEST + "_too")), lane, [("test.not-passed", "it_works_too isn't among the results"), *USUAL]),
+        ("an ignored test", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::not_yet")), lane, [("test.not-passed", "not_yet isn't among the results"), *USUAL]),
+        ("a test that fails", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::it_fails")), lane, [("test.not-passed", "it_fails failed"), *USUAL]),
+        ("the same test, failed on another machine", both(in_lane(lambda t, p: None), edit("ran.xml", lambda s: s.replace("</testsuite>", '<testcase name="it_works"><error/></testcase></testsuite>'))), lane, [("test.not-passed", "it_works failed"), *USUAL]),
+        ("rows that say they are procedures", in_lane(lambda t, p: bypass(p, p.rows, "logic:")), lane, [("row.field", "has no field covers"), ("done.no-test", "done without a test: "), *USUAL]),
+        ("groups that say they are procedures", in_lane(lambda t, p: bypass(p, p.groups, "logic:x ")), lane, [("lane.group", "keeps its id and its pattern"), ("done.no-test", "done without a test: group:"), *USUAL]),
+        ("a procedure held by a behaviour that is open", in_lane(lambda t, p: procedures(p).update(held_by=[behaviour(p, "W3-E")["id"]])), lane, [("logic.held-by", "held by a behaviour that is open itself: behaviour:"), *USUAL]),
+        ("a lane with one open row", in_lane(lambda t, p: behaviour(p).pop("progress")), lane, [("lane.open", "open in W3-A: behaviour:"), *USUAL]),
+        ("a lane that approves its own loss", in_lane(lambda t, p: (r := behaviour(p), lose(r), p.approvals.append(approval(r)))), lane, [("lane.approves", "a lane can't add, change or remove an approval: "), ("told.status", "kept -> lost"), *USUAL]),
+        ("a lane that takes an approval back", in_lane(lambda t, p: p.approvals.clear()), lane, [("lost.unapproved", "unplanned loss"), ("lane.approves", "a lane can't add, change or remove an approval: "), *USUAL]),
+        ("a lane that changes what the user approved", in_lane(lambda t, p: p.approvals[0].update(what="that and more")), lane, [("lane.approves", "that and more"), *USUAL]),
+        ("a lane that removes a row", in_lane(lambda t, p: p.rows.remove(behaviour(p))), lane, [("lane.removed", "row removed: behaviour:"), *USUAL]),
+        ("a lane that rewords a behaviour", in_lane(lambda t, p: (r := behaviour(p)).update(what="easier for us", fp=fingerprint({"id": r["id"], "text": f"easier for us | {r['where']}"}))), lane, [("lane.reworded", "row reworded: behaviour:"), *USUAL]),
+        ("a lane that changes another lane's row", in_lane(lambda t, p: first(p, lane="W3-B").update(note="mine now")), lane, [("lane.other", "is W3-B's: note: "), *USUAL]),
+        ("a lane that closes another lane's group", in_lane(lambda t, p: group_of(p, "W4-A").update(status="legacy", reason="an old format")), lane, [("lane.other", "is W4-A's: reason: "), *USUAL]),
+        ("a lane that gives a group away", in_lane(lambda t, p: group_of(p, "W3-A").update(lane="W6-C")), lane, [("lane.moved", "only the trunk gives an item to another lane"), *USUAL]),
+        ("a lane that renames a group", in_lane(lambda t, p: group_of(p, "W3-A").update(id="group:mine")), lane, [("lane.group", "keeps its id and its pattern"), ("told.split", ""), *USUAL]),
+        ("a lane that widens a group", in_lane(lambda t, p: group_of(p, "W3-A").update(covers="*")), lane, [("lane.group", "keeps its id and its pattern"), *USUAL]),
+        ("a lane that splits another lane's group", in_lane(lambda t, p: split(t, p, of="W4-A")), lane, [("lane.other", "is W4-A's: closed or split"), *USUAL]),
+        ("a lane that removes a note", in_lane(lambda t, p: noted(p).pop("note")), lane, [("told.note", "a note of the trunk's: "), *USUAL]),
+        ("a lane that splits a group", in_lane(split), lane, [("told.split", "has a row or group of its own now"), *USUAL]),
+        ("a lane that splits a group and gives a part away", in_lane(lambda t, p: split(t, p, lane="W6-C")), lane, [("lane.moved", "only the trunk"), ("told.split", ""), *USUAL]),
+        ("a lane that adds a row", in_lane(lambda t, p: p.rows.append(new_behaviour("W3-A"))), lane, [("told.new", "new row: behaviour:new: something else it does"), *USUAL]),
+        ("a lane that adds a row for another", in_lane(lambda t, p: p.rows.append(new_behaviour("W3-B"))), lane, [("lane.other", "another lane's row: behaviour:new"), *USUAL]),
+        ("a lane that says why a row is legacy", in_lane(lambda t, p: (r := behaviour(p)).update(status="legacy", reason="an old format")), lane, [("told.status", "kept -> legacy: an old format"), *USUAL]),
+        ("a lane that asks the user", in_lane(lambda t, p: behaviour(p).update(proposed="loss: too hard for us")), lane, [("told.asks", "loss: too hard for us"), *USUAL]),
+        ("a lane that adds a target", in_lane(known), lane, [("lane.known", "a lane can't change `known`: agent.everything"), *USUAL]),
+        ("a lane that changes the inventory", in_lane(lambda t, p: item(p, first(p, lane="W3-B")).update(text="8")), lane, [("lane.judge", f"a lane can't change {INVENTORY}"), *USUAL]),
+        ("a lane that freezes the inventory", in_lane(lambda t, p: setattr(p, "frozen", True)), lane, [("lane.judge", INVENTORY), ("lane.judge", LOGIC), *USUAL]),
+        ("a lane that changes this script", in_lane(edit(JUDGES[2], lambda s: s + "\n")), lane, [("lane.judge", "a lane can't change scripts/check-parity.py"), *USUAL]),
+        ("a lane that adds a section to the plan", in_lane(both(edit(PLAN, lambda s: s + "\n### 3.99 What we did instead\n"), lambda t, p: behaviour(p).update(status="changed by plan", plan="§3.99"))), lane, [("plan.place", "§3.99 is no section"), ("told.file", f"changed: {PLAN}"), ("told.status", ""), *USUAL]),
+        ("a lane that records passes itself", in_lane(edit(f"{RUNNER}/v1-passes.json", lambda s: s + "\n")), lane, [("told.file", "v1-passes.json"), *USUAL]),
+        # the release
+        ("the release with an open row", lambda t, p: (finish(p, None), setattr(p, "frozen", True), first(p, done=True).pop("progress"))[0], final, [("final.open", "open: ")]),
+        ("the release, not frozen", lambda t, p: finish(p, None), final, [("final.not-frozen", "the inventory is not frozen")]),
+    ]
+
+
+def self_test(source):
+    failed, seen, tried = 0, set(), 0
+
+    def result(what, said_, wanted):
+        """Exactly the wanted rules, each with its words."""
+        nonlocal failed, tried
+        tried += 1
+        seen.update(rule for rule, _ in said_)
+        if {rule for rule, _ in said_} == {rule for rule, _ in wanted} and all(any(rule == a and words in b for a, b in said_) for rule, words in wanted):
+            return
+        failed += 1
+        print(f"NOT AS IT SHOULD BE: {what}\n  wanted: {wanted}\n  said: " + ("\n        ".join(f"[{a}] {b[:240]}" for a, b in said_[:8]) or "nothing"))
+
+    def check(root, **how):
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                report = run(root, **how)
+            except NoBase as e:
+                return [("no-base", str(e))]
+        return report.faults + report.told
+
+    with tempfile.TemporaryDirectory(prefix="parity-") as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        clean = Tree(tmp / "clean")
+
+        result("a tree with nothing planted in it", check(clean.root), [])
+        if failed:
+            print("check-parity --self-test: 0 as they should be: no fault can be told from this tree's own")
+            return 1
+
+        def copy(name):
+            shutil.copytree(clean.root, tmp / name)
+            t = Tree.__new__(Tree)
+            t.root = tmp / name
+            return t, Parity(t.root)
+
+        for n, (what, fault, how, wanted) in enumerate(planted()):
+            t, p = copy(f"case{n}")
+            before = render(p)
+            fault(t, p)
+            # a fault that a file of its own holds is there already
+            if render(p) != before or p.items != Parity(clean.root).items or p.frozen:
+                write(t.root, p)
+            result(what, check(t.root, **how), wanted)
+
+        global PRINT_DIGITS
+        digits, PRINT_DIGITS = PRINT_DIGITS, 1
+        result("fingerprints that are too short", [x for x in check(clean.root) if x[0] == "item.collision"], [("item.collision", "two items share a fingerprint")])
+        PRINT_DIGITS = digits
+
+        # one item of every kind that nobody has a row for, and what sync and accept then do
+        t, p = copy("kinds")
+        kinds = sorted({i["kind"] for i in p.items})
+        before = (p.root / ROWS).read_text()
+        p.items += [{"id": f"{k}:nobody:listed_{k}", "kind": k, "where": "src/core/jobs.odin:1", "text": "new"} for k in kinds]
+        write(t.root, p)
+        problems = check(t.root)
+        for k in kinds:
+            result(f"a missing row: {k}", [x for x in problems if f":listed_{k}\n" in x[1]], [("item.no-row", f"no row: {k}:nobody:listed_{k}")])
+        sync(Parity(t.root))
+        result("sync adds the missing rows", check(t.root), [])
+        after = set((t.root / ROWS).read_text().splitlines())
+        result("sync leaves every row as it was", [("changed", line) for line in before.splitlines() if line.startswith("  {") and line not in after], [])
+        t, p = copy("accepted")
+        group = next(g for g in p.groups if g["covers"].endswith(":*") and " " not in g["covers"])
+        next(i for i in p.items if fingerprint(i) in group["seen"].split())["text"] += " and more"
+        p.items.append({"id": group["covers"].replace("*", "brand_new"), "kind": "x", "where": "x", "text": "new"})
+        next(i for i in p.items if i["id"] == first(p)["id"])["text"] += " and more"
+        write(t.root, p)
+        result("new texts nobody has looked at", check(t.root), [("item.no-row", "brand_new"), ("item.reworded", ""), ("group.gone", "1 of its")])
+        # a second group whose pattern fits as well: it takes nothing the first one took
+        p = Parity(t.root)
+        p.groups.append({**next(g for g in p.groups if g["id"] == group["id"]), "id": "group:beside", "seen": ""})
+        accept(p, [group["id"], "group:beside", first(p)["id"]])
+        result("accept takes the texts that were looked at, once", check(t.root), [("group.gone", "group:beside: 0 of its 0 items")])
+        written = (t.root / ROWS).read_text()
+        for ids in ([], ["group:nowhere"]):
+            try:
+                accept(Parity(t.root), ids)
+            except SystemExit:
+                continue
+            result(f"accept {ids}", [], [("accept", "should have refused")])
+        result("accept that refuses writes nothing", [("changed", ROWS)] if (t.root / ROWS).read_text() != written else [], [])
+
+        if source:
+            self_test_source(pathlib.Path(source), tmp, result)
+    untested = [rule for rule in RULES if rule not in seen and (source or not rule.startswith("source."))]
+    if untested:
+        failed += 1
+        print(f"NO FAULT IS PLANTED FOR: {' '.join(untested)}")
+    print(f"check-parity --self-test: {tried - failed} of {tried} as they should be, {len(seen & set(RULES))} of {len(RULES)} rules seen" + ("" if source else " (source.* needs --source DIR)"))
+    return 1 if failed else 0
+
+
+# What is planted in a copy of v1's source: (what, file, this text or the file's end, becomes this, what must be said)
+IN_THE_SOURCE = [
+    ("a new command", "src/core/command_table.odin", '\t{type = "open_session"', '\t{type = "brand_new", args = "path", who = .Anyone, does = "does something new"},\n\t{type = "open_session"', ("source.new", "command:brand_new\n")),
+    ("a new test", "src/core/jobs_test.odin", None, "\n@(test)\njobs_do_something_new :: proc(t: ^testing.T) {\n\ttesting.expect(t, true)\n}\n", ("source.new", "test_odin:src/core/jobs_test.odin:jobs_do_something_new\n")),
+    ("a new limit", "src/core/jobs.odin", None, "\nJOBS_NEW_MAX :: 7\n", ("source.new", "limit:src/core/jobs.odin:JOBS_NEW_MAX\n")),
+    ("a changed default", "src/core/jobs.odin", "LOOP_CALLS_DEFAULT :: 5", "LOOP_CALLS_DEFAULT :: 6", ("source.changed", "default:src/core/jobs.odin:LOOP_CALLS_DEFAULT\n")),
+    ("a new store", "src/core/jobs.odin", None, '\nNEW_STORE_FILE :: "brand-new.json"\n', ("source.new", "store:brand-new.json\n")),
+    ("a new scene", "tests/scenes.txt", None, "\nbrand-new | full | | 5 | src/core/jobs.odin | tests/scripts/run.sh | Something new\n", ("source.new", "scene:brand-new\n")),
+    ("a new tool", "integrations/pi/extensions/desk/index.ts", None, '\nfunction later(pi: any) {\n  pi.registerTool({ name: "desk_brand_new", label: "New", description: "New" });\n}\n', ("source.new", "agent_tool:pi:desk:desk_brand_new\n")),
+    ("a new window action", "window/crates/deckhand-kit/src/actions.rs", '    a("', '    a("brand_new", "Search or run a command", C::View, "cmd-k", "set_focus", "The window"),\n    a("', ("source.new", "window_action:brand_new\n")),
+    ("a new bullet in the guide", "docs/GUIDE.md", None, "\n- **Brand new**: something the guide promises.\n", ("source.new", "something-the-guide-promises\n")),
+    ("a new setting", "src/core/settings_registry.odin", '\t{id = "', '\t{id = "brand_new", section = .Appearance, label = "Brand new", kind = .Switch, command = "set_theme"},\n\t{id = "', ("source.new", "setting:brand_new\n")),
+    # what no name, number or text tells: only the procedure's own item
+    ("a turned condition", "src/core/jobs_cron.odin", "return dom || dow", "return dom && dow", ("source.changed", "logic:src/core/jobs_cron.odin:cron_day\n")),
+    ("a deleted guard", "src/holder/supervisor.odin", "if d >= SUP_BACKOFF_MAX do return SUP_BACKOFF_MAX", "", ("source.gone", "logic:src/holder/supervisor.odin:sup_backoff")),
+    ("a comment that moved", "src/core/needing_you.odin", "package core", "// a comment, which decides nothing\n\npackage core", None),
+    ("a test that expects something else", "src/core/jobs_test.odin", 'at("2026-11-02 07:00")', 'at("2026-11-02 08:00")', ("source.changed", "jobs_cron_next_and_dst\n")),
+    ("a script of commands with another result", "tests/cmd/action_items.golden", '"error":"duplicate action item id"', '"error":"twice"', ("source.changed", "cmd_part:action_items:")),
+]
+
+
+def self_test_source(source, tmp, result):
+    copy, p = tmp / "v1", Parity(REPO)
+    shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(".git", "node_modules", "target", "build", "vendor", "dist"))
+
+    def said_of(root):
+        report = Report()
+        check_source(p, root, report)
+        return report.faults
+    result("v1's source as it is", said_of(copy), [])
+    for _, file, before, new, _ in IN_THE_SOURCE:
+        text = (copy / file).read_text()
+        at = text.index(before) if before else len(text)
+        (copy / file).write_text(text[:at] + new + text[at + len(before or ""):])
+    problems = said_of(copy)
+    for what, *_, wanted in IN_THE_SOURCE:
+        result(what, [x for x in problems if wanted and wanted[1] in x[1]][:1], [wanted] if wanted else [])
+    touched = {file for _, file, *_ in IN_THE_SOURCE}
+    result("nothing moved in a file nobody touched", [x for x in problems if not any(f in x[1] for f in touched | {"brand", "GUIDE", "action_items"})], [])
+    for path in (copy / "src/core").glob("*_test.odin"):
+        path.unlink()
+    result("an extractor that finds far too few", said_of(copy), [("source.too-few", "the extractor finds too few: ")])
+    (copy / "tests/scenes.txt").write_text("not a scene\n")
+    result("a source it can't read", said_of(copy), [("source.unreadable", "not a scene")])
+
+
+# Conditions that a rule's name alone doesn't prove: (what is broken, this text, becomes this)
+CONDITIONS = [
+    ("a lane can change the inventory", 'if path in JUDGES:', 'if path in JUDGES[2:]:'),
+    ("the inventory and the plan are the lane's own", '(p.root / ROWS).read_text(), read=read)', '(p.root / ROWS).read_text())'),
+    ("a lane can answer for another", 'if a.get("lane") != lane:', 'if False:'),
+    ("a lane can give its items away", 'if "lane" in fields:', 'if False:'),
+    ("lane is no part of the answer", 'WHICH = {"id",', 'WHICH = {"lane", "id",'),
+    ("a lane can say anything", '- A_LANE_FILLS_IN - A_LANE_MAY_SAY', '- FIELDS'),
+    ("a lane can add a row for another", 'if b.get("lane") == lane else', 'if True else'),
+    ("a lane can take an approval back", 'a not in p.approvals or', ''),
+    ("a lane can split another's group", 'if fields or a["id"] != b["id"]:', 'if fields:'),
+    ("a status change isn't told", 'if fields & A_LANE_MAY_SAY:', 'if False:'),
+    ("a blank is a reason", 'str(row.get(field, "")))) >= 2', 'str(row.get(field, "")))) >= 0'),
+    ("any scenario will do for a planned change", 'if test[7:] not in parity.names:', 'if v1 and test[7:] not in parity.names:'),
+    ("a kept row needs no pass", 'elif v1 and (why', 'elif False and (why'),
+    ("a merged row needs no pass", 'tests, v1 = listed(row, "test"), status != "changed by plan"', 'tests, v1 = listed(row, "test"), status == "kept"'),
+    ("a stale pass will do", 'self.digests.get(name) == self.passes[name]["digest"]', 'True'),
+    ("a test needn't have run", 'and not ran.get(test)', 'and ran.get(test, True) is False'),
+    ("an ignored test will do", 'if "skipped" not in said_of:', 'if True:'),
+    ("one pass makes up for a failure", 'ran.get(test, True) and not', 'ran.get(test, False) or not'),
+    ("a lane's tests needn't have run", 'final or lane and row.get("lane") == lane', 'final'),
+    ("any row can be held by a behaviour", 'return all(i.startswith("logic:") for i in self.ids_of(row))', 'return True'),
+    ("a pattern says what is a procedure", 'return all(i.startswith("logic:") for i in self.ids_of(row))', 'return "logic:" in row.get("covers", row.get("id", ""))'),
+    ("a row can have a pattern", '(OF_A_GROUP if "seen" in row and who not in rows else OF_A_ROW)', 'OF_A_GROUP - OF_A_ROW'),
+    ("what is legacy can hold a procedure", 'in ("legacy", "lost") for b in held)', 'in () for b in held)'),
+    ("what is open can hold a procedure", 'elif closing(row) and any(is_open(b) for b in held):', 'elif False:'),
+    ("two groups can take one item", 'owned |= {', 'dict() | {'),
+    ("a chapter by its name will do", '#{3,4} (?:', '#{2,4} (?:'),
+    ("an open decision will do", 'if place in self.open:', 'if False:'),
+    ("the decisions can't end the plan", '(.*?)(?=^#|\\Z)", text', '(.*?)(?=^#)", text'),
+    ("short fingerprints", 'PRINT_DIGITS = 16', 'PRINT_DIGITS = 1'),
+    ("a procedure can be held by any row", 'if b.startswith("behaviour:")]', ']'),
+    ("open rows can be released", 'if final:\n        for r in open_rows:', 'if final:\n        for r in []:'),
+    ("a group's new items are nobody's business", 'elif not row and not groups:', 'elif False:'),
+]
+
+
+TESTS_FROM = "\n# ---- does this script catch what it says?"
+
+
+def mutants():
+    """Each rule switched off, and each condition above broken, in a copy: its self-test has to fail."""
+    text, jobs = pathlib.Path(__file__).read_text(), []
+    code, tests_ = text.split(TESTS_FROM, 1)
+    for what, old, new in CONDITIONS:
+        if code.count(old) != 1:
+            sys.exit(f"check-parity: the condition for {what!r} is in the code {code.count(old)} times")
+        jobs.append((what, code.replace(old, new)))
+    jobs += [(f"without {rule}", code.replace('OFF = ""', f'OFF = "{rule}"')) for rule in RULES if not rule.startswith("source.")]
+
+    with tempfile.TemporaryDirectory(prefix="parity-") as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        Tree(tmp / "small")
+
+        def survives(n, code):
+            root = tmp / f"m{n}"
+            shutil.copytree(tmp / "small", root)
+            script = root / "scripts/check-parity.py"
+            script.write_text(code + TESTS_FROM + tests_)
+            run = subprocess.run([sys.executable, "-B", str(script), "--self-test"], capture_output=True, text=True)
+            # a crash is not a catch
+            return "" if run.returncode == 1 and "as they should be" in run.stdout else f"exit {run.returncode}: {(run.stdout + run.stderr)[-300:]}"
+        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as pool:
+            alive = [(what, why) for (what, _), why in zip(jobs, pool.map(lambda j: survives(*j), enumerate(code for _, code in jobs))) if why]
+    for what, why in alive:
+        print(f"SURVIVED: {what}\n  {why}")
+    print(f"check-parity --mutants: {len(jobs) - len(alive)} of {len(jobs)} caught ({len(CONDITIONS)} broken conditions, {len(jobs) - len(CONDITIONS)} rules switched off; source.* is tried by --self-test --source)")
+    return 1 if alive else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

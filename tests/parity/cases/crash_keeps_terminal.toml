@@ -1,0 +1,36 @@
+title = "After a crash the terminal is still there, with the same program in it"
+domain = "Terminals, holder client"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "open a terminal"
+
+[[step]]
+do = "type in the terminal"
+with = { text = "n=41; echo $$$$ > shell" }
+files."$project/shell" = { text = { matches = '^\d+\n$' } }
+
+[[step]]
+core = "crash"
+
+[[step]]
+core = "start"
+
+[[step]]
+with = { conversation = "$anna" }
+see = { "terminals of the session" = 1 }
+remember = { terminal = "the terminal of the session" }
+
+# the same shell: its process, and the variable it was given before the crash
+[[step]]
+do = "type in the terminal"
+with = { text = "echo $$((n + 1)) > answer; [ $$$$ = $$(cat shell) ] && echo same > process" }
+files."$project/answer" = { text = "42\n" }
+files."$project/process" = { text = "same\n" }

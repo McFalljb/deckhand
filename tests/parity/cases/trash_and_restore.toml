@@ -1,0 +1,33 @@
+title = "A folder deleted by mistake comes back whole, and nothing beside it is touched"
+domain = "Projects, files, git"
+
+[[step]]
+write = { "$project/docs/a.md" = "one\n", "$project/docs/deep/b.md" = "two\n", "$project/other/c.md" = "three\n" }
+
+[[step]]
+run = ["chmod", "600", "$project/docs/a.md"]
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+files."$project/docs" = { entries = ["a.md", "deep"] }
+
+[[step]]
+do = "delete, with undo"
+with = { file = "$project/docs" }
+files."$project/docs" = { exists = false }
+same = ["$project/other"]
+
+[[step]]
+do = "undo the delete"
+files."$project/docs" = { entries = ["a.md", "deep"] }
+files."$project/docs/a.md" = { text = "one\n", mode = "600" }
+files."$project/docs/deep/b.md" = { text = "two\n" }
+same = ["$project/other"]
+
+[v1.do."delete, with undo"]
+command = { type = "delete_path", path = "$file", undoable = true }
+keep = { trashed = "data.restore[0].id" }
+
+[v1.do."undo the delete"]
+command = { type = "restore_path", id = "$trashed" }

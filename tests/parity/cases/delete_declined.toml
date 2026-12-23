@@ -1,0 +1,22 @@
+title = "The user says no: the file stays, and the question is gone"
+domain = "Confirmations"
+
+[[step]]
+write = { "$project/notes.md" = "keep me\n", "$project/other.md" = "me too\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "delete a file"
+as = "atlas"
+with = { file = "$project/notes.md" }
+reply = "asks"
+same = ["$project/notes.md", "$project/other.md"]
+see = { "open questions" = 1 }
+
+[[step]]
+do = "say no to the question"
+same = ["$project/notes.md", "$project/other.md"]
+see = { "open questions" = 0 }

@@ -1,0 +1,45 @@
+title = "Text typed but not saved is there again after a crash, and the saved file is as it was"
+domain = "Documents; persistence"
+
+[[step]]
+write = { "$project/a.txt" = "saved\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "open a document"
+with = { file = "$project/a.txt" }
+
+[[step]]
+do = "put text in the document"
+with = { at = 6, del = 0, text = "never saved\n", group = 1 }
+
+# it is kept before the crash, however that is done
+[[step]]
+see = { "who can read the unsaved text" = "only the user" }
+
+[[step]]
+core = "crash"
+
+[[step]]
+core = "start"
+files."$project/a.txt" = { text = "saved\n" }
+
+[[step]]
+do = "restore the unsaved text"
+with = { file = "$project/a.txt" }
+see = { "the document's text" = "saved\nnever saved\n" }
+files."$project/a.txt" = { text = "saved\n" }
+
+[v1.do."restore the unsaved text"]
+find = { copy = { window = "docs.docs_recoverable[path=$file].journal_id" } }
+command = { type = "doc_recover", journal_id = "$copy", action = "restore" }
+
+[v1.see."who can read the unsaved text"]
+readers = "$data/recovery"

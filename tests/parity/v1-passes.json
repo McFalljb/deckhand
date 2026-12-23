@@ -1,0 +1,148 @@
+{
+ "scenarios": {
+  "agent_cannot_change_settings": {
+   "digest": "0ca5eae4ef362636e37d5ff978c35c4ac9deff5bcdbadbedfa54cd6d2b1dba37",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "agent_sees_its_own_session": {
+   "digest": "98f8174fff5b816e6c23a5df2ca8a145839aad5141d7b0b37741af1c307dc401",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "agents_ask_each_other": {
+   "digest": "2a8a8568ca47951440e3e9effa4d6c71ba493fe067914f2c9a240ab2486fdb8a",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "bell_says_who_needs_you": {
+   "digest": "78bd2a71673f4d8ceb9d197fce2c57bfea0271c712edfa441f34e9ae58bad867",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "claude_takes_a_turn": {
+   "digest": "93795733097de6df2fda09e2f63acb3dba7573b585500f2523886330d2ea069c",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "command_line_exit_codes": {
+   "digest": "db680d5029bc0753e96928e749e42106ac91f4eabf7e30f43085da15473ccbc5",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "crash_keeps_terminal": {
+   "digest": "6d32ed906174deff379f685ed56ae1e1823af01008636985902a73048dcc87f6",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "delete_asks_the_user": {
+   "digest": "7577df25af2a73f4578e3a7e105306d1cbde3de89463a0d4cdde54d15fdd6ec9",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "delete_declined": {
+   "digest": "d3ef352b152af36db213b215a0cf28019a729621b35872ab81ae6e8b7ed879a3",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "edit_undo_two_writers": {
+   "digest": "e5a9d55724659dbaf69cef05dec6657a475b4a767ff2d8ac43bd2eefb3fe4e5c",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "files_made_and_moved": {
+   "digest": "eca8fd1f9bbfcf1b948bec7a339a5537d9fde4927cec44592958d056d587fa7d",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "jobs_run_and_report": {
+   "digest": "0a6acefe7826781a1ea4027d213d109ef7f48db30699613c8ccbe512b2c81e53",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "memory_kept_and_found": {
+   "digest": "e45b8bafca99d3df098b4319f97e797ab1e2a63efdbb8b965cc00e5cfec73ba6",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "restart_agent_same_conversation": {
+   "digest": "2ce8693b0574aba6599a954d94205dea385d86429caaf34c71131976685ba61f",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "restart_brings_sessions_back": {
+   "digest": "b81033acfe1b749c80a571bb5fc15b7499af32ab674d3866f51e05aefb55693a",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "review_and_commit": {
+   "digest": "5b5641331e00fde8ee909ac7413571ef0c88f1207aa3a53139a5e33600802ede",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "save_conflict": {
+   "digest": "3ea514addeb24bc2e327d824ebaf67dc92c6e6e0cf98bd6883d92dffe391dfad",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "secrets_stay_closed": {
+   "digest": "d912600387c2663b8c0cee11add14ad8b953b65939f6a4c67d896417df148a79",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "service_restarts_and_stops": {
+   "digest": "809aec777b213534456b45595a981adeb26547b233fecc34311f3ece81f7808e",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "skill_written_and_archived": {
+   "digest": "8dec3b5519d1eb521efed6111630607286ba41c419c904642e683eec59a81d3e",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "split_screen_survives": {
+   "digest": "a288914d918b688951a389ab5b36e74124851f0c9d195eeb059b07cf1a17b238",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "stage_one_hunk": {
+   "digest": "e7dd85a4e720a85b5aabee043cd93199ab0cb276c6c61b3b5edc7653dcccfe06",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "trash_and_restore": {
+   "digest": "2a113fc12f6b016e7baa50f09f60fb4ce4d004b08ac025e7dcbc939830e94e09",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  },
+  "unsaved_text_survives_crash": {
+   "digest": "b650b299f0cee121998a8d564d7d8de4ccb5796286013454743fad9aa0e3d094",
+   "v1_commit": "80d1d947b6d98d4b95ef8af4a6b40e68691546ba",
+   "core_sha256": "d29f23638ce471bfda2fa4fd384713721ecd43b06ae13eb4edbf6a0ac3df6ae6",
+   "at": "2026-12-23T02:27:19Z"
+  }
+ }
+}

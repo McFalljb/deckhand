@@ -1,0 +1,85 @@
+# How v1 does what scenarios say, and where it shows what they look at. Shared by every case; a case
+# adds its own under [v1]. Never what to expect: run.py refuses that.
+
+# ---- projects, sessions, terminals ----
+[do."open a project"]
+command = { type = "add_project", cwd = "$folder" }
+keep = { project_id = "created_id" }
+
+[do."start an agent"]
+command = { type = "new_chat", project_id = "$project_id" }
+keep = { session = "created_id" }
+
+[do."start Claude Code"]
+command = { type = "new_claude_session", project_id = "$project_id" }
+keep = { session = "created_id" }
+
+[do."open a terminal"]
+command = { type = "new_shell_tab", session = "$session" }
+keep = { terminal = "created_id" }
+
+[do."type in the terminal"]
+command = { type = "send_text", tab_id = "$terminal", text = "$text\r" }
+
+[do."write to the agent"]
+find = { tab = "open_sessions[pi_session_id=$conversation].tabs[0].id" }
+command = { type = "pi_prompt", tab_id = "$tab", text = "$text" }
+
+[do."type to Claude Code"]
+find = { tab = "open_sessions[pi_session_id=$conversation].tabs[0].id" }
+command = { type = "send_text", tab_id = "$tab", text = "$text\r" }
+
+# by the conversation: after a restart v1 may give everything else new numbers
+[see."terminals of the session"]
+state = "open_sessions[pi_session_id=$conversation].tabs[*kind=shell].#"
+
+[see."the terminal of the session"]
+state = "open_sessions[pi_session_id=$conversation].tabs[kind=shell].id"
+
+[see."open conversations"]
+state = "open_sessions[*].pi_session_id"
+
+[see."project folders"]
+state = "projects[*].cwd"
+
+# ---- questions ----
+[do."say yes to the question"]
+answer = "yes"
+
+[do."say no to the question"]
+answer = "no"
+
+[see."open questions"]
+state = "pending_confirmations.#"
+
+# ---- files ----
+[do."delete a file"]
+command = { type = "delete_path", path = "$file" }
+
+[do."look at the changes"]
+command = { type = "changes_open", session = "$session" }
+keep = { changes = "created_id" }
+
+# ---- documents ----
+[do."open a document"]
+command = { type = "doc_open", path = "$file", attach = true, interactive = true }
+keep = { doc = "data.doc_id", rev = "data.rev" }
+
+[do."put text in the document"]
+command = { type = "doc_edit", doc_id = "$doc", base_rev = "$rev", ops = [{ at = "$at", del = "$del", ins = "$text" }], group = "$group" }
+
+[do."save the document"]
+command = { type = "doc_save", doc_id = "$doc" }
+
+[see."the document's text"]
+document = "$file"
+
+# ---- memory, the command line ----
+[do."let agents remember"]
+command = { type = "set_atlas_learns", on = true }
+
+[see."what it printed"]
+output = ""
+
+[refusals]
+"only the user may" = "only the user can|not allowed for this caller"

@@ -1,0 +1,58 @@
+title = "Once the user allows it, an agent writes something down from its command line; it is on disk and found again"
+domain = "Memory, FTS5, Atlas"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+
+[[step]]
+do = "remember"
+as = "bob"
+with = { text = "The staging database lives on port 6543" }
+refused = "remembering is off"
+exit = 1
+same = ["file: the main folder"]
+
+[[step]]
+do = "let agents remember"
+
+[[step]]
+do = "remember"
+as = "bob"
+with = { text = "The staging database lives on port 6543" }
+exit = 0
+files."file: shared memory" = { text = { has = "The staging database lives on port 6543" } }
+
+[[step]]
+do = "search what is remembered"
+as = "bob"
+with = { words = "staging database" }
+exit = 0
+see = { "what it printed" = { has = "6543" } }
+
+# a secret is never written down
+[[step]]
+do = "remember"
+as = "bob"
+with = { text = "The key is AKIAIOSFODNN7EXAMPLE for the bucket" }
+refused = "it holds a secret"
+exit = 1
+same = ["file: shared memory"]
+
+[v1.do.remember]
+cli = ["api", "call", "memory_write", "op=add", "text=$text", "tier=recall", "kind=fact"]
+
+[v1.do."search what is remembered"]
+cli = ["api", "call", "memory_search", "query=$words"]
+
+[v1.places]
+"file: the main folder" = "$home/deckhand"
+"file: shared memory" = "$home/deckhand/memory/recall/fact.md"
+
+[v1.refusals]
+"remembering is off" = "memory is off"
+"it holds a secret" = "secret"

@@ -1,0 +1,55 @@
+title = "Review an agent's changes, stage one file and commit it"
+domain = "Projects, files, git"
+
+[[step]]
+write = { "$project/a.txt" = "one\n", "$project/b.txt" = "two\n" }
+
+[[step]]
+run = ["sh", "-c", "git init -qb main && git add . && git commit -qm start"]
+
+[[step]]
+write = { "$project/a.txt" = "one changed\n", "$project/b.txt" = "two changed\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "look at the changes"
+see = { "changed files" = { has = ["a.txt", "b.txt"] } }
+
+[[step]]
+do = "stage a file"
+with = { file = "a.txt" }
+see = { "how much of the file is staged" = "all" }
+
+[[step]]
+do = "commit"
+with = { message = "Change a" }
+see = { "changed files" = ["b.txt"] }
+
+[[step]]
+run = ["git", "log", "--format=%s", "--name-only", "-1"]
+see = { "what it printed" = "Change a\n\na.txt\n" }
+
+[[step]]
+run = ["git", "status", "--porcelain"]
+see = { "what it printed" = " M b.txt\n" }
+
+[v1.do."stage a file"]
+command = { type = "changes_stage", tab_id = "$changes", path = "$file" }
+
+[v1.do.commit]
+command = { type = "changes_commit", tab_id = "$changes", message = "$message" }
+
+[v1.see."changed files"]
+ask = { type = "changes_list", tab_id = "$changes" }
+path = "files[*scope=uncommitted].path"
+
+[v1.see."how much of the file is staged"]
+ask = { type = "changes_list", tab_id = "$changes" }
+path = "files[path=$file].staged"

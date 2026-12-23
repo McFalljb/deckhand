@@ -1,0 +1,28 @@
+title = "Atlas may delete a file only once the user says yes, and can't say yes itself"
+domain = "Confirmations"
+
+[[step]]
+write = { "$project/notes.md" = "keep me\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "delete a file"
+as = "atlas"
+with = { file = "$project/notes.md" }
+reply = "asks"
+same = ["$project/notes.md"]
+see = { "open questions" = 1 }
+
+[[step]]
+do = "say yes to the question"
+as = "atlas"
+refused = "only the user may"
+same = ["$project/notes.md", "open questions"]
+
+[[step]]
+do = "say yes to the question"
+files."$project/notes.md" = { exists = false }
+see = { "open questions" = 0 }

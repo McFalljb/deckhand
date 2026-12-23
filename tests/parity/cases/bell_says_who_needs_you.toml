@@ -1,0 +1,48 @@
+title = "Of two agents one finishes while the user is elsewhere: the bell names that one, until it is read"
+domain = "Notifications"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+
+[[step]]
+do = "start Claude Code"
+agent = "carol"
+
+# the user looks at this one
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "type to Claude Code"
+with = { conversation = "$carol", text = "Fix the login page" }
+see = { "unread in the bell" = 1, "who the unread are about" = ["$carol"], "why" = ["finished"] }
+
+[[step]]
+do = "read everything in the bell"
+see = { "unread in the bell" = 0, "who the unread are about" = [] }
+
+[[step]]
+do = "type to Claude Code"
+with = { conversation = "$bob", text = "Fix the logout page" }
+see = { "unread in the bell" = 1, "who the unread are about" = ["$bob"], "why" = ["finished"] }
+
+[v1.do."read everything in the bell"]
+command = { type = "notifications_mark_read", all = true }
+
+[v1.see."unread in the bell"]
+view = "notifications"
+path = "unread"
+
+[v1.see."who the unread are about"]
+ask = { type = "notifications_list" }
+path = "notifications[*read=false].pi_session_id"
+
+[v1.see."why"]
+ask = { type = "notifications_list" }
+path = "notifications[*read=false].kind"

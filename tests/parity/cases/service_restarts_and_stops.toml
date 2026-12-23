@@ -1,0 +1,79 @@
+title = "A service outlives a restart of the core, comes back after it is killed, and stays stopped when told to; another one runs on"
+domain = "Jobs, services"
+
+# it writes down each start, and beats for as long as it lives
+[[step]]
+do = "save a service"
+with = { spec = '''
+name = "Ticker"
+argv = ["/bin/sh", "-c", "echo $$$$ >> $world/started; while :; do echo beat >> $world/beats; sleep 0.2; done"]
+start = "manual"
+''' }
+
+[[step]]
+do = "save a service"
+with = { spec = '''
+name = "Other"
+argv = ["/bin/sh", "-c", "echo $$$$ >> $world/other; exec sleep 600"]
+start = "manual"
+''' }
+
+[[step]]
+do = "start the service"
+with = { name = "Other" }
+see = { "the service" = "running" }
+
+[[step]]
+do = "start the service"
+with = { name = "Ticker" }
+files."$world/started" = { text = { matches = '^\d+\n$' } }
+see = { "the service" = "running" }
+
+[[step]]
+core = "stop"
+
+[[step]]
+core = "start"
+with = { name = "Ticker" }
+see = { "the service" = "running" }
+files."$world/started" = { text = { matches = '^\d+\n$' } }
+
+[[step]]
+run = ["sh", "-c", "kill -9 $$(cat ../started)"]
+
+[[step]]
+files."$world/started" = { text = { matches = '^\d+\n\d+\n$' } }
+with = { name = "Ticker" }
+see = { "the service" = "running" }
+
+[[step]]
+do = "stop the service"
+with = { name = "Ticker" }
+see = { "the service" = "stopped" }
+
+# from outside: the process is gone, and for 5 s nothing beats or starts. The last restart came
+# within 1 s and a second one would come within 2, so by then it would have.
+[[step]]
+run = ["sh", "-c", "! kill -0 $$(tail -1 ../started) && a=$$(wc -c < ../beats) && sleep 5 && [ $$a = $$(wc -c < ../beats) ]"]
+exit = 0
+same = ["$world/started"]
+
+[[step]]
+with = { name = "Other" }
+see = { "the service" = "running" }
+files."$world/other" = { text = { matches = '^\d+\n$' } }
+
+[v1.do."save a service"]
+command = { type = "service_save", toml = "$spec" }
+
+[v1.do."start the service"]
+find = { service = { ask = { type = "service_list" }, path = "services[name=$name].id" } }
+command = { type = "service_start", id = "$service" }
+
+[v1.do."stop the service"]
+find = { service = { ask = { type = "service_list" }, path = "services[name=$name].id" } }
+command = { type = "service_stop", id = "$service" }
+
+[v1.see."the service"]
+ask = { type = "service_list" }
+path = "services[name=$name].status"

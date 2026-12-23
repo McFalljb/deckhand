@@ -1,0 +1,69 @@
+title = "Put a terminal beside the agent; after a restart both are where they were"
+domain = "Sessions, tabs, panes"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "open a terminal"
+with = { conversation = "$anna" }
+remember = { agent_tab = "the agent's tab" }
+
+[[step]]
+do = "put the terminal beside the agent"
+with = { side = "right", conversation = "$anna" }
+see = { "the new half is to the" = "right" }
+remember = { first = "the first half", second = "the second half" }
+
+[[step]]
+with = { conversation = "$anna" }
+see = { "tabs in the first half" = ["$agent_tab"], "tabs in the second half" = ["$terminal"], "panes" = 2 }
+
+[[step]]
+core = "stop"
+
+[[step]]
+core = "start"
+
+[[step]]
+with = { conversation = "$anna" }
+see = { "the new half is to the" = "right" }
+remember = { agent_tab = "the agent's tab", terminal = "the terminal of the session", first = "the first half", second = "the second half" }
+
+[[step]]
+with = { conversation = "$anna" }
+see = { "tabs in the first half" = ["$agent_tab"], "tabs in the second half" = ["$terminal"], "panes" = 2 }
+
+[[step]]
+do = "type in the terminal"
+with = { text = "echo here > said" }
+files."$project/said" = { text = "here\n" }
+
+[v1.do."put the terminal beside the agent"]
+command = { type = "split_pane", direction = "$side", tab_id = "$terminal" }
+
+[v1.see."the agent's tab"]
+state = "open_sessions[pi_session_id=$conversation].tabs[kind=pi].id"
+
+[v1.see."the new half is to the"]
+state = "open_sessions[pi_session_id=$conversation].layout.dir"
+
+[v1.see."the first half"]
+state = "open_sessions[pi_session_id=$conversation].layout.a.pane"
+
+[v1.see."the second half"]
+state = "open_sessions[pi_session_id=$conversation].layout.b.pane"
+
+[v1.see."tabs in the first half"]
+state = "open_sessions[pi_session_id=$conversation].panes[id=$first].tabs"
+
+[v1.see."tabs in the second half"]
+state = "open_sessions[pi_session_id=$conversation].panes[id=$second].tabs"
+
+[v1.see.panes]
+state = "open_sessions[pi_session_id=$conversation].panes.#"

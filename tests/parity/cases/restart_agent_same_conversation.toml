@@ -1,0 +1,24 @@
+title = "Restart an agent: a new process, the same conversation"
+domain = "Harness common; sessions"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "restart the agent"
+agent = "again"
+with = { conversation = "$anna" }
+
+[[step]]
+files."$agents/again/started" = { text = "resumed" }
+files."$agents/again/conversation" = { text = "$anna" }
+see = { "open conversations" = { has = "$anna" } }
+
+[v1.do."restart the agent"]
+find = { session = "open_sessions[pi_session_id=$conversation].id" }
+command = { type = "restart_session", session = "$session" }

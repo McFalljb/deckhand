@@ -1,0 +1,26 @@
+title = "A file changed by something else is never overwritten by a save"
+domain = "Documents"
+
+[[step]]
+write = { "$project/a.txt" = "mine\n" }
+
+[[step]]
+do = "open a document"
+with = { file = "$project/a.txt" }
+
+[[step]]
+do = "put text in the document"
+with = { at = 0, del = 4, text = "edited here", group = 1, file = "$project/a.txt" }
+see = { "the document's text" = "edited here\n" }
+
+[[step]]
+write = { "$project/a.txt" = "changed by a formatter\n" }
+
+[[step]]
+do = "save the document"
+with = { file = "$project/a.txt" }
+refused = "the file changed on disk"
+same = ["$project/a.txt", "the document's text"]
+
+[v1.refusals]
+"the file changed on disk" = "^conflict"

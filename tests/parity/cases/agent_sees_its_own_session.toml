@@ -1,0 +1,74 @@
+title = "An agent is shown its own session only; it can reach the agents of its project, not those of another"
+domain = "State, views"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+
+[[step]]
+write = { "$world/other/README.md" = "another project\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$world/other" }
+
+[[step]]
+do = "start Claude Code"
+agent = "carol"
+
+[[step]]
+see = { "open conversations" = { has = ["$anna", "$bob", "$carol"] }, "project folders" = { has = ["$project", "$world/other"] } }
+
+[[step]]
+viewer = "anna"
+see = { "open conversations" = ["$anna"], "project folders" = ["$project"] }
+
+[[step]]
+viewer = "bob"
+see = { "open conversations" = ["$bob"], "project folders" = ["$project"] }
+
+[[step]]
+viewer = "carol"
+see = { "open conversations" = ["$carol"], "project folders" = ["$world/other"] }
+
+[[step]]
+do = "look for other agents"
+as = "bob"
+exit = 0
+see = { "the agents found" = ["$anna"] }
+
+[[step]]
+do = "look for other agents"
+as = "carol"
+exit = 0
+see = { "the agents found" = [] }
+
+# also when it knows where the other one is
+[[step]]
+do = "send another agent a message"
+as = "bob"
+with = { conversation = "$carol", text = "Hello?" }
+exit = 1
+refused = "it is in another project"
+same = ["$agents/carol/heard"]
+
+[v1.do."look for other agents"]
+cli = ["peer", "list"]
+
+[v1.do."send another agent a message"]
+find = { to = "open_sessions[pi_session_id=$conversation].tabs[0].id" }
+cli = ["peer", "send", "$to", "$text"]
+
+[v1.see."the agents found"]
+output = "peers[*].session_id"
+
+[v1.refusals]
+"it is in another project" = "project_unlinked"

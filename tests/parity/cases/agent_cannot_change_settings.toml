@@ -1,0 +1,49 @@
+title = "The user's settings outlive a restart, and an agent can't change them"
+domain = "Commands; settings"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "set the look"
+with = { look = "warm" }
+see = { "the look" = "warm" }
+
+[[step]]
+do = "ask for less motion"
+see = { "less motion" = true }
+
+[[step]]
+do = "set the look"
+as = "anna"
+with = { look = "ghostty" }
+refused = "only the user may"
+same = ["the look", "less motion"]
+
+[[step]]
+core = "stop"
+files."file: where settings are kept" = { mode = "600" }
+
+[[step]]
+core = "start"
+see = { "the look" = "warm", "less motion" = true }
+
+[v1.do."set the look"]
+command = { type = "set_theme", name = "$look" }
+
+[v1.do."ask for less motion"]
+command = { type = "set_reduce_motion", on = true }
+
+[v1.see."the look"]
+state = "settings.theme"
+
+[v1.see."less motion"]
+state = "settings.reduce_motion"
+
+[v1.places]
+"file: where settings are kept" = "$data/workspace.json"

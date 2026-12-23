@@ -1,0 +1,72 @@
+title = "Atlas drafts a skill, the user accepts it, and the next agent has it; put away, the next one doesn't, until it is brought back"
+domain = "Skills, subagents, instructions"
+
+[[step]]
+do = "let agents remember"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "write a skill"
+as = "atlas"
+with = { name = "release-notes", about = "Write release notes from the commits since the last tag", body = '''
+# Release notes
+
+1. Run `git describe --tags --abbrev=0` to find the last tag.
+2. Run `git log --oneline TAG..HEAD` and group the commits.
+3. Check that every pull request is named once.
+
+## Error Recovery
+
+If there is no tag, run `git log --oneline` and say that it is the first release.
+''' }
+
+# a draft reaches no agent
+[[step]]
+do = "start Claude Code"
+agent = "bob"
+files."$agents/bob/skills" = { text = { lacks = "release-notes" } }
+
+[[step]]
+do = "accept the skill"
+with = { name = "release-notes" }
+
+[[step]]
+do = "start Claude Code"
+agent = "carol"
+files."$agents/carol/skills" = { text = { has = ["release-notes", "2. Run `git log --oneline TAG..HEAD` and group the commits."] } }
+
+[[step]]
+do = "put the skill away"
+with = { name = "release-notes" }
+
+[[step]]
+do = "start Claude Code"
+agent = "dave"
+files."$agents/dave/skills" = { text = { lacks = "release-notes" } }
+
+# it was put away, not thrown away
+[[step]]
+do = "bring the skill back"
+with = { name = "release-notes" }
+
+[[step]]
+do = "start Claude Code"
+agent = "erin"
+files."$agents/erin/skills" = { text = { has = ["release-notes", "2. Run `git log --oneline TAG..HEAD` and group the commits."] } }
+
+[v1.do."write a skill"]
+command = { type = "skill_write", op = "add", name = "$name", description = "$about", body = "$body" }
+
+[v1.do."accept the skill"]
+command = { type = "skill_graduate", name = "$name" }
+keep = { version = "data.version" }
+
+[v1.do."put the skill away"]
+command = { type = "skill_write", op = "archive", name = "$name", expected_version = "$version" }
+keep = { version = "data.version" }
+
+[v1.do."bring the skill back"]
+command = { type = "skill_write", op = "unarchive", name = "$name", expected_version = "$version" }

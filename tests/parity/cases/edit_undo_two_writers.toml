@@ -1,0 +1,43 @@
+title = "The user and Atlas edit one document; undo takes back only one's own edit"
+domain = "Documents"
+
+[[step]]
+write = { "$project/a.txt" = "one\ntwo\n" }
+
+[[step]]
+run = ["chmod", "600", "$project/a.txt"]
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "open a document"
+with = { file = "$project/a.txt" }
+
+[[step]]
+do = "put text in the document"
+with = { at = 0, del = 3, text = "ONE", group = 1 }
+
+# Atlas's edit is on the text it knew, so the core has to fit it in
+[[step]]
+do = "put text in the document"
+as = "atlas"
+with = { at = 8, del = 0, text = "three\n", group = 1 }
+
+[[step]]
+see = { "the document's text" = "ONE\ntwo\nthree\n" }
+files."$project/a.txt" = { text = "one\ntwo\n" }
+with = { file = "$project/a.txt" }
+
+[[step]]
+do = "undo in the document"
+with = { file = "$project/a.txt" }
+see = { "the document's text" = "one\ntwo\nthree\n" }
+
+[[step]]
+do = "save the document"
+files."$project/a.txt" = { text = "one\ntwo\nthree\n", mode = "600" }
+
+[v1.do."undo in the document"]
+command = { type = "doc_undo", doc_id = "$doc" }

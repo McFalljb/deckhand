@@ -1,0 +1,1347 @@
+# Deckhand v2: Clean-Slate Rust Core, Holder, CLI & Plugin Host
+
+> **Status:** proposed. Drafted 2026-12-21; replaces the staged R1/R2/R3 port plan. Checked against `main` `71a1879f` and `feat/gpui-window` `a6ec4bd1`. Revised the same day for the findings of two adversarial reviews. Nothing was built or run for it except one SQLite build probe ([§2.2](#22-crate-choices)). Revised 2026-12-22 for the tooling-friction audit and the agent interface design: the agent surface ([§3.14](#314-agent-surface)), its lanes, and D11–D14; and for project apps ([§3.15](#315-project-apps), D18). Revised once more that day after two final reviews, mainly the switch from v1 ([§4](#4-user-data-preservation-import--cut-over)), agent identity and waiting, and the order of the lanes ([§7](#7-ordered-waves--disjoint-lanes)). **All decisions D1–D19 are resolved** ([§8](#8-decisions)), and there is no separate experiment stage: each lane tries its own unproven part first ([§9](#9-try-first--risks)).
+>
+> **Starts after** the GPUI window PR (`docs/plans/gpui-frontend-rewrite.md`, on `feat/gpui-window` until it merges) has merged and shipped in a stable release.
+>
+> **Delivery:** one feature branch, one release. The Rust core, holder, CLI and plugin host ship together with the updated GPUI window, `web/` and `integrations/`. No release mixes Odin and Rust processes.
+
+**Contents:** [1 Goal](#1-goal-invariants--non-goals) · [2 Baseline](#2-verified-baseline--crate-choices) · [3 Architecture](#3-v2-architecture) · [4 User data](#4-user-data-preservation-import--cut-over) · [5 Feature parity](#5-feature-parity) · [6 Testing](#6-testing-strategy) · [7 Waves](#7-ordered-waves--disjoint-lanes) · [8 Decisions](#8-decisions) · [9 Try first, risks](#9-try-first--risks)
+
+In this plan, **v1** is today's Odin core, holder, CLI and mod host. **v2** is their Rust replacement (standardised on **plugins** everywhere per D8).
+
+---
+
+## 1. Goal, Invariants & Non-Goals
+
+### Goal
+Replace all remaining Odin (about 198k production and 134k test lines) with Rust. End with a **full-featured, working Deckhand**: everything the user can get done today, in v2's way ([§5](#5-feature-parity)). Keep **all user content**. Keep **no** v1 protocol, state format or process interop.
+
+Six design choices carry the plan:
+1. **One synchronous, single-owner core** over explicit I/O traits, in the TigerStyle manner, with no async runtime.
+2. **A battle-tested network edge.** Tokio, `axum` and `quinn` live only inside `deckhand-serve`.
+3. **Direct QUIC between machines.** SSH only installs and pairs.
+4. **Plugins and managed services are part of the core and holder design from day one**, not features added on top ([§3.10](#310-plugins), [§3.11](#311-managed-services)).
+5. **One disposable importer** is the only v2 code that knows a v1 state format.
+6. **One agent interface, generated from the protocol.** Every harness uses the `deckhand` CLI first, a few native tools second, through an adapter of its own ([§3.14](#314-agent-surface)).
+
+### Prerequisites
+| # | Before Wave 0 | State at `a6ec4bd1` |
+|---|---|---|
+| P1 | GPUI PR merged, including W5-B (Odin window and Lua deletion) and W5-C (core tests moved into `src/core`) | Done on the branch: the Odin window and Lua are deleted, and the browser and shell crates are written. Not merged, and no release has it |
+| P2 | One stable GPUI release shipped | Not yet. Otherwise a regression can't be pinned to the window or the core. That release's tag is the baseline for the inventory, the speed numbers and the last-v1 updater ([Wave 0](#wave-0-foundations)) |
+| P3 | Counts and paths here re-checked at the merge commit | Re-checked at `a6ec4bd1`; needed again at the tag. 897 commits touched `src/core` or `src/holder` in the last 60 days |
+| P4 | D1–D19 ([§8](#8-decisions)) answered | **Done** on 2026-12-22 |
+
+### Non-negotiable invariants
+1. **No user content is lost or changed by the cut.** The importer never writes to a v1 file or an external session store, and v2 installs nothing until the user agrees to the switch ([§4](#4-user-data-preservation-import--cut-over)).
+2. **From the first v2 release on, no kept session is lost** by an update, a core crash or *Use previous core*. *Kept* means the holder has it. With *Keep sessions running* off, terminals, services and stdio agents belong to the core and end with it, as in v1, and Settings says so. The v1→v2 cut is the one other exception: running processes end once, after the user agrees, and conversations resume (D1).
+3. **Turns commit in order.** A command's turn commits, durable writes included, before the next turn starts, and the client applies its `view.delta` before it sees its `result`, on every transport. A command that must wait for someone else registers a **pending request**, answers `pending` and ends its turn; it completes later, in a turn of its own. No handler ever waits, and no command runs inside another ([§3.2](#32-the-core)).
+4. **Every request ends exactly once**, pending ones included, even when cancelled or stale. Only the requester's connection closing removes it silently.
+5. **Authority depends on the caller** (`AGENTS.md`). Every caller × command cell is in one table and tested. Results are never rewritten for a browser, except to withhold secrets the caller can't answer.
+6. **`deckhand-core`, `deckhand-holder` and `deckhand-cli` never link Tokio.** CI enforces it with `cargo tree`.
+7. **No raw `fork` in a multithreaded process, the GPUI window included.** `fork` exists only in the single-threaded holder and in short-lived helpers. Rust's `pre_exec` counts as a `fork`.
+8. **No user-facing cap without a stated reason.** Limits protect memory and the network ([§3.3](#33-limits)).
+9. **Release binaries hold no test hooks**, and every environment read names a known variable.
+10. **No test starts a real `pi`, `claude`, `codex`, `agy` or `copilot`**, and no lane runs a `paid` scene. Two exceptions: the [agent evals](#agent-evals), a separate job with its own accounts, throwaway folders and a spending cap, and U9, the first step of W4-B, which is run by hand with the user's agreement. No other command starts one.
+11. **A plugin runs only approved bytes, only with approved capabilities, and never as the user.** Its data never reaches an agent through Deckhand.
+12. **Zero Odin at the end.** When Wave 6 finishes, the repository holds no `.odin` file and no Odin build step, flag, toolchain pin or CI job. CI enforces it ([Wave 6](#wave-6-converge-delete-odin-ship)).
+13. **One truth about agents.** The core holds one `Activity` per agent, whatever its harness. The sidebar, notices, peer status and Atlas read only that. An agent is never shown idle while work it waits on runs, and work that finished with warnings is never reported as failed ([§3.14](#314-agent-surface)).
+14. **One definition of what agents see.** Every agent-facing command, help text, tool schema, skill and error hint is generated from `deckhand-protocol`. CI fails on a hand-written or stale one.
+
+### Non-goals
+- **Interop with v1:** no mixed holder, hub or rollback, no command or tool-name aliases, no `PI_DESK_*` or `pi-desk` names, no `state.subscribe`, no byte-for-byte replay against Odin.
+- Rewriting `web/` or `integrations/` in Rust. They move to the v2 protocol and stay TypeScript.
+- A Windows core or holder.
+- TLS for web access, or replacing the user's `git`, `ssh` and `curl`.
+- New end-user features beyond those in §3 and the [named acceptance checks](#named-acceptance-checks).
+- **Sandboxing agents** (issue #625). v2 only adds the seams it needs ([§3.12](#312-sandbox-seams-issue-625-readiness)): no driver, broker, guest shim or sandbox UI.
+
+---
+
+## 2. Verified Baseline & Crate Choices
+
+### 2.1 What v1 looks like
+| Fact | Evidence | v2 answer |
+|---|---|---|
+| Global state | 525 top-level mutable globals in `src/core`; unit tests need one process per file | One owned `Core` |
+| One giant switch | `apply`, about 1,430 lines (`src/core/commands.odin:1590`) | One typed handler per command |
+| Polling | About 30 `*_tick()` calls every 50 ms, or 500 ms idle (`src/core/core_loop.odin:22-24`) | Deadline queue and event wakeups |
+| Loose threads | About 55 thread starts, 258 atomic uses | Bounded worker slots |
+| `fork` in a threaded core | `src/core/mod_host.odin:1685,1809`; `forkpty` at `src/core/pty_posix.odin:91` | `posix_spawn` and an exec trampoline |
+| Hand-copied wire types | Odin, `window/crates/deckhand-wire`, `web/src/wire.ts`, `integrations/pi/lib/protocol.ts` | Generated from `deckhand-protocol` |
+| Hand-written codec | `json_write` 1,706 lines, `json_read` 1,372, plus `jsonguard` | `serde`, with depth and size limits at the frame boundary |
+| Two state streams | `state.subscribe` (154 types) beside `view.*` | `view.*` only |
+| Agent tools written by hand, several times | 32 MCP tools in `tools/deckhand-cli/mcp.odin`, 65 Pi tools under `integrations/pi/extensions/`, the CLI's `manual.md`, its hints in `format.odin`, and two skills. Only the `app_*` tools have one definition (`integrations/pi/lib/app-tools.ts`, since #706) | One catalogue in `deckhand-protocol`; everything else is generated ([§3.14 B](#314-agent-surface)) |
+| Per-harness command sprawl | `claude_*`, `pi_*`, `agy_*`, `*_claude_account`, `*_antigravity_account` | One `agent.*` family |
+| Other machines | `ssh … connect` pumps bytes; a hub **takes** the remote's window link (`hub.taken`); ids packed at bit 40 (`src/core/machine_mirror.odin:49`) | QUIC, peer viewers, structured ids |
+| Plugin approval covers part of the package | `mod_snapshot_hash` on the GPUI branch hashes `mod.toml`, `ui/` and `worker/main.js` only; any other file can change unnoticed | Hash and store the whole package |
+| Plugin UI boxed into small tables and Markdown | `src/core/mod_surfaces.odin`: 8 panels, 64 rows, 4,096 characters | Real UI code over a reactive store |
+| Services exist for the user only | `src/core/services.odin` is phase P3 of `docs/plans/mods-and-services.md`. Services owned by plugins (P5) and starting at login (P6) were designed, never built | Both ship in v2 |
+
+**Inventory to cover**
+- **Commands:** 465 rows in `COMMAND_SPECS` on `main`, 468 on the GPUI branch; 51 are internal in both. **`COMMAND_SPECS` is the inventory**; `schema/released-v1.json` lists only 417.
+- **Streams:** 14 events, 28 `Window_Op` requests, 21 view selectors plus `queued_answers`.
+- **Odin to remove:** 601 tracked `.odin` files on the GPUI branch. The Odin window and the `vendor/sokol-odin` and `vendor/clay` submodules are already gone there.
+- **Core size:** 244 production files (173,323 lines) in 25 domains.
+- **Local binaries:** core 35.4 MB, holder 472 KB. The 0.31.2 Linux tarball is 11.8 MB.
+
+**Already Rust on the GPUI branch, and kept:** edition 2024, toolchain 1.98.1, `ghostty-sys`, `window/crates/deckhand-wire/src/trust/{mod,darwin}.rs`, `transport.rs`, `watcher.rs` and `deckhand-core-client`. `vendor/quickjs-ng` and `src/js_sandbox/{guard.c,prelude.js,conformance_fixture.js}` are also reusable.
+
+### 2.2 Crate choices
+Versions come from the crates.io index, 2026-12-21. Re-check when pinning in W0-A.
+
+| Job | Choice | Notes |
+|---|---|---|
+| Async runtime (**serve only**) | `tokio` 1.53.x LTS (1.53.4), `current_thread` | The window's separate lockfile no longer constrains this |
+| HTTP and WebSocket | `axum` 0.8.9 with `ws`, `hyper` 1.13.1, `hyper-util` 0.1.22, `tokio-tungstenite` | axum 0.8.9 uses `tokio-tungstenite` 0.29; don't add 0.30 beside it |
+| QUIC and TLS | `quinn` 0.11.12, `rustls` 0.23.49, `ring` provider | Turn off quinn's default `platform-verifier`: we pin keys. rustls 0.24 is still a dev release |
+| TCP fallback | `tokio-rustls` 0.26.6, `yamux` 0.14.1 | Only when UDP is blocked |
+| JSON, schema, TypeScript | `serde` 1.0.230, `serde_json` ≥ 1.0.157, `schemars` 1.2.3, `ts-rs` 12.0.1 | RUSTSEC-2026-0650 (stack overflow) is fixed in 1.0.157. Exporters sit behind an `export` feature |
+| Unix and PTY | `rustix` ≥ 1.1.6, `libc` | macOS has no `MSG_CMSG_CLOEXEC`: set `FD_CLOEXEC` right after `recvmsg`. `portable-pty` allocates after `fork` |
+| Child processes | `process-wrap` 11.1.0 | No `pre_exec` in the core: it forces `fork` |
+| SQLite | `rusqlite` 0.44.0 with `bundled`, `backup` and `hooks` | `bundled` turns on neither the backup API nor the authorizer (`hooks`), and it drops v1's hardening flags: see *SQLite build* below. Agent-written SQL also gets `DEFENSIVE`, `trusted_schema=OFF` and the authorizer |
+| Zstd | `zstd` 0.14.5, no default features | Cap the window log and the output on every decode |
+| Crypto | `ed25519-dalek` 3.0.0, `sha2` 0.11.3, `p256` 0.14.0, `aes-gcm` 0.11.1, `hkdf` 0.13.0 | Update signatures and Web Push |
+| macOS trust | `security-framework` 3.7.0 plus small FFI | It lacks `SecCodeCopySigningInformation` |
+| Mod engine | Deckhand's patched QuickJS-NG 0.18.0 | Stock `rquickjs` reopens the escapes that `vendor/quickjs-ng/deckhand.patch` closes. The window's `quickjs-jit` exports the same `JS_*` symbols: **never link both** |
+| Syntax | `tree-sitter` 0.27.3 and the vendored grammars | Highlighting **and** symbol outlines (`src/syntax/symbols.odin`) |
+| TOML, time | `toml_edit` 0.25.22, `jiff` 1.1.1 | Job notes rewrite only the keys Deckhand knows |
+| Tests and policy | `trybuild` 1.0.128 for compile-fail tests, because `nextest` runs no doctests; `proptest` 1.12.0, `proptest-state-machine` 0.9.0, `itf` 0.4.0, `cargo-nextest` 0.9.154, `cargo-deny` 0.22.3, `cargo-fuzz` 0.13.2 | No `turmoil`, no `madsim` |
+
+`git`, `ssh` and `curl` stay the user's own programs, so their config, proxies and certificates keep working.
+
+**SQLite build**
+- The root `.cargo/config.toml` sets `LIBSQLITE3_FLAGS`, with `force = true`, to the flags of `scripts/build-sqlite.sh:19` that `bundled` lacks: `OMIT_LOAD_EXTENSION=1`, `DQS=0`, `OMIT_DEPRECATED=1`, `OMIT_SHARED_CACHE=1` and `LIKE_DOESNT_MATCH_BLOBS=1`.
+- **The flags can vanish without an error.** Cargo finds that file from the folder it runs in. In a probe, all three features built with these flags, but the same crate built through `--manifest-path` from another folder had none of them. So a W1-C test reads `PRAGMA compile_options` and requires `OMIT_LOAD_EXTENSION`, `DQS=0`, `OMIT_DEPRECATED`, `OMIT_SHARED_CACHE`, `LIKE_DOESNT_MATCH_BLOBS` and `ENABLE_FTS5`. `deckhand-core-serve check` prints the same list, so W6-C can test the shipped binary.
+- `bundled` still lists `ENABLE_LOAD_EXTENSION`; `OMIT_LOAD_EXTENSION` wins. The test requires the second, not the absence of the first.
+- Every connection runs `PRAGMA foreign_keys = ON` when it opens, rather than relying on a build default.
+- **Fallback:** compile `vendor/sqlite/sqlite3.c` with those flags through `cc`, and use `libsqlite3-sys` with `bundled_bindings`.
+
+### 2.3 Forked dependency: `pi-subagents`
+Deckhand forks `pi-subagents` (MIT, `nicobailon/pi-subagents`) rather than writing its own (D11).
+
+| Topic | Rule |
+|---|---|
+| **The fork keeps** | Spawning, workflows, steering and worktrees |
+| **The core owns** | What is true: ids, `Activity`, `wait` and notices ([§3.14](#314-agent-surface)). The fork reports; it never tells the user or another agent that something finished, failed or stalled |
+| **Pin** | A full commit SHA in `integrations/pi/subagents-fork.json`, with the upstream base and the list of carried patches. Never a tag, branch or npm range. Pi installs from git at a ref (`pi install git:…@<sha>`). v1 recommends `npm:pi-subagents@0.84.0` (`src/core/harness_manifest.odin:118-119`) |
+| **Starting base** | **The fork exists:** `McFalljb/pi-subagents`, branch `fix/truthful-run-status`, commit `9e60d826`, on upstream `v0.91.0` (`ada4dc147625ea31552940842c69357b9e1c5483`). It already stops reporting finished work as failed, checks tools before launch, makes `subagent_wait` truthful, and raises attention only on evidence of a stall. No live run has used it yet. W4-J continues from it and re-checks the base |
+| **Upstream first** | A fix that helps any Pi user is offered upstream, carried in the fork until it is merged, then dropped at the next sync. Each patch is marked `upstream` or `deckhand-only`. Opening an upstream PR publishes it, so each needs the user's go-ahead and holds no private transcript |
+| **Fork-only code** | One reporter behind one interface. Without a Deckhand connection it does nothing and the package behaves like upstream. With one, the fork registers only its workflow tool, and the generated `agent_*` tools call into it ([§3.14 C](#314-agent-surface)) |
+| **Sync** | On purpose, at an upstream release we want, and at once for a security advisory |
+| **Two copies** | An npm `pi-subagents` beside the fork would register the same tools twice. The handshake finds it, and Deckhand offers to replace it. It never removes it unasked |
+| **License** | Upstream's `LICENSE` and copyright notice stay in the fork and in what we ship |
+
+---
+
+## 3. v2 Architecture
+
+### 3.1 Two workspaces, 15 crates
+
+```text
+Cargo.toml                 root workspace, own Cargo.lock, exclude = ["window"], profiles `release` and `release-cli`
+.cargo/config.toml         LIBSQLITE3_FLAGS (§2.2)
+crates/
+  deckhand-protocol        commands, results, events, views, ids, frames, hello, authority table, error codes,
+                           the agent catalogue; bin `deckhand-gen` (feature `export`, never shipped)
+  deckhand-holder-wire     Holder v2 frames and handoff state
+  deckhand-trust           peer and code identity: `kernel` (safe after fork), `secframework` (never after fork)
+  deckhand-os              poll loop, framed sockets, wake fds, fd passing, PTY primitives
+  deckhand-files           bounded reads, atomic writes, credential refusal, parsers, transcripts, SQLite stores
+  deckhand-release         update manifest, Ed25519, CDHash; bin `update-sign`
+  deckhand-syntax          tree-sitter highlighting and symbols
+  ghostty-sys              libghostty-vt bindings (moved from window/crates)
+  deckhand-core            the deep module: model, engine, every domain
+  deckhand-serve           bin deckhand-core-serve: real I/O, lifecycle, network edge, import_v1, macOS shims
+  deckhand-holder          bin deckhand-core
+  deckhand-cli             bin deckhand-cli (installed as `deckhand`)
+  deckhand-plugin-host     bin deckhand-plugin-host: workers, `do`, the QuickJS sandbox
+  deckhand-sim             test only: the World simulator
+  deckhand-fake-app        test only: replaces tests/fake-app/fake_app.odin
+window/                    its own workspace and Cargo.lock; uses protocol, trust and ghostty-sys by path
+```
+
+- **Domains are modules, not crates:** `crates/deckhand-core/src/<domain>/**`. v1's tab refresh alone reads terminal, holder, Claude, Codex and Changes state in one function, so crate walls there would only add pass-through code. Lanes stay disjoint by folder.
+- **Binary names stay.** `deckhand-core` (holder) and `deckhand-core-serve` keep their signing identity `dev.deckhand.core`, so macOS privacy grants should carry over (W2-B checks that first, U4).
+- **Two release profiles.** Cargo can't set `panic` per package, so `[profile.release-cli]` inherits `release` and adds `panic = "abort"`. Only `cargo build --profile release-cli -p deckhand-cli` uses it, and packaging takes the CLI from `target/release-cli/`. Everything else is built with `release`, which unwinds. `deckhand-core`, `-serve`, `-holder` and `-plugin-host` refuse to compile under `cfg(panic = "abort")`.
+- **`transport.rs` and `watcher.rs`** move into the window's `deckhand-core-client`. The window stays the file watcher while attached; `deckhand-serve` watches when none is.
+
+**Boundary check** (`scripts/check-rust-boundary.sh`, new; replaces `scripts/check-core-boundary.sh`). It runs `cargo tree -e normal,build --target all` per package, and each rule has a planted violation:
+
+| Rule | Applies to |
+|---|---|
+| No `tokio`, `mio`, `hyper`, `axum` or `quinn` | `deckhand-core`, `-holder`, `-cli`, and every crate they use |
+| No JS engine, SQLite, AppKit or Cocoa | `deckhand-cli`, `deckhand-holder` |
+| No `gpui*` | the whole root `Cargo.lock` |
+| Never both QuickJS engines | every final binary, in both directions |
+| No dependency on `deckhand-core` | every Wave 1 leaf crate, so limits can't form a cycle ([§3.3](#33-limits)) |
+| No `CommandExt::pre_exec` (Clippy `disallowed-methods`) | both workspaces, except tests. The window's three present callers carry an `#[expect]` until W2-F removes them |
+| v1 names (`workspace.json`, `machines.json`, `PI_DESK_`, `pi-desk`) appear only in `import_v1` and its tests | all Rust source. **Staged:** W0-A starts with a list of the ten files in `window/` that use them today, and the list may only shrink. W2-F and W5-B empty it, and W6-D requires it empty. Names in the credential refusal lists stay, since they protect old folders |
+
+### 3.2 The core
+
+```rust
+pub trait Clock      { fn now(&self) -> Now; }                                  // monotonic + wall
+pub trait Storage    { /* read, read_at, stat, list, write_atomic, publish_dir, trash, small SQLite writes */ }
+pub trait MessageBus { fn send(&mut self, to: LinkId, f: Frame) -> SendResult;  // bounded, never blocks
+                       fn replace_views(&mut self, to: LinkId, full: Frame) -> SendResult; }
+pub trait Process    { fn start(&mut self, slot: Slot, job: Job);               // ends as Event::Done { slot, gen }
+                       fn cancel(&mut self, slot: Slot); }                      // its end still comes
+pub trait Io: Clock + Storage + MessageBus + Process {}
+
+pub struct Core { model: Model, rt: Runtimes, timers: DeadlineQueue, rng: SeededRng, io: Box<dyn Io> }
+
+impl Core {
+    pub fn turn(&mut self, ev: Event);
+    pub fn next_deadline(&self) -> Option<Mono>;
+    pub fn check(&self);                       // every invariant; runs after each test and sim turn
+}
+```
+
+- **One writer thread** runs `loop { core.turn(bus.wait(core.next_deadline())) }`. Handlers are straight-line code: read, change the model, write, reply. There is no effect list, no fence and no saved half-finished handler.
+- **No handler waits.** The writer waits only between turns: never for a window, a child or a worker inside one, and it never runs a command inside another. v1 waits for its window in seven places and for the holder, git, ssh and others in about twenty more. Spike U2 and its review went through all of them and found none that needs it ([result](#already-answered)). Each becomes one of these:
+  - **A pushed fact.** Every client sends the grid and cell size of its panes when it attaches and when layout, font or scale change. **A fact is a hint, never a permission:** "no unsaved text" may be out of date by one key press.
+  - **An action of the client itself.** Copying a selection, opening a link the user clicked and closing the job form need no core round trip. A secret on the clipboard is cleared by the window that put it there, on its own timer and only if the clipboard is unchanged, so a lost answer can't leave it there.
+  - **A pending request** (below), for everything else.
+- **A new terminal starts at its real size.** A command from a visible client carries the size of the pane it will fill. If that pane isn't laid out yet, the start waits as a pending request for the first layout, up to a short limit, then uses the last known size. Starts without a viewer use the saved or default size, and an adopted terminal keeps its own. Later resizes follow D3. Tests read the size **when the program starts**, since a program that draws once never corrects itself.
+- **Pending requests.** A command that depends on another caller or on slow work ends its turn by registering a request and answering `pending`. The queue then moves on, so a `wait` can't block the `agent.reply` it is waiting for. The request completes **exactly once**, in the turn that ends it: an answer, a timeout, a cancel or the target going away. That turn sends its `view.delta`, then the one `finished`. A second completion finds nothing registered and does nothing. Ending once isn't enough by itself, so:
+  - **It names what it is about:** the requester, the target's own identity (this window, this page, this document revision), the domain's stamp and a deadline. Authority and target are checked **again** before anything irreversible, and before the answer is shown.
+  - **What happens next is explicit.** Some answers start a second step, such as opening the file a Markdown link resolved to. A late answer runs that step or refuses it, never drops it silently. A late success isn't reported as a timeout.
+  - **It is registered before the work is sent out.** An answer that arrives first still finds it.
+- **Nothing is thrown away on an old answer.** Closing, reloading, replacing a preview, removing a worktree, quitting and updating name the document revisions they were approved for. The window sends its unsent text and saves **the revision the core accepted**. If a key was pressed since, or the edit was refused, the approval no longer counts and the user is asked again. An agent's save reports success only if the window's own text is in the file.
+- **Starting a program is pending too, and has an owner from the first moment.** The core stores a launch id before it sends the start. If the tab closes, the wait ends or the core dies meanwhile, the core settles with the holder by that id: adopt, release or `unknown`. It never starts a second one on a guess. Input meant only for an idle shell stays one conditional write in the holder.
+- **Slow work uses `Process::start`:** git, ssh, curl, indexing, long scans, child exits. Results return with a slot and generation. A stale payload is discarded, **never its reply**: the requester gets one private failure. A cancelled job keeps its slot until its end arrives. The generation says *which job*, not *whether its rows may still be seen*: that is the domain's stamp.
+- **Programs start one way.** A job, terminal or service that runs a program is built from a `LaunchPlan` ([§3.12](#312-sandbox-seams-issue-625-readiness)). Domains can't spawn directly.
+- **Projections take `&Model`**, so building a view can't do I/O.
+- **One pipeline per turn:** parse → authority → confirmation → handler → `after_change` → durable write, only if a durable section moved → `view.delta` → `finished` of the requests this turn ended → `result` (final or `pending`).
+- **Determinism:** Clippy bans `std::{fs,net,process,thread}`, ambient clocks, `std::env` and `HashMap` in `deckhand-core`. Randomness comes from `rng`.
+- **Panics:** `turn` is caught at its boundary. If the turn provably changed and sent nothing, only its request fails. Otherwise the core exits and the holder's supervisor starts a fresh one from the last committed state; terminals are unaffected. `check()` can't decide this, because a half-done change can pass every invariant. The mark *this turn did something* covers the model, runtimes, tokens, used confirmations and anything sent, and is cleared only when the turn is over.
+- **A state file that can't be written is an expected error, not a panic.** Starts and messages leave only after the durable write, so a failed one has nothing outside to take back. On a full disk the durable sections go back to what they were before the turn, its command is refused with a typed error, and no view shows the change. A file the user saved in that turn stays saved, and the error says so. The core keeps running on the last good state and says so in the window. A state file that can't be *read* isn't the same as none: the core never starts empty over it.
+- **How safe a write is, is decided per store in W1-C:** surviving a core crash needs no sync, and surviving a power cut needs `F_FULLFSYNC` on macOS and a sync of the folder. U2 measured 0.2 ms for v1's `fsync` and 4.6 ms for the full one on a small file.
+
+**Three deliberate departures from TigerBeetle**
+
+| TigerBeetle | Deckhand | Why |
+|---|---|---|
+| Asynchronous storage completions | Synchronous `Storage` | Invariant 3 forbids overlapping turns, so completions add states and no speed. The cost: a slow disk delays the writer, as in v1. U2 measured about 0.1 s for a 20 MB save, 0.3 s at worst, on a local disk; a stalled network folder has no bound |
+| A constant tick | Sleep until the next deadline | Laptop battery. Time is still an input |
+| All memory allocated at startup | Bounded, but dynamic | Tabs, JSON and transcripts vary too much for fixed pools |
+
+### 3.3 Limits
+Each limit has one home, and dependencies point one way:
+
+| Home | Holds |
+|---|---|
+| `deckhand-protocol::limits` (Wave 1) | Client frame size, JSON depth and keys, hello and text lengths |
+| `deckhand-holder-wire::limits` (Wave 1) | Holder frame size, and the count of each kind of child in the handoff state |
+| `deckhand-core::limits` (Wave 2) | Everything operational: pending requests and their deadlines, inboxes, worker slots and queues, HTTP, forwarded ports, package fetches. It re-exports the two above, so one file shows them all |
+
+Other leaf crates, such as `deckhand-files`, take their bounds as arguments. No leaf crate reads a limit from the core.
+
+Each entry names its class and **what happens when it is full**: refuse, wait, merge, or drop the link.
+
+| Class | Examples | Policy |
+|---|---|---|
+| **Security, wire and backpressure** | 8 KiB HTTP headers; 4 KiB body before authentication; 16 MiB frames; JSON depth and keys; pending requests per link; inbox and outbound queue per link; decompressed size; remote package bytes and file count; 16 forwarded ports | Fixed and tested at the exact value |
+| **Worker slots** | git, ssh, curl, indexing, transcript reads, mod exec | A bounded number run at once; the rest **wait in a visible queue that is bounded too**, with the overflow rule below |
+| **User-facing** | HTTP connections, WebSocket relays, listed sessions, projects, tabs, panes, machines | No arbitrary cap. Start at **64 connections and 32 relays**, configurable upward. Large lists are paged, never cut short |
+
+v1 caps this removes: `WEB_CONNS_MAX` 16, `WEB_RELAYS_MAX` 4, `MAX_SESSIONS` 300, `MIRROR_PROJECTS_MAX` 300, `PANES_MAX` 8. Limits the user sets, such as job cost, stay.
+
+**Progress when queues are full.** Bounds alone can deadlock, so these rules guarantee that something always moves:
+- **Admission is per link.** Each link has its own inbox, bounded in frames and bytes, and the writer serves them in turn. A full inbox stops reading **that link only**. No shared queue exists for link B to fill while link A's answer is due. A user's save or focus change waits at most one round of the other links, and `World` measures that wait.
+- **A client keeps reading and sending while its command is pending.** So no answer needs reserved room.
+- **Wakes never block.** Wake fds are nonblocking, and `EAGAIN` on a write counts as success because a wake is already pending. The reader clears the wake **before** it drains the queues, so none is lost.
+- **Neither thread waits for the other.** A full inbox parks that one connection's task on the edge until the writer signals room. When a client is slow, the writer replaces its waiting `view.delta`s with one `view.full` and its terminal output with a snapshot. The `view.full` takes the place of the **first** delta it replaces, or a waiting result would overtake its view. A half-sent frame is never replaced, and deltas behind a waiting window request stay behind it. If the full view doesn't fit yet, the link keeps a mark and gets it as soon as it can be written to, even if nothing changes again. If even control messages don't fit, it drops the link.
+- **Worker queues say what overflow does.** Something the user started is refused with a typed `busy`. A refresh merges with the one already waiting for the same target. A background scan leaves a "look again" mark. Every admitted job owns a completion slot, so its result always has a place.
+
+### 3.4 Holder v2
+A new protocol and state format, keeping v1's hard-won safety rules.
+
+- **One thread, one `poll` loop** from `deckhand-os`, with `kqueue` (macOS) or pidfd (Linux) for exits, and a polling fallback where pidfd fails (below). No Tokio, no background threads.
+- **Clean wire:** one bounded frame header, typed control messages and raw byte frames with a `u64` offset. It covers what the 26 v1 kinds do, including write-only-if-the-shell-is-idle and supervision of the core.
+- **Three kinds of child from the start: terminals, services** ([§3.11](#311-managed-services)) **and stdio agents**, which speak a protocol over pipes instead of drawing a terminal ([§3.14 E](#314-agent-surface)). All three survive a core crash, window close and update. The holder keeps the process and reports facts; the core decides what to do. It refuses any child kind or confinement field it doesn't know ([§3.12](#312-sandbox-seams-issue-625-readiness)).
+- **A stdio agent survives a core crash because each side keeps one thing:**
+  - **Output:** the holder keeps every byte the core hasn't confirmed. The core confirms an offset only at the end of a whole message, in the turn that acted on it, so a new core starts reading at a message boundary. When the buffer is full the holder stops reading the pipe, and the agent waits. Nothing is dropped.
+  - **Input:** the core numbers each message and stores it before sending. The holder writes each number once and says which was last, so a new core sends only what is missing.
+  - **A crash in the middle of a write** can leave half a message in the pipe. The holder finishes a message it has begun before it takes another.
+- **A command is never retried by guesswork.** If the core dies after acting on a command and before answering, the client reconnects and asks for the outcome of that request id: `done`, `not_run` or `unknown`. `Unknown` is shown as such. Nobody repeats a push, a send or a start on a guess (U10).
+- **A small frozen core.** A running holder outlives app updates, so `HELLO`, `WELCOME`, `REFUSED` and `UPGRADE` freeze at the first v2 release in `schema/holder-v2.json`. Everything else is versioned and may only grow.
+- **Live upgrades between v2 holders keep the proven sequence** (`src/holder/upgrade.odin`, `keeper.odin`): check the file, dry-run the new image, fork a keeper that holds the descriptors, `execve` in place, hand over, and serve only after `GO`. The pid stays, so sessions stay its children. Never downgrade.
+- **`deckhand-core relaunch` carries sessions across a macOS app update.** The app that is updating starts this helper (`src/holder/relaunch.odin`) after swapping the new bundle in. The helper:
+  1. listens on `<run>/v2/successor.sock` (0600, in our own 0700 folder) and says it is ready;
+  2. reads the holder's successor secret from stdin, never from argv, the environment, a file or a log;
+  3. waits for the old app to exit, then opens the new one;
+  4. gives the secret to the first peer that passes **every** check: our user, the pid it claims, the new bundle's executable, and Deckhand's designated requirement. A peer that fails is closed, and the helper keeps waiting;
+  5. wipes the secret, removes the socket and exits, at the latest when the secret expires.
+
+  The window's half already exists in `window/crates/deckhand-core-client/src/successor.rs`. The helper isn't in `COMMAND_SPECS`, so the parity file lists each binary's own subcommands too ([§5](#5-feature-parity)).
+
+**Safety rules that carry over**
+
+| Rule | Why (v1 source) |
+|---|---|
+| After `fork`, check peers with kernel calls only (`csops_audittoken`; `SO_PASSCRED` on Linux) | Security.framework uses XPC and is unsafe after `fork` (`src/trust/code_darwin.odin:11-18`). The keeper's code can only name the `kernel` module, so the compiler enforces it |
+| A keeper that had to adopt the terminals refuses upgrades and supervision, and ends with its sessions | It may own the only copies (`src/holder/keeper.odin:278-285`, `supervisor.odin:252-255`) |
+| The handoff state is versioned, length-checked and refused whole if wrong | Never half-applied (`src/holder/state.odin`) |
+| A panic on one connection closes that connection, never the terminals | One bad core must not end sessions |
+| **A child whose pidfd can't be opened is never taken for gone.** On `ENOSYS`, a seccomp denial or no free descriptors, the holder polls. For its own children it uses `waitpid`. For adopted ones it checks that the pid exists and that `/proc/<pid>/stat` shows no zombie and the recorded start time. An unreadable `/proc` counts as still running. This covers every kind of child | Without it, an adopted process's exit is never noticed (`src/holder/sys_linux.odin:423-478`; fault test at `src/holder/holder_test.odin:1292-1321`) |
+| At a cold start on macOS the holder disclaims TCC responsibility | Privacy prompts must name the holder, not Deckhand.app (`src/holder/sys_darwin.odin:260`). The upgrade path skips this step, so it needs its own test |
+
+**Children of the core** use `process-wrap` without `pre_exec`. With kept sessions off, a tiny single-threaded mode, `deckhand-core-serve __pty`, takes the controlling terminal and `execve`s the target.
+
+### 3.5 `deckhand-serve` and its network edge
+
+```text
+writer thread (sync)                               edge thread (Tokio current_thread)
+poll(2): core.sock · holder.sock · wake fd   <-->  axum/hyper: web access   0.0.0.0:7433
+owns Core and the terminal emulators               quinn: other machines    UDP
+                                                   rustls + yamux: fallback TCP
+          bounded queues of Frame { header, Arc<[u8]> }, one inbox per link, one wake fd each way
+```
+
+- **The writer only polls.** The edge's links look like any others, and no handler waits on one ([§3.2](#32-the-core)), so a phone on a bad network can't stall the writer. Full queues follow [§3.3](#33-limits). In-process queues with a wake fd, rather than socketpairs, keep terminal bytes zero-copy.
+- **The edge is lazy.** Its thread exists only while web access is on, this machine accepts links, or a paired machine is enabled. Otherwise there are no idle threads.
+- **The edge holds no policy of its own.** It checks syntax and sizes. Pairing, keys and authority are typed events the core answers, so the simulator covers them.
+
+**Web access** keeps v1's contract (`src/core/web_http.odin`) on library code:
+
+| Rule | Enforcement |
+|---|---|
+| 8 KiB of headers, 4 KiB of POST body, and **one 10 s deadline from accept for both together** | hyper `max_buf_size(8192)`, its minimum, and `header_read_timeout`; the body is then collected under **what is left of the same deadline**, since hyper's timeout stops at the headers. One request per connection, as in v1. This needs our own accept loop, since `axum::serve` doesn't expose them |
+| GET and POST only. `Transfer-Encoding`, a GET with a body, and a POST without `Content-Length` are refused. No CORS headers | Guard layer before routing |
+| Every response, errors and 304s included, carries v1's `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. The service worker's script also carries `Service-Worker-Allowed` (`src/core/web_http.odin:563-614`) | Outermost layer, so no route can skip it |
+| Duplicate `Host`, `Origin`, `Cookie` or `X-Deckhand-Key` refused | Guard layer |
+| `Origin` host and port must equal `Host` on every POST and upgrade | Guard layer |
+| `/ws` needs the cookie to upgrade **and** the key in the first message; a wrong key closes with 4401 | Core event |
+| One binary WebSocket message is exactly one frame; text closes the link | Relay |
+| Hashed assets immutable, `index.html` with an ETag, `web/dist` embedded at build time | Static handler. With `DECKHAND_WEB_REQUIRED`, a build without `web/dist` fails |
+
+### 3.6 Machines: SSH to pair, QUIC to work
+
+**Pairing (once)**
+1. The user picks a target from `~/.ssh/config`. The hub runs `uname`, verifies the signed core archive for that system (below), copies it into a staging folder and enables linger on Linux, as `src/core/machine_install.odin` does today. If v1 runs there, the switch follows [§4.5](#45-cut-over).
+2. Over that same SSH session it runs `deckhand-core-serve pair-hub`. The two sides swap Ed25519 public keys, machine ids, protocol versions, ports and candidate addresses. The user's trusted SSH host key vouches for the exchange.
+3. Before SSH closes, the hub tests a direct connection. If none works, it says so and suggests Tailscale or opening the port (D2). There is no SSH fallback.
+
+SSH then runs only when the user clicks **Repair**. The commands are `machine.pair`, `machine.update` (the archive over QUIC, below) and `machine.repair` (over SSH). When `ssh` wants a password, a host key or a second factor, pairing or repairing opens a shell tab on this Mac where the user logs in, as v1's `machine_login` does.
+
+**Updates travel over QUIC as the release's own signed archive, the same way for every system.** `scripts/release.sh` signs `deckhand-core-<version>-linux-x86_64.tar.gz` today but has no Mac equivalent, only the whole app. v2 adds `deckhand-core-<version>-macos-<arch>.tar.gz`, holding `Deckhand Core.app`, with its own `.sig`.
+- The hub downloads the archive from the release and pushes it. It never packs up its own installed copy.
+- **The remote checks everything itself before unpacking:** Ed25519 signature, name, size, hash, system, architecture, and that the version is newer than its own. Unpacking takes regular files and folders only. A Mac then also checks the `Core.app` against Deckhand's designated requirement.
+- A locally built hub has no signed archive, so it never updates a machine over QUIC. It installs only over SSH, when pairing or with **Repair**, by copying its own build as v1 does.
+
+**The live link**
+
+| Concern | Design |
+|---|---|
+| What is mirrored | Projects, sessions, jobs, notices, **plugins, services and plugin data**, each filtered by the hub's authority and cleaned on arrival ([§3.10](#310-plugins)) |
+| Identity | Mutual TLS 1.3 with each side pinned to one Ed25519 key. No certificate authority. No 0-RTT, because replayed data could repeat a command |
+| Exposure | The listener runs only while *Allow other machines to connect* is on (off by default). Removing a machine deletes its key and drops its link |
+| Streams | High-priority control (commands, results, keystrokes, heartbeats) · a zstd `view.*` stream · **one stream per attached terminal** with its own flow control · one per forwarded page or port |
+| Order across streams | Every result names the view revision it needs, and the hub holds it until that revision is applied (below) |
+| Forwarded ports | The stream's header is one `port: u16` and nothing else. The remote dials `127.0.0.1:<port>` only (below) |
+| Failure detection | Heartbeat every second while a viewer is attached: *stale* at 3 s, *reconnecting* by 5 s. With no viewer it slows to 15 s to save battery |
+| Network change | QUIC migration carries the connection when the **hub's** address changes. A server can't migrate, so if the **remote's** address changes, the hub redials its known addresses |
+| Sleep or a long gap | **Resume.** Commands and input carry sequence numbers and terminals carry byte offsets, so the remote replays what was missed or sends a snapshot. Nothing runs or types twice, and the UI keeps the last picture |
+| UDP blocked | TLS over TCP with `yamux`, same keys and messages. One lost packet can then stall every stream, so the hub keeps retrying QUIC |
+
+- **Dead-peer detection and migration pull against each other.** At 3–5 s the core marks the link stale and starts a parallel redial, but QUIC's own idle timeout stays at 30 s. Whichever path answers first wins, and an epoch number shuts out the other.
+- **A result never overtakes the state it describes.** QUIC orders bytes within one stream only, so a stalled `view.*` stream could let a result arrive over old state. v1 promises the mirror before the result (`docs/PROTOCOL.md:1988` on `main`, `:2022` on the GPUI branch).
+  - Every `result` and `finished` carries `view_rev`: the core's epoch and the last revision given to that link's view stream when the turn committed. A turn that changed nothing for the link repeats the current one.
+  - **A result may name something already gone.** `created: 7` can arrive with a newer view that no longer has 7. Clients accept that.
+  - The hub delivers it only after applying the view stream **up to that revision**. A `view.full` at or past it counts.
+  - **Resume keeps the rule.** Unconfirmed results are replayed with their original `view_rev` and wait again. After a core restart, the new epoch's `view.full` satisfies older ones.
+  - The view stream never waits for control, so this can't deadlock. Held results count against the link's bound, and a dead link ends them as `machine_offline`. TCP fallback follows the same rule. One Unix socket or WebSocket is already in order.
+- **Forwarded ports can't become a way into the network.** The header can't express a host name or address, and port 0 is refused. The hub's listener is on its own loopback too. Only `Caller::User` in the hub's own window may open one, never a browser, agent, plugin or another hub. At most 16 run at once, v1's `PAGE_FORWARDS_MAX`, and each ends when its tab closes, the link drops or the machine is removed.
+- **Resume, ordering and de-duplication are plain synchronous code** in `deckhand-core/src/machines/`, so `World` tests them. The edge only maps channels to streams.
+- **Every viewer is a peer.** The local window, each browser and each hub have their own slot, selection, focus and subscriptions. *Take back*, `hub.taken` and `Viewed_From` disappear. The viewer that last typed in or focused a terminal sets its columns and rows; the others scale or scroll (D3).
+- **This machine's native window is the only tab host.** An agent, the CLI, a job, a plugin or the core itself may cause a window request: `browser_*`, `app_*`, `Mod_UI_Prompt`, `Window_Unsaved_Files`, `Open_Url` and the rest of `Window_Op`. It always goes to the local native window's link, never to a browser or a hub, however many are attached. With no such window it fails at once with `no_window`, or `browser_not_here` for browser commands, as `src/core/tabhost_route.odin:71-84` does today. What a browser or hub user does on their own screen, such as opening a link they clicked, is that client's own job.
+- **Ids are structured:** `{ machine_id, id }`, with `machine_id` left out for this machine. The type system replaces v1's bit-packing and its overflow proof.
+- **Remote text stays untrusted:** cleaned and bounded, with snapshots as VT replay only (`src/core/machine_route.odin`, `machine_mirror.odin`).
+- **A hub never drives a third machine** through a remote, and never acts above its user's authority.
+- **An agent's command travels as the agent's, never as the user's.** Its `.Agent` envelope carries `{ role, capabilities, scope }` as the hub worked them out. The remote applies its own policy on top, so the result is the narrower of the two, also for an agent started there. An envelope it can't read is refused.
+- **Version skew between v2 machines:** the hello compares protocol versions. A mismatch shows "Update <machine>" with one click.
+- **An accepting machine keeps its core running**, because no SSH login starts it any more: a login agent on macOS, an enabled user unit with linger on Linux. On a Mac, pairing asks the user to turn on *Start at login* (D9). If they don't, the machine is reachable only while Deckhand runs there, and both sides say so.
+
+### 3.7 One protocol
+`deckhand-protocol` is the only definition. `schemars` and `ts-rs` generate the schema and `*.gen.ts`, and `deckhand-gen` generates what agents see: CLI commands and help, tool schemas, skills and docs ([§3.14 B](#314-agent-surface)). CI fails on a diff.
+
+- **One stream.** `view.subscribe { views }` honours its filter; today's core ignores it. `view.*` gains the five things only `state.subscribe` gave the web client (projects, sessions, `files.checkouts`, confirmations, `web.new`), one `mirror` selector for hubs, and one `chat` section for agents on a stdio channel ([§3.14 E](#314-agent-surface)).
+- **One agent family over one `Harness` trait.** Pi, Claude Code, Codex, Antigravity and Copilot each have an adapter of their own, and `AcpHarness` covers other agents that speak ACP. An adapter implements launch, resume, prompt, status, context use, compaction, quota outcomes, accounts, install and reload ([§3.14](#314-agent-surface)). What one can't do is a declared capability, not a special command.
+
+| v2 | Replaces, for example |
+|---|---|
+| `agent.start`, `agent.resume`, `agent.stop`, `agent.restart`, `agent.reload` | `new_claude_tab`, `pi_tab_open`, `claude_resume`, `pi_restart`, `claude_restart`, `pi_reload` |
+| `agent.send`, `agent.reply`, `agent.status`, `agent.rename`, `agent.held` | `pi_prompt`, `claude_prompt`, `peer_send`, `peer_ask`, `peer_reply`, `pi_rename`, `claude_rename`, `claude_held` |
+| `wait` | `pi_wait_idle`, `claude_wait_idle`, `peer_wait`. Waiting for a page to load stays `browser.wait`, since it isn't work that finishes |
+| `ask_user` | The question tools of Pi packages, which the core saw only as an open dialog |
+| `agent.account.{add,rename,remove,set_default}` | `add_claude_account`, `add_antigravity_account` and their siblings |
+| `agent.install`, `agent.configure` | `harness_install`, `install_agy`, `set_claude_default_flags`, `set_harness_flags`, `set_harness_model` |
+| `folder.set` | `set_folder`, `set_home_dir` |
+
+- **One name in three spellings.** The command `browser.read` is `deckhand browser read` in the CLI and would be `browser_read` as a tool. No surface invents a name.
+- **Typed errors:** every refusal has a code, a sentence and, for agents, a **next step**: what to try, whom to ask, or to stop. Clients match the code. The next step is part of the code's definition, so it replaces v1's hand-written hints (`browser_hint` and `app_hint` in `tools/deckhand-cli/format.odin`). It names commands by type and is printed the way the caller would type them. **A refusal that a setting could lift also names it:** `{ code, capability, scope_needed, setting }`. The agent can then say "allow *App tabs* for *Linked projects*", and the window can offer the button. The setting id comes from the policy table, so it can't point at nothing. A trust-root refusal names no setting and says only the user can do it.
+- **No aliases for commands or tools.** `docs/PROTOCOL.md` gets a table of old and new names. Agents' tool **arguments** get one small fixed set at the edge ([§3.14 B](#314-agent-surface)). `PI_KIT_NOTES_DIR` stays, because users' own skills and notes read it.
+
+### 3.8 CLI and plugin host
+- **`deckhand-cli` is the default agent interface** ([§3.14 C](#314-agent-surface)) and also covers hooks, the MCP server and the status line. Its commands, flags and help come from the catalogue, linked in as constant data. It stays small and instant: no SQLite, no JS engine, no Tokio, no schema library. It alone is built with the `release-cli` profile, so with `panic = "abort"`; the core and holder keep unwinding, which §3.2 and §3.4 rely on ([§3.1](#31-two-workspaces-15-crates)).
+- **`deckhand do`** runs the sibling `deckhand-plugin-host do`, so the CLI carries no JS engine. **Its script never gets more than its caller has.** In v1 the caller names the script's capabilities itself (`src/core/socket.odin:1530-1545`), so a restricted Atlas could widen its own rights. In v2 they are what was asked for *and* what the caller may do, within the caller's scope. Linux installs must therefore include the plugin host, which v1 leaves out (`src/core/launch_linux.odin:240-251`).
+- **`deckhand-plugin-host`** keeps supervised workers, budgets, `--config-fd` and `--keepalive-fd`. Plugins always run in this separate process and never get a JIT.
+
+### 3.9 Performance rules
+1. **Incremental views.** `Model` fields are private, and each mutator bumps its section's generation. A selector declares the sections it reads; only moved ones are rebuilt. In `World`, every delta-built view must equal a fresh projection.
+2. **Zero-copy terminals.** One `Arc<[u8]>` goes from the holder socket to the emulator to each viewer.
+3. **Fair turns.** A round-robin byte budget per turn covers **all** terminals. v1 allows 4 MiB *per terminal*, so one flood can starve the rest.
+4. **Lean hooks.** Agents run the CLI on every hook, so its start-up time is a release gate.
+5. **Know the size.** 19.6 MB of v1's 35.4 MB core is constant data, probably grammar tables. W1-D measures them (U1).
+
+### 3.10 Plugins
+The layout and features are those of the GPUI plan's §3, standardised on **plugins** everywhere (D8). **Personal customisation** in `<data dir>/ui/` (settings, keys, themes, layouts, your own panels) is yours and reloads live. A **plugin** in `<data dir>/plugins/<id>/` is a package that must be approved:
+
+| Part | Purpose |
+|---|---|
+| `plugin.toml` | Metadata, capabilities, `[[actions]]`, `[[events]]`, `[[panes]]`, `[[link_handlers]]`, and new in v2 `[[services]]` |
+| `ui/main.js` | Panels and panes, in its own QuickJS context inside the GPUI window |
+| `worker/main.js` | Logic without a window, in `deckhand-plugin-host`; also on Linux |
+
+**A. Whole-package trust**
+- **The hash covers every file** in the package: sorted paths, lengths, executable bits and contents. That includes `plugin.toml`, all of `ui/` and `worker/`, `[[services]]` specs, and any script or server the package carries. Symlinks and special files are refused.
+- **There are two kinds of approval, stored apart. Neither implies the other**, even for the same hash:
+
+| Record | Made by reviewing | Allows |
+|---|---|---|
+| `LocalApproved { id, hash, capabilities }` | A plugin installed on this machine | Its UI, worker, `exec` and services, here |
+| `RemoteUiApproved { hash }` | A plugin that runs on another machine | **Drawing its UI here, for that machine's plugin.** Never a local `worker/main.js`, `exec` or `[[services]]` |
+
+- **Local approval copies the package** to `<data dir>/v2/packages/<id>/<hash>/`, read-only. The UI, worker and services all run from that copy. Editing the original only creates a candidate waiting for review, and **revert** points back to the previous copy.
+- **Packages don't hold data.** A plugin writes to its store or to `<data dir>/plugin-data/<id>/`, so running it never changes its hash.
+- **The core serves UI bytes** in `plugins.ui_bundle` over `core.sock`, keyed by package hash, each file with its SHA-256. It holds the `LocalApproved` and the `RemoteUiApproved` bundles, marked as such. The window never loads a plugin from disk.
+- **Limit of the promise:** a program outside the package, such as Homebrew's `node`, is approved by its resolved path, not its contents. The approval card says so. None of this defends against another process already running as the user.
+
+**B. Authority**
+- **A plugin UI has one verb, `PluginAction`.** The core runs it under that plugin's own `.Plugin` token and capabilities. It can never send a user command.
+- **The window says who is asking; the plugin can't.** Each UI context is created with a fixed `(Option<MachineId>, PluginId, Hash)`, and the host stamps it on every `PluginAction`, store writes included. The JavaScript API has no parameter for any of the three. The core then checks that this machine's plugin has that hash `LocalApproved`, or that the remote's has it `RemoteUiApproved`. A remote plugin's panel therefore can't act on this Mac, or on a third machine.
+- **Capabilities are a bitset checked in one place:** v1's nine plus `service`. A command with no mapping is refused.
+- **`exec` and `service` always need approval** of the exact version, on every safety-dial setting.
+- **Three strikes** (errors, overruns or crashes in a row) quarantine the plugin: token revoked, worker and services stopped, user told.
+
+**C. `plugin.store`: reactive plugin state**
+- Each plugin gets a **namespaced JSON key-value store** in the core's SQLite. The namespace comes from the caller's token, never from an argument.
+- **A write streams a `view.delta` for `plugins.<id>.data`**, changed keys only, to the window and `web/`. There it feeds that plugin's Zustand store and no other's. This replaces how v1 fills its fixed tables, bars and Markdown boxes. **What a plugin may show outside its own panel stays** ([§5.2](#52-core-domains)): bars, row and file styles, palette actions, and questions to the user. They are fixed shapes that Deckhand draws, so they get a view field of their own, `plugins.<id>.shown`, which W4-I fills and W1-A types.
+- The worker writes directly. A UI writes through a built-in `PluginAction`, so a plugin without a worker still works.
+- **Works with no window.** A plugin that declares `background = true` keeps the core running. v1's core exits after 10 idle minutes and takes the workers with it (`src/core/core_loop.odin:206-262`).
+- **Agents never see it.** Plugin data is left out of `get_state`, events, MCP, the command log and the memory index. An agent with a shell can still read files on disk, so this blocks injection through Deckhand, not file access.
+- **Limits:** quotas per value and per plugin, and coalesced deltas. A full store refuses the write with a typed error.
+- **Versions:** approving a new version snapshots the store, and revert offers *keep data* or *restore the snapshot*. Removing a plugin asks before deleting its data.
+
+**D. An SDK that can't drift**
+- `ts-rs` generates `deckhand.d.ts` from the same Rust types the core uses: views, events, `PluginAction`, the store, capabilities and the `plugin.toml` schema. The window generates `gpui-kit.d.ts` and `deckhand-ui.d.ts`.
+- CI fails if the committed file differs, and runs `tsc --noEmit` on every bundled example.
+
+**E. Plugins on other machines**
+- A remote's plugins, services and `plugins.<id>.data` arrive on the mirror stream as `{ machine_id, id }` and show under that machine's name.
+- **A remote can't send UI code to run.** The Mac draws a remote plugin's panel only if that **exact package hash** is `RemoteUiApproved` on the Mac. Otherwise it shows a plain card with status and services.
+- ***Review* fetches the package within fixed bounds:** total bytes, bytes per file and file count, in `limits.rs`. They are checked against the file list before the first byte and again while it arrives. The Mac verifies the hash, asks for approval of the UI only, and keeps just `plugin.toml`, `ui/` and the list of file hashes. So there is no worker or service on disk to start by mistake.
+- **An action travels in its own `.Plugin` envelope:** `{ plugin_id, package_hash, action, args }`. It never uses v1's `on_behalf` form, which would run it as the user (`src/core/machine_route.odin:8-12`). The remote core checks that the plugin is active, not quarantined and running exactly `package_hash`, then runs the action as `Caller::Plugin(plugin_id)` under that machine's rules. Anything else gets a typed refusal.
+- Data is size-limited, and Deckhand's own cards show it as cleaned plain text.
+
+### 3.11 Managed services
+A service is a long-running program that Deckhand starts, watches and restarts, like a small systemd. The design follows `docs/plans/mods-and-services.md` §4 and drops the workarounds that plan needed to avoid changing the holder.
+
+**Who does what**
+
+| Holder v2: keeps the process | Core: decides |
+|---|---|
+| Starts it with no terminal, in its own process group, holding its `run.lock`, with output going straight to `logs/current.log` | Specs, approval, start and restart policy |
+| Keeps it across core crashes and in-place upgrades: same pid, no gap in the log | Health checks, backoff, crash-loop detection |
+| Reports exits and lists what it holds, by service id, pid and start time | Log rotation and streaming, ports, status, commands |
+
+- **Native service children** replace v1's `svc-run` wrapper and its hidden terminal; v2 has no `svc-run`. **The holder does that setup itself**, between its single-threaded `fork` and `execve`. It opens `current.log` for append without following links, takes `run.lock` with `LOCK_EX | LOCK_NB` and keeps it at fd 100. Then it reads stdin from `/dev/null`, raises the open-file limit and writes the start line. If the lock is taken, the start is refused as *already running*.
+- **Who belongs to a service is decided as in v1** (`svc_may_run`, `svc_group_ours` in `src/core/services_run.odin:578-642`), because neither the lock nor the pid is enough alone. A program can close the lock's descriptor and live on, and a daemon can leave a child holding the lock after its first process has gone.
+  - **No second start** while the recorded first process lives (same pid and start time) **or** anything holds the inherited run lock.
+  - **Only these are signalled:** the group of a first process that still checks out, and processes that hold the lock themselves.
+  - **In doubt it is *away*:** neither started nor signalled.
+- Your services use the same `<data dir>/services/<name>/run.lock` as v1, so a copy that outlived v1 blocks a second start too.
+- **If the holder itself dies**, a service without a terminal gets no hangup and may live on. The next core finds it by its run lock, stops it and starts it again by policy.
+- **Policy pauses while no core runs.** The process keeps running, but an exit isn't acted on until the holder's supervisor has a core back.
+
+**Spec:** command, folder, environment names to pass, ports, `tcp:` health check, `restart` (`always`, `on-failure`, `never`), `start` (`login`, `deckhand`, `manual`) and an `open` address.
+
+**Owners:** you (`<data dir>/services/<name>/service.toml`), or a plugin (`[[services]]`). Every start checks the approved hash; an edited spec waits for review while the approved one keeps running. A plugin's services stop when it is disabled, quarantined or reverted. Services that agents declare in a project (phase P4) aren't in this release; the owner type leaves room for them.
+
+| Event | A running service |
+|---|---|
+| Window closed, core crash, Deckhand update | Keeps running, same pid |
+| It crashes | Restarted with backoff of 1 s up to 5 min. Five failed starts in 10 min stop it and ring the bell |
+| *Stop All Sessions* | Stops, and starts again by policy with the next core |
+| Logout or reboot | Ends. With *Start at login* on, a **login agent** starts the core, which starts `login` services. The switch is off until the user turns it on (D9) |
+| Holder not answering | Shown as *away*. Never started twice |
+
+**From another Mac:** a hub can list, start, stop and restart a remote's services as its user. v1 refuses all of these from a hub. The user can also approve a remote's plugins and services and read their logs there, only in this Mac's own window, which names the machine (D10). Browsers, phones, agents, plugins and jobs are refused, as in v1.
+
+### 3.12 Sandbox seams (issue #625 readiness)
+Sandboxed agents are a later project. Nine small seams go in now, because each sits in a type, wire format or launch path that would be costly to change after release. In this release everything runs as `Placement::Host`, and a sandbox request gets a typed refusal.
+
+| # | Crate | Seam | Rule from day one | Lane |
+|---:|---|---|---|---|
+| 1 | `deckhand-protocol` | `Placement { Host, Sandbox(SandboxId) }` on every session, tab, subagent, job and service | Always present and stored, never assumed. Imported v1 items are `Host` | W1-A |
+| 2 | `deckhand-protocol` | Separate `HostPath` and `GuestPath` newtypes | No implicit conversion between them | W1-A |
+| 3 | `deckhand-protocol` | `Caller::Sandboxed { sandbox, session }` in the authority table | Fail-closed: denied unless a row allows it, and no row does yet | W1-A |
+| 4 | `deckhand-protocol` | `SandboxProfile` → `ResolvedSandbox`: canonical, hashed, versioned | Unknown fields and versions are refused | W1-A |
+| 5 | `deckhand-core` | Pure `CapSet::is_subset_of`, `Isolation`, `PolicySnapshot` and `decide` | A child's capabilities never exceed its parent's, proved in Z3 | W2-A |
+| 6 | `deckhand-core` | One `LaunchPlan { spec, placement, caps }` for every spawn | Only the `launch` module turns a plan into a job, holder request or `__pty` start | W2-A builds it; W2-E and every Wave 3–4 domain use it |
+| 7 | `deckhand-holder-wire` | Extensible child kinds: `Pty`, `Service`, `Stdio`, and a reserved number for `SandboxHelper` | An unknown or reserved kind, or an unknown confinement field, is **refused, never ignored** | W1-B; enforced in W2-B |
+| 8 | `deckhand-serve` | Links run over any `ByteStream`, not only Unix sockets | A new stream type is refused until the hello matrix has a row for it | W2-D |
+| 9 | `deckhand-files` | One hardened `git` launcher and one copy-out helper | See below | W1-C; used by W3-A |
+
+```rust
+// deckhand-core: pure and sync
+pub struct LaunchPlan { spec: SpawnSpec, placement: Placement, caps: CapSet }
+pub enum Isolation { None, OsPolicy, SharedKernel, OwnKernel }
+pub struct PolicySnapshot { sandbox: SandboxId, epoch: u64, rules: Arc<[Rule]> }   // immutable
+pub fn decide(p: &PolicySnapshot, req: &RequestHead) -> Decision;
+```
+
+- **Policy stays in the core; bytes stay on the edge.** The core publishes a snapshot, and a changed rule is a new epoch. A later broker on the Tokio edge can call `decide` without waiting for the writer thread.
+- **Why the holder rule can't wait:** a running holder outlives app updates. One that ignored a confinement field it didn't know would start the program unconfined.
+- **`ByteStream` carries bytes only,** so `AF_VSOCK` or `yamux` over stdio can be added later. Peer credentials and fd passing stay on Unix sockets.
+- **The `git` launcher** always passes a trusted `--git-dir` and `--work-tree`, which Deckhand records when a host project or worktree is added. It never discovers a repository inside an untrusted or guest-writable folder, submodules included, and refuses a git dir that a guest can write. It keeps v1's flags on every run: no hooks, no `core.fsmonitor`, no optional locks (`src/core/changes_run.odin:224`). This protects the Changes view from a planted `core.fsmonitor` or a `--separate-git-dir` redirect.
+- **The copy-out helper** never follows a symlink, takes regular files only, and has size and count limits. It is ready for `/artifacts`.
+
+**First consumer: read-only sessions.** Until #706, reviewers and researchers were read-only because a parser read each shell command (`integrations/pi/lib/guardrails.ts`). It couldn't see variables or what a program does. It wrongly refused 1,052 of 1,336 recorded commands (79%), and it wasn't a real boundary either. **Since #706 (merged 2026-12-22), v1 confines Pi's `bash` with the OS** (`integrations/pi/lib/confine.ts`): `sandbox-exec` on macOS and `bwrap` on Linux, with writes only in the scratch folder. It guards against mistakes, not hostile code. The parser still runs in front of it, because the OS limits files and not the network: it refuses `git push`, `ssh`, `scp`, remote `rsync` and `sudo` (`integrations/pi/lib/shell-scanner.ts:44-48`). It also judges local writes where neither OS tool works, and all of Antigravity's own commands (issue #707).
+- **The boundary moves to the OS.** Every shell command of a read-only agent runs from a `LaunchPlan` whose profile makes the project read-only and leaves only the scratch folder writable. It may still connect to `core.sock`, so the `deckhand` CLI works there under that agent's own token. The agent process stays outside it, since it writes its own transcript. The parser's rules for local writes are then deleted. **Its rules for commands that act elsewhere stay** until #625 limits the network.
+- **Moving that into the core is the first driver built on these seams**, and the smallest useful piece of #625. It comes after v2, like every driver, and covers all five harnesses. In v2, W1-A proves that `SandboxProfile` can express it.
+- **Until then (W5-D)** v2 keeps #706's confinement as it is, in Pi's TypeScript, with its tests (`integrations/pi/test/confine.test.ts`). A confined agent has no `write` or `edit` tool, and must still reach `core.sock`.
+- **A regression corpus guards both.** #706 already has a cleaned one (`integrations/pi/test/fixtures/scratch-commands.json`). W0-D copies it to `tests/readonly-corpus/` and extends it under these rules. Collecting more private commands needs the user's permission again.
+  1. Host names, paths, project names and ids are replaced and the shape of the command is kept, because the recordings are private.
+  2. Each row has a hand-checked verdict: *reads only*, *writes scratch*, *writes elsewhere*, *acts on another machine* or *invalid shell*.
+  3. Deliberate repository writes are added, since the recordings hold almost none.
+  4. **Each row has two expected answers,** confined by the OS and judged by the parser alone, because the parser must refuse some harmless commands. Confined, a row that should run may never be refused. In both, a write outside scratch or an act elsewhere may never pass.
+  5. New false refusals are added as they are found. The same rows later test the OS profile, by running them in a throwaway repository.
+
+**Left to issue #625:** sandbox drivers (Seatbelt, `bubblewrap`, OCI, `libkrun`), network and LLM brokers, the guest shim, `/artifacts` itself, and all sandbox UI. Expect that work to add core code; the seams are there to avoid a model or wire redesign.
+
+### 3.13 Configurable agent policy & scope
+In v1, what a tab agent (`Panel`) or Atlas (`Control`) could do to Deckhand and app/engine tabs (like Keel) was split across hardcoded `Command_Who` enums (`src/core/command_table.odin:10-21`) and a coarse 3-level dial whose confirmation rules applied only to `.Control` (`src/core/safety_dial.odin:146-148`). v2 replaces those scattered walls with a **two-layer policy** configurable in Settings:
+
+1. **Immutable trust root (`Caller::UserHere` only, proved in Z3):** Changing permission or scope settings, pairing machines or browsers, approving plugins or service specs, weakening sandbox profiles, copying control tokens, and self-updating. No preset or setting can ever delegate these to an agent.
+2. **User-configurable agent policy (global default + per-project override + per-role: `Atlas`, `TabAgent`, `Job`):** `Sandboxed` exists in the schema only. It is fixed to *deny everything* and doesn't show in Settings until #625.
+   - **Presets:** `Strict` / `Balanced` / `Free` / `Custom` (so defaults remain 1-click).
+   - **Capability matrix (`Deny` / `Ask` / `Allow` per capability group):**
+     - **App / Engine tabs (e.g. Keel):** `new_app_tab`, `app_call`, `app_input`, `app_screenshot`, `app_events`. Opening a program that no list declares also needs an unconfined shell ([§3.15](#315-project-apps))
+     - **Deckhand workspace control:** `read_state`, open/focus/split/close tabs & panes, shells, `send_text`, `restart_session`, `desk_show`
+     - **Browser automation:** `browser_open`, `browser_read`, `browser_act`, `browser_comments`
+     - **Multi-agent / peer control:** `peer` messaging, `pi_tab_*`, `pi_prompt`
+     - **Files, Git, Memory, Library, Jobs, Services**
+   - **Explicit reach scope (ordered lattice):** `OwnSession` ⊂ `SameProject` ⊂ `LinkedProjects` ⊂ `AllLocal` ⊂ `PairedMachines`.
+   - **Monotonicity (proved in Z3):** whatever an agent starts gets at most that agent's effective capabilities and scope, and a confined agent starts only confined ones (`child_caps ⊆ parent_caps`, `child_scope ≤ parent_scope`, `confined(parent) ⇒ confined(child)`). This covers subagents, **new agent tabs**, agents on a paired machine, and jobs it runs. They can narrow, never widen.
+
+**Rules that the matrix can't loosen**
+- **Jobs that can do more than their author.** A job with a script, `script_env` or `access: full` runs outside any agent's limits. So creating or changing one asks the user, except on `Free` (D19). A read-only or confined agent can neither write one nor run one, and a job still can't create jobs.
+- **Talking to other agents keeps v1's limits** (`src/core/peer_pi.odin:14-21`, `src/core/peer_mail.odin:10-26`): a tab that an agent opened can't open more; once the user has typed in such a tab, only the user closes it; agents of the same harness on different accounts don't see each other; a muted tab is left alone; and on `Strict`, no agent can message Atlas.
+- **Saved grants** (`src/core/delegation.odin`: "this agent may edit this skill without asking") stay, with their undo groups and their automatic pause after repeated undos. **The matrix decides first.** `Deny` and `Strict` always win, and a grant only answers an `Ask`.
+
+**Standing approvals.** "Merge and push without asking" lives only in conversation text today, so it is lost at compaction or in a new session. v2 stores it per project as `{ text, scope, granted_at }`.
+- Only the user in the window can add or change one. Settings lists them, and one click revokes one.
+- Every session in that project gets the current list when it starts and after a compaction.
+- An approval never widens the matrix above and never reaches the trust root. Deckhand doesn't gate `git push` itself, so for such things it is a stored instruction, not enforcement, and Settings says so.
+
+The settings commands themselves stay in the trust root (`UserHere`). Changing a capability or scope takes effect on the next committed turn and is recorded in the ledger.
+
+### 3.14 Agent surface
+This is how agents use Deckhand, and what Deckhand says about them. In short (D14): **one typed API, the CLI first, a few native tools, one adapter per harness, and evals with real agents.** An eval failure stops a release (D17).
+
+In v1 each feature brought its own tools, ids and inbox. The audit of 1.24 million tool calls found these costs:
+
+| What was measured | Cause in v1 |
+|---|---|
+| 1,859 waits answered "Nothing to wait for". 93% of the empty `bg_wait`s came within a second of the finished task's own notice | The shell extension holds the notice until the wait returns, and the wait reports only running tasks |
+| 3,643 "needs attention" notices, 3,077 only because a shell command had been open 240 s. 94% were sent twice | A timer, not evidence, and two delivery paths |
+| 77 of 144 "is now idle" notices listed work still running | Only subagents hold back *idle*, matched by a string prefix (`src/core/peer_pi.odin:197,825`) |
+| 58 of 76 "unavailable child tools" failures held a finished result | A missing tool fails the whole run |
+| `desk_state` replies average 44 KB, 429 KB at most. `app_call` hit its 50 KB cap 43 times, 39 of them on `tab.describe` | Whole dumps |
+| `panel.set` is 80% of the core's command log | Panels resend every row |
+| A tab is `tab_id`, `tabId` or `tab`, depending on the tool. All 30 validation errors on Deckhand's own tools came from Antigravity | Tools written by hand |
+| 253 "No such tool" errors, all through claude-bridge: the model left out the `mcp__custom-tools__` prefix or invented a name | Tool names change with the harness, and texts name them in one form only |
+| 93 bridged tools overran Antigravity's budget, and `subagent`, `todo`, `ask_user` and `intercom` silently disappeared | Every feature is a tool with an always-loaded schema |
+
+**A. `Activity`: one per agent**
+
+```rust
+pub struct Activity { agent: AgentId, harness: HarnessId, parent: Option<AgentId>, tasks: Vec<Task>, facts: Facts }  // fields private
+
+pub enum ActivityState {                       // computed by state(), never stored or set
+    Working,
+    WaitingOnBackground { what: NonEmpty<TaskId> },
+    NeedsUser { ask: RequestId },
+    Parked { why: Quota, until: Option<Wall> },
+    Idle,
+    Unknown { since: Wall },                   // its reporter is gone or silent: claim nothing
+    Exited { outcome: Outcome },
+}
+pub enum Outcome { Done { warnings: Vec<Warning> }, Failed { code: ErrorCode }, Stopped { by: Caller }, Lost }
+```
+
+- **Everything reports in; nothing else decides.** Pi, Claude Code, Codex, Antigravity, Copilot and the `pi-subagents` fork send facts through one `activity::report`: a turn began, a task started, output arrived, a process ended. No integration sends a state, and no reader works one out for itself.
+- **`Idle` can't be claimed while owned work runs.** `state()` returns it only when no held task is left. A task is *held* if it is work that will wake its agent when it ends or matches: a shell command, a CI watch, a subagent. Two kinds are listed but hold nothing: a dev server, declared detached when it starts, and a **timer**, which only starts a turn later. Neither is ever checked for a stall.
+- **When several states fit, the first of these wins:** `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`, `WaitingOnBackground`, `Idle`. An agent that asks a question while a subagent runs therefore shows as needing you.
+- **A run with a valid result is `Done`**, with warnings if a tool was missing or the process exited badly afterwards. Only a run without one can be `Failed`.
+- **Tools are checked before launch.** A missing required tool refuses the start by name, and a missing optional one is a warning.
+- **A lost reporter means `Unknown`**, never *idle* or *stopped*. Claude Code and Copilot report through short hooks, so there is no link to lose. They are `Unknown` until their first hook arrives, and again when a hook that must follow a prompt doesn't come in time. Harness texts such as Antigravity's "all your subagents have been stopped" are replaced with facts from the core.
+
+**B. One typed API, everything else generated**
+- **`deckhand-protocol` holds one catalogue.** Each entry has a command, its arguments, a one-line description, an authority row, an output budget, its error codes with their next steps ([§3.7](#37-one-protocol)), and the profiles that offer it as a native tool.
+- **`deckhand-gen` writes every surface from it.** Nothing in this table is written by hand twice:
+
+| Generated | Replaces in v1 |
+|---|---|
+| CLI commands, flags and `deckhand help` | `tools/deckhand-cli/{args,api}.odin`, `manual.md` |
+| Pi tool registrations (`*.gen.ts`) | The hand-written tools in `integrations/pi/extensions/*/index.ts` |
+| MCP tool schemas, one list per profile | `MCP_TOOLS` in `tools/deckhand-cli/mcp.odin` |
+| Skills, Claude's `deckhand` and Pi's `deckhand-desk` included, with Claude's `allowed-tools` list. That list holds only commands marked read-only or display-only, as today, so Claude still asks before the others | `integrations/claude-code/skills/deckhand/SKILL.md`, `integrations/pi/skills/deckhand-desk/SKILL.md` |
+| Error hints | `browser_hint` and `app_hint` in `tools/deckhand-cli/format.odin` |
+| Command reference and TypeScript types | Hand-kept docs, `integrations/pi/lib/protocol.ts` |
+
+- **Skills keep hand-written guidance** (when to use what) in templates. Every command, flag and tool name in them is a reference that the generator resolves, so a renamed or missing one fails the build.
+- **One name per idea (D12):** `tab`, `id`, `text`, `command`. Ids carry their kind (`tab_`, `ses_`, `conv_`, `run_`), and passing the wrong kind says so.
+- **Old names are gone.** A short fixed table of argument aliases seen in the audit (`tab_id` and `tabId` for `tab`, `cmd` for `command`, `content` for `text`) is applied at the agent edge only: the CLI's parser, `deckhand mcp` and the Pi registration. The core never sees an alias. Sending both names with different values is refused. **Pi and MCP clients check arguments against the schema before Deckhand sees them,** so a strict schema would reject the alias first. A tool with an aliased argument therefore lists that argument as optional and allows extra ones, and Deckhand checks for missing and unknown arguments itself, after applying the aliases.
+- **Generated texts name a tool as that harness shows it,** prefix included, so an agent never has to guess one.
+- **Panels keep one command, `panel.set`.** Pi already sends it at most once a second and only on a change, and a panel is small. Its share of the command log is fixed by leaving routine updates out of the log, not by a second protocol.
+
+**C. CLI first, a small native set second**
+
+The `deckhand` CLI is the default interface in **every** harness. Claude Code tabs already work this way: a skill, a Bash allowlist and the CLI. An unused CLI command costs an agent no context, and adding one needs no change in any integration.
+
+| CLI rule | Detail |
+|---|---|
+| **Compact text by default** | `--json` gives the same page as data. v1 prints JSON only |
+| **Summary first, within a budget** | 8 KB unless the command says otherwise, in both forms. Past it comes a cursor for the rest, never a value cut in half. State queries take a selector (`needs_me`, `project`, `session`, `agent`), and there is no unbounded `full`. `tab.describe` answers with an outline, then detail by id |
+| **Help on demand** | `deckhand help` lists the commands this caller may use, and `deckhand help <cmd>` shows one with an example. Without a core it lists all of them |
+| **Identity from the environment** | Deckhand puts the socket and the agent's own token in the environment of that agent's shells, never in argv. So [§3.13](#313-configurable-agent-policy--scope) applies to every call |
+| **One token per agent process** | A token works only from inside its agent's process tree and ends with the agent. An agent that Deckhand or the fork starts **as a process of its own** gets its own token, never wider than its parent's ([below](#who-gets-a-token-of-its-own)) |
+| **Outside text stays data** | Text from pages, apps and peers is fenced as untrusted in both forms, as in v1 (`tools/deckhand-cli/format.odin`) |
+
+**Native tools exist only where a structured call beats a shell command:** it blocks for a long time, asks the user, carries a brief to another agent, or returns an image. There are nine, and CI refuses a profile with more than 12:
+
+| Native tool | Does | Replaces, for example |
+|---|---|---|
+| `wait` | See D | `bg_wait`, `subagent_wait`, `desk_wait` |
+| `ask_user` | Asks the user a question or for an approval and waits. The agent is `NeedsUser` meanwhile | The `ask_user` of `pi-ask-user`, blocking `action_item` use |
+| `agent_start` | Starts a `child` (the default) or a `tab`, which needs a reason. The core checks authority, tools and quota and gives the id; the harness spawns. The same `key` returns the agent already running | `subagent`, `pi_tab_open`, `desk_run new_*_tab`, Pi's `antigravity` tool (now `harness: "antigravity"`) |
+| `agent_send` | One message to one agent: `wake`, `expects_reply`, optional `images`, and `parent` as a target. The core picks the route, steering included | `intercom`, `peer`, `desk_prompt`, `pi_tab_send`, `contact_supervisor`, steering |
+| `agent_reply` | Answers a request. A late one gets `already_answered` or `expired`, with the outcome | `subagent_reply`, `peer` replies |
+| `agent_status` | Reads the `Activity` and collects a finished agent's result | `pi_tab_status`, `subagent_status` |
+| `agent_stop` | Ends the agent | `pi_tab_close`, `subagent_stop` |
+| `app_screenshot`, `browser_screenshot` | Return the image itself. The CLI versions write a file and print its path | The same names, and a file to open by hand |
+
+- **All nine are CLI commands too,** so an agent without MCP loses convenience, not ability. Everything else is CLI only: browser, apps, desk state, memory, skills, jobs, panels.
+- **Two uses that don't wait stay, as CLI commands:** leaving the user a question without stopping (`action_item` today), and being told once when another session finishes (`desk_watch`), which arrives as a notice.
+- **Tools that must run inside the harness** are a kind of their own in the catalogue, `harness_local`. They count toward the budget and the handshake list but have no CLI twin. Only Pi has any, three in all: `bg_shell` starts a background command, a watch or a timer; `bg_control` lists and stops them; and the fork's workflow tool. They replace six of today's tools, which brings Pi to exactly 12.
+- **Agents are offered only what they may use.** The native list a session gets is its harness's profile, narrowed by the authority table and its policy ([§3.13](#313-configurable-agent-policy--scope)). The core still checks every call. If a permission changes mid-session, harnesses that can refresh their list do so, and elsewhere the refusal explains it.
+- **Budgets in CI:** at most 12 tools and 16 KB of definitions per profile, Pi's own extras included. That is half of the 32 KB that v1 allows itself for Antigravity.
+- **An agent whose shell the user turned off gets two more native tools** (decided by the user, 2026-12-22), so it keeps what it can do today: `deckhand_read` for commands that change nothing, and `deckhand_run` for the rest. Each runs one CLI command, with the same text, budgets and authority as the CLI.
+  - **Neither can start a program:** no shell, script, job run or service start, no `deckhand do`, and no app that isn't open yet. The catalogue marks those commands, and the core refuses them for this caller, not just the tool. Otherwise the two tools would be a way around the switch the user turned off.
+  - Only such an agent gets them, and a sandboxed Codex, unless W4-B shows that its shell can reach Deckhand's socket (D15). A Pi agent then doesn't get `bg_shell` and `bg_control`, so it still has at most 12 tools.
+  - Deckhand's own helpers and read-only jobs don't get them, as today.
+
+#### Who gets a token of its own
+Deckhand can only tell agents apart when they are separate processes. Many subagents aren't.
+
+| Agent | Process | Rights |
+|---|---|---|
+| Any agent tab, and any agent on a stdio channel | Its own | Its own token |
+| A Pi subagent in the background | The fork's runner, which today can host a whole parallel group | **One runner for each set of rights.** Each runner has its own token, so a read-only reviewer never shares one with a writer |
+| A Pi subagent in the foreground | Inside its parent | The parent's. If it should have less, the fork starts it in a runner instead |
+| Subagents that Claude Code, Codex or Copilot start themselves | Inside their parent | The parent's. Deckhand can't narrow them and **never shows them as narrower** |
+
+- **Asking for less than can be enforced is refused.** `agent_start` with narrower rights on a harness that can't separate them fails with that reason.
+- **A token is bound after the process starts.** `agent_start` returns an unbound one, the spawner reports the pid, and only then does it work. An agent with two processes, such as a Codex terminal beside its app-server (D16), may have both bound.
+- **Tokens outlive the core.** Terminals, stdio agents and background runners keep working while the core restarts, so the core stores each token's hash with its rights, its processes (pid and start time) and its holder child. At start it keeps those whose process still checks out and drops the rest.
+- **What a token is for:** knowing which agent is calling, and holding a well-behaved agent to its limits. It doesn't stop a hostile program that already runs as the user.
+
+**D. One `wait`, one notice stream**
+- **`wait { any: [task, agent, reply, time], timeout }` is a pending request** ([§3.2](#32-the-core)). It returns **everything that finished since this agent's last wait**: id, outcome, exit code and last lines, cleaned of secrets. If something already finished, it returns at once.
+- **It never says "nothing" while a notice is held.** With nothing finished it says what still runs. With nothing running it says so and lists the last results.
+- **Each event has one owner at a time,** so it can't arrive both ways:
+  1. A finished event goes into its agent's queue.
+  2. **While a turn runs or a `wait` is open, no notice is sent.** Only `wait` takes from the queue.
+  3. When the turn ends, what is left goes out as one notice batch. While that batch is on its way, `wait` answers with the same batch and the same ids instead of "nothing".
+  4. The receiver confirms a batch by its cursor, and only then does it leave the queue.
+- **If the link or a process dies before the confirmation, the batch comes again with the same ids.** The integration drops ids it has already shown. `deckhand wait` confirms after it has printed, so a kill in between can repeat an event but never lose one.
+- **Not every harness can be sent a notice.** Pi, and Codex and Antigravity on their stdio channels, take one at any time. Claude Code and Copilot only have hooks, so theirs come with the next prompt, at the end of a turn, or from `wait`. If such an agent sits idle, Deckhand may type one line into its terminal, as v1 does. That line isn't a confirmation.
+- **Attention needs evidence of a stall:** no output **and** no CPU time in the task's own process group, past the task's own timeout if it has one. This applies only where that process is known, which means Pi's shell commands, runners and stdio agents. The CPU time of a whole Claude Code tab says nothing about one command in it, so there Deckhand claims no stall. Work done by another program, such as Docker or a remote build, uses no CPU here, so a task can be marked as such. An open shell command is activity, not a stall. The default window is chosen by replaying recorded runs, and it is a setting.
+- **One signal per stall, sent once.** Another needs new activity in between. It goes to the agent that owns the task and to the bell, and it wakes nobody else, Atlas included.
+
+**E. The `Harness` trait: one adapter per harness**
+
+Each of the five first-class harnesses has a dedicated adapter that uses that agent's **own** channel. It owns three things: control, the facts it reports to the core (`Activity`, usage, compaction, quota), and its tool profile. What it can't do is a declared capability.
+
+| Harness | Control | Facts from | Tool profile |
+|---|---|---|---|
+| **Pi** | Deckhand's extension | The extension and the `pi-subagents` fork | The nine as Pi tools, plus the three `harness_local` ones ([above](#314-agent-surface)). CLI and skill |
+| **Claude Code** | Hooks and the plugin | Hooks, status line, transcripts | The nine from the plugin's MCP server, with deferred loading. CLI and skill |
+| **Codex** | Its app-server | App-server events, hooks, rollouts | The nine over MCP. CLI and skill. Two more while its sandbox can't reach Deckhand (D15) |
+| **Antigravity** | ACP (`agy acp`) | ACP updates, hooks | The nine over ACP's `mcpServers`. CLI and skill. **No gateway:** `deckhand_tool` and its packing in `integrations/pi/lib/agy-mcp.ts` go |
+| **Copilot** | Hooks and MCP | Hooks, OSC 7501, session events | The nine over MCP. CLI and skill |
+
+- **Terminal tabs stay.** Codex and Antigravity run in their own terminal interface today, and parity keeps that. W4-B tries first how the native channel and the terminal can share one conversation (D16). Where they can't, the chat view is offered beside it, and the terminal tab declares what is missing, such as sending a prompt to `agy`.
+- **An agent on a stdio channel is a `Stdio` child of the holder** ([§3.4](#34-holder-v2)), so a core crash doesn't end its turn. Deckhand draws its conversation as a chat view.
+- **`AcpHarness` is a generic fallback, at lower priority,** for other agents that speak ACP, such as Gemini CLI, OpenCode, Goose, Qwen and Kimi. It is chat-style, not a terminal, with the same `Activity`, policy, native tools and CLI. It shares one ACP client with the Antigravity adapter (`deckhand-core::acp`). Nothing depends on it, so it is the first lane to move past v2 if time runs short.
+- **A Pi tab that runs an Antigravity model** keeps its bridge, because that model must also reach the user's other Pi extensions. Deckhand's part is the nine. A third-party tool that doesn't fit is named in the handshake, never dropped silently.
+
+| Concern | Contract |
+|---|---|
+| **Context use** | `context() -> { used, window, source: Reported or Estimated, at }`. The UI marks an estimate. Each harness is tested against recorded provider usage |
+| **Compaction** | Exactly one owner per session, declared by the harness: itself, its bridge, or Deckhand. The others never trigger one. A second compaction soon after the first raises one warning instead of looping |
+| **Quota** | Checked at launch, and a typed `quota_exhausted { account, resets_at }` afterwards. It is never a plain failure |
+| **When it runs out (D13)** | Switch **only** to the fallback model the user configured. Otherwise the agent is `Parked` until the reset and then continues once. Without a reset time, it waits for the user. If the fallback runs out too, it parks. A harness that can't change model mid-conversation parks |
+
+**F. Restarts and versions**
+- **Peer ownership is stored** by conversation id. In v1 it is a map in memory (`src/core/peer_pi.odin:111`). After any restart an owner finds its peers again, and two live tabs for one conversation can't exist.
+- **Each integration's hello carries its version and the tool names it really registered.** The core compares them with what it ships and with every tool its agent profiles and prompts name. A mismatch shows as "2 sessions need a restart", with one button that acts when each is idle. The [agent evals](#agent-evals) check the same on real agents. This catches the December regression, where an old core kept telling workers to call `bg_wait` after `pi-subagents` 0.91 had renamed it.
+- **Prompts name only tools the session has,** because they are filled in from that list.
+- **MCP doesn't answer the tool listing until registration has finished** or failed by name, so a harness that asks once never gets half a list.
+
+**G. Later: `deckhand_script`.** One more native tool would run a short typed script against this API in one round trip, for jobs of many steps. It would run in the sandboxed plugin host, as `deckhand do` does, but as the calling agent, with every call checked under that agent's token. It comes after v2, or at the end of Wave 5 if the evals show that agents lose many turns to such jobs. No lane builds it yet.
+
+### 3.15 Project apps
+An app tab runs a program that draws into Deckhand, such as a Keel game. A project can list its apps in `.deckhand/apps.json`, so that the user and agents open them by name instead of knowing the build command. The file is optional and belongs to the project.
+
+Two v1 rules made it awkward (D18):
+- **Only the session's own folder is read** (`src/core/app_tab_core.odin:144`). A session in `games/engine` can't open an app listed in `games`.
+- **An agent may open only what is listed** (`src/core/app_tab_core.odin:32`). So each one-off preview became an entry that nobody removed. On 2026-12-22 one list held 19 entries: 5 no longer started, and 3 ran the same command.
+
+In v2:
+- **The lookup walks up.** It starts at the session's folder and stops at the outermost Deckhand project that contains it. Nothing above that is read, and a session outside every project reads only its own folder. If two lists use a name, the nearest wins. An app runs relative to the folder whose list declares it, and every listing shows that folder. Files are read as in v1: capped in size, never through a symlink.
+- **An agent can open a one-off program** in its own session by giving `argv` instead of a name. Nothing is saved.
+- **It never gets past a confined shell.** An app tab starts its program outside the agent's shell. So every open needs the *App tabs* capability ([§3.13](#313-configurable-agent-policy--scope)), and:
+
+  | Agent | Listed app | One-off program |
+  |---|---|---|
+  | Normal shell | Yes | Yes |
+  | Sandboxed but may write, such as Codex by default | Yes, and the harness still asks as it does today | Refused |
+  | Read-only | Refused, since the list is a file in the project. It can still read an open app tab | Refused |
+  | No shell, because the user turned it off | Refused, since it would start a program. It can use an open app tab | Refused |
+
+  In v2 most of these limits live in the harness, not in a `LaunchPlan`: Pi's read-only mode, Codex's sandbox, Claude's plan mode. So each adapter reports `confinement: None`, `Sandboxed` or `ReadOnly` for its agent, from how it was started and when it changes. Not known counts as `ReadOnly` here.
+- **The list is for permanent apps.** The `deckhand` skill tells agents to open previews as one-offs and not to add them.
+- **`.pi-desk/apps.json` is no longer read.** It was the name before the rename, and a search of the user's projects found none left.
+
+---
+
+## 4. User Data: Preservation, Import & Cut-over
+
+### 4.1 Rule
+**Content stays where it is, in the format it has. Deckhand's own state is imported once into a new folder.**
+
+- New state lives in `<data dir>/v2/`. The data dir stays `~/Library/Application Support/Deckhand`, or `~/.local/share/deckhand` on Linux (under the account's `getpwuid_r` home, never `$XDG_DATA_HOME`, matching `src/core/platform.odin:111-113` and `window/crates/deckhand-core-client/src/paths.rs:33,94-98` so environment variables cannot redirect the data dir or bypass v1 locks and import).
+- **v1 files are never modified, moved or deleted**, so the import can be repeated and the old app still works on its own files. Content that both use in place ([§4.2](#42-content-used-in-place)) is shared: a note changed in v2 is changed for v1 too.
+- **v2's programs, sockets and system services have names of their own**, so neither version can start, stop or overwrite the other's by accident:
+
+| | v1 | v2 |
+|---|---|---|
+| Installed cores, with `current` and `previous` | `<data dir>/core/` | `<data dir>/v2/core/` |
+| Sockets, where `<run>` is v1's runtime folder | `<run>/core.sock`, `<run>/holder-*.sock` | the same names under `<run>/v2/`, checked against the socket path limit |
+| launchd label prefixes | `dev.deckhand.core.`, `dev.deckhand.hold.` | `dev.deckhand.v2.core.`, `dev.deckhand.v2.hold.` |
+| systemd user unit and scopes | `deckhand-core.service`, `deckhand-{core,holder}-<rand>.scope` | `deckhand-core-v2.service`, `deckhand-v2-{core,holder}-<rand>.scope` |
+
+The code-signing identity stays `dev.deckhand.core` ([§3.1](#31-two-workspaces-15-crates)).
+
+### 4.2 Content used in place
+
+| Content | Where (verified) | v2 |
+|---|---|---|
+| Pi sessions | `<pi agent dir>/sessions/**/*.jsonl` (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) | Read; Pi writes |
+| Atlas's (Home) sessions | `<data dir>/home/*.jsonl` | Same folder, passed as `--session-dir` |
+| Claude Code | `<account>/projects/**/*.jsonl` (`~/.claude` or `CLAUDE_CONFIG_DIR`) | Read only |
+| Codex | `<home>/sessions/YYYY/MM/DD/rollout-*.jsonl[.zst]` (`~/.codex` or `CODEX_HOME`) | Read only |
+| Antigravity | `~/.gemini*` and `<data dir>/antigravity/profiles/`: `conversations/`, `conversation_summaries.db` under `antigravity-cli/` or `antigravity-acp/` | Resumed by id; never rewritten or copied |
+| Copilot | `$COPILOT_HOME/session-state/<uuid>/events.jsonl` (default `~/.copilot`) | Read by the indexer only |
+| Memory notes | `<main folder>/memory/`: `USER.md`, `recall/*.md`, `ARCHIVE.md`, `FORGOTTEN.md`, and anything else there (`MEMORY.md`, `daily/`, `.history/`) | Same Markdown format: ids, versions, `src:`, `locked`, `project:` |
+| Skills, instructions, subagents, Atlas's prompt, chats | `<main folder>/{skills,instructions,atlas,chats}/`; `<data dir>/atlas/` | Same files |
+| Managed instruction files | `<data dir>/instruction-plans/<harness>/<name>.md` | Same files. The record of what was applied is imported ([§4.3](#43-state-imported-once)) |
+| Job notes and runs | `<main folder>/jobs/*.md`; `<data dir>/jobs/<id>/{runs,sessions,steps,script.last}` | Same layout, read and written. Each run's `meta.json` also says whether the user has read it and what it cost, and spending limits are worked out from those |
+| Dry Dock folders | `<data dir>/docks/<id>` | **Never moved:** worktrees and sessions hold absolute paths |
+| Service specs, UI customisations | `<data dir>/services/*/{service.toml,logs}`, `<data dir>/ui/` | Same files; approval as in §4.3 |
+| Browser tabs' cookies and sign-ins | `<data dir>/browser/profile` | Same folder, so the user stays signed in. Never copied into the backup (§4.4). Chromium upgrades a profile in place and may not open one from a newer version, so W6-C checks that *Go back* still opens it with the last v1's Chromium, or says what is lost |
+
+The main folder's subfolders can each be overridden (`src/core/folders.odin`). The importer uses the effective path.
+
+### 4.3 State imported once
+
+| v1 store | Becomes |
+|---|---|
+| `workspace.json` | Projects, names, pins, order, open sessions with tabs and panes, Claude and Codex history, account folders, folders, appearance and other settings. Old holder ids are dropped |
+| `workspace-ids.json`, `project-harnesses.json`, `harness-overlays.json`, `tool-catalog.json`, `setup-templates.json` | Per-project choices |
+| `instruction-plans/evidence.json` | Per harness and workspace: destination, digests, sources, status and change id (`src/core/tool_catalog.odin:1388-1403`). Without it, v2 couldn't tell an edited managed file from its own |
+| `dry_docks.json` | Docks and recipes |
+| `machines.json` | Names, SSH targets, OS. Each shows **Pair again**, since it has no key yet |
+| `antigravity/accounts.json` | Account references only. The file stays live, because Pi's extension edits it too, under `accounts.json.lock` |
+| **`memory-timelines.db`** | **Authoritative** (`src/core/memory_tree.odin:47`): every entry, every summary, **and every block still waiting for its summary, with its revision** (`src/core/memory_tree.odin:70-81,147-158`), copied into a clean schema with foreign keys |
+| `memory-index.db` | Nothing. It is a cache of transcripts and notes: v2 builds a new index in the background and search shows progress |
+| `jobs/<id>/state.json`, job settings | **Every field v1 reads back** (`src/core/jobs.odin:836-871`), so no job runs twice or is silently un-paused: next due time, last start and end, pause and reason, failure streak, last status, skip reason, the hash of the last script output, open handoffs and the sessions they opened, *needs you* items and whether they were handled, recent runs |
+| `recovery/*.djr` | **Unsaved edits**, offered for restore at first launch |
+| `services.json`, `mod-state.json`, `<data dir>/mods/`, `skill-asset-manifests.json` | Definitions and on/off choices; v1 `<data dir>/mods/<id>/` packages are copied into `<data dir>/plugins/<id>/` with `mod.toml` imported as `plugin.toml` (leaving v1 `<data dir>/mods/` untouched; Lua mods ended with the GPUI release). Each item asks for approval once, because v2 hashes whole packages |
+| `ledger.json`, `ledger-backups/`, `adoption-backups/` | Read-only history. The backups stay on disk |
+| `metrics/skill-usage.jsonl`, `metrics/skill-stats.json`, `metrics/*-proposals.json` | Usage history and pending or rejected proposals |
+| `metrics/codex-skill-seen.txt` | Which old Codex and Copilot sessions already counted as a use of a skill. Without it, one re-read transcript could turn a draft skill into an active one (`src/core/skills.odin:930-944,2658-2670`) |
+| `metrics/{curator-job-seeded,curator-job-retired,nap-drainer-job-seeded}` | Which of its own jobs Deckhand already created or retired, so one the user deleted doesn't come back (`src/core/jobs.odin:1070-1170`) |
+| Not imported: `tokens.json`, `handover*`, `window-floor`, `update.json`, `grants.json`, `web-devices.json`, `web_push_*`, `usage-salt`, `*.tsv` caches, `claude-hints.json`, `memory-metrics.jsonl`, Antigravity's seen and model caches, the window's `background-core-noticed` | Per-run, security or hint state. Browsers pair again and agent access is granted again (D5). The switch screen **reads** `handover.json` and `update.json`, and never writes them ([§4.5](#45-cut-over)) |
+
+W0-B turns this into a checked list. Every data-dir file name in `src/core` and in `window/` needs a row, or the check fails.
+
+### 4.4 The `import_v1` module
+`crates/deckhand-serve/src/import_v1/**` is the only code that knows these shapes. It outputs ordinary v2 store records and runs before `Core` exists, so nothing from v1 reaches `Model` or `deckhand-protocol`. Deleting the folder and one call removes it.
+
+1. **Lock.** Take v1's own `core.lock` **and `instance.lock`, both with `LOCK_EX | LOCK_NB`**. Copying v1 here would be a bug: v1's core and holder both take `instance.lock` **shared** (`src/core/instance.odin:49-59`, `src/holder/holder.odin:207-220`), so a shared request succeeds beside a live v1 holder. The locks are kept for as long as v2 runs (*Keeping v1 out*, below), so a job can't run in both.
+2. **Read everything and report**, writing nothing. Unknown keys are listed, not dropped silently.
+3. **Back up** to `<data dir>/backups/v1-<time>/` with a hashed manifest: every store above, the memory and job notes, and `memory-timelines.db` through SQLite's backup API. **Credentials are never copied** (agy profiles, browser profile, tokens); the backup names what it left out.
+4. **Import** into `v2.partial/`, verify it, rename it to `v2/`, then record the switch as `prepared` ([below](#the-switch-has-its-own-record)). A crash at any point starts again from step 1.
+5. **Verify:** counts per store; for the timelines, v1's own completeness check and a hash of every scope's entries, summaries and waiting blocks.
+6. **Show the report**, including the user's own notes, skills and job scripts that mention a renamed command or agent tool. They are never edited.
+
+**An unreadable store never blocks the rest, and never counts as empty.** It is named in the report and left alone, and what depends on it waits until the user repairs it, retries, or says to start that part fresh:
+
+| Can't be read | Then |
+|---|---|
+| A job's state, its runs' `meta.json`, or the settings with the global pause and spending limits | That job stays paused, or all jobs do |
+| `memory-timelines.db`, or a scope that fails its check | That timeline is read-only or unavailable. No new entry starts a second history |
+| Service or plugin definitions | Nothing starts from them |
+
+**The first index build changes nothing else.** In v1, indexing also counts skill uses, and that can activate a draft or create a job. While v2 builds its first index it counts no uses, activates, exports, creates or retires nothing. Afterwards it goes on from the imported markers.
+
+**Deckhand's own job notes** may name old commands. v2 rewrites one only if it is byte for byte a version Deckhand shipped. One the user has edited is reported and stays paused until they have looked at it.
+
+#### The switch has its own record
+Whether `v2/` exists doesn't say whether it is in use, or whether v1 has run since. So the importer writes `<data dir>/v2-switch.json`: a generation number, the phase, and a fingerprint of every v1 file it read. (v2 never writes those files. `accounts.json` is left out, because both versions share it.)
+
+| Phase | Means | At the next start |
+|---|---|---|
+| none | Never imported, or the import didn't finish | The switch screen, from step 1 |
+| `prepared` | Imported, but no v2 core has run on it | With both v1 locks held, the fingerprints are compared. Unchanged: it becomes `active`. Changed: v1 ran in between, so it is imported again as a new generation |
+| `active` | v2 is in use | **Never imported over.** If v1's files have changed, someone opened v1 by hand: jobs stay paused and the user chooses, as below |
+| `rolled_back` | The user went back to v1 | The switch screen, and the user chooses |
+
+**The choice when both have been used** is *Take over from v1 again* or *Keep what v2 had*. After going back, the first is the default, because v1 was used last. The two are never merged. The v2 store that isn't chosen is kept as `v2.kept-<generation>/`, and no job or service starts before the choice.
+
+**Keeping v1 out, across v2 core restarts too**
+- v2 has its own lock for "one v2 core": `<data dir>/v2/core.lock`. On top of that, the v2 core holds both v1 locks exclusively and **never downgrades `instance.lock` to shared**. With a shared lock, a v1 core could start beside v2's holder whenever v2's core was down.
+- The core passes its `instance.lock` descriptor to the v2 holder over their socket, in a versioned message. An `flock` belongs to the open file, so both now hold the same lock and it lasts until the later one exits. A restarted core gets the descriptor back from the holder instead of locking again. The holder keeps it through upgrades and never passes it to a session or service.
+- With no v2 holder, a starting core takes both locks itself. If that fails, it looks up **who** has the file open. A v1 process means the switch screen of [§4.5](#45-cut-over). A silent v2 holder is only *away*, and never leads to that screen.
+- Only `import_v1` knows the two v1 file names. The holder and engine carry an opaque descriptor.
+
+### 4.5 Cut-over
+- **Getting v2:** the installed updater already accepts a signed zip under today's name and `v3` manifest, and it only swaps the app and reopens it (`src/core/update.odin`). v2 keeps that envelope, so the updater needs no compatibility code.
+- **What v2 finds:** v1's updater has moved v1 to `Deckhand.app.old-<v1>` and quit v1's core, but **v1's holder still runs with the user's sessions**. After 20 s without a core (`SUP_LAUNCH_WAIT`) its supervisor starts `<data dir>/core/current` again.
+
+**1. Look, and change nothing.** The v2 window runs `deckhand-core-serve import-v1 --check` from inside its own bundle, **before it writes or starts anything itself**. Today the window writes its guides into `<data dir>/ui/` and makes its runtime folder before it looks for a core (`window/src/app.rs:1645-1653`), and `--ctl` and `shot --attach` start in ways of their own. In v2 all of that waits for this check. v1's data is recognised by its own files (`workspace.json`, `core.lock`, `instance.lock`, `core/`), and v2's by its record, not by the folder being empty. Nothing is installed yet, so `<data dir>/core/current` is still v1's and its supervisor can only ever start v1's own core.
+- **Is v1 alive?** Yes, if either lock refuses `LOCK_EX | LOCK_NB`, or if a `<run>/holder-*.sock` accepts a connection. The check sends no byte on it and releases the locks again.
+- **What is running?** The list comes from disk, with no v1 wire:
+
+| Source | Tells |
+|---|---|
+| `workspace.json` | Open sessions, tabs and folders, and which tabs the holder keeps |
+| `handover.json`, if present | Which of those terminals v1 handed over. Its MAC key lives in v1's holder, so it only informs the list and decides nothing |
+| `services.json`, and whether each `services/*/run.lock` is held | Services, and which are live now |
+| Whether a `jobs/*/run.lock` is held | Jobs whose agent still runs. It keeps that lock even when the core is gone (`src/core/jobs_run.odin:30-31,200-206`) |
+
+If a v1 process is alive but the files name no sessions, the screen says "Deckhand is still running" rather than "nothing is running".
+
+**2. Ask once, always (D1).** One screen shows that list with **Stop them and continue** or **Go back to the previous Deckhand**. If nothing of v1 is alive, the list is empty and the first button is just **Continue**. Only a data dir with no v1 data skips the screen.
+
+**3. Stop v1: the window, then the core, then the holder.** Before signalling a Deckhand process, it is checked again: our user, same pid and start time, and a Deckhand program.
+   1. v1's window, if one is open, is asked to quit, since it starts a core when it loses one.
+   2. **v1's core, while its holder still runs.** On Linux that is `systemctl --user stop deckhand-core.service`, since `Restart=on-failure` would otherwise bring it back; on macOS a `SIGTERM`.
+      - **The order protects data.** v1 saves once more as it stops, and that save needs live terminals: a session with no agent transcript is kept only while one of its terminals runs, and a shell's folder is read from the running shell (`src/core/persist.odin:181-193,214-222,370-379`). With the holder gone first, those sessions would be erased from `workspace.json` before the backup.
+      - A stop like this tells the holder it was meant, so the supervisor doesn't start another core (`src/core/holder_adopt.odin:142-158`).
+      - The importer waits until the core has exited and it holds `core.lock` exclusively. If the core hangs, the screen says so and offers to keep waiting or go back. It is killed only if the user chooses that.
+      - If no core runs, its last save is already on disk.
+   3. **v1's holder**, and with it the supervisor. Its sessions end here. Then `instance.lock` is taken exclusively.
+   4. A job's agent that still holds `jobs/*/run.lock` is stopped, since it was on the list the user agreed to.
+   5. Services that outlived the holder (ignoring `SIGHUP`), found by their recorded first process or by their `services/*/run.lock` (fd 100). Because `svc-run` `exec`s into the user's own executable (`src/coremain/svc_run.odin:8-12,105`), step 5 uses v1's own rule for what belongs to a service ([§3.11](#311-managed-services)) instead of the Deckhand-executable check.
+   6. **Look again, as in step 1.** v1's core replaces a holder that died (`src/core/holder_recover.odin`), so one may have started in between. Repeat until **both** exclusive locks are held, every `services/*/run.lock` and `jobs/*/run.lock` is free, **and** no recorded service process lives. After three rounds, stop with an error and offer *Go back*.
+
+**4. Import, then install, then start.** With the locks held, import ([§4.4](#44-the-import_v1-module)). Only then run `deckhand-core-serve install`, which writes `<data dir>/v2/core/` and v2's own launchd or systemd entry, and start the core. The importer has to let go of the locks for that, so the new core takes them again and compares the fingerprints before it marks the switch `active` ([the record](#the-switch-has-its-own-record)). If v1 slipped in between, the screen comes back and nothing is lost.
+
+- **Afterwards**, agent tabs resume their conversations by id and shells reopen in their folder.
+- **Going back** works from the switch screen, and later from Settings.
+  - v1's `update.json` names the old bundle in `backup`, or in `staged` if v1 couldn't rename it. v2 only reads that file. It accepts the bundle only if it sits beside `Deckhand.app` under one of v1's own names, is signed as Deckhand, and is a v1 version.
+  - v2 first turns off its own autostart and stops its jobs, services, agents, core and holder. It records `rolled_back`, and only then are the locks free. It then swaps the old bundle with `Deckhand.app` in one atomic rename (`renamex_np` with `RENAME_SWAP`, as v1's `swap_paths` does), starts the relaunch helper to open it, and quits. Only opening the old app isn't enough, since `Deckhand.app` is v2 by then.
+  - If no such bundle exists, for example after an install by hand, the button is replaced by the steps to reinstall v1. v2's own updates never delete it; only the user does.
+  - v1's own state is as it was at the switch: sessions, settings, job schedules. **Shared content isn't:** notes, skills, job notes and run folders keep what was done in v2.
+  - v1 doesn't know which jobs v2 ran, so it may run one again. The screen names the jobs that ran since the switch before the user confirms.
+- **Remote machines** run the same steps headless (`import-v1 --check`, then `--apply`, which stops v1 in the same order), started from the hub's **Pair again** with the same question. Both run from the staging folder; `install` comes last. Going back means not applying: v1's `core/current` and unit were never touched.
+- ***Use previous core*** works only between v2 releases, so it first appears with the second one.
+
+---
+
+## 5. Feature Parity
+
+**The goal is a finished Deckhand: full-featured and working.** Whatever the user or an agent can get done today, they can get done in v2, in v2's way. It isn't a copy of v1: how something works, looks or is named may change, and old formats, names and workarounds go. New features are extra: they are listed apart and never make up for a missing one.
+
+**What this plan changes on purpose is already approved** and never counts as a gap. A row for it says `changed by plan` and names the place:
+- no v1 protocol, old command or tool names, mixed versions or old state streams ([non-goals](#non-goals), D12);
+- one stop at the switch (D1), machines without SSH links (D2), a view of its own for every viewer (D3, [§3.6](#36-machines-ssh-to-pair-quic-to-work));
+- plugins instead of mods, with real panels instead of fixed tables (D8, [§3.10](#310-plugins));
+- the CLI first, a few native tools, and compact text by default (D14, [§3.14](#314-agent-surface));
+- project apps (D18), asking before some jobs (D19), v1's caps removed ([§3.3](#33-limits)), and anything else a section of this plan says outright.
+
+Only a loss that **nobody planned** is a gap.
+
+`docs/plans/rust-core-parity.toml` (W0-B) has one row for each v1 command, event, window request, view selector, scene, setting and store, for each tool an agent is offered today (Pi extensions and MCP, each now a CLI command, a native tool or both), and for each subcommand of **every** binary: CLI, `deckhand-core-serve`, `deckhand-core` and the mod host. A row says what it became (`kept`, `merged into X`, `changed by plan` with the section or decision, or `legacy` with a reason) and names the test that proves the v2 behaviour. `legacy` needs no test, and means only an old format, name, workaround or inside of v1. Something a person or an agent could do is never `legacy`. `scripts/check-parity.py` fails on a missing row, a finished row without a test that ran and passed, a `changed by plan` that names no real place, or an unplanned loss the user hasn't approved. Open rows are counted after every sub-wave; they fail a lane's own check (`--lane`) and the final gate.
+
+- **The list must outlive v1's source,** because W6-D deletes it. So W0-B freezes what it found in `docs/plans/v1-inventory.json`, at the tag of the shipped GPUI release. While v1's source exists, CI checks source against inventory. Always, it checks inventory against the parity file.
+- **What clients take from `state.subscribe` has rows too,** its side effects included. The GPUI window still gets every tab's lifetime, the confirmation tokens and plugin prompts from it, and on attaching the core replays waiting toasts and reopens editor, Markdown and browser tabs (`src/core/window_link.odin:1078-1092`).
+- **The window program counts as a binary:** its flags, `--ctl`, `shot`, `check`, and actions that exist only in the window.
+- **Every scene gets an owner,** since a scene needs a client and v1's scenes use retired commands such as `connect` and `svc-run`. Window scenes belong to W5-B, browser and phone ones to W5-C, holder and update ones to W5-E, and the rest to W5-F, which also owns the shared runner. Each is rewritten, not just pointed at new binaries.
+
+### 5.1 How parity is enforced
+A list of names isn't enough. A command can exist in v2, have a test, and still do half of its job. So a lane is done only when all of this holds:
+
+| # | Rule | Who or what enforces it |
+|---:|---|---|
+| 1 | **What it does is a row, not only its name.** v1's tests (2,161 in Odin at `80d1d947`, plus the window's, web's and integrations' own) and the promises in `docs/GUIDE.md` are read as a checklist of what Deckhand does. Each leads to a v2 test, a planned change, or `legacy`. Tests of v1's insides, such as its codecs and handshakes, are marked `legacy` in groups | `check-parity.py`, in every lane, not only at the end |
+| 2 | **A second pair of eyes writes the list.** Before a domain lane starts, an agent that won't build it reads v1's source for that domain and adds what neither tests nor docs mention: limits, refusals, defaults, what happens after a restart, **and what a decision leads to**. The list holds every procedure of v1 that decides something, but in a trial on three unread domains a reader still found 19 of 96 behaviours only hinted at or missing | The orchestrator starts no lane without it |
+| 3 | **For `kept` rows, the test is tried on v1 first** where the result can be seen from outside. The same scenario then runs on v2, and the *outcome* must match: the file is staged, the session is back, the refusal happens. Names, formats and wording don't count. This shows that the test describes something real. **`Changed by plan` rows are tested against this plan, never against v1** | W0-E's runner. `check-parity.py` wants a recorded v1 pass, or the reason there is none, for `kept` rows only |
+| 4 | **The worker can't redefine the job.** A lane fills in a row's test and status, and may mark it `changed by plan` or `legacy` with the reason. An **unplanned** loss or change needs the user's yes. v1's bugs aren't kept: a fix is noted, not asked | `check-parity.py` compares with the branch point and lists every status change in the lane's report. The parity reviewer checks each reason |
+| 5 | **One reviewer looks only for what is missing,** in every lane that replaces v1 code and on top of the reviewers listed ([below](#the-parity-reviewer)) | The orchestrator doesn't merge without its table |
+| 6 | **No open rows, no merge.** `check-parity.py --lane <id>` must be clean. Each wave's gate shows the user the unplanned losses, if any, by name, and counts for the rest | CI, and the user at the gate |
+| 7 | **v1 can't move away unnoticed.** A user-visible change to v1 during the rewrite fails CI until it has a row | The source-against-inventory check |
+| 8 | **Finished means working, end to end** ([below](#finished-means-working)) | Each wave's gate, and the release |
+
+#### The parity reviewer
+It gets v1's files for the domain, the lane's rows and the lane's diff, **in that order**, and one question: *what could a user or an agent get done before that they can't get done now, and that this plan didn't change on purpose?* Code quality is someone else's job, and so is likeness to v1.
+- **It returns a table:** what the v1 files let someone do, and what they protect against, with where v2 does it and which test shows it, or *changed by plan*, *legacy* or *missing*. A verdict without the table doesn't count.
+- **It picks five rows** and checks that their tests would fail if the behaviour were gone. The orchestrator tries it by breaking each one.
+- **It comes from another provider** than the worker's model, and never helped write the rows.
+- A *missing* it finds becomes a new row, so the list grows with each review.
+
+#### Finished means working
+Rows prove the parts. This proves the whole, on the real app, with stand-in agents until W6-E and real ones there:
+- **A list of journeys,** `docs/plans/rust-core-journeys.md`, written by W0-B from the user guide's chapters **as this plan changes them**. It is a test script for the builders: the parity file says *what* must exist, and this says it works together. The user needn't read it. For example: open a project, run three agents side by side, answer one, review and commit its work; create a job, watch it, open its result; use a phone; pair a Linux machine and work on it; install a plugin; restart in the middle of everything.
+- **Every wave's gate runs the journeys that are possible by then.** W6-E runs all of them, on the user's Mac, a Linux machine and a phone.
+- **Nothing half-built ships.** At release no command answers *not implemented*, no screen says *not available yet*, no button does nothing, and every feature in the guide can be reached where the guide says. W6-A checks this by script and by going through every screen.
+
+**What this can't catch:** something no test, document or line of source makes plain, such as how a screen feels. That is what the user's own days with it in W6-E are for, and *Go back to the previous Deckhand* stays available.
+
+### 5.2 Core domains
+Line counts are v1 production lines on `main`.
+
+| Domain | Lines | v2 module | Lane | Must keep |
+|---|---:|---|---|---|
+| State, views | 12,986 | `model`, `views` | W2-A | Per-caller redaction, per-viewer selection |
+| Commands, wire, socket | 15,708 | `engine`; `deckhand-protocol`; serve | W1-A, W2-A, W2-D | Confirmations, tokens, event replay |
+| Persistence, files | 4,447 | `deckhand-files` | W1-C | Atomic 0600 writes, corrupt files moved aside |
+| Projects, files, git | 10,074 | `workspace` | W3-A | Stage, hunk, commit, worktrees, Dry Docks, Trash and restore |
+| Documents | 2,437 | `docs`; `deckhand-syntax` | W3-A | Revisioned edits, undo, crash journal, **symbol outline** |
+| Sessions, tabs, panes | 5,230 | `sessions` | W3-B | Split trees, lazy restore, titles, needing-you order |
+| Notifications | 788 | `sessions` | W3-B | Per-group policy, bursts |
+| Harness common | 13,647 | `harness` | W3-C | Detect, install, flags, overlays, hot reload; plus §3.14 E and F |
+| Memory, FTS5, Atlas | 17,466 | `memory`; `deckhand-files` | W3-D | Tiers, curation, naps, isolated SQL, ranking, `search_chats` |
+| Web access, pairing, push | 3,252 | `web`; serve edge | W3-E | Cookie plus key, revoke, Web Push, **page comments and Inspect** |
+| Window link, tab host | 5,349 | `tabhost`; serve | W2-D, W3-E | Browser and app tools, `no_window` replies; plus §3.15 |
+| Terminals, holder client | 7,998 | `terminal`; serve | W2-D, W2-E | Credit, snapshots, adoption, recovery |
+| Claude Code | 7,723 | `claude` | W4-A | Accounts, hooks, status, held prompts, panels |
+| Codex, Antigravity, Copilot | 5,138 | `agents`, `acp` | W4-B | Homes, per-run hooks and MCP, zstd rollouts, installs, **their terminal tabs**; plus §3.14 E |
+| Skills, subagents, instructions | 18,743 | `library` | W4-C | Trust manifests, five-harness export, adoption, tool catalogue, setup templates, instruction plans |
+| Plugins, grants, ledger, safety dial | 13,090 | `plugins`, `ledger` | W4-D, W4-I | Approval by hash, capabilities, quarantine, undo, proposals and rejections (W4-D); styling, actions, bars and the emergency pause (W4-I); plus §3.10 |
+| Pi, peer mail | 7,604 | `pi` | W4-E | Bridge, panels, models, handoff; ask, wait, reply, mute; stored ownership |
+| Jobs, services | 10,014 | `jobs`, `services` | W4-F | Cron, steps, limits, watchdog; run lock, group cleanup; plus §3.11 |
+| Machines | 5,127 | `machines`; serve edge | W4-G | Mirror, routing, install, login, web pages over a link |
+| Updater, usage | 7,598 | `updates`, `usage` | W4-H | Signature, CDHash, swap and rollback; quotas, cost by role |
+
+### 5.3 Outside the core
+| Feature | v2 home | Lane | Must keep |
+|---|---|---|---|
+| CLI, hooks, MCP, status line (6,040 lines) | `deckhand-cli` | W1-G, W2-C | Exit codes, hook latency, everything the MCP tools could do. v1 prints JSON by default; in v2 a script asks for it with `--json` |
+| Agent interface, status and waiting (new, [§3.14](#314-agent-surface)) | `deckhand-protocol` catalogue; `deckhand-cli`; `deckhand-core::{activity,toolset}`; `integrations/` | W1-A, W1-G, W2-C, W2-H, W5-D | Everything an agent can do today, under one name each |
+| Other ACP agents (new, [§3.14 E](#314-agent-surface)) | `deckhand-core::acp_harness` | W4-K | Nothing in v1. Lower priority |
+| Agent evals (new, [§6](#agent-evals)) | `tests/agent-evals/` | W5-H | Nothing in v1 |
+| Subagents (`pi-subagents`) | Our fork ([§2.3](#23-forked-dependency-pi-subagents)) | W4-J | Spawning, workflows, steering, worktrees |
+| Plugin host and `deckhand do` | `deckhand-plugin-host` | W1-F, W2-C | Budgets, isolation, prompts |
+| Plugin SDK and `examples/plugins/` | `deckhand-protocol` exporter; `examples/plugins/` | W1-A, W5-G | Every documented extension point has a working example |
+| Lifecycle | `deckhand-serve` | W2-D | `serve`, `check`, `install`, `launch`, `web`, `linger`, launchd, systemd, handover, idle exit. `svc-run` is merged into the holder's service children ([§3.11](#311-managed-services)) |
+| macOS shims (`src/coremain/core_macos.m`) | `deckhand-serve/src/macos` | W2-D | App Nap; Trash that reports the new path; banners with no window, whose click opens the app |
+| Holder | `deckhand-holder` | W2-B, W5-E | §3.4: `hold`, `__detach`, and **`relaunch`** with its `successor.sock`; service setup (`run.lock`, `current.log`); the pidfd fallback |
+| Linux install and tarball | `deckhand-serve`; `scripts/pack-linux.sh` | W2-D, W6-C | Core, holder, CLI, `pi/`, `claude-code/`; and two things v1 leaves out: **`copilot/`** (from the tarball and the install) and **`deckhand-plugin-host`** (v1 packs its mod host but doesn't install it: `scripts/pack-linux.sh:74`, `src/core/launch_linux.odin:289`) |
+| Window, web client, integrations | `window/`, `web/`, `integrations/{pi,claude-code,copilot}` | W2-F, W2-G, W2-I, W5-B, W5-C, W5-D | Every screen, tool and hook |
+| Signing and updates | `deckhand-release` | W1-E, W6-C | Key-file rules, `v3` manifest, `tests/scripts/sign-dr.sh`; plus the signed macOS core archive ([§3.6](#36-machines-ssh-to-pair-quic-to-work)) |
+| `fake-app` (8 scenes and the window's app-tab tests) | `deckhand-fake-app` | W5-F | The same behaviour over the engine-bridge wire |
+
+---
+
+## 6. Testing Strategy
+
+**Order of work in every lane:** write the contract from the docs and v1's tests, then the check, then the code. A new check must fail on a planted bug.
+
+| Layer | Proves | In a PR | Nightly |
+|---|---|---|---|
+| **Invariants in code** | `Core::check()` after every turn; O(1) asserts where state is written | Always | Always |
+| **Contract tests** | Each parity row's observable result: reply code, view, files, exit code | The lane's filter | All |
+| **Properties** (`proptest`) | Round trips, refusals leave state unchanged, undo, parser and codec limits | 30–50 cases | 2,000+ |
+| **`World`** (`deckhand-sim`) | Order, crashes, torn writes, slow peers, late and lost answers, full queues, link loss | 20 fixed seeds | Random seeds, then a liveness phase |
+| **Formal** | Four Quint traces replayed with `itf`; Z3 on authority, scope matching, the safety dial and capability narrowing | All | All |
+| **Fuzzing** (`cargo-fuzz`) | Frame, hello, HTTP guard and resume parsers | Seed corpus | Timed runs |
+| **Real OS** | Sockets, PTY, `execve`, fd passing, QUIC, signing, launchd, systemd, TCC | Smokes | Full scenes |
+| **Agent evals** ([below](#agent-evals)) | Real agents can do real work through the CLI and the native tools | The part that needs no model, always | Real agents, weekly and before each release (D17) |
+
+**`World`** runs on one thread and never sleeps. It steps a hub core, a remote core, the holder's logic and scripted window, browser and agent clients over simulated `Io`.
+- **`always`:** turns commit in order; each request ends once, and an answer that arrived in time is never reported as a timeout; no program is left without an owner; a save reported as done holds the text it was asked to save; no result is seen before its `view_rev`; one link's full queue never delays another's work; delta-built views equal fresh projections; no input byte or command applies twice across a resume; no two owners hold one terminal; no service runs twice; no launch holds a capability its parent lacks; no plugin acts past its capabilities, and its data never appears in an agent's reply; queues stay within bounds. For agents: **never idle, and never finished, while owned work runs**; **a run that finished with warnings is never reported as failed**; each event reaches an agent once, or again with the same id after a crash, and never both in a `wait` and as a notice; a call made with an agent's token never does more than that agent may; `wait` never returns empty while a notice is held; never two live tabs for one conversation, whatever restarts.
+- **`sometimes`:** every fault, refusal and recovery path must have been reached, or the run fails. No mode is excused.
+- **Replay:** every seed runs twice and the two I/O logs must match. A failure is shrunk and pinned by seed.
+- **Liveness:** after the faults, connections heal, all queued work must drain, and **every client that is still connected ends on the newest view**.
+- **Independent records:** the simulated clients, holder and disk keep their own list of what was asked, started and saved, and the run is judged against those, not against the core's own projection. U2's prototype lacked this. It passed with a client that stayed one view behind and with every pending answer thrown away.
+
+**What `World` can't cover** gets real tests: `fork` and `execve`, fd passing, TCC, real packet loss and address changes, and browser behaviour.
+
+**v1 tests are a source of cases, not an oracle.** Each of its tests leads to a v2 test, a planned change or `legacy`; tests of its insides are `legacy` in groups ([§5.1](#51-how-parity-is-enforced)). These are kept as data:
+
+| v1 data | Use in v2 |
+|---|---|
+| `tests/credential-paths/cases.json`, `tests/codex-zst`, `tests/vt-corpus`, `tests/markdown`, `src/js_sandbox/conformance_fixture.js` | Unchanged inputs. W6-D moves the fixture out of `src/` before deleting it |
+| `tests/persist/fixtures/{current-*,hand-*}.json` | Importer fixtures |
+| `tests/authority/matrix.golden` | Starting point for the v2 table; each changed cell is reviewed |
+| `tests/cmd/*.cmd` (18 scripts) | Scenarios to re-express as contract tests |
+| `tests/job-notes/cases.json` | How a job note is read, checked in Rust (W4-F) and in the window's JavaScript (W5-B) against the same rows |
+| `integrations/pi/test/fixtures/scratch-commands.json` | The start of the read-only corpus ([§3.12](#312-sandbox-seams-issue-625-readiness)) |
+| `tests/scripts/fake-{pi*,claude,codex,agy,copilot,atlas}*.py` | Stand-ins for real agents |
+
+**Z3 goes from six exports to four:** authority, scope, safety dial and, new, capabilities. Structured ids remove the packing and mirrored-id proofs. W1-A writes the proofs. Only authority can be bound to real data in Wave 1; W2-A binds scope and capabilities, and W4-D the safety dial, when their code exists. Until then those three run on the schema's own examples, and the run says so. The 19-bit tool-fact packing, if kept, is swept over all 2^19 values.
+
+### Named acceptance checks
+Open issues that v2 must close, each with a check of its own. All five were open on 2026-12-22. The times are proposals from the audit. W6-B confirms them with the speed gates (D7).
+
+| Issue | Passes when | Built in | Final check |
+|---|---|---|---|
+| **#634** `deckhand state` takes about 30 s from a Claude tab | It answers within 200 ms on data the size of the user's, from a stand-in Claude tab and from a shell. v1's cause, found on 2026-12-22: for an agent tab kept by the holder, `get_state` writes the key `held` twice, and the CLI skips a reply it can't parse until it times out. So no v2 reply may hold a key twice, and a malformed reply ends a call at once; the check times the core and the CLI's read apart | W2-C, W4-A | W6-B |
+| **#635** 7–62 s freezes on session switches | With every scanned file's `open` stalled for 15 s, a switch still shows within 100 ms, Home included, and no project is scanned because Home has none. The window reads no disk and waits on no core reply on its render thread. A view being refreshed says so (`as_of`, `refreshing`) and never looks empty | W3-B, W4-C, W5-B | W6-B |
+| **#537** Jobs page. v1 can already edit in place and show steps, so W0-B first lists what still fails | Edit, run, live step logs, preview and stop work without leaving the page. *Stopped* is not *failed*; stopping during a handoff leaves no blank session; *Run now* reads the changed note; a quiet run says why | W4-F, W5-B | W6-E |
+| **#633** No images in Markdown previews in a browser or on a phone | Relative and absolute images show in the window, a browser and a phone. An image the open document doesn't reference, a non-image and an oversized file are refused, for every caller kind. The issue asks for the new read route to be approved first, so W1-A proposes it at the Wave 1 gate | W1-A, W3-E, W5-C | W6-E |
+| **#196** Phone parity | On real iOS and Android browsers: panels as a sheet, select and copy terminal text, touch scrolling, the keyboard in every text field, file editing, and reconnecting after sleep and after an update. Notifications work over HTTPS with a documented setup. A failed connection shows a reason and a retry, never a black screen. What the issue lists as desktop-only stays so | W5-C | W6-E |
+
+### Agent evals
+Stand-ins prove the wiring. Only a real agent shows whether it finds the right command, reads the answer and recovers from an error. So W5-H builds two parts, because one can be exact and the other can't:
+
+| Part | Checks | Runs |
+|---|---|---|
+| **1. No model** | For all five harnesses, with stand-ins: the handshake and tool list, names in prompts and skills, reply sizes, and that `wait` never comes back empty | **Required on every PR.** Any miss fails |
+| **2. Real agents** | The tasks below, for real, in every first-class harness | Weekly, before each release, and on demand for a PR that changes the agent surface |
+
+**A failure in part 2 stops the release, not a PR (D17).** Claude Code, Copilot and probably Antigravity can't use a local model, so a per-PR run would cover two of the five harnesses, and a model that slips once in twenty runs would fail PRs at random.
+
+**Tasks:** open a tab · read an app tab · wait on a job · spawn a subagent and collect its result · write to scratch while read-only · exchange a message with a peer · answer one narrow question from desk state. The outcome is checked in the core's state and on disk, never by the agent's own word.
+
+**Handshake check, in both parts and before any task:** the version and the tools the agent really registered match its profile, and every command and tool its prompts and skills name exists. A planted copy of December's `bg_wait` mismatch must fail it.
+
+| Measure | v1 baseline, from the audit | Gate |
+|---|---|---|
+| Tool-call error rate | Pi 3.5% overall (claude-bridge 2.4%, openai-codex 4.9%, others 1.5–4.1%); Claude Code 1.9%; Codex about 4.1%, inferred from text; Copilot not seen | No worse than its row |
+| Validation errors on Deckhand's own tools | 30, all from Antigravity | None for a documented alias (part 1). Otherwise within the margin |
+| "No such tool" for a Deckhand tool | Part of claude-bridge's 253, most of which were Pi's own `bash` | No text names a missing tool (part 1). Otherwise within the margin |
+| Empty waits | 1,859 | None (part 1) |
+| Desk state reply | 44 KB on average | Within 8 KB (part 1) |
+| Success rate, tokens, turns, wall time | Not measured per task | No worse than the first approved run, set beside one run of the same tasks on the last v1 release |
+
+- **The audit's rates cover everyday work, not these tasks,** so they are a ceiling. After the first approved run, that run is the baseline for every measure.
+- **App-tab tasks need a Mac with a screen,** since only the window hosts app tabs. So part 2 runs on a Mac, not on hosted Linux runners. Pi and Codex can use a cheap local model for on-demand runs.
+- **Models vary, so each task runs once or twice a week per harness and is judged over several weeks.** The allowed margin comes from repeated runs of one unchanged build. It is written down beside the baseline, and only the user can raise either.
+- **Isolation:** accounts made for this, a throwaway home and data folder, a spending cap, and no secrets for PRs from forks. Transcripts are kept as CI artifacts only after secrets are removed.
+- **The results write the support table.** `docs/HARNESS-SUPPORT.md` lists each harness, its version, the date and what passed. Nobody edits it by hand.
+
+**A reused script must prove what it ran:** it takes the binary as an argument and logs its hash. Several v1 scripts contain `odin build` or fall back to an Odin path.
+
+---
+
+## 7. Ordered Waves & Disjoint Lanes
+
+**Rules**
+- All work is for `feat/rust-core`. **Each lane has its own worktree and its own branch** (`rust/<lane>`), which the orchestrator merges, because git can't check out one branch twice.
+- **When a lane may start:** a wave starts when the *previous* wave's exit gate has passed. Within a wave, 2B starts when every 2A lane is merged and the **join check** is green. The orchestrator runs it after each sub-wave: `cargo build --workspace`, `cargo nextest run --workspace` and `python3 scripts/check-parity.py`.
+- Lanes running together own **disjoint files**. W0-A creates every crate and declares every module, so no later lane edits a `lib.rs` or the root `Cargo.toml`.
+- **Shared files have one owner, the orchestrator:** manifests, lockfiles, module roots, and `deckhand-serve`'s router. The core's shared tables need no such edits: W2-A gives every domain one line in the command table, `Model`, the views and the simulator, each pointing at a stub in that domain's own folder. A lane then fills in its own files, `crates/deckhand-sim/src/domains/<domain>.rs` included.
+- **A check that needs a lane running beside it is marked *at the join*.** The lane tests against a stand-in, and the orchestrator repeats the check against the real thing before the sub-wave ends. The lane isn't done until that passes.
+- **Try first.** A lane with a row in [§9](#9-try-first--risks) answers it before it builds the rest, writes the answer there, and takes the fallback if it fails. A worker doesn't need to ask for that, except where the row says *stop*.
+- **Big lanes are split between workers** along folders, in the order given in [Lanes to split](#lanes-to-split).
+- **The agent surface ([§3.14](#314-agent-surface)) is one piece of work in six steps:** the catalogue (W1-A), its generator (W1-G), the CLI (W2-C), the core (W2-H), the adapters (W3-C for the trait, then W4-A, W4-B and W4-E, with their `integrations/` side in W5-D), and the evals (W5-H). The core comes before Wave 3 because every domain reports into it. W4-K, the generic ACP fallback, blocks nothing.
+- `cargo` means `devbox run -- cargo`. Lanes run **only the filter shown**: never full suites, and never `scenes --all`. **`BINS`** in a filter stands for `cargo build -p deckhand-serve -p deckhand-holder -p deckhand-cli -p deckhand-plugin-host`. A test that starts another Deckhand binary needs it built first in the same worktree, never a leftover. **A filter that runs no test, or skips one for a missing tool or signing identity, has failed**, and every word in it must match at least one test. Two exceptions: W6-D tests both workspaces, because it deletes files either may read, and W6-E runs the full gate. Only W5-H and W6-E start real agents, through the [agent evals](#agent-evals). U9 does too, but the user runs it or watches it.
+- **Frontier** is the strongest available model; **Mid** is a strong mid-tier one. "2 reviewers" means two independent reviewers with different narrow briefs; "cross-provider" means their models come from different providers.
+- **Parity gate:** a lane that replaces v1 code merges only under [§5.1](#51-how-parity-is-enforced), with its own parity reviewer besides the ones in the table. It fills in the test and status of its rows in `docs/plans/rust-core-parity.toml`; the orchestrator merges them.
+- **Odin during the build:** normal work until Wave 3 starts, then fixes only. Every user-visible Odin change adds a parity row.
+
+#### Lanes to split
+Each of these holds several independent results or tens of thousands of v1 lines, which is too much for one worker. The first part goes first where the others need it.
+
+| Lane | Parts |
+|---|---|
+| W1-A | 1. Ids, frames, codec, limits · 2. Authority, policy and Z3 · 3. The agent catalogue and `Activity` |
+| W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3. `policy` and `launch` |
+| W3-A | `workspace` · `docs` |
+| W4-B | 1. The shared ACP client · 2. Codex · Antigravity · Copilot |
+| W4-F | `jobs` · `services` with the login agent |
+| W5-B | 1. Cut-over and native host · 2. Settings · 3. Jobs · 4. Plugins, Services and Machines |
+| W5-D | Pi · Claude Code · Codex, Antigravity and Copilot |
+
+### Wave 0: Foundations
+*0A: W0-A, W0-B, W0-D, W0-E and W0-F in parallel.*
+
+There is no experiment lane. Each unproven part is tried first by the lane that builds it ([§9](#9-try-first--risks)).
+
+**What can start before the GPUI window merges.** None of it touches the window or the core, so it can't collide with that work:
+- **W0-B**, except the frozen inventory, the scene owners and the user's approval of drops, which need the release tag.
+- **W0-D and W0-E**, all of them.
+- **Not W0-A**, since it moves files out of `window/`, **and not W0-F**, whose browser scenes must run on the GPUI window.
+
+**Between the merge and W0-A:**
+1. Ship the stable GPUI release. Record its tag, its speed numbers, and two builds kept from that tag, because after W6-D nothing can make them: a **last-v1 updater for tests** (W6-C) and a **core with test hooks** for the parity runner (W0-E).
+2. Check this plan's counts, paths and line numbers against the tag, and commit the plan so that every worker reads the same version.
+3. Have ready: the Mac signing identity and a throwaway Linux machine with a real user service manager. W4-G needs a second real machine later.
+
+| Lane | Goal and owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W0-A Workspace** | Root workspace, 15 crates and all module stubs. Move `ghostty-sys` and the `trust` code out of `window/` and fix its imports. Lints, `deny.toml`, boundary check, CI jobs, the `release-cli` profile, the SQLite flags, and `cargo nextest` writing its results as JUnit XML (`.config/nextest.toml`), which `check-parity.py --ran` reads. `ghostty-sys/build.rs` and CI's window job both assume its old place (`-p ghostty-sys` inside `window/`), so both change with it.<br>**Owns:** `Cargo.{toml,lock}`, `.cargo/config.toml`, `.config/nextest.toml`, `clippy.toml`, `deny.toml`, `rust-toolchain.toml`, `rustfmt.toml`, `devbox.*`, `crates/**` (stubs), `window/**` (moves and imports only), `scripts/check-rust-boundary.sh`, `tests/check-rust-boundary-test.sh`, `.github/workflows/ci.yml`, `.github/scripts/ci-lanes.sh`, `.github/actions/setup/**` | 1. The window still builds and passes with the same GPUI versions, on all three systems CI covers, and a change in a shared root crate runs the window's CI too.<br>2. Every boundary rule fails on its planted violation, a leaf crate that depends on `deckhand-core`, a new `pre_exec`, and a v1 name in a file that isn't on the starting list included.<br>3. Building the core or holder with `release-cli` fails | `cargo build --workspace` · `cargo nextest run -p ghostty-sys` · `cargo build --manifest-path window/Cargo.toml` · `cargo test --manifest-path window/Cargo.toml -p deckhand-wire -p deckhand-core-client` · `tests/check-rust-boundary-test.sh` | Frontier · 1 reviewer |
+| **W0-B Parity list** | The parity file and its check; the frozen inventory ([§5](#5-feature-parity)); the store inventory (§4.3); the v1→v2 command map; the v1→v2 agent tool map (CLI command, native tool, both, `harness_local`, or an approved drop); what clients take from `state.subscribe`; an owner for every scene; the [journeys](#finished-means-working).<br>**Owns:** `docs/plans/rust-core-parity.toml`, `docs/plans/v1-inventory.json`, `docs/plans/v1-logic.json`, `docs/plans/rust-core-journeys.md`, `docs/plans/rust-core-proposals.md`, `scripts/check-parity.py`, `scripts/parity_inventory.py` | 1. The check fails when a `COMMAND_SPECS` row, an agent tool, a binary's subcommand, a window-only action, a state section, a store name, a scene, a v1 test or a promise in `docs/GUIDE.md` is missing.<br>2. With v1's source taken away, the check still finds a missing row.<br>3. A removed or reworded row, an unplanned loss without approval, a `changed by plan` that points nowhere, and a `kept` row with neither a v1 pass nor a reason each fail | `python3 scripts/check-parity.py --self-test` | Frontier · 1 reviewer + user (drops) |
+| **W0-D Fixtures** | A synthetic v1 data dir with every store, holding no real user data, plus broken ones: cut short, corrupt, with an unfinished SQLite log, a job stopped mid-run, a session with only a shell; the read-only corpus ([§3.12](#312-sandbox-seams-issue-625-readiness)).<br>**Owns:** `tests/import-v1/**`, `tests/readonly-corpus/**` | 1. Every store in §4.3 is in the fixture, and v1's own code reads it without complaint.<br>2. Every corpus row has both verdicts, and none holds a real host, home path or project name | `python3 tests/import-v1/make.py --check` · `python3 tests/readonly-corpus/check.py` | Mid · 1 reviewer |
+| **W0-E Parity runner** | One scenario, two cores ([§5.1](#51-how-parity-is-enforced), rule 3): a small format for steps and expected results, a side that drives a real v1 build in a throwaway home with stand-in agents, and the same interface for v2, filled in from Wave 2 on. It takes v1 as a program, so the kept last v1 build still works after W6-D. **That must be a build with test hooks:** a release build finds the user's real data dir whatever `HOME` says (`src/core/platform.odin:229-233`), so the runner refuses to start one.<br>**Owns:** `tests/parity/**` | 1. Twenty scenarios from different domains, a restart, a refusal and a saved file among them, pass on v1.<br>2. A planted difference in each kind of result (reply, view, file, exit code) fails.<br>3. It never touches the user's data dir, sockets or agents, and refuses a v1 build without test hooks | `python3 tests/parity/run.py --core v1 --case NAME` · `python3 tests/parity/run.py --self-test` | Frontier · 1 reviewer |
+| **W0-F Browser engine update** | The overdue Chromium update, as a small step of its own, first thing once the GPUI window is on `main`. `vendor/cef/VERSION` has stood at 156.0.15 (Chromium 156.0.8078.80, built 2026-10-31) since the first public commit. That is older than Chrome's fix of 2026-11-09 for CVE-2026-125350, which was being exploited.<br>**1. Update:** take the newest stable CEF build for `macosarm64` that holds the fixes for all flaws known to be exploited, shown from Chrome's release notes. On 2026-12-22 the newest were 158.0.7 (2026-12-03) and, on the older 156 line, 156.0.35 (2026-12-14). Follow *A bump* in `docs/BROWSER.md` §1.6.<br>**2. Weekly check, without a model:** `scripts/check-cef-pin.py` compares the pin with CEF's public build index. It fails when the pinned build is over 30 days old by the index's date, so editing the file doesn't reset its age, or when a newer stable build with security fixes has been out for over 7 days. A newer Chromium version counts as having them, because the index doesn't say. No answer from the index is a failure too.<br>**Merges to `main` in a PR of its own** (user, 2026-12-22; the merge itself needs their go-ahead, like any other), then into `feat/rust-core`: GitHub runs scheduled workflows only from the default branch, and otherwise today's users keep the old Chromium until v2 ships.<br>**If CEF's C API changed,** the orchestrator lends it `src/native/cef_*` and `window/crates/deckhand-browser/**` once W0-A's moves are merged.<br>**Owns:** `vendor/cef/VERSION`, `scripts/fetch-cef.sh`, `tests/scripts/fetch-cef-test.sh`, `scripts/check-cef-pin.py`, `tests/check-cef-pin-test.py`, `.github/workflows/cef-pin.yml`, `docs/BROWSER.md`. | 1. Before the update, the check is red on today's pin, for both reasons.<br>2. With a recorded index it is green on a fresh pin, and red at 31 days, at 8 days behind a newer build, and with no index.<br>3. The browser scenes pass on the new build, and its checksum is ours | `python3 tests/check-cef-pin-test.py` · `python3 scripts/check-cef-pin.py` · `tests/scripts/browser.sh` | Mid · 1 reviewer |
+
+**Exit gate:** W0-A, W0-B, W0-D and W0-E are merged and green, and unplanned losses are approved or none are left. W0-F is merged and its check is green.
+
+### Wave 1: Leaf crates
+*1A: W1-A to W1-F in parallel. 1B: W1-G, which reads W1-A's catalogue.*
+
+| Lane | Goal and owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W1-A Protocol** | Commands, results, events, views, ids, frames, hello, error codes, authority table; `limits` for its own frames and untrusted JSON; `view_rev` on results; the `.Plugin` and `.Agent` envelopes and both approval records; the `plugin.toml` and service spec types; sandbox seams 1–4 ([§3.12](#312-sandbox-seams-issue-625-readiness)); agent policy/scope schema and standing approvals ([§3.13](#313-configurable-agent-policy--scope)); **the agent-surface contract** ([§3.14](#314-agent-surface)): `Activity`, `wait`, `ask_user`, notices, **the catalogue** (commands, budgets, authority, argument aliases, tool profiles, `harness_local` tools and the generator's contract), each agent's `confinement`, refusals that name their setting, quota outcomes, and the integration hello; the image route of #633; pane sizes pushed by every client, a start's pane size, and the document revisions a close, reload, quit or update was approved for ([§3.2](#32-the-core)); `deckhand-gen` with its exporters for schema, TypeScript, `deckhand.d.ts` and Z3.<br>**Owns:** `crates/deckhand-protocol/**`, `schema/v2/**`, `tests/formal/smt/**`, `tests/formal/package.json` (W1-G adds the agent outputs later) | 1. Any value round-trips; hostile JSON is refused within bounds.<br>2. Every v1 command maps to a v2 one or an approved drop.<br>3. A flipped authority row or trust-root bypass fails Z3, with no Odin program in the run.<br>4. Changing a plugin-visible type without regenerating `deckhand.d.ts` fails.<br>5. `Caller::Sandboxed` is refused every command by default, new ones included.<br>6. A `GuestPath` can't be passed as a `HostPath` (compile-fail test).<br>7. A profile hashes the same whatever its key order; an unknown field is refused.<br>8. A forwarded-port header can hold a port and nothing else.<br>9. No value of `Activity` with a held task has the state `Idle` or `Exited(Done)`, and `Done` with warnings never maps to a failure, over all small cases. A timer never holds one, and overlapping states follow the order of §3.14 A.<br>10. A catalogue entry without an authority row, a budget or an example fails the build. So does a second name for the same idea, and a native tool that is neither a CLI command nor `harness_local`, and a command that can start a program without being marked so.<br>11. Every refusal a setting could lift names one that exists, and trust-root refusals name none. Every error code has a next step.<br>12. `SandboxProfile` can express "project read-only, scratch writable, `core.sock` reachable" | `cargo nextest run -p deckhand-protocol --all-features` · `cd tests/formal && npm run test:smt` | Frontier · 2 cross-provider reviewers (API shape and agent surface; authority) |
+| **W1-B Trust, holder wire, OS** | Peer and code identity with the `kernel`/`secframework` split; Holder v2 frames, their `limits`, child kinds (seam 7, `Stdio` included) and state; poll loop, framed sockets, wake fds, fd passing, PTY, CPU time of a process group (for stall evidence); **the I/O traits the holder is written against**, fixed here so that W2-A's simulator and W2-B can be built at the same time.<br>**Owns:** `crates/{deckhand-trust,deckhand-holder-wire,deckhand-os}/**`, `schema/holder-v2.json`, `tests/sign-dr/**`, `tests/scripts/sign-dr.sh` | 1. A malformed state is refused whole.<br>2. Code limited to `kernel` can't call Security.framework (compile-fail test).<br>3. No received fd leaks across `exec`.<br>4. An unknown or reserved child kind, or an unknown confinement field, is refused.<br>5. The wire can say what U10 settles: confirmed offsets, numbered input, and the last number written. **U10 comes before the wire is fixed** | `cargo nextest run -p deckhand-trust -p deckhand-holder-wire -p deckhand-os` · `tests/scripts/sign-dr.sh` | Frontier · 2 reviewers (security; `unsafe`) |
+| **W1-C Files and stores** | Bounded I/O, atomic writes, credential refusal, parsers, transcript decoders, the SQLite build check, clean SQLite schemas with foreign keys (memory, plugin store), the package hash and package copies, the shared `accounts.json.lock`, the `git` launcher and copy-out helper (seam 9).<br>**Owns:** `crates/deckhand-files/**` | 1. Every `cases.json` path gets its recorded verdict: credentials are refused **before** a read, and the 18 harmless ones are allowed.<br>2. A crash at any write step leaves the old or the new file.<br>3. All `tests/codex-zst` files decode in bounded memory.<br>4. Untrusted SQL can't write, attach or load.<br>5. Node and Rust editing `accounts.json` together lose nothing.<br>6. Changing, adding or renaming **any** package file changes its hash.<br>7. A planted `core.fsmonitor`, hook, submodule or redirected `.git` in an untrusted folder never runs a program or changes which repository is read.<br>8. Copy-out refuses symlinks, special files and anything over its limits.<br>9. `PRAGMA compile_options` lists all six options of [§2.2](#22-crate-choices), the SQL function `load_extension` doesn't exist, and foreign keys are on for every connection | `cargo nextest run -p deckhand-files` | Frontier · 2 reviewers (data safety; SQL) |
+| **W1-D Syntax** | Highlighting and symbol outline for every vendored grammar.<br>**Owns:** `crates/deckhand-syntax/**` | Spans and symbols for one sample per grammar; a cancelled parse sends nothing | `cargo nextest run -p deckhand-syntax` | Mid · 1 reviewer |
+| **W1-E Release signing** | `v3` manifest, Ed25519, CDHash, `update-sign`; checking a signed core archive for either system before unpacking it.<br>**Owns:** `crates/deckhand-release/**` | 1. A changed byte in the zip, manifest or CDHash is refused.<br>2. A published v1 release's `.sig` verifies, since the format is unchanged.<br>3. A core archive for the wrong system or architecture, an older version, or one holding a link or `..` is refused before anything is written | `cargo nextest run -p deckhand-release` | Frontier · 1 reviewer (crypto) |
+| **W1-F JS sandbox** | QuickJS-NG binding, memory guard, prelude, budgets. `guard.c`, `prelude.js` and the conformance fixture are read from `src/js_sandbox/` until W6-D moves them.<br>**Owns:** `crates/deckhand-plugin-host/src/sandbox/**`, `crates/deckhand-plugin-host/build.rs` | 1. Every escape and leak case in `src/js_sandbox/js_sandbox_test.odin` stays closed.<br>2. The conformance fixture passes here and in the window's engine | `cargo nextest run -p deckhand-plugin-host sandbox` · `cargo test --manifest-path window/Cargo.toml -p deckhand-shell conformance` | Frontier · 2 reviewers (sandbox; `unsafe`) |
+| **W1-G (1B) Agent surface: generator** | [§3.14 B](#314-agent-surface): `deckhand-gen`'s agent outputs. The CLI's command table and help, Pi and MCP tool schemas for each profile, skill templates, next steps, and the command reference. The outputs stay in `schema/v2/agent/` until the lane that owns each destination generates into it.<br>**Owns:** `crates/deckhand-protocol/src/gen/agent/**`, `crates/deckhand-protocol/templates/**`, `crates/deckhand-protocol/tests/gen_agent.rs`, `schema/v2/agent/**` | 1. Two runs give the same bytes, and a hand edit fails `--check`.<br>2. Renaming a command changes every surface, or fails the build where a template still names the old one.<br>3. For every catalogue entry, the same arguments given to the CLI, the MCP schema and the Pi schema make the same command.<br>4. Every profile has at most 12 tools and 16 KB of definitions, and one tool too many fails, the profile for an agent without a shell included.<br>5. Each next step names only commands that exist, spelled for the CLI or for the tool.<br>6. Every row of W0-B's agent tool map resolves to an entry | `cargo nextest run -p deckhand-protocol --all-features --test gen_agent` · `cargo run -p deckhand-protocol --features export --bin deckhand-gen -- --check` | Frontier · 2 cross-provider reviewers (agent experience; schema and authority) |
+
+**Exit gate:** generated schema, types, CLI help, tool definitions and skills committed and stable, every crate green on macOS and Linux, and the user has approved the image route of #633.
+
+### Wave 2: Core, holder and first attach
+*2A: W2-A, W2-B and W2-C. 2B: W2-D and W2-H. 2C: W2-E, W2-F and W2-G. 2D: W2-I.*
+
+| Lane | Goal and owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W2-A (2A) Engine and `World`** | `Model`, `turn`, gates, confirmations, deadlines, slots, pending requests, view deltas and `view_rev`, per-link inboxes, bounded worker queues, `limits.rs`, the simulator, with a scripted holder until W2-E; one line per domain in every shared table, each pointing at that domain's stub; **the token store** ([who gets a token](#who-gets-a-token-of-its-own)); `launch` and `policy` (seams 5 and 6 + [§3.13](#313-configurable-agent-policy--scope) agent policy & scope evaluation).<br>**Owns:** `crates/deckhand-core/src/{model,engine,views,launch,policy,limits.rs}`, `crates/deckhand-sim/**` (W2-H adds `src/agents/**` and W2-E `src/holder/**` later), `schema/smt/{scope,caps}.json` | 1. Every `always` in §6 that needs no terminal or machine link holds.<br>2. The full authority matrix and every `(role, preset/custom, scope)` policy combination matches the table.<br>3. Each seed replays identically. `cargo check` after a one-domain edit is timed, and the split of `memory` and `library` is decided from it.<br>4. Every limit does what it says when full, each worker queue's overflow rule included.<br>5. What an agent starts, a tab or a remote agent included, never has more capabilities or scope than it has, a confined agent starts only confined ones, and no setting delegates a trust-root command; the Z3 proofs pass and fail on mutants.<br>6. A domain can't start a program without a `LaunchPlan` (compile-fail test), and a sandbox placement is refused.<br>7. **No handler waits:** the engine has no call that can wait inside a turn, and a command that arrives during a pending request runs in its own turn, in its link's order. Close-while-saving, type-after-approval and a changed target are refused or asked again, never lost.<br>8. **Pending:** a generic pending request registered in one committed turn is resolved by a later turn; reply, timeout and cancel in any order complete it once (the real `wait`/`agent.reply` race is tested in W4-E). These faults, planted on purpose, are caught: an answer in time thrown away, a client left one view behind, a start whose tab closed first and a save that left out unsent text.<br>9. **Saturation:** with every other inbox, worker queue and wake fd full, the window's answer still ends its pending request, and its next command waits no more than one round.<br>10. **Tokens:** after a core restart, one whose process still lives keeps the same rights, and one whose process is gone, or whose pid was reused, is refused. An unbound one does nothing.<br>11. **Lost answers:** a client that asks for a request's outcome gets `done`, `not_run` or `unknown`, and the command never runs twice, with the core killed before, during and after it.<br>12. **Failures:** a panic at any point of a turn that did something ends the core, and the next one starts from the last committed state. A state file that can't be written refuses the command and shows nothing; one that can't be read never counts as empty | `cargo nextest run -p deckhand-core engine views limits launch policy` · `cargo run -p deckhand-sim -- --suite pr` · `cd tests/formal && npm run test:smt` | Frontier · 2 reviewers (ordering and determinism; authority and redaction) |
+| **W2-B (2A) Holder** | §3.4 with **terminal, service and stdio children**, service setup (`run.lock`, `current.log`), the pidfd fallback, the `relaunch` helper, and the lock descriptor of [§4.4](#44-the-import_v1-module). Its logic uses W1-B's traits, so `World` can step it.<br>**Owns:** `crates/deckhand-holder/**` | 1. No two owners of one terminal, by exhaustive small-scope search and the replayed handover trace.<br>2. One thread at `fork`.<br>3. A keeper that adopted refuses `UPGRADE` and supervision.<br>4. A service keeps its pid and loses no log line across a core crash and an upgrade. A stdio child keeps its pid too, and no byte on its pipes is lost or repeated.<br>5. A refused child kind or confinement field starts nothing (seam 7).<br>6. **pidfd failure:** with `ENOSYS`, `EPERM` and `EMFILE` injected, the exit of an own and an adopted child of every kind is still noticed. A live one, or one with an unreadable `/proc`, is never marked ended. This carries `src/holder/holder_test.odin:1292-1321`.<br>7. **`relaunch`:** the wrong user, pid, executable or signature gets no secret, and the right peer after it does. The secret is wiped, never appears in argv, the environment or a log, and expires.<br>8. A second start of a service whose `run.lock` is held is refused.<br>9. The lock descriptor survives a core restart and an upgrade, and no child inherits it | `cargo nextest run -p deckhand-holder` | Frontier · 2 reviewers (`unsafe` and fds; protocol) |
+| **W2-C (2A) CLI and plugin host** | **The default agent interface** ([§3.14 C](#314-agent-surface)): every catalogue command, compact text and `--json`, paging, `deckhand help`, next steps, fenced outside text. Also hooks, `deckhand mcp --profile <harness>`, status line; workers, `deck.store` and `do`.<br>**Owns:** `crates/deckhand-cli/**`, `crates/deckhand-plugin-host/src/{main.rs,worker,run_do}/**` | 1. Exit codes and MCP tools match the parity rows, against a scripted core.<br>2. Hook start-up is no slower than v1.<br>3. A worker dies with its core.<br>4. The separately built `release-cli` (`panic = "abort"`) binary passes the CLI tests.<br>5. MCP lists exactly the profile's native tools that the core allows its token, and answers the listing only after registration finished or failed by name.<br>6. A reply of many megabytes is read in linear time (#634).<br>7. No default output passes its budget, and following the cursor gives back the whole, as text and as `--json`.<br>8. `help` works with no core. With one, it lists only what the token may use.<br>9. Text from a page, app or peer can't close its fence.<br>10. The token never appears in argv or in any output.<br>11. The binary links no SQLite, JS engine, Tokio or schema library.<br>12. `deckhand do` never gives a script a capability or scope its caller lacks, whatever it asks for.<br>13. `deckhand wait` killed after printing and before confirming repeats the event with the same id and never loses it | `cargo build --profile release-cli -p deckhand-cli` · `DECKHAND_CLI_BIN=$PWD/target/release-cli/deckhand-cli cargo nextest run -p deckhand-cli` · `cargo nextest run -p deckhand-plugin-host worker run_do` | Frontier · 2 reviewers (agent experience; process and token safety) |
+| **W2-D (2B) Serve and lifecycle** | Real `Io`, the writer loop, `core.sock`, links over any `ByteStream` (seam 8), hello and tokens, slow-client handling, v2's own lock, launchd, systemd, v2 handover, version folders under `<data dir>/v2/core/`, v2's names of [§4.1](#41-rule), the Linux install with the plugin host and `copilot/`, macOS shims.<br>**Owns:** `crates/deckhand-serve/src/{main.rs,io,link,launch,handover,versions,macos}`, `crates/deckhand-serve/tests/{hello,lifecycle}.rs`, `tests/linux-systemd-check.sh` | 1. The hello matrix below, its two edge rows **on the wire only**.<br>2. **Saturation, not just throughput:** with one client stalled and another flooding, all queues at their bounds and the wake pipe full, a third client's command and the window's answer to a pending request still finish in time.<br>3. A failed successor falls back.<br>4. `linux-systemd-check.sh --real` starts the unit through `launch` instead of the retired `connect`. It fails unless the install holds an executable `deckhand-plugin-host` and `copilot/`, and `deckhand do` succeeds against the running core.<br>5. `install` never touches a v1 path or service.<br>6. The same link code passes its tests over a Unix socket and a pipe pair | `BINS` · `cargo nextest run -p deckhand-serve --test hello --test lifecycle` · `tests/linux-systemd-check.sh --real target/debug/deckhand-core-serve` (Linux CI only: it needs `sudo` and a real user service manager) | Frontier · 2 reviewers (trust; OS integration) |
+| **W2-E (2C) Terminals and stdio children** | Emulators, credit, snapshots, fair budget, adoption, `__pty`; the core's side of `Stdio` children ([§3.4](#34-holder-v2)), which W4-B builds on; the real holder in `World` instead of the scripted one.<br>**Owns:** `crates/deckhand-core/src/terminal/**`, `crates/deckhand-serve/src/{holder,pty}/**`, `crates/deckhand-serve/tests/{terminals,stdio}.rs`, `crates/deckhand-sim/src/holder/**` | 1. After `kill -9` on the core, an adopted terminal shows the same screen.<br>2. One flooding terminal doesn't slow another's echo.<br>3. Throughput no worse than v1.<br>4. The viewer that last typed or focused sets the size (D3).<br>5. A terminal opened from any client starts at the size of its pane, read by the program as it starts, also right after a split, a font change or attaching. One without a viewer starts at the saved or default size.<br>6. **Stdio:** with the core killed at every point, half-way through a message included, every message in both directions is acted on once. A full buffer pauses the child and loses nothing.<br>7. With kept sessions off, children end with the core | `BINS` · `cargo nextest run -p deckhand-core terminal` · `cargo nextest run -p deckhand-serve --test terminals --test stdio` · `cargo run -p deckhand-sim -- --suite pr` | Frontier · 2 reviewers (VT and speed; process safety) |
+| **W2-H (2B) Agent surface: core** | [§3.14](#314-agent-surface) A to D: the `Activity` store and its one `report` entry, `wait`, `ask_user`, the notice stream, stall evidence, the commands and native tools per caller, output budgets, selectors and paging.<br>**Owns:** `crates/deckhand-core/src/{activity,toolset}/**`, `crates/deckhand-sim/src/agents/**` | 1. **In `World`: never idle or finished while owned work runs**, and finished with warnings is never reported as failed, with reports lost, late, repeated and out of order.<br>2. No other module can set a state (compile-fail test).<br>3. `wait` returns every task that finished since the last one, with exit code and last lines, also when it ended just before the call. It never answers "nothing" while a notice is held.<br>4. Each event arrives once and never both ways, with `wait`, the end of a turn and the notice in any order. When the link drops before the confirmation, it comes again with the same id.<br>5. A command that prints, or uses CPU in its own process group, never raises attention, however long it is open. A stalled one raises it once. A timer, a detached server and a task whose process isn't known never do.<br>6. For every caller, role and scope, the native tools and the commands in `help` are exactly those the authority table allows, within the profile. A child's token never does more than its parent's, and dies with the child.<br>7. No reply exceeds its budget, and following the cursor gives back the whole.<br>8. A harness that can't be sent notices gets each event from `wait` or its next hook, and nothing claims it was confirmed before that | `cargo nextest run -p deckhand-core activity toolset` · `cargo run -p deckhand-sim -- --suite pr` | **Frontier** · 2 cross-provider reviewers (truth of status and delivery; tool API and authority) |
+| **W2-F (2C) Window: link and launch** | Replace `deckhand-wire` with `deckhand-protocol`; move transport and watcher into `deckhand-core-client`; one viewer slot; **the size of every pane, sent on attach and on each change of layout, font or scale** (today the GPUI window sends none, `window/src/app.rs:1555`, so a new terminal starts at 80×24); v2's paths of [§4.1](#41-rule). **Replace all three `pre_exec` calls with `posix_spawn`** (`POSIX_SPAWN_SETSID`, default signals, empty mask): `launch_direct` in `launch.rs:182` (bridge thread), `run` in `login_env.rs:224`, and the non-macOS Unix path in `window/crates/deckhand-app-tab/src/process.rs:347`. **The check of [§4.5](#45-cut-over) step 1 comes before every write and every start:** guides, user panels, the runtime folder, `--ctl` and `shot --attach` included. `install` runs only when there is no v1 data, or the switch record says so.<br>**Owns:** `window/crates/{deckhand-wire,deckhand-core-client}/**`, `window/crates/deckhand-app-tab/src/{process,wire}.rs`, `window/src/{main,app}.rs`, wire imports elsewhere in `window/`, `tests/scripts/window-signed-attach.sh` (new) | 1. **The real window**, built and signed by `scripts/sign-window-dev.sh`, passes the hello of a real v2 core, shows an empty workspace and reconnects after a core restart. An unsigned copy is refused.<br>2. No `pre_exec` is left anywhere in `window/` (macOS or Linux). A directly launched core has its own session, an empty signal mask, no extra descriptor, and its secret on stdin only.<br>3. With v1 data present and no consent, nothing is installed, launched or written. The whole data dir and runtime folder are compared before, while the question is open, and after *Cancel*, for every way to start the window. A brand-new home still just works.<br>4. A program started in a pane that was just split, or just after a font change, reads that pane's real size as it starts | `BINS` · `./build.sh fake-app` (v1's, until W5-F) · `cargo test --manifest-path window/Cargo.toml -p deckhand-core-client -p deckhand-app-tab` · `tests/scripts/window-signed-attach.sh` | Frontier · 1 reviewer |
+| **W2-G (2C) TypeScript on v2** | Import the generated types; move the web client to `view.*`, its second copy of the state in `web/src/{net,store}/` included; move its projects, files and shell screens to v2 commands; move Pi's `lib/protocol.ts` to the v2 hello, version and tool list included, with the tests that speak v1. `unit.test.ts:476-478,537` asserts v1 frames and hello, and the stand-in cores in the other suites of `scripts/test-js.sh pi` answer in v1.<br>**Owns:** `web/**`, `integrations/pi/lib/protocol*.ts`, `integrations/pi/test/unit.test.ts` and the rest of `integrations/pi/test/**` | 1. No `state.subscribe` remains.<br>2. A hand edit to a generated file fails CI.<br>3. Every Pi suite passes on v2 frames, and a v1 frame is refused.<br>4. The browser reconnects with tabs open and an approval waiting, and shows each once | `cd web && npm run check` · `scripts/test-js.sh pi` | Mid · 1 reviewer |
+| **W2-I (2D) Window: screens on views** | Everything the window still takes from `state.subscribe` ([§5](#5-feature-parity)): each tab's lifetime, confirmation tokens, plugin prompts, waiting toasts, reopened editor, Markdown and browser tabs. The projects, files and shell panels send v2 commands. This is what lets a real window pass the Wave 3 gate; the other panels follow in W5-B.<br>**Owns:** `window/src/**`, `window/defaults/**`, `window/crates/deckhand-shell/**` | 1. No `state.subscribe` is left in `window/`.<br>2. Against a scripted v2 core, a reconnect with open tabs, an unsaved editor, a waiting approval and a plugin prompt loses none of them and shows none twice.<br>3. Approvals still show only in protected chrome, and no panel can read a token.<br>4. A panel that still speaks v1 says *not available yet* and never hangs.<br>5. Typing after agreeing to close, reload or quit asks again, and an agent's save includes the text the editor hadn't sent yet | `cargo test --manifest-path window/Cargo.toml -p deckhand-shell` · `cargo test --manifest-path window/Cargo.toml --bin deckhand -- surfaces protected` · `cd window/defaults && bun test && bun run typecheck` · `node scripts/check-ui-kit.mjs` · `node scripts/check-native-kit.mjs` | Frontier · 2 reviewers (trust chrome; reconnects) |
+
+**Hello matrix (W2-D).** A different user is refused at accept in every row. The edge doesn't exist in Wave 2, so *Browser* and *Another machine* are tested there **on the wire only**: a scripted in-process link of that kind says hello to the real core. The real clients follow with their code, browsers in W3-E and machines in W4-G.
+
+| Client | macOS | Linux |
+|---|---|---|
+| CLI, agent or script with a valid token | Accepted, signed or not, within its token's rules. An agent's token only from inside the process it is bound to | Same |
+| Window | Window token, live peer, Deckhand signature, not a child of the core or holder | Refused |
+| Plugin | `.Plugin` token over the private pipe | Same |
+| Browser | Cookie and key, through the edge only | Same |
+| Another machine | Pinned key, through the edge only | Same |
+| Sandboxed agent, or an unlisted stream type | Refused ([§3.12](#312-sandbox-seams-issue-625-readiness)) | Same |
+
+**Exit gate:** the signed window and a browser client attach to a real core and show an empty workspace, and neither uses `state.subscribe`. In W2-E's test, a terminal started directly through the `terminal` module in a real holder survives `kill -9` on the core. `World` is green with core and holder together, saturation and the agent checks of [§6](#6-testing-strategy) included. Opening a shell from the window needs sessions and panes, so it belongs to W3-B.
+
+### Wave 3: Foundation domains
+*Five parallel lanes. Each owns `crates/deckhand-core/src/<module>/**` plus what is listed.*
+
+| Lane | Goal and extra owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W3-A Workspace and documents** | `workspace`, `docs`: projects, files, git (only through W1-C's launcher), worktrees, Dry Docks, Trash, edits, journal, outline | 1. Edits match a plain-string twin for all short sequences.<br>2. A torn journal recovers.<br>3. Git staging leaves unrelated changes alone.<br>4. A failed Dry Dock create leaves nothing behind | `cargo nextest run -p deckhand-core workspace docs` | Frontier · 2 reviewers (data loss; git) |
+| **W3-B Sessions** | `sessions`: tabs, panes, restore, titles, home, needing-you, notifications (how to show W2-H's notices, never whether they are true).<br>**Also owns:** `crates/deckhand-serve/tests/open_shell.rs` | 1. Exhaustive split, move and close sequences keep the pane invariants; restore is lazy.<br>2. **A native-window client opens a shell** in a real holder, and killing the core loses nothing.<br>3. The sidebar, needing-you order and bell read only `Activity`.<br>4. #635: a switch, to Home too, waits on no scan | `BINS` · `cargo nextest run -p deckhand-core sessions` · `cargo nextest run -p deckhand-serve --test open_shell` | Frontier · 1 reviewer |
+| **W3-C Harness** | `harness`: the adapter trait ([§3.14 E](#314-agent-surface)) with its control channel, tool profile, declared capabilities, context use, compaction owner and quota outcomes; one conformance test that every adapter must pass; the fallback policy (D13); the version and tool-list handshake; `agent.*`, detection, install, flags, overlays, login environment, reload | 1. All five stand-ins launch, resume and report through one path.<br>2. Secrets never reach a reply or a log.<br>3. Context use matches recorded provider usage for each harness, or is marked an estimate.<br>4. A session has one compaction owner, and a loop gives one warning.<br>5. A spent quota switches only to a configured fallback, else parks, and continues once after the reset.<br>6. **A stand-in that registers `subagent_wait` while its profile names `bg_wait` is reported at connect**, by tool name, before any prompt is sent.<br>7. Each adapter reports its agent's `confinement`, and one that doesn't know says so.<br>8. Asking for a subagent with narrower rights is refused on a harness that can't separate it, and none is shown as narrower than it is | `cargo nextest run -p deckhand-core harness` | Frontier · 2 reviewers (API; secrets) |
+| **W3-D Memory and Atlas** | `memory`: typed notes, timelines, index, queries, curation, naps | 1. A stricter filter never adds results.<br>2. Ranking meets the bounds in `memory_eval_test.odin`.<br>3. Editing a note keeps every byte it doesn't own.<br>4. Unlinking a project mid-query gives one private failure | `cargo nextest run -p deckhand-core memory` | Frontier · 2 reviewers (privacy; retrieval) |
+| **W3-E Web edge and tab host** | `web`, `tabhost`: runtime start and stop, HTTP guard, relay, pairing, push, browser and app routing, and project apps ([§3.15](#315-project-apps)).<br>**Also owns:** `crates/deckhand-serve/src/edge/{mod.rs,web}/**`, `crates/deckhand-serve/tests/web_http.rs`, `tests/web-smoke.py`, `.github/workflows/web-smoke.yml` | 1. Every rule in §3.5, at its exact limit, the security headers on every status included.<br>2. A slow or hostile client can't hold a slot past its deadline. Headers in time followed by a dripping body still end at 10 s in all.<br>3. No edge thread while everything is off.<br>4. 32 relays at once, with one viewer slot each.<br>5. **A real browser hello**, right and wrong, through the edge.<br>6. With a stalled browser and a hub-kind link attached, an agent's window request goes to the native window, or fails with `no_window` or `browser_not_here`. It ends as a pending request, and an answer that arrives before or after the page's own end finishes it once.<br>7. #633: the image route serves only images the open document references, per caller kind *(at the join, with W3-A's documents)*.<br>8. **Project apps** *(at the join, with W3-A's projects)*: from a nested folder, every list up to the outermost project is found, nearest first, and nothing above it is read. An app from a parent's list runs in that parent's folder. Every cell of the table in [§3.15](#315-project-apps) holds, an unknown confinement included, and a one-off changes no list | `BINS` · `cargo nextest run -p deckhand-core web tabhost` · `cargo nextest run -p deckhand-serve --test web_http` · `python3 tests/web-smoke.py target/debug/deckhand-core-serve` | Frontier · 2 reviewers (web security; routing) |
+
+**Exit gate:** the window and a real browser work side by side on one core, with projects, files and shells opened from each. Memory, and every other domain whose screens come in Wave 5, is checked with a scripted client.
+
+### Wave 4: Remaining domains
+*4A: W4-A to W4-E. 4B: W4-F, W4-G, W4-H, W4-J and W4-K; W4-K uses W4-B's ACP client, jobs run Pi and record in the ledger, and the fork reports over W4-E's bridge, so they need 4A. 4C: W4-I, which builds on the ledger, services and machines.*
+
+| Lane | Goal and extra owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W4-A (4A) Claude Code** | `claude`: its adapter over hooks and the plugin | 1. Recorded hook streams give the right `Activity`, native subagents and background tasks included.<br>2. A held prompt is delivered once.<br>3. #634: `deckhand state` from a stand-in Claude tab meets its time | `cargo nextest run -p deckhand-core claude` | Frontier · 1 reviewer |
+| **W4-B (4A) Codex, Antigravity, Copilot** | `agents`, `acp`: three adapters, on Codex's app-server, `agy`'s ACP, and Copilot's hooks and MCP; the shared ACP client; their terminal tabs (D16).<br>**Also owns:** `crates/deckhand-serve/tests/stdio_agents.rs` | 1. Nothing is written to a user's own agent folder.<br>2. Versions below the floor are refused.<br>3. Recorded streams of all three give the right `Activity`.<br>4. Each passes W3-C's conformance test.<br>5. With the core killed in the middle of a turn, a stdio agent finishes it and the result arrives once.<br>6. Malformed, oversized or out-of-order ACP and app-server messages end that agent's link with a typed error and nothing else.<br>7. `agy` gets the native tools through `mcpServers` with no gateway | `BINS` · `cargo nextest run -p deckhand-core agents acp` · `cargo nextest run -p deckhand-serve --test stdio_agents` | Frontier · 2 reviewers (native channels; truth of status) |
+| **W4-C (4A) Library** | `library` | 1. A changed file is never trusted under an old approval.<br>2. Exports load in all five harness formats.<br>3. #635: scans run only on workers. With every `open` stalled, no turn waits for one | `cargo nextest run -p deckhand-core library` | Frontier · 2 reviewers (trust; export) |
+| **W4-D (4A) Ledger, grants, agent policy** | `ledger`: undo history, grants, presets + granular capability/scope settings, standing approvals ([§3.13](#313-configurable-agent-policy--scope)).<br>**Also owns:** `schema/smt/safety_dial.json` | 1. The undo trace replays.<br>2. A saved grant never reaches past its files or its end, only ever answers an `Ask`, and never beats `Deny` or `Strict`.<br>3. The policy/dial Z3 proof passes (no preset or custom toggle delegates the trust root, and scope overrides remain monotonic) and fails on its mutant.<br>4. Only the user in the window can add a standing approval. It outlives a restart, revoking it reaches the next session, and it changes no authority cell | `cargo nextest run -p deckhand-core ledger` · `cd tests/formal && npm run test:smt` | Frontier · 2 reviewers (security; recovery) |
+| **W4-E (4A) Pi and mail** | `pi`: its adapter, the bridge, `agent.send` and `agent.reply` routing, and stored peer ownership.<br>**Also owns:** `crates/deckhand-serve/tests/pi_wire.rs` | 1. A stand-in bridge completes the hello and every bridge call. (The real extension is ported in W5-D, which runs the same test.)<br>2. Mail arrives at most once across a restart.<br>3. **`wait`/`agent.reply` race** (v1's `peer_wait` and `peer_reply`): the reply runs while the `wait` is pending, and reply, timeout and cancel in any order complete the `wait` exactly once.<br>4. In `World`, a restart anywhere keeps each peer's owner and never leaves two live tabs for one conversation. `agent.start` with a used key returns the running agent.<br>5. Every peer rule kept from v1 ([§3.13](#313-configurable-agent-policy--scope)) refuses what it should: depth, a tab the user typed in, another account, a muted tab, Atlas on `Strict` | `BINS` · `cargo nextest run -p deckhand-core pi` · `cargo nextest run -p deckhand-serve --test pi_wire` | Frontier · 1 reviewer |
+| **W4-F (4B) Jobs and services** | `jobs`, `services`: §3.11 for any owner, log streaming, health, the login agent.<br>**Also owns:** `crates/deckhand-serve/src/login_agent/**`, `crates/deckhand-serve/tests/services.rs` | 1. Cron is right over a year with clock changes.<br>2. Notes change only known keys, and every row of `tests/job-notes/cases.json` reads as recorded.<br>3. The supervisor trace replays, and an exhaustive sweep never starts a second copy.<br>4. Nothing outside the service's group or run lock is ever signalled. A service that closed the lock's descriptor, and one whose first process has gone but left a child, are neither started twice nor lost.<br>5. An edited spec never runs.<br>6. *Start at login* is off on a fresh install and after an import, and nothing is written to `~/Library/LaunchAgents` before the user turns it on. Turning it off removes the file. The login agent still works after an update.<br>7. #537: *stopped* is not *failed*, stopping during a handoff leaves no blank session, *Run now* reads the changed note, and a quiet run gives its reason.<br>8. An agent can't write or change a job with a script, `script_env` or `access: full` without the user's yes, except where D19 allows it, and a read-only one can't write or run one | `BINS` · `cargo nextest run -p deckhand-core jobs services` · `cargo nextest run -p deckhand-serve --test services` | Frontier · 2 reviewers (scheduling; process safety) |
+| **W4-G (4B) Machines** | `machines`: pairing, resume, mirror, `view_rev` gating, routing with the `.Plugin` and `.Agent` envelopes, remote pages, updates from signed archives.<br>**Also owns:** `crates/deckhand-serve/src/edge/{quic,tcp}/**`, `crates/deckhand-serve/tests/machines.rs` | 1. In `World`, no command or byte is lost or applied twice across any cut.<br>2. An unknown key gets no answer beyond the TLS failure.<br>3. A flooded terminal doesn't delay typing in another.<br>4. Address change, UDP block and a 60 s pause all recover without a new terminal.<br>5. A hub and the remote's own window work together.<br>6. **A real machine hello**, right and wrong key, over QUIC and TCP.<br>7. **With the `view.*` stream stalled, no result is delivered** until its `view_rev` is applied, also when the link is cut and resumed in between.<br>8. **From a hub, only the user in the Mac's own window** can approve a remote's plugin or service or read its log, and the question names the machine. Every other caller is refused (D10).<br>9. A forwarded port reaches only the remote's `127.0.0.1`. The 17th, any caller but the user, and any other target are refused, and each ends with its tab.<br>10. A Mac and a Linux remote both refuse an archive that is unsigned, changed, older or for another system, tested with small archives signed by a test key. (W6-C repeats it with the real packages.)<br>11. An agent's command from the hub, `agent.start` included, never does more there than both machines' policies allow | `BINS` · `cargo nextest run -p deckhand-core machines` · `cargo nextest run -p deckhand-serve --test machines` | Frontier · 2 reviewers (security; protocol) |
+| **W4-H (4B) Updates and usage** | `updates`, `usage` | 1. A tampered zip, manifest or CDHash is refused at each check.<br>2. The 26 cases of `src/core/update_test.odin` are covered.<br>3. Usage totals match the shared fixtures.<br>4. With sessions kept, the swap starts `deckhand-core relaunch` before the app quits. No update or clean-up deletes the last v1 bundle.<br>5. Each account's quota state and reset time reach the launch check of W3-C, from the adapters' reports, so no second reader asks the same agent | `cargo nextest run -p deckhand-core updates usage` | Frontier · 1 reviewer |
+| **W4-J (4B) `pi-subagents` fork** | The fork of [§2.3](#23-forked-dependency-pi-subagents), from its present state: its reporter, its side of `agent_start` and the other `agent_*` tools (whose schemas are the generated ones), one runner and one token for each set of rights, resuming with another model (for D13), and fixes to its own bugs. With Deckhand connected, its own notices, attention timer and wait are off, since the core owns them.<br>**Owns:** the fork's repository, `integrations/pi/subagents-fork.json`, `scripts/check-subagents-fork.py`, `crates/deckhand-core/src/harness/manifest.rs` (the `pi-subagents` row; W3-C is done by then) | 1. A finished result with an optional tool missing is `Done` with a warning. A missing required tool is refused before anything is spawned.<br>2. The runner killed at each step ends in exactly one outcome in the core.<br>3. An open shell command raises no notice, and no event is sent by two paths.<br>4. Without Deckhand, upstream's unit tests pass unchanged.<br>5. The check fails on a pin that isn't a full SHA, an unlisted patch, a patch without a mark, or a missing `LICENSE`.<br>6. With Deckhand connected it registers no tool but its workflow one. A child with narrower rights always gets a runner of its own, never shares one with a child that may do more, and its shell holds that runner's token. (Against a stand-in bridge here; with the real one in W5-D) | in the fork: `npm run typecheck` and `npm run test:unit` · `python3 scripts/check-subagents-fork.py` · `BINS` · `cargo nextest run -p deckhand-serve --test pi_wire` | Frontier · 2 cross-provider reviewers (lifecycle; upstream fit) |
+| **W4-K (4B) Generic ACP agents** *(lower priority)* | `acp_harness`: `AcpHarness` for agents without an adapter of their own ([§3.14 E](#314-agent-surface)): start command from the user, chat-style session, native tools through `mcpServers`, CLI and skill. If it is moved past v2, its stub is removed and nothing else changes | 1. A scripted ACP agent passes W3-C's conformance test, with what it lacks declared.<br>2. Its permission requests go through the same policy as every other agent's.<br>3. An agent that dies or speaks a newer ACP ends in a typed error, never as *idle* | `cargo nextest run -p deckhand-core acp_harness` | Mid · 1 reviewer |
+| **W4-I (4C) Plugins** | `plugins`: §3.10 A–C and E, from both kinds of approval to `plugin.store`, `plugins.ui_bundle`, bounded remote fetches, quarantine, revert, and plugin-owned services.<br>**Also owns:** `crates/deckhand-serve/tests/plugins.rs` | 1. For **every** command, a plugin acts only within its capabilities and never as the user.<br>2. A changed byte anywhere in a package never runs.<br>3. A canary written to `plugin.store` appears in no agent-facing reply, event or index.<br>4. A worker's write reaches a client that attaches later, on Linux too.<br>5. Quarantine and revert stop the plugin's services.<br>6. A remote's plugins and services show on the hub, its services restart from there, and a remote plugin's UI runs only if its hash is `RemoteUiApproved` here.<br>7. **`RemoteUiApproved` never starts a worker, `exec` or service here**, even with the same plugin installed, and `LocalApproved` doesn't approve a remote's UI.<br>8. A remote's action runs there as `Caller::Plugin`, never as the user. A wrong hash, or a quarantined or inactive plugin, is refused.<br>9. A package over the byte or file limit is refused, also when its list lied | `BINS` · `cargo nextest run -p deckhand-core plugins` · `cargo nextest run -p deckhand-serve --test plugins` | Frontier · 2 reviewers (security; lifecycle) |
+
+**Exit gate:** no module stub remains in `deckhand-core` (W4-K's may be removed instead of filled; `import_v1` comes in W5-A), and every core parity row has a green test on macOS and Linux, `deckhand-serve`'s integration tests included. Rows proven only by the ported Linux smokes or the fake app stay open until Wave 5, which owns those tools.
+
+### Wave 5: Importer, clients and real-system tests
+*5A: W5-A, W5-C, W5-D, W5-E and W5-F in parallel. 5B: W5-B (uses W5-F's Rust fake app and scene runner). 5C: W5-G and W5-H in parallel (both need the finished W5-B window; W5-H also needs W5-D's integrations).*
+
+| Lane | Goal and owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W5-A (5A) Importer and cut-over** | §4.3–§4.5 on the core side: the check, the live list, the stop order, v1's locks, the import, the switch record and going back.<br>**Owns:** `crates/deckhand-serve/src/import_v1/**`, `crates/deckhand-serve/tests/import_v1.rs` | 1. v1 files are byte-identical before and after.<br>2. A crash at **every** write step ends in a clean retry.<br>3. Every timeline entry and summary survives.<br>4. No credential enters the backup.<br>5. A bad store is reported and the rest imports. What depends on it stays paused or read-only, never empty: each row of §4.4's table, with W0-D's broken fixtures.<br>6. **A lone v1 holder is found** when v1's core is gone and `core.lock` is free. A shared lock in the check fails this test.<br>7. Before consent nothing is written: `<data dir>/core/` is unchanged and `v2/` doesn't exist, even while the screen waits longer than `SUP_LAUNCH_WAIT`.<br>8. The stop order leaves no v1 process, with a supervisor that relaunches the core, a core that replaces its holder, a job whose agent outlived the core, **and a `SIGHUP`-ignoring service whose executable is not Deckhand** (`run.lock` verified released before import), also one that closed the lock's descriptor.<br>9. With v2's core killed and its holder alive, neither v1 process can start.<br>10. *Go back* restores the old bundle, from `backup` and from `staged`, and refuses one that isn't a signed v1 Deckhand.<br>11. **Nothing is lost by stopping:** a session with only a shell, and a shell that changed folder, are both in the import, and stopping the holder first fails this test.<br>12. **The switch record:** killed at every step between publishing, installing and the first start, and through v1 → v2 → v1 → v2, no active store is overwritten, no change made in v1 meanwhile is missed, and no job runs before the user has chosen.<br>13. The first index build leaves skill uses, drafts, exports and job notes as they were, and a seeded job the user deleted stays deleted | `BINS` · `cargo nextest run -p deckhand-serve --test import_v1` | Frontier · 2 reviewers (data loss; privacy) |
+| **W5-C (5A) Web client** | v2 commands, own selection per browser, re-pairing, plugin data and service status, `Activity`, the chat view for stdio agents, and the phone work of #633 and #196.<br>**Owns:** `web/**` | 1. Two browsers and the window don't move each other's view.<br>2. The checks of #633 and #196 that a scripted browser can run. The rest needs real phones (W6-E).<br>3. A failed connection shows a reason and a retry | `cd web && npm run check` | Mid · 1 reviewer |
+| **W5-D (5A) Agent surface: harnesses** | The `integrations/` side of all five adapters ([§3.14 E](#314-agent-surface)). Each gets its generated tool profile, skill and CLI access, with W1-G's outputs now generated in place: Pi native tools, the Claude plugin's MCP server with deferred loading, the small set over MCP for Codex, Antigravity and Copilot. Facts go to `Activity`, every hello carries version and tool list, prompts are filled in from it, each reports its `confinement`, and standing approvals are passed on. v2 names in Pi extensions, Claude Code and Copilot plugins, bundled skills and prompts. Keep the read-only confinement of [§3.12](#312-sandbox-seams-issue-625-readiness). Remove `bin/pi-desk`, the `deckhand_tool` gateway and the hand-written tools, skills, waits and notices.<br>**Owns:** `integrations/**` | 1. No bundled text names a retired command or tool, and hooks work from a fresh install.<br>2. No tool is registered outside its profile, each stand-in's list equals the core's for that caller, and none passes 12 tools or 16 KB.<br>3. An aliased argument works from the CLI, MCP and Pi and never reaches the core; an old tool name is gone.<br>4. All five stand-ins run one scenario (start, background task, `wait`, warning, quota, restart) and give the same `Activity` sequence, except where a declared capability is missing.<br>5. The read-only corpus passes in both columns, and a confined agent still can't push, `ssh` or `scp`.<br>6. In every stand-in, a `deckhand` call from the agent's shell runs with the rights of the process it is in ([who gets a token](#who-gets-a-token-of-its-own)). A Pi subagent with narrower rights has its own (Codex as D15 settles).<br>7. A tool that doesn't fit Antigravity's budget is named in the handshake.<br>8. An aliased argument passes Pi's and MCP's own schema checks, not only ours.<br>9. The real Pi extension and the fork pass W4-E's and W4-J's bridge tests | `BINS` · `scripts/test-js.sh pi` · `python3 integrations/test/harnesses.py` (new: the shared scenario, the hooks and the MCP server of all five, with stand-ins) · `cargo nextest run -p deckhand-serve --test pi_wire` · `cargo nextest run -p deckhand-core toolset` · `cargo run -p deckhand-protocol --features export --bin deckhand-gen -- --check` | **Frontier** · 2 cross-provider reviewers (agent experience across harnesses; authority and truth of status) |
+| **W5-E (5A) Holder on real systems** | v2→v2 upgrades with terminals **and services**: normal, refused image, killed mid-exec, hung successor, many children; **a whole-app update through `relaunch`**; adoption; a TCC cold start.<br>**Owns:** `tests/holder-live/**`, `tests/linux-holder-smoke.py` | 1. Under constant output: same pids, no lost or repeated byte, no `SIGHUP`.<br>2. **Cold start:** with no holder running, the real launcher starts one, and a **new** child opening a protected folder is attributed to the holder, not Deckhand.app.<br>3. **App update:** the signed v2 app is swapped for the next build. The new window takes the secret from `successor.sock`, and every session and service keeps its pid. With the helper killed, sessions still survive, as after a core crash.<br>4. `linux-holder-smoke.py` passes on v2, with pidfd blocked by seccomp too | `BINS` · `python3 tests/holder-live/run.py --case NAME` · `python3 tests/linux-holder-smoke.py target/debug/deckhand-core-serve` | Frontier · 2 reviewers (failure paths; macOS trust) |
+| **W5-F (5A) Test tools without Odin** | `fake-app`, Quint bindings, the Rust runner path in `tests/scenes.py` (`--rust-core`, building the Rust core, holder, CLI and window without Odin), the scenes it owns in the parity file, and the smoke scripts nobody else owns. Teach the app-tab tests to take the fake app from `DECKHAND_FAKE_APP`; the path to `build/fake-app` is fixed in them today (`window/crates/deckhand-app-tab/tests/app_tab.rs:39-41`).<br>**Owns:** `crates/deckhand-fake-app/**`, `tests/fake-app/**`, `window/crates/deckhand-app-tab/tests/**`, `tests/formal/{quint,replay,traces}/**`, `tests/linux-core-smoke.py`, `tests/scripts/fake-*`, `tests/scenes.py` | 1. Building `deckhand-fake-app` (`cargo build -p deckhand-fake-app`) and running `window/crates/deckhand-app-tab` tests via `DECKHAND_FAKE_APP=target/debug/deckhand-fake-app` passes with no Odin `build/fake-app`, and the log shows its hash.<br>2. `linux-core-smoke.py` speaks v2 and passes on Linux.<br>3. `python3 -B tests/scenes.py --rust-core <NAME>` builds and runs cleanly against the Rust binaries | `BINS` · `cargo build -p deckhand-fake-app` · `cargo nextest run -p deckhand-fake-app` · `DECKHAND_FAKE_APP=$PWD/target/debug/deckhand-fake-app cargo test --manifest-path window/Cargo.toml -p deckhand-app-tab` · `python3 tests/linux-core-smoke.py target/debug/deckhand-core-serve` · `cd tests/formal && npm test` | Mid · 1 reviewer |
+| **W5-B (5B) Window** | v2 commands in every panel W2-I left; machines, viewers, pairing, import and cut-over screens; Settings → Permissions UI (presets, per-role & per-project capability toggles for Keel/app tabs, workspace, browser, peer, files, scope selector and standing approvals per [§3.13](#313-configurable-agent-policy--scope)); fallback model, context use and `Activity` on every agent row; the chat view for agents on a stdio channel; the "sessions need a restart" button; the Jobs page of #537; the *New app tab* list with each app's folder ([§3.15](#315-project-apps)); Plugins and Services pages, for remote machines too; `plugins.<id>.data` into each plugin's own context; the `(machine, plugin, hash)` stamp on `PluginAction`. **Replace the checks that read Odin source** with ones against `deckhand-protocol` and its generated schema. At `a6ec4bd1` they are in `window/src/protected.rs:2199`, `window/crates/deckhand-kit/src/actions.rs:366,386`, `window/defaults/lib/store.test.ts` and `window/defaults/tests/{jobs_atlas,modals,mods,settings,sidebar,work}.test.ts`; find the rest by search. `window/crates/deckhand-shell/src/codegen.rs:17` also embeds `schema/released-v1.json`. Port the scenes the parity file gives this lane.<br>**Owns:** `window/**` | 1. Every window action in the parity file reaches a v2 command.<br>2. Approvals stay in protected chrome.<br>3. One plugin's context can't read another's data.<br>4. A plugin UI can't choose or change its machine, id or hash, whatever it passes.<br>5. No check in `window/` reads an `.odin` file, and each replaced one still fails when an action, command, capability or view field is missing.<br>6. App-tab tests and scenes pass against the Rust `deckhand-fake-app` and Rust core.<br>7. A refusal's button opens the setting it names, and only the user can change it.<br>8. #537 works without leaving the page.<br>9. #635: with the core stalled, the render thread still draws.<br>10. No file in `window/` reads `schema/released-v1.json` or uses a v1 name, and the kit checks still pass | `BINS` · `cargo build -p deckhand-fake-app` · `DECKHAND_FAKE_APP=$PWD/target/debug/deckhand-fake-app cargo test --manifest-path window/Cargo.toml -p <crate touched>` · `cd window/defaults && bun test && bun run typecheck` · `node scripts/check-ui-kit.mjs` · `node scripts/check-native-kit.mjs` · `python3 -B tests/scenes.py --rust-core <NAME>` | Frontier · 2 reviewers (trust chrome; UX) |
+| **W5-G (5C) Plugin SDK and examples** | Port the five v1 examples from `examples/mods/` into `examples/plugins/`; add one with a reactive panel, a headless worker and a managed web server; write the plugin guide.<br>**Owns:** `examples/plugins/**`, `tests/plugins/**`, `docs/PLUGINS.md` | 1. Every example passes `tsc --noEmit` against the generated `deckhand.d.ts`.<br>2. End to end: propose, approve, live panel, window closed and reopened, service across a core restart, quarantine, revert.<br>3. The same plugin on a Linux machine shows on the Mac | `python3 tests/plugins/run.py --case NAME` | Mid · 1 reviewer |
+| **W5-H (5C) Agent evals** | [§6](#agent-evals): both parts: the required PR check without a model, and the real runs with their task set, a runner for each harness, metrics, baseline, margins, schedule and the generated support table. It first adds the eval exception to the "never start a real agent" rule in `AGENTS.md`, with the user's approval.<br>**Owns:** `tests/agent-evals/**`, `.github/workflows/agent-evals.yml`, `docs/HARNESS-SUPPORT.md`, that rule in `AGENTS.md` | 1. Against stand-ins, a planted failure in each measure fails the gate: a wrong result, a tool error, too many tokens or turns, a slow run.<br>2. The planted `bg_wait` mismatch fails before any task runs.<br>3. An agent that only *says* it finished a task fails it.<br>4. Repeated runs of one unchanged build stay within the margin.<br>5. The spending cap stops a run, and the user's own accounts, home and data dir are never touched.<br>6. All five harnesses have a result, and the support table is generated from it | `python3 tests/agent-evals/run.py --self-test` · `python3 tests/agent-evals/run.py --no-model` · `python3 tests/agent-evals/run.py --harness NAME --model local` (Pi and Codex) · one full real run, after the user agrees to its cost | Frontier · 2 cross-provider reviewers (are the tasks and measures fair; isolation, cost and secrets) |
+
+**Exit gate:** a copy of a real v1 data dir imports cleanly, every client works on it, and the example plugin passes end to end on macOS and Linux. The shared agent scenario of W5-D passes in all five stand-ins, and the [agent evals](#agent-evals) meet their gate with the real agents, with the support table committed. `linux-core-smoke.py`, `linux-holder-smoke.py` and the app-tab tests, all ported to v2, pass, which closes the rows Wave 4 left open.
+
+### Wave 6: Converge, delete Odin, ship
+*6A: W6-A and W6-B. 6B: W6-C. 6C: W6-D. 6D: W6-E.*
+
+| Lane | Goal and owned files | Prove first | Narrow filter | Model · review |
+|---|---|---|---|---|
+| **W6-A (6A) Parity close-out** | Close every open row, and everything half-built, fixing one module at a time.<br>**Owns:** the parity file; modules lent by the orchestrator | 1. `check-parity.py` has no open row.<br>2. No stub, placeholder or dead button is left in any screen or command ([finished means working](#finished-means-working)) | `python3 scripts/check-parity.py` | Frontier · 1 reviewer per fix |
+| **W6-B (6A) Soak and faults** | Long `World` runs, fuzzing, real networks between two machines, idle CPU, memory, start-up.<br>**Owns:** `crates/deckhand-sim/scenarios/**`, `crates/*/fuzz/**`, `tests/net/**` | 1. Seven clean nights.<br>2. Every fault reached.<br>3. Speed gates met (D7).<br>4. **#634 and #635 pass** on a copy of the user's real data size, with slow file opens injected | `cargo run -p deckhand-sim -- --suite nightly --seed N` · `cargo fuzz run <target> -- -max_total_time=N` for each target · `python3 tests/net/run.py --case NAME` (two machines) · `python3 tests/net/bench.py --against v1.json` (the numbers recorded at the GPUI release) | Frontier · 2 reviewers (liveness; performance) |
+| **W6-C (6B) Packaging** | Bundle, sign, Linux tarball with the plugin host and `copilot/`, **the signed macOS core archive**, the separate CLI build, CI matrix, palette generation, release scripts. `update-from-release.sh` builds the previous release's updater with Odin today, since a published one accepts no test server. It switches to the last-v1 test updater kept from the GPUI release, checked by hash.<br>**Owns:** `build.sh`, `scripts/**`, `tools/theme-sync.py`, `tests/scripts/{update,update-from-release,release-checks}.sh`, `tests/linux-release-check.sh`, `tests/scenes.{py,txt}`, `.github/**` | 1. **On a Mac without Odin,** the kept last-v1 app installs v2 through its own updater **over live v1 sessions**, in an account of its own, and the test follows it through the swap, the question, the import and the first start. `<data dir>/core/` is unchanged until consent, no v1 process is left after it, and *Go back* reopens v1 from its old bundle.<br>2. A v2 release updates to the next, with live sessions, and back.<br>3. No test hook in a release binary.<br>4. `check-minos.sh 14.0` passes on every Mach-O file.<br>5. `linux-release-check.sh` fails unless the tarball **and** the install hold an executable `deckhand-plugin-host` and `copilot/plugin.json`, and `deckhand do` succeeds with the installed files.<br>6. `release.sh` writes, signs and verifies `deckhand-core-<version>-macos-<arch>.tar.gz`, and one Mac updates another with it.<br>7. The CLI comes from `target/release-cli/`. A panic in a **release** core or holder is still caught.<br>8. The packaged core's `check` lists the six SQLite options.<br>9. CI still builds and tests the window on macOS, Linux and Windows, builds it once **with Chromium**, and every new check counts toward `ci-ok` | `tests/scripts/release-checks.sh target/release/update-sign` · `tests/scripts/update-from-release.sh ZIP VERSION` · `tests/linux-release-check.sh TARBALL X.Y.Z` | Frontier · 2 reviewers (signing; packaging) |
+| **W6-D (6C) Delete Odin** | **First, in a commit of its own, move what outlives `src/`** ([list](#what-moves-out-of-src)). Then remove `src/`, `examples/mods/`, the Odin tools, test programs, build steps, guards, toolchain pins and CI jobs; rewrite the docs, with the renamed-command table and the generated command reference. Add the zero-Odin gate below.<br>**Owns:** `src/**`, `examples/mods/**`, `tools/**`, `vendor/**`, `.gitmodules`, v1 `schema/**` and `tests/**`, `docs/**`, `README.md`, `THIRD_PARTY_NOTICES.md`, `AGENTS.md`, `CONTRIBUTING.md`, `scripts/check-no-odin.sh`, `native/**` (new), `crates/deckhand-plugin-host/{build.rs,src/sandbox,tests}/**`, `crates/deckhand-fake-app/build.rs`, `window/crates/deckhand-surfaces/{build.rs,native,src,tests}/**`, `window/crates/deckhand-browser/{build.rs,src}/**`, any other `window/**` line that names a path in the root `src/`, and Odin lines left in `build.sh`, `scripts/**`, `.github/**` | 1. The gate passes, and fails on each planted violation.<br>2. Every v1 test is covered or marked obsolete.<br>3. No v1 name outside `import_v1` and its fixtures.<br>4. After the move and again after the deletion, **both workspaces** build and pass from a clean checkout, the window with Chromium too | `scripts/check-no-odin.sh` · `python3 scripts/check-parity.py --tests` · `cargo build --workspace` · `cargo build --profile release-cli -p deckhand-cli` · `cargo nextest run --workspace` · `cargo build --manifest-path window/Cargo.toml --workspace` · `cargo build -p deckhand-fake-app` · `DECKHAND_FAKE_APP=$PWD/target/debug/deckhand-fake-app cargo test --manifest-path window/Cargo.toml -p 'deckhand*'` · `python3 -B tests/scenes.py --check-map` | Mid · 2 reviewers (lost coverage; build and CI) |
+| **W6-E (6D) Dogfood and release** | The user's Mac and their Linux desktop with real work, starting from a backup; then the full gate once: `./build.sh test`, `./build.sh scenes --all` (never `paid`), window, web, Pi, formal, and the agent evals with frontier models.<br>**Owns:** nothing | Import, resume, re-pair, a network change, sleep, and *Go back to the previous Deckhand* all work on real data, starting from v1's own updater with sessions running. **#537, #633 and #196 pass** by hand, on a real iPhone and a real Android phone | The full gate, once | User sign-off · 2 fresh reviewers |
+
+#### What moves out of `src/`
+W6-D moves these before it deletes anything, and updates every path that reads them:
+
+| From | To | Read by |
+|---|---|---|
+| `src/native/frames_macos.m` | `native/frames_macos.m` | `window/crates/deckhand-surfaces/build.rs:13-19`, the Rust fake app |
+| `src/native/{browser_act.js,browser_overlay.js,browser_read.js,cef_helper.c,cef_macos.m,cef_polish.inc,cef_polish_pure.h,cef_popup_slots.h}` | `native/browser/` | `window/crates/deckhand-browser/{build.rs,src/agent.rs,src/overlay.rs,src/cef.rs}`, `scripts/`, `tests/` |
+| `src/js_sandbox/{guard.c,prelude.js}` | `crates/deckhand-plugin-host/src/sandbox/` | `crates/deckhand-plugin-host/build.rs`; the window reads `prelude.js` in `window/crates/deckhand-shell/src/tests/conformance.rs:10` |
+| `src/js_sandbox/conformance_fixture.js` | `crates/deckhand-plugin-host/tests/fixtures/` | The plugin host's tests and the same window test, on line 11 |
+| Any other C, Objective-C or JavaScript file in `src/` that a kept build or test still reads | `native/` | Found by searching both workspaces, `web/`, `tests/` and `scripts/` for paths into the root `src/` |
+
+The checks that read `.odin` source are already gone (W5-B), so none has to move. W2-D already keeps its own copy of `core_macos.m`.
+
+**Wave 6C exit gate:** the zero-Odin gate passes, and **both** the root workspace and `window/` build and pass their tests without `src/`. A green root workspace alone proves nothing about the window, which has its own `Cargo.lock`.
+
+**Zero-Odin gate** (`scripts/check-no-odin.sh`, a required CI job from W6-D on). On a clean checkout with submodules it fails unless all of these hold:
+1. `find . -name '*.odin' -not -path './.git/*'` prints nothing. There is no exception for fixtures, examples or submodules.
+2. No Odin compiler call, flag or version pin (`odin build|test|run|check`, `ODIN_*`) remains in `build.sh`, `scripts/`, `tests/`, `tools/`, `.github/`, `devbox.*` or any `*.nix` file. Today the pins are `ODIN_VERSION` and `ODIN_SHA256*` in `.github/workflows/`, and `.github/actions/setup/action.yml` also names Odin.
+3. CI has no Odin install step, job or cache.
+4. The root `src/` folder is gone, and no tracked build, script, test or source file names a path in it. `window/src/` is a different folder and stays.
+
+The check looks for the toolchain, not the word: comments, history and highlighting of users' own Odin files are not violations.
+
+The full build and test run then passes on a machine with no Odin installed.
+
+**Release gate:** the zero-Odin gate passes, the parity file is closed, every [journey](#finished-means-working) works on the real app with nothing half-built left, imports proven on real data, `World` and soak clean, all five [named acceptance checks](#named-acceptance-checks) pass, the [agent evals](#agent-evals) show no regression in any first-class harness, web access checked from a phone, no speed measure worse than v1 without the user's agreement, and `python3 scripts/check-cef-pin.py` (W0-F) green **on the day of the release**.
+
+---
+
+## 8. Decisions
+
+### Resolved
+Signed off by the user: D1–D3 and D8 on 2026-12-21, the others on 2026-12-22. Their rule for the last eight: parity and more, no legacy, and nothing that holds the feature set back.
+
+| # | Decision | Resolution |
+|---:|---|---|
+| **D1** | **Live sessions at the v1→v2 cut** | **One prompt for the one-time switch: stop and switch, or cancel.** v2 can't adopt processes from the Odin holder, so running shells and unfinished agent turns end at the switch. Conversations resume by id. Cancelling goes back to the previous Deckhand ([§4.5](#45-cut-over)) |
+| **D2** | **Machines reachable only through SSH** | **Not supported: a machine needs Tailscale or an open port** for direct QUIC, or TLS over TCP. No SSH byte pump. Setups that work today only through a jump host lose live access until they add one ([§3.6](#36-machines-ssh-to-pair-quic-to-work)) |
+| **D3** | **Terminal size with several viewers** | **The viewer that last typed or focused sets the columns and rows.** Others scale or scroll |
+| **D4** | **How v2 reaches users** | **A pre-release first, then everyone.** The v1 updater ignores pre-releases (`src/core/update_core.odin:123`), so it is opt-in at no cost. The user picks the version number before Wave 6; the GPUI plan already calls itself 2.0 |
+| **D5** | **Pairings, agent access and approvals** | **Start fresh.** They are security state in v1's formats. The cost is one re-pair per phone and one approval per plugin and service, which the user accepted |
+| **D6** | **Undo of v1 changes after import** | **History and backups are kept, read-only.** Undo works for everything done in v2. Undoing old entries would bring the v1 ledger's rules into v2 |
+| **D7** | **Speed and size gates** | **Never slower than v1** at idle CPU, hook start-up and terminal speed, against the numbers recorded at the GPUI release. **Size may grow a little,** since Tokio, `axum`, QUIC and TLS add some: the orchestrator sets that gate from the first real release build at the end of Wave 2 |
+| **D8** | **What users call these: "mods" or "plugins"** | **`plugins` everywhere** (`plugin.toml`, `<data dir>/plugins/`, `plugin.store`, `plugins.<id>.data`, `PluginAction`, `deckhand-plugin-host`, `examples/plugins/`). `import_v1` copies v1 `<data dir>/mods/` once without modifying v1 files ([§3.10](#310-plugins), [§4.3](#43-state-imported-once)) |
+| **D9** | **Start at login on macOS** | **A plist in `~/Library/LaunchAgents`, off until the user turns it on.** `SMAppService` breaks on every update of a self-signed build (spike S1). This is the explicit approval that `mods-and-services.md` asks for, and it replaces the rule of never writing to that folder. Nothing else may write there |
+| **D10** | **Approving plugins and services, and reading their logs, on a paired machine** | **Yes, from this Mac's own window only,** which names the machine. A headless Linux machine has no window of its own. This replaces the user's decision of 2026-12-18 that logs are read only at the machine. Browsers, phones, agents, plugins and jobs stay refused ([§3.11](#311-managed-services)) |
+| **D11** | **Who runs subagents** | **Fork `pi-subagents`; don't build our own.** The fork keeps spawning, workflows, steering and worktrees, and fixes its own bugs. **The core owns the truth:** one `Activity` per agent in all five harnesses, one `wait`, one notice stream. The sidebar, notices, peer status and Atlas read only that ([§2.3](#23-forked-dependency-pi-subagents), [§3.14](#314-agent-surface)) |
+| **D12** | **Old tool names** | **They go in v2.** One generated name per idea (`tab`, `id`, `text`) from `deckhand-protocol`. A small fixed set of known aliases is accepted from agents, at the edge only ([§3.14](#314-agent-surface)) |
+| **D13** | **A quota runs out** | **Switch only to a fallback model the user configured; otherwise park until the reset** ([§3.14](#314-agent-surface)) |
+| **D14** | **How agents use Deckhand** | **One typed API** in `deckhand-protocol` generates the CLI, tool schemas, skills, docs and types. **The `deckhand` CLI comes first** in every harness, with a small native tool set (nine now, 12 at most) where a structured call wins. **Pi, Claude Code, Codex, Antigravity and Copilot each get a dedicated adapter**; `AcpHarness` is a lower-priority fallback for the rest. **Real-agent evals gate merges** and write the support table (narrowed to releases by D17). `deckhand_script` comes later ([§3.14](#314-agent-surface), [§6](#agent-evals)) |
+| **D15** | **How a sandboxed Codex reaches the CLI** | **Through `deckhand_read` and `deckhand_run`,** the two native tools that agents without a shell get, under the same rules ([§3.14 C](#314-agent-surface)). Its sandbox can't reach Deckhand's socket today (`docs/CODEX.md` §7). That makes 11 tools, within the 12. If W4-B's first step shows that Codex can allow just that one socket, the two tools go again. The user's sandbox is never turned off |
+| **D16** | **Terminal tabs beside a native channel** (Codex, Antigravity) | **Both.** The terminal tab stays, attached to the native channel where the agent allows it, and the chat view is offered too. Dropping the terminal would take away something people use today |
+| **D17** | **What a failed real-agent eval stops** | **A failure stops a release, not a PR.** PRs are stopped by the exact checks that need no model. This narrows "evals gate merges" in D14, because at least three of the five harnesses probably can't run a cheap local model and a model's random slips would fail good PRs. **Still open until Wave 5:** where they run, with which accounts, and the monthly cap. Recommended: a Mac of the user's with separate accounts, because app tabs need a Mac with a screen ([§6](#agent-evals)) |
+| **D18** | **How apps are listed and opened** | **Keep `.deckhand/apps.json`, for permanent apps only.** The lookup includes parent folders up to the outermost project. Agents open one-off programs directly, unless their shell is confined ([§3.15](#315-project-apps)) |
+| **D19** | **May Atlas save a job that runs a script or has `access: full` without asking?** | **It asks, except on `Free`.** Today it doesn't ask on `Balanced` either (`src/core/safety_dial.odin`, `confirm_default_for`). Such a job later runs outside the limits of the agent that wrote it ([§3.13](#313-configurable-agent-policy--scope)) |
+
+### Open
+**Nothing blocks the build.** Four things still need the user when their time comes:
+- **Wave 1:** a yes to the image route of #633, which is a new way to read files.
+- **Wave 4 and Wave 5:** a yes before real agents are started for U9 and the evals, and for the evals which accounts and what monthly cap (D17).
+- **Wave 6:** the version number, and the usual go-ahead for merges and releases.
+- **At any time:** a feature that would get lost without this plan saying so.
+
+**Already decided, not open:** CEF stays the embedded browser (user, 2026-12-22; Helium was looked at and won't be embedded), the crate layout, synchronous core, Tokio in the edge only, SSH for pairing only, separate holder and core binaries, patched QuickJS-NG, the user's own `git`, `ssh` and `curl`, and sandbox seams without sandboxes ([§3.12](#312-sandbox-seams-issue-625-readiness)).
+
+**Only an idea, not approved and not part of v2's gate:** once the window has shipped, blocking ads and trackers in CEF's request handler.
+
+---
+
+## 9. Try First & Risks
+
+### Try first
+These are the parts nobody has proven yet. Each belongs to something v2 must have, so a "no" changes *how* it is done, never *whether*. **Each is the first step of the lane that builds it,** on that lane's branch, with one recorded command per answer.
+
+| # | Lane | Question | Test | If it fails |
+|---|---|---|---|---|
+| U1 | W1-D | **Size.** What do the grammars, SQLite, Ghostty, Tokio, `axum`, `quinn` and `rustls` each add? | Stripped release stub, measured one part at a time on both systems. Raw numbers from 2026-12-22 are in the `rust-spike-u1` worktree | Size-optimise the grammar crate or load grammars on demand (D7) |
+| U2 | W2-A | **Core shape.** Do `turn`, a nested wait for the window and stale results read well and replay exactly? | Done | **Answered:** the nested wait is dropped, one crate is kept for now ([result](#already-answered)) |
+| U10 | W1-B | **Crashes in the middle of something.** Does [§3.4](#34-holder-v2)'s rule for stdio agents hold, and can a client learn what became of a command that can't be repeated? | The prototype on `rust/spike-u10` (`6ba603d1`): finish its last full run with the corrected checker, have it reviewed, then fix the wire. Don't use the numbers in its report before that | Keep whole messages in the holder instead of bytes, or show an interrupted turn as `unknown` and let the user continue it |
+| U4 | W2-B | **Holder on macOS.** Do in-place upgrade and TCC attribution both work from Rust, from a **cold start** too? Do existing privacy grants carry over? | Minimal holder signed as `dev.deckhand.core`, started by the real launchd path | **Stop** and redesign before the rest of W2-B |
+| U6 | W2-E | **`__pty` trampoline:** job control, `Ctrl-C`, resize and `ps` output | Interactive shell on both systems | Give unkept terminals a private holder |
+| U7 | W3-D | **Index rebuild.** v1's index is 488 MB on the user's Mac. How long does a new one take, and is it usable meanwhile? | Made-up transcripts of that size, newest first. W6-E repeats it on real data | Longer background build with recent sessions first |
+| U5 | W3-E | **Edge bridge.** Do the queues and wake fds keep up, and does the HTTP guard hold at 8 KiB and 4 KiB? axum fixes its message size at upgrade, so can the first WebSocket message be held to 16 KiB? | Flood a relay while timing the window's commands; send boundary-sized requests | Drive `tokio-tungstenite` directly for `/ws` |
+| U9 | W4-B | **Agent channels.** Can Codex's terminal interface attach to an app-server that Deckhand starts for one tab, with its hooks and MCP servers still working? Can `agy`'s terminal and ACP share a conversation? Can a command in Codex's sandbox reach one named socket? Which of the five run unattended, and with a local model? Do the nine tools fit beside a user's own in Antigravity? Do Claude Code, Codex, Copilot and Antigravity show the model an image that an MCP tool returns? | The five real agents, run by hand with the user's agreement, in throwaway profiles. May run any time earlier, and W5-H uses the answers | Keep v1's hooks for that harness and declare what is missing (D15, D16); gate it on scheduled runs only (D17); return a screenshot's path where images don't show |
+| U8 | W4-F | **Login agent and services without a terminal.** Does the agent start the core after a real logout, a reboot and an update? Is a service reliably found and stopped after its holder is killed? | Real Mac with a self-signed build; a service that daemonises, one that ignores `SIGHUP` | Ship `start = deckhand` only; give services a terminal again, as v1 does |
+| U3 | W4-G | **QUIC on real networks.** Pinned raw public keys with quinn; Wi-Fi to Ethernet to Tailscale; sleep; UDP blocked. Does macOS's Local Network permission or firewall prompt for a launchd-started core? | Two real machines, one terminal flooding while another echoes keys | Self-signed certificates with the same pinning; a guided permission step in pairing |
+
+### Already answered
+
+**U2 Core shape** (2026-12-22, `rust/spike-u2` at `b23b4ee7`, reviewed by another provider's model)
+- **Decision:** `turn`, pending requests, slots with generations and one pipeline stay. The nested wait for the window (`ask`, `now` commands, the 250 ms budget) is dropped. It worked, but needed six rules this plan didn't have and about 150 of the engine's 714 lines, and no command needs it.
+- **Measured:** 10,000 seeds, each run twice, replay byte for byte with it and without it. All 12 planted bugs were caught with it on. A reference kept across a wait doesn't compile; an index does.
+- **What the prototype does *not* prove:** that the replacements keep today's behaviour. Its run without waits started every shell at 80×24, could report a save that left out unsent text, and had no owner for a program whose tab closed first. Its checks also missed a client left one view behind and every pending answer thrown away. §3.2 and §3.3 now say what must hold, and W2-A, W2-E, W2-F and W2-I have to show it.
+- **One crate, for now.** After an edit to one domain, `cargo check` took 8.6 CPU seconds for 100,000 lines and 13.4 for 170,000: in proportion, not worse. This is generated code on a busy Mac. Two sizes, no split version timed, so W2-A times both layouts on real code before Wave 3 starts.
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| **One big release** hides problems until late | Real clients attach at the Wave 2 gate; every wave ends in something usable; pre-release first (D4) |
+| **A feature nobody listed** | The parity list is built from source, scenes and docs, and checked by script |
+| **A data file nobody listed** | The store check, plus an importer that never touches v1's files |
+| **v1's updater, supervisor or service manager acts during the switch** | Nothing installed before consent, separate names, exclusive locks on both v1 files, a fixed stop order with a second look (§4.5), and a test with the real v1 release (W6-C) |
+| **Odin moves on during the build** | Fixes only from Wave 3; each change adds a parity row |
+| **A subtle behaviour change slips through** | [§5.1](#51-how-parity-is-enforced): tests of kept features are tried on v1 first, a reviewer looks only for what is missing, and only the user approves an unplanned loss. Then dogfooding on real data |
+| **More network code is exposed** | Off by default, lazy, pinned keys, fuzzed parsers, a security reviewer on W3-E and W4-G |
+| **Plugins are a way into the core** | One verb, one capability check, isolated contexts, and a sweep over every command (W4-I) with a security reviewer |
+| **Whole-package approval annoys authors**, who re-approve on every edit | Personal panels in `ui/` stay live. The safety dial's rules for low-risk plugins are unchanged |
+| **Several viewers at once is new behaviour** | Per-viewer state from W2-A on, tested in `World`; D3 is resolved |
+| **Users' scripts and notes use old command names** | Import report and a rename table in the docs |
+| **Shared crates resolve differently in the two lockfiles** | CI builds and tests the shared crates from both workspaces |
+| **Going back to v1 and forward again** leaves two histories | The switch record, no merging, nothing scheduled before the user chooses, and the other store kept (§4.4) |
+| **Deckhand can't limit a subagent that lives inside its parent** (Claude Code, Codex, Copilot) | It says so and refuses to start one as narrower. Pi's narrower ones get a process of their own ([§3.14](#314-agent-surface)) |
+| **The fork drifts from upstream** | Upstream first, a listed and marked patch set, one fork-only interface, and a check on the pin (W4-J) |
+| **A silent or wrong reporter makes `Activity` wrong** | A lost reporter gives `Unknown`, never *idle*. States are computed from facts, and all five harnesses run one shared scenario |
+| **CLI-first puts a token in agents' shells.** v1 takes Pi's tokens out of the environment on purpose (`integrations/pi/lib/protocol.ts:27-53`), so any program Pi runs could now act as that agent | One token per agent process, never wider than its parent's, good only inside that process and only while it lives; the trust root stays out of reach; a token never in argv, output or logs. Claude Code tabs work this way today |
+| **Agents don't find a CLI command they had as a tool** | The generated skill, `help` with examples, next steps on every error, and evals that measure it. A command that agents keep missing can join the native set, up to 12 |
+| **A harness changes its native channel** | A version floor per adapter, declared capabilities, and scheduled evals that notice first |
+| **Evals are noisy or costly** | PRs are gated by exact checks without a model; real runs are weekly, with a measured margin and a spending cap |
+| **Scripts parse the CLI's JSON**, which is no longer the default | `--json`, the rename table, and the import report |
+| **Agents and users' own skills know the old tool names** | Argument aliases at the edge, the rename table, and the import report |
+| **The embedded Chromium gets old again** while agents open any site with it | W0-F's weekly check, and the release gate |
+| **Very new crate versions** | Re-check advisories and changelogs at W0-A |
+
+### Limits of this plan
+- The global and thread counts, §5's line counts and most crate caveats come from the earlier audit of `main` `3527d752`. File and line totals, command counts, data paths, view selectors, window requests and the lines cited for findings of the last review were re-checked at `main` `71a1879f` and `feat/gpui-window` `a6ec4bd1`. The window branch is still moving.
+- Data paths were checked in source and against one real macOS install. That install has no `docks/`, `mods/`, `services/` or `recovery/` folder, so those rows rest on source alone.
+- Library behaviour in §3.5 and §3.6 comes from their documentation, not from running them. The SQLite flags and features in §2.2 were built and queried once, on macOS only.
+- The switch in §4.5 was worked out from v1's source. It hasn't been run against a live v1 holder. The stop order was corrected after a review showed that the earlier one could erase sessions.
+- The counts in §3.14 and §3.12 come from the 2026-12-22 audit of transcripts on one Mac. `desk_state` and `app_*` figures rest on a few sessions, and Copilot and native Codex use of Deckhand's tools was barely seen, so those two harnesses are the least proven.
+- Stall evidence from CPU and output is a new rule. A quiet network wait uses neither, so it can still raise one signal. The fork has a first version with tests, but no threshold has been tried on recorded runs.
+- The native channels in §3.14 E come from the agents' documentation and v1's code. Only Pi's use of `agy acp` and v1's quota reads from Codex's app-server run today. The limits of 12 tools and 16 KB are proposals, and no eval has been run.
+- The fork's patches pass its own tests (one unit test also fails on untouched upstream). It hasn't been installed in a live Pi yet.
+- The sandbox seams come from research for #625. No sandbox driver has been tried against them.
+- The multi-viewer, resume, package-copy, `plugin.store` and remote-plugin designs are new. v1 has nothing equivalent to copy.

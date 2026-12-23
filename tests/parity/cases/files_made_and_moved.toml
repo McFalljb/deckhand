@@ -1,0 +1,43 @@
+title = "Make, move and copy files in a project, and never over one that is there"
+domain = "Projects, files, git"
+
+[[step]]
+write = { "$project/a.txt" = "a\n", "$project/b.txt" = "b\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "make a folder"
+with = { path = "$project/src" }
+files."$project/src" = { entries = [] }
+
+[[step]]
+do = "move"
+with = { from = "$project/a.txt", to = "$project/src/a.txt" }
+files."$project/a.txt" = { exists = false }
+files."$project/src/a.txt" = { text = "a\n" }
+
+[[step]]
+do = "copy"
+with = { from = "$project/src", to = "$project/copy" }
+files."$project/copy/a.txt" = { text = "a\n" }
+
+[[step]]
+do = "move"
+with = { from = "$project/src/a.txt", to = "$project/b.txt" }
+refused = "something is there already"
+same = ["$project"]
+
+[v1.do."make a folder"]
+command = { type = "create_dir", path = "$path" }
+
+[v1.do.move]
+command = { type = "rename_path", from = "$from", to = "$to" }
+
+[v1.do.copy]
+command = { type = "fs_copy", from = "$from", to = "$to" }
+
+[v1.refusals]
+"something is there already" = "exists|already"

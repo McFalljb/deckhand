@@ -1,0 +1,39 @@
+title = "Stage one of two changes in a file"
+domain = "Projects, files, git"
+
+[[step]]
+write = { "$project/a.txt" = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n" }
+
+[[step]]
+run = ["sh", "-c", "git init -qb main && git add . && git commit -qm start"]
+
+[[step]]
+write = { "$project/a.txt" = "first\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nlast\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "look at the changes"
+see = { "still reading the changes" = false }
+
+[[step]]
+do = "stage a hunk"
+with = { file = "a.txt", hunk = "@@ -9,4 +9,4 @@" }
+
+[[step]]
+run = ["git", "show", ":a.txt"]
+see = { "what it printed" = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nlast\n" }
+files."$project/a.txt" = { text = "first\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nlast\n" }
+
+[v1.do."stage a hunk"]
+command = { type = "changes_stage_hunk", tab_id = "$changes", path = "$file", hunk = "$hunk" }
+
+[v1.see."still reading the changes"]
+ask = { type = "changes_list", tab_id = "$changes" }
+path = "loading"

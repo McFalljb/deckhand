@@ -1,0 +1,28 @@
+title = "Stop Deckhand and start it again: the project, the session and its agent are back"
+domain = "Persistence; sessions"
+
+[[step]]
+do = "open a project"
+with = { folder = "$project" }
+
+[[step]]
+do = "start an agent"
+agent = "anna"
+
+[[step]]
+do = "write to the agent"
+with = { conversation = "$anna", text = "before the restart" }
+files."$agents/anna/heard" = { text = "before the restart\n" }
+
+[[step]]
+core = "stop"
+
+[[step]]
+core = "start"
+see = { "project folders" = { has = "$project" }, "open conversations" = { has = "$anna" } }
+
+# the same agent, still running: it heard both
+[[step]]
+do = "write to the agent"
+with = { conversation = "$anna", text = "after the restart" }
+files."$agents/anna/heard" = { text = "before the restart\nafter the restart\n" }

@@ -48,7 +48,7 @@ Setup_State :: struct {
 
 // What the core tells the first-run sheet.
 Setup_Sheet_Op :: enum u8 {
-	Begin, // it opens: back to step 1, the folder found again
+	Begin, // it opens: path is the main folder to offer ("" = one is set), text how it was found
 	Clear_Error, // what held it no longer does
 	Detect_Again, // found again unless they chose (no longer sent; kept for the numbering)
 	Failed, // Done's Set_Home_Dir failed: why
@@ -86,7 +86,7 @@ Window_Op :: enum u8 {
 	Commit_Message_Clear, // a commit made: the message field empties
 	Watch_Folder, // watch this project folder (path) too
 	Watch_Sync, // the set of folders to watch changed
-	Setup_Sheet, // the first-run sheet: setup (and text: why)
+	Setup_Sheet, // the first-run sheet: setup (and text: why; path: the folder offered)
 	Job_Sheet, // the job_sheet command (job_sheet, caller); reply: result, changed
 	Job_Sheet_Saved, // Job_Save's answer (path, message: its error); reply: ok (the sheet closed)
 	Job_Sheet_Holds_Quit, // a quit: reply ok when the sheet has changes (it asks to discard them; the quit stops)
@@ -253,7 +253,7 @@ window_changes_rewind :: proc(tab_id: u64) {if !window_link_hub() do ask({op = .
 window_commit_message_clear :: proc() {ask({op = .Commit_Message_Clear})}
 window_watch_folder :: proc(folder: string) {ask({op = .Watch_Folder, path = folder})}
 window_watch_sync :: proc() {ask({op = .Watch_Sync})}
-window_setup_sheet :: proc(op: Setup_Sheet_Op, why := "") {ask({op = .Setup_Sheet, setup = op, text = why})}
+window_setup_sheet :: proc(op: Setup_Sheet_Op, why := "", folder := "") {ask({op = .Setup_Sheet, setup = op, text = why, path = folder})}
 
 // The grid a new terminal gets from its tab's pane, before its child starts (no window, or no
 // pane yet: it keeps its own).

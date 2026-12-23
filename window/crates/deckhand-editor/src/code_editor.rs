@@ -803,14 +803,15 @@ impl CodeEditorView {
         });
         h_flex()
             .flex_1()
-            .min_w_0()
+            .min_w_32() // kit-lint-allow: no-raw-size (room for a few letters of the name, however many tools there are)
+            .overflow_hidden()
             .gap_1()
             .text_color(muted)
             .child(arrow("editor-back", IconName::ArrowLeft, "Go back (⌃−)", "go_back", self.travels.0))
             .child(arrow("editor-forward", IconName::ArrowRight, "Go forward (⌃⇧−)", "go_forward", self.travels.1))
-            // (the folder gives way first, the name never)
+            // (the folder gives way first, then the name is cut short)
             .when_some(folder, |title, folder| title.child(folder).child(next()))
-            .child(crumb(1, name.to_owned().into(), "Open another file", "open_file").flex_none().text_color(ink))
+            .child(crumb(1, name.to_owned().into(), "Open another file", "open_file").min_w_0().truncate().text_color(ink))
             .when(dirty, |title| title.child(div().id("unsaved").flex_none().text_color(cx.theme().warning).role(gpui_kit::Role::Image).aria_label("Unsaved changes").child("●")))
             .children(inside)
     }
@@ -898,7 +899,7 @@ impl CodeEditorView {
         Some(
             bar(cx)
                 .bg(cx.theme().muted)
-                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(div().flex_1().min_w_0().truncate().child(deckhand_kit::read(text)))
                 .when(conflict, |bar| bar.child(ask("compare", "Compare", |s| s.compare("disk"))).child(ask("reload", "Reload", |s| s.reload())).child(ask("keep", "Keep Mine", |s| s.keep_mine()))),
         )
     }

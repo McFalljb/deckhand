@@ -12,7 +12,7 @@ use gpui_kit::{
 use crate::{
     area::header_bar,
     overlay::{CONTEXT, CommitOutcome, DismissOverlay, EscapeOutcome, OverlayId, Overlays},
-    primitives::{Button, ButtonVariant, ControlSize, IconButton, ScrollArea},
+    primitives::{Button, ButtonVariant, ControlSize, IconButton, ScrollArea, read},
     theme::KitThemeExt as _,
 };
 
@@ -135,8 +135,8 @@ fn confirm_card(title: SharedString, message: SharedString, cancel: Button, conf
         .rounded(cx.kit().radius_lg())
         .p(px(s.lg))
         .gap(px(s.sm))
-        .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_color(p.text.secondary.hsla()).child(message))
+        .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(read(title)))
+        .child(div().text_color(p.text.secondary.hsla()).child(read(message)))
         .child(h_flex().justify_end().gap(px(s.sm)).pt(px(s.md)).child(cancel).child(confirm))
 }
 
@@ -331,8 +331,8 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                         .flex_1()
                         .min_w_0()
                         .gap(px(s.xxs))
-                        .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
-                        .when_some(self.description, |this, text| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(text))),
+                        .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(read(self.title.clone())))
+                        .when_some(self.description, |this, text| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(read(text)))),
                 )
                 .child(IconButton::new("form-close", IconName::Close, "Close").disabled(self.held).on_click(leave()));
             let body = v_flex().w_full().gap(px(s.lg)).p(px(s.lg)).children(self.body);

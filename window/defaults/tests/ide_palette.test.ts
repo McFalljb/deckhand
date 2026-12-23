@@ -3029,6 +3029,61 @@ describe("the overlays", () => {
     expect(opened()).toEqual(["palette_open"]);
   });
 
+  test("one closed and asked for again before it is drawn opens again", async () => {
+    const at = (focus_widget: string, focus_target = "") => show({ navigation: { focus_widget, focus_target } });
+    await open();
+    for (const target of ["new_session", "new_chat"]) {
+      at("");
+      at("picker", target);
+      await settle();
+      expect([target, opened()]).toEqual([target, ["new_menu_open"]]);
+      layer("new_menu_open").shown = false; // Escape
+      await settle();
+      expect([opened(), sent.at(-1)]).toEqual([[], { type: "set_focus", widget: "" }]);
+    }
+    at("");
+    at("palette");
+    at(""); // and one that is over before it is drawn does not
+    await settle();
+    expect(opened()).toEqual([]);
+  });
+
+  test("one that opened before the core knew takes its focus back, however early it closes", async () => {
+    const at = (focus_widget: string, focus_target = "") => show({ navigation: { focus_widget, focus_target } });
+    for (const [name, target] of [["palette_open", ""], ["quick_open", "open_file"]]) {
+      await open();
+      at("");
+      sent.length = 0;
+      setUi({ [name]: true, [`${name}_pending`]: true });
+      await settle();
+      expect([opened(), sent]).toEqual([[name], []]);
+      let answer: any;
+      answers.set_focus = () => new Promise((done) => (answer = done));
+      layer(name).shown = false; // Escape, before the core said anything
+      await settle();
+      expect([opened(), sent]).toEqual([[], [{ type: "set_focus", widget: "" }]]);
+      at("palette", target); // it says what was asked first
+      await settle();
+      expect(opened()).toEqual([]);
+      at("");
+      answer({ ok: true });
+      delete answers.set_focus;
+      await settle();
+      expect([opened(), name in ui(), `${name}_pending` in ui()]).toEqual([[], false, false]);
+      at("palette", target); // and later it opens as ever
+      await settle();
+      expect(opened()).toEqual([name]);
+    }
+  });
+
+  test("a file the core opens shows the Explorer beside it, which leaves the keyboard to the file", async () => {
+    await open({}, { ...VIEWS, desk: { ...VIEWS.desk, left_tab: "sessions" } });
+    show({ desk: { ...VIEWS.desk, left_tab: "files" } });
+    await settle();
+    expect(ui()).toMatchObject({ ide_open: true, ide_tab: "explorer" });
+    expect("explorer_ask" in ui()).toBe(false);
+  });
+
   test("the palette has every section, real actions and the shortcuts of keys.json", async () => {
     await open({ palette_open: true });
     const items = layer("palette_open").items;

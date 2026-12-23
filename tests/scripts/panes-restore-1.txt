@@ -17,10 +17,11 @@ key d cmd shift
 waitstate 5000 open_sessions.0.panes.# 3
 key t cmd
 waitstate 5000 open_sessions.0.panes.2.tabs.# 2
+hovernode strip-tab-$tab
 key 1 cmd
 assert_state open_sessions.0.panes.2.active_tab $tab
 divider pane 0 -120
-waitstate 3000 open_sessions.0.layout.ratio 0.359
+waitstate 3000 open_sessions.0.layout.ratio 0.353
 key up cmd ctrl
 assert_state open_sessions.0.focused_pane $pane1
 wait 300

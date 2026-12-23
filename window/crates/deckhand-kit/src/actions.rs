@@ -187,6 +187,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("notifications", "Notifications", C::Notifications, "", "set_focus", "Notifications settings"),
     a("settings", "Settings…", C::Settings, "cmd-,", "set_focus", "The Settings page"),
     a("shortcuts", "Keyboard shortcuts", C::View, "cmd-/", "set_focus", "The window"),
+    a("show_projects", "Projects", C::View, "", "set_focus", "Projects, sessions and chats"),
+    a("show_chats", "Chats", C::View, "", "set_focus", "Projects, sessions and chats"),
     a("usage_page", "Usage", C::View, "", "set_focus", "Usage"),
     a("add_project", "Add project…", C::Projects, "", "set_focus", "Projects, sessions and chats"),
     a("rename_project", "Rename project", C::Projects, "", "set_focus", "Projects, sessions and chats"),

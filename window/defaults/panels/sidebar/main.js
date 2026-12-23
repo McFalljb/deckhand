@@ -2,7 +2,7 @@
 // filter, and the other pages below them. Shut it is a rail of icons. The lists are made in model.js, what
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { Area, Badge, BrandMark, Button, CommandPalette, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
@@ -226,6 +226,11 @@ export default class Sidebar extends View {
     this.info.open(cx, file);
   }
 
+  /** A row whose menu opens on a right click too, wherever it is pressed. */
+  withMenu(row, entries) {
+    return div().w_full().child(row).on_mouse_down("right", (_, cx) => this.openMenu(cx, entries()));
+  }
+
   /** The `⋯` of a row. */
   more(key, title, entries) {
     return IconButton.new(`more-${key}`, "ellipsis", `Actions for ${title}`).size("sm").on_click(inner((cx) => this.openMenu(cx, entries())));
@@ -375,7 +380,7 @@ export default class Sidebar extends View {
       .when(s.comments > 0, (line) => line.child(Badge.new(count(s.comments, "comment")).tone("accent")))
       .when(!!s.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .children(buttons);
-    return Row.new()
+    const row = Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(`${title}, ${runs}, ${word}`)
@@ -383,12 +388,14 @@ export default class Sidebar extends View {
       .on_click(() => this.focusSession(s))
       .child(Icon.new(icon).ink(online ? ink : "muted"))
       .child(Stack.new().flex_1().min_w_0().child(first).when(!this.dense, (lines) => lines.child(second)));
+    return this.withMenu(row, menu);
   }
 
   savedRow(at, s) {
     const [key, place, title] = [`saved-${s.id}`, at.places.get(s.project_id), titleOf(s)];
     const [icon, runs] = harness(s);
-    return Row.new()
+    const menu = () => savedMenu(this, at, s);
+    const row = Row.new()
       .spacing("sm")
       .inset("sm", "xs")
       .label(`Resume ${title}, ${runs}`)
@@ -398,7 +405,8 @@ export default class Sidebar extends View {
       .child(Text.new(title).ink("secondary").flex_1())
       .when(!!s.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .child(quiet(s.gone ? "Missing" : [place?.name, ago(s.updated_ts)].filter(Boolean).join(" · ")).max_w("45%").flex_none())
-      .child(this.more(key, title, () => savedMenu(this, at, s)));
+      .child(this.more(key, title, menu));
+    return this.withMenu(row, menu);
   }
 
   resume(s) {
@@ -409,10 +417,11 @@ export default class Sidebar extends View {
   section(at, /** @type {import("./model.js").Group} */ group, under = []) {
     const { key, title, rows, project } = group;
     const folded = this.folded.has(key);
-    const actions = project ? [this.more(`group-${key}`, title, () => projectMenu(this, at, project, title))] : [];
+    const menu = () => projectMenu(this, at, project, title);
+    const heading = this.heading(key, title, rows.length, ...(project ? [this.more(`group-${key}`, title, menu)] : []));
     return Stack.new()
       .spacing("xxs")
-      .child(this.heading(key, title, rows.length, ...actions))
+      .child(project ? this.withMenu(heading, menu) : heading)
       .children(rows.filter((s) => !folded || at.waits(s)).map((s) => this.sessionRow(at, s, [...under, title])));
   }
 
@@ -540,6 +549,7 @@ export default class Sidebar extends View {
     const ink = online || tone === "neutral" ? "muted" : tone;
     // in a narrow column the name has the room: the icon and the line below still say how it is
     const state = Row.new().flex_1().min_w_0().justify("end").child(quiet(label).ink(ink).min_w_0());
+    const menu = () => machineMenu(this, at, machine);
     const line = Row.new()
       .spacing("xs")
       .inset("sm", "xs")
@@ -551,9 +561,9 @@ export default class Sidebar extends View {
       .when(n > 0, (row) => row.child(quiet(String(n)).flex_none()))
       .child(no > 0 && !online ? Tooltip.new([label, why].filter(Boolean).join(": ")).child(state).flex_1().min_w_0() : state)
       .when(!!request, (row) => row.child(IconButton.new(`act-${key}`, machineIcon(machine), `${name}: ${machine.action}`).size("sm").disabled(!at.may(request.type)).on_click(inner(() => void send(request)))))
-      .when(no > 0, (row) => row.child(this.more(key, name, () => machineMenu(this, at, machine))));
+      .when(no > 0, (row) => row.child(this.more(key, name, menu)));
     const inside = folded ? parts.flatMap(({ waiting }) => waiting.map((s) => this.sessionRow(at, s, [name]))) : [...this.machineNote(at, machine, why, parts.length > 0), ...parts.map(({ draw }) => draw([name]))];
-    return Stack.new().spacing("xxs").child(line).when(inside.length > 0, (part) => part.child(nest(...inside)));
+    return Stack.new().spacing("xxs").child(no > 0 ? this.withMenu(line, menu) : line).when(inside.length > 0, (part) => part.child(nest(...inside)));
   }
 
   /** What there is to say of a machine, and that nothing is open there: a line each. */
@@ -582,6 +592,7 @@ export default class Sidebar extends View {
     const { project, dock, name, sessions, needs } = row;
     const key = `project-${project.id}`;
     const [checkouts, open, selected] = [this.checkoutsOf(project), !alone && this.expanded.has(project.id), project.id === this.workspaces.value.selected];
+    const menu = () => projectMenu(this, at, project, name);
     const own = checkouts.find((one) => one.path === project.cwd);
     const about = own ? [branchOf(own), ...gitNotes(own)] : [project.cwd ?? project.label];
     const first = Row.new()
@@ -597,8 +608,8 @@ export default class Sidebar extends View {
       .when(!!project.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .when(!!dock, (line) => line.child(IconButton.new(`dock-${key}`, "dry-dock", "Open the Dry Docks").size("sm").on_click(inner(() => setUi({ dry_dock_open: true })))))
       .child(IconButton.new(`new-${key}`, "plus", `New session in ${name}`).size("sm").disabled(!at.reachable(project)).on_click(inner(() => void startIn(project))))
-      .child(this.more(key, name, () => projectMenu(this, at, project, name)));
-    const line = Row.new()
+      .child(this.more(key, name, menu));
+    const shown = Row.new()
       .spacing("xs")
       .inset("xs", "xs")
       .label(name)
@@ -607,6 +618,7 @@ export default class Sidebar extends View {
       .when(!alone, (line) => line.child(IconButton.new(`expand-${key}`, open ? "chevron-down" : "chevron-right", open ? "Fold" : "Show sessions and checkouts").size("sm").on_click(inner((cx) => this.expand(cx, project)))))
       .child(dock ? dockIcon() : Icon.new("folder").ink(selected ? "accent" : "secondary"))
       .child(Stack.new().flex_1().min_w_0().child(first).child(second));
+    const line = this.withMenu(shown, menu);
     if (!open) return line;
     const saved = savedSessions(at.history.filter((s) => s.project_id === project.id), { places: at.places, query: "", pinned: false, hidden: at.hidden }).slice(0, FEW);
     const under = [
@@ -649,7 +661,8 @@ export default class Sidebar extends View {
     if (folders.length === 0) return [];
     const rows = folders.map((folder) => {
       const { id, label, path, missing } = folder;
-      return Row.new()
+      const menu = () => folderMenu(this, at, folder);
+      const row = Row.new()
         .spacing("sm")
         .inset("sm", "xs")
         .label(`Open ${label} in the IDE`)
@@ -658,7 +671,8 @@ export default class Sidebar extends View {
         .child(Icon.new("folder-open").ink("muted"))
         .child(Text.new(label).flex_none())
         .child(quiet(missing ? "Missing" : path).flex_1())
-        .child(this.more(`folder-${id}`, label, () => folderMenu(this, at, folder)));
+        .child(this.more(`folder-${id}`, label, menu));
+      return this.withMenu(row, menu);
     });
     return [Stack.new().spacing("xxs").child(this.heading("folders", "Folders", folders.length)).children(this.folded.has("folders") ? [] : rows)];
   }
@@ -920,8 +934,8 @@ export default class Sidebar extends View {
       .flex_none()
       .inset("xs")
       .child(Area.new("dock").child(item("dry-dock", "accent", "Dry Docks", docks, () => setUi({ dry_dock_open: true }))))
-      .child(item("folder", "accent", "Projects", projects, () => setUi({ projects_open: true })))
-      .child(item("inbox", "link", "Chats", chats, () => setUi({ chats_open: true })))
+      .child(item("folder", "accent", "Projects", projects, () => run("show_projects")))
+      .child(item("inbox", "link", "Chats", chats, () => run("show_chats")))
       .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
       .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
       .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
@@ -947,7 +961,7 @@ export default class Sidebar extends View {
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("ask_agent"), "accent", this.homeOpen.value)))
       .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
-      .child(item("folder", "Projects", () => setUi({ projects_open: true })))
+      .child(item("folder", "Projects", () => run("show_projects")))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
       .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))

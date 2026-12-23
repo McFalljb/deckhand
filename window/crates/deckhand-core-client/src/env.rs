@@ -16,6 +16,7 @@ pub enum Hook {
     PathDirs,
     TestAsid,
     SeparateCore,
+    Quiet,
 }
 
 impl Hook {
@@ -31,6 +32,7 @@ impl Hook {
             Hook::PathDirs => "DECKHAND_PATH_DIRS",
             Hook::TestAsid => "DECKHAND_TEST_ASID",
             Hook::SeparateCore => "DECKHAND_SEPARATE_CORE",
+            Hook::Quiet => "DECKHAND_QUIET",
         }
     }
 }
@@ -198,6 +200,12 @@ impl Env {
     pub fn autotest(&self) -> bool {
         !self.hook(Hook::Script).is_empty()
     }
+
+    /// ...and does it out of sight, so that a scene can run while somebody uses this Mac: the app is not
+    /// in the Dock, its window is never ordered in and nothing takes the keyboard. `DECKHAND_QUIET=0` shows it.
+    pub fn quiet(&self) -> bool {
+        self.autotest() && self.hook(Hook::Quiet) != "0"
+    }
 }
 
 #[cfg(test)]
@@ -212,11 +220,15 @@ mod tests {
         let release = Env::fixed(false, &[("DECKHAND_DATA_DIR", "/d")]);
         assert_eq!(release.hook_lookup(Hook::DataDir), None);
         assert!(!release.autotest());
+        assert!(e.quiet() && !release.quiet() && !Env::fixed(true, &[]).quiet());
+        assert!(!Env::fixed(true, &[("DECKHAND_SCRIPT", "s.txt"), ("DECKHAND_QUIET", "0")]).quiet());
     }
 
     #[test]
     fn every_hook_this_window_reads_is_registered() {
-        for h in [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore] {
+        for h in
+            [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore, Hook::Quiet, Hook::FirstRun]
+        {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
         assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE") && env_desk_owned("PI_DESK_X"));

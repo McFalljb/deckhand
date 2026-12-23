@@ -929,7 +929,6 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 	case Save_File:
 		if !r.ok do return false
 		if _, _, et := editor_tab_of(c.tab_id); et != nil {
-			settings_after_save(c.tab_id, et.path) // pi reads it at start: offer a reload
 			library_store_note_path_changed(et.path, bump_cp = true)
 		}
 		return false

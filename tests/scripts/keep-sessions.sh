@@ -30,7 +30,8 @@ holders() { pgrep -f "deckhand-core hold --run $RUN" || true; }
 cleanup() {
   cp "$RUN/holder.log" "$W/holder.log" 2>/dev/null || true # the holders' stderr, for a failed run
   [ -n "$APP" ] && kill -9 "$APP" 2>/dev/null || true
-  for p in $(holders); do kill -9 "$p" 2>/dev/null || true; done
+  # (the core first: it would start another holder)
+  for p in $(pgrep -f "deckhand-core-serve serve --run $RUN" || true) $(holders); do kill -9 "$p" 2>/dev/null || true; done
   rm -rf "$RUN"
 }
 trap cleanup EXIT
@@ -53,7 +54,10 @@ wait_log() { # n TEXT: until run n's log has TEXT (20 s)
 finish() { # n [killed]: the app ended; its log has no failure (and, unless killed, its final save)
   wait "$APP" || true
   APP=
-  # a separate core (DECKHAND_SEPARATE_CORE=1) saves and hands over in its own log: read with the run's
+  # a separate core (DECKHAND_SEPARATE_CORE=1) saves and hands over in its own log: read with the run's,
+  # once it is through with that (it ends a moment after its window)
+  i=0
+  while [ "${2:-}" != killed ] && [ $i -lt 100 ] && pgrep -f "deckhand-core-serve serve --run $RUN" >/dev/null; do i=$((i + 1)); sleep 0.1; done
   if [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ] && [ -f "$RUN/core.log" ]; then grep -v "^export DECKHAND_SOCKET=" "$RUN/core.log" >> "$W/run$1.log" || true; : > "$RUN/core.log"; fi
   grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command|session holder" "$W/run$1.log" | sed "s/^/run $1: /" || true
   if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run$1.log" || { [ "${2:-}" != killed ] && ! grep -qE "workspace save checks" "$W/run$1.log"; }; then

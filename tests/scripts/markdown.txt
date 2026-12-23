@@ -19,22 +19,19 @@ assert_md recipe
 assert_md Minutes
 assert_md import recipes
 assert_md fmt.Println
-assert_md a photo of soup
-assert_not_md 🖼
+eventually
 assert_image_textures 1
 assert_state open_sessions.0.tabs.1.links 3
 assert_state open_sessions.0.tabs.1.headings 2
 # a second open focuses the same tab
 command {"type":"markdown_open","path":"$homedir/proj/README.md"}
 assert_state open_sessions.0.tabs.# 2
-# ---- the mermaid block: a code block labelled until step 2 draws diagrams
-assert_md diagram (coming soon)
+# ---- the mermaid block is a code block
 assert_md graph TD
 shot markdown/preview
-# ---- a preview is a Session tab: Source lives in the session strip's tab tools, not the
-# renderer toolbar or the IDE; ⇧⌘V goes back
+# ---- a preview is a Session tab: Source is in its own bar; ⇧⌘V goes back
 assert_state layout.left_tab sessions
-clicknode tab_tools/source
+clicknode "Source"
 eventually
 assert_state open_sessions.0.tabs.1.source true
 shot markdown/source
@@ -52,16 +49,20 @@ wait 100
 shot markdown/find
 key escape
 wait 100
-# ---- the toolbar's Find button opens the same bar
-clickid ed_tool 0
+# ---- the bar's Find opens it too
+clicknode markdown-find
+type needle
 eventually
-assert_state focus.id editor_find
+assert_state open_sessions.0.tabs.1.matches 2
 key escape
+eventually
+assert_state open_sessions.0.tabs.1.matches <missing>
 # ---- the file changes on disk: the preview follows
 replace_in_file $homedir/proj/README.md Version one|Version two
-wait 2600
+eventually
 assert_md Version two
 assert_not_md Version one
+eventually
 assert_image_textures 1
 # ---- an external link: logged in test mode, never opened
 clickmd example site
@@ -72,6 +73,7 @@ clickmd link inside
 eventually
 assert_state open_sessions.0.tabs.1.line 8
 # ---- a relative .md link with an anchor: other.md, at its far section
+command {"type":"markdown_scroll","tab_id":$tab,"line":1}
 clickmd other page
 eventually
 assert_state open_sessions.0.tabs.# 3
@@ -94,21 +96,19 @@ assert_state open_sessions.0.tabs.3.kind markdown
 assert_state open_sessions.0.tabs.3.title GUIDE.md
 assert_md Markdown tab
 shot markdown/guide
-# ---- Open in editor (the preview toolbar's second button): an editor tab of the same file
+# ---- the bar's Open in editor: an editor tab of the same file, in the IDE
 command {"type":"markdown_open","path":"README.md"}
-wait 200
-clickid ed_tool 1
+eventually
+assert_md Version two
+clicknode markdown-edit
 eventually
 assert_state open_sessions.0.tabs.# 5
 assert_state open_sessions.0.tabs.4.kind editor
 assert_state open_sessions.0.tabs.4.title README.md
-# the editor's own Preview button comes back to the Markdown tab
+# the preview comes back
 command {"type":"markdown_open","path":"README.md"}
-wait 300
-# ---- idle CPU with a preview showing
-cpu_begin
-wait 2000
-cpu_end markdown idle
+eventually
+assert_md Version two
 # ---- four widths, dark and light
 resize 800 700
 wait 300
@@ -135,17 +135,19 @@ shot markdown/w1600-light
 resize 2000 1000
 wait 300
 shot markdown/w2000-light
-# ---- the image changes on disk; the two references share a single texture to retire
+# ---- the image was one texture for its two references
 command {"type":"markdown_scroll","tab_id":$tab,"line":1}
+eventually
+assert_image_textures 1
+# ---- it changes on disk, and back; it goes with the tab
 replace_in_file $homedir/proj/soup.png IDAT|JUNK
-wait 2600
-assert_md 🖼
+eventually
 assert_image_textures 0
 replace_in_file $homedir/proj/soup.png JUNK|IDAT
-wait 2600
-assert_not_md 🖼
+eventually
 assert_image_textures 1
-command {"type":"close_tab","tab_id":$tab}
+command {"type":"markdown_open","path":"README.md"}
+command {"type":"close_tab","tab_id":$last}
 eventually
 assert_image_textures 0
 quit

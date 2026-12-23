@@ -27,7 +27,14 @@ WS=$(printf 'w%.0s' $(seq 1 400))
   printf 'mail mailto:a@example.invalid\n'
   printf 'W https://example.com/%s ZEND\n' "$WS"
 } > "$FAKE_HOME/links.txt"
-HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/term-links.txt DECKHAND_DATA_DIR="$W/data" \
+SCRIPT=tests/scripts/term-links.txt
+if [ ! -d "build/Deckhand.app/Contents/Frameworks/Chromium Embedded Framework.framework" ]; then
+  # no browser in this build (DECKHAND_NO_CEF=1): the last link goes to the default browser too
+  SCRIPT="$W/term-links.txt"
+  sed -e 's/^assert_state .*tabs\.2\.kind browser$/assert_opened https:\/\/example.com\/plain?q=1/' \
+    -e '/^assert_state .*tabs\.2\.url /d' tests/scripts/term-links.txt > "$SCRIPT"
+fi
+HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT="$SCRIPT" DECKHAND_DATA_DIR="$W/data" \
   DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command" "$W/run.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then

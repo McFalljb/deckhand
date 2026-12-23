@@ -6,6 +6,9 @@
 //! runs steps until one has to wait and says when to call it again; [`spawn`] does that on GPUI's
 //! foreground executor. Without a script there is no driver, so nothing is ever scheduled.
 //!
+//! A node's KEYPATH names elements by their ids from the outside in, `a/b`; `row:*` is any id that starts
+//! with that. The last part may be what a screen reader says of it instead, in quotes: `sessions/"Alpha*"`.
+//!
 //! The log lines are what the scene runner reads: `ASSERT FAILED` or `TIMEOUT` for every failure,
 //! `done: N asserts, M failed` at the end. Exit status: 0, or 1 if anything failed.
 
@@ -156,6 +159,17 @@ pub fn parse(source: &str) -> Vec<Line> {
 fn parse_step(text: &str) -> Step {
     let (verb, rest) = split(text);
     step_of(verb, rest).unwrap_or_else(|| Step::Bad(format!("cannot read {text:?}")))
+}
+
+/// A node's key path and what follows it. Its last part may be a label in quotes, spaces and all.
+fn split_path(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    let space = text.find(' ').unwrap_or(text.len());
+    let end = match text.find('"').filter(|at| *at < space) {
+        Some(at) => text[at + 1..].find('"').map_or(text.len(), |n| at + n + 2),
+        None => space,
+    };
+    (&text[..end], text[end..].trim_start())
 }
 
 /// The first word and what follows it.
@@ -392,6 +406,11 @@ pub trait ScriptHost {
     fn node_texts(&mut self, keypath: &str, nth: usize) -> Option<String>;
     /// Its centre, when a click there reaches it; else why not.
     fn node_point(&mut self, keypath: &str, nth: usize) -> Result<NodePoint, String>;
+    /// Whether a right click there would open a menu of the system's: that one stands on the user's own
+    /// screen, though the window is out of sight, and waits for them.
+    fn has_system_menu(&mut self, _at: Point<Pixels>) -> bool {
+        false
+    }
     /// A variable the state does not hold: `datadir`, `projrow0`...
     fn var(&mut self, _name: &str) -> Option<String> {
         None
@@ -433,6 +452,9 @@ pub enum Next {
     /// After the next frame.
     Frame,
     At(Instant),
+    /// Once what this turn did has gone its way: GPUI puts off much of it (a command that a key sends) to
+    /// the end of the turn.
+    Turn,
     /// Never: the script asks the window to quit with this exit status, without confirmation.
     Quit {
         status: i32,
@@ -586,7 +608,8 @@ impl Driver {
                     host.log(&format!("done: {} asserts, {} failed", self.asserts, self.failures));
                     self.stopped = Some(self.quit(keep_core));
                 }
-                Ran::Done | Ran::Waits | Ran::Again | Ran::Missing(_) => {}
+                Ran::Done => return Next::Turn,
+                Ran::Waits | Ran::Again | Ran::Missing(_) => {}
             }
         }
     }
@@ -919,21 +942,13 @@ impl Driver {
     /// `KEYPATH [N] [cmd|shift]`
     fn node(&mut self, gesture: Gesture, target: &str, host: &mut dyn ScriptHost) -> Ran {
         let target = self.expand(target, host);
-        let mut words: Vec<&str> = target.split_whitespace().collect();
-        let mut modifiers = Modifiers::default();
-        if words.len() > 1 {
-            match words[words.len() - 1] {
-                "cmd" => modifiers.platform = true,
-                "shift" => modifiers.shift = true,
-                _ => {}
-            }
-            if modifiers.modified() {
-                words.pop();
-            }
+        let (path, more) = split_path(&target);
+        if path.is_empty() {
+            return Ran::Failed("usage: KEYPATH [N]".into()); // a variable may have been empty
         }
-        // a variable may have been empty
-        let Some(path) = words.first() else { return Ran::Failed("usage: KEYPATH [N]".into()) };
-        let nth = words.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+        let words: Vec<&str> = more.split_whitespace().collect();
+        let modifiers = Modifiers { platform: words.last() == Some(&"cmd"), shift: words.last() == Some(&"shift"), ..Default::default() };
+        let nth = words.first().and_then(|n| n.parse().ok()).unwrap_or(0);
         let node = match host.node_point(path, nth) {
             Ok(node) => node,
             Err(why) => return Ran::Missing(why),
@@ -946,6 +961,7 @@ impl Driver {
             _ if node.veiled => return Ran::Missing(format!("{target}: still hidden with the pointer on it")),
             Gesture::Click => click(node.at, MouseButton::Left, 1, modifiers, host),
             Gesture::DoubleClick => click(node.at, MouseButton::Left, 2, modifiers, host),
+            Gesture::RightClick if host.has_system_menu(node.at) => return Ran::Failed(format!("rclicknode {target}: its menu is the system's, which a script never opens")),
             Gesture::RightClick => click(node.at, MouseButton::Right, 1, Modifiers::default(), host),
         }
         Ran::Done
@@ -981,7 +997,7 @@ impl Driver {
             }
             "assert_node" => {
                 let rest = self.expand(rest, host);
-                let (path, more) = split(rest.trim());
+                let (path, more) = split_path(&rest);
                 // N only when texts follow it: a node may just say "3"
                 let (nth, want) = match more.split_once(' ').and_then(|(n, texts)| Some((n.parse::<usize>().ok()?, texts))) {
                     Some((nth, texts)) if !texts.is_empty() => (nth, texts),
@@ -1139,6 +1155,7 @@ pub fn spawn(mut driver: Driver, cx: &App, mut tick: impl FnMut(&mut Driver, &mu
         loop {
             let pause = match cx.update(|cx| (tick(&mut driver, cx), cx.background_executor().now())) {
                 (Next::Frame, _) => FRAME,
+                (Next::Turn, _) => Duration::ZERO,
                 (Next::At(at), now) => at.saturating_duration_since(now),
                 (Next::Quit { .. } | Next::End, _) => return,
             };
@@ -1304,6 +1321,7 @@ mod tests {
                 (self.world)(self);
                 match driver.tick(self) {
                     Next::Frame => self.now += FRAME,
+                    Next::Turn => {}
                     Next::At(at) => {
                         assert!(at > self.now, "it asks to be called again at once");
                         self.now = at;
@@ -1677,6 +1695,18 @@ quit";
     }
 
     /// On the real executor: a wait is one timer, not a poll, and the task ends with the script.
+    /// What a key sends is sent at the end of the turn, and what a view changes is drawn after it: every
+    /// step sees what the one before did.
+    #[test]
+    fn a_step_ends_the_turn() {
+        let mut host = Mock::new(state());
+        let mut driver = Driver::new("s", "key a\nassert_state nothing <missing>\nquit");
+        assert_eq!(driver.tick(&mut host), Next::Turn);
+        assert!(!host.log.iter().any(|line| line.contains("assert")), "{:?}", host.log);
+        assert_eq!(driver.tick(&mut host), Next::Turn);
+        assert_eq!(driver.tick(&mut host), Next::Quit { status: 0, keep_core: false });
+    }
+
     #[test]
     fn spawns_on_the_foreground_executor() {
         let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));

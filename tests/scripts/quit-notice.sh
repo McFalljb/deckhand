@@ -1,9 +1,9 @@
 #!/bin/sh
-# The first close over a separate core (src/quit_notice.odin): the notice shows in the window, never
-# an AppKit alert, and the window stays until it is answered. Run 1: the bar takes no keys, Cancel
-# keeps the window with nothing written, Close Window writes the data dir's background-core-noticed
-# and closes. Run 2 (the same data dir): a close goes straight through. Run 3 (a fresh data dir):
-# the Dock's Quit shows it, activating the app; ⌘Q while it shows closes the window. The core runs on
+# The first close over a separate core (window/src/app.rs, may_close): the window says once that the
+# sessions run on, and stays until that is answered. Run 1: Keep Working keeps the window with nothing
+# written, Close Window writes the data dir's background-core-noticed and closes. Run 2 (the same data
+# dir): a close goes straight through. Run 3 (a fresh data dir): the Dock's Quit asks too and brings
+# Deckhand forward for it (it is only said here); ⌘Q while it asks closes the window. The core runs on
 # throughout. Run 4 (a fresh data dir): its Stop All Sessions and Quit… stops the core too.
 # A fake HOME, temp data dirs and a short runtime dir (never the user's).
 # Usage: tests/scripts/quit-notice.sh
@@ -48,36 +48,28 @@ run() { # n DATA RUN: a window in the background until it closes
   fi
   grep -q "deckhand: connected core_version=.* peer_pid=[1-9]" "$W/run$1.log" || { echo "run $1: the window did not attach to a separate core"; exit 1; }
 }
-noticed() { grep -c "quit notice shown" "$W/run$1.log" || true; }
+asserted() { # n AT_LEAST: the window did not go before the script was through with it
+  got=$(grep -c "assert ok:" "$W/run$1.log" || true)
+  [ "$got" -ge "$2" ] || { echo "run $1: the window closed after $got checks, want $2 or more"; tail -20 "$W/run$1.log"; exit 1; }
+}
 
 run 1 "$W/data" "$RUN"
-[ "$(noticed 1)" = 2 ] || { echo "run 1: the notice showed $(noticed 1) times, want 2 (closed, cancelled, closed)"; tail -20 "$W/run1.log"; exit 1; }
-grep -q "quit notice: Cancel" "$W/run1.log" || { echo "run 1: no Cancel"; exit 1; }
-grep -q "quit notice: Close" "$W/run1.log" || { echo "run 1: no Close Window"; exit 1; }
-# the windows went only after Close Window
-python3 - "$W/run1.log" <<'PY'
-import sys
-l = open(sys.argv[1]).read()
-c, h = l.find("quit notice: Close"), l.find("quit: windows hidden")
-if h < 0 or h < c: sys.exit(f"run 1: the windows hid before Close Window (close at {c}, hidden at {h})")
-PY
+asserted 1 5
 grep -q shown "$W/data/background-core-noticed" || { echo "run 1: Close Window wrote no background-core-noticed"; exit 1; }
 [ -n "$(cores "$RUN")" ] || { echo "run 1: no core running after the window closed"; exit 1; }
 
 run 2 "$W/data" "$RUN"
-[ "$(noticed 2)" = 0 ] || { echo "run 2: the notice showed again"; tail -20 "$W/run2.log"; exit 1; }
-grep -q "quit: windows hidden" "$W/run2.log" || { echo "run 2: the window did not close"; tail -20 "$W/run2.log"; exit 1; }
+! grep -q "assert ok:" "$W/run2.log" || { echo "run 2: the window asked again"; tail -20 "$W/run2.log"; exit 1; }
+[ -n "$(cores "$RUN")" ] || { echo "run 2: no core running after the window closed"; exit 1; }
 
 run 3 "$W/data3" "$RUN3"
-[ "$(noticed 3)" = 1 ] || { echo "run 3: the notice showed $(noticed 3) times, want 1"; tail -20 "$W/run3.log"; exit 1; }
-grep -q "terminate: Dock" "$W/run3.log" || { echo "run 3: the Dock's Quit did not reach on_terminate"; exit 1; }
-grep -q "quit notice shown (activating)" "$W/run3.log" || { echo "run 3: the Dock's Quit did not activate the app for the notice"; tail -20 "$W/run3.log"; exit 1; }
-grep -q "quit: windows hidden" "$W/run3.log" || { echo "run 3: ⌘Q while the notice showed did not close the window"; tail -20 "$W/run3.log"; exit 1; }
+asserted 3 2
+grep -q "\[autotest\] activate: Deckhand" "$W/run3.log" || { echo "run 3: the Dock's Quit did not bring Deckhand forward to ask"; tail -20 "$W/run3.log"; exit 1; }
 grep -q shown "$W/data3/background-core-noticed" || { echo "run 3: no background-core-noticed after the second close"; exit 1; }
+[ -n "$(cores "$RUN3")" ] || { echo "run 3: no core running after the window closed"; exit 1; }
 
 run 4 "$W/data4" "$RUN4"
-[ "$(noticed 4)" = 1 ] || { echo "run 4: the notice showed $(noticed 4) times, want 1"; tail -20 "$W/run4.log"; exit 1; }
-grep -q "quit notice: Stop_All" "$W/run4.log" || { echo "run 4: no Stop All"; exit 1; }
+asserted 4 1
 [ ! -e "$W/data4/background-core-noticed" ] || { echo "run 4: Stop All wrote background-core-noticed"; exit 1; }
 for _ in $(seq 100); do [ -z "$(cores "$RUN4")" ] && break; sleep 0.1; done
 [ -z "$(cores "$RUN4")" ] || { echo "run 4: the core runs on after Stop All Sessions and Quit…"; exit 1; }

@@ -3,12 +3,19 @@
 //!
 //! `Checkbox`, `Switch` and `Tooltip` need no opinion beyond the theme and are the library's own.
 
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hsla, IntoElement, Keystroke, ParentElement, Pixels, RenderOnce,
-    ScrollHandle, SharedString, Styled, StyledText, Subscription, Window, base as gc_base,
+    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hitbox, Hsla, IntoElement, Keystroke, ParentElement, Pixels,
+    RenderOnce, ScrollHandle, SharedString, Styled, StyledText, Subscription, Window,
+    base::{self as gc_base, TestSupportExt as _, TestTextExt as _},
     component::{
         self as gc, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
         button::{ButtonCustomVariant, ButtonVariants as _},
@@ -31,6 +38,31 @@ use crate::{
     },
     theme::{Color, KitThemeExt as _, StatusTokens},
 };
+
+/// Whether a scene's script plays in this process: only then is anything noted for it to find.
+static SCRIPTED: AtomicBool = AtomicBool::new(false);
+
+/// From now on scripts find what is [`seen`] and read what is [`read`]. The script driver calls it before
+/// anything is drawn. There is no way to it from a panel or a mod, nor to what is noted.
+pub fn show_scripts() {
+    SCRIPTED.store(true, Ordering::Relaxed);
+}
+
+pub fn scripted() -> bool {
+    SCRIPTED.load(Ordering::Relaxed)
+}
+
+/// Text that a script can read in the window (`assert_drawn`): what a control says goes through this, but
+/// for what is the control's own name.
+pub fn read(text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
+    if scripted() { text.clone().test_text(text).into_any_element() } else { text.into_any_element() }
+}
+
+/// An element that a script can find by its id or its label, and click.
+pub fn seen(element: impl Element<PrepaintState = Option<Hitbox>> + InteractiveElement) -> AnyElement {
+    if scripted() { element.test_support().into_any_element() } else { element.into_any_element() }
+}
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -286,7 +318,7 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).child(self.text)
+        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).child(read(self.text))
     }
 }
 
@@ -307,7 +339,7 @@ impl StatusPill {
 impl RenderOnce for StatusPill {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (ink, _) = self.tone.colors(cx);
-        tinted(self.tone, cx).rounded_full().child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(self.text)
+        tinted(self.tone, cx).rounded_full().child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(read(self.text))
     }
 }
 
@@ -1016,8 +1048,8 @@ impl RenderOnce for EmptyState {
             .gap(px(s.sm))
             .p(px(s.xl))
             .when_some(self.icon, |this, icon| this.child(icon.large().text_color(p.text.muted.hsla())))
-            .child(div().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(self.title))
-            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.md)).text_color(p.text.muted.hsla()).child(text)))
+            .child(div().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(read(self.title)))
+            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.md)).text_color(p.text.muted.hsla()).child(read(text))))
             .when_some(self.action, |this, action| this.child(div().pt(px(s.xs)).child(action)))
     }
 }
@@ -1100,7 +1132,7 @@ impl RenderOnce for SectionHeader {
             .w_full()
             .h(px(28.))
             .gap(px(s.sm))
-            .child(div().text_size(px(t.sm)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(self.title))
+            .child(div().text_size(px(t.sm)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(read(self.title)))
             .when_some(self.count, |this, n| this.child(Badge::count(n)))
             .child(div().flex_1())
             .children(self.actions)
@@ -1137,7 +1169,7 @@ impl KeyValueRow {
 impl RenderOnce for KeyValueRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
-        let key = div().flex_none().text_color(p.text.muted.hsla()).child(self.key);
+        let key = div().flex_none().text_color(p.text.muted.hsla()).child(read(self.key));
         let (row, key) = if self.stacked { (v_flex().gap(px(s.xxs)), key.text_size(px(t.xs))) } else { (h_flex().items_start().gap(px(s.md)), key.w(px(112.))) };
         // (in a column its share of the length is its height, which is its own)
         row.w_full().py(px(s.xs)).text_size(px(t.sm)).child(key).child(
@@ -1169,7 +1201,8 @@ impl RenderOnce for HighlightedText {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let ink: Hsla = cx.kit().palette().accent.text.into();
         let style = HighlightStyle { color: Some(ink), font_weight: Some(gpui_kit::FontWeight::SEMIBOLD), ..Default::default() };
-        StyledText::new(self.text).with_highlights(self.spans.into_iter().map(move |span| (span, style)))
+        let text = StyledText::new(self.text.clone()).with_highlights(self.spans.into_iter().map(move |span| (span, style)));
+        if scripted() { text.test_text(self.text).into_any_element() } else { text.into_any_element() }
     }
 }
 
@@ -1181,12 +1214,15 @@ pub struct Toast {
 
 impl Toast {
     pub fn new(tone: Tone, message: impl Into<SharedString>) -> Self {
+        let message = message.into();
         let note = match tone {
-            Tone::Success => Notification::success(message),
-            Tone::Warning => Notification::warning(message),
-            Tone::Danger => Notification::error(message),
-            Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message),
+            Tone::Success => Notification::success(message.clone()),
+            Tone::Warning => Notification::warning(message.clone()),
+            Tone::Danger => Notification::error(message.clone()),
+            Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message.clone()),
         };
+        // (its message is drawn by the library, where no script can read it)
+        let note = if scripted() { note.message("").content(move |_, _, _| read(message.clone())) } else { note };
         // An error stays until it is read.
         let goes = tone != Tone::Danger;
         Self { note: note.autohide(goes), goes }

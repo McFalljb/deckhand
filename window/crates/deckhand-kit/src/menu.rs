@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::{
     overlay::{CommitOutcome, OverlayEvent, OverlayId, OverlayKind, Overlays},
-    primitives::{Divider, Kbd},
+    primitives::{Divider, Kbd, seen},
     shells::{Dock, card, overlay_layer},
     theme::KitThemeExt as _,
 };
@@ -173,7 +173,7 @@ impl ContextMenu {
             .when(marks, |this| this.child(div().flex_none().size(px(12.)).children(mark.map(|mark| mark.xsmall().text_color(icon.hsla())))))
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .children(item.shortcut.as_ref().map(|keys| div().flex_none().pl(px(s.lg)).text_size(px(t.xs)).text_color(p.text.muted.hsla()).child(glyphs(keys, cx))));
-        v_flex().flex_none().when(item.separated && index > 0, |this| this.child(div().py(px(s.xs)).child(Divider::horizontal()))).child(line).into_any_element()
+        v_flex().flex_none().when(item.separated && index > 0, |this| this.child(div().py(px(s.xs)).child(Divider::horizontal()))).child(seen(line)).into_any_element()
     }
 }
 

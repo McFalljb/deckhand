@@ -14,6 +14,12 @@ assert_state settings.theme ghostty
 assert_state settings.confirm.control.tab_close trusted
 assert_state layout.left_width 260
 assert_state layout.right_open false
+# and the window shows it: both sessions, the project's own name, each tab, no column on the right
+eventually
+assert_node sessions/"Alpha work*" Alpha work|alpha
+assert_node sessions/"Beta work*" Beta work|Second
+assert_node strip-tab-$strip2 shell 2
+assert_no_node inspector-close
 # the restored shell tab is active and says it is new
 waitfor Restored tab 5000
 dump restore-shell
@@ -21,8 +27,7 @@ command {"type":"focus_tab","tab_id":$pitab}
 waitfor ARGS: --session 10000
 dump restore-pi
 # the other session starts when focused
-# A machine header can now wrap the Bridge’s session groups.
-clicknode group:*/row:*/session:$open0
+clicknode sessions/"Alpha work*"
 eventually
 assert_state open_sessions.0.tabs.0.status running
 assert_state open_sessions.0.tabs.1.status running

@@ -200,6 +200,11 @@ impl Focusable for TerminalView {
     }
 }
 
+/// The cells that are whole in `room`.
+fn fits(room: Pixels, cell: Pixels) -> i32 {
+    (room / cell).floor() as i32
+}
+
 impl TerminalView {
     /// `send` is called with every frame for the core, in order.
     pub fn new(tab_id: u64, options: TerminalOptions, send: impl Fn(Outgoing) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, ghostty_sys::Error> {
@@ -531,7 +536,8 @@ impl TerminalView {
         self.flush(cx);
     }
 
-    fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
+    /// Its own listener calls this while it has the keyboard; else whoever shows it does.
+    pub fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.modifiers, now);
         if before == now {
             return;
@@ -631,6 +637,19 @@ impl TerminalView {
         let at = p - self.origin();
         let nearest = |v: f32, n: u16| v.floor().clamp(0.0, f32::from(n.saturating_sub(1)));
         Some(ghostty_sys::Point::new(nearest(at.x / m.cell_w, t.cols()) as u16, nearest(at.y / m.cell_h, t.rows()) as u32))
+    }
+
+    /// The middle of a cell in the window, for a scene script: also of one that would be off the grid. None:
+    /// it is not drawn yet.
+    pub fn cell_center(&self, col: f32, row: f32) -> Option<Point<Pixels>> {
+        let (_, m) = self.metrics.as_ref()?;
+        Some(self.origin() + point(m.cell_w * (col + 0.5), m.cell_h * (row + 0.5)))
+    }
+
+    /// The columns that fit in a pane this wide.
+    pub fn cols_in(&self, width: Pixels) -> Option<u16> {
+        let (_, m) = self.metrics.as_ref()?;
+        Some(fits(width - self.options.padding * 2.0, m.cell_w).clamp(0, i32::from(u16::MAX)) as u16)
     }
 
     /// The top left cell's corner.
@@ -1377,7 +1396,19 @@ impl Render for TerminalView {
             })
             .when_some(tip, |d, tip| {
                 d.child(
-                    div().absolute().left(px(8.0)).bottom(px(8.0)).max_w(relative(0.9)).px(px(8.0)).py(px(3.0)).rounded(px(4.0)).bg(raised).text_color(text).text_size(px(12.0)).truncate().child(tip),
+                    div()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .max_w(relative(0.9))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(raised)
+                        .text_color(text)
+                        .text_size(px(12.0))
+                        .truncate()
+                        .child(deckhand_kit::read(tip)),
                 )
             })
     }

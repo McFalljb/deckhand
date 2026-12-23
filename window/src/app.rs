@@ -29,7 +29,7 @@ use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::settings::EditorSettings;
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, EscapeOutcome, OverlayKind, ThemeAppearance, Toast, Tone};
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, EscapeOutcome, OverlayKind, ThemeAppearance, ThemeRegistry, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::{Harness, WindowCommand};
 use deckhand_wire::facts::{PaneFact, WindowFacts};
@@ -320,6 +320,8 @@ enum Does {
     /// something of the editor of the file on screen, wherever the keyboard is
     Editor(CodeCommand),
     SaveAll,
+    /// closes what is over the window, as Escape does
+    Dismiss,
     /// the files whose unsaved text the core kept
     Recovered,
     /// something of git in the IDE panel: `ui.ide_git_ask` says what
@@ -578,9 +580,14 @@ impl WindowHost for Asks<'_, '_> {
         self.app.wear(mode, self.cx);
     }
 
-    fn setup_sheet(&mut self, op: SetupSheetOp, text: &str) {
+    fn setup_sheet(&mut self, op: SetupSheetOp, path: &str, text: &str) {
         match op {
-            SetupSheetOp::Begin => self.app.set_ui("welcome_open", true.into(), self.cx),
+            SetupSheetOp::Begin => {
+                if !path.is_empty() {
+                    self.app.set_ui("welcome_folder", json!({ "path": path, "why": text }), self.cx);
+                }
+                self.app.set_ui("welcome_open", true.into(), self.cx);
+            }
             SetupSheetOp::Failed => self.app.toast(Tone::Danger, text.to_owned(), self.cx),
             // the welcome says no error, and shows the harnesses as the core has them
             SetupSheetOp::ClearError | SetupSheetOp::DetectAgain => {}
@@ -1263,6 +1270,10 @@ impl DeckhandApp {
     }
 
     fn modifiers_changed(&mut self, held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        // (a terminal without the keyboard hears of ⌘ from nobody else)
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.modifiers_changed(held, cx));
+        }
         if self.recent.walk().is_some() && self.held_shortcut(cx).is_none_or(|shortcut| !recent_tabs::is_held(&shortcut, held)) {
             self.go_to_recent(window, cx);
         }
@@ -1440,6 +1451,9 @@ impl DeckhandApp {
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
+            // (its key pressed again puts it away)
+            "palette" if self.shell.read(cx).palette_open() => return Some(Does::Dismiss),
+            "settings" if self.shell.read(cx).settings_open() => return Some(Does::Dismiss),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
@@ -1583,6 +1597,10 @@ impl DeckhandApp {
             }
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
+            Does::Dismiss => self.in_window(cx, |this, window, cx| {
+                let overlays = this.shell.read(cx).overlays().clone();
+                overlays.update(cx, |overlays, cx| _ = overlays.escape(window, cx));
+            }),
             Does::Recovered => self.open_recovered(cx),
             Does::Git(what) => {
                 self.ask_no_history(cx);
@@ -1773,6 +1791,7 @@ impl DeckhandApp {
         }
         let (status, settings) = (now.view("status"), now.view("settings"));
         let ids = ACTIONS.iter().map(|action| action.id);
+        let look = ThemeRegistry::current_name(settings["theme"].as_str().unwrap_or_default());
         let checked = |id: &&str| match *id {
             "toggle_left" => status["left_open"] == true,
             "toggle_right" => status["right_open"] == true,
@@ -1784,9 +1803,10 @@ impl DeckhandApp {
             "toggle_blame" | "toggle_blame_all" => self.surfaces.as_ref().is_some_and(|s| s.read(cx).blames() == if *id == "toggle_blame" { Blames::Line } else { Blames::All }),
             "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
             id if now.is_on(id) == Some(true) => true,
-            id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
+            id => id.strip_prefix("look_").is_some_and(|one| one == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
         };
-        let state = MenuState { checked: ids.clone().filter(checked).collect(), disabled: ids.filter(|id| self.does(id, &now, cx).is_none()).collect(), blocked: self.prompting(cx) };
+        let mode = self.shell.read(cx).mode();
+        let state = MenuState { checked: ids.clone().filter(checked).chain([mode]).collect(), disabled: ids.filter(|id| self.does(id, &now, cx).is_none()).collect(), blocked: self.prompting(cx) };
         menubar::update(cx, state);
     }
 
@@ -2066,7 +2086,7 @@ impl DeckhandApp {
             return true;
         }
         let notice = Prompt::Quit(QuitNotice { unsaved, job_draft, sessions_run_on, then: None });
-        self.layer.update(cx, |layer, cx| layer.open(notice, window, cx)).is_err()
+        self.layer.update(cx, |layer, cx| layer.ask_to_close(notice, window, cx)).is_err()
     }
 
     /// Closes the window, or else asks the user. What is being written comes first: nothing can be typed between
@@ -2096,8 +2116,7 @@ impl DeckhandApp {
                 // (a yes from before was for what there was then, and the user could go on typing)
                 (this.closing, this.leaving) = (false, false);
                 if !this.close(window, cx) {
-                    cx.activate(true);
-                    window.activate_window();
+                    this.machine.come_forward(window, cx);
                 }
             });
         })
@@ -2110,8 +2129,7 @@ impl DeckhandApp {
     #[cfg(any(target_os = "macos", test))]
     fn quit_from_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.close(window, cx) {
-            cx.activate(true);
-            window.activate_window();
+            self.machine.come_forward(window, cx);
         }
     }
 
@@ -2186,6 +2204,13 @@ impl DeckhandApp {
     }
 
     fn leave(&mut self, notice: &QuitNotice, window: &mut Window, cx: &mut Context<Self>) {
+        let mut named = notice.unsaved.clone();
+        // (each once: files with no name yet are all called the same)
+        let new = self.unsaved().into_iter().any(|path| named.iter().position(|one| *one == path).map(|i| named.swap_remove(i)).is_none());
+        if new || self.job_form(cx).unsaved && !notice.job_draft {
+            self.close(window, cx); // asks again, about what there is now
+            return;
+        }
         self.leaving = true;
         if let Some(dir) = self.data_dir.as_ref().filter(|_| notice.sessions_run_on)
             && let Err(why) = std::fs::write(dir.join(QUIT_NOTICE_FILE), "shown\n")
@@ -2463,11 +2488,17 @@ impl DeckhandApp {
         if let Launch::Adding { dir, claude, .. } = &self.launch {
             self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
         }
+        if TEST_HOOKS {
+            eprintln!("deckhand: reconnecting: {why}");
+        }
         self.set_connection(ConnectionState::Reconnecting(why), cx);
     }
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
         self.link_lost(cx);
+        if TEST_HOOKS {
+            eprintln!("deckhand: disconnected: {why}");
+        }
         self.set_connection(ConnectionState::Disconnected(why), cx);
     }
 
@@ -2597,7 +2628,8 @@ impl DeckhandApp {
         {
             surfaces.update(cx, |s, cx| s.set_changes(&files.value["changes"], cx));
         }
-        if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
+        // (the mode the menus tick is in `navigation`)
+        if full || Now::VIEWS.iter().chain(&["navigation"]).any(|name| changed.contains(*name)) {
             self.update_menus(cx);
             self.inspect.update(cx, |inspect, cx| inspect.views_updated(full, cx));
         }
@@ -2972,7 +3004,12 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         eprintln!("Deckhand: {note}");
     }
     let launch = Launch::from_args(app_args);
-    gpui_kit::application().with_assets(DeckhandAssets).run(move |cx: &mut App| {
+    let quiet = cfg!(target_os = "macos") && Env::process(TEST_HOOKS).quiet();
+    let mut application = gpui_kit::application().with_assets(DeckhandAssets);
+    if quiet {
+        application = application.with_windowing(gpui_kit::WindowingRequest::Headless); // (on macOS: an app without a Dock icon, which can have windows)
+    }
+    application.run(move |cx: &mut App| {
         init(cx);
         let (defaults_dir, follow) = host::defaults_dir();
         let data_dir = user_data_dir();
@@ -2989,8 +3026,8 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
-            focus: true,
-            show: true,
+            focus: !quiet,
+            show: !quiet,
             // GPUI's own limits are 30 frames a second while another app is in front, and 60 on a hot
             // Mac: an app tab that is on screen shows every frame. Nothing is drawn that did not change.
             inactive_frame_interval: None,
@@ -3039,8 +3076,13 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
 fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
     match command["type"].as_str()? {
         "set_focus" => match command["widget"].as_str()? {
+            // (what is typed next is for these: the terminal must not get it)
+            "palette" => Some(("palette_open", "palette_open_pending")),
+            "palette:open_file" => Some(("quick_open", "quick_open_pending")),
             "settings" => Some(("settings_open", "settings_pending")),
             "notifications" => Some(("notifications_open", "notifications_pending")),
+            "picker:projects" => Some(("projects_open", "projects_pending")),
+            "picker:chats" => Some(("chats_open", "chats_pending")),
             "usage" => Some(("usage_open", "usage_pending")),
             "fleet" => Some(("fleet_open", "fleet_pending")),
             "dry_dock" => Some(("dry_dock_open", "dry_dock_pending")),
@@ -7093,6 +7135,7 @@ mod link_tests {
             let Some(command) = host::command_of(action.id, &now) else { continue };
             let allowed = host::refusal(&command).is_none();
             for of in [Of::Bundled, Of::UserOverride] {
+                cx.update(|cx| view.update(cx, |v, cx| v.set_ui("palette_open", false.into(), cx))); // (open, its action closes it)
                 cx.update(|cx| view.update(cx, |_, cx| host.run_action(action, of, cx)));
                 assert_eq!(!commands(&link.sent()).is_empty(), allowed, "{}", action.id);
             }
@@ -7392,6 +7435,79 @@ mod link_tests {
         }
     }
 
+    /// The menus tick what the window shows: which page or mode it is in, whoever turned to it, and the
+    /// look that is drawn, which has another name now than the core's default.
+    #[test]
+    fn the_menus_tick_the_mode_and_the_look_on_screen() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let ticked = |desk: &mut Desk| {
+            desk.settle();
+            let of = ["show_sessions", "show_files", "show_jobs", "show_mods", "settings_tab", "look_deckhand", "look_standard", "look_warm"];
+            desk.cx.update(|cx| of.into_iter().filter(|id| menubar::item_state(cx, id).unwrap().1).collect::<Vec<_>>())
+        };
+        let core = |desk: &mut Desk, left: &str, widget: &str, theme: &str| {
+            desk.rev += 1;
+            let views = json!({ "navigation": { "left_tab": left, "focus_widget": widget, "focus_target": "" }, "settings": { "theme": theme } });
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "view.delta", "rev": desk.rev, "views": views }).to_string()]);
+        };
+        for (left, widget, theme, want) in [
+            ("sessions", "", "study06", vec!["show_sessions", "look_deckhand"]),
+            ("jobs", "", "graphite", vec!["show_jobs", "look_standard"]),
+            ("all_jobs", "", "warm", vec!["show_jobs", "look_warm"]),
+            ("mods", "", "warm", vec!["show_mods", "look_warm"]),
+            ("sessions", "settings", "warm", vec!["settings_tab", "look_warm"]),
+            ("services", "", "warm", vec!["look_warm"]),
+        ] {
+            core(&mut desk, left, widget, theme);
+            assert_eq!(ticked(&mut desk), want, "{left} {widget}");
+        }
+        core(&mut desk, "sessions", "", "warm");
+        desk.run("show_files");
+        assert_eq!(ticked(&mut desk), ["show_files", "look_warm"]);
+    }
+
+    /// The palette's key puts it away again, and the core's focus with it.
+    #[test]
+    fn the_palettes_key_opens_and_closes_it() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
+        for _ in 0..2 {
+            assert_eq!(desk.press("cmd-k"), [focus("palette")]);
+            assert_eq!(desk.ui("palette_open"), true, "before the core answers: what is typed next is for it");
+            for (widget, asked) in [("palette", vec![focus("")]), ("", vec![])] {
+                desk.rev += 1;
+                let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});
+                hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": views}).to_string()]);
+                desk.settle();
+                assert_eq!(desk.ui("palette_open") == true, widget == "palette");
+                if widget == "palette" {
+                    assert_eq!(desk.press("cmd-k"), asked);
+                }
+            }
+        }
+    }
+
+    /// So does the key of Settings: `again: back to the session` in the guide.
+    #[test]
+    fn the_key_of_settings_opens_and_closes_it() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
+        let press = |desk: &mut Desk| {
+            let mut asked = desk.press("cmd-,");
+            asked.dedup(); // (the panel says so as well)
+            asked
+        };
+        assert_eq!(press(&mut desk), [focus("settings")]);
+        for (widget, open, asked) in [("settings", true, focus("")), ("", false, focus("settings"))] {
+            desk.rev += 1;
+            let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": views}).to_string()]);
+            desk.settle();
+            assert_eq!(desk.ui("settings_open") == true, open);
+            assert_eq!(press(&mut desk), [asked]);
+        }
+    }
+
     // The inspector goes with a page and comes back after it, and what the user set stays.
     #[test]
     fn a_page_hides_the_inspector_and_covers_the_tabs() {
@@ -7508,6 +7624,9 @@ mod link_tests {
     fn set_up_opens_by_itself_only_without_a_main_folder_and_until_it_was_seen() {
         for (home, seen, due) in [("", false, true), ("", true, false), ("/n", false, false), ("/n", true, false)] {
             let (mut cx, _, view) = open_app(Launch::None);
+            // (the first link goes before it said anything)
+            assert!(commands(&AppLink::connect(&mut cx, &view).sent()).is_empty());
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
             let link = AppLink::connect(&mut cx, &view);
             link.sent();
             let state = json!({ "type": "state.full", "state": { "settings": { "settings": { "home_dir": home, "setup_seen": seen } } } }).to_string();
@@ -7516,6 +7635,10 @@ mod link_tests {
             assert_eq!(commands(&link.sent()), asked, "{home:?} {seen}");
             hear(&mut cx, &view, &[&state]);
             assert!(commands(&link.sent()).is_empty(), "once");
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            let link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&state]);
+            assert!(commands(&link.sent()).is_empty(), "once, whatever core it is");
         }
     }
 
@@ -7751,6 +7874,11 @@ mod link_tests {
         };
         assert_eq!(shortcut(&cx).as_deref(), Some("cmd-y"));
         assert!(bound(&mut cx, "cmd-y") && !bound(&mut cx, "cmd-k"));
+        // Quit's is known by what is bound now, not by what was
+        let quits = |cx: &mut HeadlessAppContext| ["cmd-q", "cmd-u"].map(|keys| cx.update(|cx| menubar::quits(&gpui_kit::Keystroke::parse(keys).unwrap(), cx)));
+        assert_eq!(quits(&mut cx), [true, false]);
+        cx.update(|cx| menubar::rebind(cx, |spec| (spec.id == "quit").then(|| "cmd-u".into())));
+        assert_eq!(quits(&mut cx), [false, true]);
         cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), None, cx)));
 
         let keystroke = gpui_kit::Keystroke::parse("ctrl-alt-shift-escape").unwrap();
@@ -8016,6 +8144,103 @@ mod link_tests {
         assert!(cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap(), "said already");
     }
 
+    // docs/GUIDE.md, "How Deckhand runs".
+    #[test]
+    fn quitting_again_closes_the_window_unless_work_is_lost() {
+        use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+        type Quits = fn(&mut HeadlessAppContext, AnyWindowHandle, &Entity<DeckhandApp>);
+        let key = |cx: &mut HeadlessAppContext, handle: AnyWindowHandle, is_held| {
+            let event = KeyDownEvent { keystroke: Keystroke::parse("cmd-q").unwrap(), is_held, prefer_character_input: false };
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event.to_platform_input(), cx)).unwrap();
+        };
+        let ways: [(&str, Quits); 3] = [
+            ("the key", |cx, handle, _| _ = cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(Keystroke::parse("cmd-q").unwrap(), cx)).unwrap()),
+            ("the menu", |cx, _, view| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("quit").unwrap(), None, cx)))),
+            ("the Dock", |cx, handle, view| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap()),
+        ];
+        for (way, quit) in ways {
+            for work in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let _link = AppLink::connect(&mut cx, &view);
+                cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.data_dir = Some(dir.path().into());
+                        v.start_menus(cx);
+                        v.link.set_facts(|f| f.unsaved = if work { vec!["/p/a.rs".into()] } else { vec![] });
+                    })
+                });
+                draw(&mut cx, handle);
+                quit(&mut cx, handle, &view);
+                draw(&mut cx, handle);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}");
+                quit(&mut cx, handle, &view);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}: too soon to have read it");
+                cx.advance_clock(crate::protected::ARM_DELAY);
+                draw(&mut cx, handle);
+                key(&mut cx, handle, true);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}: a key that is still held");
+                quit(&mut cx, handle, &view);
+                cx.run_until_parked();
+                assert_eq!(cx.update_window(handle, |_, _, _| ()).is_err(), !work, "{way}, with work to lose: {work}");
+                assert_eq!(dir.path().join(QUIT_NOTICE_FILE).exists(), !work, "{way}");
+            }
+        }
+    }
+
+    /// What was not saved, or drafted, since the notice came up is asked about, however the notice is answered.
+    #[test]
+    fn a_notice_answered_late_loses_nothing_it_did_not_name() {
+        use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+        type Says = fn(&mut HeadlessAppContext, AnyWindowHandle, &Entity<DeckhandApp>);
+        fn key(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, keys: &'static str) {
+            let event = KeyDownEvent { keystroke: Keystroke::parse(keys).unwrap(), is_held: false, prefer_character_input: false };
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event.to_platform_input(), cx)).unwrap();
+        }
+        let ways: [(&str, Says); 5] = [
+            ("the key", |cx, handle, _| key(cx, handle, "cmd-q")),
+            ("the menu", |cx, _, view| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("quit").unwrap(), None, cx)))),
+            ("the Dock", |cx, handle, view| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap()),
+            ("a click", |cx, handle, view| answer(cx, handle, view, Choice::Approve)),
+            ("Enter", |cx, handle, _| ["shift-tab", "enter"].into_iter().for_each(|keys| key(cx, handle, keys))),
+        ];
+        // (the last: one new file with no name was named, and by now there are two)
+        for (named, now, draft) in [(vec![], vec!["/p/a.rs"], false), (vec![], vec![], true), (vec![""], vec!["", ""], false)] {
+            for (way, say) in ways.iter().filter(|(way, _)| named.is_empty() || ["a click", "Enter"].contains(way)) {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let _link = AppLink::connect(&mut cx, &view);
+                let unsaved = |cx: &mut HeadlessAppContext, paths: &[&str]| cx.read_entity(&view, |v, _| v.link.set_facts(|f| f.unsaved = paths.iter().map(|p| p.to_string()).collect()));
+                cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.data_dir = Some(dir.path().into());
+                        v.start_menus(cx);
+                    })
+                });
+                unsaved(&mut cx, &named);
+                draw(&mut cx, handle);
+                key(&mut cx, handle, "cmd-q");
+                draw(&mut cx, handle);
+                cx.advance_clock(crate::protected::ARM_DELAY);
+                draw(&mut cx, handle);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}");
+                unsaved(&mut cx, &now);
+                if draft {
+                    cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", "new unsaved".into(), cx)));
+                }
+                say(&mut cx, handle, &view);
+                cx.run_until_parked();
+                assert!(cx.update_window(handle, |_, _, _| ()).is_ok(), "{way} lost {now:?}, a job: {draft}");
+                assert!(!dir.path().join(QUIT_NOTICE_FILE).exists(), "{way}");
+                let layer = layer(&cx, &view);
+                cx.read_entity(&layer, |l, _| assert!(matches!(l.current(), Some(Prompt::Quit(q)) if q.job_draft == draft && q.unsaved.len() == now.len()), "{way}: it is asked about"));
+                answer(&mut cx, handle, &view, Choice::Approve);
+                cx.run_until_parked();
+                assert!(cx.update_window(handle, |_, _, _| ()).is_err(), "{way}: a yes to that closes it");
+            }
+        }
+    }
+
     // A scene script's whole run in this window: its steps reach the core and the panels as the user's
     // do, and the core goes with it.
     #[cfg(feature = "test-hooks")]
@@ -8078,7 +8303,7 @@ mod link_tests {
                 // the core is a real thread, and a step's limits are of the test's clock: were that to go on by the
                 // turn, ten seconds would be over in two. It goes a tenth as fast as the real one, so what ends
                 // a script that hangs is the deadline here
-                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(turn.elapsed() / 10),
+                crate::autotest::Next::Frame | crate::autotest::Next::Turn | crate::autotest::Next::At(_) => cx.advance_clock(turn.elapsed() / 10),
                 over => {
                     assert!(turn.elapsed() < crate::script_host::CORE_WAIT, "the quit waited {:?} for a core that was gone", turn.elapsed());
                     break over;
@@ -8094,6 +8319,26 @@ mod link_tests {
         );
         queue.close();
         ends(bridge);
+    }
+
+    // A field's menu is macOS's own: it would stand on the user's screen until they end it, and the scene with it.
+    #[test]
+    fn a_script_opens_no_menu_of_the_systems() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev + 1, "views": {"navigation": {"left_tab": "sessions", "focus_widget": "palette"}}}).to_string()]);
+        desk.settle();
+        for (step, status) in [("clicknode overlay-0/input-state", 0), ("rclicknode overlay-0/input-state", 1)] {
+            let mut driver = crate::autotest::Driver::new("scene.txt", &format!("{step}\nquit_window\n"));
+            let (handle, view, queue) = (desk.handle, desk.view.downgrade(), BridgeQueue::new());
+            let over = (0..200).find_map(|_| match desk.cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view, &queue, "/data", cx)) {
+                crate::autotest::Next::Quit { status, .. } => Some(status),
+                _ => {
+                    desk.cx.advance_clock(Duration::from_millis(100));
+                    None
+                }
+            });
+            assert_eq!(over, Some(status), "{step}");
+        }
     }
 
     // A long command's end has the core's number for it, not ours: the panel that asked hears it.

@@ -425,6 +425,10 @@ describe("the panes", () => {
     await settle();
     expect(took()).toEqual([{ type: "set_split", split: 51, ratio: 0.05 }]);
     expect(share()).toBe(0.3); // the core's word again
+    // twice: the two sides get the same, and the pointer has nothing in its hand
+    on("divider-51", "on_mouse_down")({ click_count: 2 }, cx);
+    expect(took()).toEqual([{ type: "set_split", split: 51, ratio: 0.5 }]);
+    expect(on("split-51", "on_mouse_move")).toBeUndefined();
   });
 });
 

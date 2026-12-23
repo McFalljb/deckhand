@@ -11,7 +11,7 @@ use std::{collections::HashSet, rc::Rc};
 pub use deckhand_kit::RunAction;
 use deckhand_kit::{ACTIONS, ActionSpec, action};
 use gpui_kit::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, NoAction, OsAction, Unbind, actions,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, NoAction, OsAction, Unbind, actions,
     component::{global_state::GlobalState, input},
 };
 
@@ -136,14 +136,20 @@ pub fn is_enabled(cx: &App, id: &str) -> bool {
 /// Whether the item `id` is enabled and checked now; `None` when the menus have no such item.
 #[cfg(test)]
 pub fn item_state(cx: &App, id: &str) -> Option<(bool, bool)> {
-    fn find(items: &[Item], id: &str, state: &MenuState) -> Option<(bool, bool)> {
-        items.iter().find_map(|item| match item {
-            Sub(_, items) => find(items, id, state),
-            _ => item.id().filter(|own| *own == id).map(|_| item.shown(state)),
-        })
+    item(cx, id).map(|(_, enabled, checked)| (enabled, checked))
+}
+
+/// What a click on the item `id` runs, and whether it is enabled and checked now; `None` when the menus
+/// have no such item. One of Edit's is for what has the keyboard: it is grey while nothing there takes it.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn item(cx: &App, id: &str) -> Option<(Box<dyn Action>, bool, bool)> {
+    fn find<'a>(items: &'a [Item], id: &str) -> Option<&'a Item> {
+        items.iter().find_map(|item| if let Sub(_, items) = item { find(items, id) } else { Some(item).filter(|item| item.id() == Some(id)) })
     }
     let state = &cx.global::<MenuBar>().state;
-    MENUS.iter().find_map(|(_, items)| find(items, id, state))
+    let item = MENUS.iter().find_map(|(_, items)| find(items, id))?;
+    let MenuItem::Action { action, checked, disabled, .. } = menu_item(item, state) else { return None };
+    Some((action, !disabled, checked))
 }
 
 fn show(cx: &mut App) {
@@ -185,6 +191,14 @@ pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) 
     let own: [(&str, Box<dyn Action>); 4] = [("cmd-h", Box::new(Hide)), ("alt-cmd-h", Box::new(HideOthers)), ("cmd-m", Box::new(Minimize)), ("ctrl-cmd-f", Box::new(FullScreen))];
     bindings.extend(own.into_iter().filter_map(|(keys, action)| binding(keys, action, cx)));
     bindings
+}
+
+/// Whether this key is Quit's now.
+pub fn quits(key: &Keystroke, cx: &App) -> bool {
+    let quit = RunAction::new("quit").expect("it is in ACTIONS");
+    let keymap = cx.key_bindings();
+    let (bound, _) = keymap.borrow().bindings_for_input(std::slice::from_ref(key), &[]);
+    bound.first().is_some_and(|binding| binding.action().partial_eq(&quit))
 }
 
 /// The other way a key press reports a shortcut on a punctuation key: macOS gives `shift-cmd-]` as

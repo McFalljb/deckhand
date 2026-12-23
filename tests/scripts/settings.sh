@@ -3,13 +3,12 @@
 # ~/.pi/agent (settings.json with packages, models.json, an extension's
 # config, and an auth.json holding a dummy secret), a fake pi that prints
 # its arguments, a temp data dir (never the user's files).
-# ⌘, opens the Settings overlay (deckhand.settings): its rail of sections,
-# a live search, a pi extension's switch, ⌘/ on Keyboard & Menus, Esc one
-# layer at a time; settings.json opens from the palette in an editor tab of
-# the session; invalid JSON is not saved; a valid save offers to reload pi;
-# credential files are never shown or opened; only the user opens Settings;
-# the dummy secret never shows (not drawn, not in the log or Deckhand's data).
-# Screenshots: build/shots/settings/.
+# ⌘, opens Settings with the keyboard in its search, and closes it again; its
+# pages; a pi extension's switch, found by the search; ⌘/; settings.json opens
+# from it in an editor tab of the session; invalid JSON is not saved; a valid
+# save offers to reload pi; credential files are never shown or opened; only the
+# user opens Settings; the dummy secret never shows (not drawn, not in the log
+# or Deckhand's data).
 # Usage: tests/scripts/settings.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
@@ -45,7 +44,7 @@ fail=0
 if grep -qE "ASSERT FAILED|TIMEOUT|no element" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then fail=1; fi
 # the dummy secret: never in the log (results, events) or Deckhand's data (the script's own line aside)
 if grep -rh DUMMY-AUTH-SECRET "$W/run.log" "$W/data" | grep -v "assert_not_drawn\|assert ok: not drawn"; then echo "SECRET LEAKED"; fail=1; fi
-cmp -s "$AD/settings.json" "$W/settings.before" || { echo "settings.json changed (an invalid save was written?)"; fail=1; }
+printf '\n' | cat "$W/settings.before" - | cmp -s "$AD/settings.json" - || { echo "settings.json is not as the valid save left it (an invalid one was written?)"; fail=1; }
 grep -qF "$SECRET" "$AD/auth.json" || { echo "auth.json changed"; fail=1; }
 if [ $fail = 1 ]; then echo "settings scene failed (log: $W/run.log)"; exit 1; fi
 echo "settings scene ok"

@@ -34,7 +34,7 @@ function agent(view, one) {
   const run = view.run.value;
   const mine = run.item === id;
   // as the core would do it for the way it was installed here; before it says so, the way of its maker
-  const plan = view.plan.find((it) => it.id === id && it.command);
+  const plan = view.plan.value.find((it) => it.id === id && it.command);
   const words = plan?.command ?? need?.command;
   const update = one.installed === true;
   const runs = Boolean(need?.command && plan?.runnable);
@@ -81,6 +81,7 @@ export function agents(view) {
 export function mainFolder(view) {
   const typed = view.mainFolder.value().trim();
   const { home } = view.settings.value;
+  const { path, why } = view.offeredFolder;
   return Stack.new()
     .spacing("xs")
     .child(Text.new("Main folder").weight("medium"))
@@ -91,5 +92,6 @@ export function mainFolder(view) {
         .child(browseButton("setup-browse", (path) => view.mainFolder.set_value(path)))
         .child(Button.new("setup-main-folder").label(home ? "Change" : "Use folder").disabled(typed === "" || typed === home).on_click(() => void view.useMainFolder(typed))),
     )
+    .when(Boolean(why) && typed === path, (it) => it.child(small(`Found: ${why}.`)))
     .child(small(home ? `Now ${home}. Nothing is moved when you change it.` : "Deckhand keeps jobs, memory, Atlas and chats in it. It is made if it is not there."));
 }

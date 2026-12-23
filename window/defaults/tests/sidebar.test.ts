@@ -51,7 +51,7 @@ function element(component: string, args: any[]): any {
       if (name === "drawn") return drawn;
       if (NOWHERE.includes(String(name)) || REFUSED.get(component)?.has(String(name))) throw new TypeError(`${component} has no ${String(name)}`);
       return (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: String(name).startsWith("on_") ? [guarded(`${component}.${String(name)}`, given[0])] : given });
+        drawn.calls.push({ name: String(name), args: String(name).startsWith("on_") ? given.map((one) => (typeof one === "function" ? guarded(`${component}.${String(name)}`, one) : one)) : given });
         if (name === "when" && given[0]) given[1](self);
         return self;
       };
@@ -164,7 +164,7 @@ const DECKHAND = {
 };
 
 const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { starts }] = await load(
-  { "gpui-kit": { View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js",
 );
 
@@ -539,10 +539,10 @@ describe("the rail, while the column is shut", () => {
 
   test("goes to each of them", () => {
     for (const label of tips()) click(label);
-    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "ask_agent", "notifications", "settings"], true]);
+    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "ask_agent", "show_projects", "notifications", "settings"], true]);
     expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
     // over the window: the column stays shut
-    expect([store.getState().ui, sent]).toEqual([{ projects_open: true, fleet_open: true }, []]);
+    expect([store.getState().ui, sent]).toEqual([{ fleet_open: true }, []]);
   });
 });
 
@@ -749,6 +749,17 @@ describe("the sidebar's sessions", () => {
     click(/^Fix login/);
     pick("more-session-1", "focus");
     expect(sent).toEqual([REOPEN(2), REOPEN(1)]);
+  });
+
+  test("a right click anywhere on one opens the menu of its ⋯", () => {
+    pick("filter-sessions", "grouped");
+    const boxes = named("div").flatMap((box) => box.calls.filter((call) => call.name === "on_mouse_down").map(({ args: [button, press] }) => ({ button, press, more: all({ drawn: box }).find((one) => String(one.args[0]).startsWith("more-"))! })));
+    expect(boxes.map(({ button, more }) => [button, more.args[0]])).toEqual([["right", "more-group-project-1"], ["right", "more-session-1"], ["right", "more-group-project-2"], ["right", "more-session-2"], ["right", "more-session-3"]]);
+    for (const { press: rightClick, more } of boxes) {
+      const [byKey, byMouse] = [() => press(more.args[0]), () => rightClick({ position: { x: 1, y: 1 } }, cx)].map((open) => (open(), menu().map((one: any) => [one.id, one.label])));
+      expect(byKey.length).toBeGreaterThan(3);
+      expect(byMouse).toEqual(byKey);
+    }
   });
 
   test("by project, each heading with the project's own actions", () => {
@@ -1350,7 +1361,8 @@ describe("the pages at the bottom", () => {
     const before = rows();
     click("Projects, 3");
     click("Chats, 1");
-    expect([store.getState().ui, sent, rows()]).toEqual([{ projects_open: true, chats_open: true }, [], before]);
+    // by the window's actions, which tell the core as well: it sends its order of the projects then
+    expect([ran, sent, rows()]).toEqual([["show_projects", "show_chats"], [], before]);
   });
 });
 

@@ -19,7 +19,7 @@ use crate::{
     actions::ActionSpec,
     fuzzy::{FuzzyMatch, fuzzy_match},
     overlay::{CommitOutcome, OverlayEvent, OverlayId, OverlayKind, Overlays},
-    primitives::{EmptyState, HighlightedText, Kbd, SearchInput},
+    primitives::{EmptyState, HighlightedText, Kbd, SearchInput, read, seen},
     shells::overlay_layer,
     theme::KitThemeExt as _,
 };
@@ -307,7 +307,7 @@ impl CommandPalette {
             Ok(row) => row,
             Err(section) => {
                 let heading = h_flex().h(px(ROW)).items_end().px(px(s.sm)).pb(px(s.xs)).text_size(px(t.xs)).font_weight(FontWeight::SEMIBOLD).text_color(p.text.muted.hsla());
-                return Some(heading.child(section.clone()).into_any_element());
+                return Some(heading.child(read(section.clone())).into_any_element());
             }
         };
         let (item, selected) = (&self.items[i], self.selected == Some(i));
@@ -329,9 +329,9 @@ impl CommandPalette {
             })
             .when(!item.disabled, |this| this.cursor_pointer().on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| this.run(&id, event.modifiers().platform, window, cx))))
             .child(HighlightedText::new(item.label.clone(), spans.to_vec()))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(t.sm)).text_color(p.text.muted.hsla()).children(item.detail.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(t.sm)).text_color(p.text.muted.hsla()).children(item.detail.clone().map(read)))
             .children(item.shortcut.clone().map(Kbd::new));
-        Some(row.into_any_element())
+        Some(seen(row))
     }
 }
 

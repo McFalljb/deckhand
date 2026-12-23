@@ -41,7 +41,7 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-F Chromium | merged to `main` (#713), and from there into this branch | done: Chromium 156.0.8078.149, with a weekly check for newer builds. The other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B) |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
 | W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |
-| W1-B trust, holder wire, OS | `rust/w1-b` | in work |
+| W1-B trust, holder wire, OS | `rust/w1-b` | built (`11ab1761e`): 69 tests pass on Linux and the Mac's part there; two reviews under way. Six parity rows open, for its fix round |
 | W1-C files and stores | `rust/w1-c` | in work |
 | W1-D syntax | `rust/w1-d` | in work, U1 first |
 | W1-E release signing | `rust/w1-e` | in work |
@@ -74,6 +74,10 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
   crashed core with no open terminal came back after about 60 s, not 1 s.
 - v1 saves up to a second late, so a crash loses what was opened in the last second.
 - v1's docs contradict v1's code in places (`jobs_resume` "user only", a lifetime cap on peers, seven more; notes on their rows). The code counts.
+- From W1-B. For W2-B, W2-F and `deckhand-serve`: on macOS any read of a Unix socket puts descriptors that were sent along into the process, silently, so
+  read sockets with `deckhand_os::sock::receive` only. For W2-B: the re-exec that disclaims TCC responsibility isn't in `deckhand-os`. For W2-E: macOS
+  also answers *connection refused* when too many wait, so try several times before a holder counts as dead. For W2-F: `peer_dr_check` in the window
+  still works without the proof of not being forked; remove it there.
 - For W5-A, from W0-D: its test starts the holder in the *old* folder for `both-folders`. The SQLite side files of `timelines-log`, `timelines-log-torn`
   and `timelines-hot-journal` differ from build to build, so build such a tree once and compare it with itself. `ARCHIVE.md`'s form and a note's
   `trigger:` are taken from v1's source, since v1 shows neither.

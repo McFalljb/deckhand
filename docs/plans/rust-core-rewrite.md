@@ -315,7 +315,7 @@ A new protocol and state format, keeping v1's hard-won safety rules.
 
 | Rule | Why (v1 source) |
 |---|---|
-| After `fork`, check peers with kernel calls only (`csops_audittoken`; `SO_PASSCRED` on Linux) | Security.framework uses XPC and is unsafe after `fork` (`src/trust/code_darwin.odin:11-18`). The keeper's code can only name the `kernel` module, so the compiler enforces it |
+| After `fork`, check peers with kernel calls only (`csops_audittoken`; `SO_PASSCRED` on Linux) | Security.framework uses XPC and is unsafe after `fork` (`src/trust/code_darwin.odin:11-18`). The keeper's code can only name the `kernel` module, so the compiler enforces it. The framework also leaves threads behind for seconds, and only a process with one thread may fork: the holder has a file's or a peer's signature checked by a short-lived program that it starts |
 | A keeper that had to adopt the terminals refuses upgrades and supervision, and ends with its sessions | It may own the only copies (`src/holder/keeper.odin:278-285`, `supervisor.odin:252-255`) |
 | The handoff state is versioned, length-checked and refused whole if wrong | Never half-applied (`src/holder/state.odin`) |
 | A panic on one connection closes that connection, never the terminals | One bad core must not end sessions |

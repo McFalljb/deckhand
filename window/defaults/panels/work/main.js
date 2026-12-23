@@ -355,8 +355,10 @@ export default class Work extends View {
       .flex_none()
       .flex()
       .justify_center()
-      .on_mouse_down("left", (_, cx) => {
-        this.drag = { split: node.split, share };
+      .on_mouse_down("left", ({ click_count }, cx) => {
+        const twice = click_count > 1; // the two sides are made equal
+        this.drag = twice ? null : { split: node.split, share };
+        if (twice) void send({ type: "set_split", split: node.split, ratio: 0.5 });
         cx.notify();
       })
       .child(Divider.new().vertical(right));

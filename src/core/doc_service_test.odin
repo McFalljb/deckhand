@@ -688,6 +688,7 @@ doc_save_never_loses_another_programs_text :: proc(t: ^testing.T) {
 		save_race = {path = fmt.tprintf("%s/f.txt", home), acts = {act1, act2}, at = {at1, at2}, live = save_race.live}
 		f := save_race.path
 		tk_write(f, "base\n")
+		posix.chmod(strings.clone_to_cstring(f, context.temp_allocator), {.IRUSR, .IWUSR, .IRGRP, .IROTH}) // whatever the umask: Mode narrows it
 		d, why := doc_open_path(f, {link_serial = 1})
 		testing.expect_value(t, why, "")
 		_, _, _ = doc_edit_apply(d, {link_serial = 1}, 0, {{at = 0, ins = "mine "}})

@@ -839,7 +839,15 @@ save_commit :: proc(tmp, target: string, was, ours: Save_File, missing: bool) ->
 	save_step(.Other)
 	if !doc_save_swap(tmp, target) do return false, true // ours is gone from there already
 	save_step(.Back)
-	if save_holds(tmp, ours, swapped = true) do return false, false
+	mine := ours
+	if save_is(tmp, ours) do mine.st.mode = save_look(tmp).st.mode
+	if save_holds(tmp, mine, swapped = true) {
+		// permissions another program narrowed while ours was there are for the file that is back
+		if back := save_look(target); mine.st.mode != ours.st.mode && back.kind == .File && !back.link {
+			posix.chmod(ctarget, transmute(posix.mode_t)posix._mode_t(back.st.mode & mine.st.mode))
+		}
+		return false, false
+	}
 	doc_save_swap(tmp, target) // saved over ours meanwhile: the newest stays in place
 	return false, true
 }

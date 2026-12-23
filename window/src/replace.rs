@@ -324,6 +324,8 @@ impl Run {
     /// Does `job` to a file that is open: in a tab, or only in the core, which keeps unsaved text.
     async fn in_document(&mut self, name: &str, job: &Job, cx: &mut AsyncApp) -> Result<Job, String> {
         self.until = cx.background_executor().now() + ANSWERS;
+        #[cfg(all(test, unix))]
+        tests::TURNS.set(tests::TURNS.get() + 1);
         let known = cx.update(|cx| self.surfaces.read(cx).docs().read(cx).get(name, cx));
         let ours = known.is_none();
         let doc = match known {
@@ -459,6 +461,11 @@ mod tests {
         look::Look,
         surfaces::tests::{Desk, Text, file},
     };
+
+    thread_local! {
+        /// How many open files' turns have come, whose time then runs.
+        pub static TURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// A project's files, some of them open in tabs, and its search.
     struct Bench {
@@ -889,12 +896,12 @@ mod tests {
     #[test]
     fn nothing_is_changed_after_it_was_stopped_or_its_time_is_up() {
         for (open, stops) in [(&["a.rs"][..], true), (&[], true), (&["a.rs", "b.rs"], false)] {
-            let mut stopped_before = false;
+            let mut stopped = false;
             for step in 0.. {
                 let mut bench = Bench::new(&[("a.rs", "foo\n"), ("b.rs", "foo\n")][..open.len().max(1)], open);
                 let (plan, _) = bench.search("bar");
                 let (tell, _told) = async_channel::unbounded();
-                let (surfaces, ended) = (bench.desk.surfaces.clone(), bench.ended.clone());
+                let (surfaces, ended, turns) = (bench.desk.surfaces.clone(), bench.ended.clone(), TURNS.get());
                 bench.desk.cx.update(|cx| bench.replace.ask(json!({ "plan": plan }), tell.clone(), surfaces.clone(), move |outcome, _| *ended.borrow_mut() = Some(outcome.says()), cx));
                 let on = (0..step).all(|_| bench.desk.cx.background_executor().tick());
                 let path = bench.path("a.rs");
@@ -904,6 +911,8 @@ mod tests {
                     shown.unwrap_or_else(|| bench.disk("a.rs"))
                 };
                 let before = text(&mut bench);
+                // (one more step is not always further on: what else goes on in the background has steps too)
+                let ends = stops || TURNS.get() > turns;
                 if stops {
                     bench.desk.cx.update(|cx| bench.replace.ask(json!({"stop": true}), tell, surfaces, |_, _| {}, cx));
                 } else {
@@ -911,9 +920,8 @@ mod tests {
                 }
                 bench.desk.cx.run_until_parked();
                 let kept = text(&mut bench) == before;
-                // (its time runs from when it is the file's turn)
-                assert!(kept || !stops && !stopped_before, "{open:?}, {stops}, after {step} steps");
-                stopped_before |= kept && before == "foo\n";
+                assert!(kept || !ends, "{open:?}, {stops}, after {step} steps");
+                stopped |= kept && before == "foo\n";
                 if kept && open.len() > 1 {
                     let next = bench.path("b.rs");
                     let next = bench.desk.with(|s, _, cx| s.docs().read(cx).get(&next, cx).map(|doc| doc.read(cx).sync().text().to_string()));
@@ -923,7 +931,7 @@ mod tests {
                     break;
                 }
             }
-            assert!(stopped_before);
+            assert!(stopped);
         }
     }
 

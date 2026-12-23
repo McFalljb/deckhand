@@ -12,7 +12,7 @@
 
 pub extern crate accesskit;
 pub extern crate http_client;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "proptest")] // DECKHAND: was in test-support
 pub extern crate proptest;
 /// Subsecond entry points for hot-patching callbacks outside GPUI's render boundaries.
 #[cfg(all(

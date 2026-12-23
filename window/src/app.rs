@@ -1708,10 +1708,14 @@ impl DeckhandApp {
         }
         let Some(work) = self.editor_work.take().filter(|work| !work.is_ready()) else { return true };
         self.closing = true;
+        // (what the user agreed to lose is what there was then)
+        let loses = |this: &Self, cx: &App| (this.unsaved(), this.job_form(cx).unsaved);
+        let agreed = loses(self, cx);
         cx.spawn_in(window, async move |this, cx| {
             work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.closing = false;
+                this.leaving &= loses(this, cx) == agreed;
                 this.close(window, cx);
             });
         })
@@ -4415,8 +4419,20 @@ mod link_tests {
         assert!(std::fs::read_to_string(dir.path().join(editor_file::NAME)).is_ok_and(|text| text.contains("leave")));
         assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
         answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
-        form(desk, "edit");
-        assert!(closes(desk));
+        // … also when the user agreed to lose something else
+        for (agreed, then, asks) in [("edit", "edit unsaved", true), ("edit unsaved", "edit unsaved", false)] {
+            form(desk, agreed);
+            let _asked = desk.ask_editor(json!({"autosave": "pause"}));
+            let notice = QuitNotice { unsaved: vec![], job_draft: agreed != "edit", sessions_run_on: false, then: None };
+            desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.leave(&notice, window, cx))).unwrap();
+            form(desk, then);
+            desk.cx.run_until_parked();
+            assert_eq!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), asks);
+            if asks {
+                assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
+                answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
+            }
+        }
         assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "the window closed");
     }
 

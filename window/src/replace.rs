@@ -429,7 +429,12 @@ impl Run {
         loop {
             self.next(cx).await?;
             if let Ok(made) = made.try_recv() {
-                return if self.stop.is_closed() { Err(STOPPED) } else { Ok(made) };
+                return match () {
+                    () if self.stop.is_closed() => Err(STOPPED),
+                    // (what is ready is heard before the clock is)
+                    () if cx.background_executor().now() >= self.until => Err(NO_ANSWER),
+                    () => Ok(made),
+                };
             }
         }
     }
@@ -879,10 +884,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_changed_after_it_was_stopped() {
-        for (open, steps) in [(&["a.rs"][..], 0..), (&[], 0..)] {
+    fn nothing_is_changed_after_it_was_stopped_or_its_time_is_up() {
+        for (open, stops) in [(&["a.rs"][..], true), (&[], true), (&["a.rs"], false)] {
             let mut stopped_before = false;
-            for step in steps {
+            for step in 0.. {
                 let mut bench = Bench::new(&[("a.rs", "foo\n")], open);
                 let (plan, _) = bench.search("bar");
                 let (tell, _told) = async_channel::unbounded();
@@ -896,10 +901,16 @@ mod tests {
                     shown.unwrap_or_else(|| bench.disk("a.rs"))
                 };
                 let before = text(&mut bench);
-                bench.desk.cx.update(|cx| bench.replace.ask(json!({"stop": true}), tell, surfaces, |_, _| {}, cx));
+                if stops {
+                    bench.desk.cx.update(|cx| bench.replace.ask(json!({"stop": true}), tell, surfaces, |_, _| {}, cx));
+                } else {
+                    bench.desk.cx.jump_clock(ANSWERS);
+                }
                 bench.desk.cx.run_until_parked();
-                assert_eq!(text(&mut bench), before, "{open:?}, stopped after {step} steps");
-                stopped_before |= before == "foo\n";
+                let kept = text(&mut bench) == before;
+                // (its time runs from when it is the file's turn)
+                assert!(kept || !stops && !stopped_before, "{open:?}, {stops}, after {step} steps");
+                stopped_before |= kept && before == "foo\n";
                 if !on || before == "bar\n" {
                     break;
                 }

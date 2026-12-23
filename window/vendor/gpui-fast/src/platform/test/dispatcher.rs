@@ -57,6 +57,11 @@ impl TestDispatcher {
         self.scheduler.advance_clock(by);
     }
 
+    /// Moves the clock and runs nothing.
+    pub fn jump_clock(&self, by: Duration) {
+        self.scheduler.clock().advance(by);
+    }
+
     pub fn advance_clock_to_next_timer(&self) -> bool {
         self.scheduler.advance_clock_to_next_timer()
     }

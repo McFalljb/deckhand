@@ -121,6 +121,20 @@ fn the_file_is_private_and_changed_only_when_it_can_be_read() {
     update(&file, MOST, now, |accounts| !add(accounts, json!({ "name": "b" }))).unwrap();
     assert_eq!((mode(&root), fs::read_to_string(&file).unwrap()), (0o700, text));
 
+    // a second change from this process while the first one takes long, on a slow disk
+    let later = now + Duration::from_secs(3600);
+    update(&file, MOST, now, |accounts| {
+        assert!(matches!(update(&file, MOST, later, |_| true), Err(AccountsError::Lock(LockError::Held(Some(_))))));
+        add(accounts, json!({ "name": "slow" }))
+    })
+    .unwrap();
+    // what couldn't be read again isn't written
+    let text = fs::read_to_string(&file).unwrap();
+    let most = text.len();
+    update(&file, most, now, |_| true).unwrap();
+    assert!(update(&file, most, now, |accounts| add(accounts, json!({}))).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
     for text in ["[]", "{", "\"a\""] {
         fs::write(&file, text).unwrap();
         assert!(matches!(update(&file, MOST, now, |_| panic!("it can't be read")), Err(AccountsError::NotAnObject)), "{text}");

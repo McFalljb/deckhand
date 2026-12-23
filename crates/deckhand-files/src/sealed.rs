@@ -38,7 +38,11 @@ impl Kind {
     }
 }
 
-pub fn write_sealed(path: &Path, kind: Kind, text: &[u8], key: &Key, lasts: Lasts) -> Result<(), WriteError> {
+/// Writes at most `most` bytes, as many as its reader takes.
+pub fn write_sealed(path: &Path, kind: Kind, text: &[u8], key: &Key, most: usize, lasts: Lasts) -> Result<(), WriteError> {
+    if text.len() > most {
+        return Err(WriteError::TooLarge);
+    }
     let mut whole = format!("{START} {} {}\n", kind.0, hex(&seal(kind, text, key))).into_bytes();
     whole.extend_from_slice(text);
     write_atomic(path, &whole, 0o600, lasts)

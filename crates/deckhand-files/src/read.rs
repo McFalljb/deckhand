@@ -88,7 +88,7 @@ impl std::error::Error for ReadError {}
 impl From<io::Error> for ReadError {
     fn from(error: io::Error) -> Self {
         match error.raw_os_error().map(rustix::io::Errno::from_raw_os_error) {
-            Some(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Self::Missing,
+            Some(rustix::io::Errno::NOENT) => Self::Missing,
             Some(rustix::io::Errno::LOOP) => Self::Link,
             _ => Self::Io(error),
         }

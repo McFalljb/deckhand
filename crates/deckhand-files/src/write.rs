@@ -17,6 +17,10 @@
 //! | `plugin-store.db` | a power cut | it is the plugin's only copy |
 //! | `memory-index.db` | a crash | a cache: damaged or empty, it is built again |
 //! | Hints, caches, window sizes and other per-run files | a crash | the same |
+//!
+//! Some disks, such as many network ones, can't promise it. Then the write says so ([`WriteError::NotKept`]), and a
+//! database that has to survive a power cut isn't opened. A package's copy is made there all the same: its hash
+//! tells one that was lost.
 
 use std::{
     ffi::OsString,
@@ -52,7 +56,9 @@ pub enum WriteError {
     NotAFile,
     /// Nothing was changed.
     Io(io::Error),
-    /// The new text is in place, but the disk couldn't be made to keep it.
+    /// More than its reader takes. Nothing was changed.
+    TooLarge,
+    /// The new text is in place, but the disk couldn't be made to keep it, or can't promise that it does.
     NotKept(io::Error),
 }
 
@@ -61,6 +67,7 @@ impl fmt::Display for WriteError {
         match self {
             Self::NotAFile => f.write_str("there is something else than a file in its place"),
             Self::Io(error) => error.fmt(f),
+            Self::TooLarge => f.write_str("it would be too large to be read again"),
             Self::NotKept(error) => write!(f, "it is written, but may not survive a power cut: {error}"),
         }
     }
@@ -100,14 +107,11 @@ fn write_atomic_with(path: &Path, bytes: &[u8], mode: u32, lasts: Lasts, at: &mu
     temporary.file.write_all(bytes)?;
     // (after the text: nobody else opens a file that is half there)
     rustix::fs::fchmod(&temporary.file, permissions(mode)).map_err(io::Error::from)?;
-    at(At::Written)?;
-    if lasts == Lasts::PowerCut {
-        sync(&temporary.file)?;
-    }
+    let kept = if lasts == Lasts::PowerCut { promised(at(At::Written).and_then(|()| sync(&temporary.file)))? } else { Ok(()) };
     at(At::Synced)?;
     std::fs::rename(&temporary.path, path)?;
-    let kept = at(At::Renamed).and_then(|()| if lasts == Lasts::PowerCut { sync_folder(folder_of(path)) } else { Ok(()) });
-    kept.map_err(WriteError::NotKept)
+    let named = at(At::Renamed).and_then(|()| if lasts == Lasts::PowerCut { sync_folder(folder_of(path)) } else { Ok(()) });
+    kept.and(named).map_err(WriteError::NotKept)
 }
 
 /// A new file beside another. It is removed again if it is still there, and still this one.
@@ -163,22 +167,35 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
     path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// Waits until the disk has a file's text.
-pub(crate) fn sync(file: &File) -> io::Result<()> {
-    // `sync_all` is F_FULLFSYNC on a Mac. A network disk may not have that
-    match file.sync_all() {
-        Err(error) if is_unsupported(&error) => Ok(rustix::fs::fsync(file)?),
-        result => result,
+/// Whether what was written survives a power cut: an error if the disk can't promise it.
+pub(crate) type Kept = io::Result<()>;
+
+/// Tells a sync that this disk doesn't have from one that failed.
+pub(crate) fn promised(synced: io::Result<()>) -> io::Result<Kept> {
+    match synced {
+        Err(error) if is_unsupported(&error) => Ok(Err(error)),
+        synced => synced.map(Ok),
     }
 }
 
-/// Waits until the disk has a folder's names.
-pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
-    match sync(&File::open(folder)?) {
-        // (some disks can't sync a folder at all, and there is nothing else to do)
-        Err(error) if is_unsupported(&error) => Ok(()),
-        result => result,
+/// For what is seen to be lost, and can be made again: a disk that promises nothing will do.
+pub(crate) fn if_it_can(synced: io::Result<()>) -> io::Result<()> {
+    promised(synced).map(drop)
+}
+
+/// Waits until the disk has a file's text. It fails too on a disk that can't promise that ([`promised`]).
+pub(crate) fn sync(file: &File) -> io::Result<()> {
+    // `sync_all` is F_FULLFSYNC on a Mac. A network disk may not have that, and does what it can then
+    let synced = file.sync_all();
+    if synced.as_ref().is_err_and(is_unsupported) {
+        if_it_can(rustix::fs::fsync(file).map_err(io::Error::from))?;
     }
+    synced
+}
+
+/// Waits until the disk has a folder's names, like [`sync`].
+pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
+    sync(&File::open(folder)?)
 }
 
 fn is_unsupported(error: &io::Error) -> bool {
@@ -198,7 +215,10 @@ pub fn make_folder(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => return Ok(()),
         result => result?,
     }
-    sync_folder(above)
+    if_it_can(sync_folder(above)).inspect_err(|_| {
+        // (else the next try would find it there, and nobody would wait for the disk)
+        let _ = std::fs::remove_dir(path);
+    })
 }
 
 /// How a rename that never replaces anything ended.

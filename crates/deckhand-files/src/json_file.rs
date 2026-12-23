@@ -83,10 +83,13 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         self.aside = Aside::Move;
     }
 
-    /// Writes `value`, for the user alone. If the file that is there can't be kept first, nothing is written.
+    /// Writes `value`, for the user alone, if it can be read again within the file's limit. If the file that is there can't be kept first, nothing is written.
     pub fn save(&mut self, value: &T, now: SystemTime) -> Result<(), WriteError> {
         let mut text = serde_json::to_vec(value).map_err(std::io::Error::from)?;
         text.push(b'\n');
+        if text.len() > self.most {
+            return Err(WriteError::TooLarge);
+        }
         make_folder(folder_of(&self.path))?;
         self.set_aside(now)?;
         write_atomic(&self.path, &text, 0o600, self.lasts)
@@ -123,8 +126,11 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         let text = read_own(&self.path, self.most).map_err(std::io::Error::other)?.unwrap_or_default();
         let mut name = OsString::from(&self.path);
         name.push(format!(".tmp-{}", crate::write::nonce()));
-        write_atomic(Path::new(&name), &text, 0o600, self.lasts)?;
-        Ok(name.into())
+        match write_atomic(Path::new(&name), &text, 0o600, self.lasts) {
+            // (the save that follows waits for the same disk, and says it)
+            Ok(()) | Err(WriteError::NotKept(_)) => Ok(name.into()),
+            Err(error) => Err(error),
+        }
     }
 }
 

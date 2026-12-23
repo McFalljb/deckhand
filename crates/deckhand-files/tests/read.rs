@@ -45,7 +45,7 @@ fn only_a_file_is_read_and_none_is_waited_for() {
     symlink(at("nowhere"), at("dangling")).unwrap();
     rustix::fs::mkfifoat(rustix::fs::CWD, at("pipe"), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
     assert!(matches!(read(&at("gone"), 9, Over::Refuse), Err(ReadError::Missing)));
-    assert!(matches!(read(&at("file/below"), 9, Over::Refuse), Err(ReadError::Missing)));
+    assert!(matches!(read(&at("file/below"), 9, Over::Refuse), Err(ReadError::Io(_))), "it isn't gone: something else is in its folder's place");
     assert!(matches!(read(Path::new(""), 9, Over::Refuse), Err(ReadError::Missing)));
     assert!(matches!(read(Path::new("a\0b"), 9, Over::Refuse), Err(ReadError::Io(_))));
     assert!(matches!(read(&at("link"), 9, Over::Refuse), Err(ReadError::Link)));
@@ -131,5 +131,5 @@ fn deckhands_own_file_may_be_missing_but_not_unreadable() {
     assert!(read_own(&dir.path().join("gone"), 9).unwrap().is_none());
     fs::write(dir.path().join("a"), "text").unwrap();
     assert_eq!(read_own(&dir.path().join("a"), 9).unwrap().unwrap(), b"text");
-    assert!(read_own(&dir.path().join("a"), 3).is_err());
+    assert!(read_own(&dir.path().join("a"), 3).is_err() && read_own(&dir.path().join("a/state.json"), 9).is_err());
 }

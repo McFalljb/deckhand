@@ -6,24 +6,28 @@
 //! the lock that was looked at, somebody else was faster, and it is put back.
 //!
 //! **Its limit:** for the moment until it is put back, a third program can take the lock while the second one still
-//! has it. No side can prevent that alone, so whoever has a lock asks [`Lock::is_held`] before it writes. And a lock
-//! may be put back when its program has just finished with it. So one of this process's that is old is taken over.
+//! has it. No side can prevent that alone, so whoever has a lock asks [`Lock::is_held`] before it writes.
+//!
+//! A lock may also be put back when its program has just finished with it, and a new process can have the number of
+//! one that is gone. So one with this process's own number may be nobody's. Whoever has it holds the file itself with
+//! `flock` too, which tells the two apart.
 
 use crate::{
     read::{Links, Of, Over, ReadError, open},
     write::nonce,
 };
+use rustix::fs::{FlockOperation, flock};
 use std::{
     ffi::OsString,
     fmt,
+    fs::File,
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-/// A lock is only held for one write of a small file. After this time, one without a text isn't being written any
-/// more, and one of this very process was put back too late, or is from before the machine started again.
+/// After this time, a lock without a text isn't being written any more.
 const OLD: Duration = Duration::from_secs(2);
 
 /// Larger than any lock.
@@ -59,6 +63,8 @@ impl From<io::Error> for LockError {
 pub struct Lock {
     path: PathBuf,
     ino: u64,
+    /// Held with `flock` until this is closed.
+    _file: File,
 }
 
 /// What a lock file says.
@@ -78,19 +84,22 @@ impl Lock {
     /// `looked` runs between the look at a lock whose program is gone and moving it aside.
     fn take_with(path: &Path, now: SystemTime, looked: &mut dyn FnMut()) -> Result<Self, LockError> {
         let mine = Litter(beside(path, "new"));
-        let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&mine.0)?;
+        let mut file = File::options().write(true).create_new(true).mode(0o600).open(&mine.0)?;
         write!(file, "{{\"pid\":{}}}", std::process::id())?;
         let ino = file.metadata()?.ino();
+        // (where that can't be done, one with this process's number is always somebody's)
+        let _ = flock(&file, FlockOperation::NonBlockingLockExclusive);
         for _ in 0..4 {
             match std::fs::hard_link(&mine.0, path) {
-                Ok(()) => return Ok(Self { path: path.into(), ino }),
+                Ok(()) => return Ok(Self { path: path.into(), ino, _file: file }),
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
                 Err(_) => {}
             }
-            let Some(seen) = look(path)? else { continue }; // gone meanwhile
+            let Some((seen, there)) = look(path)? else { continue }; // gone meanwhile
             let is_gone = match seen.pid {
-                Some(pid) if pid != std::process::id() => !is_alive(pid),
-                _ => now.duration_since(seen.written).is_ok_and(|age| age > OLD),
+                Some(pid) if pid == std::process::id() => flock(&there, FlockOperation::NonBlockingLockShared).is_ok(),
+                Some(pid) => !is_alive(pid),
+                None => now.duration_since(seen.written).is_ok_and(|age| age > OLD),
             };
             if !is_gone {
                 return Err(LockError::Held(seen.pid));
@@ -100,7 +109,7 @@ impl Lock {
             if std::fs::rename(path, &aside.0).is_err() {
                 continue; // somebody else has moved it
             }
-            let moved = look(&aside.0)?;
+            let moved = look(&aside.0)?.map(|(moved, _)| moved);
             // (all of it: a new file may get the number of one that is gone)
             if moved != Some(seen) {
                 let _ = std::fs::hard_link(&aside.0, path);
@@ -112,7 +121,7 @@ impl Lock {
 
     /// Whether it is still this process's. Ask before the write that it is for.
     pub fn is_held(&self) -> bool {
-        matches!(look(&self.path), Ok(Some(seen)) if seen.ino == self.ino && seen.pid == Some(std::process::id()))
+        matches!(look(&self.path), Ok(Some((seen, _))) if seen.ino == self.ino && seen.pid == Some(std::process::id()))
     }
 }
 
@@ -140,7 +149,7 @@ fn beside(path: &Path, what: &str) -> PathBuf {
     name.into()
 }
 
-fn look(path: &Path) -> Result<Option<Seen>, LockError> {
+fn look(path: &Path) -> Result<Option<(Seen, File)>, LockError> {
     let mut file = match open(path, Links::Refuse, Of::Deckhand) {
         Err(ReadError::Missing) => return Ok(None),
         file => file.map_err(io::Error::other)?,
@@ -148,11 +157,12 @@ fn look(path: &Path) -> Result<Option<Seen>, LockError> {
     let stamp = file.stamp();
     let text = file.read(MOST, Over::Head).map_err(io::Error::other)?.bytes;
     let pid = serde_json::from_slice::<serde_json::Value>(&text).ok().and_then(|lock| lock.get("pid")?.as_u64());
-    Ok(Some(Seen {
+    let seen = Seen {
         pid: pid.and_then(|pid| u32::try_from(pid).ok()).filter(|pid| (1..=i32::MAX as u32).contains(pid)),
         ino: stamp.ino,
         written: SystemTime::UNIX_EPOCH + Duration::from_nanos(u64::try_from(stamp.written).unwrap_or(0)),
-    }))
+    };
+    Ok(Some((seen, file.into_file())))
 }
 
 fn is_alive(pid: u32) -> bool {

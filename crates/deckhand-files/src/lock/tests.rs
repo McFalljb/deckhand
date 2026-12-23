@@ -86,8 +86,12 @@ fn a_lock_whose_program_is_gone_is_taken_over() {
     }
     // one of this process's own that was put back after it had let go
     write(&path, std::process::id());
-    assert!(matches!(Lock::take(&path, NOW()), Err(LockError::Held(Some(_)))));
-    drop(Lock::take(&path, NOW() + 2 * OLD).unwrap());
+    drop(Lock::take(&path, NOW()).unwrap());
+    // but one that it still has is its own, however long the write takes
+    let slow = Lock::take(&path, NOW()).unwrap();
+    assert!(matches!(Lock::take(&path, NOW() + 1000 * OLD), Err(LockError::Held(Some(pid))) if pid == std::process::id()));
+    assert!(slow.is_held());
+    drop(slow);
     // but never a running program's, however old
     let other = Running::new();
     write(&path, other.0.id());
@@ -111,7 +115,7 @@ fn a_lock_that_another_program_took_over_first_is_given_back() {
         write(&path, gone());
         let result = Lock::take_with(&path, NOW(), &mut || faster());
         assert!(matches!(result, Err(LockError::Held(Some(pid))) if pid == other.0.id()));
-        assert_eq!(look(&path).unwrap().unwrap().pid, Some(other.0.id()));
+        assert_eq!(look(&path).unwrap().unwrap().0.pid, Some(other.0.id()));
         assert_eq!(names(&folder), ["a.json.lock"]);
     }
 }

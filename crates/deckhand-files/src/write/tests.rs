@@ -32,6 +32,24 @@ fn a_write_that_fails_at_any_step_leaves_the_old_file_or_the_new_one() {
     }
 }
 
+#[test]
+fn a_write_that_may_not_survive_a_power_cut_says_so() {
+    // a file that no disk has, and that can't be told to stay
+    let file = File::open(if cfg!(target_vendor = "apple") { "/dev" } else { "/proc/version" }).unwrap();
+    assert!(promised(sync(&file)).unwrap().is_err() && if_it_can(sync(&file)).is_ok());
+    for step in [At::Written, At::Renamed] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, "old").unwrap();
+        let mut cannot = |at| if at == step { Err(Errno::INVAL.into()) } else { Ok(()) };
+        let error = write_atomic_with(&path, b"new", 0o600, Lasts::PowerCut, &mut cannot).unwrap_err();
+        assert!(matches!(error, WriteError::NotKept(_)), "{step:?}: {error:?}");
+        assert_eq!((fs::read_to_string(&path).unwrap().as_str(), names(dir.path())), ("new", vec!["a".to_owned()]));
+        // what doesn't have to survive one isn't asked
+        write_atomic_with(&path, b"new", 0o600, Lasts::Crash, &mut |at| if at == At::Written { cannot(at) } else { Ok(()) }).unwrap();
+    }
+}
+
 /// The program ends at a step, with nothing cleaned up: what a crash leaves on the disk.
 #[test]
 fn a_crash_at_any_step_leaves_the_old_file_or_the_new_one_and_litter_that_is_swept() {
@@ -108,6 +126,20 @@ fn a_new_folder_is_the_users_alone() {
     assert_eq!((mode_of(&deep), mode_of(&dir.path().join("a"))), (0o700, 0o700));
     fs::write(dir.path().join("file"), "").unwrap();
     assert!(make_folder(&dir.path().join("file")).is_err() && make_folder(&dir.path().join("file/below")).is_err());
+}
+
+#[test]
+fn a_new_folder_that_the_disk_may_not_have_is_made_again() {
+    if rustix::process::geteuid().is_root() {
+        return; // it can open any folder
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let new = dir.path().join("a");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+    let made = [make_folder(&new).is_ok(), make_folder(&new).is_ok()];
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((made, new.exists()), ([false, false], false));
+    make_folder(&new).unwrap();
 }
 
 #[test]

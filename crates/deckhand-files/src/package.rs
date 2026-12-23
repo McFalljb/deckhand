@@ -6,7 +6,7 @@
 use crate::{
     read::{Of, Over, ReadError, is_name},
     tree::{self, NewFolder, Published, TreeError, TreeLimits, Why, error, walk},
-    write::{make_folder, sync},
+    write::{if_it_can, make_folder, sync},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -166,6 +166,9 @@ pub enum CopyError {
     /// There is a copy, but it isn't what was approved. Nothing may run from it.
     /// [Remove](keep_copies) it, and make it again from a package with the right hash.
     Damaged(PathBuf),
+    /// What was written didn't come out as it was approved, so there is no copy: this disk may take two of its
+    /// names for one.
+    Differs,
     Io(io::Error),
 }
 
@@ -173,6 +176,7 @@ impl fmt::Display for CopyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Damaged(path) => write!(f, "{} isn't what was approved", path.display()),
+            Self::Differs => f.write_str("the copy isn't what was approved: this disk may take two names of the package for one"),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -191,9 +195,14 @@ pub fn copy_path(packages: &Path, id: &str, hash: PackageHash) -> PathBuf {
     packages.join(id).join(hash.to_string())
 }
 
-/// Makes the read-only copy of a package, unless it is there, and says where it is. It is whole and on the disk
-/// when this returns, so an approval that is written after it always has its copy.
+/// Makes the read-only copy of a package, unless it is there, and says where it is. It is whole when this returns,
+/// and the disk has it, if it can promise that: so an approval that is written after it has its copy.
 pub fn make_copy(packages: &Path, id: &str, package: &Package) -> Result<PathBuf, CopyError> {
+    make_copy_with(packages, id, package, &|_| {})
+}
+
+/// `written` gets the folder when all is in it, and nothing was looked at yet.
+fn make_copy_with(packages: &Path, id: &str, package: &Package, written: &dyn Fn(&Path)) -> Result<PathBuf, CopyError> {
     if !is_name(OsStr::new(id)) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
@@ -209,7 +218,11 @@ pub fn make_copy(packages: &Path, id: &str, package: &Package) -> Result<PathBuf
         let is_executable = package.list.0[name].is_executable;
         let mut file = folder.file(name, if is_executable { 0o500 } else { 0o400 })?;
         file.write_all(bytes)?;
-        sync(&file)?;
+        if_it_can(sync(&file))?;
+    }
+    written(&folder.path());
+    if !Package::read(&folder.path(), package.limits(), Of::Copy).is_ok_and(|copy| copy.hash() == hash) {
+        return Err(CopyError::Differs);
     }
     match folder.publish(OsStr::new(&hash.to_string()), 0o500)? {
         Published::Done => {}
@@ -242,3 +255,6 @@ pub fn keep_copies(packages: &Path, id: &str, keep: &[PackageHash]) -> io::Resul
     let keep: Vec<String> = keep.iter().map(PackageHash::to_string).collect();
     tree::remove_within(&packages.join(id), |name| !keep.iter().any(|hash| name == hash.as_str()))
 }
+
+#[cfg(test)]
+mod tests;

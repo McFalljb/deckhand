@@ -10,7 +10,7 @@ use deckhand_files::{
     json_file::{JsonFile, LoadError, good_entries},
     read::ReadError,
     sealed::{Kind, read_sealed, write_sealed},
-    write::Lasts,
+    write::{Lasts, WriteError},
 };
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +130,20 @@ fn a_link_is_neither_read_nor_replaced() {
     assert!(dir.path().join("m.json.unreadable-0").is_symlink());
 }
 
+#[test]
+fn what_could_not_be_read_again_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.json");
+    let value = |more: usize| Machines { machines: vec![], note: "x".repeat(1000 - r#"{"machines":[],"note":""}"#.len() - 1 + more) };
+    let (mut file, _) = open(&path);
+    file.save(&value(0), NOW).unwrap();
+    assert_eq!((fs::metadata(&path).unwrap().len(), open(&path).1.unwrap()), (1000, Some(value(0))));
+    // and nothing is moved for it
+    file.move_aside();
+    assert!(matches!(file.save(&value(1), NOW), Err(WriteError::TooLarge)));
+    assert_eq!((names(dir.path()), open(&path).1.unwrap()), (vec!["m.json".to_owned()], Some(value(0))));
+}
+
 const HANDOVER: Kind = Kind::new("handover");
 const KEY: [u8; 32] = [7; 32];
 
@@ -140,7 +154,7 @@ fn sealed_state_is_read_only_as_it_was_written() {
     let read = |kind, key: &[u8; 32], most| read_sealed(&path, kind, key, most).unwrap();
     assert!(read(HANDOVER, &KEY, 100).is_none());
     for text in [&b"{\"a\":1}\nand more"[..], b"", b"\n"] {
-        write_sealed(&path, HANDOVER, text, &KEY, Lasts::Crash).unwrap();
+        write_sealed(&path, HANDOVER, text, &KEY, 100, Lasts::Crash).unwrap();
         assert_eq!(read(HANDOVER, &KEY, 100).unwrap(), text);
         assert!(read(Kind::new("tokens"), &KEY, 100).is_none(), "another kind");
         assert!(read(HANDOVER, &[8; 32], 100).is_none(), "another key");
@@ -155,7 +169,8 @@ fn sealed_state_is_read_only_as_it_was_written() {
             assert!(read(HANDOVER, &KEY, 100).is_none(), "cut at {at}");
         }
     }
-    write_sealed(&path, HANDOVER, &[b'x'; 11], &KEY, Lasts::Crash).unwrap();
+    assert!(matches!(write_sealed(&path, HANDOVER, &[b'x'; 11], &KEY, 10, Lasts::Crash), Err(WriteError::TooLarge)));
+    write_sealed(&path, HANDOVER, &[b'x'; 11], &KEY, 11, Lasts::Crash).unwrap();
     assert!(matches!(read_sealed(&path, HANDOVER, &KEY, 10), Err(ReadError::TooLarge)));
 }
 
@@ -164,6 +179,6 @@ fn sealed_state_is_read_only_as_it_was_written() {
 fn the_seal_is_a_plain_hmac() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("h");
-    write_sealed(&path, HANDOVER, b"text", &KEY, Lasts::Crash).unwrap();
+    write_sealed(&path, HANDOVER, b"text", &KEY, 100, Lasts::Crash).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "deckhand-mac 1 handover 3b45e0783d5a4e3da3751c5c303ab6cde694f8ddc2c76a296c13fc4b9be14743\ntext");
 }

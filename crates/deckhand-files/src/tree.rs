@@ -6,7 +6,7 @@
 
 use crate::{
     read::{self, Links, Of, Opened, ReadError, Stamp, is_name},
-    write::{Moved, moved, nonce, sync_folder},
+    write::{Moved, if_it_can, moved, nonce, sync, sync_folder},
 };
 use rustix::{
     fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
@@ -185,6 +185,10 @@ impl NewFolder {
         Ok(Self { parent, parent_path, name, folder, is_published: false })
     }
 
+    pub fn path(&self) -> PathBuf {
+        self.parent_path.join(&self.name)
+    }
+
     /// Makes a file at `path`, and the folders above it.
     pub fn file(&self, path: &str, mode: u32) -> io::Result<std::fs::File> {
         let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -210,8 +214,9 @@ impl NewFolder {
         seal(self.folder.as_fd(), mode)?;
         match moved(rustix::fs::renameat_with(&self.parent, &self.name, &self.parent, name, RenameFlags::NOREPLACE)) {
             Moved::Done => {
+                self.name = name.to_owned();
+                if_it_can(sync_folder(&self.parent_path))?;
                 self.is_published = true;
-                sync_folder(&self.parent_path)?;
                 Ok(Published::Done)
             }
             Moved::Taken => Ok(Published::Taken),
@@ -230,7 +235,7 @@ fn seal(folder: BorrowedFd, mode: u32) -> io::Result<()> {
     }
     let folder = std::fs::File::from(folder.try_clone_to_owned()?);
     rustix::fs::fchmod(&folder, crate::write::permissions(mode))?;
-    crate::write::sync(&folder)
+    if_it_can(sync(&folder))
 }
 
 impl Drop for NewFolder {
@@ -272,7 +277,7 @@ pub fn copy_out(from: &Path, parent: &Path, name: &OsStr, limits: TreeLimits) ->
         if count != before.size || Stamp::from(&after) != before {
             return Err(error(path, Why::Read(ReadError::Changed)));
         }
-        crate::write::sync(&target).map_err(unwritten(path))?;
+        if_it_can(sync(&target)).map_err(unwritten(path))?;
         copied.files += 1;
         copied.bytes += count;
         Ok(())

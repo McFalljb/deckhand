@@ -4,10 +4,12 @@
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
-    time::Duration,
 };
 
-use rustix::fs::{Timespec, Timestamps};
+use rustix::{
+    fs::{Timespec, Timestamps},
+    io::Errno,
+};
 
 use super::*;
 use crate::credentials::Places;
@@ -119,8 +121,6 @@ impl Shared {
             Act::SameSize => {
                 let Some(was) = was else { return };
                 let times = path.metadata().unwrap();
-                // past the tick of the clock that files get their times from
-                std::thread::sleep(Duration::from_millis(5));
                 let text = n.to_string().repeat(was.len());
                 self.forget(Some(&was));
                 fs::write(&path, &text).unwrap();
@@ -217,6 +217,7 @@ fn race(home: &Path, credentials: &Credentials, mode: Mode, acts: [(Act, Step); 
         Saved::Untouched(Why::Changed) => seen.changed += 1,
         Saved::Untouched(why) => return Err(format!("{why:?}")),
         Saved::KeptBeside(_) => seen.kept_beside += 1,
+        Saved::NotKept(_, error) => return Err(format!("not kept: {error}")),
     }
     if !matches!(saved, Saved::Saved(_)) {
         if is_ours {
@@ -255,8 +256,8 @@ fn a_save_never_loses_another_programs_text() {
                 // the last acts beside none and a new file only: enough, and a tenth of the time
                 let is_enough = act1.max(act2) > Act::Folder && !matches!(act1.min(act2), Act::Nothing | Act::Replace);
                 let last_look_is_over = |unseen: Act| acts.iter().any(|(act, at)| *act == unseen && *at >= Step::Again);
-                // put back its times after the last look: not seen, as a swap changes the one sign of it
-                let is_unseen = (mode == Mode::Swaps && last_look_is_over(Act::SameSize)) || last_look_is_over(Act::StagedInPlace);
+                // ours was rewritten between the last look and the swap: as if that came right after the save
+                let is_unseen = last_look_is_over(Act::StagedInPlace);
                 if !is_repeat && !never_comes && !is_enough && !is_unseen {
                     races.push((mode, acts));
                 }
@@ -344,6 +345,39 @@ fn a_file_the_user_may_not_write_to_is_not_replaced() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
     assert!(matches!(one(&path, "new"), Saved::Untouched(Why::ReadOnly)));
     assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+}
+
+#[test]
+fn a_save_that_may_not_survive_a_power_cut_says_so() {
+    struct Bad(Errno);
+    impl Disk for Bad {
+        fn sync(&self, _: &File) -> io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    fs::write(&path, "old").unwrap();
+    let found = || look(&path, &Credentials::new(&Places::default()), 5).unwrap();
+    let names = || fs::read_dir(dir.path()).unwrap().count();
+    // the disk fails: the text isn't there
+    assert!(matches!(save_on(&mut Bad(Errno::IO), found(), b"new", 0o644), Saved::Untouched(Why::Failed(_))));
+    assert_eq!((fs::read_to_string(&path).unwrap().as_str(), names()), ("old", 1));
+    // it has no way to promise it
+    let Saved::NotKept(stamp, _) = save_on(&mut Bad(Errno::INVAL), found(), b"new", 0o644) else { panic!() };
+    assert_eq!((fs::read_to_string(&path).unwrap().as_str(), names(), found().stamp()), ("new", 1, Some(stamp)));
+    // the text is on the disk, and its name may not be
+    if !rustix::process::geteuid().is_root() {
+        let found = found();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+        let saved = save(found, b"newer", 0o644);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(saved, Saved::NotKept(..)), "{saved:?}");
+        assert_eq!((fs::read_to_string(&path).unwrap().as_str(), names()), ("newer", 1));
+    }
+    // and what couldn't be looked at again isn't saved
+    assert!(matches!(save(found(), b"longer", 0o644), Saved::Untouched(Why::TooLarge)));
+    assert_eq!((fs::read_to_string(&path).unwrap().as_str(), names()), ("newer", 1));
 }
 
 #[test]

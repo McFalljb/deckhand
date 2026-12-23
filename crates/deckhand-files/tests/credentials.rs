@@ -39,11 +39,51 @@ impl World {
     }
 }
 
+/// Tells whether anything reads the file at a path, by whatever name.
+#[cfg(target_os = "linux")]
+struct Reads(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl Reads {
+    fn of(path: &Path) -> Self {
+        use rustix::fs::inotify::{CreateFlags, WatchFlags, add_watch, init};
+        let watch = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        add_watch(&watch, path, WatchFlags::ACCESS).unwrap();
+        Self(watch)
+    }
+
+    fn were_any(&self) -> bool {
+        rustix::io::read(&self.0, &mut [0; 4096][..]).is_ok()
+    }
+}
+
+/// (Only Linux says it. The code is the same on a Mac.)
+#[cfg(not(target_os = "linux"))]
+struct Reads;
+
+#[cfg(not(target_os = "linux"))]
+impl Reads {
+    fn of(_: &Path) -> Self {
+        Self
+    }
+}
+
+/// Whether the file is refused, which has to be before a byte of it is read.
 fn refused(path: &Path, credentials: &Credentials) -> bool {
+    let reads = Reads::of(path);
+    let is_read = |_wanted: bool| {
+        #[cfg(target_os = "linux")]
+        assert_eq!(reads.were_any(), _wanted, "{}", path.display());
+    };
     match open(path, Links::Follow, Of::Anyone(credentials)) {
-        Err(ReadError::Credential) => true,
+        Err(ReadError::Credential) => {
+            is_read(false);
+            true
+        }
         Ok(mut file) => {
+            is_read(false);
             assert_eq!(file.read(100, Over::Refuse).unwrap().bytes, b"the text");
+            is_read(true);
             false
         }
         Err(error) => panic!("{}: {error}", path.display()),

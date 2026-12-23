@@ -45,8 +45,8 @@ pub fn read(file: &Path, most: usize) -> Result<Map<String, Value>, AccountsErro
     serde_json::from_slice(&text).map_err(|_| AccountsError::NotAnObject)
 }
 
-/// Lets `change` change what is in the file now, and writes it if that says so. It never waits: while Pi has the
-/// lock it is an error, and `change` hasn't run.
+/// Lets `change` change what is in the file now, and writes it if that says so and it is at most `most` bytes. It
+/// never waits: while Pi has the lock it is an error, and `change` hasn't run.
 pub fn update(file: &Path, most: usize, now: SystemTime, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), AccountsError> {
     let folder = folder_of(file);
     make_folder(folder).and_then(|()| make_private(folder)).map_err(|error| AccountsError::Write(error.into()))?;
@@ -60,6 +60,9 @@ pub fn update(file: &Path, most: usize, now: SystemTime, change: impl FnOnce(&mu
     accounts.entry("about").or_insert_with(|| ABOUT.into());
     let mut text = serde_json::to_vec_pretty(&accounts).map_err(|error| AccountsError::Write(io::Error::from(error).into()))?;
     text.push(b'\n');
+    if text.len() > most {
+        return Err(AccountsError::Write(WriteError::TooLarge));
+    }
     if !lock.is_held() {
         return Err(AccountsError::Lock(LockError::Held(None)));
     }

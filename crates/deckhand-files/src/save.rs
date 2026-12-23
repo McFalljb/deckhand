@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     credentials::Credentials,
     read::{Links, Of, ReadError, Stamp, open},
-    write::{Moved, Temporary, folder_of, may_write, mode_for_group, nonce, permissions, rename_new, same_file, swap, sync, sync_folder},
+    write::{Kept, Moved, Temporary, folder_of, may_write, mode_for_group, nonce, permissions, promised, rename_new, same_file, swap, sync, sync_folder},
 };
 
 /// What a path holds, as it was before its text was read: a change since shows.
@@ -40,6 +40,7 @@ pub struct Found {
     path: PathBuf,
     version: Option<Version>,
     text: Vec<u8>,
+    most: usize,
 }
 
 impl Found {
@@ -59,7 +60,7 @@ impl Found {
 
 /// Reads the file at `path`, to edit it or to save over it. `path` is where the file is, not a link to it.
 pub fn look(path: &Path, credentials: &Credentials, most: usize) -> Result<Found, ReadError> {
-    let mut found = Found { path: path.into(), version: None, text: Vec::new() };
+    let mut found = Found { path: path.into(), version: None, text: Vec::new(), most };
     let mut file = match open(path, Links::Refuse, Of::Anyone(credentials)) {
         Err(ReadError::Missing) => return Ok(found),
         file => file?,
@@ -76,8 +77,11 @@ pub fn look(path: &Path, credentials: &Credentials, most: usize) -> Result<Found
 /// How a save ended.
 #[derive(Debug)]
 pub enum Saved {
-    /// The text is in the file.
+    /// The text is in the file, and survives a power cut.
     Saved(Stamp),
+    /// The text is in the file, but the disk couldn't be made to keep it, or can't promise it. After a power cut the
+    /// file may be the old one or empty: keep what the text can be restored from.
+    NotKept(Stamp, io::Error),
     /// It isn't, and the file is as it was, or as another program made it. Read it again before the next try,
     /// and don't go by its size and time: another program may have put those back.
     Untouched(Why),
@@ -91,6 +95,8 @@ pub enum Why {
     Changed,
     /// The user may not write to it.
     ReadOnly,
+    /// The new text is larger than what [`look`] may read.
+    TooLarge,
     Failed(io::Error),
 }
 
@@ -100,8 +106,8 @@ impl From<io::Error> for Saved {
     }
 }
 
-/// Puts `text` in place of what was found. It survives a power cut. If nothing was there, the file is made with
-/// `mode`, which the umask narrows; else it keeps its permissions.
+/// Puts `text` in place of what was found. If nothing was there, the file is made with `mode`, which the umask
+/// narrows; else it keeps its permissions.
 pub fn save(found: Found, text: &[u8], mode: u32) -> Saved {
     save_on(&mut RealDisk, found, text, mode)
 }
@@ -132,6 +138,9 @@ trait Disk {
     fn rename_new(&self, from: &Path, to: &Path) -> Moved {
         rename_new(from, to)
     }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        sync(file)
+    }
 }
 
 struct RealDisk;
@@ -140,6 +149,9 @@ impl Disk for RealDisk {}
 fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved {
     let target = &*found.path;
     disk.step(Step::Looked);
+    if text.len() > found.most {
+        return Saved::Untouched(Why::TooLarge);
+    }
     if found.version.is_some() && target.exists() && !may_write(target) {
         return Saved::Untouched(Why::ReadOnly);
     }
@@ -148,8 +160,8 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
         Ok(temporary) => temporary,
         Err(error) => return error.into(),
     };
-    let ours = match write(disk, &mut temporary.file, &found, text) {
-        Ok(ours) => ours,
+    let (ours, kept) = match write(disk, &mut temporary.file, &found, text) {
+        Ok(written) => written,
         Err(error) => return error.into(),
     };
     match commit(disk, &temporary.path, target, found.version, ours) {
@@ -159,16 +171,18 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
             Saved::KeptBeside(temporary.path.clone())
         }
         End::Saved => {
-            // The text is in place. Nothing is taken back if the disk can't promise that it stays, or if the
-            // old text, which came out with the swap, can't be removed
-            let _ = sync_folder(folder_of(target));
+            let named = sync_folder(folder_of(target));
+            // (the old text, which came out with the swap, is only litter)
             let _ = std::fs::remove_file(&temporary.path);
-            Saved::Saved(ours.stamp)
+            match kept.and(named) {
+                Ok(()) => Saved::Saved(ours.stamp),
+                Err(error) => Saved::NotKept(ours.stamp, error),
+            }
         }
     }
 }
 
-fn write(disk: &mut impl Disk, file: &mut File, found: &Found, text: &[u8]) -> io::Result<Version> {
+fn write(disk: &mut impl Disk, file: &mut File, found: &Found, text: &[u8]) -> io::Result<(Version, Kept)> {
     file.write_all(text)?;
     if let Some(was) = found.version {
         let mode = mode_for_group(file, was.gid, was.stamp.mode)?;
@@ -177,8 +191,7 @@ fn write(disk: &mut impl Disk, file: &mut File, found: &Found, text: &[u8]) -> i
     // before the sync, which takes long: what somebody writes into it since shows
     let ours = version(&file.metadata()?, hash_of(text));
     disk.step(Step::Syncing);
-    sync(file)?;
-    Ok(ours)
+    Ok((ours, promised(disk.sync(file))?))
 }
 
 enum End {
@@ -210,7 +223,7 @@ fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Versio
     }
     disk.step(Step::Again);
     if !disk.swap(beside, target) {
-        return if holds(target, &was, false) && is_ready() { rename() } else { CHANGED };
+        return if holds(target, &was, true) && is_ready() { rename() } else { CHANGED };
     }
     disk.step(Step::Swapped);
     if !holds_file(target, &ours) && target.symlink_metadata().is_ok() {
@@ -280,12 +293,12 @@ fn holds_file(path: &Path, file: &Version) -> bool {
     path.symlink_metadata().is_ok_and(|about| is_same_file(&about, file))
 }
 
-/// Whether `path` still holds this version: untouched, or a file with the same text and permissions. `swapped`:
-/// it may have been swapped since, which alone changes the time of its last change.
-fn holds(path: &Path, version: &Version, swapped: bool) -> bool {
+/// Whether `path` still holds this version: untouched, or a file with the same text and permissions. `by_text`: its
+/// times don't count, which another program can put back. So it is asked of whatever is about to be deleted.
+fn holds(path: &Path, version: &Version, by_text: bool) -> bool {
     let Ok(about) = path.symlink_metadata() else { return false };
     let now = Stamp::from(&about);
-    if now == version.stamp && about.is_file() && (swapped || (about.ctime(), about.ctime_nsec()) == version.changed) {
+    if !by_text && now == version.stamp && about.is_file() && (about.ctime(), about.ctime_nsec()) == version.changed {
         return true;
     }
     if !about.is_file() || now.mode != version.stamp.mode {

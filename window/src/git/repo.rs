@@ -177,7 +177,7 @@ fn remote_of(named: Option<&str>, all: &[String]) -> Result<String, String> {
     match named {
         Some(named) if all.iter().any(|one| one == named) => Ok(named.into()),
         // (an address may be here too)
-        Some(named) => Err(format!("The remote of this branch, {}, is not set up here", redact(named))),
+        Some(named) => Err(format!("This branch goes with the remote {}, which is not set up here", redact(named))),
         None if all.is_empty() => Err("This repository has no remote".into()),
         None => match all.iter().find(|one| *one == "origin").or(if all.len() == 1 { all.first() } else { None }) {
             Some(one) => Ok(one.clone()),

@@ -1,0 +1,214 @@
+//! What needs a process with one thread, as the holder is: forking. The usual test runner gives each test a thread of
+//! its own, so this file has a `main`, which runs them one after the other on its only one. It understands as much of
+//! the runner's arguments as `cargo nextest` uses.
+#![cfg(unix)]
+
+use std::io::ErrorKind;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use deckhand_os::process::{Ends, Exit, fork, reap, reset_signals};
+use deckhand_os::{fd, poll, pty, sock};
+use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
+use started::Guard;
+
+mod started;
+
+const TESTS: &[(&str, fn())] = &[
+    ("an_end_is_told_once_whatever_was_forked", an_end_is_told_once_whatever_was_forked),
+    ("descriptors_that_did_not_all_arrive_are_refused", descriptors_that_did_not_all_arrive_are_refused),
+    #[cfg(target_os = "linux")]
+    ("a_program_started_meanwhile_gets_nothing", a_program_started_meanwhile_gets_nothing),
+    ("a_fork_beside_another_thread_is_refused", a_fork_beside_another_thread_is_refused),
+    ("a_child_that_panics_ends_there", a_child_that_panics_ends_there),
+    ("a_program_on_a_terminal", a_program_on_a_terminal),
+];
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let has = |arg: &str| args.iter().any(|a| a == arg);
+    for &(name, test) in TESTS {
+        if has("--ignored") {
+        } else if has("--list") {
+            println!("{name}: test");
+        } else if has(name) || !args.iter().any(|a| TESTS.iter().any(|t| t.0 == a)) {
+            test();
+            println!("test {name} ... ok");
+        }
+    }
+}
+
+const SOON: Option<Duration> = Some(Duration::from_secs(20));
+
+fn readable(fd: &impl AsFd) -> bool {
+    !poll::wait(&[poll::Want { name: (), fd: fd.as_fd(), read: true, write: false }], SOON).unwrap().is_empty()
+}
+
+fn ended(child: Pid) -> Exit {
+    let mut ends = Ends::new().unwrap();
+    if ends.watch(child).is_ok() {
+        assert!(readable(&ends));
+    }
+    // it may be told a moment before it can be reaped
+    let start = Instant::now();
+    loop {
+        if let Some(exit) = reap(child).unwrap() {
+            return exit;
+        }
+        assert!(start.elapsed() < SOON.unwrap());
+    }
+}
+
+fn a_fork_beside_another_thread_is_refused() {
+    let (stop, wait) = std::sync::mpsc::channel::<()>();
+    let other = std::thread::spawn(move || wait.recv());
+    assert_eq!(fork((), |()| std::process::exit(0)).unwrap_err().kind(), ErrorKind::ResourceBusy);
+    drop(stop);
+    let _ = other.join();
+    // it can take a moment until the system has let go of the thread
+    let start = Instant::now();
+    let child = loop {
+        match fork(7, |code| std::process::exit(code)) {
+            Err(e) if e.kind() == ErrorKind::ResourceBusy && start.elapsed() < SOON.unwrap() => std::thread::yield_now(),
+            child => break child.unwrap(),
+        }
+    };
+    let _guard = Guard(child);
+    assert_eq!(ended(child), Exit { code: Some(7), signal: None });
+}
+
+fn a_child_that_panics_ends_there() {
+    let child = fork((), |()| panic!("on purpose")).unwrap();
+    let _guard = Guard(child);
+    assert_eq!(ended(child), Exit { code: Some(101), signal: None });
+}
+
+/// The whole way of a shell: a terminal, a fork, the terminal taken, and `/bin/sh` in place of the child.
+fn a_program_on_a_terminal() {
+    // SAFETY: ignoring a signal needs no code of ours. The shell must not inherit it.
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let mut size = pty::Size { columns: 91, rows: 17, width: 910, height: 340 };
+    let term = pty::open(size).unwrap();
+    let script = "stty -echo; echo ready; read x; stty size; stty -icanon; echo raw; read x; kill -INT $$; echo still here";
+    let child = fork((term.theirs, script), |(theirs, script)| {
+        pty::take(theirs).unwrap();
+        reset_signals();
+        panic!("{}", Command::new("/bin/sh").args(["-c", script]).exec());
+    })
+    .unwrap();
+    let _guard = Guard(child);
+    let mut seen = String::new();
+    let mut until = |word: &str| {
+        while !seen.contains(word) {
+            assert!(readable(&term.ours), "no {word:?} in {seen:?}");
+            let mut bytes = [0; 256];
+            match rustix::io::read(&term.ours, &mut bytes) {
+                Ok(0) | Err(rustix::io::Errno::IO) => panic!("it ended without {word:?}: {seen:?}"),
+                n => seen.push_str(str::from_utf8(&bytes[..n.unwrap()]).unwrap()),
+            }
+        }
+    };
+    until("ready");
+    assert_eq!(pty::front(&term.ours), Some(child), "it leads the group in front");
+    assert!(!pty::line_editing(&term.ours));
+    (size.columns, size.rows) = (120, 40);
+    pty::resize(&term.ours, size).unwrap();
+    rustix::io::write(&term.ours, b"\n").unwrap();
+    until("40 120");
+    until("raw");
+    assert!(pty::line_editing(&term.ours));
+    rustix::io::write(&term.ours, b"\n").unwrap();
+    assert_eq!(ended(child), Exit { code: None, signal: Some(libc::SIGINT) }, "{seen}");
+}
+
+/// The child still has copies of all that the parent watches with, until it becomes another program.
+fn an_end_is_told_once_whatever_was_forked() {
+    let mut ends = Ends::new().unwrap();
+    let watched = fork(std::process::id(), wait_to_be_killed).unwrap();
+    let _guard = Guard(watched);
+    ends.watch(watched).unwrap();
+    let with_copies = fork(std::process::id(), wait_to_be_killed).unwrap();
+    let _guard = Guard(with_copies);
+    kill_process(watched, Signal::KILL).unwrap();
+    assert!(readable(&ends));
+    assert_eq!(ends.read().unwrap().iter().map(|e| e.0).collect::<Vec<_>>(), [watched]);
+    let news = poll::wait(&[poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }], Some(Duration::from_millis(50))).unwrap();
+    assert!(news.is_empty(), "told again");
+    kill_process(with_copies, Signal::KILL).unwrap();
+    for child in [watched, with_copies] {
+        assert_eq!(ended(child), Exit { code: None, signal: Some(9) });
+    }
+}
+
+/// Or until the test program is gone.
+fn wait_to_be_killed(parent: u32) -> ! {
+    while std::os::unix::process::parent_id() == parent {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::process::exit(1)
+}
+
+/// This process may have two more, and five are sent.
+fn descriptors_that_did_not_all_arrive_are_refused() {
+    let open = || std::fs::read_dir("/dev/fd").unwrap().count();
+    let (a, b) = sock::pair().unwrap();
+    let (_reader, writer) = fd::pipe().unwrap();
+    sock::send(&a, b"x", &[writer.as_fd(); 5]).unwrap();
+    let before = open();
+    let was = getrlimit(Resource::Nofile);
+    let next = writer.try_clone().unwrap().as_raw_fd() as u64; // the lowest number that is free
+    setrlimit(Resource::Nofile, Rlimit { current: Some(next + 2), ..was }).unwrap();
+    let got = sock::receive(&b, &mut [0; 8]);
+    setrlimit(Resource::Nofile, was).unwrap();
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(open(), before, "those that did arrive are closed");
+}
+
+/// Another thread forks at any moment while descriptors are made, as `Command` does. The copy has no other than those
+/// that a started program may have.
+#[cfg(target_os = "linux")]
+fn a_program_started_meanwhile_gets_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    /// How many it would pass on. Only system calls, as is right between a fork and an exec.
+    fn passed_on() -> i32 {
+        // SAFETY: it asks for a number's flags, and says so if nothing is open there.
+        (0..200).filter(|n| matches!(unsafe { libc::fcntl(*n, libc::F_GETFD) }, flags @ 0.. if flags & libc::FD_CLOEXEC == 0)).count() as i32
+    }
+    let makers: [(&str, fn()); 3] = [("a pipe", || drop(fd::pipe())), ("a pair", || drop(sock::pair())), ("a socket", || drop(sock::connect("/nowhere".as_ref())))];
+    /// Tells the other thread to end, however this one leaves: the scope waits for it.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+    let expected = passed_on();
+    for (what, make) in makers {
+        let stop = AtomicBool::new(false);
+        let leaks = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !stop.load(SeqCst) {
+                    make();
+                }
+            });
+            let _stop = Stop(&stop);
+            let mut leaks = 0;
+            for _ in 0..500 {
+                // SAFETY: the child makes system calls only, and ends.
+                match unsafe { libc::fork() } {
+                    // SAFETY: it ends the child, and nothing else.
+                    0 => unsafe { libc::_exit(i32::from(passed_on() != expected)) },
+                    -1 => panic!("fork: {}", std::io::Error::last_os_error()),
+                    child => {
+                        let child = Guard(Pid::from_raw(child).unwrap());
+                        leaks += ended(child.0).code.unwrap();
+                    }
+                }
+            }
+            leaks
+        });
+        assert_eq!(leaks, 0, "{what} in {leaks} of 500 copies");
+    }
+}

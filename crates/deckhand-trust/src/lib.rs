@@ -1,22 +1,33 @@
-//! Who may talk to whom (src/trust/trust.odin; docs/plans/background-core.md §5.3, §5.4): the
-//! window's half. Every decision is a pure fn here (table-tested); the reads that feed them are
-//! at the bottom ([`peer_read_token`]) and in `darwin.rs` ([`peer_dr_check`]).
+//! Who may talk to whom. Every program of Deckhand checks who is at the other end of a socket before it says or
+//! believes anything. First: is it this user? Then, where it matters: is it Deckhand's own code, signed as we are?
 //!
-//! macOS: LOCAL_PEERTOKEN reports the process that LAST did I/O on the peer socket. So the window
-//! reads the core's peer before it sends a byte, and again after every read it acts on; any
-//! change of pid or pidversion drops the link. Then the core's code is checked against a
-//! designated requirement built from the window's OWN signature: ad hoc → the identifier;
-//! "Deckhand Self-Signed" → identifier + our certificate's leaf hash; Developer ID → Apple anchor,
-//! Team ID, hardened runtime, no get-task-allow. Linux: SO_PEERCRED, the same user only.
+//! - [`kernel`]: what the kernel says of a peer. Safe at any time, also after a fork.
+//! - [`secframework`]: the whole signature, from macOS's Security framework. It talks to other processes, which hangs or
+//!   crashes in a process that was forked and hasn't run another program. So it can't be called without a
+//!   [`secframework::NotForked`], and such a process gets none.
+//!
+//! What a peer's code must have follows from our own signature:
+//!
+//! | ours | the peer's |
+//! |---|---|
+//! | ad hoc (built from source) | the expected identifier |
+//! | "Deckhand Self-Signed" | the identifier, and our certificate |
+//! | a Developer ID | the identifier, Apple's anchor, our Team ID, the hardened runtime, and no debugger allowed |
+//!
+//! The first two guard against accidents: another user, a stale socket, a wrong program. They don't stop somebody who
+//! runs code as this user, who can sign with the same certificate or load code into our program. Linux has no
+//! signatures, so there this user's processes are trusted.
 
-#[cfg(target_os = "macos")]
-mod darwin;
-#[cfg(target_os = "macos")]
-pub use darwin::{own_signature, peer_dr_check};
+pub mod kernel;
+pub mod secframework;
+mod window;
 
-/// The window's signing identifiers the core accepts (dev.pi-desk.app until the alias period ends).
-pub const WINDOW_IDS: &[&str] = &["dev.pi-desk.app", "dev.deckhand.app"];
-/// The core's and the holder's (Deckhand Core.app).
+pub use kernel::{AuditToken, Peer, RawFd, own_uid, peer_allowed, peer_read, peer_read_token, peer_still};
+pub use window::{core_peer_check, peer_change_text, peer_dr_check};
+
+/// The window's signing identifiers.
+pub const WINDOW_IDS: &[&str] = &["dev.deckhand.app"];
+/// The core's and the holder's.
 pub const CORE_IDS: &[&str] = &["dev.deckhand.core"];
 
 pub const CS_GET_TASK_ALLOW: u32 = 0x4;
@@ -33,52 +44,38 @@ pub enum Mode {
     DeveloperId,
 }
 
-/// A socket peer as the kernel reported it at one moment.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Peer {
-    /// false: the read failed (the last process to use the socket is gone)
-    pub ok: bool,
-    pub pid: i32,
-    /// changes at every exec of that pid (0 on Linux)
-    pub pidversion: i32,
-    pub euid: u32,
-}
-
-/// macOS's audit_token_t (val[1] euid, val[5] pid, val[7] pidversion); on Linux val[5] is the pid.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
-pub struct AuditToken {
-    pub val: [u32; 8],
-}
-
-impl Peer {
-    pub fn of_token(tok: &AuditToken) -> Peer {
-        Peer { ok: true, pid: tok.val[5] as i32, pidversion: tok.val[7] as i32, euid: tok.val[1] }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow,
+    /// it couldn't be read
     NoPeer,
     OtherUser,
+    /// not the process, or the program, that it was
     Changed,
+    /// the holder's pid, but still its old program
+    NotExec,
+    /// no code for that process: it ended, or runs another program by now. Or ours is unknown
     NoCode,
     BadSignature,
+    /// not the expected identifier
     WrongIdentity,
+    /// the identifier, but not signed as we are
     WrongSigner,
+    /// a Developer ID without the hardened runtime
     NoRuntime,
+    /// a Developer ID that lets a debugger in
     Debuggable,
 }
 
 impl Decision {
-    /// Odin's name for it (what the core's refusals say: "(Wrong_Identity)").
+    /// Its name in messages and logs: "(Wrong_Identity)".
     pub fn odin_name(self) -> &'static str {
         match self {
             Decision::Allow => "Allow",
             Decision::NoPeer => "No_Peer",
             Decision::OtherUser => "Other_User",
             Decision::Changed => "Changed",
+            Decision::NotExec => "Not_Exec",
             Decision::NoCode => "No_Code",
             Decision::BadSignature => "Bad_Signature",
             Decision::WrongIdentity => "Wrong_Identity",
@@ -87,29 +84,6 @@ impl Decision {
             Decision::Debuggable => "Debuggable",
         }
     }
-}
-
-/// At connect, before anything is sent: may this peer be talked to at all?
-pub fn peer_allowed(own_uid: u32, at_connect: Peer) -> Decision {
-    if !at_connect.ok {
-        return Decision::NoPeer;
-    }
-    if at_connect.euid != own_uid {
-        return Decision::OtherUser;
-    }
-    Decision::Allow
-}
-
-/// Before acting on bytes read from a peer that passed peer_allowed: still the same process and
-/// image?
-pub fn peer_still(at_connect: Peer, now: Peer) -> Decision {
-    if !now.ok {
-        return Decision::NoPeer;
-    }
-    if now.pid != at_connect.pid || now.pidversion != at_connect.pidversion || now.euid != at_connect.euid {
-        return Decision::Changed;
-    }
-    Decision::Allow
 }
 
 /// Our own signature (read once per process). ok false: unknown, every DR check fails closed.
@@ -228,201 +202,4 @@ fn team_id_ok(s: &str) -> bool {
 
 fn is_hex40(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-/// The window's check of the core before it sends a byte (window_sock.odin's core_peer_check):
-/// this user, and the core's code. Ok: the peer that later reads are compared with.
-pub fn core_peer_check(fd: RawFd) -> Result<Peer, String> {
-    let (p, tok) = peer_read_token(fd);
-    let d = peer_allowed(own_uid(), p);
-    if d != Decision::Allow {
-        return Err(format!("the process on core.sock is not ours ({})", d.odin_name()));
-    }
-    let (d, got) = peer_dr_check(&tok, CORE_IDS);
-    if d != Decision::Allow {
-        return Err(format!("the process on core.sock is not Deckhand's core: its code: {} (identifier {:?}, status {})", d.odin_name(), got.identifier, got.status));
-    }
-    Ok(p)
-}
-
-/// How a peer changed, in words (link_log.odin's peer_change_text).
-pub fn peer_change_text(at_connect: Peer, now: Peer) -> String {
-    if !now.ok {
-        return format!("connected to pid {}; now no process: the last one to use the other end has exited", at_connect.pid);
-    }
-    if now.pid != at_connect.pid {
-        return format!("connected to pid {}; now pid {}", at_connect.pid, now.pid);
-    }
-    if now.pidversion != at_connect.pidversion {
-        return format!("pid {} ran another program since", now.pid);
-    }
-    format!("pid {}, now another user", now.pid)
-}
-
-// ---- reading a peer ----
-
-#[cfg(unix)]
-pub type RawFd = std::os::fd::RawFd;
-#[cfg(not(unix))]
-pub type RawFd = i64;
-
-#[cfg(unix)]
-pub fn own_uid() -> u32 {
-    // SAFETY: geteuid has no preconditions.
-    unsafe { libc::geteuid() }
-}
-#[cfg(not(unix))]
-pub fn own_uid() -> u32 {
-    0
-}
-
-/// The peer of a connected Unix socket, now.
-pub fn peer_read(fd: RawFd) -> Peer {
-    peer_read_token(fd).0
-}
-
-#[cfg(target_os = "macos")]
-pub fn peer_read_token(fd: RawFd) -> (Peer, AuditToken) {
-    const SOL_LOCAL: libc::c_int = 0;
-    const LOCAL_PEERTOKEN: libc::c_int = 0x006;
-    let mut tok = AuditToken::default();
-    let mut n = std::mem::size_of::<AuditToken>() as libc::socklen_t;
-    // SAFETY: tok is a properly sized, writable buffer and n holds its size.
-    let rc = unsafe { libc::getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, (&mut tok as *mut AuditToken).cast(), &mut n) };
-    if rc != 0 || n as usize != std::mem::size_of::<AuditToken>() {
-        return (Peer::default(), AuditToken::default());
-    }
-    (Peer::of_token(&tok), tok)
-}
-
-#[cfg(target_os = "linux")]
-pub fn peer_read_token(fd: RawFd) -> (Peer, AuditToken) {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut n = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: cred is a properly sized, writable ucred and n holds its size.
-    let rc = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut n) };
-    if rc != 0 || n as usize != std::mem::size_of::<libc::ucred>() || cred.pid <= 0 {
-        return (Peer::default(), AuditToken::default());
-    }
-    let mut tok = AuditToken::default();
-    tok.val[5] = cred.pid as u32;
-    (Peer { ok: true, pid: cred.pid, pidversion: 0, euid: cred.uid }, tok)
-}
-
-/// No peer reads elsewhere (Windows' named pipes: W5's), so every check fails closed.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn peer_read_token(_fd: RawFd) -> (Peer, AuditToken) {
-    (Peer::default(), AuditToken::default())
-}
-
-/// Linux has no code signing: the caller checked the same user first, and that is the check.
-#[cfg(target_os = "linux")]
-pub fn peer_dr_check(_tok: &AuditToken, _ids: &[&str]) -> (Decision, CodeCheck) {
-    (Decision::Allow, CodeCheck::default())
-}
-#[cfg(target_os = "linux")]
-pub fn own_signature() -> OwnSignature {
-    OwnSignature::default()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn peer_dr_check(_tok: &AuditToken, _ids: &[&str]) -> (Decision, CodeCheck) {
-    (Decision::NoCode, CodeCheck::default())
-}
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn own_signature() -> OwnSignature {
-    OwnSignature::default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const LEAF: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    #[test]
-    fn peer_rules() {
-        let p = Peer { ok: true, pid: 10, pidversion: 3, euid: 501 };
-        assert_eq!(peer_allowed(501, p), Decision::Allow);
-        assert_eq!(peer_allowed(502, p), Decision::OtherUser);
-        assert_eq!(peer_allowed(501, Peer::default()), Decision::NoPeer);
-        assert_eq!(peer_still(p, p), Decision::Allow);
-        assert_eq!(peer_still(p, Peer { pidversion: 4, ..p }), Decision::Changed); // an exec
-        assert_eq!(peer_still(p, Peer { pid: 11, ..p }), Decision::Changed); // the fd went to a child
-        assert_eq!(peer_still(p, Peer { euid: 0, ..p }), Decision::Changed);
-        assert_eq!(peer_still(p, Peer::default()), Decision::NoPeer);
-        let tok = AuditToken { val: [0, 501, 0, 0, 0, 10, 0, 3] };
-        assert_eq!(Peer::of_token(&tok), p);
-    }
-
-    #[test]
-    fn modes_and_requirements() {
-        assert_eq!(mode_of_signature(true, "", "", false), Some(Mode::Adhoc));
-        assert_eq!(mode_of_signature(false, LEAF, "", false), Some(Mode::SelfSigned));
-        assert_eq!(mode_of_signature(false, LEAF, "ABCDE12345", true), Some(Mode::DeveloperId));
-        assert_eq!(mode_of_signature(false, "nothex", "", false), None);
-        assert_eq!(mode_of_signature(false, LEAF, "abc", true), None);
-
-        let adhoc = OwnSignature { ok: true, mode: Mode::Adhoc, identifier: "dev.deckhand.app".into(), ..Default::default() };
-        assert_eq!(peer_requirement(&adhoc, CORE_IDS).unwrap(), r#"identifier "dev.deckhand.core""#);
-        assert_eq!(peer_requirement(&adhoc, WINDOW_IDS).unwrap(), r#"(identifier "dev.pi-desk.app" or identifier "dev.deckhand.app")"#);
-        let selfs = OwnSignature { mode: Mode::SelfSigned, leaf_sha1: LEAF.into(), ..adhoc.clone() };
-        assert_eq!(peer_requirement(&selfs, CORE_IDS).unwrap(), format!(r#"identifier "dev.deckhand.core" and certificate leaf = H"{LEAF}""#));
-        let dev = OwnSignature { mode: Mode::DeveloperId, team_id: "ABCDE12345".into(), ..selfs.clone() };
-        assert_eq!(peer_requirement(&dev, CORE_IDS).unwrap(), r#"anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345" and identifier "dev.deckhand.core""#);
-        // fails closed
-        assert_eq!(peer_requirement(&OwnSignature::default(), CORE_IDS), None);
-        assert_eq!(peer_requirement(&adhoc, &[]), None);
-        assert_eq!(peer_requirement(&adhoc, &[r#"x" or anchor apple"#]), None);
-        assert_eq!(peer_requirement(&OwnSignature { leaf_sha1: "x".into(), ..selfs }, CORE_IDS), None);
-    }
-
-    #[test]
-    fn code_rules() {
-        let own = OwnSignature { ok: true, mode: Mode::DeveloperId, team_id: "ABCDE12345".into(), ..Default::default() };
-        let good = CodeCheck { found: true, valid: true, meets: true, identifier: "dev.deckhand.core".into(), flags: CS_RUNTIME, ..Default::default() };
-        assert_eq!(peer_code_allowed(&own, CORE_IDS, &good), Decision::Allow);
-        let rows = [
-            (CodeCheck { found: false, ..good.clone() }, Decision::NoCode),
-            (CodeCheck { valid: false, ..good.clone() }, Decision::BadSignature),
-            (CodeCheck { identifier: "dev.deckhand.app".into(), ..good.clone() }, Decision::WrongIdentity),
-            (CodeCheck { identifier: String::new(), ..good.clone() }, Decision::WrongIdentity),
-            (CodeCheck { meets: false, ..good.clone() }, Decision::WrongSigner),
-            (CodeCheck { flags: 0, ..good.clone() }, Decision::NoRuntime),
-            (CodeCheck { flags: CS_RUNTIME | CS_GET_TASK_ALLOW, ..good.clone() }, Decision::Debuggable),
-        ];
-        for (got, want) in rows {
-            assert_eq!(peer_code_allowed(&own, CORE_IDS, &got), want, "{got:?}");
-        }
-        assert_eq!(peer_code_allowed(&OwnSignature::default(), CORE_IDS, &good), Decision::NoCode);
-        // the runtime flags are Developer ID's only
-        let adhoc = OwnSignature { mode: Mode::Adhoc, ..own };
-        assert_eq!(peer_code_allowed(&adhoc, CORE_IDS, &CodeCheck { flags: 0, ..good }), Decision::Allow);
-    }
-
-    // A socketpair's peer is this very process: same user, and the same image on a second read.
-    #[cfg(unix)]
-    #[test]
-    fn reads_a_socketpair_peer() {
-        use std::os::fd::AsRawFd;
-        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let p = peer_read(a.as_raw_fd());
-        assert!(p.ok);
-        assert_eq!(p.pid, std::process::id() as i32);
-        assert_eq!(peer_allowed(own_uid(), p), Decision::Allow);
-        assert_eq!(peer_still(p, peer_read(a.as_raw_fd())), Decision::Allow);
-    }
-
-    // Our own test binary is linker-signed ad hoc: the check of a peer that is ourselves fails
-    // for the core's identifier, and closed (never Allow), whatever our signature reads as.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn dr_check_refuses_a_peer_that_is_not_the_core() {
-        use std::os::fd::AsRawFd;
-        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let (_, tok) = peer_read_token(a.as_raw_fd());
-        let (d, _) = peer_dr_check(&tok, CORE_IDS);
-        assert_ne!(d, Decision::Allow);
-        assert!(core_peer_check(a.as_raw_fd()).is_err());
-    }
 }

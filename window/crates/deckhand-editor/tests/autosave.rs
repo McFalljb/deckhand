@@ -518,7 +518,7 @@ fn any_order_of_typing_and_answers_loses_nothing() {
 fn any_order(seed: u64) -> [bool; 3] {
     const PIECES: [&str; 5] = ["a", " ", "\n", "b  \n", "é"];
     let mut rng = Rng(seed);
-    let kind = if seed % 2 == 0 { Autosave::Pause } else { Autosave::Leave };
+    let kind = if seed.is_multiple_of(2) { Autosave::Pause } else { Autosave::Leave };
     let mut p = page("one\ntwo\n", |s| (s.autosave, s.trim_spaces, s.final_newline) = (kind, true, true));
     // what is on disk and who put it there: only another program's, once the core was told, is a save's to replace
     let mut foreign: Option<String> = None;
@@ -528,7 +528,7 @@ fn any_order(seed: u64) -> [bool; 3] {
             0..5 => p.types(PIECES[rng.below(5)]),
             5 => p.press(if rng.chance(70) { "cmd-z" } else { "cmd-shift-z" }),
             6 => p.press(["up", "down", "left", "cmd-down"][rng.below(4)]),
-            7 if seed % 3 == 0 => {
+            7 if seed.is_multiple_of(3) => {
                 let at = [0, p.desk.core.text.len()][rng.below(2)];
                 p.desk.agent(AGENT, vec![Op::new(at, 0, "agent  \n")]);
                 agents += 1;

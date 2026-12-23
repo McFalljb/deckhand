@@ -1,0 +1,365 @@
+//! Processes: forking safely, noticing ends, and telling one from another that got its number.
+
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
+
+use rustix::process::{Pid, WaitOptions, WaitStatus};
+
+// ---- starting
+
+/// Forks. The child runs `child` with `state`, still as this program, until it becomes another or exits.
+///
+/// Refused (`ResourceBusy`) while this process has a second thread: the child would have only the one that forked, and
+/// whatever lock the other held would be held for ever. With one thread the child may do what any process may, except
+/// to use what a library shares with other processes, such as macOS's frameworks. That is why `state` has to be
+/// `Send`, and `child` can't capture anything: a proof that this process may use them doesn't go along
+/// (`deckhand_trust::secframework::NotForked`).
+pub fn fork<T: Send>(state: T, child: fn(T) -> !) -> io::Result<Pid> {
+    let threads = threads()?;
+    if threads != 1 {
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, format!("{threads} threads run, and only one may")));
+    }
+    // SAFETY: this is the only thread, so no lock is held and nothing is half done in the child's copy.
+    match unsafe { libc::fork() } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => {
+            // A panic must not run on into what the parent was doing
+            let _ = catch_unwind(AssertUnwindSafe(|| child(state)));
+            // SAFETY: it ends the child. Nothing that the parent wanted done at its own end is done here.
+            unsafe { libc::_exit(101) }
+        }
+        pid => Ok(Pid::from_raw(pid).expect("a child has a number")),
+    }
+}
+
+/// Every signal does what it does by default, and none is held back. For a child on its way to become a program: what
+/// is ignored stays so through an exec, and a shell that ignores `SIGPIPE` isn't one.
+pub fn reset_signals() {
+    // `NSIG` isn't in libc for both; numbers that are no signal are refused, and so are the two that can't be caught
+    for signal in 1..=64 {
+        // SAFETY: the default needs no code of ours.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    // SAFETY: a sigset_t of zeros is a valid value, and `sigemptyset` then sets it.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
+}
+
+// ---- ending
+
+/// How a process ended. Neither: it can't be known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Exit {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl Exit {
+    fn of(status: WaitStatus) -> Self {
+        Self { code: status.exit_status(), signal: status.terminating_signal() }
+    }
+}
+
+/// Whether a child of ours has ended, and how. After that its number is free, and may become another process's.
+/// `None`: it runs. An error (`ECHILD`): it isn't our child, or was asked for already.
+pub fn reap(child: Pid) -> io::Result<Option<Exit>> {
+    loop {
+        match rustix::process::waitpid(Some(child), WaitOptions::NOHANG) {
+            Err(rustix::io::Errno::INTR) => {}
+            ended => return Ok(ended?.map(|(_, status)| Exit::of(status))),
+        }
+    }
+}
+
+/// Is ready to read ([`AsFd`]) when a watched process has ended. It needn't be our child. This is a hint: a child still
+/// has to be reaped, and one that couldn't be watched has to be asked for now and then ([`life`], [`reap`]).
+#[derive(Debug)]
+pub struct Ends {
+    set: OwnedFd,
+    /// Linux: each process's own descriptor. Closing it takes it out of the set.
+    #[cfg(target_os = "linux")]
+    watched: std::collections::BTreeMap<i32, OwnedFd>,
+}
+
+impl AsFd for Ends {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.set.as_fd()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Ends {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self { set: rustix::event::epoll::create(rustix::event::epoll::CreateFlags::CLOEXEC)?, watched: Default::default() })
+    }
+
+    /// An error is never proof that it ended, except `ESRCH`: the system may be old, forbid this, or have no descriptor
+    /// left.
+    pub fn watch(&mut self, process: Pid) -> io::Result<()> {
+        use rustix::event::epoll;
+        let fd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
+        let pid = process.as_raw_nonzero().get();
+        epoll::add(&self.set, &fd, epoll::EventData::new_u64(pid as u64), epoll::EventFlags::IN)?;
+        self.watched.insert(pid, fd);
+        Ok(())
+    }
+
+    /// Those that ended since, each once. Linux doesn't say how to anybody but the parent.
+    pub fn read(&mut self) -> io::Result<Vec<(Pid, Option<Exit>)>> {
+        use rustix::event::{Timespec, epoll};
+        let mut ended = vec![];
+        loop {
+            let mut events = [epoll::Event { flags: epoll::EventFlags::empty(), data: epoll::EventData::new_u64(0) }; 32];
+            let n = match epoll::wait(&self.set, &mut events, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })) {
+                Err(rustix::io::Errno::INTR) => continue,
+                n => n?,
+            };
+            for event in &events[..n] {
+                let pid = event.data.u64() as i32;
+                self.watched.remove(&pid);
+                ended.push((Pid::from_raw(pid).expect("it was one"), None));
+            }
+            if n < events.len() {
+                return Ok(ended);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Ends {
+    pub fn new() -> io::Result<Self> {
+        let set = rustix::event::kqueue::kqueue()?;
+        crate::fd::keep(&set)?;
+        Ok(Self { set })
+    }
+
+    /// `ESRCH`: it has ended (a child of ours has to be reaped still). No other error is proof of that.
+    pub fn watch(&mut self, process: Pid) -> io::Result<()> {
+        use rustix::event::kqueue::{Event, EventFilter, EventFlags, ProcessEvents};
+        let flags = ProcessEvents::EXIT | ProcessEvents::from_bits_retain(libc::NOTE_EXITSTATUS);
+        let event = Event::new(EventFilter::Proc { pid: process, flags }, EventFlags::ADD | EventFlags::ONESHOT, std::ptr::null_mut());
+        let nothing: &mut [Event] = &mut [];
+        // SAFETY: a process is named by its number, so there is no descriptor that could be closed too early.
+        unsafe { rustix::event::kqueue::kevent(&self.set, &[event], nothing, Some(Duration::ZERO)) }?;
+        Ok(())
+    }
+
+    /// Those that ended since, each once, and how.
+    pub fn read(&mut self) -> io::Result<Vec<(Pid, Option<Exit>)>> {
+        use rustix::event::kqueue::{Event, EventFilter, ProcessEvents, kevent};
+        let mut ended = vec![];
+        loop {
+            let mut events: Vec<Event> = Vec::with_capacity(32);
+            // SAFETY: nothing is registered here.
+            match unsafe { kevent(&self.set, &[], rustix::buffer::spare_capacity(&mut events), Some(Duration::ZERO)) } {
+                Err(rustix::io::Errno::INTR) => continue,
+                n => n?,
+            };
+            for event in &events {
+                let EventFilter::Proc { pid, flags } = event.filter() else { continue };
+                if flags.contains(ProcessEvents::EXIT) {
+                    let status = event.data() as i32;
+                    let known = flags.bits() & libc::NOTE_EXITSTATUS != 0;
+                    let exit = Exit { code: libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)), signal: libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status)) };
+                    ended.push((pid, known.then_some(exit)));
+                }
+            }
+            if events.len() < 32 {
+                return Ok(ended);
+            }
+        }
+    }
+}
+
+// ---- telling one from another
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    Runs,
+    /// It is gone, or waits to be reaped, or the number is another process's.
+    Ended,
+    /// It can't be told. That is no proof of an end, so it counts as running.
+    Unknown,
+}
+
+/// Whether the process that had this number at `born` still runs. `born`: from [`born`]; 0 isn't compared.
+pub fn life(process: Pid, born: u64) -> Life {
+    match about(process) {
+        Ok(it) if it.ended || (born != 0 && it.born != born) => Life::Ended,
+        Ok(_) => Life::Runs,
+        Err(_) if rustix::process::test_kill_process(process) == Err(rustix::io::Errno::SRCH) => Life::Ended,
+        Err(_) => Life::Unknown,
+    }
+}
+
+/// When it began, as a number that no later process with the same pid has. Only good for comparing.
+pub fn born(process: Pid) -> Option<u64> {
+    about(process).ok().map(|it| it.born)
+}
+
+/// The file a process runs: its device and its number there. An exec of another program changes it.
+pub fn program(process: Pid) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::metadata(program_path(process)?).ok()?;
+    Some((file.dev(), file.ino()))
+}
+
+struct About {
+    born: u64,
+    ended: bool,
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there the kernel lists a group"))]
+    group: i32,
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there it has a call of its own"))]
+    cpu: Duration,
+}
+
+/// The processor time that the living processes of a group have used so far. A look at who is in it, not a snapshot:
+/// what a process used is gone from the sum when it ends, so it can also fall. `None`: nobody is in it.
+pub fn group_cpu(group: Pid) -> Option<Duration> {
+    let used: Vec<_> = members(group).into_iter().filter_map(cpu).collect();
+    (!used.is_empty()).then(|| used.iter().sum())
+}
+
+#[cfg(target_os = "linux")]
+use linux::*;
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+
+    pub fn threads() -> io::Result<usize> {
+        Ok(std::fs::read_dir("/proc/self/task")?.count())
+    }
+
+    pub fn program_path(process: Pid) -> Option<String> {
+        // what it runs even if the file was replaced: following this link needs no path
+        Some(format!("/proc/{process}/exe"))
+    }
+
+    pub fn about(process: Pid) -> io::Result<About> {
+        let text = std::fs::read(format!("/proc/{process}/stat"))?;
+        parse(&text).ok_or(io::ErrorKind::InvalidData.into())
+    }
+
+    pub(super) fn ticks_per_second() -> u64 {
+        // SAFETY: it only reads a constant of the system.
+        u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|n| *n > 0).unwrap_or(100)
+    }
+
+    /// `pid (name) state parent group … user system … start …`, where the name may have anything in it.
+    pub(super) fn parse(stat: &[u8]) -> Option<About> {
+        let after_name = stat.iter().rposition(|b| *b == b')')? + 1;
+        let fields: Vec<_> = str::from_utf8(&stat[after_name..]).ok()?.split_ascii_whitespace().collect();
+        // proc(5) counts from 1, and the state is its field 3
+        let field = |n: usize| fields.get(n - 3).copied();
+        let number = |n: usize| field(n)?.parse::<u64>().ok();
+        let ticks = ticks_per_second();
+        let used = number(14)?.checked_add(number(15)?)?;
+        let cpu = Duration::from_millis(used.checked_mul(1000)? / ticks);
+        Some(About { born: number(22)?, ended: matches!(field(3)?, "Z" | "X"), group: field(5)?.parse().ok()?, cpu })
+    }
+
+    pub fn members(group: Pid) -> Vec<Pid> {
+        let Ok(all) = std::fs::read_dir("/proc") else { return vec![] };
+        let pids = all.filter_map(|e| Pid::from_raw(e.ok()?.file_name().to_str()?.parse().ok()?));
+        pids.filter(|p| about(*p).is_ok_and(|it| it.group == group.as_raw_nonzero().get())).collect()
+    }
+
+    pub fn cpu(process: Pid) -> Option<Duration> {
+        about(process).ok().map(|it| it.cpu)
+    }
+}
+
+#[cfg(target_os = "macos")]
+use macos::*;
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::c_int;
+
+    use super::*;
+
+    unsafe extern "C" {
+        fn mach_timebase_info(tick: *mut [u32; 2]) -> c_int;
+    }
+
+    /// One of `proc_pidinfo`'s answers about a process.
+    ///
+    /// # Safety
+    /// `T` is the struct that `kind` fills in, and one of zeros is valid.
+    unsafe fn ask<T>(process: c_int, kind: c_int, argument: u64) -> io::Result<T> {
+        // SAFETY: the caller says so.
+        let mut answer: T = unsafe { std::mem::zeroed() };
+        let size = size_of::<T>() as c_int;
+        // SAFETY: `answer` is writable, and of the size that is said.
+        let n = unsafe { libc::proc_pidinfo(process, kind, argument, (&raw mut answer).cast(), size) };
+        if n == size { Ok(answer) } else { Err(io::Error::last_os_error()) }
+    }
+
+    pub fn threads() -> io::Result<usize> {
+        // SAFETY: that is this kind's struct, of numbers only.
+        let task: libc::proc_taskinfo = unsafe { ask(std::process::id() as c_int, libc::PROC_PIDTASKINFO, 0) }?;
+        Ok(task.pti_threadnum as usize)
+    }
+
+    pub fn program_path(process: Pid) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `path` is writable for its length.
+        let n = unsafe { libc::proc_pidpath(process.as_raw_nonzero().get(), path.as_mut_ptr().cast(), path.len() as u32) };
+        path.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
+
+    pub fn about(process: Pid) -> io::Result<About> {
+        // SAFETY: that is this kind's struct, of numbers only. The 1 asks for one that waits to be reaped, too.
+        let it: libc::proc_bsdinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTBSDINFO, 1) }?;
+        let born = it.pbi_start_tvsec * 1_000_000 + it.pbi_start_tvusec;
+        Ok(About { born, ended: it.pbi_status == libc::SZOMB, group: it.pbi_pgid as i32, cpu: Duration::ZERO })
+    }
+
+    pub fn members(group: Pid) -> Vec<Pid> {
+        let group = group.as_raw_nonzero().get();
+        let mut pids = vec![0 as c_int; 64];
+        loop {
+            // SAFETY: `pids` is writable for the bytes that are said.
+            let n = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size_of_val(&pids[..]) as c_int) };
+            let n = usize::try_from(n).unwrap_or(0);
+            if n < pids.len() {
+                return pids[..n].iter().filter_map(|p| Pid::from_raw(*p)).collect();
+            }
+            pids.resize(2 * n, 0);
+        }
+    }
+
+    pub fn cpu(process: Pid) -> Option<Duration> {
+        // SAFETY: that is this kind's struct, of numbers only.
+        let task: libc::proc_taskinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTASKINFO, 0) }.ok()?;
+        // It counts in the clock's own ticks, each of `tick[0] / tick[1]` nanoseconds
+        let mut tick = [0_u32; 2];
+        // SAFETY: `tick` is writable, and like the C struct: two u32, first the numerator.
+        unsafe { mach_timebase_info(&mut tick) };
+        let ticks = u128::from(task.pti_total_user) + u128::from(task.pti_total_system);
+        Some(Duration::from_nanos((ticks * u128::from(tick[0]) / u128::from(tick[1].max(1))) as u64))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn a_name_can_hold_anything() {
+        let rest = "S 1 77 5 0 -1 4194304 1 2 3 4 150 50 0 0 20 0 1 0 98765 1 2 3";
+        for name in ["sh", "a b", ") Z 9 9 (", "\u{1}"] {
+            let it = super::linux::parse(format!("42 ({name}) {rest}").as_bytes()).unwrap();
+            assert_eq!((it.born, it.ended, it.group), (98765, false, 77), "{name:?}");
+            assert_eq!(it.cpu.as_millis() as u64 * super::linux::ticks_per_second(), 200_000);
+        }
+        for bad in ["", "42", "42 (sh)", "42 (sh) S 1 77", "42 (sh) S x"] {
+            assert!(super::linux::parse(bad.as_bytes()).is_none(), "{bad:?}");
+        }
+    }
+}

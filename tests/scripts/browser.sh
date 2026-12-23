@@ -119,6 +119,23 @@ for name in $NAMES; do
       xattr -p com.apple.quarantine "$f" >/dev/null 2>&1 || { echo "$name: FAILED: $f has no com.apple.quarantine"; fail=1; }
     done
   fi
+  # the window drew the page: its swatch (a share of the window, on any screen) is red, then green
+  if [ $name = browser ]; then
+    for want in before:red after:green; do
+      shot=${want%:*}
+      sips -s format bmp "build/shots/browser/$shot.png" --out "$W/$shot.bmp" >/dev/null 2>&1 || true
+      python3 -I - "$W/$shot.bmp" "${want#*:}" <<'EOF' || { echo "$name: FAILED: the page's swatch is not ${want#*:} in build/shots/browser/$shot.png"; fail=1; }
+import struct, sys
+bmp = open(sys.argv[1], "rb").read()
+start, (width, height), depth = struct.unpack_from("<I", bmp, 10)[0], struct.unpack_from("<ii", bmp, 18), struct.unpack_from("<H", bmp, 28)[0] // 8
+x, y = int(width * 0.424), int(abs(height) * 0.2176)
+row = y if height < 0 else height - 1 - y
+blue, green, red = bmp[start + row * ((width * depth + 3) // 4 * 4) + x * depth:][:3]
+print(f"browser: the swatch is {red},{green},{blue}")
+sys.exit(not (red > 180 and green < 90 if sys.argv[2] == "red" else green > 150 and red < 120))
+EOF
+    done
+  fi
   # the ring scenes took the paint path they were run for
   case $name in
     browser-ring) want="paint path OnAcceleratedPaint" ;;

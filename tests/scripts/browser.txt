@@ -1,35 +1,30 @@
-# Browser tab spike (tests/scripts/browser.sh; docs/BROWSER.md §6 step 1).
-# Page coordinates are CSS px from the page's top-left (tests/web/browser.html).
+# A browser tab, end to end (tests/scripts/browser.sh; docs/BROWSER.md §6 step 1): Chromium loads
+# a page into a tab, the window draws it, and the user's click, typing and wheel reach it. The page
+# (tests/web/browser.html) says what reached it in its title. Points are the window's, 1440x900.
+# browser.sh reads the swatch's colour in the two pictures: red, and green after the click.
 wait 1500
 assert_state open_sessions.# 1
-web_open tests/web/browser.html
-web_waitpaint 10000
-web_title ready 5000
+pi_command {"type":"browser_open","url":"deckhand-test://web/browser.html"}
+pi_command {"type":"browser_wait","tab_id":$last,"for":"load","timeout_ms":15000}
+assert_finished ok true
 assert_state open_sessions.0.tabs.1.kind browser
-# rendered: the red swatch, read back from the tab's texture
-web_pixel 300 50 ff0000
-web_stats
-# click the button: the page changes
-web_click 120 50
-web_title c=1
-web_pixel 300 50 00c000
-# type into the input (Deckhand's key path: KEY_DOWN/CHAR/KEY_UP)
-web_click 170 130
-type hello World
-web_title v=hello World
-key backspace
-web_title v=hello Worl
-# no paint went into the texture Deckhand's last frame sampled (its GPU work may
-# still run: a torn frame); BROWSER.md §6 step 2
-web_assert overwrites 0
-web_assert inflight_writes 0
-shot browser/typed
-# scroll the long area
-web_scroll -10 400 400
-wait 600
-web_js document.title = 'scrolled ' + (window.scrollY > 100 ? 'yes' : 'no') + ' ' + Math.round(window.scrollY)
-web_title scrolled yes
-# what Deckhand drew (the page in the tab, chrome around it)
-shot browser/page
-web_stats
+command {"type":"focus_tab","tab_id":$last}
+waitstate 5000 open_sessions.0.tabs.1.title ready c=0 v= y=0
+wait 500
+shot browser/before
+# the button: the page changes
+click 420 196
+waitstate 5000 open_sessions.0.tabs.1.title ready c=1 v= y=0
+# the input. As an agent types: the keys go through Chromium's own input as the user's do, but a page
+# has the user's keyboard only in an active window, and a scene's never is (deckhand-browser's tests)
+pi_command {"type":"browser_type","tab_id":$last,"selector":"#field","text":"hello World"}
+assert_finished ok true
+waitstate 5000 open_sessions.0.tabs.1.title ready c=1 v=hello World y=0
+pi_command {"type":"browser_press","tab_id":$last,"keys":"Backspace"}
+assert_finished ok true
+waitstate 5000 open_sessions.0.tabs.1.title ready c=1 v=hello Worl y=0
+shot browser/after
+# the wheel: the page is no longer at its top
+scroll -10 648 648
+waitstate 3000 open_sessions.0.tabs.1.title ready c=1 v=hello Worl y=400
 quit

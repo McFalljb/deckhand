@@ -643,7 +643,7 @@ holder_replay_and_workspace_persistence :: proc(t: ^testing.T) {
 holder_attach_refusals_and_peer_trust :: proc(t: ^testing.T) {
 	tk_window(t)
 	context.allocator = hc_begin(t)
-	Hit :: enum {Refused_Wire, Other_Build_Asked, Replace_Stop_Refused, Replace_Decline_Ok, Refused_Secret, Secret_Retry_Attached, Rx_Heap_Pinned}
+	Hit :: enum {Refused_Wire, Other_Build_Asked, Replace_Stop_Refused, Replace_Decline_Ok, Other_Build_Attached, Refused_Secret, Secret_Retry_Attached, Rx_Heap_Pinned}
 	hits: bit_set[Hit]
 
 	no_second_sock :: proc(t: ^testing.T, dir: string) {
@@ -660,20 +660,31 @@ holder_attach_refusals_and_peer_trust :: proc(t: ^testing.T) {
 	hits += {.Refused_Wire}
 
 	// B. Holder from another build: no HELLO sent, holder_ask populated, stop=true refuses non-holder binary, stop=false declines cleanly.
+	// Linux has no code signature to tell the builds apart: this user's holder is attached to, and nobody is asked (background-core.md §8.3).
 	w2 := hc_fake_new(t, {mode = .Welcome})
 	when TEST_HOOKS do holder_peer_ids = trust.CORE_IDS
 	toast_clear()
-	testing.expect(t, !holder_client_start() && state.holder_ask.pid == i32(posix.getpid()) && len(fake_holder_got(&w2.f)) == 0 && !sync.atomic_load(&w2.f.helloed))
-	no_second_sock(t, w2.f.dir)
-	hits += {.Other_Build_Asked}
-	r := run_command(Holder_Replace{stop = true}, {kind = .UI})
-	testing.expect(t, !r.ok && strings.contains(r.error, "gone"), r.error)
-	hits += {.Replace_Stop_Refused}
-	state.holder_ask = {pid = i32(posix.getpid())}
-	r = run_command(Holder_Replace{stop = false}, {kind = .UI})
-	testing.expect(t, r.ok && state.holder_ask == {} && strings.contains(toast.text, "without a session holder") && !holder_wanted())
+	when ODIN_OS == .Darwin {
+		testing.expect(t, !holder_client_start() && state.holder_ask.pid == i32(posix.getpid()) && len(fake_holder_got(&w2.f)) == 0 && !sync.atomic_load(&w2.f.helloed))
+		no_second_sock(t, w2.f.dir)
+		hits += {.Other_Build_Asked}
+		r := run_command(Holder_Replace{stop = true}, {kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "gone"), r.error)
+		hits += {.Replace_Stop_Refused}
+		state.holder_ask = {pid = i32(posix.getpid())}
+		r = run_command(Holder_Replace{stop = false}, {kind = .UI})
+		testing.expect(t, r.ok && state.holder_ask == {} && strings.contains(toast.text, "without a session holder") && !holder_wanted())
+		hits += {.Replace_Decline_Ok}
+	} else {
+		testing.expect(t, holder_client_start() && hc.on && state.holder_ask == {} && sync.atomic_load(&w2.f.helloed))
+		no_second_sock(t, w2.f.dir)
+		for stop in ([]bool{true, false}) {
+			r := run_command(Holder_Replace{stop = stop}, {kind = .UI})
+			testing.expect(t, !r.ok && strings.contains(r.error, "no session holder from another build"), r.error)
+		}
+		hits += {.Other_Build_Attached}
+	}
 	hc_fake_done(w2)
-	hits += {.Replace_Decline_Ok}
 
 	// C. REFUSED{secret}: unreachable, update toast, premature tick is no-op, expired tick attaches & adopts.
 	w3 := hc_fake_new(t, {mode = .Refuse, refuse_code = "secret"})
@@ -702,7 +713,8 @@ holder_attach_refusals_and_peer_trust :: proc(t: ^testing.T) {
 	hc_fake_done(w4)
 	hits += {.Rx_Heap_Pinned}
 
-	for hit in Hit do testing.expectf(t, hit in hits, "attach/refusal witness %v never reached", hit)
+	other_os: bit_set[Hit] : {.Other_Build_Attached} when ODIN_OS == .Darwin else {.Other_Build_Asked, .Replace_Stop_Refused, .Replace_Decline_Ok}
+	for hit in Hit do testing.expectf(t, hit in (hits + other_os), "attach/refusal witness %v never reached", hit)
 }
 
 // ---- 4. Socket liveness: stale unlink, full backlog backoff vs unlink, and hangup rescan ----

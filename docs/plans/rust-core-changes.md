@@ -53,3 +53,4 @@ None.
 | 2026-12-23 | Stdio agents: byte offsets both ways, the core confirms what it stored, only the attached core asks for an upgrade, a mark of the store | U10: confirming only at a message's end deadlocks on a large one, and message numbers in the holder weren't needed | §1, §3.2, §3.4, §4.1, W1-B, W2-A, W2-B, W2-E |
 | 2026-12-23 | After a reboot, a restore or a cleaning of old ids the store begins a new epoch; a missing id of an earlier one is `unknown` | A power cut can take back unsynced commits, and `not_run` would then be a false promise | §3.4, W2-A |
 | 2026-12-23 | The baseline moves along with new v1 releases, with a last comparison before the Odin code goes | The user: no v1 feature or fix after v0.32.0 may be missing | W6-D |
+- 2026-12-23, §3.13: v1's confirmation modes in v2 (`trusted` becomes `Allow`; scripts keep rows of their own); five command names from W1-A added to `known`.

@@ -582,6 +582,8 @@ In v1, what a tab agent (`Panel`) or Atlas (`Control`) could do to Deckhand and 
 - Every session in that project gets the current list when it starts and after a compaction.
 - An approval never widens the matrix above and never reaches the trust root. Deckhand doesn't gate `git push` itself, so for such things it is a stored instruction, not enforcement, and Settings says so.
 
+**What v1's confirmation settings become.** v1 has a mode for each kind of caller (`Script`, `Control`, `Panel`) and class of command. `ask` stays `Ask`. `auto` and `trusted` both become `Allow`: a `trusted` caller confirms itself with its own token, so the user is never asked in v1 either. A script keeps its own rows, with v1's default `Ask`. No imported setting may allow more than it did in v1, for any caller, class and preset.
+
 The settings commands themselves stay in the trust root (`UserHere`). Changing a capability or scope takes effect on the next committed turn and is recorded in the ledger.
 
 ### 3.14 Agent surface

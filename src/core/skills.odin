@@ -3957,6 +3957,19 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		}
 	}
 
+	// The skills the index has, for the supplement below: looked at before the search. A sync may add one in
+	// between, and one that was added after the search would be in neither.
+	indexed_skills := make(map[string]bool, 16, context.temp_allocator)
+	if use_bm25_floor && db != nil && !is_error_trigger {
+		if idx_stmt, ierr := sq.prepare(db, "SELECT DISTINCT title FROM chunks WHERE kind = 'skill'"); ierr == "" && idx_stmt != nil {
+			for sq.step(idx_stmt) == sq.ROW {
+				if islug := memory_recall_skill_slug_from_title(sq.column_text(idx_stmt, 0)); islug != "" {
+					indexed_skills[islug] = true
+				}
+			}
+			sq.finalize(idx_stmt)
+		}
+	}
 	if db != nil && len(hits) < limit && has_query_tokens {
 		before_fts := len(hits)
 		expr_and := memory_fts_expr(meaningful, use_or = false)
@@ -3972,17 +3985,6 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	// When the BM25 floor is active (total_docs >= 10), skip any skill already indexed in SQLite
 	// `chunks` so a skill that missed FTS or failed the BM25 floor never bypasses BM25 via direct scan.
 	if !is_error_trigger && len(hits) < limit && has_query_tokens && len(skill_order) > 0 {
-		indexed_skills := make(map[string]bool, 16, context.temp_allocator)
-		if use_bm25_floor && db != nil {
-			if idx_stmt, ierr := sq.prepare(db, "SELECT DISTINCT title FROM chunks WHERE kind = 'skill'"); ierr == "" && idx_stmt != nil {
-				for sq.step(idx_stmt) == sq.ROW {
-					if islug := memory_recall_skill_slug_from_title(sq.column_text(idx_stmt, 0)); islug != "" {
-						indexed_skills[islug] = true
-					}
-				}
-				sq.finalize(idx_stmt)
-			}
-		}
 		Direct_Skill_Cand :: struct {
 			slug:             string,
 			token_hits:       int,

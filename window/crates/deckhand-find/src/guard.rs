@@ -606,9 +606,16 @@ mod tests {
         });
         for (n, file) in sign_ins.iter().chain(&others).enumerate() {
             let link = project.join(format!("{n}.txt"));
-            let known = (guard.open(&project, &link, 100).is_none(), guard.withholds(&link), guard.hides(&home.join(file)));
             let is = n < sign_ins.len();
-            assert_eq!(known, (is, is, is), "{file}");
+            // when somebody else (Spotlight) has just opened a file by its other name, a Mac says that one, and `open`
+            // refuses: what is no sign-in opens within a few tries, and a sign-in is refused at every one
+            let refused = (0..20).all(|_| {
+                guard.open(&project, &link, 100).is_none() && {
+                    std::thread::sleep(std::time::Duration::from_millis(if is { 0 } else { 50 }));
+                    true
+                }
+            });
+            assert_eq!((refused, guard.withholds(&link), guard.hides(&home.join(file))), (is, is, is), "{file}");
         }
         assert!(!guard.withholds(&project.join("gone.txt")) && guard.withholds(&project.join(".env")));
     }

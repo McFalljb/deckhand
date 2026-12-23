@@ -413,7 +413,8 @@ mod tests {
 
     #[test]
     fn only_local_images_are_read() {
-        let at = |url: &str| image_path(Path::new("/p/docs/a.md"), url).map(|p| p.to_string_lossy().into_owned());
+        // (`\` between folders is Windows' own)
+        let at = |url: &str| image_path(Path::new("/p/docs/a.md"), url).map(|p| if cfg!(windows) { p.to_string_lossy().replace('\\', "/") } else { p.to_string_lossy().into_owned() });
         assert_eq!(at("img/x%20y%23.png?raw=1#f").as_deref(), Some("/p/docs/img/x y#.png"));
         assert_eq!(at("/abs/x.JPG").as_deref(), Some("/abs/x.JPG"));
         for refused in

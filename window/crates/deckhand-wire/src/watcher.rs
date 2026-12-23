@@ -622,7 +622,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let want = Folders { work: [&project, &late, &home, &PathBuf::from("/")].map(Clone::clone).into(), config: BTreeSet::new() };
+        let top = home.ancestors().last().unwrap().to_path_buf(); // (`/`; on Windows that of its drive)
+        let want = Folders { work: [&project, &late, &home, &top].map(Clone::clone).into(), config: BTreeSet::new() };
         folders.set(want.clone());
         assert_eq!(told(&project), [project.clone()].into());
         std::fs::create_dir(&late).unwrap();

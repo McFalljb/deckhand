@@ -1,6 +1,6 @@
 [package]
 name = "deckhand-shell"
-description = "The gpui-shell QuickJS-JIT runtime: isolated contexts, layouts and keys."
+description = "The gpui-shell QuickJS runtime: isolated contexts, layouts and keys."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -31,5 +31,4 @@ rustix = { version = "1", features = ["time"] }
 
 [dev-dependencies]
 quickjs-jit.workspace = true
-quickjs-jit-runtime = "=0.15.0"
 tempfile.workspace = true

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for what a build leaves out (scripts/odin_build.py, scripts/window_cargo.py): whatever a
+"""Tests for what a build leaves out (scripts/odin_build.py, window_cargo.py, made.py): whatever a
 program is made of builds it again when it changes. With a compiler and a target folder that are
 stand-ins, but for one check against the real Odin's own list. Run with python3 -B."""
 import json
@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -186,6 +187,14 @@ class Kept(unittest.TestCase):
         # one that has its own is left alone
         self.assertFalse(window_cargo.restore(two, self.kept))
 
+    def test_a_cache_folder_of_your_own_holds_other_things_too(self):
+        # (scripts/cache-archive.sh's: `keep` clears out all but the last few in its folder)
+        with unittest.mock.patch.dict(os.environ, {"DECKHAND_BUILD_CACHE": str(self.top)}):
+            for name in ("CI", "DECKHAND_RELEASE"):
+                os.environ.pop(name, None)
+            with unittest.mock.patch.object(sys, "platform", "darwin"):
+                self.assertEqual(window_cargo.cache(), self.top / "window-target")
+
     def test_other_sources_get_nothing(self):
         self.keep(self.checkout("one"))
         for path in [window_cargo.FILES[0], f"{window_cargo.FOLDERS[1]}/a.rs", f"{window_cargo.FOLDERS[-1]}/new.c"]:
@@ -212,6 +221,54 @@ class Kept(unittest.TestCase):
         self.assertEqual(len(list(self.kept.glob("*/kinds"))), window_cargo.KEPT)
         self.assertEqual([p for p in self.kept.iterdir() if p.name.startswith(".new")], [])
         self.assertTrue((self.kept / window_cargo.key(one)).is_dir(), "the last one is there")
+
+
+class Made(unittest.TestCase):
+    """scripts/made.py: the parts of the app that are copied and signed."""
+
+    def setUp(self):
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.root = Path(made.name).resolve()
+        for file in ("build/out/program", "build/out/sub/data", "in/source", "in/sub/more"):
+            (self.root / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / file).write_text(file)
+        (self.root / "in/link").symlink_to("source")
+
+    def made(self, what, **env):
+        return subprocess.run([sys.executable, str(ROOT / "scripts/made.py"), what, "part", "build/out", "--", "in", "one"], cwd=self.root,
+            env={"PATH": os.environ["PATH"], "SIGN_AS": "me", **env}).returncode == 0
+
+    def test_the_same_only_while_nothing_it_is_made_of_and_nothing_made_changed(self):
+        self.assertFalse(self.made("same"))
+        self.assertTrue(self.made("done"))
+        self.assertTrue(self.made("same"))
+        self.assertFalse(self.made("same", SIGN_AS="another"))
+        self.assertFalse(self.made("same", DECKHAND_RELEASE="1"))
+
+        def write(file, text):
+            old = os.stat(self.root / file)
+            (self.root / file).write_text(text)
+            os.utime(self.root / file, ns=(old.st_atime_ns, old.st_mtime_ns))  # (its time says nothing)
+
+        def link(to):
+            (self.root / "in/link").unlink()
+            (self.root / "in/link").symlink_to(to)
+
+        mode = (self.root / "build/out/program").stat().st_mode
+        for change, back in [
+            (lambda: write("in/sub/more", "IN/sub/more"), lambda: write("in/sub/more", "in/sub/more")),
+            (lambda: write("build/out/program", "BUILD/out/program"), lambda: write("build/out/program", "build/out/program")),
+            (lambda: (self.root / "in/new").touch(), lambda: (self.root / "in/new").unlink()),
+            (lambda: (self.root / "one").touch(), lambda: (self.root / "one").unlink()),
+            (lambda: (self.root / "in/source").rename(self.root / "in/other"), lambda: (self.root / "in/other").rename(self.root / "in/source")),
+            (lambda: (self.root / "build/out/program").chmod(0o700), lambda: (self.root / "build/out/program").chmod(mode)),
+            (lambda: link("sub/more"), lambda: link("source")),
+        ]:
+            change()
+            self.assertFalse(self.made("same"))
+            back()
+            self.assertTrue(self.made("same"))
 
 
 if __name__ == "__main__":

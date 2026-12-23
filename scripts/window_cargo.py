@@ -91,7 +91,7 @@ def cache():
     said = os.environ.get("DECKHAND_BUILD_CACHE")
     if sys.platform != "darwin" or os.environ.get("CI") or os.environ.get("DECKHAND_RELEASE") == "1" or said == "0":
         return None
-    return Path(said) if said else Path(os.environ["HOME"], "Library/Caches/deckhand/window-target")
+    return Path(said, "window-target") if said else Path(os.environ["HOME"], "Library/Caches/deckhand/window-target")
 
 
 @contextlib.contextmanager

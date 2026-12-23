@@ -48,6 +48,7 @@ export default class Jobs extends View {
     this.jobs = watch(shown((s) => s.jobs));
     this.workspaces = watch(shown((s) => s.workspaces));
     this.sessions = watch(shown((s) => s.sessions.open));
+    this.homeless = watch(shown((s) => s.settings.items?.find((one) => one.id === "main_folder")?.value === "")); // no main folder, where the notes of jobs are
 
     this.search = InputState.new("Search jobs, owners, folders");
     this.search.on("change", (_, cx) => cx.notify());
@@ -419,10 +420,15 @@ export default class Jobs extends View {
         div()
           .h(200)
           .child(
-            EmptyState.new("No jobs yet")
-              .icon("calendar")
-              .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")
-              .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => this.create(cx))),
+            this.homeless.value
+              ? EmptyState.new("Jobs need a main folder")
+                  .icon("folder")
+                  .description("Each job is a note in it. Set up Deckhand to choose the folder.")
+                  .action(Button.new("jobs-setup").label("Set up Deckhand…").variant("primary").on_click((_, cx) => ask(cx, { type: "setup_sheet", open: true })))
+              : EmptyState.new("No jobs yet")
+                  .icon("calendar")
+                  .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")
+                  .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => this.create(cx))),
           ),
       )
       .child(

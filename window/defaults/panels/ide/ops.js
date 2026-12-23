@@ -176,9 +176,24 @@ export class Ops {
     return (items ?? []).length > 0;
   }
 
+  /** What was trashed last to make room is back at `paths`, where nothing came after all. @param {string} root @param {string[]} paths */
+  async putBack(root, paths) {
+    const { undo } = this.of(root);
+    const at = undo.findLastIndex((one) => one.kind === "gone");
+    const room = undo[at]?.items.filter((one) => paths.includes(one.path)) ?? [];
+    if (room.length === 0) return;
+    await this.alone(paths, async () => {
+      const { left } = await this.turn({ kind: "gone", items: room });
+      const items = undo[at].items.filter((one) => !room.includes(one) || left.includes(one));
+      undo.splice(at, 1, ...(items.length > 0 ? [{ ...undo[at], items }] : []));
+    });
+  }
+
   async trashAll(paths) {
     const { data } = await this.send({ type: "delete_path", ...(paths.length === 1 ? { path: paths[0] } : { paths }), undoable: true });
-    return (data?.restore ?? []).map(({ path, id }) => ({ path, id }));
+    const gone = data?.restore ?? [];
+    // (each by the path it has here: the core has another for what is in a folder that is a link)
+    return gone.map(({ path, id }, i) => ({ path: gone.length === paths.length ? paths[i] : path, id }));
   }
 
   /** What `undo` or `redo` would do, in a word or two; `""`: nothing. @param {string} root @param {"undo" | "redo"} way */

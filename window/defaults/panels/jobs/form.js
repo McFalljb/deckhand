@@ -2,7 +2,7 @@
 // details. What is in it and what becomes of that is here; editor.js draws it.
 
 import { CodeEditorState, InputState, OverlayState, SelectState } from "deckhand-ui";
-import { setUi, toast } from "deckhand";
+import { setUi, store, toast } from "deckhand";
 import { ask } from "./ask.js";
 import { dialog, inline } from "./editor.js";
 import { BLANK, KEYS, formErrors, newId, newNote, newStep, noteHash, readNote, sameSteps, writeNote } from "./note.js";
@@ -75,20 +75,17 @@ export class JobForm {
     this.access = SelectState.new(...split(ACCESS), "read");
     this.notify = SelectState.new(...split(NOTIFY), "always");
     for (const state of [this.name, ...Object.values(this.typed)]) state.on("change", (_, cx) => this.changed(cx));
-    /** What the window was told of last. @type {string | null} */
-    this.told = null;
-    this.tell(); // (one from before a reload is gone)
+    this.told = ""; // what the window knows: nothing, or nothing any more (Shell::replace, for one that went)
   }
 
   /**
    * Tells the window (`JobForm`, window/src/app.rs) whether a form is open and has something to lose: it
    * asks before it closes, and the core is told so. Not at once: the store may be in the middle of a change.
+   * The window writes there too, that the draft was given up for a quit: any change of the form ends that.
    */
   tell() {
-    const state = this.is_open() ? `${this.editing ? "edit" : "new"}${this.sending || this.dirty() ? " unsaved" : ""}` : "";
-    if (state === this.told) return;
-    this.told = state;
-    Promise.resolve().then(() => setUi({ job_form: this.told || null }));
+    this.told = this.is_open() ? `${this.editing ? "edit" : "new"}${this.sending || this.dirty() ? " unsaved" : ""}` : "";
+    Promise.resolve().then(() => (store.getState().ui.job_form ?? "") !== this.told && setUi({ job_form: this.told || null }));
   }
 
   /** @returns {Record<string, any>} */

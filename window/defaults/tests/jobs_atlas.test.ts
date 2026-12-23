@@ -1564,6 +1564,11 @@ describe("Jobs", () => {
     setUi({ jobs_open: false });
     await settle();
     expect(told()).toBe("edit unsaved"); // its page is closed, and it is kept
+    setUi({ job_form: "edit unsaved, given up" }); // (the window, for a quit)
+    form.steps[0].text.set_value("Two!");
+    await settle();
+    expect(told()).toBe("edit unsaved");
+    form.steps[0].text.set_value("Two");
     setUi({ jobs_open: true });
     const answer = hold("job_save");
     await press("job-form-save");
@@ -1600,6 +1605,13 @@ describe("Jobs", () => {
       closed(false, cx); // (as the kit does then)
       await settle();
     }
+    // (a note that cannot be read is listed without an id)
+    const { items } = store.getState().jobs;
+    slice("jobs", { items: [job("", "Broken"), ...items] });
+    await sheet({ open: true });
+    expect([form.overlay.shown, form.editing]).toEqual([true, ""]);
+    await cancel(form.overlay);
+    slice("jobs", { items });
     await sheet({ open: true, job: "a1" });
     expect([form.editing, panel.chosen]).toEqual(["0:a1", "0:a1"]);
     form.steps[0].text.set_value("Two");

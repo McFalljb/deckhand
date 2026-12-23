@@ -18,7 +18,7 @@ use crate::{
 };
 
 struct Schema {
-    whole: Value,
+    whole: std::rc::Rc<Value>,
     /// For a text with a pattern, and a type with a rule that no schema can say: one that was sent.
     seen: BTreeMap<String, Value>,
 }
@@ -33,8 +33,8 @@ fn choices(schema: &Value) -> Option<&Vec<Value>> {
 impl Schema {
     fn fits(&mut self, of: &Value, value: &Value) -> Result<(), String> {
         if let Some(name) = name_in(of) {
-            let named = self.whole["$defs"][name].clone();
-            if let Err(why) = self.fits(&named, value) {
+            let whole = self.whole.clone();
+            if let Err(why) = self.fits(&whole["$defs"][name], value) {
                 return Err(format!("{name}: {why}"));
             }
             self.seen.insert(name.into(), value.clone());
@@ -134,7 +134,7 @@ impl Schema {
 }
 
 fn schema() -> Schema {
-    Schema { whole: serde_json::from_str(include_str!("../../../schema/v2/protocol.schema.json")).unwrap(), seen: BTreeMap::new() }
+    Schema { whole: serde_json::from_str::<Value>(include_str!("../../../schema/v2/protocol.schema.json")).unwrap().into(), seen: BTreeMap::new() }
 }
 
 /// The same for the same seed: `n` values of a type.

@@ -92,7 +92,6 @@ fn what_v1_refused() {
         ("cwd = \"\"\n", "`cwd`"),
         ("cwd = \"..\\u0000x\"\n", "zero byte"),
         ("pass_env = [\"DECKHAND_TOKEN\"]\n", "Deckhand's own"),
-        ("pass_env = [\"PI_DESK_TOKEN\"]\n", "Deckhand's own"),
         ("pass_env = [\"1BAD\"]\n", "`pass_env`"),
     ];
     let added = added.into_iter().map(|(more, why)| (format!("{BASE}{more}"), why.to_string()));

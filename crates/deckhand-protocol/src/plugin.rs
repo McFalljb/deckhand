@@ -63,7 +63,7 @@ fn port_here(open: &str) -> Option<&str> {
 }
 
 impl ServiceSpec {
-    /// v1's rules, all of them: its files are used in place.
+    /// v1's rules: its files are used in place. (Not that `pass_env` can't name what only v1 set.)
     pub fn check(&self) -> Result<(), &'static str> {
         let ports = self.ports.as_deref().unwrap_or_default();
         let listed = |port: &str| port.parse().is_ok_and(|port: u16| ports.contains(&port));
@@ -82,7 +82,7 @@ impl ServiceSpec {
             (self.cwd.as_ref().is_none_or(|cwd| (1..=4096).contains(&cwd.len()) && !cwd.contains(['\r', '\n'])), "`cwd` isn't a path"),
             (self.cwd.iter().all(|cwd| cwd.split('/').all(|part| part != "..")), "`cwd` can't have `..` in it"),
             (self.pass_env.as_ref().is_none_or(|names| names.len() <= 32 && names.iter().all(env_name)), "`pass_env` is at most 32 names of environment variables"),
-            (self.pass_env.iter().flatten().all(|name| !name.starts_with("DECKHAND_") && !name.starts_with("PI_DESK_")), "`pass_env` names a variable that is Deckhand's own"),
+            (self.pass_env.iter().flatten().all(|name| !name.starts_with("DECKHAND_")), "`pass_env` names a variable that is Deckhand's own"),
             (ports.len() <= 8 && ports.iter().enumerate().all(|(i, port)| *port >= 1024 && !ports[..i].contains(port)), "`ports` are at most 8 different ones from 1024 up"),
             (self.health.as_ref().is_none_or(|health| health.strip_prefix("tcp:").is_some_and(listed)), "`health` is `tcp:` and one of `ports`"),
             (self.open.as_ref().is_none_or(|url| port_here(url).is_some_and(listed)), "`open` is a page of this machine on one of `ports`"),

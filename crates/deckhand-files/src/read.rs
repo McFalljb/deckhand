@@ -28,6 +28,9 @@ pub enum Of<'a> {
     Copy,
     /// Anyone's, a project's or an agent's: refused if it is a credential.
     Anyone(&'a Credentials),
+    /// A chat, which is in an agent's folder where [`Of::Anyone`] sees nothing: refused if it is a sign-in under another
+    /// name, or if it isn't below `root`, the folder of that agent's chats as [`real_path`] says it.
+    Chat { root: &'a Path, credentials: &'a Credentials },
     /// The sign-in file itself, for the code that has to use it.
     SignIn,
 }
@@ -61,6 +64,8 @@ pub enum ReadError {
     /// Deckhand's own copy, but with a second name somewhere.
     HardLinked,
     Credential,
+    /// It isn't below the folder that it should be in.
+    Elsewhere,
     TooLarge,
     /// It changed while it was read.
     Changed,
@@ -76,6 +81,7 @@ impl fmt::Display for ReadError {
             Self::NotOurs => "it belongs to another user",
             Self::HardLinked => "it has a second name",
             Self::Credential => "it is a credentials file, which Deckhand never opens",
+            Self::Elsewhere => "it leads out of its folder",
             Self::TooLarge => "it is too large",
             Self::Changed => "it changed while it was read",
             Self::Io(error) => return error.fmt(f),
@@ -172,15 +178,15 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     match of {
         Of::Deckhand | Of::Copy if about.uid() != rustix::process::geteuid().as_raw() => return Err(ReadError::NotOurs),
         Of::Copy if about.nlink() > 1 => return Err(ReadError::HardLinked),
-        Of::Anyone(credentials) if credentials.is_sign_in(about.dev(), about.ino()) => return Err(ReadError::Credential),
+        Of::Anyone(credentials) | Of::Chat { credentials, .. } if credentials.is_sign_in(about.dev(), about.ino()) => return Err(ReadError::Credential),
         _ => {}
     }
     // (where the open file is can't be told once it is deleted: then there is no such file)
     let real = real_path(file.as_fd())?;
-    if let Of::Anyone(credentials) = of
-        && credentials.is_credential(&real)
-    {
-        return Err(ReadError::Credential);
+    match of {
+        Of::Anyone(credentials) if credentials.is_credential(&real) => return Err(ReadError::Credential),
+        Of::Chat { root, .. } if !real.starts_with(root) => return Err(ReadError::Elsewhere),
+        _ => {}
     }
     Ok(Opened { stamp: Stamp::from(&about), owner: about.uid(), file, real })
 }

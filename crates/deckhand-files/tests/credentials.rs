@@ -115,6 +115,37 @@ fn every_recorded_path_gets_its_verdict() {
     }
 }
 
+/// A chat is in a folder that is refused whole to everyone else, so it has guards of its own.
+#[test]
+fn a_chat_is_read_only_in_its_folder_and_never_a_sign_in() {
+    let world = world();
+    let (chat, sign_in) = (world.write(".claude/projects/p/a.jsonl"), world.write(".claude/.credentials.json"));
+    let outside = world.write("outside/b.jsonl");
+    let root = world.home.join(".claude/projects");
+    fs::hard_link(&sign_in, root.join("p/linked.jsonl")).unwrap();
+    symlink(world.home.join("outside"), root.join("away")).unwrap();
+    symlink(&sign_in, root.join("p/link.jsonl")).unwrap();
+    fs::create_dir(world.home.join(".claude/projects-2")).unwrap();
+    fs::write(world.home.join(".claude/projects-2/c.jsonl"), "x").unwrap();
+    let credentials = Credentials::new(&world.places());
+    let of = Of::Chat { root: &root, credentials: &credentials };
+    assert!(refused(&chat, &credentials), "it is private to everyone else");
+
+    let reads = [&chat, &sign_in, &outside].map(|path| Reads::of(path));
+    for links in [Links::Follow, Links::Refuse] {
+        assert!(matches!(open(&root.join("p/linked.jsonl"), links, of), Err(ReadError::Credential)));
+        assert!(matches!(open(&root.join("away/b.jsonl"), links, of), Err(ReadError::Elsewhere)));
+        assert!(matches!(open(&root.join("../projects-2/c.jsonl"), links, of), Err(ReadError::Elsewhere)));
+    }
+    assert!(matches!(open(&root.join("p/link.jsonl"), Links::Refuse, of), Err(ReadError::Link)));
+    assert!(matches!(open(&root.join("p/link.jsonl"), Links::Follow, of), Err(ReadError::Credential)));
+    // nor is one that is too large, before a byte of it is read
+    assert!(matches!(open(&chat, Links::Refuse, of).unwrap().read(7, Over::Refuse), Err(ReadError::TooLarge)));
+    reads.iter().for_each(|reads| reads.check(false));
+    assert_eq!(open(&chat, Links::Refuse, of).unwrap().read(8, Over::Refuse).unwrap().bytes, b"the text");
+    reads[0].check(true);
+}
+
 #[test]
 fn each_agents_folder_shows_only_what_the_user_writes_there() {
     let world = world();

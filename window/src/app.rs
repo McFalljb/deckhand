@@ -5937,7 +5937,6 @@ mod link_tests {
     const UNSENT: &[(&str, &str)] = &[
         ("comment_add", "no page is open here: `a_picked_element_becomes_a_comment_with_a_marker` in deckhand-browser's tests"),
         ("git_head_done", "the window reads HEAD by itself (`Surfaces::read_base`)"),
-        ("holder_restart", "a gap (G19): only a development build had it"),
         ("doc_reload", "nothing changes on disk here: `a_reload_nobody_agreed_to_leaves_unsaved_text` in surfaces.rs"),
     ];
 
@@ -6064,6 +6063,8 @@ mod link_tests {
             desk.cx.update(|cx| host.send(id, Request::Ui { origin: Origin::Bundled, command }, cx));
             desk.settle();
         }
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "sections": {"live": {"live": {"holder_restart": true}}}}).to_string()]);
+        desk.run("restart_session_holder");
         desk.type_in(7, "a");
         desk.tabs(json!([[9, "browser_tab", {"url": "https://a.test"}]]));
         let page = desk.cx.update(|cx| desk.surfaces.read(cx).mount_browser_tab(9, cx)).unwrap();

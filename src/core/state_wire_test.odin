@@ -302,6 +302,93 @@ state_wire_replica_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.open_sessions), 0)
 }
 
+// A State with every field set and a tab of every kind in each session (temp).
+@(private = "file")
+sw_full_state :: proc() -> (s: State) {
+	f := Sw_Fill{a = context.temp_allocator}
+	sw_fill(&s, type_info_of(State), &f)
+	kinds := runtime.type_info_base(type_info_of(Tab_Kind)).variant.(runtime.Type_Info_Union)
+	for &os, i in s.open_sessions {
+		tabs := make([dynamic]Tab, len(kinds.variants), context.temp_allocator)
+		for &tab, j in tabs {
+			sw_fill(&tab, type_info_of(Tab), &f)
+			tab.id = u64(1000 * (i + 1) + j)
+			sw_fill_variant(&tab.kind, type_info_of(Tab_Kind), j, &f)
+		}
+		os.tabs = tabs
+		os.id = u64(i + 1)
+		// the layout tree's indices must point into nodes (the replica refuses others)
+		for tree in ([]^Pane_Tree{&os.session_tree, &os.ide}) {
+			for &nd in tree.nodes do nd.a, nd.b, nd.parent = 1, 1, 0
+			tree.nodes[0].parent = -1
+			tree.root = 1
+		}
+	}
+	return
+}
+
+// get_state's text parses: no object in it has a key twice (a strict reader, such as the CLI's, takes
+// none of it otherwise). Over every field set and every tab kind, each agent, each tab's process
+// kept by the session holder or not, as the core and as a window's replica write it, with what a
+// window says of its tabs, whole, for a hub and for one tab.
+@(test)
+get_state_writes_no_key_twice :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved_replica := replica_process
+	defer replica_process = saved_replica
+	end, _ := core_attach_window(proc() {})
+	defer core_detach_window()
+	state = sw_full_state()
+	defer state = {} // temp's: never freed
+	window: Tab_Facts
+	f := Sw_Fill{a = context.temp_allocator}
+	sw_fill(&window, type_info_of(Tab_Facts), &f)
+	defer for os in state.open_sessions do for tab in os.tabs do if x := term_of(tab.id); x != nil {
+		delete_key(&terms, tab.id)
+		free(x)
+	}
+	kinds: bit_set[Tab_Kind_Id]
+	agents: bit_set[Harness]
+	held: [2]int // tabs with the holder's terminal: the core's, a replica's
+	for &os in state.open_sessions do for &tab in os.tabs {
+		tab.live.held_term, tab.live.pid = 9, 10
+		_ = cw.mem_send(end, cw.JSON_CHANNEL, .Data, transmute([]u8)window_msg_tab_facts(tab.id, &window))
+		window_link_pump()
+		x := new(Term)
+		x.pty.held, x.pty.pid = 7, 8
+		x.inexact, x.holder_lost = true, true
+		terms[tab.id] = x
+	}
+	check :: proc(t: ^testing.T, what, text: string, loc := #caller_location) -> bool {
+		_, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
+		return testing.expectf(t, err == nil, "%s: %v", what, err, loc = loc)
+	}
+	for replica in ([]bool{false, true}) do for harness in Harness {
+		replica_process = replica
+		if replica do for os in state.open_sessions do for tab in os.tabs do if x := term_of(tab.id); x != nil {
+			delete_key(&terms, tab.id) // a window with a separate core has the tab's live facts only
+			free(x)
+		}
+		for &os in state.open_sessions do for &tab in os.tabs {
+			if ct, is := &tab.kind.(Agent_Tab); is {
+				ct.harness = harness
+				agents += {harness}
+			}
+		}
+		check(t, fmt.tprintf("replica %v, %v", replica, harness), state_json())
+		check(t, "for a hub", state_json(hub = true))
+		for os in state.open_sessions do for tab in os.tabs {
+			text := session_state_json(tab.id)
+			if !check(t, fmt.tprintf("replica %v, %v: for a %v tab", replica, harness, tab_kind_id(tab.kind)), text) do return
+			kinds += {tab_kind_id(tab.kind)}
+			if strings.contains(text, replica ? `"holder_term":9` : `"holder_term":7`) do held[int(replica)] += 1
+		}
+	}
+	testing.expect_value(t, kinds, ~bit_set[Tab_Kind_Id]{})
+	testing.expect_value(t, agents, ~bit_set[Harness]{})
+	testing.expectf(t, held[0] > 0 && held[1] > 0, "tabs kept by the session holder: %v", held)
+}
+
 // Every field of State, at any depth, is carried (a state with every field set comes back
 // with it), or is listed in STATE_WIRE_SKIPS as core-only or window-only (and the replica
 // never gets it). Every top-level field is in one section; every skip names a real field.
@@ -358,26 +445,7 @@ state_wire_completeness :: proc(t: ^testing.T) {
 
 	// every field set, every tab kind: what comes back differs only in skipped fields, and
 	// those the replica never has
-	f := Sw_Fill{a = context.temp_allocator}
-	s: State
-	sw_fill(&s, type_info_of(State), &f)
-	kinds := runtime.type_info_base(type_info_of(Tab_Kind)).variant.(runtime.Type_Info_Union)
-	for &os, i in s.open_sessions {
-		tabs := make([dynamic]Tab, len(kinds.variants), context.temp_allocator)
-		for &tab, j in tabs {
-			sw_fill(&tab, type_info_of(Tab), &f)
-			tab.id = u64(1000 * (i + 1) + j)
-			sw_fill_variant(&tab.kind, type_info_of(Tab_Kind), j, &f)
-		}
-		os.tabs = tabs
-		os.id = u64(i + 1)
-		// the layout tree's indices must point into nodes (the replica refuses others)
-		for tree in ([]^Pane_Tree{&os.session_tree, &os.ide}) {
-			for &nd in tree.nodes do nd.a, nd.b, nd.parent = 1, 1, 0
-			tree.nodes[0].parent = -1
-			tree.root = 1
-		}
-	}
+	s := sw_full_state()
 	// copilot_history is sent in its own grow-only array after claude_history (state_wire.odin)
 	// and re-merged by `used` descending on the replica (state_read.odin): set descending `used`
 	// timestamps so completeness covers both arrays without reordering

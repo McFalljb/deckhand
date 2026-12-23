@@ -54,7 +54,7 @@ import json, re, sys
 log = open(sys.argv[1]).read()
 fail = []
 tabs = json.load(open(sys.argv[2]))["open_sessions"][0]["tabs"]
-if len(tabs) != 2 or not all(t.get("held") for t in tabs): fail.append(f"want 2 tabs in the session holder: {[(t.get('title'), t.get('held')) for t in tabs]}")
+if len(tabs) != 2 or not all(t.get("holder_term") for t in tabs): fail.append(f"want 2 tabs in the session holder: {[(t.get('title'), t.get('holder_term')) for t in tabs]}")
 hashes = re.findall(r"\[autotest[^]]*\] screen_hash (\d+) (view) (\w+)", log)
 if len(hashes) != 4: fail.append(f"{len(hashes)} screen_hash lines, want 2 terminals twice")
 else:

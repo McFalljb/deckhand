@@ -191,7 +191,7 @@ async function command(request: any) {
   await null; // it is sent when what runs now is done
   const known = (await held[request.type]?.shift()) ?? replies[request.type];
   const reply = request.compare && known?.tools && !known.compare ? { ...known, compare: COMPARED(known.tools) } : known;
-  if (request.type === "set_focus" && reply?.ok !== false) focus(request.widget); // a change comes before the result
+  if (request.type === "set_focus" && reply?.ok !== false && !reply?.told) focus(request.widget); // a change comes before the result (`told`: it came already)
   return reply?.ok === false ? reply : { ok: true, data: reply, created_id: reply?.created_id };
 }
 
@@ -533,6 +533,19 @@ describe("open and closed", () => {
       expect([page, had() - before]).toEqual([page, more]); // once: the keyboard is the user's then
       await escape();
     }
+  });
+
+  test("asked for again before the core knows that it closed, it opens again", async () => {
+    focus("settings");
+    await settle();
+    const answer = hold("set_focus");
+    await escape();
+    focus("");
+    focus("shortcuts"); // ⌘/, right after: this comes together with the answer to the closing, and is heard before it
+    await settle();
+    answer({ told: true });
+    await settle();
+    expect([shell().length, view.page, view.tab]).toEqual([1, "alerts", 1]);
   });
 
   test("the core's focus opens it at the setting it points at, and closing it gives the focus back", async () => {

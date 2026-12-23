@@ -463,7 +463,7 @@ export default class Settings extends View {
       if (turning && this.up && targetOf(s)) {
         this.enter(s);
         setUi({});
-      }
+      } else if (widget === "" && focused(s)) setUi({}); // it is asked for again already, which follow() took for the old focus
     }
     if (!result.ok) toast(result.error || "The core refused it", "danger");
   }

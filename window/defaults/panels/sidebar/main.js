@@ -8,6 +8,7 @@ import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
+import { approvalsOf } from "../modals/agents.js";
 import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
   FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isUrgent, isWaiting, machineCommand, machineIcon, machineTone, machineTree, markOf, needsUser,
@@ -34,6 +35,7 @@ function numbersOf({ attention, notifications, jobs, tabs, atlas, services }) {
     needing: attention?.needing_you ?? 0,
     inbox: attention?.inbox_pending ?? 0,
     unread: notifications.unread ?? 0,
+    approvals: approvalsOf({ tabs }),
     jobs: jobs.items?.length ?? tabs?.job_count ?? 0,
     jobsUnread: jobs.unread ?? 0,
     mods: mods.length,
@@ -52,6 +54,8 @@ const SEARCH_SCOPES = ["All", "Open", "Projects", "Saved", "Chats"];
 const quiet = (text) => Text.new(text).size("xs").ink("muted");
 /** The Dry Docks' own green, wherever they are named. */
 const dockIcon = () => Area.new("dock").flex_none().child(Icon.new("dry-dock").ink("accent"));
+/** What the bell says: what is unread, and what agents wrote to each other that waits for the user's word. */
+const bellTip = ({ unread, approvals }) => ["Notifications", unread > 0 && `${unread} unread`, approvals > 0 && `${approvals} to approve`].filter(Boolean).join(", ");
 const needYou = (n) => (n === 1 ? "1 needs you" : `${n} need you`);
 /** What is under a heading of the tree, along a line that starts at its chevron. */
 const nest = (...children) =>
@@ -849,7 +853,7 @@ export default class Sidebar extends View {
   }
 
   header(at) {
-    const { inbox, unread } = this.numbers.value;
+    const { inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
     return Stack.new()
       .flex_none()
@@ -861,8 +865,8 @@ export default class Sidebar extends View {
           .child(BrandMark.new())
           .child(Text.new("Deckhand").weight("semibold").flex_1())
           .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
-          .child(IconButton.new("bell", "bell", unread > 0 ? `Notifications, ${unread} unread` : "Notifications").on_click(() => run("notifications")))
-          .when(unread > 0, (row) => row.child(Badge.new(short(unread)).tone("accent")))
+          .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
+          .when(unread + approvals > 0, (row) => row.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
           .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))),
       )
       .child(
@@ -930,7 +934,7 @@ export default class Sidebar extends View {
 
   /** The column while it is shut. */
   rail(at) {
-    const { needing, inbox, unread } = this.numbers.value;
+    const { needing, inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
     /** @type {(icon: string, label: string, go: (cx: any) => void, ink?: any, on?: boolean) => any} */
     const item = (icon, label, go, ink = "secondary", on = false) =>
@@ -946,7 +950,7 @@ export default class Sidebar extends View {
       .child(item("folder", "Projects", () => setUi({ projects_open: true })))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
-      .child(item("bell", unread > 0 ? `Notifications, ${unread} unread` : "Notifications", () => run("notifications"), unread > 0 ? "accent" : "secondary"))
+      .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
       .child(item("settings", "Settings, ⌘,", () => run("settings")));
   }
 

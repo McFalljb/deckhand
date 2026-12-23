@@ -887,6 +887,42 @@ describe("the notifications", () => {
     expect([named("EmptyState").map((one) => one.args[0]), pressable(button("notices-clear"))]).toEqual([["No notifications"], false]);
   });
 
+  test("above them is all that waits for an agent, of every session, and only while something does", async () => {
+    expect(cards().filter((name) => name.startsWith("Waiting"))).toEqual([]);
+    const mail = (mail_id: string, more: any = {}) => ({ mail_id, ask_id: "", from_tab: 10, from_harness: "pi", from_title: "Session 1", awaiting: true, bytes: 1536, ...more });
+    const wait = (v: any) => {
+      v.tabs.items = [
+        { id: 10, session: 1, kind: "pi", harness: "pi", status: "running", held_texts: { count: 0 }, peer_notices: [mail("queued", { awaiting: false })] },
+        { id: 21, session: 2, kind: "claude", harness: "codex", status: "running", peer_notices: [mail("m1", { ask_id: "a1" })] },
+        { id: 40, session: 4, kind: "claude", harness: "claude", status: "running", peer_muted: true, peer_notices: [mail("m2")] },
+        { id: 50, session: 5, kind: "claude", harness: "claude", status: "running", held_texts: { count: 2, who: "Atlas", message: "2 messages from Atlas wait: you are typing a message · “Say: Claude is working · “now””" } },
+        { id: 51, session: 5, kind: "claude", harness: "claude", status: "running", waiting: true, held_texts: { count: 1, who: "you" } },
+        { id: 52, session: 5, kind: "claude", harness: "claude", status: "running", held_texts: { count: 1, who: "Atlas", message: "1 message from Atlas waits: Claude is working · “Hello”" } },
+      ];
+    };
+    change(wait);
+    expect(cards()).toContain("Waiting messages · 6");
+    // what the user has to approve is first
+    expect(titles().slice(0, 6)).toEqual(["Show the tab: Session 1 asks Fix login", "Show the tab: Session 1 writes to What is Odin", "Show the tab: Session 1 writes to Session 1", "Show the tab: Rename me", "Show the tab: Rename me", "Show the tab: Rename me"]);
+    for (const id of ["wait-approve-m1", "wait-drop-m1", "wait-unmute-m2", "wait-drop-queued", "wait-send-50", "wait-drop-held-50"]) press(id);
+    await settled();
+    expect([sent, open()]).toEqual([
+      [
+        { type: "peer_approve", mail_id: "m1" }, { type: "peer_drop", mail_id: "m1" }, { type: "peer_set_mute", tab_id: 40, muted: false }, { type: "peer_drop", mail_id: "queued" },
+        { type: "claude_held", tab_id: 50, op: "send" }, { type: "claude_held", tab_id: 50, op: "drop" },
+      ],
+      ["Notifications"],
+    ]);
+    // the core refuses these: a muted tab's, one that waits for no word, and one whose agent has a question or is at work
+    expect([button("wait-approve-m2"), button("wait-approve-queued"), pressable(button("wait-send-51")), pressable(button("wait-send-52"))]).toEqual([undefined, undefined, false, false]);
+    expect(texts()).toContain("pi · 1.5 KB · its tab is muted: unmute it to approve");
+    // approvals are counted with the unread; what is queued or held is not
+    expect(named("HeaderBar").length && named("Badge").map((one) => one.args[0])).toEqual(["4"]);
+    sent = [];
+    click("Show the tab: Session 1 asks Fix login");
+    expect([sent, open()]).toEqual([[{ type: "focus_session", session: 2, reopen: true }, { type: "focus_tab", tab_id: 21 }], []]);
+  });
+
   test("early Escape on an optimistic open cancels core focus and ignores the late echo", async () => {
     show();
     let resolveCancel!: (v: any) => void;

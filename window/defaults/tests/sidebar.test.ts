@@ -522,6 +522,9 @@ describe("the rail, while the column is shut", () => {
     expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
     change((v) => Object.assign(v, { attention: {}, notifications: {} }));
     expect([ink("Atlas"), ink("Fleet"), ink("Notifications")]).toEqual(["accent", "secondary", "secondary"]); // Atlas has its own colour, always
+    // what agents wrote to each other counts while it waits for the user's word, not while it is queued
+    change((v) => (v.tabs = { items: [{ id: 10, session: 1, peer_notices: [{ awaiting: true }, { awaiting: false }] }, { id: 20, session: 2, held_texts: { count: 3 }, peer_notices: [{ awaiting: true }] }] }));
+    expect(ink("Notifications, 2 to approve")).toBe("warning");
   });
 
   test("goes to each of them", () => {

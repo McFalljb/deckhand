@@ -1,12 +1,14 @@
-// The notifications: what agents and jobs finished, and what they need. One leads to where it is from.
+// The notifications: what agents and jobs finished, and what they need. One leads to where it is from. Above them,
+// while there are any, the messages that wait for an agent: other agents' and those the core holds.
 
-import { Button, IconButton, OverlayState, SegmentedControl, StatusPill } from "deckhand-ui";
-import { run, store, watch } from "deckhand";
+import { Button, Icon, IconButton, OverlayState, SegmentedControl, StatusPill } from "deckhand-ui";
+import { run, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { inner, send } from "../sidebar/act.js";
 import { ago } from "../sidebar/model.js";
+import { approvalsOf, waitsOf } from "./agents.js";
 import { body, empty, frame, group, header, more, page, row, toolbar } from "./chrome.js";
-import { focusOn, words } from "./parts.js";
+import { showTab, words } from "./parts.js";
 
 /** `Notice_Kind` of src/core/notify.odin. @type {Record<string, [import("./parts.js").Tone, string]>} */
 const KINDS = {
@@ -28,14 +30,7 @@ const markRead = (id) => void send({ type: "notifications_mark_read", id });
  */
 function destination({ session, tab, job, code }) {
   if (code) return () => run("settings");
-  if (session)
-    return () => {
-      void send(focusOn(session));
-      // of its tabs the one it is about, when another is in front
-      const { sessions, tabs } = store.getState();
-      const front = sessions.open?.find((one) => one.id === session)?.active_tab;
-      if (tab !== front && tabs?.items?.some((one) => one.id === tab && one.session === session)) void send({ type: "focus_tab", tab_id: tab });
-    };
+  if (session) return () => showTab(session, tab);
   return job ? () => void send({ type: "set_left_tab", tab: "all_jobs", keep_layout: true }) : null;
 }
 
@@ -45,7 +40,9 @@ export class Notifications {
     this.modal = OverlayState.new("modal");
     this.unread = false; // only those
     this.limit = PAGE;
-    this.state = watch(host.whileOpen("notifications", (s) => ({ items: s.notifications.items, count: s.notifications.unread ?? 0 })), shallow);
+    this.state = watch(host.whileOpen("notifications", (s) => ({ items: s.notifications.items, count: s.notifications.unread ?? 0, approvals: approvalsOf(s) })), shallow);
+    // made anew at each change of the core's: the same rows are the same list
+    this.waits = watch(host.whileOpen("notifications", waitsOf), (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b));
   }
 
   closed() {
@@ -67,15 +64,42 @@ export class Notifications {
     );
   }
 
+  /** One that waits: for the user's word, or for its agent to be ready. */
+  waiting(one) {
+    const { mail, tab, session, icon, title, about, awaiting, muted, busy } = one;
+    // the peer ones are the user's in src/core/command_table.odin, but newer than the released commands the types are of
+    const act = (/** @type {any} */ request) => inner(() => void send(request));
+    const key = mail || `held-${tab}`;
+    const drop = (tip, request) => IconButton.new(`wait-drop-${key}`, "delete", tip).size("sm").on_click(act(request));
+    const what = (note) => ({ icon: Icon.new(icon).ink("secondary"), name: title, about: words(about, note), label: `Show the tab: ${title}`, go: () => this.host.leave("notifications", () => showTab(session, tab)) });
+    if (!mail)
+      return row(
+        what(""),
+        StatusPill.new("info", "Held"),
+        Button.new(`wait-send-${tab}`).label("Send now").size("sm").disabled(!!busy).tooltip(busy ? `Not yet: ${busy}` : "Without waiting for what is typed in its tab").on_click(act({ type: "claude_held", tab_id: tab, op: "send" })),
+        drop(one.count > 1 ? `Drop all ${one.count}` : "Drop", { type: "claude_held", tab_id: tab, op: "drop" }),
+      );
+    return row(
+      what(awaiting && muted && "its tab is muted: unmute it to approve"),
+      StatusPill.new(awaiting ? "warning" : "info", awaiting ? "Needs approval" : "Queued"),
+      awaiting &&
+        (muted
+          ? Button.new(`wait-unmute-${key}`).label("Unmute").size("sm").on_click(act({ type: "peer_set_mute", tab_id: tab, muted: false }))
+          : Button.new(`wait-approve-${key}`).label("Approve").variant("primary").size("sm").tooltip("The agent gets it once it is ready").on_click(act({ type: "peer_approve", mail_id: mail }))),
+      drop("Drop", { type: "peer_drop", mail_id: mail }),
+    );
+  }
+
   draw(cx) {
-    const { items = [], count } = this.state.value;
+    const { items = [], count, approvals } = this.state.value;
+    const waits = this.waits.value ?? [];
     const shown = this.unread ? items.filter((one) => !one.read) : items;
     const none = this.unread && items.length > 0 ? ["Nothing unread", "All has been read."] : ["No notifications", "What agents and jobs finish, and what they need, is listed here."];
     return frame(this.modal, "Notifications", "feed").child(
       page(
         cx,
         header(
-          { id: "notifications", icon: "bell", title: "Notifications", about: "What agents and jobs finish, and what they need.", count, close: () => this.host.end("notifications") },
+          { id: "notifications", icon: "bell", title: "Notifications", about: "What agents and jobs finish, and what they need.", count: count + approvals, close: () => this.host.end("notifications") },
           Button.new("notices-clear").label("Clear").variant("ghost").disabled(items.length === 0).on_click(() => void send({ type: "notifications_clear" })),
           Button.new("notices-read-all").label("Mark all read").icon("check").variant("primary").disabled(count === 0).on_click(() => void send({ type: "notifications_mark_read", all: true })),
         ),
@@ -88,6 +112,7 @@ export class Notifications {
             }),
         ),
         body("notices", [
+          waits.length > 0 && group("Waiting messages", waits.length, waits.map((one) => this.waiting(one))),
           shown.length > 0 && group("", 0, shown.slice(0, this.limit).map((one) => this.row(one))),
           more("notices-more", shown.length - this.limit, () => (this.limit += PAGE)),
           shown.length === 0 && empty("bell", none[0], none[1]),

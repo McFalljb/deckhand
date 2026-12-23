@@ -19,6 +19,9 @@ is ours. Upstream has no way to do what Deckhand needs of a runtime that runs th
 And without what Deckhand never runs, which only cost build time and size:
 
 - the compiler to machine code (`quickjs-jit-runtime`, with Cranelift): scripts run in the QuickJS interpreter. With
-  the compiler a first draw took 200 to 500 ms longer, and a panel's drawing was slower even when warm.
+  the compiler a first draw took 200 to 500 ms longer, and a panel's drawing was slower even when warm;
+- the clients behind `fetch` and `WebSocket` (`reqwest`, `tungstenite`): the window grants no script the network, so
+  both only ever refused, and still do, before anything else;
+- `src/host.rs` and `src/host/`, the command line that runs, packs and downloads applications.
 
 To take a new upstream version: copy its `src`, then apply `git diff` of this folder against the last one.

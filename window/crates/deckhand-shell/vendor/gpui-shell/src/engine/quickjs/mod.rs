@@ -1411,14 +1411,6 @@ pub struct ShellRuntime {
     terminal_job_error: RefCell<Option<String>>,
     /// What the runtime is spending. See [`Self::metrics`].
     metrics: Metrics,
-    /// An HTTP client supplied by tests that exercise a loopback server.
-    ///
-    /// This is deliberately runtime-scoped rather than process state: tests
-    /// run concurrently, and changing proxy environment variables would leak
-    /// into unrelated runtimes. Production builds do not carry this field and
-    /// continue to construct the normal system-configured client in `fetch`.
-    #[cfg(test)]
-    test_http_client: RefCell<Option<reqwest::blocking::Client>>,
     /// The QuickJS context currently executing, while one is.
     ///
     /// `Context::with` takes the runtime's lock, so calling it from inside a
@@ -1675,8 +1667,6 @@ impl ShellRuntime {
             active_context: Cell::new(None),
             terminal_job_error: RefCell::new(None),
             metrics: Metrics::default(),
-            #[cfg(test)]
-            test_http_client: RefCell::new(None),
             context,
             app_modules,
             dependency_store,
@@ -1968,19 +1958,6 @@ impl ShellRuntime {
     /// exists to produce. See [`crate::metrics`].
     pub(crate) fn metrics(&self) -> &Metrics {
         &self.metrics
-    }
-
-    #[cfg(test)]
-    pub(crate) fn use_direct_http_for_tests(&self) {
-        *self.test_http_client.borrow_mut() = Some(
-            standard::direct_test_http_client()
-                .expect("the direct test HTTP client should be constructible"),
-        );
-    }
-
-    #[cfg(test)]
-    fn test_http_client(&self) -> Option<reqwest::blocking::Client> {
-        self.test_http_client.borrow().clone()
     }
 
     /// Evaluates a fragment of script in this runtime's context.

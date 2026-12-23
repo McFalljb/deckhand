@@ -2477,18 +2477,22 @@ Deckhand has a small code editor with syntax highlighting.
   then a rename). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
   meanwhile is left for you to choose.
 - **Autosave** is off until you choose it in **Settings › Editor**: **After a pause** saves a second after you stop
-  typing, **On leaving the file** when the keyboard goes to another tab, panel or app. It never saves over a file that
-  changed on disk, or makes one again that is gone: it stops for that file, and the bar over the text asks you. It
-  leaves files alone that may hold a secret, and text that was recovered until you choose, and waits while you compose a
-  character. ⌘Z goes back past a save.
-- **Trim spaces at line ends** and **End the file with a new line**, in the same place, change the text on every
-  save. ⌘Z takes that back with what you typed before it. The text before the cursor stays, and an autosave leaves
-  the whole line you are typing in. Markdown keeps its spaces, where two of them break a line.
+  typing, **On leaving the file** when the keyboard goes to another tab, panel or app. It saves the text just as it is,
+  and only files you changed in this window. It stops for a file that changed on disk or is gone, and the bar over the
+  text asks you; Deckhand looks at the disk right before it writes, so only a program that writes in that same moment is
+  not seen. It leaves these to you: files that may hold a secret, files with a second name (a hard link), files on
+  another machine, and text that was recovered until you choose. It waits while you compose a character, and while
+  Deckhand asks you something, such as whether to close a tab with unsaved changes.
+- **Trim spaces at line ends** and **End the file with a new line**, in the same place, change the text when you save
+  (⌘S, Save all), not on autosave. ⌘Z right after it gives the text back as it was. Markdown keeps its spaces, where two
+  of them break a line, and a file that may hold a secret is never changed. When more than 1,000 places would change, the file is saved as it is, and Deckhand says so.
 - **Settings › Editor** also has whether long lines wrap (in code, in Markdown), line numbers, indent guides, and tabs
-  or spaces and the tab size for files that do not show their own. They count at once in every editor. A project's
+  or spaces and the tab size for files that do not show their own. They count at once in every editor, also those outside
+  the IDE. A project's
   `.editorconfig` goes before them (`indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`,
-  `insert_final_newline`). They are kept in `editor.json` in Deckhand's data folder, which you can edit too; when
-  that is not valid JSON, Deckhand says so and leaves it as it is.
+  `insert_final_newline`), and counts as soon as it changes. The settings are kept in `editor.json` in Deckhand's data
+  folder, which you can edit too, or make a link to a file elsewhere; when it is not valid JSON, Deckhand says so and
+  leaves it as it is.
 - **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
   a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
   the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),

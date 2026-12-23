@@ -954,6 +954,9 @@ describe("what is changed", () => {
     // a file that is wrong is said here, with the way to it
     setUi({ editor: { ...known, problem: "editor.json cannot be read", path: "/data/editor.json" } });
     await does("editor", () => press("editor-file"), { type: "open_file", path: "/data/editor.json" });
+    // the core opens it in Atlas's session when there is no other
+    update({ sessions: { current: 0, open: [] } });
+    await does("editor", () => press("editor-file"), { type: "open_file", path: "/data/editor.json", background: true });
   });
 
   test("the layout and the window's own files", async () => {

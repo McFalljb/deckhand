@@ -3596,8 +3596,9 @@ remove them ([Work on another machine](#work-on-another-machine)). To remove one
 on it is deleted, and its sessions keep running there. An address can be pasted as
 `ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
-connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed from
-<this Mac>** with **Take Back**; its sessions keep running either way. A remote machine can never
+connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed elsewhere** and
+who has them, with **Take Back** (also **Take back the view** in its palette); its sessions keep
+running either way. A remote machine can never
 use this Mac's clipboard, open links, notify or ask for a confirmation here. Its sessions show in
 the sidebar ([Projects, sessions and chats](#projects-sessions-and-chats)).
 
@@ -5857,6 +5858,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
+| Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
 | Detach window / Attach window |  | development builds only: the window plays gone, so agents' browser, app and file-view calls answer `no_window`; Attach window makes it the core's client again |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |

@@ -36,8 +36,8 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 /// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
 /// ([`crate::HostApi::send`] gets it as any other).
 pub const REVIEW_MOD: &str = "review_mod";
-/// Actions of the window's that write to the user's files by themselves.
-const BY_HAND: [&str; 1] = ["undo_replace"];
+/// Actions of the window's that write to the user's files by themselves, or take the view from whoever has it.
+const BY_HAND: [&str; 2] = ["undo_replace", "take_back"];
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
 
 const MOD_HEAP: usize = 64 << 20;

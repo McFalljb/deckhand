@@ -177,14 +177,15 @@ export default class Overlays extends View {
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
   async choose(name, id, aside = false) {
     const go = name === "quick_open" && this.find.chosen(id, aside);
-    // it writes to files, which is the press's own to ask for: before anything is waited for
-    if (id === "undo_replace") run(id);
+    // what writes to files or takes the view is the press's own to ask for: before anything is waited for
+    const at_once = id === "undo_replace" || id === "take_back";
+    if (at_once) run(id);
     await this.closed(name);
     if (go) return void (await go());
     const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
-    else if (id !== "undo_replace") run(/** @type {import("deckhand").ActionId} */ (id));
+    else if (!at_once) run(/** @type {import("deckhand").ActionId} */ (id));
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */

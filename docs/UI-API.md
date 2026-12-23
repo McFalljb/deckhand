@@ -111,8 +111,8 @@ your own files by a relative path. There is no npm, no network and no file acces
 - `watch(selector)` in `init` draws the view again when what it returns changes, and only then.
 - `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves to its
   answer: look at `ok`. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
-  which every panel sees. None of them works in `render`. `run("undo_replace")` is only taken in the
-  handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
+  which every panel sees. None of them works in `render`. `run("undo_replace")` and
+  `run("take_back")` are only taken in the handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
   project's files, is for Deckhand's own panels only.
 - `pickFolder()` opens the Mac's own folder chooser and resolves to the path, or `null` if it was
   cancelled. Call it in the handler of a click, key or submit, before the first `await`; it rejects

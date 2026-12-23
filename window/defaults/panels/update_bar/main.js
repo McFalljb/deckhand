@@ -9,13 +9,13 @@ import { shallow } from "../../lib/store.js";
 
 /**
  * What is said while there is no link. `offline` is the window's word for having given up
- * (`ConnectionState::said`, window/src/app.rs). It does not dial again by itself then, nor after another
- * viewer took the desk, and has no action that does: opening it again is the way back.
+ * (`ConnectionState::said`, window/src/app.rs). It does not dial again by itself then: what can be done is
+ * asked by the window. Nor does it after another viewer took the desk: only the user takes it back.
  */
 const LINK = {
   reconnecting: { tone: "warning", icon: "refresh-cw", title: "Reconnecting to Deckhand's core…" },
   offline: { tone: "danger", icon: "circle-x", title: "Not connected to Deckhand's core", again: "Open Deckhand again to connect." },
-  viewed_elsewhere: { tone: "info", icon: "eye", title: "Viewed elsewhere", again: "Open Deckhand again to take it back." },
+  viewed_elsewhere: { tone: "info", icon: "eye", title: "Viewed elsewhere", again: "Your sessions keep running.", back: true },
 };
 LINK.disconnected = LINK.offline;
 
@@ -77,8 +77,10 @@ export default class UpdateBar extends View {
     const { state, detail } = /** @type {any} */ (this.core.value) ?? {};
     const said = LINK[state];
     if (!said) return null;
-    const { again, ...rest } = said;
-    return this.line({ ...rest, detail: [detail, again].filter(Boolean).join(". ") }, again ? [Button.new("quit").label("Quit Deckhand").size("sm").on_click(() => run("quit"))] : []);
+    const { again, back, ...rest } = said;
+    const actions = again ? [Button.new("quit").label("Quit Deckhand").size("sm").on_click(() => run("quit"))] : [];
+    if (back) actions.push(Button.new("take-back").label("Take Back").size("sm").variant("primary").tooltip("Show your sessions here again").on_click(() => run("take_back")));
+    return this.line({ ...rest, detail: [detail, again].filter(Boolean).join(". ") }, actions);
   }
 
   holder() {

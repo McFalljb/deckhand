@@ -151,7 +151,13 @@ export const COMMANDS = {
     ["rescan", "Rescan sessions", "", ""],
     ["restart_without_mods", "Restart without mods", "", ""],
     ["use_previous_core", "Use previous core", "The background core from before the last update", ""],
+    ["take_back", "Take back the view", "", ""],
   ],
+};
+
+/** What is in the palette only while it can be done. */
+const ONLY_WHEN = {
+  take_back: (ui) => ui.core?.state === "viewed_elsewhere",
 };
 
 const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, section, ...(detail && { detail }), ...(shortcut && { shortcut }) });
@@ -172,7 +178,7 @@ export function sessionItems({ sessions, workspaces }) {
 
 /** Everything the palette runs. */
 export const paletteItems = (state) => [
-  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
+  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.filter(([id]) => ONLY_WHEN[id]?.(state.ui) ?? true).map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
   ...sessionItems(state),
 ];
 

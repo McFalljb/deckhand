@@ -2735,13 +2735,20 @@ describe("replacing what the search found", () => {
   });
 });
 
-test("the palette undoes a replace by the press itself, before anything is waited for", async () => {
+test.each(["undo_replace", "take_back"])("the palette does %s by the press itself, before anything is waited for", async (id) => {
   start(Overlays, { palette_open: true });
   await settle();
-  last(named("CommandPalette")[0], "on_run")("undo_replace", cx);
-  expect(ran).toEqual(["undo_replace"]);
+  last(named("CommandPalette")[0], "on_run")(id, cx);
+  expect(ran).toEqual([id]);
   await settle();
-  expect(ran).toEqual(["undo_replace"]);
+  expect(ran).toEqual([id]);
+});
+
+test.each([
+  ["take_back", { core: { state: "viewed_elsewhere" } }, { core: { state: "connected" } }],
+])("the palette has %s only while it can be done", (id, can, cannot) => {
+  const has = (ui: any) => model.paletteItems({ ui, sessions: { open: [] }, workspaces: { items: [] } }).some((one: any) => one.id === id);
+  expect([has(can), has(cannot)]).toEqual([true, false]);
 });
 
 test("no state is in two places, whichever tab the IDE shows", async () => {

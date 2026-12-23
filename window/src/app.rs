@@ -326,6 +326,8 @@ enum Does {
     InspectUi,
     /// back to the background core from before the last update: the user is asked first
     PreviousCore,
+    /// the view that another machine or a browser took
+    TakeBack,
     /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
     Explorer(&'static str),
     /// the file of the user's that this action is for opens, once the disk said where it is
@@ -821,6 +823,7 @@ impl DeckhandApp {
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
+            "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
             "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
@@ -1007,6 +1010,10 @@ impl DeckhandApp {
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
             Does::PreviousCore => self.offer_previous(cx),
+            Does::TakeBack => {
+                #[cfg(unix)]
+                self.dial_again(DialHow::Reconnect, cx);
+            }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
                 let atlas = self.surfaces.as_ref().map(|s| s.read(cx).atlas_folder().clone()).unwrap_or_default();
@@ -1326,10 +1333,11 @@ impl DeckhandApp {
         let _ = (choice, cx);
     }
 
-    /// Dials once more, because the user said so: this window never does by itself once it gave up.
+    /// Dials once more, because the user said so: this window never does by itself once it gave up, or
+    /// another viewer took the core.
     #[cfg(unix)]
     fn dial_again(&mut self, how: DialHow, cx: &mut Context<Self>) {
-        let over = matches!(self.connection, ConnectionState::Disconnected(_));
+        let over = matches!(self.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
         let Some(dials) = self.dials.clone().filter(|_| over) else { return };
         self.set_connection(ConnectionState::Connecting("Connecting to Deckhand's background core…".into()), cx);
         cx.defer(move |cx| dials(how, cx));
@@ -3145,7 +3153,7 @@ mod link_tests {
         /// Once the link has ended for the n-th time: how each was dialled.
         fn ended(&mut self, n: usize) -> Vec<DialHow> {
             let deadline = Instant::now() + Duration::from_secs(60);
-            let over = |v: &DeckhandApp| matches!(v.connection, ConnectionState::Disconnected(_));
+            let over = |v: &DeckhandApp| matches!(v.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
             while self.dialled.lock().unwrap().len() < n || !self.cx.read_entity(&self.view, |v, _| over(v)) {
                 assert!(Instant::now() < deadline, "{:?}", self.dialled.lock().unwrap());
                 self.cx.run_until_parked();
@@ -3153,6 +3161,12 @@ mod link_tests {
             }
             draw(&mut self.cx, self.handle);
             self.dialled.lock().unwrap().clone()
+        }
+
+        fn run(&mut self, id: &str) {
+            let action = deckhand_kit::action(id).unwrap();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.run_action(action, None, cx)));
+            draw(&mut self.cx, self.handle);
         }
     }
 
@@ -3185,6 +3199,21 @@ mod link_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_view_that_was_taken_is_taken_back_by_the_user_alone() {
+        let mut d = Dialling::new(|| says_and_drops(&[VIEW_FULL, VIEWED_FROM]));
+        assert_eq!(d.ended(1), [DialHow::Initial]);
+        d.cx.advance_clock(Duration::from_secs(120));
+        assert_eq!(d.ended(1).len(), 1, "never by itself");
+        d.run("take_back");
+        assert_eq!(d.ended(2), [DialHow::Initial, DialHow::Reconnect]);
+
+        let mut lost = Dialling::new(|| Err(dial_error("no", false)));
+        lost.ended(1);
+        lost.run("take_back");
+        assert_eq!(lost.ended(1).len(), 1, "nobody has it");
     }
 
     /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.

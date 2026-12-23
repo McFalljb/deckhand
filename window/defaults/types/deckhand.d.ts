@@ -349,6 +349,7 @@ declare module "deckhand" {
     | "inspect_ui"
     | "app_inspect"
     | "use_previous_core"
+    | "take_back"
     | "restart_session_holder"
     | "detach_window"
     | "attach_window"

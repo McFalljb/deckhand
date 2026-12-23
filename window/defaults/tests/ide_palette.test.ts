@@ -3258,62 +3258,54 @@ describe("the overlays", () => {
   describe("the welcome", () => {
     const EMPTY = { ...VIEWS, ...NOTHING, desk: { left_tab: "sessions" }, workspaces: { items: [], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/work/gone", missing: true }] } };
 
-    test("shows only when the core has spoken, there is no project, and it was not dismissed", async () => {
-      const cases: [string, any, any, string[]][] = [
-        ["no word yet", null, {}, []],
-        ["no project", EMPTY, {}, ["welcome"]],
-        ["the Chats folder alone", { ...EMPTY, workspaces: { items: [{ id: 3, group: "chats", machine: 0 }] } }, {}, ["welcome"]],
-        ["dismissed", EMPTY, { welcome_dismissed: true }, []],
-        ["a project", VIEWS, {}, []],
-      ];
-      for (const [name, views, fields, shown] of cases) {
-        store.setState({ workspaces: { items: [] } } as any); // an empty list says nothing before the core has
-        await open(fields, views);
-        expect([name, opened()]).toEqual([name, shown]);
+    test("the core opens it, whatever there is or is not on the desk", async () => {
+      for (const views of [EMPTY, VIEWS]) {
+        await open({}, views);
+        expect(opened()).toEqual([]);
+        await open({ welcome_open: true }, views);
+        expect(opened()).toEqual(["welcome"]);
       }
     });
 
-    test("Set up Deckhand… opens it again, whatever there is by now, and the core hears that it closed", async () => {
-      await open({ welcome_dismissed: true }, { ...VIEWS, desk: { left_tab: "sessions" } });
-      for (const _ of [1, 2]) {
+    test("the core hears that it closed, wherever its focus is by then: it opens it by itself no more", async () => {
+      await open({}, { ...VIEWS, desk: { left_tab: "sessions" } });
+      for (const focus_widget of ["setup", ""]) {
         sent.length = 0;
-        show({ navigation: { focus_widget: "setup" } });
+        show({ navigation: { focus_widget } });
         setUi({ welcome_open: true });
         await settle();
         expect(opened()).toEqual(["welcome"]);
         press("welcome-dismiss");
         await settle();
-        expect([opened(), ui(), sent]).toEqual([[], { welcome_dismissed: true }, [{ type: "setup_sheet", open: false }]]);
+        expect([opened(), ui(), sent]).toEqual([[], {}, [{ type: "setup_sheet", open: false }]]);
         show({ navigation: { focus_widget: "" } });
       }
     });
 
-    test("dismissing it, or going to the gallery, is for good", async () => {
-      for (const [id, fields] of [["welcome-dismiss", { welcome_dismissed: true }], ["welcome-gallery", { welcome_dismissed: true, kit_gallery: true }]] as const) {
-        await open({}, EMPTY);
-        press(id);
-        await settle();
-        expect([id, opened(), ui()]).toEqual([id, [], fields]);
-      }
+    test("the gallery is a way out of it", async () => {
+      await open({ welcome_open: true }, EMPTY);
+      press("welcome-gallery");
+      await settle();
+      expect([opened(), ui(), sent.at(-1)]).toEqual([[], { kit_gallery: true }, { type: "setup_sheet", open: false }]);
     });
 
     test("a recent folder or a typed one becomes a project", async () => {
       for (const add of [() => last(row("Add site"), "on_click")({}, cx), () => (view.welcomeFolder.set_value("/work/site"), last(named("FormModal", layer("welcome"))[0], "on_submit")(cx))]) {
         sent.length = 0;
         answers.add_project = () => ({ ok: true, created_id: 5 });
-        await open({}, EMPTY);
+        await open({ welcome_open: true }, EMPTY);
         expect(row("Add gone")).toBeUndefined();
         add();
         await settle();
-        expect([sent, opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }], []]);
+        expect([sent, opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }, { type: "setup_sheet", open: false }], []]);
       }
-      await open({}, EMPTY);
+      await open({ welcome_open: true }, EMPTY);
       chosen = "/work/site";
       press("welcome-browse");
       await settle();
       press("welcome-open");
       await settle();
-      expect(sent.at(-1)).toEqual({ type: "open_workspace", path: "/work/site" });
+      expect(sent.at(-2)).toEqual({ type: "open_workspace", path: "/work/site" });
     });
   });
 });

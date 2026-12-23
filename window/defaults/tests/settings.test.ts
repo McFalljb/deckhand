@@ -2473,7 +2473,7 @@ describe("the setup checklist", () => {
     replies.add_project = { created_id: 1 };
     sent = [];
     await submit();
-    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }], false]);
+    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }, { type: "setup_sheet", open: false }], false]);
   });
 });
 

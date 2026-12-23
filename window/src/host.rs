@@ -175,13 +175,18 @@ impl HostApi for Host {
         let message = format!("{ID_PREFIX}{id}");
         let refused = match refusal(&command) {
             Some(why) => json!({ "ok": false, "error": why }).to_string(),
-            None if self.link.send(&as_the_windows(&request.origin(), &command).map_or_else(|| out::command(&message, &command.to_string(), true, ""), |own| out::window_command(&message, &own, true))) => {
+            None if self
+                .link
+                .send(&as_the_windows(&request.origin(), &command).map_or_else(|| out::command(&message, &command.to_string(), true, ""), |own| out::window_command(&message, &own, true))) =>
+            {
                 self.asks(&message, request.origin(), &command);
                 let (app, origin) = (self.app.borrow().clone(), request.origin());
-                return cx.defer(move |cx| drop(app.update(cx, |app, cx| {
-                    app.note_close(Some(&message), &origin, &command, cx);
-                    app.note_start(Some(&message), &origin, &command);
-                })));
+                return cx.defer(move |cx| {
+                    drop(app.update(cx, |app, cx| {
+                        app.note_close(Some(&message), &origin, &command, cx);
+                        app.note_start(Some(&message), &origin, &command);
+                    }))
+                });
             }
             None => NOT_CONNECTED.into(),
         };

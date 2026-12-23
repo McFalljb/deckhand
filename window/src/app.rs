@@ -335,6 +335,8 @@ pub struct DeckhandApp {
     search_steps: u64,
     /// how often something was asked of git in the IDE panel
     git_asks: u64,
+    /// the core's first state is still to come, and with it whether this is the first run
+    first_state: bool,
     /// how often a comment's marker on a page was clicked
     comment_asks: u64,
     /// where the file is whose commits are asked for
@@ -540,6 +542,10 @@ impl DeckhandApp {
                 files_gen: 0,
                 explorer_asks: 0,
                 git_asks: 0,
+                first_state: {
+                    let env = Env::process(TEST_HOOKS);
+                    !env.autotest() || env.hook(Hook::FirstRun) == "1"
+                },
                 comment_asks: 0,
                 placing: None,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
@@ -1597,6 +1603,16 @@ impl DeckhandApp {
         }
     }
 
+    /// Set up Deckhand opens by itself while there is no main folder, until it was done or closed once
+    /// (the core's `setup_due`). The core opens it, and so knows of it.
+    fn set_up_first(&mut self, settings: &Value) {
+        if !self.first_state || !settings.is_object() {
+            return;
+        }
+        let due = settings["home_dir"].as_str().unwrap_or_default().is_empty() && settings["setup_seen"] != true;
+        self.first_state = due && self.send_command(&json!({ "type": "setup_sheet", "open": true })).is_none();
+    }
+
     /// state.full, state.delta: the confirmations with their tokens and what a mod asks, which no view has.
     fn on_state(&mut self, full: bool, text: &str, cx: &mut Context<Self>) {
         #[derive(Default, serde::Deserialize)]
@@ -1612,6 +1628,7 @@ impl DeckhandApp {
             confirmations: Option<Option<Confirmations>>,
             #[serde(deserialize_with = "there")]
             mods: Option<Option<Mods>>,
+            settings: Value,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -1630,9 +1647,12 @@ impl DeckhandApp {
         if !full && ![r#""confirmations""#, r#""mods""#].iter().any(|name| text.contains(name)) {
             return; // most deltas: not read twice
         }
-        let Sections { confirmations, mods } = match serde_json::from_str::<Msg>(text) {
+        let Sections { confirmations, mods, .. } = match serde_json::from_str::<Msg>(text) {
             // (a full has every section there is)
-            Ok(Msg { state, .. }) if full => Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()) },
+            Ok(Msg { state, .. }) if full => {
+                self.set_up_first(&state.settings["settings"]);
+                Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()), ..Default::default() }
+            }
             Ok(msg) => msg.sections,
             Err(why) => return eprintln!("Deckhand: what the core asks cannot be read: {why}"),
         };
@@ -4669,6 +4689,22 @@ mod link_tests {
         assert_eq!(dismiss(10, Of::Mod("tidy".into()))[0]["type"], "command", "a mod's goes as anybody's, and the core refuses it");
     }
 
+    // The core's own rule (`setup_due`, src/core/folders.odin), asked once in the window's life.
+    #[test]
+    fn set_up_opens_by_itself_only_without_a_main_folder_and_until_it_was_seen() {
+        for (home, seen, due) in [("", false, true), ("", true, false), ("/n", false, false), ("/n", true, false)] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            let link = AppLink::connect(&mut cx, &view);
+            link.sent();
+            let state = json!({ "type": "state.full", "state": { "settings": { "settings": { "home_dir": home, "setup_seen": seen } } } }).to_string();
+            hear(&mut cx, &view, &[&state]);
+            let asked = if due { vec![json!({ "type": "setup_sheet", "open": true })] } else { vec![] };
+            assert_eq!(commands(&link.sent()), asked, "{home:?} {seen}");
+            hear(&mut cx, &view, &[&state]);
+            assert!(commands(&link.sent()).is_empty(), "once");
+        }
+    }
+
     // The rule of the window before this one: a session that started, by the user, on this Mac.
     #[test]
     fn the_agent_of_the_last_session_the_user_started_is_the_next_ones_default() {
@@ -4696,7 +4732,11 @@ mod link_tests {
         assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": false, "error": "no" })]), none, "it did not start");
         assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": true, "machine": "studio" })]), none, "on another machine");
         assert_eq!(told(Of::Bundled, new("of a newer core".into()), &ok), none);
-        for other in [json!({ "type": "new_claude_tab", "session": 7, "harness": "codex" }), json!({ "type": "claude_resume", "claude_session_id": "a" }), json!({ "type": "worktree_session", "project_id": 3 })] {
+        for other in [
+            json!({ "type": "new_claude_tab", "session": 7, "harness": "codex" }),
+            json!({ "type": "claude_resume", "claude_session_id": "a" }),
+            json!({ "type": "worktree_session", "project_id": 3 }),
+        ] {
             assert_eq!(told(Of::Bundled, other.clone(), &ok), none, "{other}");
         }
     }

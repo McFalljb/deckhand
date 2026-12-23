@@ -271,10 +271,7 @@ class Look:
         for tier in ("loaded", "recall"):
             r = self.ask({"type": "memory_list", "tier": tier, "limit": 100})
             for i in r["items"] if isinstance(r, dict) else []:
-                known = whole.expected(self.d)["notes"].get(i["id"], {})
-                out[i["id"]] = {**known, "pinned": tier == "loaded", "text": i["text"], "v": i["version"], "src": i["source"], "locked": i["locked"]}
-                if "trigger" in i:
-                    out[i["id"]]["error"] = i["trigger"]
+                out[i["id"]] = {"refs": i.get("refs", []), **{k: i[k] for k in ("file", "line", "kind", "project", "text", "locked")}, "v": i["version"], "src": i["source"]}
         return out
 
     def search(self, query, wait=True, **more):
@@ -291,8 +288,8 @@ class Look:
         return {q: sorted({h["title"].partition(" — ")[0] for h in self.search(q, wait, kind="memory")}) for q, wait in (("barometer", True), ("whale oil", False))}
 
     def see_transcripts(self):
-        """Words only that agent's transcript has, looked for in every project and account. In test mode v1 indexes no others."""
-        return {a: bool(self.search(q, kind="transcript", all_projects=True, all_accounts=True)) for a, q in whole.SAID.items()}
+        """What each conversation says, looked for in every project and account: in which conversations v1 finds it."""
+        return {said: sorted({h["session_id"] for h in self.search(f'"{said}"', kind="transcript", all_projects=True, all_accounts=True)}) for agent, _, _, _, said in self.d["transcripts"] if agent.startswith(("claude", "codex"))}
 
     def see_timelines(self):
         out = {}
@@ -335,7 +332,7 @@ class Look:
         for p in self.d["plans"]:
             r = self.ask({"type": "instruction_plan", "harness": p["harness"], **({"project_id": self.project[p["workspace"]]} if p["workspace"] else {})})
             e = r["plans"][0]["evidence"]
-            out.append({"harness": p["harness"], "workspace": p["workspace"], "status": e.get("applied", e["status"]), "edited": "changed on disk" in e.get("reason", ""), "change_id": e.get("change_id", 0),
+            out.append({"harness": r["plans"][0]["harness"], "workspace": r["workspace"], "status": e.get("applied", e["status"]), "edited": "changed on disk" in e.get("reason", ""), "change_id": e.get("change_id", 0),
                         "destination": r["plans"][0]["destination"]})
         return out
 

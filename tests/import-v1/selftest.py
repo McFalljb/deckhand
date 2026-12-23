@@ -5,8 +5,72 @@ import tempfile
 
 import broken
 import make
+import reads
 import stores
 import whole
+
+
+def want(variant=""):
+    return json.loads(json.dumps(make.expected("$ROOT", whole.NOW, variant)["expected"]))
+
+
+def wrong_importers(built, finds, nothing):
+    """Importers that are wrong in one way each: what they deliver must not be what expected.json asks for."""
+    def importer(what, right, delivers):
+        finds(what, [] if delivers == right else ["not what is expected"], "not what is expected")
+    w, later = want(), want("note-changed")
+    importer("an importer that shows a pinned note with a scope to everyone", w["notes"], {i: {**n, "owner": "everyone"} if n["pinned"] and "[scope:" in n["text"] else n for i, n in w["notes"].items()})
+    with open(f"{built('archive')}/home/deckhand/memory/ARCHIVE.md", encoding="utf-8") as f:
+        lines = [reads.NOTE.fullmatch(x) for x in f.read().splitlines()]
+    importer("an importer that takes a note's last word for whether it was forgotten", w["notes_archived"], {m["id"]: m["text"] for m in lines if "(forgotten " not in m["end"]})
+    importer("a second import that writes over a changed note", later["after_the_whole_fixture"], {"kept_beside_it": {}})
+    two = [p for p, c in w["transcripts"].items() if c["id"] == whole.uid(16)]
+    a, b = (w["transcripts"][p] for p in two)
+    for key in ("account", "said"):
+        importer(f"an importer that exchanges the {key} of two conversations with one id", w["transcripts"], {**w["transcripts"], two[0]: {**a, key: b[key]}, two[1]: {**b, key: a[key]}})
+    m = w["plugins"]["word-count"]
+    importer("an importer that keeps v1's name for a plugin's definition", m, {**m, "files": {f.replace("plugin.toml", "mod.toml"): x for f, x in m["files"].items()}})
+    importer("an importer that keeps v1's approvals", [m, w["services"]["u/lamp"], w["skill_files"]], [{**x, "approval": "given"} for x in (m, w["services"]["u/lamp"])] + [{"release-notes": {"approval": "given"}}])
+
+    asides, facts = [n for n in broken.VARIANTS if n.startswith("workspace-set-aside")], {}
+    for n in asides:
+        data = f"{built(n, variant=n)}/data"
+        with open(f"{data}/workspace.json", encoding="utf-8") as f:
+            full = len(json.load(f)["projects"]) > 1
+        name, = (x for x in os.listdir(data) if ".bad-" in x)
+        facts[n] = full, int(name.rpartition("-")[2]) > os.path.getmtime(f"{data}/workspace.json")
+    right = [want(n)["import"] for n in asides]
+    decide = lambda rule: ["stops and asks" if rule(*facts[n]) else "goes on" for n in asides]  # noqa: E731
+    importer("an importer that asks only whether the workspace is almost empty", right, decide(lambda full, newer: not full))
+    importer("an importer that asks only whether the one set aside is newer", right, decide(lambda full, newer: newer))
+    nothing("one that asks both", [] if decide(lambda full, newer: newer or not full) == right else [f"{facts}: {right}"])
+
+
+def wrong_files(built, finds):
+    """Files that say something else than expected.json."""
+    d = whole.describe("$ROOT", whole.NOW)
+    d["timelines"][d["uni"]]["entries"] = 5  # as if all five had always been there: other dates, other authors
+    finds("a timeline whose old entries get new dates", reads.differences(built("log", variant="timelines-log"), "$ROOT", json.loads(json.dumps(whole.expected(d)))), "the files say of timelines")
+
+    def spoiled(name, file, old, new):
+        def spoil(at):
+            with open(f"{at}/{file}", encoding="utf-8") as f:
+                text = f.read()
+            assert old in text
+            with open(f"{at}/{file}", "w", encoding="utf-8") as f:
+                f.write(text.replace(old, new))
+        return reads.differences(built(name, spoil), "$ROOT", want())
+    memory = "home/deckhand/memory"
+    finds("a note without its project", spoiled("no-project", f"{memory}/USER.md", " project:Harbor", ""), "the files say of notes mem_00000003")
+    finds("a note without its references", spoiled("no-refs", f"{memory}/recall/lesson.md", " refs:", " seen:"), "the files say of notes")
+    finds("a forgotten text without its fingerprint", spoiled("no-print", f"{memory}/FORGOTTEN.md", "the ferry", "a ferry"), "the files say of notes_archived")
+    finds("a conversation that says something else", spoiled("other-talk", f"home/.claude/projects/-ROOT-home-work-harbor/{whole.uid(16)}.jsonl", "Paint the hull", "Oil the hinges"), "the files say of transcripts")
+
+    def late(d, fixture):
+        broken.VARIANTS["workspace-set-aside-newer"].do(d, fixture)
+        os.utime(f"{fixture}/data/workspace.json")
+    v = broken.VARIANTS["workspace-set-aside-newer"]
+    finds("a workspace saved at another time than is said", v.here(whole.describe("$ROOT", whole.NOW), built("late", lambda at: late(whole.describe("$ROOT", whole.NOW), at))), "times aren't as said")
 
 
 def main(v1, with_v1):
@@ -25,9 +89,9 @@ def main(v1, with_v1):
         print(f"{'WRONG' if wrong else 'right'}: {what}" + "".join(f"\n    {w}" for w in wrong))
 
     with tempfile.TemporaryDirectory(prefix="deckhand-import-v1-") as out:
-        def built(name, spoil=lambda at: None):
+        def built(name, spoil=lambda at: None, variant=""):
             at = f"{out}/{name}"
-            make.build(at, "$ROOT", whole.NOW)
+            make.build(at, "$ROOT", whole.NOW, variant)
             spoil(at)
             return at
 
@@ -55,6 +119,9 @@ def main(v1, with_v1):
         stores.UNNAMED["data/gone.json"] = "no reason"
         finds("an exception for a file that isn't there", stores.compare(plan, parity, v1, good), "stores.py explains data/gone.json")
         del stores.UNNAMED["data/gone.json"]
+        stores.UNNAMED["data/{core,gone}.lock"] = "no reason for the second"
+        finds("an exception of which one half is gone", stores.compare(plan, parity, v1, good), "stores.py explains data/{core,gone}.lock")
+        del stores.UNNAMED["data/{core,gone}.lock"]
         stores.NO_STORE.add("gone.json")
         finds("an exception for a name v1's source doesn't have", stores.compare(plan, parity, v1, good), "stores.py leaves out gone.json")
         stores.NO_STORE.remove("gone.json")
@@ -69,6 +136,11 @@ def main(v1, with_v1):
             finds(what, make.check_made_up(built(what.replace(" ", "-").replace("'", ""), writes("home/work/harbor/README.md", text + "\n"))), says)
         finds("a secret without its mark", make.check_secrets(built("unmarked", writes("data/tokens.json", "{}")), secrets), "data/tokens.json is among the secrets, and")
         finds("the mark in another file", make.check_secrets(built("leaked", writes("data/editor.json", whole.SECRET)), secrets), "is in data/editor.json, which isn't")
+        wrong_importers(built, finds, nothing)
+        wrong_files(built, finds)
+        broken.VARIANTS["idle"] = broken.Variant(lambda d, fixture: None, "", "", shows=("machnes",))
+        finds("a question to v1 that is misspelled", make.check_unasked("idle"), "idle: v1 is asked nothing under the name machnes")
+        finds("an answer that nobody gave", make.check_variant("idle", {"trouble": "", "seen": {}, "expected": {}}), "nothing is asked of v1 or expected of it under the name machnes")
         broken.VARIANTS["idle"] = broken.Variant(lambda d, fixture: None, "", "")
         here = make.check_here(v1, f"{out}/here", ["idle"])
         finds("a variant that is no other than the whole fixture", here, "idle changes nothing")
@@ -89,6 +161,9 @@ def main(v1, with_v1):
         return 1
     whole_run = r["whole"]
     finds("sessions v1 doesn't show", make.check_whole({**whole_run, "seen": {**whole_run["seen"], "sessions": {}}}), "v1 shows sessions otherwise")
+    seen = whole_run["seen"]
+    finds("notes of which v1 shows no project and no references", make.check_whole({**whole_run, "seen": {**seen, "notes": {i: {**n, "project": "", "refs": []} for i, n in seen["notes"].items()}}}), "v1 shows notes otherwise")
+    finds("one conversation's text in another account", make.check_whole({**whole_run, "seen": {**seen, "transcripts": {**seen["transcripts"], "Paint the hull": seen["transcripts"]["Oil the hinges"]}}}), "v1 shows transcripts otherwise")
     finds("a complaint of v1's", make.check_whole({**whole_run, "log": r["cut"]["log"]}), "v1 says: Dry Docks: dry_docks.json is unreadable")
     finds("a value v1 dropped", make.check_whole({**whole_run, "lost": {"machines.json": ["machines[3].target"]}}), "machines.json: v1 didn't keep machines[3].target")
     finds("a timeline's row that is gone", make.check_whole({**whole_run, "rows_lost": [["atlas", 3]]}), "v1 lost or changed ['atlas', 3]")

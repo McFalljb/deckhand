@@ -35,7 +35,7 @@ class Variant:
         self.alone = alone  # a run of v1 of its own; the others share one with every store damaged the same way
         self.late = late  # done to the copy v1 will use, because it couldn't be copied afterwards
         self.fingerprint = fingerprint  # against the whole fixture's (§4.4, the switch's record): "same" or "changed"
-        self.here = here  # (OUT) -> faults: a check without v1, where v1 can't be asked
+        self.here = here  # (description, OUT) -> faults: a check without v1, for what v1 can't be asked
 
 
 def every(kind, d, file):
@@ -73,7 +73,7 @@ JSON = {
                "All jobs stay paused: a spending limit is set, it adds up what every job cost, and what this run cost isn't known. The user can accept the gap. The other jobs' costs are known and kept."),
     "services.json": ({"services": lambda g: {}}, "Nothing starts from it."),
     "mod-state.json": ({"mods": lambda g: {i: {**m, "hold": "disabled", "approved": True, "archived": False} for i, m in g.items()}}, "No plugin starts from it, and the report says that which were turned off isn't known."),
-    "skill-asset-manifests.json": ({"skill_trust": lambda g: dict.fromkeys(g, False)}, REPORTED + " The skills' extra files count as not trusted."),
+    "skill-asset-manifests.json": ({"skill_trust": lambda g: dict.fromkeys(g, False)}, REPORTED + " The user is asked about the skills' extra files, as always."),
     "ledger.json": ({"ledger": lambda g: "refused: …"}, REPORTED + " The backups stay on disk."),
     "metrics/skill-stats.json": ({"skills": lambda g: {i: {**x, "uses": 0} for i, x in g.items()}}, REPORTED + " Uses aren't counted from zero without saying so."),
     "metrics/pending-proposals.json": ({"pending": lambda g: ("refused: …", [])}, REPORTED),
@@ -100,9 +100,9 @@ INSTEAD = {
     "jobs/lantern-sweep/state.json": lambda d: {"jobs": {"lantern-sweep": of_state(d)}, "held": {"job:lantern-sweep": "jobs/lantern-sweep/state.json"}},
     LAST_RUN: lambda d: {"spent": GONE, "jobs": {"harbor-report": {"runs": {d["jobs"][0]["runs"][-1]["name"]: GONE}}}, "held": every("job", d, last_run(d))},
     "services.json": lambda d: {"services": GONE, "held": every("service", d, "services.json")},
-    "mod-state.json": lambda d: {"mods": {m["id"]: {"hold": GONE, "approved": GONE, "archived": GONE} for m in d["mods"]}, "held": every("plugin", d, "mod-state.json")},
+    "mod-state.json": lambda d: {"plugins": {m["id"]: {"hold": GONE, "archived": GONE} for m in d["mods"]}, "held": every("plugin", d, "mod-state.json")},
     "ledger.json": lambda d: {"ledger": GONE, "ledger_changes": GONE, "undo_unfinished": GONE},
-    "skill-asset-manifests.json": lambda d: {"trusted_skill_files": GONE},
+    "skill-asset-manifests.json": lambda d: {},
     "metrics/skill-stats.json": lambda d: {"skills": {s["slug"]: {"uses": GONE} for s in d["skills"]}},
     "adoption-backups/adopt_0a1b2c3d/manifest.json": lambda d: {"adoptions": [a["id"] for a in d["adoptions"][1:]]},
     "update.json": lambda d: {"previous_app": GONE, "update_checks": GONE},
@@ -191,13 +191,18 @@ def add(sql):
     return do
 
 
+def later(d, n):
+    """The same description with n entries more in one timeline; what was there stays as it is."""
+    x = d["timelines"][d["uni"]]
+    return {**d, "timelines": {**d["timelines"], d["uni"]: {**x, "later": [(d["now"] - 90, "job:harbor-report", "job"), (d["now"] - 30, "user", "user")][:n]}}}
+
+
 def two_more(d, db):
-    for seq in (3, 4):  # two transactions: the last may be torn
+    for n in (1, 2):  # two transactions: the last may be torn
         db.execute("BEGIN")
-        db.execute("INSERT INTO entries VALUES(?,?,?,?,?,?)", (d["uni"], seq, d["now"], "user", "user", whole.entry(d["uni"], seq)))
-        if seq == 3:
-            db.execute("INSERT INTO blocks VALUES(?,2,2,0,NULL)", (d["uni"],))
-            db.execute("INSERT INTO blocks VALUES(?,0,4,0,NULL)", (d["uni"],))
+        for table, old, new in zip(("entries", "blocks"), *(whole.timeline_rows(later(d, m), d["uni"]) for m in (n - 1, n))):
+            for row in [r for r in new if r not in old]:
+                db.execute(f"INSERT INTO {table} VALUES({','.join('?' * (len(row) + 1))})", (d["uni"], *row))
         db.execute("COMMIT")
 
 
@@ -251,11 +256,10 @@ SOME_OUT = "Every entry, summary and waiting block that can be read comes in. Th
 ALL_OUT = "No timeline is imported or started. The report names the file."
 
 
-def timeline(name, do, says, v2, sees=None, damage=None, entries=0, fingerprint=""):
+def timeline(name, do, says, v2, sees=None, damage=None, newer=0, fingerprint=""):
     """sees: what v1 answers about every timeline; damage: {a row of harbor's timeline: what is there now, None for nothing}."""
     def truth(d):
-        if entries:
-            d["timelines"][d["uni"]].update(entries=entries)
+        d.update(later(d, newer))
         if damage:
             d["timelines"][d["harbor"]]["damage"] = damage
     if damage:  # v1 has a check for it (memory_tree_check) and doesn't run it: only its answers can tell
@@ -267,8 +271,8 @@ def timeline(name, do, says, v2, sees=None, damage=None, entries=0, fingerprint=
     VARIANTS[f"timelines-{name}"] = Variant(do, says, v2, truth=truth, late=name == "locked", fingerprint=fingerprint, **more)
 
 
-timeline("log", add(two_more), "the newest entries are only in -wal, as after a crash", "Those entries are read too: the file is opened with its log (or copied with SQLite's backup), never alone.", entries=5, fingerprint="changed")
-timeline("log-torn", torn_log, "-wal ends in the middle of its last transaction", "Everything up to the last whole transaction is imported.", entries=4)
+timeline("log", add(two_more), "the newest entries are only in -wal, as after a crash", "Those entries are read too: the file is opened with its log (or copied with SQLite's backup), never alone.", newer=2, fingerprint="changed")
+timeline("log-torn", torn_log, "-wal ends in the middle of its last transaction", "Everything up to the last whole transaction is imported.", newer=1)
 timeline("repacked", sql("VACUUM"), "the file has other bytes and the same rows", "v1 wrote nothing new: the switch's record compares rows, not bytes.", fingerprint="same")
 timeline("hot-journal", hot_journal, "a transaction is half written, with its -journal beside it", "The half-written transaction is undone in a copy. v1's file isn't changed, and what is imported is what was there before it.",
          sees="refused: attempt to write a readonly database")
@@ -341,8 +345,9 @@ VARIANTS["workspace-older"] = Variant(edit_workspace(older), "an older v1 wrote 
                                       ("main_folder", "settings", "notes"), truth=lambda d: d["settings"].update(atlas_learns=False))
 
 
-def set_aside(ago, keep):
-    """v1 couldn't read its workspace, put it aside and began an empty one; keep: that was long ago, and the present one is full."""
+def set_aside(ago, saved, full):
+    """Beside workspace.json, saved so many seconds ago, one that v1 couldn't read and put aside that long ago (the number in its name).
+    full: there is still everything in the present one; otherwise it is as v1 begins."""
     def do(d, fixture):
         path = f"{fixture}/data/workspace.json"
         with open(path, encoding="utf-8") as f:
@@ -350,19 +355,27 @@ def set_aside(ago, keep):
         aside = f"{path}.bad-{d['now'] - ago}"
         with open(aside, "w", encoding="utf-8") as f:
             f.write(damaged(text, "cut"))
-        os.utime(aside, (d["now"] - ago,) * 2)
-        if not keep:
+        os.utime(aside, (d["now"] - ago - 5,) * 2)  # its last save: v1 only gives it another name
+        if not full:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(whole.dumps({"v": 1, "projects": [{"cwd": d["harbor"]}], "open_sessions": [], "settings": {"setup_seen": True}}))
+        os.utime(path, (d["now"] - saved,) * 2)
     return do
 
 
+def aside(ago, saved, full):
+    names = lambda d: [f"workspace.json.bad-{d['now'] - ago}"]  # noqa: E731
+    return {"do": set_aside(ago, saved, full), "names": names, "here": lambda d, out: [] if os.path.exists(f"{out}/data/{names(d)[0]}") and os.path.getmtime(f"{out}/data/workspace.json") == d["now"] - saved else ["the two files' times aren't as said"]}
+
+
+FULL = ("projects", "sessions", "settings")
 VARIANTS["workspace-set-aside"] = Variant(
-    set_aside(60, False), "an almost empty workspace.json, and beside it the one v1 couldn't read a minute before", STOPS + " The almost empty one isn't taken for the user's.",
-    names=lambda d: [f"workspace.json.bad-{d['now'] - 60}"], instead=stops, sees={k: JSON["workspace.json"][0][k] for k in ("sessions", "history", "pinned", "accounts", "main_folder", "settings")})
+    **aside(60, 30, False), says="v1 couldn't read workspace.json a minute ago and put it aside. Thirty seconds ago it saved the almost empty one it began with", v2=STOPS + " The almost empty one isn't taken for the user's.",
+    instead=stops, sees={k: JSON["workspace.json"][0][k] for k in ("sessions", "history", "pinned", "accounts", "main_folder", "settings")})
 VARIANTS["workspace-set-aside-old"] = Variant(
-    set_aside(300 * whole.DAY, True), "a full workspace.json, and one v1 put aside 300 days ago", "The present one is imported. The report names the old one, and it stays.", ("projects", "sessions", "settings"),
-    names=lambda d: [f"workspace.json.bad-{d['now'] - 300 * whole.DAY}"])
+    **aside(300 * whole.DAY, 60, True), says="v1 put a workspace.json aside 300 days ago. The present one is full and was saved a minute ago", v2="The present one is imported. The report names the old one, and it stays.", shows=FULL)
+VARIANTS["workspace-set-aside-newer"] = Variant(  # v1 has no way to know, and shows the older one
+    **aside(60, 3600, True), says="v1 put a workspace.json aside a minute ago. The present one is full, and was saved an hour ago: somebody has put a copy back", v2=STOPS + " The user says whether the older one will do.", instead=stops, shows=FULL)
 
 
 OLD_PLACE = "Library/Application Support" if sys.platform == "darwin" else ".local/share"
@@ -380,7 +393,7 @@ def both_folders(d, fixture):
     open(f"{place}/{OLD_NAMES[1]}/core.lock", "w").close()
 
 
-def both_there(out):
+def both_there(d, out):
     at = [f"{out}/home/{OLD_PLACE}/{n}" for n in OLD_NAMES]
     texts = [open(f"{p}/workspace.json", encoding="utf-8").read() for p in at if os.path.isdir(p) and not os.path.islink(p)]
     return [] if len(set(texts)) == 2 and os.path.samefile(f"{out}/data", at[0]) else ["there aren't two real folders with different contents"]
@@ -412,7 +425,7 @@ VARIANTS["memory-folder-set"] = Variant(memory_elsewhere, "the settings name ano
 
 def no_main_folder(d):
     del d["settings"]["home_dir"]
-    d.update(notes={}, archive=[], forgotten=[], skills=[], memory_dir="")
+    d.update(notes={}, archive=[], skills=[], memory_dir="")
 
 
 VARIANTS["main-folder-none"] = Variant(
@@ -443,14 +456,36 @@ def bad_line(d, fixture):
 
 VARIANTS["note-file-locked"] = Variant(
     locked_note("recall/fact.md"), "recall/fact.md can't be read (mode 000)", "Every other note is imported, and the report names the file.", late=True, names=lambda d: [f"{d['memory_dir']}/recall/fact.md"],
-    instead=lambda d: {"notes": without(d, "recall/fact.md"), "notes_unreadable": {"recall/fact.md": "all"}}, sees={"notes": lambda g: {i: n for i, n in g.items() if not 4 <= int(i[4:], 16) <= 10}})
+    instead=lambda d: {"notes": without(d, "recall/fact.md"), "notes_unreadable": {"recall/fact.md": "all"}}, sees={"notes": lambda g: {i: n for i, n in g.items() if n["file"] != "memory/recall/fact.md"}})
 VARIANTS["note-line-bad"] = Variant(
     bad_line, "the second line of recall/lesson.md is cut short, between two good ones", "Both good notes are imported, and the report names the file and the line.", names=lambda d: [f"{d['memory_dir']}/recall/lesson.md", "2"],
-    instead=lambda d: {"notes": without(d, "recall/lesson.md", [2]), "notes_unreadable": {"recall/lesson.md": [2]}}, sees={"notes": lambda g: {i: n for i, n in g.items() if i != "mem_0000000c"}})
+    instead=lambda d: {"notes": without(d, "recall/lesson.md", [2]), "notes_unreadable": {"recall/lesson.md": [2]}}, sees={"notes": lambda g: {i: n for i, n in g.items() if (n["file"], n["line"]) != ("memory/recall/lesson.md", 2)}})
 VARIANTS["forgotten-locked"] = Variant(
     locked_note("FORGOTTEN.md"), "FORGOTTEN.md can't be read (mode 000)", "No note, archived one or timeline entry comes in before the user has decided: which of them were to be forgotten isn't known.", late=True,
-    names=lambda d: [f"{d['memory_dir']}/FORGOTTEN.md"], instead=lambda d: {"forgotten": GONE, "notes_forgotten": GONE, "held": {"notes": f"{d['memory_dir']}/FORGOTTEN.md", "timelines": f"{d['memory_dir']}/FORGOTTEN.md"}},
+    names=lambda d: [f"{d['memory_dir']}/FORGOTTEN.md"], instead=lambda d: {"notes_archived": GONE, "notes_in_the_backup_only": GONE, "held": {"notes": f"{d['memory_dir']}/FORGOTTEN.md", "timelines": f"{d['memory_dir']}/FORGOTTEN.md"}},
     sees={"timelines_take": lambda g: dict.fromkeys(g, "refused: …")})
+
+
+CHANGED = ("The harbour build needs a barometer.", "The harbour build needs a barometer and a wind vane.")
+
+
+def change_note(d, fixture):
+    path = f"{fixture}{d['memory_dir'][len(d['root']):]}/recall/fact.md"
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace(f"v:3 src:user] {CHANGED[0]}", f"v:4 src:user] {CHANGED[1]}"))
+
+
+def note_changed(d):
+    kind, _, x = d["notes"]["recall/fact.md"][0]
+    d["older_note"] = list(whole.expected(d)["notes"].items())[len(d["notes"]["USER.md"])]
+    d["notes"]["recall/fact.md"][0] = (kind, CHANGED[1], {**x, "v": 4})
+
+
+VARIANTS["note-changed"] = Variant(
+    change_note, "the text of one note is another than in the whole fixture, under the same id", "Imported alone: like any note. Imported a second time, after the whole fixture: the changed note comes in beside the older one, the report lists it, and nothing else is added or comes back.",
+    ("notes",), truth=note_changed, names=lambda d: [d["older_note"][0]], instead=lambda d: {"after_the_whole_fixture": {"kept_beside_it": dict([d["older_note"]])}})
 
 
 # ---- Deckhand's own jobs, and an Undo that stopped ----
@@ -527,7 +562,7 @@ def cut_text(name):
 
 
 VARIANTS["mod-toml-cut"] = Variant(cut_text("mods/word-count/mod.toml"), "a mod's mod.toml is cut short", "That plugin isn't installed and nothing starts from it.", names=["mods/word-count/mod.toml"],
-                                   instead=lambda d: {"mods": {"word-count": GONE}, "held": {"plugin:word-count": "mods/word-count/mod.toml"}}, sees={"mods": lambda g: {**g, "word-count": {**g["word-count"], "error": True}}})
+                                   instead=lambda d: {"plugins": {"word-count": GONE}, "held": {"plugin:word-count": "mods/word-count/mod.toml"}}, sees={"mods": lambda g: {**g, "word-count": {**g["word-count"], "error": True}}})
 VARIANTS["service-toml-cut"] = Variant(cut_text("services/lamp/service.toml"), "a service's service.toml is cut short: no longer the bytes the user approved", "Nothing starts from it until the user has looked at it.",
                                        names=["services/lamp/service.toml"], instead=lambda d: {"services": {"u/lamp": {"changed": True}}, "held": {"service:u/lamp": "services/lamp/service.toml"}},
                                        sees={"services": lambda g: {**g, "u/lamp": {**g["u/lamp"], "changed": True}}})

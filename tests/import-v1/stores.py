@@ -151,5 +151,5 @@ def compare(plan, parity, v1, top):
     known = {n: patterns(n) for n in UNNAMED}
     ours = [f for f in files if re.match(r"data/|home/(deckhand|elsewhere)/", f) and not any(p.match(f) for p in named)]
     wrong += [f"no table of §4.1 to §4.3 names {f}, and stores.py (UNNAMED) doesn't say why" for f in sorted(ours) if not any(p.match(f) for ps in known.values() for p in ps)]
-    wrong += [f"stores.py explains {n}, and the fixture has no such file, or the plan names it now" for n, ps in known.items() if not any(p.match(f) for f in ours for p in ps)]
+    wrong += [f"stores.py explains {n}, and the fixture has no such file, or the plan names it now" for n, ps in known.items() if not all(any(p.match(f) for f in ours) for p in ps)]
     return wrong

@@ -180,7 +180,10 @@ def describe(root, now):
     lesson = {"src": "agent", "owner": "unknown"}
     d["notes"] = {
         "USER.md": [("preference", "Prefers short answers.", {"src": "user"}), ("fact", "Works from " + UNICODE + ".", {"src": "user", "locked": True, "v": 4}),
-                    ("fact", "Harbor's flag is blue.", {"src": "user_approved", "project": "Harbor", "owner": harbor})],
+                    ("fact", "Harbor's flag is blue.", {"src": "user_approved", "project": "Harbor", "owner": harbor}),
+                    ("fact", f"The harbour's bell is bronze. [scope: projects={harbor}]", {"src": "user", "owner": harbor}),
+                    ("fact", f"Both crews share a cook. [scope: projects={harbor},{lantern}]", {"src": "user", "owner": "unknown"}),
+                    ("fact", "The cook whistles. [scope: harnesses=cursor]", {"src": "user", "owner": "unknown"})],
         "recall/fact.md": [
             ("fact", "The harbour build needs a barometer.", {"src": "user", "v": 3, "owner": "unknown"}), ("fact", LONG, lesson),
             ("fact", f"The reef light turns twice. [scope: projects={harbor}]", {"src": "agent", "project": "Harbor", "owner": harbor}),
@@ -193,11 +196,12 @@ def describe(root, now):
             ("lesson", f"Small models forget the tide. [scope: projects={harbor}; models=haiku]", {"src": "job", "owner": harbor}),
             ("lesson", "Said by the old memory.", {**lesson, "src": "atlas_auto"})]}
     d["archive"] = [("fact", "The lantern used whale oil.", {"src": "user", "end": "archived"}), ("fact", "The harbour build needs a thermometer.", {"src": "user", "end": "superseded"}),
-                    ("fact", "The password is on the door.", {"src": "user", "end": "forgotten"})]
-    d["forgotten"] = ["the password is on the door."]
+                    ("fact", "The password is on the door.", {"src": "user", "end": "forgotten", "fingerprint": True}),
+                    # archived by the user: v1 says only `archived` on the line, and writes the fingerprint all the same (memory_write.odin, "archive")
+                    ("fact", "The ferry has no lights.", {"src": "user", "end": "archived", "fingerprint": True})]
     d["other_notes"] = {"MEMORY.md": "# Old memory\n\n- Written by hand, before ids.\n", f"daily/{stamp(now - DAY, '%Y-%m-%d')}.md": "Walked the pier.\n",
                         ".history/USER.md.1": "- [kind:preference v:1 src:user] Prefers long answers. <!-- ^mem_00000001 -->\n"}
-    # each scope: its entries, how many of the oldest are summarised, and revisions of waiting blocks {(lo, width): rev}
+    # each scope: its entries, how many of the oldest are summarised, and revisions of waiting blocks {(lo, width): rev}; `later` (broken.py): what came after them
     d["timelines"] = {
         "atlas": {"entries": 21, "summed": 16, "revs": {(16, 2): 2, (16, 4): 1}},
         harbor: {"entries": 9, "summed": 4, "revs": {(4, 2): 3, (0, 8): 5}},
@@ -255,7 +259,13 @@ def describe(root, now):
     d["tools"] = [(harbor, "skill:release-notes", "on", "template:writer"), (lantern, "skill:release-notes", "off", "user")]
     d["overlays"] = [{"id": "ov_00000001", "harness": "claude", "row": "claude", "min": "2.1.200", "why": "ours is pinned"}]
     d["workspace_ids"] = [(1, f"{harbor}/.git", False, 0), (2, f"{harbor}", True, 1), (3, f"{uni}", False, 0), (4, f"{uni}", True, 3), (7, f"{data}/docks/dock-1a2b", False, 0)]
-    d["transcripts"] = {"pi": [uid(1), uid(4), uid(5)], "atlas": [uid(10)], "claude": [uid(11), uid(12), uid(16), uid(16)], "codex": [uid(13), uid(15)], "copilot": [uid(21)], "antigravity": [uid(31)]}
+    # (agent, account, conversation, its folder, what is said in it and nowhere else)
+    claude, agy = f"{home}/.claude", (f"{home}/.gemini/antigravity-cli", f"{data}/antigravity/profiles/work/antigravity-cli")
+    d["transcripts"] = [*(("pi", "", uid(n), cwd, f"Mend the pier, {uid(n)[:8]}") for n, cwd in ((1, harbor), (4, chats), (5, lantern))), ("atlas", "", uid(10), home, "Navigator, chart the course"),
+                        ("claude", d["claude2"], uid(11), harbor, "Polish the lens"), ("claude", claude, uid(12), lantern, "Wind the clock"),
+                        ("claude", claude, uid(16), harbor, "Paint the hull"), ("claude", d["claude2"], uid(16), harbor, "Oil the hinges"),  # two accounts, one id, and not the same conversation
+                        ("codex", d["codex2"], uid(13), harbor, "Port the tide table"), ("codex, compressed", d["codex2"], uid(15), harbor, "Stow the anchor"),
+                        ("copilot", f"{home}/.copilot", uid(21), harbor, "Count the gulls"), *(("antigravity", a, uid(31), reef, "") for a in agy)]  # agy's own format says nothing to Deckhand
     d["previous_app"] = f"{home}/Applications/Deckhand.app.old-0.9.1"
     # never in a backup, and nothing v2 may print. SECRET is in each of them, and nowhere else
     d["secrets"] = ["home/.claude/.credentials.json", "home/.codex/auth.json", "home/.gemini/antigravity-cli/antigravity-oauth-token", "data/antigravity/profiles/work/antigravity-cli/antigravity-oauth-token",
@@ -279,8 +289,9 @@ def entry(scope, seq):
 def timeline_rows(d, scope):
     """(entries, blocks) of one scope, as rows of v1's two tables: seq, time, actor, source, text; and lo, width, rev, summary."""
     x, who = d["timelines"][scope], (("user", "user"), ("atlas", "agent"), ("job:harbor-report", "job"))
-    return ([(i, d["now"] - (x["entries"] - i) * HOUR, *who[i % 3], entry(scope, i)) for i in range(x["entries"])],
-            [(lo, w, x["revs"].get((lo, w), 0), f"Entries {lo} to {lo + w - 1}, in short" if lo + w <= x["summed"] else None) for lo, w in blocks(x["entries"])])
+    rows = [(d["now"] - (x["entries"] - i) * HOUR, *who[i % 3]) for i in range(x["entries"])] + x.get("later", [])
+    return ([(i, *row, entry(scope, i)) for i, row in enumerate(rows)],
+            [(lo, w, x["revs"].get((lo, w), 0), f"Entries {lo} to {lo + w - 1}, in short" if lo + w <= x["summed"] else None) for lo, w in blocks(len(rows))])
 
 
 def timeline(d, scope):
@@ -335,28 +346,29 @@ def expected(d):
         "jobs_paused_all": d["jobs_paused_all"], "spent": round(sum(r["cost"] for r in runs), 6), "job_without_note": d["job_without_note"],
         "notes": {i: {"owner": x.get("owner", "everyone"), "pinned": f == "USER.md", "text": text, "v": x.get("v", 1), "src": x["src"], "locked": x.get("locked", False),
                       "error": x.get("trigger", ""), "refs": x.get("refs", [])} for i, f, _, _, text, x in notes(d) if f != "ARCHIVE.md"},
-        "notes_archived": {i: text for i, f, _, _, text, x in notes(d) if f == "ARCHIVE.md" and x["end"] != "forgotten"},
-        "notes_forgotten": {i: text for i, _, _, _, text, x in notes(d) if x.get("end") == "forgotten"}, "forgotten": d["forgotten"],
+        "notes_archived": {i: text for i, f, _, _, text, x in notes(d) if f == "ARCHIVE.md" and not x.get("fingerprint")},
+        "notes_in_the_backup_only": {i: text for i, _, _, _, text, x in notes(d) if x.get("fingerprint")},  # in no note, no history and no search
         "notes_unreadable": {},  # file: the lines, or "all"
         "timelines": {scope: timeline(d, scope) for scope in d["timelines"]},
         "recovery": {journal_name(d, i): {"path": r["path"], "text": r["text"], "state": r["state"]} for i, r in enumerate(d["recovery"])},
         "skills": {s["slug"]: {"status": s["status"], "version": s["version"], "uses": s["uses"]} for s in d["skills"]},
-        "skill_uses_seen": len(d["skills_seen"]), "trusted_skill_files": [s["slug"] for s in d["skills"] if s.get("files")],
+        "skill_uses_seen": len(d["skills_seen"]), "skill_files": {s["slug"]: {"approval": "asked"} for s in d["skills"] if s.get("files")},
         "instructions": sorted(d["instructions"]),
         "instruction_plans": [{"harness": p["harness"], "workspace": p["workspace"], "status": p["status"], "edited": p["edited"], "change_id": p["change"], "destination": plan_file(d, p), "digest": sha(p["text"]),
                                "sources": {f: sha(d["instructions"][f]) if f in d["instructions"] else "" for f in p["sources"]}} for p in d["plans"]],
         "ledger": [e["id"] for e in d["ledger"]], "ledger_changes": len(d["ledger"]) + sum(len(u["touched"]) for u in d.get("undo", [])), "undo_unfinished": [{k: u[k] for k in ("phase", "touched")} for u in d.get("undo", [])],
         "adoptions": [a["id"] for a in d["adoptions"]],
         "pending": [p["id"] for p in d["pending"]], "rejected": [r["id"] for r in d["rejected"]],
-        "mods": {m["id"]: {"hold": m["hold"], "approved": m["approved"], "archived": m.get("archived", False), "files": {f: sha(x) for f, x in {"mod.toml": mod_toml(m), **m["files"]}.items()}} for m in d["mods"]},
-        "services": {"u/" + s["slug"]: {"definition": service_toml(d, s), "stopped_by_user": s["stopped"], "restarts": s["restarts"], "changed": False, "runs_here": s.get("runs_here", True),
+        # v2 hashes whole packages, so the user is asked once for each plugin, service and skill's files, whatever they said in v1
+        "plugins": {m["id"]: {"hold": m["hold"], "approval": "asked", "archived": m.get("archived", False), "files": {f: sha(x) for f, x in {"plugin.toml": mod_toml(m), **m["files"]}.items()}} for m in d["mods"]},
+        "services": {"u/" + s["slug"]: {"definition": service_toml(d, s), "stopped_by_user": s["stopped"], "restarts": s["restarts"], "changed": False, "approval": "asked", "runs_here": s.get("runs_here", True),
                                         "processes": [s[k] for k in ("instance", "previous") if k in s]} for s in d["services"]},
         "machines": {str(m["no"]): {k: m[k] for k in ("name", "target", "os", "arch")} for m in d["machines"]},
         "docks": {x["id"]: {"name": x["name"], "recipe": x["recipe"], "resources": [dict(zip(("alias", "method", "source", "branch", "made_branch"), r)) for r in x["resources"]]} for x in d["docks"]},
         "recipes": {x["id"]: {"name": x["name"], "tools": x["tools"], "resources": [dict(zip(("alias", "method", "source", "branch"), r)) for r in x["resources"]]} for x in d["recipes"]},
         "project_harnesses": d["project_harness"], "templates": [t["id"] for t in d["templates"]], "template_links": d["template_links"],
         "tool_choices": [{"project": ws, "tool": tool, "mode": mode} for ws, tool, mode, _ in d["tools"]], "overlays": [o["id"] for o in d["overlays"]], "workspace_ids": {str(i): path for i, path, *_ in d["workspace_ids"]},
-        "transcripts": {k: len(v) for k, v in d["transcripts"].items()},
+        "transcripts": {transcript(d, *t): {"agent": t[0].partition(",")[0], "account": t[1], "id": t[2], "said": t[4]} for t in d["transcripts"]},  # used where they are
         "editor": d["editor"], "previous_app": d["previous_app"], "secrets": d["secrets"],
     }
 
@@ -366,8 +378,16 @@ def last_run(j):
     return {"last_run": r["name"], "last_status": r["status"], "last_headline": headline(r)} if r else dict.fromkeys(("last_run", "last_status", "last_headline"), "")
 
 
-# what is said in these agents' transcripts and nowhere else
-SAID = {"claude": "polish lens", "claude, second account": "oil hinges", "codex": "port tide table", "codex, compressed": "stow anchor"}
+def transcript(d, agent, account, i, cwd, said):
+    """The file of a conversation, where its agent puts it."""
+    day, home = d["now"] - (40 if "compressed" in agent else 1) * DAY, d["home"]
+    if agent in ("pi", "atlas"):
+        return (f"{home}/.pi/agent/sessions/--{cwd.lstrip('/').replace('/', '-')}--" if agent == "pi" else f"{d['data']}/home") + f"/{stamp(day, '%Y-%m-%dT%H-%M-%S-000Z')}_{i}.jsonl"
+    if agent == "claude":
+        return f"{account}/projects/{''.join(c if c.isascii() and c.isalnum() else '-' for c in cwd)}/{i}.jsonl"
+    if agent.startswith("codex"):
+        return f"{account}/sessions/{stamp(day, '%Y/%m/%d')}/rollout-{stamp(day, '%Y-%m-%dT%H-%M-%S')}-{i}.jsonl" + (".zst" if "compressed" in agent else "")
+    return f"{account}/session-state/{i}/events.jsonl" if agent == "copilot" else f"{account}/conversations/{i}.db"
 
 
 def without_live(d, history):
@@ -379,7 +399,7 @@ def without_live(d, history):
 def shown(d):
     """What v1 shows of that, in the words of v1side.Look."""
     e = expected(d)
-    keep = ("projects", "names", "pinned", "hidden", "accounts", "jobs_paused_all", "spent", "notes", "recovery", "skills", "instructions", "ledger", "adoptions", "machines", "docks", "recipes", "templates",
+    keep = ("projects", "names", "pinned", "hidden", "accounts", "jobs_paused_all", "spent", "recovery", "skills", "instructions", "ledger", "adoptions", "machines", "docks", "recipes", "templates",
             "overlays", "sessions", "file_tabs", "workspace_ids", "update_checks", "main_folder")
     out = {k: e[k] for k in keep}
     out["projects"].sort()
@@ -405,11 +425,14 @@ def shown(d):
     out["tool_choices"] = [t["mode"] for t in e["tool_choices"]]
     out["project_harnesses"], out["template_links"] = len(e["project_harnesses"]), len(e["template_links"])
     out["pi_titles"] = {uid(1): CACHED, uid(5): f"Mend the pier, {uid(5)[:8]}"}
-    out["transcripts"] = dict.fromkeys(SAID, True)
-    out["mods"] = {i: {"hold": m["hold"], "approved": m["approved"], "archived": m["archived"], "error": False} for i, m in e["mods"].items()}
+    # v1 names a conversation by a hash of its file's path, which says the account. In test mode it reads only these two agents'
+    out["transcripts"] = {x["said"]: ["sess_" + sha(path.removesuffix(".zst"))[:16]] for path, x in e["transcripts"].items() if x["agent"] in ("claude", "codex")}
+    out["mods"] = {m["id"]: {"hold": m["hold"], "approved": m["approved"], "archived": m.get("archived", False), "error": False} for m in d["mods"]}
+    out["notes"] = {i: {"file": f"memory/{f}", "line": line, "kind": kind, "project": x.get("project", ""), "refs": x.get("refs", []), "text": text, "v": x.get("v", 1), "src": x["src"], "locked": x.get("locked", False)}
+                    for i, f, line, kind, text, x in notes(d) if f != "ARCHIVE.md"}
     out["instruction_plans"] = [{k: p[k] for k in ("harness", "workspace", "status", "edited", "change_id", "destination")} for p in e["instruction_plans"]]
     out["ledger_check"], out["undo"] = [], [u["phase"] for u in e["undo_unfinished"]]
-    out["skill_trust"] = {s: True for s in e["trusted_skill_files"]}
+    out["skill_trust"] = {s: True for s in e["skill_files"]}
     return {**out, "grants": 1, "browsers": 1}  # stores v2 doesn't import
 
 
@@ -591,18 +614,18 @@ def put_run(t, j, r, folder, meta=True):
 def note_line(d, i, kind, text, x):
     tags = f"kind:{kind} v:{x.get('v', 1)} src:{x['src']}" + (" locked" if x.get("locked") else "") + "".join(f" {k}:{x[k]}" for k in ("project", "trigger") if k in x)
     day = stamp(d["now"] - 20 * DAY, "%Y-%m-%d")
-    end = {"": "", "superseded": f" (superseded by ^mem_00000004 on {day})"}.get(x.get("end", ""), f" ({x.get('end')} {day})")
+    end = {"": "", "superseded": f" (superseded by ^{next(i for i, f, *_ in notes(d) if f == 'recall/fact.md')} on {day})"}.get(x.get("end", ""), f" ({x.get('end')} {day})")
     return f"- [{tags}{' refs:' + ','.join(x['refs']) if 'refs' in x else ''}] {text} <!-- ^{i} -->{end}\n"
 
 
 def put_memory(t):
-    d, files, gone = t.d, {}, ""
+    d, files, gone = t.d, {}, []
     for i, file, _, kind, text, x in notes(d):
         files[file] = files.get(file, "") + note_line(d, i, kind, text, x)
-        gone = i if x.get("end") == "forgotten" else gone
+        gone += [f"- {text.lower()} ({stamp(d['now'] - 20 * DAY, '%Y-%m-%d')}, ^{i})\n"] if x.get("fingerprint") else []
     for file, text in files.items():
         t.put(f"{d['memory_dir']}/{file}", text)
-    t.put(f"{d['memory_dir']}/FORGOTTEN.md", "".join(f"- {x} ({stamp(d['now'] - 20 * DAY, '%Y-%m-%d')}, ^{gone})\n" for x in d["forgotten"]))
+    t.put(f"{d['memory_dir']}/FORGOTTEN.md", "".join(gone))
     for file, text in d["other_notes"].items():
         t.put(f"{d['memory_dir']}/{file}", text)
 
@@ -868,45 +891,38 @@ def put_agents(t):
     def lines(*rows):
         return "".join(dumps(r) + "\n" for r in rows)
 
-    def pi(folder, i, cwd, said):
-        t.put(f"{folder}/{stamp(now - DAY, '%Y-%m-%dT%H-%M-%S-000Z')}_{i}.jsonl", lines(
+    def pi(i, cwd, said):
+        return lines(
             {"type": "session", "version": 3, "id": i, "timestamp": ts, "cwd": cwd},
             {"type": "message", "id": "a1", "parentId": None, "timestamp": ts, "message": {"role": "user", "content": [{"type": "text", "text": said}], "timestamp": now * 1000}},
-            {"type": "message", "id": "a2", "parentId": "a1", "timestamp": ts, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done: " + said}], "timestamp": now * 1000}}), at=now - DAY)
-    def claude(account, i, cwd, said):
-        t.put(f"{account}/projects/{''.join(c if c.isascii() and c.isalnum() else '-' for c in cwd)}/{i}.jsonl", lines(
+            {"type": "message", "id": "a2", "parentId": "a1", "timestamp": ts, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done: " + said}], "timestamp": now * 1000}})
+
+    def claude(i, cwd, said):
+        return lines(
             {"type": "user", "uuid": uid(201), "parentUuid": None, "sessionId": i, "cwd": cwd, "timestamp": ts, "message": {"role": "user", "content": said}},
             {"type": "assistant", "uuid": uid(202), "parentUuid": uid(201), "sessionId": i, "cwd": cwd, "timestamp": ts,
-             "message": {"role": "assistant", "model": "stand-in", "content": [{"type": "text", "text": "Done."}]}}), at=now - DAY)
-    where = {s["id"]: s["cwd"] for s in d["sessions"]}
-    for i in d["transcripts"]["pi"]:
-        pi(f"{home}/.pi/agent/sessions/--{where[i].lstrip('/').replace('/', '-')}--", i, where[i], f"Mend the pier, {i[:8]}")
-    for i in d["transcripts"]["atlas"]:
-        pi(f"{d['data']}/home", i, home, "Navigator, chart the course")
-    for h in d["history"]:
-        if h["id"] in d["transcripts"]["claude"]:
-            claude(h["account"], h["id"], h["cwd"], "Polish the lens")
-        if h["id"] in d["transcripts"]["codex"]:
-            t.put(f"{h['account']}/sessions/{stamp(now - DAY, '%Y/%m/%d')}/rollout-{stamp(now - DAY, '%Y-%m-%dT%H-%M-%S')}-{h['id']}.jsonl", lines(
-                {"timestamp": ts, "type": "session_meta", "payload": {"id": h["id"], "timestamp": ts, "cwd": h["cwd"], "source": "cli", "originator": "codex_cli_rs", "cli_version": "0.0.0"}},
-                {"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Port the tide table"}]}},
-                # a skill it used, which v1 has counted already (codex-skill-seen.txt)
+             "message": {"role": "assistant", "model": "stand-in", "content": [{"type": "text", "text": "Done."}]}})
+
+    def codex(i, cwd, said):
+        return lines(
+            {"timestamp": ts, "type": "session_meta", "payload": {"id": i, "timestamp": ts, "cwd": cwd, "source": "cli", "originator": "codex_cli_rs", "cli_version": "0.0.0"}},
+            {"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": said}]}},
+            # a skill it used, which v1 has counted already (codex-skill-seen.txt)
+            *([] if i != uid(13) else [
                 {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": dumps({"path": f"{d['main']}/skills/tide-table/SKILL.md"})}},
-                {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "Says how to do tide-table"}}), at=now - DAY)
+                {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "Says how to do tide-table"}}]))
+
+    def copilot(i, cwd, said):
+        return lines(
+            {"type": "session.start", "id": uid(211), "timestamp": ts, "parentId": None, "data": {"sessionId": i, "context": {"cwd": cwd}}},
+            {"type": "user.message", "id": uid(212), "timestamp": ts, "parentId": uid(211), "data": {"content": said}})
+    form = {"pi": pi, "atlas": pi, "claude": claude, "codex": codex, "codex, compressed": lambda *x: zstd(codex(*x)), "copilot": copilot, "antigravity": lambda *_: "FAKE: agy's own format, never read by Deckhand\n"}
+    for c in d["transcripts"]:
+        t.put(transcript(d, *c), form[c[0]](*c[2:]), at=now - (40 if "compressed" in c[0] else 1) * DAY)
+    for h in d["history"]:
+        if h.get("codex"):
             t.put(f"{h['account']}/session_index.jsonl", lines({"id": h["id"], "thread_name": h["title"], "updated_at": ts}))
-    claude(f"{home}/.claude", uid(16), d["harbor"], "Paint the hull")  # two accounts, one id, and not the same conversation
-    claude(d["claude2"], uid(16), d["harbor"], "Oil the hinges")
-    i, day = uid(15), now - 40 * DAY  # one that Codex has compressed
-    t.put(f"{d['codex2']}/sessions/{stamp(day, '%Y/%m/%d')}/rollout-{stamp(day, '%Y-%m-%dT%H-%M-%S')}-{i}.jsonl.zst", zstd(lines(
-        {"timestamp": ts, "type": "session_meta", "payload": {"id": i, "timestamp": ts, "cwd": d["harbor"], "source": "cli", "originator": "codex_cli_rs", "cli_version": "0.0.0"}},
-        {"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Stow the anchor"}]}})), at=day)
-    for i in d["transcripts"]["copilot"]:
-        t.put(f"{home}/.copilot/session-state/{i}/events.jsonl", lines(
-            {"type": "session.start", "id": uid(211), "timestamp": ts, "parentId": None, "data": {"sessionId": i, "context": {"cwd": d["harbor"]}}},
-            {"type": "user.message", "id": uid(212), "timestamp": ts, "parentId": uid(211), "data": {"content": "Count the gulls"}}), at=now - DAY)
     for place in (f"{home}/.gemini/antigravity-cli", f"{d['data']}/antigravity/profiles/work/antigravity-cli"):
-        for i in d["transcripts"]["antigravity"]:
-            t.put(f"{place}/conversations/{i}.db", "FAKE: agy's own format, never read by Deckhand\n")
         t.put(f"{place}/conversation_summaries.db", "FAKE: agy's own format\n")
         t.put(f"{place}/settings.json", "{}\n")
     for f, text in ((".claude/settings.json", "{}\n"), (".claude-work/settings.json", "{}\n"), (".codex/config.toml", ""), (".codex-work/config.toml", ""), (".gemini-side/antigravity-cli/settings.json", "{}\n")):

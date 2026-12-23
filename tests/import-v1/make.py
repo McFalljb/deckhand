@@ -24,6 +24,7 @@ if sys.version_info < (3, 11):
 sys.dont_write_bytecode = True
 
 import broken
+import reads
 import stores
 import whole
 
@@ -141,8 +142,13 @@ def v1_runs(v1, jobs, at_once, say):
         sys.exit(2)
 
 
+def unanswered(r, keys):
+    """An answer that isn't there on both sides would compare as nothing with nothing."""
+    return [f"nothing is asked of v1 or expected of it under the name {k}" for k in sorted(keys) if k not in r["seen"] or k not in r["expected"]]
+
+
 def otherwise(r, keys):
-    return [f"v1 shows {k} otherwise:\n    v1:      {json.dumps(r['seen'].get(k), ensure_ascii=False)[:600]}\n    fixture: {json.dumps(r['expected'].get(k), ensure_ascii=False)[:600]}"
+    return unanswered(r, keys) or [f"v1 shows {k} otherwise:\n    v1:      {json.dumps(r['seen'].get(k), ensure_ascii=False)[:600]}\n    fixture: {json.dumps(r['expected'].get(k), ensure_ascii=False)[:600]}"
             for k in sorted(keys) if r["seen"].get(k) != r["expected"].get(k)]
 
 
@@ -163,7 +169,7 @@ def check_variant(name, r):
     v = broken.VARIANTS[name]
     if r["trouble"]:
         return [f"{name}: {r['trouble']}"]
-    if not v.sees:
+    if not v.sees or unanswered(r, v.shows):
         return [f"{name}: {w}" for w in otherwise(r, v.shows)]
     wrong, instead = [], {k: see(r["expected"][k]) for k, see in v.sees.items()}
     for k, want in instead.items():
@@ -227,8 +233,9 @@ def check_secrets(out, secrets):
 
 
 def check_unasked(name):
-    v = broken.VARIANTS[name]
-    return [] if v.shows or v.here else [f"{name}: nothing checks it: say what v1 shows (shows, sees), or give it a check of its own (here)"]
+    v, known = broken.VARIANTS[name], whole.shown(whole.describe("$ROOT", whole.NOW))
+    return [f"{name}: v1 is asked nothing under the name {k}" for k in v.shows if k not in known] + (
+        [] if v.shows or v.here else [f"{name}: nothing checks it: say what v1 shows (shows, sees), or give it a check of its own (here)"])
 
 
 def check_here(v1, out, names):
@@ -237,6 +244,7 @@ def check_here(v1, out, names):
     for name in "ab":
         build(f"{out}/{name}", "$ROOT", whole.NOW)
     wrong = stores.compare(*sources(), v1, f"{out}/a") + check_made_up(f"{out}/a") + check_secrets(f"{out}/a", whole.describe("$ROOT", whole.NOW)["secrets"])
+    wrong += reads.differences(f"{out}/a", "$ROOT", expected("$ROOT", whole.NOW)["expected"])
     a, b = tree(f"{out}/a"), tree(f"{out}/b")
     wrong += [f"two builds differ in {k}" for k in sorted({*a, *b}) if a.get(k) != b.get(k)]
     for n in names:
@@ -246,9 +254,10 @@ def check_here(v1, out, names):
             wrong.append(f"{n} changes nothing")
         if v.fingerprint and n.startswith("timelines") and (now["data/memory-timelines.db"] == a["data/memory-timelines.db"]) != (v.fingerprint == "changed"):
             wrong.append(f"{n}: the file itself must be the same when only its rows change, and another when only its bytes do")
-        wrong += check_unasked(n) + [f"{n}: {w}" for w in (v.here(f"{out}/v") if v.here else [])]
+        want = json.loads(json.dumps(expected("$ROOT", whole.NOW, n)["expected"]))
+        own = v.here(whole.describe("$ROOT", whole.NOW), f"{out}/v") if v.here else []
+        wrong += check_unasked(n) + [f"{n}: {w}" for w in own + reads.differences(f"{out}/v", "$ROOT", want)]
         removed(f"{out}/v")
-        json.dumps(expected("$ROOT", whole.NOW, n))
     return wrong
 
 

@@ -1,0 +1,830 @@
+//! Everything a client can ask of the core. This list is the only one: a command's name, its arguments and
+//! its answer stand in one line here, and every surface is made from it. What is keyed by a command
+//! elsewhere (who may, what an agent is shown) is a `match` on `CommandName` without a catch-all, so a new
+//! command doesn't compile until each of them has an answer for it.
+
+pub mod agents;
+pub mod automation;
+pub mod desk;
+pub mod files;
+pub mod library;
+pub mod pages;
+
+use self::{agents::*, automation::*, desk::*, files::*, library::*, pages::*};
+use crate::{
+    id::{HasIds, SeeId},
+    macros::{names, union},
+};
+
+/// A command's arguments: its name, and what a caller gets back.
+pub trait CommandArgs: Into<Command> + Wire {
+    const NAME: CommandName;
+    type Reply: Wire;
+}
+
+macro_rules! commands {
+    ($( #[doc = $about:literal] $name:tt $v:ident -> $reply:ident; )*) => {
+        names! {
+            /// The name of every command.
+            pub enum CommandName { $( #[doc = $about] $v = $name ),* }
+        }
+        union! {
+            "type"
+            /// A command with its arguments.
+            #[allow(clippy::large_enum_variant, reason = "one at a time, on its way from the reader to its handler")]
+            pub enum Command { $( #[doc = $about] $v($v) = $name ),* }
+        }
+        impl Command {
+            pub fn name(&self) -> CommandName {
+                match self { $( Self::$v(_) => CommandName::$v ),* }
+            }
+        }
+        impl CommandName {
+            /// What it does, in one sentence.
+            pub const fn about(self) -> &'static str {
+                match self { $( Self::$v => $about ),* }
+            }
+            /// Shows `see` the ids in a reply to this command, for one that comes from another machine.
+            pub fn ids_in_reply(self, reply: &mut serde_json::Value, see: SeeId<'_>) -> serde_json::Result<()> {
+                fn each<R: Wire>(reply: &mut serde_json::Value, see: SeeId<'_>) -> serde_json::Result<()> {
+                    let mut typed: R = serde_json::from_value(reply.take())?;
+                    typed.each_id(see);
+                    *reply = serde_json::to_value(typed)?;
+                    Ok(())
+                }
+                match self { $( Self::$v => each::<<$v as CommandArgs>::Reply>(reply, see) ),* }
+            }
+        }
+        $( impl From<$v> for Command {
+            fn from(args: $v) -> Self { Self::$v(args) }
+        }
+        impl CommandArgs for $v {
+            const NAME: CommandName = CommandName::$v;
+            type Reply = $reply;
+        } )*
+
+        /// Does the same thing for every command, with its types.
+        pub trait EachCommand {
+            fn visit<C: CommandArgs>(&mut self);
+        }
+        pub fn each_command(visitor: &mut impl EachCommand) {
+            $( visitor.visit::<$v>(); )*
+        }
+    };
+}
+
+/// What every type on the wire can do.
+pub trait Wire: HasIds + Clone + PartialEq + std::fmt::Debug + serde::Serialize + serde::de::DeserializeOwned + Exported + Sampled {}
+impl<T: HasIds + Clone + PartialEq + std::fmt::Debug + serde::Serialize + serde::de::DeserializeOwned + Exported + Sampled> Wire for T {}
+
+/// For the generator: it has a schema and a TypeScript type.
+#[cfg(feature = "export")]
+pub trait Exported: ts_rs::TS + schemars::JsonSchema + 'static {}
+#[cfg(feature = "export")]
+impl<T: ts_rs::TS + schemars::JsonSchema + 'static> Exported for T {}
+#[cfg(not(feature = "export"))]
+pub trait Exported {}
+#[cfg(not(feature = "export"))]
+impl<T> Exported for T {}
+
+/// For this crate's own tests: one can be made up.
+#[cfg(test)]
+pub trait Sampled: crate::sample::Sample {}
+#[cfg(test)]
+impl<T: crate::sample::Sample> Sampled for T {}
+#[cfg(not(test))]
+pub trait Sampled {}
+#[cfg(not(test))]
+impl<T> Sampled for T {}
+
+commands! {
+    // The desk
+    #[doc = "Show what is on the desk: a summary, or one project, session or agent in detail."]
+    "state.get" StateGet -> StateGetReply;
+    #[doc = "List the commands you may use, or show one with its arguments."]
+    "help" Help -> HelpReply;
+    #[doc = "Add a folder as a project and select it."]
+    "project.add" ProjectAdd -> ProjectReply;
+    #[doc = "Select a project."]
+    "project.select" ProjectSelect -> Done;
+    #[doc = "Give a project another name in Deckhand."]
+    "project.rename" ProjectRename -> Done;
+    #[doc = "Drop projects whose folder is gone."]
+    "project.forget_missing" ProjectForgetMissing -> CountReply;
+    #[doc = "Look for projects and conversations again."]
+    "project.rescan" ProjectRescan -> Done;
+    #[doc = "Open a folder or file without adding a project."]
+    "workspace.open" WorkspaceOpen -> SessionReply;
+    #[doc = "Drop a folder from the recent ones."]
+    "workspace.forget" WorkspaceForget -> Done;
+    #[doc = "Choose where Deckhand keeps notes, chats, jobs or memory."]
+    "folder.set" FolderSet -> Done;
+    #[doc = "List a repository's checkouts and branches."]
+    "worktree.list" WorktreeList -> WorktreeListReply;
+    #[doc = "Remove a clean checkout whose branch is merged, and that branch."]
+    "worktree.remove" WorktreeRemove -> Done;
+    #[doc = "Start a session of a project in one of its checkouts."]
+    "worktree.session" WorktreeSession -> SessionReply;
+
+    #[doc = "Open a conversation from the history, or show it if it is open."]
+    "session.open" SessionOpen -> SessionReply;
+    #[doc = "Show an open session."]
+    "session.focus" SessionFocus -> Done;
+    #[doc = "Show no session. All of them stay open."]
+    "session.show_none" SessionShowNone -> Done;
+    #[doc = "Go to the next session that needs the user."]
+    "session.next_needing_you" SessionNextNeedingYou -> NeedingYouReply;
+    #[doc = "Stop a session's tabs and close it. Its conversation stays in the history."]
+    "session.close" SessionClose -> Done;
+    #[doc = "Hide a project, session or conversation from the left column, or show it again."]
+    "session.hide" SessionHide -> Done;
+    #[doc = "Pin a project, session or conversation to the top, or take it off."]
+    "session.pin" SessionPin -> Done;
+    #[doc = "Mark a session as finished and not seen, or as seen."]
+    "session.mark_unread" SessionMarkUnread -> Done;
+    #[doc = "Mark everything that finished as seen, on every machine."]
+    "session.mark_all_read" SessionMarkAllRead -> CountReply;
+    #[doc = "Show where a conversation is kept, its model and its dates."]
+    "session.info" SessionInfo -> SessionInfoReply;
+    #[doc = "Search the user's old chats while they type."]
+    "session.search" SessionSearch -> SessionSearchReply;
+
+    #[doc = "Open a shell in a session."]
+    "shell.open" ShellOpen -> TabReply;
+    #[doc = "Close a tab."]
+    "tab.close" TabClose -> Done;
+    #[doc = "Show a tab and give it the keyboard."]
+    "tab.focus" TabFocus -> Done;
+    #[doc = "Turn a preview into a tab that stays."]
+    "tab.keep" TabKeep -> Done;
+    #[doc = "Move a tab to another place or pane of its session."]
+    "tab.move" TabMove -> Done;
+    #[doc = "Split a pane, and move a tab into the new one if you name it."]
+    "pane.split" PaneSplit -> PaneReply;
+    #[doc = "Close a pane. Its tabs join the one beside it."]
+    "pane.close" PaneClose -> Done;
+    #[doc = "Give a pane the keyboard."]
+    "pane.focus" PaneFocus -> Done;
+    #[doc = "Move the divider between two panes."]
+    "pane.resize" PaneResize -> Done;
+    #[doc = "Give all panes of a session the same room."]
+    "pane.equalize" PaneEqualize -> Done;
+    #[doc = "Let one pane fill its session, or end that."]
+    "pane.zoom" PaneZoom -> Done;
+    #[doc = "Copy what is selected in a terminal."]
+    "terminal.copy_selection" TerminalCopySelection -> Done;
+    #[doc = "Open a link from a terminal, as a click on it does."]
+    "terminal.open_link" TerminalOpenLink -> Done;
+    #[doc = "Type text into a shell, once it is at its prompt."]
+    "terminal.send_text" TerminalSendText -> Done;
+
+    // What this client shows
+    #[doc = "Move the keyboard to a part of the window."]
+    "view.focus" ViewFocus -> Done;
+    #[doc = "Set the columns' widths, and which of them show."]
+    "view.layout" ViewLayout -> Done;
+    #[doc = "Open or close a panel in the right column."]
+    "view.panel" ViewPanel -> Done;
+    #[doc = "Fold or unfold a panel."]
+    "view.panel_collapse" ViewPanelCollapse -> Done;
+    #[doc = "Show the sessions by project, or by what needs the user."]
+    "view.sidebar" ViewSidebar -> Done;
+    #[doc = "Fold or unfold a section of the left column."]
+    "view.fold" ViewFold -> Done;
+    #[doc = "Open or close a row of the projects tree."]
+    "view.expand_row" ViewExpandRow -> Done;
+    #[doc = "Sort a section of the left column."]
+    "view.sort" ViewSort -> Done;
+    #[doc = "Filter the left column."]
+    "view.filter" ViewFilter -> Done;
+    #[doc = "Choose what the left column shows."]
+    "view.left_tab" ViewLeftTab -> Done;
+    #[doc = "Show another page of the Files tree."]
+    "view.page" ViewPage -> Done;
+    #[doc = "Show one plugin or service in detail on its page."]
+    "view.page_detail" ViewPageDetail -> Done;
+
+    #[doc = "Show or hide Atlas."]
+    "home.show" HomeShow -> Done;
+    #[doc = "Start Atlas without showing it."]
+    "home.start" HomeStart -> Done;
+    #[doc = "Open the model chooser of Atlas."]
+    "home.pick_model" HomePickModel -> Done;
+    #[doc = "Choose the model Atlas starts with."]
+    "home.set_model" HomeSetModel -> Done;
+    #[doc = "Give Atlas another name."]
+    "home.set_name" HomeSetName -> Done;
+    #[doc = "Count what waits for the user's decision."]
+    "home.overview" HomeOverview -> HomeOverviewReply;
+
+    #[doc = "List the bell's notices, newest first."]
+    "notice.list" NoticeList -> NoticeListReply;
+    #[doc = "Mark notices as read: one, a session's, or all."]
+    "notice.mark_read" NoticeMarkRead -> Done;
+    #[doc = "Remove every notice."]
+    "notice.clear" NoticeClear -> Done;
+    #[doc = "Put a notice into the bell."]
+    "notice.post" NoticePost -> Done;
+    #[doc = "Agree to what a question asks, and have it done."]
+    "confirm.accept" ConfirmAccept -> Done;
+    #[doc = "Drop a question that waits for the user's yes."]
+    "confirm.cancel" ConfirmCancel -> Done;
+    #[doc = "Answer a question an agent asks the user."]
+    "ask.answer" AskAnswer -> Done;
+    #[doc = "End one of your own requests that is still running."]
+    "request.cancel" RequestCancel -> Done;
+    #[doc = "Ask what became of a request whose answer never came."]
+    "request.outcome" RequestOutcome -> RequestOutcomeReply;
+
+    // Settings and Deckhand itself
+    #[doc = "Change a setting."]
+    "setting.set" SettingSet -> Done;
+    #[doc = "Change what agents may do and how far they reach."]
+    "policy.set" PolicySet -> Done;
+    #[doc = "Open or close the setup page."]
+    "setup.open" SetupOpen -> Done;
+    #[doc = "Read the login shell's environment again, for new tabs."]
+    "setup.refresh_shell_env" SetupRefreshShellEnv -> Done;
+    #[doc = "Quit Deckhand."]
+    "app.quit" AppQuit -> Done;
+    #[doc = "Copy a new control token for scripts to the clipboard."]
+    "token.copy_control" TokenCopyControl -> Done;
+    #[doc = "Look for a newer Deckhand."]
+    "update.check" UpdateCheck -> Done;
+    #[doc = "Don't offer this version again."]
+    "update.skip" UpdateSkip -> Done;
+    #[doc = "Hide the update until the next offer."]
+    "update.later" UpdateLater -> Done;
+    #[doc = "Download the new version and check it. Nothing is installed."]
+    "update.download" UpdateDownload -> Done;
+    #[doc = "Install the checked version and start Deckhand again."]
+    "update.install" UpdateInstall -> Done;
+    #[doc = "Look for a new version every day, or not."]
+    "update.set_check" UpdateSetCheck -> Done;
+    #[doc = "Decide what becomes of a session holder from another build."]
+    "holder.replace" HolderReplace -> Done;
+    #[doc = "Find the lost session holder again, or start a new one."]
+    "holder.recover" HolderRecover -> Done;
+    #[doc = "Start the session holder again. Its sessions end."]
+    "holder.restart" HolderRestart -> Done;
+    #[doc = "Read every account's limits and use now."]
+    "usage.refresh" UsageRefresh -> UsageReply;
+    #[doc = "Choose how Claude Code's use is read."]
+    "usage.set" UsageSet -> Done;
+
+    // Browsers and other machines
+    #[doc = "Let paired browsers reach this machine, or stop that."]
+    "web.set_access" WebSetAccess -> Done;
+    #[doc = "Choose the address browsers connect to."]
+    "web.set_listen" WebSetListen -> Done;
+    #[doc = "Show a code to pair a browser with."]
+    "web.pair" WebPair -> WebPairReply;
+    #[doc = "List the paired browsers."]
+    "web.devices" WebDevices -> WebDevicesReply;
+    #[doc = "Forget a paired browser."]
+    "web.revoke" WebRevoke -> Done;
+    #[doc = "Connect to other machines, or to none."]
+    "machine.set_enabled" MachineSetEnabled -> Done;
+    #[doc = "Let other machines connect to this one, or stop that."]
+    "machine.set_reachable" MachineSetReachable -> Done;
+    #[doc = "Pair another machine over SSH, and install Deckhand there."]
+    "machine.pair" MachinePair -> MachineReply;
+    #[doc = "Update Deckhand on a paired machine."]
+    "machine.update" MachineUpdate -> Done;
+    #[doc = "Repair a paired machine over SSH."]
+    "machine.repair" MachineRepair -> Done;
+    #[doc = "Forget a paired machine. Nothing changes there."]
+    "machine.remove" MachineRemove -> Done;
+    #[doc = "Give a paired machine another name."]
+    "machine.rename" MachineRename -> Done;
+    #[doc = "Connect to a paired machine now."]
+    "machine.connect" MachineConnect -> Done;
+    #[doc = "Open a page that a paired machine serves to itself."]
+    "machine.open_page" MachineOpenPage -> TabReply;
+
+    // Agents
+    #[doc = "Start an agent: a child of yours, a tab, or a session of its own."]
+    "agent.start" AgentStart -> AgentStarted;
+    #[doc = "Go on with an old conversation."]
+    "agent.resume" AgentResume -> AgentStarted;
+    #[doc = "End an agent."]
+    "agent.stop" AgentStop -> Done;
+    #[doc = "Start agents again on the same conversation."]
+    "agent.restart" AgentRestart -> AgentSetReply;
+    #[doc = "Have agents read their changed settings, once they are idle."]
+    "agent.reload" AgentReload -> AgentSetReply;
+    #[doc = "Hide the reload bar until the next change."]
+    "agent.reload_later" AgentReloadLater -> Done;
+    #[doc = "Give a conversation another title."]
+    "agent.rename" AgentRename -> Done;
+    #[doc = "Go on with a copy of a conversation on another machine."]
+    "agent.move" AgentMove -> SessionReply;
+    #[doc = "Close the banner on an agent's tab until there is something new."]
+    "agent.dismiss_banner" AgentDismissBanner -> Done;
+    #[doc = "Send a message to an agent."]
+    "agent.send" AgentSend -> AgentSendReply;
+    #[doc = "Answer a message that expects a reply."]
+    "agent.reply" AgentReply -> Done;
+    #[doc = "Show what an agent is doing, and its result once it is done."]
+    "agent.status" AgentStatus -> AgentStatusReply;
+    #[doc = "List the agents you can reach."]
+    "agent.list" AgentList -> AgentListReply;
+    #[doc = "Read the messages sent to you."]
+    "agent.inbox" AgentInbox -> AgentInboxReply;
+    #[doc = "Let a message through that waits for the user."]
+    "agent.mail_approve" AgentMailApprove -> Done;
+    #[doc = "Take back a message you sent."]
+    "agent.mail_cancel" AgentMailCancel -> Done;
+    #[doc = "Throw away a message between agents."]
+    "agent.mail_drop" AgentMailDrop -> Done;
+    #[doc = "Keep other agents from writing to this one, or allow it again."]
+    "agent.mute" AgentMute -> Done;
+    #[doc = "Send or drop the texts that wait for an agent to be idle."]
+    "agent.held" AgentHeld -> Done;
+    #[doc = "Wait until something you started ends, or a reply comes."]
+    "wait" Wait -> WaitReply;
+    #[doc = "Ask the user, and wait for the answer."]
+    "ask_user" AskUser -> AskUserReply;
+
+    #[doc = "Add an account of a harness."]
+    "agent.account.add" AgentAccountAdd -> AccountReply;
+    #[doc = "Take an account off the list. Its folder stays."]
+    "agent.account.remove" AgentAccountRemove -> Done;
+    #[doc = "Give an account another name."]
+    "agent.account.rename" AgentAccountRename -> Done;
+    #[doc = "Choose the account new agents start with."]
+    "agent.account.set_default" AgentAccountSetDefault -> Done;
+    #[doc = "Install or update a harness."]
+    "agent.install" AgentInstall -> Done;
+    #[doc = "Choose a harness's model, flags or account, everywhere or in one project."]
+    "agent.configure" AgentConfigure -> ChangeReply;
+    #[doc = "Take back every project's own choices."]
+    "agent.configure_reset" AgentConfigureReset -> ChangeReply;
+    #[doc = "Switch a part of a harness's Deckhand integration on or off."]
+    "agent.extension" AgentExtension -> Done;
+    #[doc = "Show what each harness can do."]
+    "agent.capabilities" AgentCapabilities -> AgentCapabilitiesReply;
+    #[doc = "List the rules plugins brought for harnesses."]
+    "agent.rule_list" AgentRuleList -> AgentRuleListReply;
+    #[doc = "Propose a rule for a harness."]
+    "agent.rule_set" AgentRuleSet -> AgentRuleListReply;
+    #[doc = "Approve or reject a proposed rule."]
+    "agent.rule_approve" AgentRuleApprove -> Done;
+    #[doc = "Remove a rule for a harness."]
+    "agent.rule_remove" AgentRuleRemove -> Done;
+
+    #[doc = "Tell Deckhand what happened in this agent. For integrations."]
+    "agent.report" AgentReport -> Done;
+    #[doc = "Show a panel of this agent beside its tab. For integrations."]
+    "panel.set" PanelSet -> Done;
+    #[doc = "Take a panel of this agent away. For integrations."]
+    "panel.remove" PanelRemove -> Done;
+    #[doc = "Use an action of a panel's row."]
+    "panel.action" PanelAction -> Done;
+    #[doc = "Leave the user questions without waiting for them."]
+    "action_item.set" ActionItemSet -> Done;
+    #[doc = "Answer a question an agent left."]
+    "action_item.answer" ActionItemAnswer -> Done;
+
+    #[doc = "Comment on a page, an app, code or Deckhand's window, for the session's agent."]
+    "comment.add" CommentAdd -> CommentReply;
+    #[doc = "Change a comment that wasn't sent yet."]
+    "comment.edit" CommentEdit -> Done;
+    #[doc = "Delete a comment that wasn't sent yet."]
+    "comment.delete" CommentDelete -> Done;
+    #[doc = "Mark a comment as settled, or open again."]
+    "comment.resolve" CommentResolve -> Done;
+    #[doc = "Delete all of a session's comments that weren't sent."]
+    "comment.clear" CommentClear -> Done;
+    #[doc = "Send a session's comments to its agent now."]
+    "comment.send" CommentSend -> Done;
+    #[doc = "Keep what was about to close, and its comments."]
+    "comment.keep" CommentKeep -> Done;
+    #[doc = "List a session's comments that weren't sent yet."]
+    "comment.list" CommentList -> CommentListReply;
+    #[doc = "Take the comments along with the user's prompt. For integrations."]
+    "comment.take" CommentTake -> CommentTakeReply;
+
+    // Files, documents and git
+    #[doc = "List a folder of a project."]
+    "file.list" FileList -> FileListReply;
+    #[doc = "Find files by parts of their path."]
+    "file.find" FileFind -> FileFindReply;
+    #[doc = "Search for text in the files the window shows."]
+    "file.search" FileSearch -> Done;
+    #[doc = "Create an empty file."]
+    "file.create" FileCreate -> PathReply;
+    #[doc = "Create a folder."]
+    "file.create_folder" FileCreateFolder -> PathReply;
+    #[doc = "Move or rename a file or folder."]
+    "file.move" FileMove -> PathReply;
+    #[doc = "Copy a file or folder."]
+    "file.copy" FileCopy -> FileCopyReply;
+    #[doc = "Move files or folders to the Trash."]
+    "file.trash" FileTrash -> FileTrashReply;
+    #[doc = "Put something from the Trash back."]
+    "file.restore" FileRestore -> PathReply;
+    #[doc = "Show a file or folder in the file manager."]
+    "file.reveal" FileReveal -> Done;
+    #[doc = "Copy a path to the clipboard."]
+    "file.copy_path" FileCopyPath -> Done;
+    #[doc = "Open a file in an editor tab."]
+    "file.open" FileOpen -> TabReply;
+    #[doc = "Show the user a file, beside what they are looking at."]
+    "file.show" FileShow -> FileShowReply;
+    #[doc = "Open or close a folder in the Files tree."]
+    "files.expand" FilesExpand -> Done;
+    #[doc = "Close every folder in the Files tree."]
+    "files.collapse_all" FilesCollapseAll -> Done;
+    #[doc = "Show a file in the Files tree."]
+    "files.reveal" FilesReveal -> Done;
+    #[doc = "Show another checkout in the Files tree."]
+    "files.set_root" FilesSetRoot -> Done;
+    #[doc = "Filter the Files tree."]
+    "files.filter" FilesFilter -> Done;
+    #[doc = "Hide or show ignored files in the Files tree."]
+    "files.hide_ignored" FilesHideIgnored -> Done;
+
+    #[doc = "Open a file as a document that every client edits together."]
+    "doc.open" DocOpen -> DocOpenReply;
+    #[doc = "Change an open document."]
+    "doc.edit" DocEdit -> DocEditReply;
+    #[doc = "Save a document."]
+    "doc.save" DocSave -> DocRevReply;
+    #[doc = "Take the file's text from the disk again."]
+    "doc.reload" DocReload -> DocRevReply;
+    #[doc = "Keep the document's text although the file changed on disk."]
+    "doc.keep" DocKeep -> Done;
+    #[doc = "Get the text on disk, in the recovery copy or in git, to compare with."]
+    "doc.compare" DocCompare -> DocCompareReply;
+    #[doc = "Undo your last change of a document."]
+    "doc.undo" DocUndo -> DocRevReply;
+    #[doc = "Redo what you undid last."]
+    "doc.redo" DocRedo -> DocRevReply;
+    #[doc = "Let go of a document. Unsaved text is kept unless you say otherwise."]
+    "doc.close" DocClose -> DocCloseReply;
+    #[doc = "Restore, compare or discard text that wasn't saved before Deckhand ended."]
+    "doc.recover" DocRecover -> DocRecoverReply;
+    #[doc = "Get an image that an open document shows."]
+    "doc.image" DocImage -> DocImageReply;
+    #[doc = "Show an open document's file, revision and cursor."]
+    "doc.state" DocState -> DocStateReply;
+    #[doc = "Move an editor to a line."]
+    "doc.goto" DocGoto -> Done;
+    #[doc = "Wrap long lines in an editor, or not."]
+    "doc.wrap" DocWrap -> Done;
+    #[doc = "Open a Markdown file, or Deckhand's guide, as a page."]
+    "doc.open_markdown" DocOpenMarkdown -> TabReply;
+    #[doc = "Show a Markdown tab's source or its page."]
+    "doc.view_source" DocViewSource -> Done;
+    #[doc = "Scroll a Markdown tab to a heading or line."]
+    "doc.scroll" DocScroll -> Done;
+    #[doc = "Follow a link of a Markdown tab."]
+    "doc.follow_link" DocFollowLink -> Done;
+
+    #[doc = "Open the changes of a checkout in a tab."]
+    "changes.open" ChangesOpen -> TabReply;
+    #[doc = "List a checkout's changed files. Paths and counts, no contents."]
+    "changes.list" ChangesList -> ChangesListReply;
+    #[doc = "Show a changed file's diff in a Changes tab."]
+    "changes.select" ChangesSelect -> Done;
+    #[doc = "Stage a changed file."]
+    "changes.stage" ChangesStage -> Done;
+    #[doc = "Take a file out of what is staged."]
+    "changes.unstage" ChangesUnstage -> Done;
+    #[doc = "Stage or unstage one part of a changed file."]
+    "changes.stage_hunk" ChangesStageHunk -> Done;
+    #[doc = "Throw away a file's uncommitted changes."]
+    "changes.discard" ChangesDiscard -> Done;
+    #[doc = "Commit what is staged."]
+    "changes.commit" ChangesCommit -> Done;
+    #[doc = "Compare an editor's text with git or the disk in a tab."]
+    "changes.diff_file" ChangesDiffFile -> TabReply;
+
+    #[doc = "Make a Dry Dock: a folder that brings files of several places together."]
+    "dock.create" DockCreate -> DockReply;
+    #[doc = "List the Dry Docks and their recipes."]
+    "dock.list" DockList -> DockListReply;
+    #[doc = "Add a resource to a Dry Dock."]
+    "dock.add_resource" DockAddResource -> DockReply;
+    #[doc = "Take a resource out of a Dry Dock."]
+    "dock.remove_resource" DockRemoveResource -> DockReply;
+    #[doc = "Save a recipe for Dry Docks."]
+    "dock.recipe_save" DockRecipeSave -> RecipeReply;
+    #[doc = "Delete a recipe. Docks made from it stay."]
+    "dock.recipe_delete" DockRecipeDelete -> Done;
+
+    // Pages and apps
+    #[doc = "Open a web page in a tab."]
+    "browser.open" BrowserOpen -> TabReply;
+    #[doc = "Go to another address in a browser tab."]
+    "browser.navigate" BrowserNavigate -> Done;
+    #[doc = "Go back in a browser tab."]
+    "browser.back" BrowserBack -> Done;
+    #[doc = "Go forward in a browser tab."]
+    "browser.forward" BrowserForward -> Done;
+    #[doc = "Load a browser tab's page again."]
+    "browser.reload" BrowserReload -> Done;
+    #[doc = "Stop loading a page."]
+    "browser.stop" BrowserStop -> Done;
+    #[doc = "List the browser tabs."]
+    "browser.tabs" BrowserTabs -> BrowserTabsReply;
+    #[doc = "Read a page as text, outline or HTML."]
+    "browser.read" BrowserRead -> BrowserReadReply;
+    #[doc = "Take a picture of a page."]
+    "browser.screenshot" BrowserScreenshot -> ScreenshotReply;
+    #[doc = "Wait until a page has loaded or shows something."]
+    "browser.wait" BrowserWait -> Done;
+    #[doc = "Read what a page wrote to its console."]
+    "browser.console" BrowserConsole -> PageLogReply;
+    #[doc = "Read which requests a page made."]
+    "browser.network" BrowserNetwork -> PageNetworkReply;
+    #[doc = "Click in a page."]
+    "browser.click" BrowserClick -> PageActionReply;
+    #[doc = "Move the pointer over something in a page."]
+    "browser.hover" BrowserHover -> PageActionReply;
+    #[doc = "Type text into a field of a page."]
+    "browser.type" BrowserType -> PageActionReply;
+    #[doc = "Press keys in a page."]
+    "browser.press" BrowserPress -> PageActionReply;
+    #[doc = "Scroll a page."]
+    "browser.scroll" BrowserScroll -> PageActionReply;
+    #[doc = "Choose an option of a list in a page."]
+    "browser.select" BrowserSelect -> PageActionReply;
+    #[doc = "Give files to a page, once the user agrees."]
+    "browser.upload" BrowserUpload -> PageActionReply;
+    #[doc = "Make a page larger or smaller."]
+    "browser.zoom" BrowserZoom -> Done;
+    #[doc = "Find text in a page."]
+    "browser.find" BrowserFind -> Done;
+    #[doc = "Close a page's find bar."]
+    "browser.find_close" BrowserFindClose -> Done;
+    #[doc = "Cut, copy, paste or undo in a page."]
+    "browser.edit" BrowserEdit -> Done;
+    #[doc = "Open or close the developer tools of a page."]
+    "browser.devtools" BrowserDevtools -> Done;
+    #[doc = "Open a page in the default browser."]
+    "browser.open_outside" BrowserOpenOutside -> Done;
+    #[doc = "Accept, refuse, cancel or open a download."]
+    "browser.download" BrowserDownload -> Done;
+    #[doc = "Answer a page's dialog."]
+    "browser.answer_dialog" BrowserAnswerDialog -> Done;
+    #[doc = "Allow or block what a page asks for, this once."]
+    "browser.answer_permission" BrowserAnswerPermission -> Done;
+    #[doc = "Open a blocked popup, or leave it."]
+    "browser.answer_popup" BrowserAnswerPopup -> Done;
+    #[doc = "Allow or block an agent's upload."]
+    "browser.answer_upload" BrowserAnswerUpload -> Done;
+    #[doc = "Stop what agents do in a browser tab."]
+    "browser.stop_agent" BrowserStopAgent -> Done;
+    #[doc = "Take a browser tab over from its agents, or hand it back."]
+    "browser.take_over" BrowserTakeOver -> Done;
+
+    #[doc = "Open an app of the project, or a program that draws into a tab."]
+    "app.open" AppOpen -> TabReply;
+    #[doc = "List the project's apps."]
+    "app.list" AppList -> AppListReply;
+    #[doc = "Start an app tab's program again."]
+    "app.restart" AppRestart -> Done;
+    #[doc = "Send input to an app tab."]
+    "app.input" AppInput -> CountReply;
+    #[doc = "Read an app tab's last events."]
+    "app.events" AppEvents -> AppEventsReply;
+    #[doc = "Call a method of the program in an app tab."]
+    "app.call" AppCall -> AppCallReply;
+    #[doc = "Take a picture of an app tab."]
+    "app.screenshot" AppScreenshot -> ScreenshotReply;
+    #[doc = "Draw an app's boxes over its tab, or not."]
+    "app.inspect" AppInspect -> Done;
+
+    // Memory and the library
+    #[doc = "Search notes, old chats and skills."]
+    "memory.search" MemorySearch -> MemorySearchReply;
+    #[doc = "Read a note, a skill or a part of an old chat."]
+    "memory.open" MemoryOpen -> MemoryOpenReply;
+    #[doc = "Save a note for later agents, or replace one."]
+    "memory.note" MemoryNote -> NoteReply;
+    #[doc = "Remove a note for good."]
+    "memory.forget" MemoryForget -> ForgetReply;
+    #[doc = "Have a note read at every start, or not any more."]
+    "memory.pin" MemoryPin -> NoteReply;
+    #[doc = "Keep agents from changing a note, or allow it again."]
+    "memory.lock" MemoryLock -> NoteReply;
+    #[doc = "Give a note to another project, a folder or everyone."]
+    "memory.move" MemoryMove -> NoteReply;
+    #[doc = "Ask the memory index with one SQL query that changes nothing."]
+    "memory.sql" MemorySql -> SqlReply;
+    #[doc = "Build the memory index again."]
+    "memory.rebuild" MemoryRebuild -> Done;
+    #[doc = "Switch agent memory on or off."]
+    "memory.set_enabled" MemorySetEnabled -> Done;
+    #[doc = "Choose how long old chats can be searched."]
+    "memory.set_retention" MemorySetRetention -> Done;
+    #[doc = "Let two projects find each other's chats and notes, or stop that."]
+    "memory.link_projects" MemoryLinkProjects -> Done;
+
+    #[doc = "List the skills."]
+    "skill.list" SkillList -> SkillListReply;
+    #[doc = "Add, change or archive a skill."]
+    "skill.write" SkillWrite -> SkillReply;
+    #[doc = "Check a skill's text for problems."]
+    "skill.lint" SkillLint -> LintReply;
+    #[doc = "Make a draft an active skill."]
+    "skill.graduate" SkillGraduate -> SkillReply;
+    #[doc = "Choose where a skill is offered."]
+    "skill.scope" SkillScope -> SkillReply;
+    #[doc = "Trust the files beside a skill as they are now."]
+    "skill.trust" SkillTrust -> Done;
+    #[doc = "Run the checks a skill names."]
+    "skill.verify" SkillVerify -> SkillVerifyReply;
+    #[doc = "Remove a skill. It can be restored."]
+    "skill.remove" SkillRemove -> AdoptReply;
+    #[doc = "Delete an archived skill for good."]
+    "skill.purge" SkillPurge -> Done;
+    #[doc = "Count that a skill was used."]
+    "skill.record_use" SkillRecordUse -> Done;
+    #[doc = "Take a harness's own skill over into Deckhand."]
+    "skill.adopt" SkillAdopt -> AdoptReply;
+    #[doc = "List the subagents."]
+    "subagent.list" SubagentList -> SubagentListReply;
+    #[doc = "Change a subagent."]
+    "subagent.set" SubagentSet -> ProfileReply;
+    #[doc = "Create a subagent."]
+    "subagent.create" SubagentCreate -> ProfileReply;
+    #[doc = "Create a subagent from another one."]
+    "subagent.clone" SubagentClone -> ProfileReply;
+    #[doc = "Delete a subagent, or set a built-in one back."]
+    "subagent.delete" SubagentDelete -> ProfileReply;
+    #[doc = "Archive a subagent, or bring it back."]
+    "subagent.archive" SubagentArchive -> ProfileReply;
+    #[doc = "Delete an archived subagent for good."]
+    "subagent.purge" SubagentPurge -> Done;
+    #[doc = "Take a harness's own subagent over into Deckhand."]
+    "subagent.adopt" SubagentAdopt -> AdoptReply;
+
+    #[doc = "Show the instructions every harness gets."]
+    "library.instructions" LibraryInstructions -> InstructionsReply;
+    #[doc = "Change the shared instructions, or a harness's own."]
+    "library.instructions_set" LibraryInstructionsSet -> InstructionReply;
+    #[doc = "Take a harness's own instruction file over into Deckhand."]
+    "library.instructions_adopt" LibraryInstructionsAdopt -> AdoptReply;
+    #[doc = "Show what each harness is told in a project, and write it if you say so."]
+    "library.instruction_plan" LibraryInstructionPlan -> InstructionPlanReply;
+    #[doc = "List the tools a project's agents have, and why."]
+    "library.tools" LibraryTools -> ToolsReply;
+    #[doc = "Switch tools on or off, everywhere or in one project."]
+    "library.tool_activate" LibraryToolActivate -> ChangeReply;
+    #[doc = "Offer only the tools Deckhand assigns, or all."]
+    "library.tool_policy" LibraryToolPolicy -> ChangeReply;
+    #[doc = "Create a prompt or slash command."]
+    "library.prompt_create" LibraryPromptCreate -> PathReply;
+    #[doc = "Save a setup template."]
+    "library.template_save" LibraryTemplateSave -> TemplateReply;
+    #[doc = "Use a setup template in a project."]
+    "library.template_apply" LibraryTemplateApply -> TemplateReply;
+    #[doc = "Bring a template's changes to the projects that use it."]
+    "library.template_sync" LibraryTemplateSync -> TemplateReply;
+    #[doc = "Take a project off its template. Its choices stay."]
+    "library.template_unlink" LibraryTemplateUnlink -> ChangeReply;
+    #[doc = "List what was put away when something was taken over."]
+    "library.adoptions" LibraryAdoptions -> AdoptionsReply;
+    #[doc = "Put back what was put away."]
+    "library.adoption_restore" LibraryAdoptionRestore -> Done;
+    #[doc = "Delete a backup for good."]
+    "library.adoption_purge" LibraryAdoptionPurge -> Done;
+
+    #[doc = "List what was changed, by whom and why."]
+    "ledger.list" LedgerList -> LedgerReply;
+    #[doc = "Find files that were changed outside Deckhand."]
+    "ledger.check" LedgerCheck -> LedgerCheckReply;
+    #[doc = "Write down a change that was made outside Deckhand."]
+    "ledger.record" LedgerRecord -> ChangeReply;
+    #[doc = "Undo a change, or all since a time."]
+    "ledger.undo" LedgerUndo -> UndoReply;
+    #[doc = "List the changes agents propose."]
+    "proposal.list" ProposalList -> ProposalsReply;
+    #[doc = "Accept a proposal."]
+    "proposal.approve" ProposalApprove -> ProposalReply;
+    #[doc = "Turn a proposal down."]
+    "proposal.dismiss" ProposalDismiss -> ProposalReply;
+    #[doc = "List the proposals that were turned down for good."]
+    "proposal.rejected" ProposalRejected -> RejectedReply;
+    #[doc = "Allow a proposal again that was turned down for good."]
+    "proposal.restore" ProposalRestore -> Done;
+    #[doc = "Let one agent change named things without asking."]
+    "grant.create" GrantCreate -> GrantReply;
+    #[doc = "List what agents may change without asking."]
+    "grant.list" GrantList -> GrantsReply;
+    #[doc = "Pause a grant."]
+    "grant.pause" GrantPause -> Done;
+    #[doc = "Go on with a paused grant."]
+    "grant.resume" GrantResume -> Done;
+    #[doc = "End a grant."]
+    "grant.revoke" GrantRevoke -> Done;
+    #[doc = "Make a grant narrower."]
+    "grant.narrow" GrantNarrow -> Done;
+    #[doc = "Undo a group of changes made under a grant."]
+    "grant.undo_group" GrantUndoGroup -> UndoReply;
+
+    // Jobs, services and plugins
+    #[doc = "List the jobs."]
+    "job.list" JobList -> JobListReply;
+    #[doc = "List a job's last runs."]
+    "job.runs" JobRuns -> JobRunsReply;
+    #[doc = "Read the report of a job's run."]
+    "job.report" JobReport -> JobReportReply;
+    #[doc = "Go on with a run's open points in Atlas."]
+    "job.follow_up" JobFollowUp -> Done;
+    #[doc = "Run a job now."]
+    "job.run" JobRun -> JobReply;
+    #[doc = "Stop a running job, or all of them."]
+    "job.stop" JobStop -> CountReply;
+    #[doc = "Pause a job, or all of them."]
+    "job.pause" JobPause -> Done;
+    #[doc = "Go on with a paused job, or all of them."]
+    "job.resume" JobResume -> Done;
+    #[doc = "Open or close the form for a job."]
+    "job.edit" JobEdit -> Done;
+    #[doc = "Save the text of a job's note."]
+    "job.save" JobSave -> JobReply;
+    #[doc = "Create a job."]
+    "job.create" JobCreate -> JobReply;
+    #[doc = "Mark a job's runs as read, or its open points as handled."]
+    "job.mark_read" JobMarkRead -> Done;
+    #[doc = "Switch a job on or off."]
+    "job.enable" JobEnable -> Done;
+    #[doc = "Move a job's note to the Trash."]
+    "job.delete" JobDelete -> Done;
+    #[doc = "Give a job to a project, Atlas or the chats."]
+    "job.set_owner" JobSetOwner -> Done;
+    #[doc = "Open a job's note, last report or run folder."]
+    "job.open" JobOpen -> Done;
+    #[doc = "Choose the Pi that jobs start."]
+    "job.set_pi_path" JobSetPiPath -> Done;
+    #[doc = "Set what a job may cost and how long it may run."]
+    "job.set_limits" JobSetLimits -> Done;
+
+    #[doc = "List the services and how they are."]
+    "service.list" ServiceList -> ServiceListReply;
+    #[doc = "Read a service's log."]
+    "service.logs" ServiceLogs -> ServiceLogsReply;
+    #[doc = "Start a service."]
+    "service.start" ServiceStart -> Done;
+    #[doc = "Stop a service, and keep it stopped."]
+    "service.stop" ServiceStop -> Done;
+    #[doc = "Stop a service and start it again."]
+    "service.restart" ServiceRestart -> Done;
+    #[doc = "Create or change a service. Saving approves it."]
+    "service.save" ServiceSave -> ServiceReply;
+    #[doc = "Stop a service and delete it with its logs."]
+    "service.delete" ServiceDelete -> Done;
+
+    #[doc = "List the plugins."]
+    "plugin.list" PluginList -> PluginListReply;
+    #[doc = "Compare the plugins with what was approved."]
+    "plugin.check" PluginCheck -> PluginListReply;
+    #[doc = "Read a plugin's files again."]
+    "plugin.reload" PluginReload -> PluginListReply;
+    #[doc = "Propose a plugin or a new version. It waits for the user's review."]
+    "plugin.propose" PluginPropose -> PluginReply;
+    #[doc = "Approve this version of a plugin, or switch it on again."]
+    "plugin.approve" PluginApprove -> PluginReply;
+    #[doc = "Stop a plugin, or all of them."]
+    "plugin.disable" PluginDisable -> Done;
+    #[doc = "Go back to a plugin's previous version."]
+    "plugin.revert" PluginRevert -> PluginReply;
+    #[doc = "Do what a click on a plugin does."]
+    "plugin.open" PluginOpen -> PluginOpenReply;
+    #[doc = "Switch plugins on or off."]
+    "plugin.set_enabled" PluginSetEnabled -> Done;
+    #[doc = "Pause every plugin, or go on."]
+    "plugin.pause_all" PluginPauseAll -> Done;
+    #[doc = "Let plugins hide rows, or not."]
+    "plugin.allow_hide_rows" PluginAllowHideRows -> Done;
+    #[doc = "Run an action of a plugin, as that plugin."]
+    "plugin.action" PluginAction -> Done;
+    #[doc = "Add an action to the palette. For plugins."]
+    "plugin.register_action" PluginRegisterAction -> Done;
+    #[doc = "Report an error of a plugin. For plugins."]
+    "plugin.report_error" PluginReportError -> Done;
+    #[doc = "Ask the user for a word or a choice. For plugins."]
+    "plugin.prompt" PluginPrompt -> PluginPromptAnswer;
+    #[doc = "Answer a plugin's question."]
+    "plugin.prompt_reply" PluginPromptReply -> Done;
+    #[doc = "Run a command. For plugins that may."]
+    "plugin.exec" PluginExec -> ExecReply;
+    #[doc = "Show how a plugin's command is going."]
+    "plugin.exec_status" PluginExecStatus -> ExecStatusReply;
+    #[doc = "End a plugin's command."]
+    "plugin.exec_cancel" PluginExecCancel -> Done;
+    #[doc = "Show a line of text beside a session. For plugins."]
+    "plugin.bar_set" PluginBarSet -> Done;
+    #[doc = "Take a plugin's line of text away."]
+    "plugin.bar_remove" PluginBarRemove -> Done;
+    #[doc = "Give a session or file row a colour, icon or place. For plugins."]
+    "plugin.style_set" PluginStyleSet -> Done;
+    #[doc = "Take a plugin's styles away."]
+    "plugin.style_clear" PluginStyleClear -> Done;
+    #[doc = "Read or write the plugin's own data. Its panels see a change at once."]
+    "plugin.store" PluginStore -> StoreReply;
+}

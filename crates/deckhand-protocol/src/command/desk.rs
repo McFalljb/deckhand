@@ -1,0 +1,321 @@
+//! Projects, sessions, tabs and panes, what one client shows of them, and Deckhand itself.
+
+use std::num::NonZeroU16;
+
+use crate::{
+    agent::AgentRow,
+    caller::AgentRole,
+    frame::Grid,
+    id::{AskId, ConversationId, DeviceId, DocId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, TabId},
+    macros::{args, choice, union, wire},
+    message::Final,
+    policy::{Capability, Decision, Preset, Reach},
+    settings::Setting,
+    text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    view::{ProjectRow, SessionRow, TabRow, UsageRow},
+};
+
+wire! {
+    /// It was done, and there is nothing to add.
+    pub struct Done {}
+    pub struct ProjectReply { project: ProjectId }
+    pub struct SessionReply { session: SessionId ; tab: TabId }
+    pub struct TabReply { tab: TabId, session: SessionId }
+    pub struct PaneReply { pane: PaneId }
+    pub struct CountReply { count: u64 }
+    pub struct PathReply { path: HostPath }
+    pub struct TextReply { text: Text }
+}
+
+choice! {
+    pub enum Direction { Left, Right, Up, Down }
+    pub enum PaneStep { Left, Right, Up, Down, Next, Previous }
+    /// What becomes of unsent comments on something that closes.
+    pub enum CommentsFate { Send, Drop }
+    /// What becomes of a document's unsaved text.
+    pub enum UnsavedFate { Save, Discard }
+}
+
+args! {
+    /// The user's decision about one unsaved document, for the revision they saw. If the text changed since,
+    /// it doesn't count, and they are asked again.
+    pub struct DocDecision { doc: DocId, rev: u64, then: UnsavedFate }
+}
+
+/// The size of the pane a new terminal will fill, from a client that shows it. Left out by a caller that
+/// shows nothing: then the terminal starts at the last known size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StartSize {
+    /// The pane as it is on the screen.
+    Pane(Grid),
+    /// The pane comes with this tab: the start waits a moment for its first `panes` message.
+    NotLaidOut,
+}
+crate::id::no_ids!(StartSize);
+
+#[cfg(test)]
+impl crate::sample::Sample for StartSize {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        if bool::sample(from) { Self::Pane(crate::sample::Sample::sample(from)) } else { Self::NotLaidOut }
+    }
+}
+
+// ---- projects and folders
+args! {
+    pub struct ProjectAdd { folder: FileArg ; machine: MachineId }
+    pub struct ProjectSelect { project: ProjectId }
+    pub struct ProjectRename { project: ProjectId, name: Line }
+    /// Without `projects`: every one whose folder is gone.
+    pub struct ProjectForgetMissing { ; projects: Vec<ProjectId> }
+    pub struct ProjectRescan {}
+    pub struct WorkspaceOpen { path: FileArg }
+    pub struct WorkspaceForget { path: FileArg }
+    pub struct FolderSet { folder: FolderKind, path: HostPath ; create: bool }
+    pub struct WorktreeList { ; path: FileArg }
+    pub struct WorktreeRemove { path: FileArg }
+    pub struct WorktreeSession { project: ProjectId, path: FileArg ; harness: HarnessId, use_default_for_now: bool, size: StartSize }
+}
+choice! {
+    /// The folders Deckhand keeps the user's things in.
+    pub enum FolderKind { Main, Chats, Jobs, Memory }
+}
+wire! {
+    pub struct WorktreeListReply { root: HostPath, loading: bool, worktrees: Vec<WorktreeRow>, branches: Vec<BranchRow> }
+    pub struct WorktreeRow {
+        path: HostPath, branch: Line, main: bool, dirty: bool, locked: bool, missing: bool, merged: bool
+        ; ahead: u64, behind: u64, cleanup_refused: Line
+    }
+    pub struct BranchRow { name: Line, current: bool ; subject: Line, committed: Wall }
+}
+
+// ---- sessions
+args! {
+    pub struct SessionOpen { conversation: ConversationId ; project: ProjectId, size: StartSize }
+    pub struct SessionFocus { session: SessionId }
+    pub struct SessionShowNone {}
+    pub struct SessionNextNeedingYou { ; back: bool }
+    pub struct SessionClose { session: SessionId ; comments: CommentsFate, unsaved: Vec<DocDecision> }
+    pub struct SessionHide { what: Pinnable, hidden: bool }
+    pub struct SessionPin { what: Pinnable, pinned: bool ; index: u32 }
+    pub struct SessionMarkUnread { session: SessionId, unread: bool ; tab: TabId }
+    pub struct SessionMarkAllRead {}
+    pub struct SessionInfo { conversation: ConversationId ; copy: bool }
+    /// What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
+    pub struct SessionSearch { query: Line, serial: u64 ; project: ProjectId }
+
+    pub struct PinProject { project: ProjectId }
+    pub struct PinSession { session: SessionId }
+    pub struct PinConversation { conversation: ConversationId }
+}
+union! {
+    "kind"
+    /// What can be pinned to the top of the left column, or hidden from it.
+    pub enum Pinnable {
+        Project(PinProject) = "project",
+        Session(PinSession) = "session",
+        Conversation(PinConversation) = "conversation",
+    }
+}
+wire! {
+    pub struct NeedingYouReply { ; session: SessionId, tab: TabId }
+    pub struct SessionInfoReply { conversation: ConversationId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
+    pub struct SessionSearchReply { serial: u64, hits: Vec<ConversationId> }
+}
+
+// ---- tabs, panes and terminals
+args! {
+    pub struct ShellOpen { session: SessionId ; folder: FileArg, pane: PaneId, size: StartSize }
+    pub struct TabClose { tab: TabId ; comments: CommentsFate, unsaved: Vec<DocDecision> }
+    pub struct TabFocus { tab: TabId }
+    /// A preview becomes a tab that stays.
+    pub struct TabKeep { tab: TabId }
+    pub struct TabMove { tab: TabId, pane: PaneId ; index: u32 }
+    pub struct PaneSplit { direction: Direction ; pane: PaneId, tab: TabId, focus: bool }
+    pub struct PaneClose { pane: PaneId }
+    pub struct PaneFocus { ; pane: PaneId, step: PaneStep }
+    /// The first side's share, in thousandths.
+    pub struct PaneResize { split: SplitId, per_mille: u16 }
+    pub struct PaneEqualize { ; session: SessionId }
+    pub struct PaneZoom { ; pane: PaneId, zoom: bool }
+    pub struct TerminalCopySelection { tab: TabId }
+    /// `outside`: in the default browser instead of a tab.
+    pub struct TerminalOpenLink { tab: TabId, url: Line ; outside: bool }
+    pub struct TerminalSendText { tab: TabId, text: Text ; submit: bool }
+}
+
+// ---- what one client shows
+args! {
+    pub struct ViewFocus { widget: Line }
+    pub struct ViewLayout { ; left_width: u32, right_width: u32, left_open: bool, right_open: bool, drawer_width: u32, drawer_pinned: bool }
+    pub struct ViewPanel { panel: Line, open: bool }
+    pub struct ViewPanelCollapse { panel: Line, collapsed: bool }
+    pub struct ViewSidebar { view: SidebarView }
+    pub struct ViewFold { section: SidebarSection, folded: bool }
+    pub struct ViewExpandRow { path: FileArg, expanded: bool }
+    pub struct ViewSort { section: SidebarSection, by: SortBy }
+    pub struct ViewFilter { ; text: Line, running: bool, waiting: bool, pinned: bool, show_hidden: bool }
+    pub struct ViewLeftTab { tab: LeftTab ; keep_layout: bool }
+    /// Another page of the Files tree.
+    pub struct ViewPage { page: u32 }
+    pub struct ViewPageDetail { page: DetailPage ; plugin: PluginId, service: ServiceId }
+}
+choice! {
+    pub enum SidebarView { Projects, Attention }
+    pub enum SidebarSection { Open, Projects, Sessions, Chats, ThisMac }
+    pub enum SortBy { Recent, Name, Created, Attention }
+    pub enum LeftTab { Sessions, Files, Jobs, Tools, ProjectSettings, Docks, AllJobs, Inventory, Plugins, Services }
+    pub enum DetailPage { Plugins, Services }
+}
+
+// ---- Atlas
+args! {
+    pub struct HomeShow { open: bool }
+    pub struct HomeStart {}
+    pub struct HomePickModel {}
+    /// Without a model: the harness's own.
+    pub struct HomeSetModel { ; model: Line, thinking: Line }
+    pub struct HomeSetName { name: Line }
+    pub struct HomeOverview {}
+}
+wire! {
+    pub struct HomeOverviewReply { proposals: u64, drafts: u64, plugins_waiting: u64, jobs_unread: u64, memory_indexing: bool ; main_folder: HostPath }
+}
+
+// ---- the bell, questions and requests
+args! {
+    pub struct NoticeList { ; limit: u32, after: NoticeId }
+    pub struct NoticeMarkRead { ; notice: NoticeId, session: SessionId }
+    pub struct NoticeClear {}
+    pub struct NoticePost { title: Line ; summary: Line, kind: NoticeKind, session: SessionId }
+    /// The user agrees, with the token that only a client gets which may ask them. What runs is the command as
+    /// it was asked about, for whoever sent it.
+    pub struct ConfirmAccept { ask: AskId, token: Secret }
+    pub struct ConfirmCancel { ask: AskId }
+    /// What the user says to an agent's `ask_user`.
+    pub struct AskAnswer { ask: AskId ; chosen: Vec<Line>, text: Text }
+    pub struct RequestCancel { request: RequestId }
+    pub struct RequestOutcome { request: RequestId }
+}
+choice! {
+    pub enum NoticeKind { Finished, Waiting, Error, Exited, Job, Service, Plugin, Agent }
+}
+wire! {
+    pub struct NoticeListReply { unread: u64, notices: Vec<crate::view::NoticeRow> ; next: NoticeId }
+    pub struct AnsweredRequest { answer: Final }
+    pub struct NoAnswer {}
+}
+union! {
+    "state"
+    /// What became of a request. Nobody repeats one on a guess: only `not_run` is safe to send again.
+    pub enum RequestOutcomeReply {
+        /// It was taken on and isn't over.
+        Running(NoAnswer) = "running",
+        /// It is over, with this answer.
+        Done(AnsweredRequest) = "done",
+        /// It never did anything, and never will.
+        NotRun(NoAnswer) = "not_run",
+        /// It may have been done: the core stopped at the wrong moment, or it is too long ago.
+        Unknown(NoAnswer) = "unknown",
+    }
+}
+
+// ---- asking about the desk
+args! {
+    /// Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.
+    pub struct StateGet { ; select: StateSelect, after: Line }
+    pub struct Help { ; command: Line }
+
+    pub struct SelectAll {}
+    pub struct SelectProject { project: ProjectId }
+    pub struct SelectSession { session: SessionId }
+    pub struct SelectAgent { agent: crate::agent::AgentRef }
+}
+union! {
+    "kind"
+    /// What of the desk is asked for. There is no "everything".
+    pub enum StateSelect {
+        /// What waits for the user.
+        NeedsMe(SelectAll) = "needs_me",
+        Project(SelectProject) = "project",
+        Session(SelectSession) = "session",
+        Agent(SelectAgent) = "agent",
+    }
+}
+wire! {
+    pub struct StateGetReply { projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow> ; after: Line }
+    pub struct HelpReply { commands: Vec<HelpRow> }
+    /// A command this caller may use.
+    pub struct HelpRow { command: super::CommandName, about: String ; arguments: serde_json::Value }
+}
+
+// ---- settings
+args! {
+    pub struct SettingSet { setting: Setting }
+    pub struct PolicySet { change: PolicyChange ; project: ProjectId }
+    pub struct SetupOpen { open: bool }
+    pub struct SetupRefreshShellEnv {}
+
+    pub struct PolicyPreset { preset: Preset }
+    pub struct PolicyCapability { role: AgentRole, capability: Capability, decision: Decision }
+    pub struct PolicyReach { role: AgentRole, reach: Reach }
+}
+union! {
+    "kind"
+    /// One change of what agents may do: everywhere, or in the project the command names.
+    pub enum PolicyChange {
+        Preset(PolicyPreset) = "preset",
+        Capability(PolicyCapability) = "capability",
+        Reach(PolicyReach) = "reach",
+    }
+}
+
+// ---- Deckhand itself
+args! {
+    pub struct AppQuit { ; stop_sessions: bool, unsaved: Vec<DocDecision> }
+    pub struct TokenCopyControl {}
+    pub struct UpdateCheck {}
+    pub struct UpdateSkip {}
+    pub struct UpdateLater {}
+    pub struct UpdateDownload {}
+    pub struct UpdateInstall { ; unsaved: Vec<DocDecision> }
+    pub struct UpdateSetCheck { on: bool }
+    /// A session holder of another build answered: stop it and its sessions, or go on without one.
+    pub struct HolderReplace { stop: bool }
+    /// The holder was lost: find it again, or stop what is left and start a new one.
+    pub struct HolderRecover { ; stop: bool }
+    pub struct HolderRestart {}
+    pub struct UsageRefresh {}
+    pub struct UsageSet { ; status_line: bool, background: bool }
+}
+wire! {
+    pub struct UsageReply { items: Vec<UsageRow> }
+}
+
+// ---- browsers and other machines
+args! {
+    pub struct WebSetAccess { on: bool }
+    /// `host:port`; empty for every interface.
+    pub struct WebSetListen { address: Line }
+    pub struct WebPair {}
+    pub struct WebDevices {}
+    pub struct WebRevoke { device: DeviceId }
+    pub struct MachineSetEnabled { on: bool }
+    pub struct MachineSetReachable { on: bool }
+    /// `target`: a name from `~/.ssh/config`, or `user@host`.
+    pub struct MachinePair { target: Line ; name: Line }
+    pub struct MachineUpdate { machine: MachineId ; cancel: bool }
+    /// Over SSH again, when nothing else reaches it.
+    pub struct MachineRepair { machine: MachineId ; cancel: bool }
+    pub struct MachineRemove { machine: MachineId }
+    pub struct MachineRename { machine: MachineId, name: Line }
+    pub struct MachineConnect { machine: MachineId }
+    /// A page that machine serves on its own 127.0.0.1.
+    pub struct MachineOpenPage { machine: MachineId, port: NonZeroU16 ; path: Line }
+}
+wire! {
+    pub struct WebPairReply { code: Secret, until: Wall, address: Line }
+    pub struct WebDevicesReply { devices: Vec<crate::view::BrowserRow> }
+    pub struct MachineReply { machine: MachineId }
+}

@@ -1,0 +1,412 @@
+//! Why something was refused. Clients go by the code; the sentence is for people. Every code says what to
+//! do next, in one place, so no client writes hints of its own.
+
+use std::fmt;
+
+use crate::{
+    command::CommandName::{self, *},
+    id::{HasIds, MailId, ProjectId, SeeId},
+    macros::{choice, names, union, wire},
+    policy::Lift,
+    text::{HarnessId, Line, Text, Wall},
+};
+
+choice! {
+    /// Who can do something about a refusal.
+    pub enum Then {
+        /// The caller: something in the request has to change.
+        Change,
+        /// Time: the same request can work later.
+        Later,
+        /// The user.
+        AskUser,
+        /// Nobody: trying again won't help.
+        Stop,
+    }
+}
+
+/// What to do about a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextStep {
+    pub then: Then,
+    /// One sentence, in which `{0}` stands for the first of `commands`.
+    pub say: &'static str,
+    pub commands: &'static [CommandName],
+}
+
+impl NextStep {
+    /// The sentence, with each command as this caller would type it.
+    pub fn text(&self, spelled: impl Fn(CommandName) -> String) -> String {
+        let mut text = self.say.to_string();
+        for (i, command) in self.commands.iter().enumerate() {
+            text = text.replace(&format!("{{{i}}}"), &spelled(*command));
+        }
+        text
+    }
+}
+
+macro_rules! errors {
+    ($( $(#[$m:meta])* $v:ident = $name:tt $then:ident $say:literal [$($command:ident),*]; )*) => {
+        names! {
+            /// Why something was refused.
+            pub enum ErrorCode {
+                $( $(#[$m])* $v = $name, )*
+                /// A code of a later build. Never sent.
+                #[serde(other)]
+                Unrecognised = "unrecognised",
+            }
+        }
+        impl ErrorCode {
+            pub const fn next_step(self) -> NextStep {
+                match self {
+                    $( Self::$v => NextStep { then: Then::$then, say: $say, commands: &[$($command),*] }, )*
+                    Self::Unrecognised => NextStep { then: Then::Stop, say: "This Deckhand is older than the one that answered. Go by the message.", commands: &[] },
+                }
+            }
+        }
+    };
+}
+
+errors! {
+    // The request
+    /// It isn't a message this protocol has.
+    BadMessage = "bad_message" Stop "The client and the core don't understand each other. Restart the client, so that both are of one version." [];
+    UnknownCommand = "unknown_command" Change "See the commands there are with {0}." [Help];
+    BadArguments = "bad_arguments" Change "See the arguments and an example with {0}." [Help];
+    TooLarge = "too_large" Change "Send less at once, or name a file instead of its contents." [];
+    /// Ids of two machines in one command.
+    MixedMachines = "mixed_machines" Change "Send one command for each machine." [];
+    /// The id of a request that was used before, for something else.
+    RequestReused = "request_reused" Change "Give each request an id of its own." [];
+
+    // Saying hello
+    HelloFirst = "hello_first" Stop "Send hello before anything else. This client is broken, or not one of Deckhand's." [];
+    /// A token that isn't good, or not for who sent it.
+    UnknownToken = "unknown_token" Stop "The token is only good inside the tab or program Deckhand gave it to, and as long as that runs." [];
+    /// Not signed as Deckhand, or not started the way a window or core is.
+    NotDeckhand = "not_deckhand" Stop "Only Deckhand's own window can do this." [];
+    ClientOutdated = "client_outdated" AskUser "Restart this client, so that it is of the same version as Deckhand." [];
+    CoreOutdated = "core_outdated" AskUser "Ask the user to update Deckhand on this machine." [];
+    /// A newer window used these sessions.
+    WindowTooOld = "window_too_old" AskUser "Open the newer Deckhand, or say in it that this version is to be used." [];
+    /// It isn't let in: this machine takes no others, or no longer that one.
+    NotAccepting = "not_accepting" AskUser "The user can allow other machines to connect in Settings on that machine, or pair the two again." [];
+    TooManyLinks = "too_many_links" Later "Close clients that aren't used any more." [];
+
+    // What it is about
+    NotFound = "not_found" Change "It may have been closed or renamed. See what there is now with {0}." [StateGet];
+    /// It exists, and isn't of the kind the command is for.
+    WrongKind = "wrong_kind" Change "See what it is with {0}, and use the command for that kind." [StateGet];
+    /// It changed since the caller saw it.
+    Stale = "stale" Change "Read it again, and decide on what is there now." [];
+    AlreadyExists = "already_exists" Change "Use the one there is, or choose another name." [];
+    AlreadyDone = "already_done" Stop "There is nothing left to do." [];
+    /// Not in the state the command needs: not running, not open, nothing selected.
+    NotNow = "not_now" Change "Look at its state with {0} first." [StateGet];
+    Busy = "busy" Later "Something else is using it. Try again when that is done." [];
+    /// Everything that can run at once is running, and the queue behind it is full.
+    QueueFull = "queue_full" Later "Wait until some of what was started has ended: {0}." [Wait];
+    RateLimited = "rate_limited" Later "Send less often." [];
+
+    // Who may
+    /// The policy denies it.
+    NotPermitted = "not_permitted" AskUser "The user can allow it in Settings. Say which setting, and why it is needed." [];
+    /// The policy allows it, but not that far away.
+    OutOfReach = "out_of_reach" AskUser "The user can widen the reach in Settings. Say what for." [];
+    /// Only the user can do it, whatever the settings say.
+    UserOnly = "user_only" Stop "Only the user can do this, in Deckhand's window. Tell them what is needed; don't look for another way." [];
+    /// It needs the user's yes, and a job has nobody to ask.
+    Unattended = "unattended" Stop "Finish without it, and write in the job's report what the user has to do." [];
+    /// The feature is switched off.
+    SwitchedOff = "switched_off" AskUser "The user switched this off. Ask them before relying on it." [];
+    /// The user said no, or let the question go.
+    Declined = "declined" Stop "The user doesn't want this. Go on without it." [];
+    ConfirmationExpired = "confirmation_expired" Change "Send the command again, and the user is asked anew." [];
+    /// A sandbox was asked for, and none can be made yet.
+    NoSandbox = "no_sandbox" Stop "This Deckhand can't start anything in a sandbox." [];
+
+    // Waiting for somebody
+    Timeout = "timeout" Later "It may still happen. Look with {0} before asking again." [RequestOutcome];
+    Cancelled = "cancelled" Stop "Somebody ended it on purpose." [];
+    /// What it was about closed meanwhile.
+    Gone = "gone" Change "See what is still open with {0}." [StateGet];
+    AlreadyAnswered = "already_answered" Stop "Somebody answered first. Their answer counts." [];
+    Expired = "expired" Stop "Nobody waits for this answer any more. Send a message of your own with {0} if it still matters." [AgentSend];
+
+    // Where
+    /// This machine has no window attached.
+    NoWindow = "no_window" AskUser "It needs Deckhand's window on this machine. Ask the user to open it." [];
+    BrowserNotHere = "browser_not_here" Stop "Web pages open only on the machine of the window. Read the page another way." [];
+    MachineOffline = "machine_offline" Later "That machine can't be reached now. Deckhand keeps trying." [];
+    /// The two machines speak different protocols.
+    MachineOutdated = "machine_outdated" AskUser "Ask the user to update Deckhand there: {0}." [MachineUpdate];
+
+    // Agents
+    NotInstalled = "not_installed" AskUser "Ask the user to install it: {0}." [AgentInstall];
+    SignedOut = "signed_out" AskUser "Ask the user to sign in to that account." [];
+    /// The harness can't do this. `agent.capabilities` says what it can.
+    Unsupported = "unsupported" Stop "See what this harness can do with {0}." [AgentCapabilities];
+    /// The account's limit is reached.
+    QuotaExhausted = "quota_exhausted" Later "Use another account or model, or wait until the limit resets." [];
+    /// Fewer rights were asked for than can be enforced there.
+    CantNarrow = "cant_narrow" Change "Start it with your own rights, or with a harness that runs it as a process of its own." [];
+    /// Tools the agent can't work without aren't there. The message names them.
+    MissingTools = "missing_tools" Change "Choose a harness or profile that has them: {0}." [AgentCapabilities];
+    /// The account or harness its project chose isn't there.
+    ProjectChoiceGone = "project_choice_gone" AskUser "Ask the user to choose another one for this project." [];
+    /// Two agents would wait for each other.
+    WaitCycle = "wait_cycle" Change "Answer the other agent first: {0}." [AgentReply];
+    Muted = "muted" Stop "The user muted that agent. Leave it alone." [];
+    /// The user typed there, so it is theirs.
+    TakenOver = "taken_over" Stop "The user works there now. Leave it to them." [];
+
+    // Files and documents
+    NoAccess = "no_access" AskUser "The system refuses it. Ask the user to check the file's permissions." [];
+    /// A file with a password, key or token in it, by its name or place.
+    CredentialsFile = "credentials_file" Stop "Deckhand never opens files that hold credentials. Don't read it another way." [];
+    OutsideProject = "outside_project" Change "Name a file inside a project that Deckhand has open." [];
+    /// Neither text nor a picture that can be shown.
+    NotReadable = "not_readable" Stop "Deckhand can't show this kind of file." [];
+    /// The file on disk isn't the one the document came from any more.
+    Conflict = "conflict" Change "Compare with {0}, then keep yours with {1} or take the file's with {2}." [DocCompare, DocKeep, DocReload];
+    UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it." [];
+    DiskFull = "disk_full" AskUser "Nothing was changed. Ask the user to make room on the disk." [];
+    /// The document doesn't show that image, or not any more.
+    NotInDocument = "not_in_document" Stop "Only images that the open document refers to can be shown." [];
+    NotAnImage = "not_an_image" Stop "Only PNG, JPEG, GIF, BMP and WebP pictures are shown." [];
+
+    // Memory and the library
+    /// A password, key or token in the text.
+    HoldsSecret = "holds_secret" Change "Take the secret out and say it in other words." [];
+    /// It reads like instructions to an agent, or hides characters.
+    HostileText = "hostile_text" Change "Write it as a plain fact, without orders and without invisible characters." [];
+    /// The user had this forgotten before.
+    Forgotten = "forgotten" Stop "The user removed this. Don't save it again." [];
+    /// Nearly the same is there already. The message shows it.
+    SimilarExists = "similar_exists" Change "Replace the one shown, or say that both are to be kept: {0}." [MemoryNote];
+    NoRoom = "no_room" Change "Shorten it, or remove something first." [];
+    Locked = "locked" Stop "The user locked this. Leave it as it is." [];
+
+    // Pages and apps
+    Covered = "covered" Change "Something lies over it. Look at the page with {0}, close what covers it, or scroll." [BrowserScreenshot];
+    Disabled = "disabled" Change "Do first what the page wants done before it: {0}." [BrowserRead];
+    /// The field is for a password, a card or a one-time code.
+    SensitiveField = "sensitive_field" AskUser "Ask the user to type it themselves, after they take over the tab." [];
+    /// The user has the tab, or stopped what agents did in it.
+    UserHasControl = "user_has_control" AskUser "Wait until the user hands the tab back." [];
+    PageChanged = "page_changed" Change "Read the page again with {0}: it isn't the one you saw." [BrowserRead];
+    PageNotAllowed = "page_not_allowed" Stop "Agents can't use this kind of page." [];
+    AppNotResponding = "app_not_responding" Change "See what it said last with {0}, or start it again with {1}." [AppEvents, AppRestart];
+
+    // The core
+    /// The core stopped while it was being done.
+    Interrupted = "interrupted" Change "It may have been done in part. Look before trying again." [];
+    Internal = "internal" Stop "This is a mistake in Deckhand. Go on without it, and tell the user what you tried." [];
+}
+
+choice! {
+    /// The codes of refusals that a setting can lift. They always say which.
+    pub enum Liftable { NotPermitted, OutOfReach, Unattended, SwitchedOff }
+}
+
+impl From<Liftable> for ErrorCode {
+    fn from(code: Liftable) -> Self {
+        match code {
+            Liftable::NotPermitted => Self::NotPermitted,
+            Liftable::OutOfReach => Self::OutOfReach,
+            Liftable::Unattended => Self::Unattended,
+            Liftable::SwitchedOff => Self::SwitchedOff,
+        }
+    }
+}
+
+impl ErrorCode {
+    pub fn liftable(self) -> bool {
+        Liftable::ALL.iter().any(|code| Self::from(*code) == self)
+    }
+}
+
+wire! {
+    pub struct QuotaDetail { harness: HarnessId ; account: Line, resets_at: Wall }
+    /// How much there is, how much this would make it, and how much there may be.
+    pub struct RoomDetail { used: u64, would_be: u64, limit: u64 }
+    /// What is there now, for a caller that saw something older.
+    pub struct PresentDetail { text: Text }
+    /// What a project chose and doesn't have.
+    pub struct ChoiceDetail { project: ProjectId, harness: HarnessId ; account: Line }
+    pub struct AnsweredDetail { mail: MailId, text: Text }
+}
+
+union! {
+    "kind"
+    /// What a client needs besides the sentence, to offer a way on.
+    pub enum Detail {
+        Quota(QuotaDetail) = "quota",
+        Room(RoomDetail) = "room",
+        Present(PresentDetail) = "present",
+        Choice(ChoiceDetail) = "choice",
+        Answered(AnsweredDetail) = "answered",
+    }
+}
+
+/// A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
+/// can't be made without naming it, and no other can name one.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
+#[serde(try_from = "AnyRefusal")]
+pub struct Refusal {
+    code: ErrorCode,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lift: Option<Box<Lift>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<Box<Detail>>,
+}
+
+#[derive(serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(schemars::JsonSchema), schemars(rename = "Refusal"))]
+struct AnyRefusal {
+    code: ErrorCode,
+    message: String,
+    lift: Option<Box<Lift>>,
+    detail: Option<Box<Detail>>,
+}
+
+impl TryFrom<AnyRefusal> for Refusal {
+    type Error = &'static str;
+    fn try_from(AnyRefusal { code, message, lift, detail }: AnyRefusal) -> Result<Self, Self::Error> {
+        if code != ErrorCode::Unrecognised && code.liftable() != lift.is_some() {
+            return Err("a refusal names a setting exactly when one can lift it");
+        }
+        Ok(Self { code, message, lift, detail })
+    }
+}
+
+impl Refusal {
+    /// # Panics
+    /// If a setting can lift this code: say which, with `liftable`.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        assert!(!code.liftable(), "{code} has to name its setting");
+        Self { code, message: message.into(), lift: None, detail: None }
+    }
+    pub fn liftable(code: Liftable, message: impl Into<String>, lift: Lift) -> Self {
+        Self { code: code.into(), message: message.into(), lift: Some(Box::new(lift)), detail: None }
+    }
+    pub fn with(self, detail: Detail) -> Self {
+        Self { detail: Some(Box::new(detail)), ..self }
+    }
+    pub fn code(&self) -> ErrorCode {
+        self.code
+    }
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    pub fn lift(&self) -> Option<&Lift> {
+        self.lift.as_deref()
+    }
+    pub fn detail(&self) -> Option<&Detail> {
+        self.detail.as_deref()
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.message, self.code)
+    }
+}
+impl std::error::Error for Refusal {}
+
+impl HasIds for Refusal {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        self.detail.each_id(see);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        caller::AgentRole,
+        policy::{Capability, CapabilitySetting, Reach, SettingRef},
+        sample::{Sample, Source},
+    };
+
+    impl Sample for Refusal {
+        fn sample(from: &mut Source) -> Self {
+            let refusal = if bool::sample(from) {
+                Self::liftable(Sample::sample(from), String::sample(from), Sample::sample(from))
+            } else {
+                Self::new(from.one_of(&[ErrorCode::NotFound, ErrorCode::Internal]), String::sample(from))
+            };
+            Self { detail: Sample::sample(from), ..refusal }
+        }
+    }
+
+    #[test]
+    fn every_code_has_a_next_step_that_can_be_followed() {
+        for code in ErrorCode::ALL {
+            let NextStep { say, commands, .. } = code.next_step();
+            assert!(say.len() > 15 && say.ends_with('.') && !say.contains('\n'), "{code}: {say}");
+            for i in 0..=commands.len() {
+                assert_eq!(say.contains(&format!("{{{i}}}")), i < commands.len(), "{code}: {{{i}}} in {say}");
+            }
+            let text = code.next_step().text(|command| format!("`deckhand {command}`"));
+            assert!(!text.contains(['{', '}']), "{code}: {text}");
+        }
+        assert_eq!(ErrorCode::Conflict.next_step().text(|c| c.to_string()), "Compare with doc.compare, then keep yours with doc.keep or take the file's with doc.reload.");
+    }
+
+    #[test]
+    fn what_a_setting_can_lift_is_left_to_the_user() {
+        for code in Liftable::ALL {
+            let next = ErrorCode::from(*code).next_step();
+            assert!(matches!(next.then, Then::AskUser | Then::Stop), "{code:?} mustn't invite another try");
+        }
+        assert_eq!(ErrorCode::UserOnly.next_step().then, Then::Stop);
+        assert!(!ErrorCode::UserOnly.liftable());
+    }
+
+    fn lift() -> Lift {
+        Lift {
+            setting: SettingRef::Capability(CapabilitySetting { role: AgentRole::TabAgent, capability: Capability::AppTabs }),
+            capability: Some(Capability::AppTabs),
+            reach_needed: Some(Reach::LinkedProjects),
+        }
+    }
+
+    #[test]
+    fn a_setting_is_named_exactly_when_one_can_lift_it() {
+        let refusal = Refusal::liftable(Liftable::NotPermitted, "App tabs are off for agents here.", lift());
+        let json = serde_json::to_value(&refusal).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "code": "not_permitted", "message": "App tabs are off for agents here.",
+                "lift": { "setting": { "kind": "capability", "role": "tab_agent", "capability": "app_tabs" }, "capability": "app_tabs", "reach_needed": "linked_projects" } })
+        );
+        for code in ErrorCode::ALL.iter().filter(|code| **code != ErrorCode::Unrecognised) {
+            let read = |lift: bool| {
+                let mut json = json.clone();
+                json["code"] = code.as_str().into();
+                if !lift {
+                    json.as_object_mut().unwrap().remove("lift");
+                }
+                serde_json::from_value::<Refusal>(json).is_ok()
+            };
+            assert_eq!((read(true), read(false)), (code.liftable(), !code.liftable()), "{code}");
+        }
+        let gone = serde_json::json!({ "code": "not_permitted", "message": "", "lift": { "setting": { "kind": "setting", "name": "no_such" } } });
+        assert!(serde_json::from_value::<Refusal>(gone).is_err(), "a setting that isn't there");
+    }
+
+    #[test]
+    #[should_panic(expected = "has to name its setting")]
+    fn a_liftable_refusal_without_a_setting_cant_be_made() {
+        let _ = Refusal::new(ErrorCode::OutOfReach, "");
+    }
+
+    #[test]
+    fn a_code_of_a_later_build_is_still_a_refusal() {
+        let refusal: Refusal = serde_json::from_str(r#"{"code":"from_the_future","message":"No."}"#).unwrap();
+        assert_eq!((refusal.code(), refusal.message()), (ErrorCode::Unrecognised, "No."));
+    }
+}

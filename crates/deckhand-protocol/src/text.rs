@@ -1,0 +1,280 @@
+//! Texts with a rule: bounded ones, paths, hashes and secrets. The rule is checked when one is made, so
+//! whoever holds one needn't ask again.
+
+use std::{fmt, str::FromStr};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+use crate::{
+    id::{as_text, export_text, hex, no_ids},
+    limits::{LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX},
+};
+
+/// Why a text doesn't fit its rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadText(pub &'static str);
+
+impl fmt::Display for BadText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for BadText {}
+
+macro_rules! texts {
+    ($( $(#[$m:meta])* $name:ident $check:ident $typescript:literal $pattern:literal; )*) => { $(
+        $(#[$m])*
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+        impl $name {
+            pub fn new(text: impl Into<String>) -> Result<Self, BadText> {
+                let text = text.into();
+                $check(&text).map(|()| Self(text))
+            }
+            pub fn as_str(&self) -> &str { &self.0 }
+            pub fn into_string(self) -> String { self.0 }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) }
+        }
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&self.0, f) }
+        }
+        impl FromStr for $name {
+            type Err = BadText;
+            fn from_str(text: &str) -> Result<Self, BadText> { Self::new(text) }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                Self::new(String::deserialize(from)?).map_err(D::Error::custom)
+            }
+        }
+        export_text!($name, stringify!($name), $typescript, $pattern);
+        no_ids!($name);
+    )* };
+}
+
+texts! {
+    /// A name, title or label: one line without control or invisible characters.
+    Line line "string" "^[^\\x00-\\x1f\\x7f]*$";
+    /// A prompt, a message, a file's text.
+    Text text "string" "";
+    /// Where something is on the machine Deckhand runs on. Never what a sandbox calls it: that is a
+    /// `GuestPath`, and neither becomes the other without a mount that says how.
+    HostPath absolute "string" "^/[^\\x00]*$";
+    /// Where something is inside a sandbox.
+    GuestPath absolute "string" "^/[^\\x00]*$";
+    /// A file or folder as a client names it: a whole path, one from the home folder (`~/notes`), one from
+    /// the session's folder (`src/main.rs`), or a handle a browser was given (`@<32 digits>/src/main.rs`).
+    /// `kind` tells them apart, so that a handle is never taken for a relative path.
+    FileArg file_arg "string" "^[^\\x00]+$";
+    /// An account of a harness, by the name the user gave it. Never its folder or e-mail address.
+    AccountName line "string" "^[^\\x00-\\x1f\\x7f]*$";
+    /// Which harness: `pi`, `claude`, `codex`, `antigravity`, `copilot`, or another one that speaks ACP.
+    HarnessId harness r#""pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {})"# "^[a-z][a-z0-9-]{0,31}$";
+}
+
+fn harness(text: &str) -> Result<(), BadText> {
+    let plain = text.len() <= 32 && text.starts_with(|c: char| c.is_ascii_lowercase());
+    let plain = plain && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if plain { Ok(()) } else { Err(BadText("a harness is a short lower-case word, like pi or claude")) }
+}
+
+fn line(text: &str) -> Result<(), BadText> {
+    if text.chars().any(unseen) {
+        return Err(BadText("one line, without control or invisible characters"));
+    }
+    if text.chars().count() > LINE_CHARS_MAX { Err(BadText("longer than a line may be (512 characters)")) } else { Ok(()) }
+}
+
+fn text(text: &str) -> Result<(), BadText> {
+    if text.len() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
+}
+
+fn some_path(text: &str) -> Result<(), BadText> {
+    if text.is_empty() || text.contains('\0') || text.len() > PATH_BYTES_MAX {
+        return Err(BadText("not a path: empty, too long, or with a zero byte"));
+    }
+    Ok(())
+}
+
+fn absolute(text: &str) -> Result<(), BadText> {
+    some_path(text)?;
+    if text.starts_with('/') { Ok(()) } else { Err(BadText("a whole path, starting with /")) }
+}
+
+fn file_arg(text: &str) -> Result<(), BadText> {
+    some_path(text)?;
+    if text.starts_with('@') && handle(text).is_none() {
+        return Err(BadText("not a handle: @, 32 digits 0-9 a-f, and a path inside it"));
+    }
+    Ok(())
+}
+
+/// Control characters, line ends, and those that change how others are read without being seen.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+impl Line {
+    /// What another program or machine calls something, made to fit: unseen characters go, white space is
+    /// one space, and a long one is cut with an ellipsis.
+    pub fn cleaned(text: &str) -> Self {
+        let spaced: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
+        let mut words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some((cut, _)) = words.char_indices().nth(LINE_CHARS_MAX) {
+            let (before, _) = words[..cut].char_indices().next_back().expect("the limit isn't 0");
+            words.truncate(before);
+            words.push('…');
+        }
+        Self(words)
+    }
+}
+
+/// What a `FileArg` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind<'a> {
+    Whole(&'a str),
+    /// From the home folder, without `~/`.
+    Home(&'a str),
+    /// From the caller's session's folder.
+    Relative(&'a str),
+    /// In a checkout the core showed that browser, and a path in it.
+    Handle {
+        checkout: [u8; 16],
+        inside: &'a str,
+    },
+}
+
+fn handle(text: &str) -> Option<FileKind<'_>> {
+    let (checkout, inside) = match text.strip_prefix('@')?.split_once('/') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (&text[1..], ""),
+    };
+    Some(FileKind::Handle { checkout: hex(checkout)?, inside })
+}
+
+impl FileArg {
+    pub fn kind(&self) -> FileKind<'_> {
+        let text = self.as_str();
+        match text.strip_prefix('~') {
+            Some("") => FileKind::Home(""),
+            Some(rest) if rest.starts_with('/') => FileKind::Home(&rest[1..]),
+            _ if text.starts_with('/') => FileKind::Whole(text),
+            _ => handle(text).unwrap_or(FileKind::Relative(text)),
+        }
+    }
+}
+
+impl From<HostPath> for FileArg {
+    fn from(path: HostPath) -> Self {
+        Self(path.0)
+    }
+}
+
+/// A SHA-256, in lower-case digits.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Sha256(pub [u8; 32]);
+
+impl fmt::Display for Sha256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+impl fmt::Debug for Sha256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+impl FromStr for Sha256 {
+    type Err = BadText;
+    fn from_str(text: &str) -> Result<Self, BadText> {
+        hex(text).map(Self).ok_or(BadText("a SHA-256 is 64 digits 0-9 a-f"))
+    }
+}
+as_text!(Sha256, "^[0-9a-f]{64}$");
+
+/// A token or key. It travels, and is never printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self(secret.into())
+    }
+    /// The secret itself: to compare in constant time, or to hash. Never to print.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<secret>")
+    }
+}
+no_ids!(Secret);
+
+/// A moment, in milliseconds since 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct Wall(pub i64);
+no_ids!(Wall);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn a_line_is_one_line() {
+        assert!(Line::new("a".repeat(LINE_CHARS_MAX)).is_ok() && Line::new("ä".repeat(LINE_CHARS_MAX)).is_ok());
+        assert!(Line::new("a".repeat(LINE_CHARS_MAX + 1)).is_err());
+        for bad in ["a\nb", "a\tb", "a\u{202e}b", "a\u{200b}", "\u{1b}[0m", "a\u{2028}b"] {
+            assert!(Line::new(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(Line::cleaned("  Fix\n\tthe\u{202e}  build \u{1b}[0m").as_str(), "Fix the build [0m");
+    }
+
+    #[test]
+    fn a_text_ends_where_its_limit_is() {
+        assert!(Text::new("a".repeat(TEXT_BYTES_MAX)).is_ok());
+        assert!(Text::new("a".repeat(TEXT_BYTES_MAX + 1)).is_err());
+    }
+
+    #[test]
+    fn a_handle_is_never_a_relative_path() {
+        let digits = "0123456789abcdef0123456789abcdef";
+        let whole = format!("@{digits}/src/a b.rs");
+        assert!(matches!(FileArg::new(&whole).unwrap().kind(), FileKind::Handle { inside: "src/a b.rs", .. }));
+        assert!(matches!(FileArg::new(format!("@{digits}")).unwrap().kind(), FileKind::Handle { inside: "", .. }));
+        for bad in ["@", "@x/y", "@0123/src", &format!("@{digits}/"), &format!("@{}/a", digits.to_uppercase()), "", "a\0b"] {
+            assert!(FileArg::new(*Box::new(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(FileArg::new("~/notes").unwrap().kind(), FileKind::Home("notes"));
+        assert_eq!(FileArg::new("~").unwrap().kind(), FileKind::Home(""));
+        assert_eq!(FileArg::new("~other/notes").unwrap().kind(), FileKind::Relative("~other/notes"));
+        assert_eq!(FileArg::new("/etc").unwrap().kind(), FileKind::Whole("/etc"));
+        assert_eq!(FileArg::new("src").unwrap().kind(), FileKind::Relative("src"));
+        assert!(HostPath::new("src").is_err() && HostPath::new("/").is_ok());
+    }
+
+    #[test]
+    fn a_secret_is_not_printed() {
+        assert_eq!(format!("{:?}", Some(Secret::new("hunter2"))), "Some(<secret>)");
+    }
+
+    proptest! {
+        #[test]
+        fn a_cleaned_line_is_a_line(text in any::<String>(), long in 0usize..700) {
+            let line = Line::cleaned(&format!("{text}{}", "x".repeat(long)));
+            prop_assert!(Line::new(line.as_str()).is_ok());
+            prop_assert_eq!(Line::cleaned(line.as_str()), line);
+        }
+    }
+}

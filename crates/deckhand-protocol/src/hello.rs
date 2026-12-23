@@ -1,0 +1,200 @@
+//! The first message of a link, for every kind of client, and its answer. Until it is accepted a link has no
+//! caller, and nothing can be asked.
+//!
+//! What a client says of itself decides which proof is looked at, never what it may do: a window proves its
+//! token and its signature, a browser its cookie and key, a machine the key its connection was made with.
+//! A kind that isn't here is refused, a sandbox's included.
+
+use crate::{
+    agent::Integration,
+    caller::Caller,
+    command::CommandName,
+    error::{ErrorCode, Refusal},
+    id::{HasIds, MachineId, SeeId},
+    json::{self, BadJson},
+    limits::{HELLO_BYTES_MAX, HELLO_JSON},
+    macros::{args, choice, union, wire},
+    text::{Line, Secret, Sha256},
+    version::{PROTOCOL, Protocol, Skew},
+    view::ViewRev,
+};
+
+args! {
+    /// `version`: of the client's own program; a development build has none.
+    pub struct Hello { protocol: Protocol, client: Client ; version: Line, resume: Resume }
+
+    /// Deckhand's window on this machine.
+    pub struct WindowHello { token: Secret }
+    /// A paired browser. Its cookie was seen before the link was made; this is the other half.
+    pub struct BrowserHello { key: Secret }
+    /// The Deckhand of another machine, through the edge, which has checked its key.
+    pub struct MachineHello { machine: MachineId, name: Line }
+    /// The CLI and scripts, for whoever the token was made for: an agent, a job, or the user's own scripts.
+    pub struct ProgramHello { token: Secret }
+    /// Deckhand's part inside an agent.
+    pub struct IntegrationHello { token: Secret, integration: Integration }
+    /// A plugin's worker, over the pipe its host gave it.
+    pub struct PluginHello { token: Secret, package: Sha256 }
+    /// The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
+    pub struct AppHello { token: Secret }
+
+    /// A link that was lost, taken up again. `run`: the client's part of its request ids. `received`: the
+    /// serial of the last answer it has.
+    pub struct Resume { run: String, received: u64 }
+}
+
+union! {
+    "kind"
+    pub enum Client {
+        Window(WindowHello) = "window",
+        Browser(BrowserHello) = "browser",
+        Machine(MachineHello) = "machine",
+        Program(ProgramHello) = "program",
+        Integration(IntegrationHello) = "integration",
+        Plugin(PluginHello) = "plugin",
+        App(AppHello) = "app",
+    }
+}
+
+wire! {
+    /// The core knows who this is. `answers_from`: a resumed link gets again what came after that serial.
+    pub struct Welcome { protocol: u16, core: CoreInfo, caller: Caller, commands: Vec<CommandName> ; answers_from: u64, abilities: Vec<CoreAbility> }
+    /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.
+    pub struct CoreInfo { machine: MachineId, name: Line, epoch: u64, os: Line, arch: Line, managed: bool ; version: Line, runs_without_login: bool }
+    /// Why not. The link closes after it.
+    pub struct Refused { protocol: Protocol, refusal: Refusal }
+}
+choice! {
+    /// What this core can do that another build of the same protocol can't. None yet.
+    pub enum CoreAbility { None }
+}
+
+/// How the first message is read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FirstMessage {
+    /// Whoever it is speaks a protocol both know.
+    Hello { protocol: u16, hello: Box<Hello> },
+    /// The answer to give before the link is closed.
+    Refuse(Refused),
+}
+
+/// All that stays the same in every version of the hello, so that two versions can always tell each other
+/// apart. v1's had none.
+#[derive(serde::Deserialize)]
+struct AnyHello {
+    r#type: String,
+    protocol: Option<AnyProtocol>,
+}
+#[derive(serde::Deserialize)]
+struct AnyProtocol {
+    speaks: u16,
+    accepts: u16,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
+enum Tagged<T> {
+    #[serde(rename = "hello")]
+    Hello(T),
+}
+
+/// Reads a link's first message. Versions are compared before anything else is looked at.
+pub fn read_hello(bytes: &[u8]) -> FirstMessage {
+    let refuse = |code, message: &str| FirstMessage::Refuse(Refused { protocol: PROTOCOL, refusal: Refusal::new(code, message) });
+    if bytes.len() > HELLO_BYTES_MAX as usize {
+        return refuse(ErrorCode::TooLarge, "The first message is too large.");
+    }
+    let any = match json::read::<AnyHello>(bytes, HELLO_JSON) {
+        Ok(any) if any.r#type == "hello" => any,
+        Ok(_) => return refuse(ErrorCode::HelloFirst, "The first message has to be hello."),
+        Err(BadJson(why)) => return refuse(ErrorCode::HelloFirst, &format!("The first message has to be hello: {why}.")),
+    };
+    let theirs = any.protocol.map_or(Protocol { speaks: 1, accepts: 1 }, |AnyProtocol { speaks, accepts }| Protocol { speaks, accepts });
+    let protocol = match PROTOCOL.agree(theirs) {
+        Ok(protocol) => protocol,
+        Err(Skew::TheyAreOlder) => return refuse(ErrorCode::ClientOutdated, "This client is older than Deckhand."),
+        Err(Skew::TheyAreNewer) => return refuse(ErrorCode::CoreOutdated, "This client is newer than Deckhand."),
+    };
+    match serde_json::from_slice(bytes) {
+        Ok(Tagged::Hello(hello)) => FirstMessage::Hello { protocol, hello: Box::new(hello) },
+        // (what is wrong with it, but nothing of what was in it: there is a token in it)
+        Err(_) => refuse(ErrorCode::BadMessage, "The hello isn't one that Deckhand knows: its kind of client or one of its fields."),
+    }
+}
+
+/// The hello as it is sent.
+pub fn write_hello(hello: &Hello) -> Vec<u8> {
+    serde_json::to_vec(&Tagged::Hello(hello)).expect("a hello is JSON")
+}
+
+/// Whether a link that was taken up again can go on, or has to begin with everything anew.
+pub fn same_run(before: ViewRev, now: &CoreInfo) -> bool {
+    before.epoch == now.epoch
+}
+
+impl HasIds for FirstMessage {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        if let Self::Hello { hello, .. } = self {
+            hello.each_id(see);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample::{Sample, Source};
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    fn first(value: Value) -> FirstMessage {
+        read_hello(&serde_json::to_vec(&value).unwrap())
+    }
+    fn refusal(value: Value) -> ErrorCode {
+        match first(value) {
+            FirstMessage::Refuse(refused) => refused.refusal.code(),
+            other => panic!("{other:?}"),
+        }
+    }
+    fn hello(protocol: Value, client: Value) -> Value {
+        json!({ "type": "hello", "protocol": protocol, "client": client })
+    }
+
+    proptest! {
+        #[test]
+        fn every_kind_of_client_can_say_hello(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
+            let hello = Hello { protocol: PROTOCOL, ..Sample::sample(&mut Source::new(bytes)) };
+            prop_assert_eq!(read_hello(&write_hello(&hello)), FirstMessage::Hello { protocol: PROTOCOL.speaks, hello: Box::new(hello) });
+        }
+        #[test]
+        fn no_bytes_make_it_panic(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
+            prop_assert!(matches!(read_hello(&bytes), FirstMessage::Refuse(_)));
+        }
+    }
+
+    #[test]
+    fn another_version_is_told_which_side_is_old() {
+        assert_eq!(refusal(json!({ "id": "1", "v": 1, "type": "hello", "token": "t" })), ErrorCode::ClientOutdated, "v1's");
+        assert_eq!(refusal(hello(json!({ "speaks": 9, "accepts": 9, "new": true }), json!({ "kind": "unheard of" }))), ErrorCode::CoreOutdated);
+        assert!(matches!(first(hello(json!({ "speaks": 9, "accepts": 2 }), json!({ "kind": "app", "token": "t" }))), FirstMessage::Hello { protocol: 2, .. }));
+    }
+
+    #[test]
+    fn only_a_known_client_gets_in() {
+        let ours = || json!({ "speaks": 2, "accepts": 2 });
+        for kind in ["sandboxed", "core", "user", "", "Window"] {
+            assert_eq!(refusal(hello(ours(), json!({ "kind": kind, "token": "t" }))), ErrorCode::BadMessage, "{kind}");
+        }
+        assert_eq!(refusal(hello(ours(), json!({ "kind": "window" }))), ErrorCode::BadMessage, "without its token");
+        assert_eq!(refusal(hello(ours(), json!({ "kind": "program", "token": "t", "caller": "user" }))), ErrorCode::BadMessage, "it can't say who it is");
+        assert_eq!(refusal(json!({ "type": "command" })), ErrorCode::HelloFirst);
+        assert_eq!(refusal(json!([])), ErrorCode::HelloFirst);
+        assert_eq!(refusal(hello(ours(), json!({ "kind": "app", "token": "t".repeat(HELLO_BYTES_MAX as usize) }))), ErrorCode::TooLarge);
+    }
+
+    #[test]
+    fn a_refusal_never_repeats_the_token() {
+        let FirstMessage::Refuse(refused) = first(hello(json!({ "speaks": 2, "accepts": 2 }), json!({ "kind": "app", "token": ["hunter2"] }))) else { panic!() };
+        assert!(!serde_json::to_string(&refused).unwrap().contains("hunter2"));
+    }
+}

@@ -1,0 +1,673 @@
+//! What a client is shown: one stream of views, the same for a window, a browser, another machine and an
+//! agent's chat. A client says which views it wants, gets each whole once (`view.full`), and then what moved
+//! (`view.delta`).
+//!
+//! A view is for the client it is sent to: what that one may not see isn't there, and no field says
+//! otherwise. Tokens, account folders and harness flags are in none of them.
+//! A path is a `FileArg`: for a browser it is a handle, to be sent back as it is.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    agent::{AgentRow, ContextUse, LimitUse, Todo},
+    caller::{Caller, Placement},
+    command::{
+        CommandName, Wire,
+        agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
+        automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
+        desk::{DetailPage, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy},
+        files::{ChangeRow, ChangedFile, DiskState, DockRow, LineEnd, RecipeRow},
+        library::{NativeRow, ProfileRow, ProposalRow, SkillRow, ToolRow},
+    },
+    id::{AgentId, AskId, ConversationId, DeviceId, DocId, DockId, DownloadId, HasIds, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, SeeId, ServiceId, SessionId, SplitId, TabId, no_ids},
+    macros::{args, choice, names, union, wire},
+    plugin::{PluginShown, StoredValue},
+    policy::{AgentRights, Preset},
+    settings::{Setting, TabKind},
+    table::{OutOfStep, Part, Place, Table, whole},
+    text::{AccountName, FileArg, HarnessId, Line, Secret, Text, Wall},
+};
+
+/// Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
+/// A result names the one it needs, and nobody is given the result before they have it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ViewRev {
+    /// Goes up with every start of the core. (It is first, since it counts first.)
+    pub epoch: u64,
+    pub rev: u64,
+}
+no_ids!(ViewRev);
+
+impl ViewRev {
+    /// Whether somebody who has this has seen what a result that needs `needed` speaks of. A core that
+    /// started anew sent everything again, so it counts for every older one.
+    pub fn covers(self, needed: Self) -> bool {
+        self >= needed
+    }
+}
+
+macro_rules! views {
+    ($( #[doc = $about:literal] $field:ident $v:ident $name:tt: $t:ty; )*) => {
+        names! {
+            pub enum ViewName { $( #[doc = $about] $v = $name ),* }
+        }
+        impl ViewName {
+            /// What it shows, in one sentence.
+            pub const fn about(self) -> &'static str {
+                match self { $( Self::$v => $about ),* }
+            }
+        }
+        /// Does the same thing for every view, with its type.
+        pub trait EachView {
+            fn visit<T: Wire>(&mut self, view: ViewName);
+        }
+        pub fn each_view(visitor: &mut impl EachView) {
+            $( visitor.visit::<$t>(ViewName::$v); )*
+        }
+        /// The views a client has. One it didn't ask for, or may not see, is left out.
+        #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+        #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
+        pub struct Views { $(
+            #[doc = $about]
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub $field: Option<$t>,
+        )* }
+        /// What moved in them.
+        #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+        #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
+        pub struct ViewsDelta { $(
+            #[doc = $about]
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub $field: Option<<$t as Part>::Delta>,
+        )* }
+
+        impl Views {
+            /// What turns these into `new`. `None` if nothing moved.
+            ///
+            /// Which views there are is settled when a client subscribes, and `new` has the same ones.
+            pub fn diff(&self, new: &Self) -> Option<ViewsDelta> {
+                let delta = ViewsDelta { $(
+                    $field: match (&self.$field, &new.$field) {
+                        (Some(old), Some(new)) => old.diff(new),
+                        (None, None) => None,
+                        _ => panic!(concat!("the view ", $name, " came or went without a new subscription")),
+                    },
+                )* };
+                (delta != ViewsDelta::default()).then_some(delta)
+            }
+            fn apply(&mut self, delta: ViewsDelta) -> Result<(), OutOfStep> {
+                $( if delta.$field.is_some() && self.$field.is_none() { return Err(OutOfStep) } )*
+                $( if let (Some(view), Some(delta)) = (&mut self.$field, delta.$field) { view.apply(delta)?; } )*
+                Ok(())
+            }
+        }
+        impl HasIds for Views {
+            fn each_id(&mut self, see: SeeId<'_>) { $( self.$field.each_id(see); )* }
+        }
+        impl HasIds for ViewsDelta {
+            fn each_id(&mut self, see: SeeId<'_>) { $( self.$field.each_id(see); )* }
+        }
+        #[cfg(test)]
+        impl crate::sample::Sample for Views {
+            fn sample(from: &mut crate::sample::Source) -> Self {
+                Self { $( $field: crate::sample::Sample::sample(from), )* }
+            }
+        }
+        #[cfg(test)]
+        impl Views {
+            /// Other values for the views these have.
+            fn another(&self, from: &mut crate::sample::Source) -> Self {
+                Self { $( $field: self.$field.as_ref().map(|_| crate::sample::Sample::sample(from)), )* }
+            }
+        }
+    };
+}
+
+views! {
+    // What is on the desk
+    #[doc = "The projects."]
+    projects Projects "projects": Table<ProjectId, ProjectRow>;
+    #[doc = "The open sessions."]
+    sessions Sessions "sessions": Table<SessionId, SessionRow>;
+    #[doc = "Their tabs."]
+    tabs Tabs "tabs": Table<TabId, TabRow>;
+    #[doc = "How each session's tabs are laid out."]
+    panes Panes "panes": Table<SessionId, PaneLayout>;
+    #[doc = "Every agent, in a tab or not."]
+    agents Agents "agents": Table<AgentId, AgentRow>;
+    #[doc = "Conversations that aren't open."]
+    history History "history": Table<ConversationId, ConversationRow>;
+    #[doc = "Open documents. Their text comes with `doc.open`."]
+    docs Docs "docs": Table<DocId, DocRow>;
+    #[doc = "The conversations of agents without a terminal, each by the items' places in it."]
+    chat Chat "chat": Table<AgentId, Table<Place, ChatItem>>;
+    #[doc = "What can be started, and with which account and model it would be."]
+    start Start "start": StartView;
+
+    // What waits for the user
+    #[doc = "What the user is asked."]
+    confirmations Confirmations "confirmations": Table<AskId, AskRow>;
+    #[doc = "What needs the user, in the order to look at it."]
+    attention Attention "attention": AttentionView;
+    #[doc = "The bell."]
+    notifications Notifications "notifications": NotificationsView;
+
+    // The parts of Deckhand
+    #[doc = "The machines, the Dry Docks and the folders opened last."]
+    workspaces Workspaces "workspaces": WorkspacesView;
+    #[doc = "The checkout this client looks at: its files, changes and what was searched."]
+    files Files "files": FilesView;
+    #[doc = "The jobs."]
+    jobs Jobs "jobs": JobsView;
+    #[doc = "The services."]
+    services Services "services": Table<ServiceId, ServiceRow>;
+    #[doc = "The plugins, with what each shows and stores. No agent gets this."]
+    plugins Plugins "plugins": Table<PluginId, PluginView>;
+    #[doc = "Atlas, and the changes that agents propose."]
+    atlas Atlas "atlas": AtlasView;
+    #[doc = "Skills, subagents and what harnesses keep themselves. No plugin gets this."]
+    library Library "library": LibraryView;
+    #[doc = "The harnesses and the tools their agents have."]
+    tools Tools "tools": ToolsView;
+    #[doc = "What the accounts used, and how much is left."]
+    usage Usage "usage": UsageView;
+    #[doc = "The settings."]
+    settings Settings "settings": SettingsView;
+    #[doc = "How Deckhand itself is."]
+    status Status "status": StatusView;
+
+    // This client's own
+    #[doc = "What this client has selected."]
+    desk Desk "desk": DeskView;
+    #[doc = "How this client's window is arranged."]
+    navigation Navigation "navigation": NavigationView;
+    #[doc = "Who this client is to the core."]
+    client Client "client": ClientView;
+    #[doc = "What this client may do now."]
+    actions Actions "actions": ActionsView;
+}
+
+/// What another machine is sent of this one, by the one selector `mirror`.
+pub const MIRROR: &[ViewName] = &[
+    ViewName::Projects,
+    ViewName::Sessions,
+    ViewName::Tabs,
+    ViewName::Panes,
+    ViewName::Agents,
+    ViewName::History,
+    ViewName::Start,
+    ViewName::Confirmations,
+    ViewName::Notifications,
+    ViewName::Jobs,
+    ViewName::Services,
+    ViewName::Plugins,
+];
+
+impl ViewName {
+    /// Whether a plugin may see it, if it may read what the desk shows at all. Not what other plugins store,
+    /// nor questions to the user, nor what is said in a conversation, nor the texts agents are instructed by.
+    pub fn is_for_plugins(self) -> bool {
+        match self {
+            Self::Projects | Self::Sessions | Self::Tabs | Self::Panes | Self::Agents | Self::History | Self::Docs | Self::Start => true,
+            Self::Attention | Self::Notifications | Self::Workspaces | Self::Files | Self::Jobs | Self::Services | Self::Atlas | Self::Tools => true,
+            Self::Usage | Self::Settings | Self::Status | Self::Desk | Self::Navigation | Self::Client | Self::Actions => true,
+            Self::Chat | Self::Confirmations | Self::Plugins | Self::Library => false,
+        }
+    }
+}
+
+args! {
+    pub struct OneView { view: ViewName }
+    pub struct TheMirror {}
+}
+union! {
+    "kind"
+    /// What a client subscribes to.
+    pub enum Selector {
+        View(OneView) = "view",
+        /// Everything one machine shows another: `MIRROR`.
+        Mirror(TheMirror) = "mirror",
+    }
+}
+
+wire! {
+    /// Everything that was asked for, whole. It takes the place of all the client had.
+    pub struct ViewFull { at: ViewRev, views: Views }
+    /// What moved since `after`, which is the last revision sent on this link.
+    pub struct ViewDelta { after: u64, at: ViewRev, moved: ViewsDelta }
+}
+
+/// A client's copy of the views, kept up to date from what the core sends.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Replica {
+    at: Option<ViewRev>,
+    views: Views,
+}
+
+impl Replica {
+    pub fn views(&self) -> &Views {
+        &self.views
+    }
+    /// Whether a result that needs `needed` may be shown now.
+    pub fn covers(&self, needed: ViewRev) -> bool {
+        self.at.is_some_and(|at| at.covers(needed))
+    }
+    pub fn full(&mut self, full: ViewFull) {
+        *self = Self { at: Some(full.at), views: full.views };
+    }
+    /// After an error it holds nothing, and covers nothing, until the next `view.full`: half a change is
+    /// never shown.
+    pub fn delta(&mut self, delta: ViewDelta) -> Result<(), OutOfStep> {
+        let next = self.at.is_some_and(|at| at.epoch == delta.at.epoch && at.rev == delta.after && delta.at.rev > at.rev);
+        let taken = if next { self.views.apply(delta.moved) } else { Err(OutOfStep) };
+        match taken {
+            Ok(()) => self.at = Some(delta.at),
+            Err(OutOfStep) => *self = Self::default(),
+        }
+        taken
+    }
+}
+
+whole! {
+    ProjectRow, SessionRow, TabRow, PaneLayout, AgentRow, ConversationRow, DocRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FilesView,
+    JobsView, ServiceRow, PluginRow, PluginShown, StoredValue, AtlasView, LibraryView, ToolsView, UsageView, SettingsView, StatusView, DeskView, NavigationView, ClientView, ActionsView,
+}
+
+choice! {
+    /// The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.
+    pub enum Mark {
+        /// Waits for the user's yes, or at a question of its own.
+        Waiting,
+        Error,
+        /// It finished, and the user hasn't looked.
+        Unseen,
+        /// It ended its turn with a question.
+        Question,
+        Working,
+        Exited,
+        Quiet,
+    }
+    /// What a shell is at. One function in the core decides it.
+    pub enum ShellState {
+        Starting,
+        /// Only on evidence.
+        AtPrompt,
+        Running,
+        Unknown,
+        Exited,
+    }
+}
+
+wire! {
+    pub struct ProjectRow {
+        project: ProjectId, name: Line, folder: FileArg, mark: Mark, missing: bool, temporary: bool, pinned: bool, hidden: bool
+        ; parent: ProjectId, group: Line, branch: Line, used: Wall, created: Wall, dock: DockId, linked: Vec<ProjectId>
+    }
+    /// Without a project: a chat.
+    pub struct SessionRow {
+        session: SessionId, title: Line, mark: Mark, placement: Placement, pinned: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
+        ; project: ProjectId, active: TabId, conversation: ConversationId, folder: FileArg, used: Wall
+    }
+    pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: bool, hidden: bool ; project: ProjectId, folder: FileArg, account: AccountName, model: Line }
+    pub struct TabRow { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: bool, shows: TabShows ; opened_by: AgentId, report: TabReport }
+    /// What the program in a tab said of itself, by OSC 7501.
+    pub struct TabReport { by: Line, at: Wall ; message: Line, per_cent: u8 }
+
+    pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit_code: i32 }
+    pub struct AgentTab { agent: AgentId ; held: Vec<HeldText>, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
+    pub struct DocTab { view: DocView, path: FileArg ; doc: DocId }
+    pub struct ChangesTab { root: FileArg }
+    pub struct BrowserTab {
+        url: String, loading: bool, private_page: bool, per_cent_zoom: u16
+        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, taken_over: bool, asks: Line, blocked_popup: String
+    }
+    pub struct DownloadRow { download: DownloadId, name: Line, received: u64, done: bool ; total: u64, failed: Line, asks_first: bool }
+    pub struct AppTab { state: AppState, argv: Vec<String> ; message: Line, inspected: bool, exit_code: i32 }
+    pub struct HeldText { text: Text, at: Wall ; from: AgentId }
+    pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
+    /// A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
+    pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
+}
+choice! {
+    pub enum DocView { Editor, Page, Image, Diff }
+    pub enum AppState { Starting, Running, NotResponding, Exited, FailedToStart }
+    pub enum BannerKind { Reload, Restart, Update, Quota, SignedOut }
+}
+union! {
+    "kind"
+    /// What is in a tab.
+    pub enum TabShows {
+        Shell(ShellTab) = "shell",
+        Agent(AgentTab) = "agent",
+        Doc(DocTab) = "doc",
+        Changes(ChangesTab) = "changes",
+        Browser(BrowserTab) = "browser",
+        App(AppTab) = "app",
+    }
+}
+
+impl TabShows {
+    /// Its kind, as the settings name it.
+    pub fn kind(&self) -> TabKind {
+        match self {
+            Self::Shell(_) => TabKind::Shell,
+            Self::Agent(_) => TabKind::Agent,
+            Self::Doc(doc) => match doc.view {
+                DocView::Editor => TabKind::Editor,
+                DocView::Page => TabKind::Markdown,
+                DocView::Image => TabKind::Image,
+                DocView::Diff => TabKind::Diff,
+            },
+            Self::Changes(_) => TabKind::Changes,
+            Self::Browser(_) => TabKind::Browser,
+            Self::App(_) => TabKind::App,
+        }
+    }
+}
+
+wire! {
+    pub struct PaneLayout { root: PaneNode, focused: PaneId ; zoomed: PaneId }
+    pub struct PaneLeaf { pane: PaneId, tabs: Vec<TabId> ; active: TabId }
+    /// `per_mille`: the first one's share.
+    pub struct PaneSplitNode { split: SplitId, side_by_side: bool, per_mille: u16, first: Box<PaneNode>, second: Box<PaneNode> }
+}
+union! {
+    "kind"
+    pub enum PaneNode {
+        Pane(PaneLeaf) = "pane",
+        Split(PaneSplitNode) = "split",
+    }
+}
+
+wire! {
+    /// It has unsaved text exactly when `rev` isn't `saved_rev`.
+    pub struct DocRow { doc: DocId, path: FileArg, rev: u64, saved_rev: u64, disk: DiskState, line_end: LineEnd, readonly: bool ; language: Line, recovered: Line }
+
+    pub struct ChatItem { at: Wall, said: ChatSaid }
+    pub struct ChatText { text: String ; unfinished: bool }
+    pub struct ChatTool { name: Line, title: Line, running: bool ; failed: bool, input: String, output: String }
+    pub struct ChatPlan { todos: Vec<Todo> }
+}
+union! {
+    "kind"
+    pub enum ChatSaid {
+        User(ChatText) = "user",
+        Agent(ChatText) = "agent",
+        Thinking(ChatText) = "thinking",
+        Tool(ChatTool) = "tool",
+        Plan(ChatPlan) = "plan",
+        /// From Deckhand: a compaction, another model, why it stopped.
+        Note(ChatText) = "note",
+    }
+}
+
+// ---- what can be started
+wire! {
+    pub struct StartView { everywhere: Vec<StartRow>, projects: Vec<ProjectStart> ; machines: Vec<MachineStart> }
+    /// Where a project chose otherwise.
+    pub struct ProjectStart { project: ProjectId, rows: Vec<StartRow> }
+    pub struct MachineStart { machine: MachineId, rows: Vec<StartRow> }
+    /// `needs`: what is missing before it can start.
+    pub struct StartRow { harness: HarnessId, name: Line, ready: bool ; account: AccountName, accounts: Vec<AccountName>, model: Line, needs: Line, skips_permissions: bool }
+}
+
+// ---- what waits for the user
+wire! {
+    pub struct AskRow { ask: AskId, by: Caller, at: Wall, asked: Asked ; until: Wall, project: ProjectId, session: SessionId, tab: TabId }
+    /// Whoever has the token may accept. It is there only for a client that may.
+    pub struct AskedToConfirm { command: CommandName, summary: Text ; token: Secret, detail: Text }
+    pub struct AskedByAgent { question: Text, options: Vec<AskOption>, several: bool, free_text: bool }
+    /// It stands in the agent's own terminal, and is answered there.
+    pub struct AskedInTerminal { question: Line }
+    pub struct AskedByPlugin { plugin: PluginId, question: Line ; placeholder: Line, items: Vec<Line> }
+
+    pub struct AttentionView { rows: Vec<AttentionRow>, proposals: u32, mail: u32 }
+    pub struct AttentionRow { mark: Mark, title: Line, at: Wall ; ask: AskId, session: SessionId, tab: TabId, job: JobId, service: ServiceId }
+    pub struct NotificationsView { unread: u64, rows: Vec<NoticeRow> }
+    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; summary: Line, session: SessionId, tab: TabId, job: JobId, service: ServiceId, plugin: PluginId }
+}
+union! {
+    "kind"
+    pub enum Asked {
+        /// May it? `confirm.accept` or `confirm.cancel`.
+        Confirm(AskedToConfirm) = "confirm",
+        /// An agent's `ask_user`: `ask.answer`.
+        Question(AskedByAgent) = "question",
+        Terminal(AskedInTerminal) = "terminal",
+        /// `plugin.prompt_reply`.
+        Plugin(AskedByPlugin) = "plugin",
+    }
+}
+
+// ---- the parts of Deckhand
+wire! {
+    /// `order`: how the projects are sorted, those of every machine.
+    pub struct WorkspacesView { here: MachineRow, machines: Vec<MachineRow>, order: Vec<ProjectId>, recent: Vec<FileArg>, docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
+    /// Of another machine's words only what was cleaned.
+    pub struct MachineRow {
+        machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
+        ; version: Line, problem: Line, doing: Line, can_update: bool, starts_at_login: bool, seen: Wall
+    }
+    pub struct FilesView {
+        root: FileArg, checkouts: Vec<CheckoutRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool
+        ; default_branch: Line, selected: ChangedFile, diff: DiffView, search: SearchView
+    }
+    pub struct CheckoutRow { path: FileArg, main: bool, dirty: bool ; branch: Line, ahead: u64, behind: u64 }
+    /// `note`: why it isn't all of it.
+    pub struct DiffView { text: String, loading: bool ; note: Line }
+    pub struct SearchView { text: Line, loading: bool, hits: Vec<SearchHit>, more: u64 }
+    pub struct SearchHit { path: String, line: u32, text: String }
+
+    pub struct JobsView { jobs: Vec<JobRow>, paused: bool, unread: u64, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
+    pub struct AtlasView { name: Line, open: bool, mark: Mark, proposals: Vec<ProposalRow>, memory_indexing: bool ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, warning: Line }
+    pub struct LibraryView { skills: Vec<SkillRow>, subagents: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
+    pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow> ; project: ProjectId }
+
+    pub struct UsageView { rows: Vec<UsageRow>, refreshing: bool }
+    pub struct UsageRow { harness: HarnessId, at: Wall ; account: AccountName, plan: Line, limits: Vec<UsageLimit>, today: UsageSum, week: UsageSum, month: UsageSum, context: ContextUse, problem: Line }
+    pub struct UsageLimit { name: Line, used: LimitUse }
+    pub struct UsageSum { tokens: u64, turns: u64, usd: f64 }
+
+    pub struct SettingsView { settings: Vec<Setting>, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool ; job_pi: FileArg }
+    pub struct PolicyView { preset: Preset, roles: Vec<AgentRights>, projects: Vec<ProjectPolicy> }
+    /// Where a project chose otherwise.
+    pub struct ProjectPolicy { project: ProjectId, preset: Preset, roles: Vec<AgentRights> }
+    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool ; signed_in: bool, problem: Line }
+    /// `pairing`: until when a code is good. Never the code.
+    pub struct WebView { on: bool, listening: bool, address: Line, browsers: Vec<BrowserRow> ; pairing: Wall, problem: Line }
+    pub struct BrowserRow { device: DeviceId, name: Line, paired: Wall ; seen: Wall, this_one: bool }
+
+    /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
+    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView ; not_saved: Line, shell_env_problem: Line }
+    pub struct UpdateView { state: UpdateState ; version: Line, notes: Text, per_cent: u8, problem: Line, checked: Wall }
+}
+choice! {
+    pub enum MachineState { Here, Connecting, Online, Stale, Reconnecting, Offline, NeedsLogin, NeedsUpdate, NotInstalled, Refused, Unsupported, Updating }
+    pub enum HolderState { Connected, Connecting, Lost, FromAnotherBuild }
+    pub enum UpdateState { UpToDate, Available, Downloading, Ready, Installing, Failed }
+}
+
+// ---- one client's own
+wire! {
+    pub struct DeskView { home_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
+    pub struct NavigationView {
+        left_open: bool, right_open: bool, left_width: u32, right_width: u32, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>
+        ; focus: Line, filter: SidebarFilter, panels: Vec<Line>, collapsed_panels: Vec<Line>, expanded: Vec<FileArg>, page: DetailPage, plugin: PluginId, service: ServiceId
+    }
+    pub struct SidebarFilter { text: Line, running: bool, waiting: bool, pinned: bool, show_hidden: bool }
+    pub struct ClientView { caller: Caller }
+    pub struct ActionsView { can: Vec<CommandName> }
+}
+
+/// A plugin as clients are shown it. Of its data only the keys that changed are sent.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+pub struct PluginView {
+    pub about: PluginRow,
+    /// Outside its own panel.
+    pub shown: PluginShown,
+    /// What it stored.
+    pub data: Table<String, StoredValue>,
+}
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
+pub struct PluginViewDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<PluginRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<PluginShown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<<Table<String, StoredValue> as Part>::Delta>,
+}
+
+impl Part for PluginView {
+    type Delta = PluginViewDelta;
+    fn diff(&self, new: &Self) -> Option<PluginViewDelta> {
+        let delta = PluginViewDelta { about: self.about.diff(&new.about), shown: self.shown.diff(&new.shown), data: self.data.diff(&new.data) };
+        (delta.about.is_some() || delta.shown.is_some() || delta.data.is_some()).then_some(delta)
+    }
+    fn apply(&mut self, delta: PluginViewDelta) -> Result<(), OutOfStep> {
+        delta.about.map_or(Ok(()), |about| self.about.apply(about))?;
+        delta.shown.map_or(Ok(()), |shown| self.shown.apply(shown))?;
+        delta.data.map_or(Ok(()), |data| self.data.apply(data))
+    }
+    fn whole(&self) -> PluginViewDelta {
+        PluginViewDelta { about: Some(self.about.whole()), shown: Some(self.shown.whole()), data: Some(self.data.whole()) }
+    }
+    fn begin(delta: PluginViewDelta) -> Result<Self, OutOfStep> {
+        let PluginViewDelta { about: Some(about), shown: Some(shown), data: Some(data) } = delta else { return Err(OutOfStep) };
+        Ok(Self { about, shown, data: Part::begin(data)? })
+    }
+}
+impl HasIds for PluginView {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        self.about.each_id(see);
+        self.shown.each_id(see);
+    }
+}
+impl HasIds for PluginViewDelta {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        self.about.each_id(see);
+        self.shown.each_id(see);
+    }
+}
+#[cfg(test)]
+impl crate::sample::Sample for PluginView {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        Self { about: crate::sample::Sample::sample(from), shown: crate::sample::Sample::sample(from), data: crate::sample::Sample::sample(from) }
+    }
+}
+#[cfg(test)]
+impl crate::sample::Sample for ViewsDelta {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        let views = Views::sample(from);
+        let next = views.another(from);
+        views.diff(&next).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample::{Sample, Source};
+    use proptest::prelude::*;
+
+    fn rev(epoch: u64, rev: u64) -> ViewRev {
+        ViewRev { epoch, rev }
+    }
+
+    proptest! {
+        /// What a client builds up from changes, over the wire, is what it would be sent afresh.
+        #[test]
+        fn changes_add_up_to_the_whole(bytes in proptest::collection::vec(any::<u8>(), 0..6000), turns in 1usize..5) {
+            let mut from = Source::new(bytes);
+            let mut core = Views::sample(&mut from);
+            let mut client = Replica::default();
+            client.full(ViewFull { at: rev(1, 1), views: core.clone() });
+            for turn in 1..=turns as u64 {
+                let next = core.another(&mut from);
+                if let Some(moved) = core.diff(&next) {
+                    let sent = serde_json::to_vec(&ViewDelta { after: turn, at: rev(1, turn + 1), moved }).unwrap();
+                    client.delta(serde_json::from_slice(&sent).unwrap()).unwrap();
+                } else {
+                    client.at = Some(rev(1, turn + 1));
+                }
+                core = next;
+                prop_assert_eq!(client.views(), &core);
+                prop_assert!(core.diff(&core.clone()).is_none(), "nothing moved, so nothing is sent");
+            }
+        }
+    }
+
+    fn sessions(titles: &[(u64, &str)]) -> Views {
+        let row = |id: &u64, title: &str| {
+            let mut row = SessionRow::sample(&mut Source::new(vec![]));
+            row.session = SessionId::here(*id);
+            row.title = Line::new(title).unwrap();
+            (row.session, row)
+        };
+        Views { sessions: Some(Table(titles.iter().map(|(id, title)| row(id, title)).collect())), ..Views::default() }
+    }
+
+    #[test]
+    fn only_the_rows_that_moved_are_sent() {
+        let old = sessions(&[(1, "one"), (2, "two"), (3, "three")]);
+        let new = sessions(&[(1, "one"), (2, "zwei"), (4, "four")]);
+        let json = serde_json::to_value(old.diff(&new)).unwrap();
+        let rows = json["sessions"].as_object().unwrap();
+        assert_eq!(rows.keys().collect::<Vec<_>>(), ["ses_2", "ses_3", "ses_4"]);
+        assert!(rows["ses_3"].is_null() && rows["ses_2"]["title"] == "zwei");
+        assert_eq!(json.as_object().unwrap().len(), 1, "and only the views that did");
+    }
+
+    #[test]
+    fn a_gap_is_never_papered_over() {
+        let (one, two) = (sessions(&[(1, "one")]), sessions(&[(1, "eins")]));
+        let step = |after, at| ViewDelta { after, at, moved: one.diff(&two).unwrap() };
+        for wrong in [step(6, rev(2, 7)), step(4, rev(2, 6)), step(5, rev(3, 6)), step(5, rev(2, 5))] {
+            let mut client = Replica::default();
+            client.full(ViewFull { at: rev(2, 5), views: one.clone() });
+            assert_eq!(client.delta(wrong), Err(OutOfStep));
+            assert_eq!(client, Replica::default());
+            assert!(!client.covers(rev(0, 0)));
+        }
+        let mut client = Replica::default();
+        assert_eq!(client.delta(step(0, rev(2, 1))), Err(OutOfStep), "nothing came first");
+        client.full(ViewFull { at: rev(2, 5), views: Views::default() });
+        assert_eq!(client.delta(step(5, rev(2, 6))), Err(OutOfStep), "a view it didn't ask for");
+    }
+
+    #[test]
+    fn a_result_waits_for_its_view() {
+        let mut client = Replica::default();
+        assert!(!client.covers(rev(1, 0)));
+        client.full(ViewFull { at: rev(4, 10), views: Views::default() });
+        assert!(client.covers(rev(4, 10)) && client.covers(rev(4, 3)));
+        assert!(!client.covers(rev(4, 11)) && !client.covers(rev(5, 1)));
+        assert!(client.covers(rev(3, 900)), "a new run of the core has sent everything again");
+    }
+
+    #[test]
+    fn a_plugin_sends_the_keys_that_changed() {
+        let mut from = Source::new(vec![7; 200]);
+        let mut old = PluginView::sample(&mut from);
+        let value = |n: u32| StoredValue::new(n.into()).unwrap();
+        old.data = Table([("a".into(), value(1)), ("b".into(), value(2))].into());
+        let mut new = old.clone();
+        new.data = Table([("a".into(), value(1)), ("c".into(), value(3))].into());
+        assert_eq!(serde_json::to_value(old.diff(&new)).unwrap(), serde_json::json!({ "data": { "b": null, "c": 3 } }));
+        assert!(StoredValue::new(serde_json::Value::Null).is_none(), "null means gone");
+        assert_eq!(PluginView::begin(old.diff(&new).unwrap()), Err(OutOfStep));
+    }
+
+    #[test]
+    fn what_another_machine_shows_is_named_as_its_own() {
+        let there = MachineId([9; 8]);
+        let mut views = sessions(&[(1, "one")]);
+        crate::id::told_by(there, &mut views).unwrap();
+        let (key, row) = views.sessions.as_ref().unwrap().0.first_key_value().unwrap();
+        assert_eq!((key.machine, row.session.machine), (Some(there), Some(there)), "the keys, too");
+    }
+}

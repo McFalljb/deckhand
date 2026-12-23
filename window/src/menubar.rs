@@ -592,9 +592,9 @@ mod tests {
             let press = Keystroke::parse(typed).unwrap();
             assert!(bindings.iter().any(|b| run_id(b.action()) == Some(id) && press.should_match(&b.keystrokes()[0])), "{typed} does not run {id}");
         }
-        // and a key without ⌘ or ⌥ is the terminal's while it has the keyboard
+        // and a key without ⌘ or ⌥ is the terminal's while it has the keyboard (but for ⌃Tab, which `app.rs` takes before that)
         let in_terminal: Vec<_> = bindings.iter().filter(|b| b.predicate().is_some()).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect();
-        assert_eq!(in_terminal, ["f4", "shift-f4", "ctrl--", "ctrl-shift--", "ctrl-_"]);
+        assert_eq!(in_terminal, ["ctrl-tab", "f4", "shift-f4", "ctrl--", "ctrl-shift--", "ctrl-_"]);
         // the user's keys.json: another key, none, and one that does not parse
         let users = |spec: &ActionSpec| match spec.id {
             "palette" => Some("cmd-shift-p".into()),

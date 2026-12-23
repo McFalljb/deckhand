@@ -796,7 +796,10 @@ impl DeckhandApp {
     }
 
     fn start_walk(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
-        let Some(surfaces) = self.surfaces.as_ref().map(|surfaces| surfaces.read(cx)).filter(|surfaces| !surfaces.is_covered()) else { return false };
+        let Some(surfaces) = self.surfaces.as_ref().map(|surfaces| surfaces.read(cx)) else { return false };
+        if surfaces.is_covered() {
+            return true; // (the menu's own shortcut would switch the tab behind the dialog)
+        }
         let (session, tabs) = surfaces.on_screen();
         if self.recent.begin(session, &tabs, surfaces.active_tab(), back) {
             let held = cx.background_executor().timer(HOLD);
@@ -3667,6 +3670,12 @@ mod link_tests {
         desk.press("ctrl-tab");
         desk.tabs(json!([two, three]));
         assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 9})]);
+        // nothing goes on behind a dialog
+        desk.run("palette");
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
+        desk.press("escape");
+        assert!(!desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
         // a prompt comes over it: the walk is over, and the keys are the prompt's
         desk.press("ctrl-tab");
         hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[r#"{"id":3,"token":"t","class":"tab_close","summary":"Close?","command":{"type":"close_tab","tab_id":9}}"#])]);

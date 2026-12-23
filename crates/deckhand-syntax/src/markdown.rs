@@ -154,7 +154,7 @@ fn paint_inline(text: &str, colours: &mut [Token], watch: &Watch) -> Result<(), 
             Some(b'`') => {
                 let ticks = rest.iter().take_while(|b| **b == b'`').count();
                 let end = code(rest, ticks);
-                watch.work(end.unwrap_or(rest.len()))?;
+                watch.work(end.unwrap_or(rest.len().min(PAIR_BYTES)))?;
                 (end.unwrap_or(ticks), end.map(|_| Token::String))
             }
             Some(b'[' | b'!') if last_link.is_some_and(|last| at < last) => {

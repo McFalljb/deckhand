@@ -44,8 +44,6 @@ export class Notices {
     this.text.on("change", (_, cx) => cx.notify());
     // a comment's marker on a page was clicked: `n` counts (`ui` is another object after every change)
     follow((s) => s.ui.comment_ask?.n, (n) => n && cx.spawn((cx) => this.asked(cx)));
-    /** The warning of each tab that was dismissed here. The core has no command for it a panel may send, so it is back after a reload. */
-    this.dismissed = new Map();
   }
 
   /** @param {any} session @param {any} tab the tab in front */
@@ -142,7 +140,7 @@ export class Notices {
 
   warnings(tab) {
     if (!isAgent(tab)) return [];
-    return (tab.harness_warnings ?? NONE).filter((text) => this.dismissed.get(tab.id) !== text).map((text) =>
+    return (tab.harness_warnings ?? NONE).map((text) =>
       line(text, "warning")
         .when(Boolean(tab.update_command), (row) =>
           row.child(
@@ -155,10 +153,8 @@ export class Notices {
         .when(tab.hooks_silent === true, (row) => row.child(act("warning-settings", "Show settings", { type: "set_focus", widget: "settings:claude_status" })))
         .when(tab.kind === "claude", (row) =>
           row.child(
-            Button.new("warning-dismiss").label("Dismiss").size("sm").variant("ghost").on_click((_, cx) => {
-              this.dismissed.set(tab.id, text);
-              cx.notify();
-            }),
+            // (the window sends it as its own: the core remembers it, for this run or for this version)
+            act("warning-dismiss", "Dismiss", /** @type {any} */ ({ type: "claude_status_dismiss", tab_id: tab.id })).variant("ghost"),
           ),
         ),
     );

@@ -4651,6 +4651,20 @@ mod link_tests {
         assert!(commands(&link.sent()).iter().all(|c| c["type"] != "set_layout"));
     }
 
+    // The core takes it from the window alone: a panel's word for it is sent as the window's.
+    #[test]
+    fn a_warning_that_is_dismissed_is_dismissed_in_the_core() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        cx.update(|cx| host.send(9, Request::Ui { origin: Of::Bundled, command: json!({ "type": "claude_status_dismiss", "tab_id": 70 }) }, cx));
+        let sent = link.sent();
+        assert_eq!((sent.len(), &sent[0]["type"], &sent[0]["command"]), (1, &json!("window.command"), &json!({ "claude_status_dismiss": { "tab_id": 70 } })));
+        assert_eq!(sent[0]["id"], "script:9", "its result is the script's");
+    }
+
     // The rule of the window before this one: a session that started, by the user, on this Mac.
     #[test]
     fn the_agent_of_the_last_session_the_user_started_is_the_next_ones_default() {

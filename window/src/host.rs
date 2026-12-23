@@ -11,6 +11,7 @@ use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
 use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
+use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
@@ -132,6 +133,14 @@ pub(crate) fn refusal(command: &Value) -> Option<String> {
     Some(format!("a script may not send `{token}`: the user confirms in Deckhand's own prompt"))
 }
 
+/// What a panel may ask that the core takes from the window alone: it is sent as the window's own.
+fn as_the_windows(command: &Value) -> Option<WindowCommand> {
+    match command["type"].as_str()? {
+        "claude_status_dismiss" => Some(WindowCommand::ClaudeStatusDismiss { tab_id: command["tab_id"].as_u64()? }),
+        _ => None,
+    }
+}
+
 /// A result as the script that asked gets it: that the user is asked, never the token of the answer.
 pub fn script_result(result: &CommandResult) -> String {
     let mut result = result.clone();
@@ -165,7 +174,7 @@ impl HostApi for Host {
         let message = format!("{ID_PREFIX}{id}");
         let refused = match refusal(&command) {
             Some(why) => json!({ "ok": false, "error": why }).to_string(),
-            None if self.link.send(&out::command(&message, &command.to_string(), true, "")) => {
+            None if self.link.send(&as_the_windows(&command).map_or_else(|| out::command(&message, &command.to_string(), true, ""), |own| out::window_command(&message, &own, true))) => {
                 self.asks(&message, request.origin(), &command);
                 let (app, origin) = (self.app.borrow().clone(), request.origin());
                 return cx.defer(move |cx| drop(app.update(cx, |app, cx| {

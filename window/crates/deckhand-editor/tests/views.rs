@@ -811,6 +811,61 @@ fn a_composition_replaces_nothing_an_agent_changed_meanwhile() {
     assert_eq!(desk.shown(&view), desk.core.text);
 }
 
+/// An input method that is given up tells of no edit, though a selection it took the place of is gone: the
+/// document has what is seen, however it ends, and an undo has the words back.
+#[test]
+fn a_composition_given_up_leaves_the_document_what_is_seen() {
+    const WAS: &str = "hello world\n";
+    // what the input method and the keys do, one after the other: "" gives up, "<" and "^" are keys
+    let ways: [&[&str]; 8] = [&["ni", ""], &["ni", "n", ""], &["ni", "^", ""], &["ni", "^"], &["ni", "<"], &["ni", "<", ""], &[""], &["ni", "", "に", ""]];
+    for (steps, selects, at_once, remote) in ways.iter().flat_map(|w| (0..8).map(move |n| (*w, n & 1 > 0, n & 2 > 0, n & 4 > 0))) {
+        let how = format!("{steps:?} selects {selects} at once {at_once} remote {remote}");
+        let mut desk = Desk::new(Core::new(WAS));
+        let (window, view) = desk.editor("/p/a.txt");
+        let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+        desk.on(window, |w, cx| {
+            editor.update(cx, |e, cx| {
+                e.focus(w, cx);
+                e.set_selected_range(if selects { 0..5 } else { 5..5 }, cx);
+            })
+        });
+        let mark = |text: &str, w: &mut Window, cx: &mut App| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, text, None, w, cx));
+        let step = |step: &str, w: &mut Window, cx: &mut App| match step {
+            "<" => w.press("backspace", cx),
+            "^" => w.press("escape", cx),
+            text => mark(text, w, cx),
+        };
+        if at_once {
+            // (nobody sees it compose)
+            desk.on(window, |w, cx| steps.iter().for_each(|s| step(s, w, cx)));
+        }
+        for (n, s) in steps.iter().enumerate().filter(|_| !at_once) {
+            desk.on(window, |w, cx| step(s, w, cx));
+            if n == 0 && remote {
+                desk.agent(AGENT, vec![Op::new(11, 0, "!")]);
+            }
+        }
+        desk.settle();
+        let shown = desk.shown(&view);
+        assert_eq!(shown, desk.core.text, "{how}");
+        assert_eq!(shown.contains('!'), remote && !at_once, "{how}");
+        assert_eq!(desk.unsaved().is_empty(), shown == WAS, "{how}: {shown:?}");
+        if steps == ["ni", ""] {
+            assert_eq!(shown.replace('!', ""), if selects { " world\n" } else { WAS }, "{how}");
+        }
+        // whatever is typed next goes where it is seen, and undone the words are there
+        desk.on(window, |w, cx| w.input("x", cx));
+        desk.settle();
+        assert_eq!(desk.shown(&view), desk.core.text, "{how}");
+        for _ in 0..4 {
+            desk.on(window, |w, cx| w.press("cmd-z", cx));
+            desk.settle();
+        }
+        assert_eq!(desk.shown(&view), desk.core.text, "{how}");
+        assert_eq!(desk.core.text.replace('!', ""), WAS, "{how}");
+    }
+}
+
 #[test]
 fn a_save_waits_for_the_composition_to_end() {
     let mut desk = Desk::new(Core::new("ab"));

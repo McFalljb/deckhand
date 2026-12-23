@@ -320,8 +320,11 @@ impl CodeEditorView {
     /// Takes the document's batches into the component; not while an input method composes in it.
     fn take_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.view;
-        // (the caret blinks and the text scrolls here too: what is typed comes by its own event)
-        if self.editor.read(cx).is_composing() || !self.save_after && !self.doc.read(cx).sync().has_remote(view) {
+        let editor = self.editor.read(cx);
+        // The caret blinks and the text scrolls here too. What is typed comes by its own event, but of a
+        // composition that is given up none does: it has taken out what was selected, and so the text is shorter.
+        let idle = !self.save_after && editor.text().len() == self.shown.len() && !self.doc.read(cx).sync().has_remote(view);
+        if editor.is_composing() || idle {
             return;
         }
         self.absorb(None, window, cx);

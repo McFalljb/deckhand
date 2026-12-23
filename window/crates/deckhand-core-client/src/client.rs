@@ -290,6 +290,14 @@ pub fn handover_to(
     Ok(Some("current"))
 }
 
+/// The core that came after a handover, if this window can work with it.
+pub fn successor(link: Link) -> Result<Link, DialError> {
+    match core_skew_message(link.skew) {
+        Some(why) => Err(DialError { newer_generation: link.skew == Skew::CoreNewerGeneration, ..DialError::new(why) }),
+        None => Ok(link),
+    }
+}
+
 /// core_handover{to} on a link that is up (not subscribed yet), then the wait for the old core
 /// to go: its connection ends. Ok: handed over (the link is gone).
 pub fn handover(link: &Link, to: &str, reply_wait: Duration, end_wait: Duration) -> Result<(), String> {
@@ -794,6 +802,28 @@ mod tests {
         assert!(d.dial().err().unwrap().timed_out);
         drop(d);
         assert_eq!(launched, 1, "only the reconnect after the crash launched");
+    }
+
+    // After a handover the old core may have come back in place of its successor: this window cannot work with every one.
+    #[test]
+    fn a_core_this_window_cannot_work_with_is_no_successor() {
+        for (reply, skew) in [
+            (READY, Skew::Ok),
+            (r#"{"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.3.0"}}}"#, Skew::CoreOlder),
+            (r#"{"result":{"ok":true,"data":{"framed":true,"generation":0,"version":"0.3.0"}}}"#, Skew::CoreOlderGeneration),
+            (r#"{"result":{"ok":true,"data":{"framed":true,"generation":99,"version":"9.0.0"}}}"#, Skew::CoreNewerGeneration),
+        ] {
+            let t = short_tmp();
+            write_token(t.path());
+            let core = fake_core(t.path(), reply, |_| {});
+            let mut d = Dial::new(t.path(), "0.4.0", None);
+            (d.peer_check, d.other_login) = (any_peer, never_other);
+            let link = d.dial().unwrap();
+            assert_eq!(link.skew, skew);
+            let said = successor(link).err().map(|e| (e.why, e.slow, e.newer_generation));
+            assert_eq!(said, core_skew_message(skew).map(|why| (why.into(), false, skew == Skew::CoreNewerGeneration)));
+            core.join().unwrap();
+        }
     }
 
     #[test]

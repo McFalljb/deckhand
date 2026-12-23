@@ -3474,8 +3474,10 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
     let mut dial = Dial::new(&run, os::app_version(), launch_opt);
     dial.env = env.clone();
     dial.start_wait = start_wait;
-    if matches!(how, DialHow::Reconnect | DialHow::Successor) {
-        return dial.dial();
+    match how {
+        DialHow::Reconnect => return dial.dial(),
+        DialHow::Successor => return dial.dial().and_then(client::successor),
+        _ => {}
     }
 
     let use_previous = core_use_previous_serve(&data).is_some();

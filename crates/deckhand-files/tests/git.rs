@@ -460,12 +460,16 @@ fn a_submodule_is_a_repository_of_its_own() {
     symlink(place.at("one"), place.at("r/lib/one")).unwrap();
     assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Command::Status, STATUS, "").is_err() == (sub.path == *"lib/one")));
 
-    // the checkout is looked at before anything in it is
+    // the checkout is looked at before anything in it is, such as settings that are no use
+    let settings = fs::read_to_string(place.at("r/.gitmodules")).unwrap();
+    place.write("r/.gitmodules", "[submodule");
     fs::rename(place.at("r"), place.at("moved")).unwrap();
     symlink(place.at("moved"), place.at("r")).unwrap();
     assert!(matches!(place.git(&[]).submodules(&main, &GO), Err(GitError::Missing(_))));
     fs::remove_file(place.at("r")).unwrap();
     fs::rename(place.at("moved"), place.at("r")).unwrap();
+    place.write("r/.gitmodules", &settings);
+    assert_eq!(submodules(&main).len(), 2);
 
     for text in ["[submodule \"x\"\n", "[submodule \"x\"]\npath\n"] {
         place.write("r/.gitmodules", text);

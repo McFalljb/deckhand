@@ -165,7 +165,7 @@ fn killed_writers_lose_nothing_of_the_others() {
     }
 
     // what they left goes with a later write, and nothing else does
-    for left in ["json.lock.new-7-0123456789abcdef", "json.lock.stale-7-k3x9", "json.tmp-0123456789abcdef", "json.tmp-7-k3x9", "json.lock.new-x", "json.lock.old-7-a"] {
+    for left in ["json.lock.new-7-0123456789abcdef", "json.lock.stale-7-k3x9", "json.tmp-0123456789abcdef", "json.tmp-7-k3x9", "json.lock.new-x-7", "json.lock.old-7-a"] {
         fs::write(file.with_extension(left), "").unwrap();
     }
     let left = || {
@@ -177,7 +177,7 @@ fn killed_writers_lose_nothing_of_the_others() {
     update(&file, MOST, SystemTime::now(), |_| true).unwrap();
     assert!(left().len() >= 7, "a new one may be another program's that is writing now");
     update(&file, MOST, SystemTime::now() + Duration::from_secs(120), |_| true).unwrap();
-    assert_eq!(left(), ["accounts.json", "accounts.json.lock.new-x", "accounts.json.lock.old-7-a"]);
+    assert_eq!(left(), ["accounts.json", "accounts.json.lock.new-x-7", "accounts.json.lock.old-7-a"]);
 }
 
 #[test]

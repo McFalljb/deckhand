@@ -53,7 +53,7 @@ const THEIR_TEMPORARY: &str = "another program's temporary";
 struct Shared {
     mode: Mode,
     path: PathBuf,
-    acts: [(Act, Step); 2],
+    acts: Vec<(Act, Step)>,
     next: usize,
     went_back: bool,
     is_private: bool,
@@ -64,7 +64,7 @@ struct Shared {
 impl Disk for Shared {
     fn step(&mut self, step: Step) {
         self.went_back |= step == Step::Back;
-        while self.next < 2 && self.acts[self.next].1 == step {
+        while self.acts.get(self.next).is_some_and(|act| act.1 == step) {
             self.next += 1;
             self.act(self.acts[self.next - 1].0, self.next);
         }
@@ -199,7 +199,7 @@ fn race(home: &Path, credentials: &Credentials, mode: Mode, acts: [(Act, Step); 
         fs::write(&path, "base\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     }
-    let mut disk = Shared { mode, path: path.clone(), acts, next: 0, went_back: false, is_private: false, alive: Vec::new() };
+    let mut disk = Shared { mode, path: path.clone(), acts: acts.to_vec(), next: 0, went_back: false, is_private: false, alive: Vec::new() };
     let found = look(&path, credentials, 1000).unwrap();
     let saved = save_on(&mut disk, found, OURS.as_bytes(), 0o644);
 
@@ -304,6 +304,33 @@ fn a_save_never_loses_another_programs_text() {
     assert!(sums.iter().all(|times| *times > 0), "saved, changed, kept beside, went back: {sums:?} of {}", races.len());
 }
 
+/// More acts than the test above has: the file is narrowed to one half and ours to the other.
+#[test]
+fn permissions_that_were_taken_from_either_file_stay_away() {
+    struct Both(PathBuf);
+    impl Disk for Both {
+        fn step(&mut self, step: Step) {
+            let act = |mode, text| {
+                fs::write(&self.0, text).unwrap();
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            match step {
+                Step::Again => act(0o640, "theirs"),
+                Step::Swapped => act(0o604, "ours, changed"),
+                _ => {}
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    fs::write(&path, "base").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let found = look(&path, &Credentials::new(&Places::default()), 100).unwrap();
+    let Saved::KeptBeside(beside, Ok(())) = save_on(&mut Both(path.clone()), found, b"ours", 0o644) else { panic!() };
+    assert_eq!([&path, &beside].map(|path| fs::read_to_string(path).unwrap()), ["ours, changed", "theirs"]);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
 #[test]
 fn what_is_kept_beside_is_kept_by_the_disk() {
     use crate::write::log::{Did, take};
@@ -323,7 +350,7 @@ fn what_is_kept_beside_is_kept_by_the_disk() {
         fs::write(&path, "base\n").unwrap();
         let found = look(&path, &Credentials::new(&Places::default()), 100).unwrap();
         let acts = [(Act::Write, Step::Again), (Act::Replace, Step::Swapped)];
-        let mut disk = Watched(Shared { mode: Mode::Swaps, path: path.clone(), acts, next: 0, went_back: false, is_private: false, alive: Vec::new() }, fails);
+        let mut disk = Watched(Shared { mode: Mode::Swaps, path: path.clone(), acts: acts.to_vec(), next: 0, went_back: false, is_private: false, alive: Vec::new() }, fails);
         take();
         let Saved::KeptBeside(beside, kept) = save_on(&mut disk, found, b"ours", 0o644) else { panic!() };
         assert_eq!((fs::read_to_string(beside).unwrap().as_str(), kept.is_err()), ("another program's 1\n", fails));
@@ -350,7 +377,7 @@ fn a_disk_that_stops_swapping_loses_nothing() {
         let path = dir.path().join("f.txt");
         fs::write(&path, "base\n").unwrap();
         let acts = [(Act::Write, Step::Again), (Act::Write, Step::Other)];
-        let shared = Shared { mode: Mode::Swaps, path: path.clone(), acts, next: 0, went_back: false, is_private: false, alive: Vec::new() };
+        let shared = Shared { mode: Mode::Swaps, path: path.clone(), acts: acts.to_vec(), next: 0, went_back: false, is_private: false, alive: Vec::new() };
         let mut disk = Stops(shared, (swaps + 1).into());
         let found = look(&path, &Credentials::new(&Places::default()), 100).unwrap();
         let Saved::KeptBeside(beside, Ok(())) = save_on(&mut disk, found, b"ours", 0o644) else { panic!("{swaps}") };

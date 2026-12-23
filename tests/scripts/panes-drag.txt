@@ -80,9 +80,9 @@ assert_state open_sessions.0.panes.0.tabs.# 1
 assert_state open_sessions.0.panes.1.tabs.# 1
 assert_state open_sessions.0.panes.2.tabs.0 $pitab
 shot panes-drag/three
-# a drag of the first line, then equalize: even again
-divider pane 0 -60
-waitstate 3000 open_sessions.0.layout.a.ratio 0.427
+# a drag of the first line as far as it goes (the same on any screen), then equalize: even again
+divider pane 0 -300
+waitstate 3000 open_sessions.0.layout.a.ratio 0.294
 ui_command {"type":"equalize_panes","session":$session}
 waitstate 3000 open_sessions.0.layout.a.ratio 0.5
 # the menu's Split down (there is no room to split half of the work to the right): the focused pane

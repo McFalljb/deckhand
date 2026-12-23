@@ -766,7 +766,7 @@ fn the_marks_and_what_git_has_are_always_of_each_other() {
     });
     assert_eq!(*staging.borrow(), [(lines(30), 28..29)], "what is seen is what is pressed");
     desk.wait(Duration::from_millis(1));
-    assert_eq!(desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| m.old.clone()).collect::<Vec<_>>()), [2..2]);
+    assert_eq!(desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| (m.old.start, m.old.end)).collect::<Vec<_>>()), [(2, 2)]);
     // no git any more: no marks at once, and none come late
     desk.cx.update(|cx| view.update(cx, |v, cx| (v.set_git(git(lines(3)), cx), v.set_git(None, cx))));
     desk.wait(Duration::from_millis(300));

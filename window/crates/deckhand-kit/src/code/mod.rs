@@ -607,7 +607,7 @@ mod tests {
             let end = there.ceil_char_boundary(at + 2);
             if end == at + 2 {
                 there.remove(at + 1..end); // one letter for another
-                assert_eq!(same_text(&before, &there), before.to_string() == there.to_string(), "at {at}");
+                assert_eq!(same_text(&before, &there), before == there, "at {at}");
             }
             now = there;
         }

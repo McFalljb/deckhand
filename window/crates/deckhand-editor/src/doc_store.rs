@@ -3,7 +3,6 @@
 
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
 
 use deckhand_wire::doc::DocPatch;
 use deckhand_wire::result::CommandResult;
@@ -137,7 +136,7 @@ impl Document {
         if let Some((first, _)) = &self.same_as {
             return first.clone().update(cx, |d, cx| d.pump(cx));
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let mut sync = self.sync.borrow_mut();
         while let Some((id, command)) = sync.poll(now) {
             if !self.sink.send(&format!("{ID_PREFIX}{id}"), &command) {
@@ -231,7 +230,8 @@ impl DocStore {
         let Some(id) = id.strip_prefix(ID_PREFIX).and_then(|n| n.parse().ok()) else { return false };
         for doc in &self.docs {
             let was = doc.read(cx).sync().live_id();
-            if !doc.update(cx, |d, _| d.sync.borrow_mut().on_reply(id, Some(result), Instant::now())) {
+            let at = cx.background_executor().now();
+            if !doc.update(cx, |d, _| d.sync.borrow_mut().on_reply(id, Some(result), at)) {
                 continue;
             }
             let now = doc.read(cx).sync().live_id();

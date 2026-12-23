@@ -566,9 +566,10 @@ fn system_fonts() -> usvg::FontResolver<'static> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
+    use crate::timed;
 
     const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">"#;
 
@@ -582,10 +583,9 @@ mod tests {
                 let again = r##"<use href="#a"/>"##.repeat(7);
                 svg = format!(r##"{HEAD}<image id="a" href="data:{mime},{inside}" width="9" height="9"/>{again}</svg>"##);
             }
-            let start = Instant::now();
-            let written = svg_text(&svg_tree(svg.as_bytes()).unwrap()).unwrap();
+            let (written, took) = timed(|| svg_text(&svg_tree(svg.as_bytes()).unwrap()).unwrap());
             assert!(written.len() < 1000 && !written.contains("image"), "{mime}: {} bytes from {}", written.len(), svg.len());
-            assert!(start.elapsed() < Duration::from_secs(2), "{mime}: {:?}", start.elapsed());
+            assert!(took < Duration::from_secs(2), "{mime}: {took:?}");
         }
     }
 
@@ -613,10 +613,10 @@ mod tests {
         let refused = |what: &str, body: String| {
             let svg = format!("{HEAD}{body}</svg>");
             assert!(svg.len() < 1 << 20, "{what}: {} bytes", svg.len());
-            let start = Instant::now();
-            let why = svg_tree(svg.as_bytes()).and_then(|tree| svg_text(&tree)).map(|text| text.len()).unwrap_err();
+            let (written, took) = timed(|| svg_tree(svg.as_bytes()).and_then(|tree| svg_text(&tree)).map(|text| text.len()));
+            let why = written.unwrap_err();
             assert!(why.contains("too large"), "{what}: {why}");
-            assert!(start.elapsed() < Duration::from_secs(1), "{what}: {:?}", start.elapsed());
+            assert!(took < Duration::from_secs(1), "{what}: {took:?}");
         };
         // each <use> is a path of its own to usvg: flat, and as ten times ten times ten …
         refused("use", format!(r##"<path id="a" {long}/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));

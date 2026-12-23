@@ -2040,6 +2040,7 @@ dependencies = [
  "gpui-fast-apple",
  "gpui-kit",
  "image",
+ "libc",
  "regex",
  "serde",
  "serde_json",

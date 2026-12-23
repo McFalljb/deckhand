@@ -27,6 +27,7 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 |---|---|---|
 | Iterating on a panel, theme, layout or shortcut (`window/defaults/`) | Save, and look at the reloaded window or `deckhand shot`. No rebuild or suite per edit. | interactive |
 | Changing a panel's behavior, its runtime or the window's Rust | The focused checks in [The programmable UI](#the-programmable-ui). | varies |
+| Changing anything else | `./build.sh test --changed`: only the jobs, crates and test files that what changed since `main` can affect ([below](#only-what-changed)) | seconds to a minute |
 | Before integration | `./build.sh test`, and `./build.sh scenes --changed` if the batch touches the app or a scene. `window/` is an app input, so the scene runner may rebuild. | test: minutes, most of it the window's first Rust build; scenes ~0.5–2 min |
 | Before integrating a change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
 | A change in `tests/formal/` or modeled core/holder rules | `cd tests/formal && npm ci && npm test` (lockfile-pinned Z3 SMT proofs + Quint simulation + ITF trace replay + negative-control mutants) | ~4–10 s |
@@ -35,7 +36,22 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 | Release | `./build.sh test`, `./build.sh scenes --all`, then [Releases](DEVELOPING.md#releases) | ~4–5 min |
 | By hand, never in CI | the [paid scenes](#paid-real-pi-never-from-the-runner) and the [by-hand checks](#by-hand-no-scene) | |
 
-**What `--changed` selects** (`--list` prints it with a reason per scene): the scenes whose areas
+<a id="only-what-changed"></a>
+**`./build.sh test --changed [BASE]`** runs the test jobs that the files changed since BASE (default:
+`main`'s merge base; committed or not) can affect; `tests/changed.py [BASE]` prints them. `HEAD` as BASE is
+only what is not committed. Within them it runs less, too:
+
+- the window's crates that have a changed file, or name one in their sources, and those that use such a
+  crate (`python3 tests/window.py --changed [BASE]`; `--list` only says which);
+- of the core, all tests, unless nothing but `*_test.odin` files changed: then theirs.
+
+What it cannot tell apart (`build.sh`, `vendor/`, `window/Cargo.lock`) runs everything. The guards always run.
+
+**The window's tests:** `python3 tests/window.py [CRATE ...] [--only TEXT]`. It runs what `cargo test` would,
+several programs side by side, and names cargo the crates so that its dependencies are not compiled again
+(`cargo test -p CRATE` alone gives them other features).
+
+**What `./build.sh scenes --changed` selects** (`--list` prints it with a reason per scene): the scenes whose areas
 hold a changed file, plus the smoke set. A change to an `@core` file (the main loop, commands,
 state, the terminal and its stream, the socket, persistence — area-specific files like
 `login_env.odin`, `harness.odin`, and `pi_integration.odin` map directly
@@ -97,14 +113,14 @@ All of these run in `./build.sh test`.
 | `integrations/pi` tests (`node --test`) | the bundled pi integration, without running pi | ~1 s |
 | `src/holderwire`, `src/corewire`, `src/trust` | the holder wire and the window/core wire (golden vectors, fuzz, transports); who may talk to whom | seconds |
 | `src/js_sandbox` | the QuickJS-NG sandbox of `deckhand do` and mods' workers: no files, network, `eval` or `import`; memory and time limits | seconds |
-| `window/` (`cargo test -p 'deckhand*'`; [the programmable UI](#the-programmable-ui)) | the window: the framed wire against the core's golden vectors, trust, launching and reconnecting to a core, terminals, the editor, app and browser tabs, the menus, the protected layer, the panels' runtime and its trust rules | minutes, with a first build |
+| `window/` (`tests/window.py`; [the programmable UI](#the-programmable-ui)) | the window: the framed wire against the core's golden vectors, trust, launching and reconnecting to a core, terminals, the editor, app and browser tabs, the menus, the protected layer, the panels' runtime and its trust rules | minutes, with a first build |
 | `window/defaults` (`bun test`, `bun run typecheck`) | the shipped panels' models, the store, the types | seconds |
 | `src/holder` | the holder in process with a fake core, and the upgrade with real processes (`build/deckhand-core-hooks`: re-execs under load, refusals, the keeper adopting) | seconds |
 | `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
 | `tests/scripts/install-test.sh` | `scripts/install.sh`'s checks before any download (fake `uname`, `sysctl`, `pgrep`; no network) | ~1 s |
 | `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the state and view streams, what a browser's device may do (`viewport_web_test`), idle exit, Claude and pi launches, jobs, documents; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`); the command transcripts (`tests/cmd/`: [Transcripts](#transcripts)); what needs you (`needing_you_test`); `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings registry (`settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~40 s on 8 processes |
-| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `tests/window_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; that `tests/window.py` runs every crate's tests and fails when one does; every environment read of the core, the CLI and the window names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
+| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `tests/window_test.py`, `tests/changed_test.py`, `tests/build_cache_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selections; that whatever a program is made of builds it again (`scripts/odin_build.py`, `scripts/window_cargo.py`); the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; that `tests/window.py` runs every crate's tests and fails when one does; every environment read of the core, the CLI and the window names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
 | `tests/scenes.py --check-map` | `tests/scenes.txt`'s map: every source file is in a scene's areas, `@all`, `@core` or `@unit` (unit tests only), every area glob matches a file, and every `tests/scripts/*.sh` is a scene's (or a listed helper); `./build.sh test`'s guards, so CI's `unit checks` too: a new file goes in the map in its own change | <1 s |
 | `scripts/check-scoped-kills.py` and its test | a test or scene stops only the processes it started: every `pkill` names its own runtime or work dir, a test-only program or a parent pid it holds, and no `killall` (a bare pattern would also stop the Deckhand you are using, its core and machine connections) | <1 s |
 | `tools/deckhand-cli` tests | the `deckhand` CLI: arguments, hooks, the MCP server | <1 s |
@@ -191,15 +207,12 @@ cannot reach) and the protected layer. Test the outcome of a control (including 
 a list of labels, colors or parent nodes. Layout matters when it affects access: clipping,
 scrolling, keyboard focus, readable contrast and reachable actions are behavior.
 
-`cargo` is run from the repository's root, inside `devbox run --` when your own toolchain is not
-`window/rust-toolchain.toml`'s.
-
 | Part | Command | What it protects |
 |---|---|---|
-| the panels' runtime | `cargo test --manifest-path window/Cargo.toml -p deckhand-shell` | files read, watched and rejected, layouts, keys, each provider's limits, what a mod's script may call, the generated types |
-| the design system | `cargo test --manifest-path window/Cargo.toml -p deckhand-kit` | themes and their contrast, controls, dialogs and what Escape does, the palette, the actions |
-| the window | `cargo test --manifest-path window/Cargo.toml -p deckhand` | the menus, the protected layer, what an action sends, reconnecting, the scene driver |
-| one native view | `cargo test --manifest-path window/Cargo.toml -p deckhand-terminal` (or `-editor`, `-browser`, `-surfaces`, `-app-tab`; the last needs `./build.sh fake-app` once) | that view |
+| the panels' runtime | `python3 tests/window.py deckhand-shell` | files read, watched and rejected, layouts, keys, each provider's limits, what a mod's script may call, the generated types |
+| the design system | `python3 tests/window.py deckhand-kit` | themes and their contrast, controls, dialogs and what Escape does, the palette, the actions |
+| the window | `python3 tests/window.py deckhand` | the menus, the protected layer, what an action sends, reconnecting, the scene driver |
+| one native view | `python3 tests/window.py deckhand-terminal` (or `-editor`, `-browser`, `-surfaces`, `-app-tab`; the last needs `./build.sh fake-app` once) | that view |
 | the shipped panels | `cd window/defaults && bun test && bun run typecheck`, and `node scripts/check-ui-kit.mjs` | their models and types; built from the design system |
 | their look | `build/deckhand shot --panel NAME --mode dark out.png` (and `light`) | for a person to look at |
 | the core's side | `python3 tests/unit.py --package src/core --file ui_view_test,view_stream_test,viewport_web_test` | the views and their redaction, the stream's deltas, what a browser may read and do |

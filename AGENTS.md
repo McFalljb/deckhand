@@ -20,14 +20,16 @@ integrations are in `integrations/`.
 
 ## Build and test
 
-- **Build:** `./build.sh` (`./build.sh run` to build and run). On a Mac where nix's `clang`/`ld`
+- **Build:** while working `./build.sh debug` (seconds after a change); `./build.sh` is the slow, optimized
+  one (`./build.sh run` builds and runs it). On a Mac where nix's `clang`/`ld`
   come before Xcode's on `PATH`, run `PATH=/usr/bin:$PATH ./build.sh ...`: the build expects
   `clang` from the Xcode command line tools ([Requirements](docs/DEVELOPING.md#requirements)). That
   `PATH` makes `python3` Apple's 3.9; scenes whose fakes need `tomllib` want a Homebrew `python3`
   (3.11+) first.
-- **The window:** `window/rust-toolchain.toml` pins Rust; `build.sh` uses your `cargo` if it is that
-  version, else devbox's. By hand, from the repository's root:
-  `devbox run -- cargo test --manifest-path window/Cargo.toml -p CRATE`.
+- **The window:** `window/rust-toolchain.toml` pins Rust; the scripts use your `cargo` if it is that
+  version, else devbox's. Run cargo through them, not by hand (`cargo test -p CRATE` compiles the
+  dependencies again): `python3 tests/window.py CRATE [--only TEXT]`, and for the rest
+  `python3 scripts/window_cargo.py clippy -p CRATE`.
 - **Panels, themes, keys, layout:** the default build (`build/Deckhand.app`) reads the copy of
   `window/defaults/` in its bundle, so an edit there shows only after `./build.sh`; it reloads on
   save only your overrides, in `~/Library/Application Support/Deckhand/ui/` (same file names; they
@@ -37,9 +39,11 @@ integrations are in `integrations/`.
   suites for each visual edit. If the view stays unchanged, look for `<name>.error` beside the file
   or run `deckhand check`: a bad file leaves the last good one showing.
 - **Targeted checks while iterating (prefer these over full suites during edits and fix rounds):**
+  - What you changed, in one command: `./build.sh test --changed` (since `main`; `--changed HEAD`: not
+    committed yet)
   - Core Odin tests: `python3 tests/unit.py --only name1,name2` (add `--no-build` to
     rerun without rebuilding; `--build-only --package src/core` to compile only)
-  - Window: `cargo test` for the crate you touched (above); `cd window/defaults && bun test && bun run
+  - Window: `python3 tests/window.py --changed`, or the crate you touched (above); `cd window/defaults && bun test && bun run
     typecheck`; `node scripts/check-ui-kit.mjs` (panels) and `node scripts/check-native-kit.mjs`
     (Rust screens; under a second, no build)
   - JavaScript sandbox: `odin test src/js_sandbox -out:build/js-sandbox-tests`

@@ -2527,13 +2527,13 @@ impl Surfaces {
     fn next_hunk_wish(&mut self, cx: &mut Context<Self>) {
         let Some(wish) = self.hunks.waiting.front().filter(|_| !self.hunks.busy).cloned() else { return };
         self.hunks.busy = true;
-        let unsaved = self.docs.read(cx).unsaved().to_vec();
+        let unsaved = self.docs.read(cx).unsaved_anywhere(cx);
         let HunkWish { root, path, verb, hunk, .. } = wish.clone();
         let found = cx.background_spawn(async move {
             if verb == HunkVerb::Discard {
                 let file = root.join(&path).canonicalize().map_err(|why| why.to_string())?;
                 if unsaved.iter().any(|open| Path::new(open).canonicalize().is_ok_and(|open| open == file)) {
-                    return Err("This file is open with unsaved text: save it first".to_owned());
+                    return Err("This file has unsaved text: save it first".to_owned());
                 }
             }
             let (half, start) = if verb == HunkVerb::Unstage { (Half::Staged, hunk.old_start) } else { (Half::Unstaged, hunk.new_start) };
@@ -4536,7 +4536,7 @@ pub mod tests {
         };
         assert_eq!(press(&mut desk), was, "it asks");
         assert_eq!(press(&mut desk), was.replace("ONE\nmore", "one"));
-        // one that is typed in keeps its file as it is
+        // one that is typed in keeps its file as it is: in a browser, or in a document nobody shows
         std::fs::write(&file, &was).unwrap();
         let path = file.to_str().unwrap().to_owned();
         desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}, {"id": 1, "kind": {"editor_tab": {"path": path}}}]));
@@ -4553,6 +4553,14 @@ pub mod tests {
     fn window_requests_reach_their_surface() {
         let mut desk = Desk::new();
         let path = desk.dir.path().join("a.md").to_string_lossy().into_owned();
+        let docs = |dirty: bool, tabs: Value| json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [{"id": 70, "path": path, "tabs": tabs, "dirty": dirty}]}}});
+        for tabs in [json!([5]), json!([])] {
+            desk.hear(docs(true, tabs));
+            tell_changes(&mut desk, &repo, false, json!({"diff_notice": "again"}));
+            assert_eq!((press(&mut desk), press(&mut desk)), (was.clone(), was.clone()));
+            assert!(desk.toasts.borrow_mut().pop().unwrap().contains("unsaved text"));
+        }
+        desk.hear(docs(false, json!([])));
         desk.state(json!([{"id": 11, "kind": {"markdown_tab": {"path": path}}}, shell(7)]));
         let ask = |desk: &mut Desk, request: Value| {
             assert!(!desk.hear(json!({"type": "window.request", "id": "q", "request": request})), "the owner answers");

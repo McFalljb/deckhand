@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { load } from "./load";
+import { all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/settings`;
@@ -156,7 +156,7 @@ let timers: { ms: number; run: () => void }[] = [];
 async function settle() {
   for (let turn = 0; turn < 3; turn++) await new Promise((done) => setImmediate(done));
   if (failed.length > 0) throw failed.shift();
-  draw();
+  view.render(cx);
 }
 
 let now: any = {};
@@ -344,12 +344,6 @@ const CORE = {
 // ---- what is on screen ----
 
 let view: any;
-/** Every element under one, itself first, wherever it was given. */
-function all(root: any): Drawn[] {
-  const { drawn } = root;
-  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
-  return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: Call) => inside(call.args))];
-}
 const draw = () => all(view.render(cx));
 const mounted = (drawn: Drawn[]) => drawn.flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));
 const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
@@ -2871,41 +2865,58 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   };
   const given: Record<string, (one: Drawn) => any[]> = { on_click: () => [{}, cx], on_change: (one) => [one.component === "Select" ? "1" : true, cx], on_select: () => [1, cx], on_save: () => ["5", cx], on_confirm: () => [cx], on_submit: () => [cx] };
 
+  // what can be pressed, each with a name: what it is, what it says, and which of those that are and say the same
+  const handlers = () => {
+    const seen = new Map<string, number>();
+    const drawn = draw();
+    const list = new Set(drawn.find((one) => one.component === "ListDetailShell")!.calls.filter(({ name }) => name === "row").flatMap(({ args }) => all(args[0])));
+    return drawn.filter((one) => !last(one, "disabled")).flatMap((one) => one.calls.filter(({ name }) => given[name]).map(({ name, args }) => {
+      const what = JSON.stringify([one.component, name, one.args.filter((arg) => typeof arg === "string"), last(one, "label"), last(one, "title")]);
+      seen.set(what, (seen.get(what) ?? 0) + 1);
+      return { one, name, does: args[0], listed: list.has(one), key: `${what} ${seen.get(what)}` };
+    }));
+  };
   for (const scope of ["0", "1", "2"]) { // the second project has a setup
+    const gone = new Set<string>(); // the pages of the list, which are gone to from every page for the first project, and once for each other
     for (const [, show] of SCENES) {
-      for (const detail of DETAILS) {
-        const reset = async () => {
-          await start();
-          await open();
-          view.scope.set_value(scope);
-          view.grantee.set_value("1");
-          show();
-          view.refresh();
-          await settle();
-          view.set(cx, { verified: REPLIES.skill_verify, ...detail });
-          sent = [];
-        };
-        await reset();
-        const handlers = () => draw().filter((one) => !last(one, "disabled")).flatMap((one) => one.calls.filter(({ name }) => given[name]).map((call) => [one, call] as const));
-        const count = handlers().length;
-        if (Object.keys(detail).length > 0 && count === plain.get(show)) continue; // this page has no such detail
-        if (Object.keys(detail).length === 0) plain.set(show, count);
-        for (let i = 0; i < count; i++) {
-          await reset();
-          const [one, { name, args }] = handlers()[i];
-          expect([one.component, one.args[0], name, typeof args[0](...given[name](one))?.then]).toEqual([one.component, one.args[0], name, "undefined"]); // the runtime takes no promise from a callback
-          await settle();
-          if (view.sure.is_open()) await sure();
-          if (view.form) {
-            for (const { key, optional, state } of view.form.fields) if (!optional && !state.value()) state.set_value(({ port: "80", dir: "/x" } as any)[key] ?? "x");
-            const spare = view.form.fields.find(({ state, kind }: any) => kind === "text" && !state.value());
-            if (view.missing()) spare?.state.set_value("x");
-            expect([view.form.title, view.missing()]).toEqual([view.form.title, ""]);
-            last(named("FormModal", view.dialog)[0], "on_submit")(cx);
-          }
-          await settle();
-          check();
+      const reset = async (detail: any) => {
+        await start();
+        await open();
+        view.scope.set_value(scope);
+        view.grantee.set_value("1");
+        show();
+        view.refresh();
+        await settle();
+        view.set(cx, { verified: REPLIES.skill_verify, ...detail });
+        sent = [];
+      };
+      await reset({});
+      const plain = handlers();
+      const known = new Set(plain.map(({ key }) => key));
+      // a detail is pressed for what it brings: the rest of its page is pressed without it
+      const pressed = DETAILS.flatMap((detail: any) => {
+        if (Object.keys(detail).length === 0) return plain.flatMap(({ key, listed }, i) => (listed && scope !== "0" && gone.size === gone.add(key).size ? [] : [[detail, i]]));
+        const was = Object.fromEntries(Object.keys(detail).map((key) => [key, view[key]]));
+        view.set(cx, detail);
+        const brought = handlers().flatMap(({ key }, i) => (known.has(key) ? [] : [[detail, i]]));
+        view.set(cx, was);
+        return brought;
+      });
+      for (const [detail, i] of pressed) {
+        await reset(detail);
+        const { one, name, does } = handlers()[i];
+        expect([one.component, one.args[0], name, typeof does(...given[name](one))?.then]).toEqual([one.component, one.args[0], name, "undefined"]); // the runtime takes no promise from a callback
+        await settle();
+        if (view.sure.is_open()) await sure();
+        if (view.form) {
+          for (const { key, optional, state } of view.form.fields) if (!optional && !state.value()) state.set_value(({ port: "80", dir: "/x" } as any)[key] ?? "x");
+          const spare = view.form.fields.find(({ state, kind }: any) => kind === "text" && !state.value());
+          if (view.missing()) spare?.state.set_value("x");
+          expect([view.form.title, view.missing()]).toEqual([view.form.title, ""]);
+          last(named("FormModal", view.dialog)[0], "on_submit")(cx);
         }
+        await settle();
+        check();
       }
     }
   }
@@ -2922,7 +2933,6 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
 }, 240_000); // (five seconds of work: a minute was not enough on a Mac with a load of 200)
-const plain = new Map<() => void, number>();
 
 describe("what is worked out", () => {
   test("a harness's state and its steps", () => {

@@ -115,10 +115,13 @@ pub struct Code {
 }
 
 /// How much one [`Syntax::read`] may do.
+///
+/// It comes back a few milliseconds after it is told to stop when the text is ordinary. Texts written to hurt, of up to
+/// 512 KiB and with half a second for them, took up to half a second more, and long chains of operators or labels with an
+/// error after them up to 2.1 seconds more. They took up to 3 KB of memory for each byte, and never 300 MB.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
-    /// The longest text it reads. The memory it takes grows with the text: ordinary code needs little, but a text
-    /// of nothing but brackets took 1.5 KB for each of its bytes.
+    /// The longest text it reads.
     pub bytes: usize,
     pub symbols: usize,
     /// The longest embedded code that is read: a code block or the front matter of a Markdown text. A longer one is plain.
@@ -145,6 +148,7 @@ pub enum Refused {
     NotText,
     /// More things are open at once than in anything written to be read (see `MAX_BRACKETS`).
     TooDeep,
+    /// Reading the same text again would take as long again: wait until it changes.
     OutOfTime,
     Cancelled,
     /// The system has no room for another thread.
@@ -236,9 +240,11 @@ impl Code {
 /// on; then each step of a query climbs from the innermost node to the outermost. In 198,000 files of packages at most
 /// 381 brackets were open at once.
 const MAX_BRACKETS: usize = 10_000;
-/// Operators in one expression nest too, and backticks, which don't say whether they open or close. The same files had
-/// at most 4,449 operators in one expression (a drawing in minified JavaScript) and 15,760 backticks.
-const MAX_MARKS: usize = 50_000;
+/// Operators in one expression nest too, and an error after them makes Tree-sitter go through them all many times. The
+/// same files had at most 4,449 in one expression (a drawing in minified JavaScript).
+const MAX_OPERATORS: usize = 20_000;
+/// Backticks don't say whether they open or close, so all of a text's count. The same files had at most 15,760.
+const MAX_BACKTICKS: usize = 50_000;
 
 /// Whether more is open at once than a parser copes with, whatever the language.
 fn too_deep(text: &str) -> bool {
@@ -255,7 +261,7 @@ fn too_deep(text: &str) -> bool {
             b'`' => (backticks, operand) = (backticks + 1, true),
             _ => operand = true,
         }
-        if brackets > MAX_BRACKETS || operators > MAX_MARKS || backticks > MAX_MARKS {
+        if brackets > MAX_BRACKETS || operators > MAX_OPERATORS || backticks > MAX_BACKTICKS {
             return true;
         }
     }

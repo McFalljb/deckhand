@@ -66,6 +66,7 @@ tempfile = "3"
 # - gpui-fast & gpui-pre-macros: Rust 1.98.1 compat (drop once devbox pins rustc >= 1.99); gpui-fast's
 #   HeadlessAppContext can also simulate a visibility change and a display's refresh rate (tests), and
 #   its SystemNotification has the text field and the thread that gpui-fast-macos shows.
+# - gpui-fast, gpui-fast-apple & gpui-fast-macos: `image` with the formats the window shows.
 [patch.crates-io]
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }

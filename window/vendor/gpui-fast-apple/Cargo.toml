@@ -113,23 +113,14 @@ version = "0.3.34"
 version = "=0.3.0"
 package = "gpui_util"
 
+# DECKHAND: the formats the window shows; upstream has every one `image` knows.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.image]
 version = "0.25.1"
 features = [
     "bmp",
-    "dds",
-    "exr",
-    "ff",
     "gif",
-    "hdr",
-    "ico",
     "jpeg",
     "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
     "webp",
 ]
 default-features = false

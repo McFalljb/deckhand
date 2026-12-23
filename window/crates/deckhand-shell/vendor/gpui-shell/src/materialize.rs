@@ -65,6 +65,7 @@ use std::{
     cell::Cell,
     cell::RefCell,
     rc::{Rc, Weak},
+    sync::atomic::{AtomicBool, Ordering}, // DECKHAND:
     time::Duration,
 };
 
@@ -2300,6 +2301,15 @@ fn warn_unhonoured_a11y(behavior: &Behavior, component: &str, honoured: &[&str])
     }
 }
 
+/// DECKHAND: whether elements a script named are registered for `gpui_base`'s queries. Off: nothing is done
+/// for it, and no script can read or set it.
+static OBSERVED: AtomicBool = AtomicBool::new(false);
+
+/// DECKHAND: see [`OBSERVED`]; for the rest of this process.
+pub fn observe_named_elements() {
+    OBSERVED.store(true, Ordering::Relaxed);
+}
+
 /// A plain `div` becomes stateful when a state style needs an identity, or when
 /// the script named it.
 ///
@@ -2448,8 +2458,15 @@ fn flex_element(
         (false, false) => stateful,
     };
     let size_change = behavior.on_size_change;
+    // DECKHAND: a scene script finds what the panel named
+    let named = behavior.key.is_some() && OBSERVED.load(Ordering::Relaxed);
+    let element = if named {
+        finish(gpui_base::TestSupportExt::test_support(stateful), refinement, children)
+    } else {
+        finish(stateful, refinement, children)
+    };
     observe_size(
-        finish(stateful, refinement, children),
+        element,
         identity,
         size_change,
         runtime,

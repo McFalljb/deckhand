@@ -2878,7 +2878,8 @@ impl Surfaces {
             return;
         }
         let at = self.symbol_at(tab_id, cx);
-        let Some(file) = self.files.get_mut(&tab_id) else { return };
+        // (while they are read again it waits, and goes with them: whoever asked since knows of none yet)
+        let Some(file) = self.files.get_mut(&tab_id).filter(|f| f.reading.is_none()) else { return };
         if std::mem::replace(&mut file.symbol_at, at) != at {
             self.say_symbols(tab_id, || json!({ "at": at }));
         }
@@ -4891,6 +4892,24 @@ pub mod tests {
             said()
         };
         assert_eq!((to_line(3), to_line(5), to_line(7), to_line(1)), (vec![], vec![json!({ "at": 1 })], vec![], vec![json!({ "at": 0 })]));
+    }
+
+    // The caret moves while the text is read again, which who asks meanwhile waits for.
+    #[test]
+    fn where_the_caret_is_is_told_after_what_there_is() {
+        let mut desk = Desk::new();
+        desk.state(json!([file(11, "/p/notes.md", "file")]));
+        let view = desk.with(|s, window, cx| s.mount_editor("/p/notes.md", 11, window, cx));
+        desk.serve();
+        desk.types_in("/p/notes.md");
+        let (to, told) = async_channel::unbounded();
+        desk.with(|s, _, cx| s.follow_symbols(11, to, cx));
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(6, 1, cx)));
+        desk.cx.run_until_parked();
+        desk.cx.advance_clock(READS);
+        desk.cx.run_until_parked();
+        let said: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect();
+        assert_eq!(said.iter().map(|one| (one["symbols"].as_array().map(Vec::len), one["at"].clone())).collect::<Vec<_>>(), [(Some(1), json!(0))]);
     }
 
     #[test]

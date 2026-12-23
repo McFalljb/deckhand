@@ -383,6 +383,8 @@ pub struct DeckhandApp {
     editor_file: EditorFile,
     /// the last of what is done with it, one after another
     editor_work: Option<Task<()>>,
+    /// The window closes when `editor_work` is over.
+    closing: bool,
     /// hears of it when another program writes it, at these places
     editor_watch: Option<(Vec<PathBuf>, FileWatch)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
@@ -639,6 +641,7 @@ impl DeckhandApp {
                 listing: false,
                 editor_file: EditorFile::open(setup.data_dir.as_deref()),
                 editor_work: None,
+                closing: false,
                 editor_watch: None,
                 parked: Vec::new(),
                 askers: HashMap::new(),
@@ -1693,12 +1696,20 @@ impl DeckhandApp {
         may
     }
 
-    /// Whether nothing is being written of the editor's settings; else the window goes once it is, which is soon.
+    /// Whether nothing is being written of the editor's settings; else the window is closed once it is, which is
+    /// soon, as if that was asked for then: there may be something to lose since.
     fn has_written(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
         let Some(work) = self.editor_work.take().filter(|work| !work.is_ready()) else { return true };
-        cx.spawn_in(window, async move |_, cx| {
+        self.closing = true;
+        cx.spawn_in(window, async move |this, cx| {
             work.await;
-            let _ = cx.update(|window, _| window.remove_window());
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closing = false;
+                this.close(window, cx);
+            });
         })
         .detach();
         false
@@ -4388,10 +4399,20 @@ mod link_tests {
         desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
         let _asked = desk.ask_editor(json!({"autosave": "leave"}));
         let view = desk.view.clone();
-        assert!(desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.close(window, cx))).unwrap());
-        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), "the program would end, and the choice with it");
+        let closes = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.close(window, cx))).unwrap();
+        for _again in 0..2 {
+            assert!(closes(desk));
+            assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), "the program would end, and the choice with it");
+        }
+        // what is written while it waits is asked about, as at any other time
+        let form = |desk: &mut Desk, state: &str| desk.cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", state.into(), cx)));
+        form(desk, "edit unsaved");
         desk.cx.run_until_parked();
         assert!(std::fs::read_to_string(dir.path().join(editor_file::NAME)).is_ok_and(|text| text.contains("leave")));
+        assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
+        answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
+        form(desk, "edit");
+        assert!(closes(desk));
         assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "the window closed");
     }
 

@@ -656,6 +656,14 @@ impl DocSync {
         true
     }
 
+    /// An edit that a command makes, not the user in a text they see: nothing follows from it for the autosave.
+    pub fn replace_edit(&mut self, view: ViewId, ops: Vec<Op>, now: Instant) -> bool {
+        let gave_up = self.gave_up;
+        let took = self.local_edit(view, ops, now);
+        self.gave_up = gave_up;
+        took
+    }
+
     /// The user's edit on [`Self::text`], which has it, waits to go.
     fn queue_edit(&mut self, mine: Vec<Op>, group: u64) {
         let front_out = self.front_out() || self.unsure;

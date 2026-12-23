@@ -254,7 +254,7 @@ fn edit(doc: &Entity<Document>, (from, dirty): (&Rope, bool), edits: &[Edit], sa
         let ops = edits.iter().map(|edit| Op::new(edit.at, edit.old.len(), &*edit.new)).collect();
         let view = s.add_view();
         s.end_burst();
-        let took = s.local_edit(view, ops, Instant::now());
+        let took = s.replace_edit(view, ops, Instant::now());
         s.end_burst();
         s.remove_view(view);
         if took { Ok((s.text().clone(), if saves { s.save_op(Some(Tidy::default())) } else { None })) } else { Err("it cannot be edited") }
@@ -331,7 +331,7 @@ impl Run {
             None => {
                 // (to open it is to read it, and its path may lead elsewhere by now)
                 let (root, path) = (self.root.clone(), job.path.clone());
-                cx.background_executor().spawn(async move { gate(&root, &guard(), &path).map(drop) }).await?;
+                self.waits(async move { gate(&root, &guard(), &path).map(drop) }, cx).await??;
                 cx.update(|cx| self.surfaces.update(cx, |s, cx| s.document(name, 0, cx)))
             }
         };
@@ -369,15 +369,15 @@ impl Run {
             }
         })?;
         let (root, own, was) = (self.root.clone(), job.clone(), text.clone());
-        let back = cx.background_executor().spawn(async move {
+        let back = async move {
             let target = gate(&root, &guard(), &own.path)?;
             // (one that is saved has to be so again: the disk must have the same text)
             if !dirty && !target.has(&own.was) {
                 return Err(CHANGED);
             }
             own.run(was.to_string().as_bytes()).map(|(_, back)| back)
-        });
-        let mut back = back.await?;
+        };
+        let mut back = self.waits(back, cx).await??;
         // what was never on the disk does not get there by us, now or when this is undone
         let saves = !dirty && !job.typed;
         back.typed = !saves;
@@ -416,6 +416,22 @@ impl Run {
             }
         }
         None
+    }
+
+    /// What `work` comes to, which reads the disk. No longer than the core is waited for, and not once it is
+    /// stopped: nothing is changed after that.
+    async fn waits<T: Send + 'static>(&mut self, work: impl Future<Output = T> + Send + 'static, cx: &mut AsyncApp) -> Result<T, &'static str> {
+        let (tell, (done, made)) = (self.stop.clone(), async_channel::bounded(1));
+        let _work = cx.background_executor().spawn(async move {
+            let _ = done.try_send(work.await);
+            let _ = tell.try_send(None);
+        });
+        loop {
+            self.next(cx).await?;
+            if let Ok(made) = made.try_recv() {
+                return if self.stop.is_closed() { Err(STOPPED) } else { Ok(made) };
+            }
+        }
     }
 
     /// `Err`: the user stopped it, or the core does not answer, and nothing more is asked of it.
@@ -860,6 +876,36 @@ mod tests {
         bench.ask(json!({"plan": plan, "out": [], "only": "b.rs:1:1"}));
         bench.undo();
         assert_eq!((bench.disk("a.rs"), bench.disk("b.rs")), ("barn foo barn\n".into(), "foo\n".into()));
+    }
+
+    #[test]
+    fn nothing_is_changed_after_it_was_stopped() {
+        for (open, steps) in [(&["a.rs"][..], 0..), (&[], 0..)] {
+            let mut stopped_before = false;
+            for step in steps {
+                let mut bench = Bench::new(&[("a.rs", "foo\n")], open);
+                let (plan, _) = bench.search("bar");
+                let (tell, _told) = async_channel::unbounded();
+                let (surfaces, ended) = (bench.desk.surfaces.clone(), bench.ended.clone());
+                bench.desk.cx.update(|cx| bench.replace.ask(json!({ "plan": plan }), tell.clone(), surfaces.clone(), move |outcome, _| *ended.borrow_mut() = Some(outcome.says()), cx));
+                let on = (0..step).all(|_| bench.desk.cx.background_executor().tick());
+                let path = bench.path("a.rs");
+                let text = |bench: &mut Bench| {
+                    let surfaces = &bench.desk.surfaces;
+                    let shown = bench.desk.cx.update(|cx| surfaces.read(cx).docs().read(cx).get(&path, cx).map(|doc| doc.read(cx).sync().text().to_string()));
+                    shown.unwrap_or_else(|| bench.disk("a.rs"))
+                };
+                let before = text(&mut bench);
+                bench.desk.cx.update(|cx| bench.replace.ask(json!({"stop": true}), tell, surfaces, |_, _| {}, cx));
+                bench.desk.cx.run_until_parked();
+                assert_eq!(text(&mut bench), before, "{open:?}, stopped after {step} steps");
+                stopped_before |= before == "foo\n";
+                if !on || before == "bar\n" {
+                    break;
+                }
+            }
+            assert!(stopped_before);
+        }
     }
 
     #[test]

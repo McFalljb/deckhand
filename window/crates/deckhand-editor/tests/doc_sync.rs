@@ -707,6 +707,12 @@ fn a_save_that_is_not_sure_of_the_text_writes_nothing() {
         let events = s.sync.take_events();
         assert_eq!(events.iter().filter(|e| matches!(e, SyncEvent::Failed(_))).count(), 1, "{lost}: {events:?}");
         assert!(ends(&events).iter().map(|(op, end)| (*op, matches!(end, OpEnd::Failed(_)))).eq(asked.iter().map(|op| (*op, true))), "{lost}: {events:?}");
+        // a replace across files is not the user's look at it
+        let view = s.sync.add_view();
+        assert!(s.sync.replace_edit(view, vec![Op::new(0, 0, "r")], s.now));
+        s.sync.remove_view(view);
+        s.settle();
+        assert_eq!((s.core.disk.as_deref(), s.sync.may_autosave()), (Some("hello  \nother\n"), false), "{lost}");
         // what is typed now is typed in the text as it is, and the next save is as any
         type_at(&mut s, 0, "c");
         assert!(s.sync.may_autosave(), "{lost}");

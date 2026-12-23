@@ -301,7 +301,7 @@ A new protocol and state format, keeping v1's hard-won safety rules.
   - **Not synced:** outcomes and commands that change only the store. A power cut can take back the last of them, also one that was already answered.
   - **A new epoch begins** when the store is opened after a reboot, when it is marked `restored`, and when old request ids are cleaned out. A client asks with the epoch it sent under. A missing id from an earlier epoch is `unknown`, never `not_run`, and a command that arrives with one is not started.
   Messages, fields and the order of commits are in `REPORT.md` on `rust/spike-u10` until W1-B has them in `schema/holder-v2.json` (U10).
-- **A small frozen core.** A running holder outlives app updates, so the frame's header, `HELLO`, `WELCOME`, `REFUSED` (a code beside its text) and `UPGRADE` (with the file's path) freeze at the first v2 release in `schema/holder-v2.json`. Everything else is versioned and may only grow.
+- **A small frozen core.** A running holder outlives app updates, so the frame's header, `HELLO`, `WELCOME`, `REFUSED` (a code beside its text) and `UPGRADE` (with the file's path) freeze at the first v2 release in `schema/holder-v2.json`. `HELLO` and `UPGRADE` name the oldest and the newest version the core speaks, so an upgrade to a holder it couldn't talk to is refused. Everything else is versioned and may only grow.
 - **Live upgrades between v2 holders keep the proven sequence** (`src/holder/upgrade.odin`, `keeper.odin`): check the file, dry-run the new image, fork a keeper that holds the descriptors, `execve` in place, hand over, and serve only after `GO`. The pid stays, so sessions stay its children. Never downgrade.
 - **`deckhand-core relaunch` carries sessions across a macOS app update.** The app that is updating starts this helper (`src/holder/relaunch.odin`) after swapping the new bundle in. The helper:
   1. listens on `<run>/v2/successor.sock` (0600, in our own 0700 folder) and says it is ready;
@@ -363,6 +363,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 
 **Updates travel over QUIC as the release's own signed archive, the same way for every system.** `scripts/release.sh` signs `deckhand-core-<version>-linux-x86_64.tar.gz` today but has no Mac equivalent, only the whole app. v2 adds `deckhand-core-<version>-macos-<arch>.tar.gz`, holding `Deckhand Core.app`, with its own `.sig`.
 - The hub downloads the archive from the release and pushes it. It never packs up its own installed copy.
+- Archives hold plain files and folders only. Of tar's extended headers only `path` and `mtime` are read; any other refuses the archive. So W6-C packs with `tar --no-mac-metadata --no-xattrs` on a Mac and `--format=gnu` on Linux.
 - **The remote checks everything itself before unpacking:** Ed25519 signature, name, size, hash, system, architecture, and that the version is newer than its own. Unpacking takes regular files and folders only. A Mac then also checks the `Core.app` against Deckhand's designated requirement.
 - A locally built hub has no signed archive, so it never updates a machine over QUIC. It installs only over SSH, when pairing or with **Repair**, by copying its own build as v1 does.
 
@@ -429,7 +430,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 2. **Zero-copy terminals.** One `Arc<[u8]>` goes from the holder socket to the emulator to each viewer.
 3. **Fair turns.** A round-robin byte budget per turn covers **all** terminals. v1 allows 4 MiB *per terminal*, so one flood can starve the rest.
 4. **Lean hooks.** Agents run the CLI on every hook, so its start-up time is a release gate.
-5. **Know the size.** 19.6 MB of v1's 35.4 MB core is constant data, probably grammar tables. W1-D measures them (U1).
+5. **Know the size.** 19.6 MB of v1's 35.4 MB core is constant data, nearly all of it grammar tables (U1, [§9](#already-answered)).
 
 ### 3.10 Plugins
 The layout and features are those of the GPUI plan's §3, standardised on **plugins** everywhere (D8). **Personal customisation** in `<data dir>/ui/` (settings, keys, themes, layouts, your own panels) is yours and reloads live. A **plugin** in `<data dir>/plugins/<id>/` is a package that must be approved:
@@ -581,6 +582,8 @@ In v1, what a tab agent (`Panel`) or Atlas (`Control`) could do to Deckhand and 
 - Only the user in the window can add or change one. Settings lists them, and one click revokes one.
 - Every session in that project gets the current list when it starts and after a compaction.
 - An approval never widens the matrix above and never reaches the trust root. Deckhand doesn't gate `git push` itself, so for such things it is a stored instruction, not enforcement, and Settings says so.
+
+**What v1's confirmation settings become.** v1 has a mode for each kind of caller (`Script`, `Control`, `Panel`) and class of command. `ask` stays `Ask`. `auto` and `trusted` both become `Allow`: a `trusted` caller confirms itself with its own token, so the user is never asked in v1 either. A script keeps its own rows, with v1's default `Ask`. No imported setting may allow more than it did in v1, for any caller, class and preset.
 
 The settings commands themselves stay in the trust root (`UserHere`). Changing a capability or scope takes effect on the next committed turn and is recorded in the ledger.
 
@@ -1412,7 +1415,6 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 
 | # | Lane | Question | Test | If it fails |
 |---|---|---|---|---|
-| U1 | W1-D | **Size.** What do the grammars, SQLite, Ghostty, Tokio, `axum`, `quinn` and `rustls` each add? | Stripped release stub, measured one part at a time on both systems. Raw numbers from 2026-12-22 are in the `rust-spike-u1` worktree | Size-optimise the grammar crate or load grammars on demand (D7) |
 | U2 | W2-A | **Core shape.** Do `turn`, a nested wait for the window and stale results read well and replay exactly? | Done | **Answered:** the nested wait is dropped, one crate is kept for now ([result](#already-answered)) |
 | U4 | W2-B | **Holder on macOS.** Do in-place upgrade and TCC attribution both work from Rust, from a **cold start** too? Do existing privacy grants carry over? | Minimal holder signed as `dev.deckhand.core`, started by the real launchd path | **Stop** and redesign before the rest of W2-B |
 | U6 | W2-E | **`__pty` trampoline:** job control, `Ctrl-C`, resize and `ps` output | Interactive shell on both systems | Give unkept terminals a private holder |
@@ -1423,6 +1425,11 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 | U3 | W4-G | **QUIC on real networks.** Pinned raw public keys with quinn; Wi-Fi to Ethernet to Tailscale; sleep; UDP blocked. Does macOS's Local Network permission or firewall prompt for a launchd-started core? | Two real machines, one terminal flooding while another echoes keys | Self-signed certificates with the same pinning; a guided permission step in pairing |
 
 ### Already answered
+
+**U1 Size** (2026-12-23, `rust/w1-d`, stub at `0075dbe23`; Linux x86-64, stripped release build)
+- **Decision:** the grammars stay compiled in. Loading them on demand isn't needed (D7).
+- **Measured:** the 22 grammars add 21.8 MB, 19.4 MB of it constant tables that compress well. Alone on the same base, `quinn` adds 2.8 MB, Ghostty 2.4, SQLite 2.2, `rustls` 1.5, `axum` 1.1 and Tokio 0.3; they share code, so the numbers don't add up. A stub with everything has 33.3 MB, 6.1 MB compressed. v1's released Linux core has 38.7 MB; the stub has none of v2's own code yet.
+- **For W6-C:** fat LTO with one codegen unit saves 1.7 MB. `-Os` for the grammars saves next to nothing. The Mac's sizes weren't measured; W6-C sees them in the release build.
 
 **U2 Core shape** (2026-12-22, `rust/spike-u2` at `b23b4ee7`, reviewed by another provider's model)
 - **Decision:** `turn`, pending requests, slots with generations and one pipeline stay. The nested wait for the window (`ask`, `now` commands, the 250 ms budget) is dropped. It worked, but needed six rules this plan didn't have and about 150 of the engine's 714 lines, and no command needs it.

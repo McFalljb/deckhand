@@ -1,0 +1,5 @@
+# What no crate may call, here and in window/: Clippy takes the nearest clippy.toml at or above a crate.
+# crates/deckhand-core has a stricter one of its own, which says these again (Clippy doesn't merge them).
+disallowed-methods = [
+  { path = "std::os::unix::process::CommandExt::pre_exec", reason = "it makes the standard library fork, and only the holder and short-lived helpers may" },
+]

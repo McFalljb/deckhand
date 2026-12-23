@@ -1,0 +1,6 @@
+# Cargo reads this from the folder it runs in and those above: run it inside the repository, or SQLite is
+# built without these flags, and nothing says so. A test in deckhand-files reads them back.
+#
+# What scripts/build-sqlite.sh's DEFS have and libsqlite3-sys's `bundled` lacks.
+[env]
+LIBSQLITE3_FLAGS = { value = "-DSQLITE_OMIT_LOAD_EXTENSION=1 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED=1 -DSQLITE_OMIT_SHARED_CACHE=1 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS=1", force = true }

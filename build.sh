@@ -28,7 +28,7 @@
 # feature): no test mode, no DECKHAND_* overrides, no --print-token. Scenes need the hooks: build
 # again without it before running them.
 # Needs: odin, clang (Xcode command line tools), the Rust release in window/rust-toolchain.toml (rustup
-# or devbox: window_cargo). Does NOT need Zig: libghostty-vt
+# or devbox: pinned_cargo). Does NOT need Zig: libghostty-vt
 # comes prebuilt from vendor/libghostty-vt/ (see scripts/build-ghostty.sh). The zstd decoder the
 # core links (src/zstd) is compiled from vendor/zstd/ into build/zstd/ (scripts/build-zstd.sh), and
 # SQLite (src/sqlite, read only) from vendor/sqlite/ into build/sqlite/ (scripts/build-sqlite.sh).
@@ -452,14 +452,16 @@ test_runner_tests() {
   python3 -B tests/unit_test.py -q
   # every package and vendored archive is named where it is tested, cached and released
   python3 -B tests/build_wiring_test.py -q
+  # the weekly check of the pinned Chromium, on a recorded index
+  python3 -B tests/check-cef-pin-test.py -q
 }
-# cargo in window/, with the Rust release window/rust-toolchain.toml pins: the cargo on PATH when it is
+# cargo for the workspace of MANIFEST, with the Rust release window/rust-toolchain.toml pins (the root's too): the cargo on PATH when it is
 # that one (rustup reads the file by the folder), else devbox.json's
-window_cargo() ( # COMMAND ARGS...
+pinned_cargo() ( # MANIFEST COMMAND ARGS...
   cd window
   want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-  _cmd=$1; shift
-  set -- cargo "$_cmd" --manifest-path "$ROOT/window/Cargo.toml" "$@" # (devbox runs it in $ROOT)
+  _manifest=$1 _cmd=$2; shift 2
+  set -- cargo "$_cmd" --manifest-path "$ROOT/$_manifest" "$@" # (devbox runs it in $ROOT)
   case "$(cargo --version 2>/dev/null)" in "cargo $want "*) exec "$@" ;; esac
   command -v devbox >/dev/null 2>&1 && exec devbox run -q -- "$@"
   echo "build.sh: the window needs Rust $want (window/rust-toolchain.toml): install rustup or devbox" >&2
@@ -469,7 +471,7 @@ window_cargo() ( # COMMAND ARGS...
 build_window() {
   rm -f build/.deckhand-app.new
   # shellcheck disable=SC2086 # a list of flags
-  window_cargo build $CARGO_ARGS
+  pinned_cargo window/Cargo.toml build $CARGO_ARGS
   cp "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new
   # deckhand-browser/build.rs only warns when it builds a stub instead of the browser
   if [ $WITH_CEF = 1 ] && ! LC_ALL=C grep -aqF "Chromium Embedded Framework.framework" build/.deckhand-app.new; then
@@ -483,7 +485,9 @@ test_window() {
   build_fake_app
   # our crates by name: --workspace takes in the vendored gpui-shell too, whose default features pull in
   # the other GPUI backend, which Rust 1.98.1 does not compile
-  TMPDIR=/tmp window_cargo test --locked -p 'deckhand*' -p ghostty-sys
+  TMPDIR=/tmp pinned_cargo window/Cargo.toml test --locked -p 'deckhand*'
+  # the crates it shares with the core
+  pinned_cargo Cargo.toml test --locked -p ghostty-sys -p deckhand-trust
 }
 # the bundled panels, themes, keys and layout
 test_window_defaults() (

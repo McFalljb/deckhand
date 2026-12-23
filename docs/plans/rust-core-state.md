@@ -7,8 +7,10 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 ## Rules of this run
 - The user ordered the whole build on 2026-12-22 and answers no questions on the way. Never merge to `main`, never publish a release.
 - Workers and simplifiers: Opus 5.6 high. Reviewers: Astra 6.3 high. Out of quota: wait for the reset.
-- At most three lanes that build at once. Two review rounds per lane, then a simplifier.
-- Two machines: a Mac (window, signing, Keychain, launchd, Mac processes, Mac speed) and a Linux build machine (everything else by default). Each
+- At most three lanes that build at once on the Mac; more on the Linux machine. Two review rounds per lane, then a simplifier.
+- **The Linux machine is the default, in every round, for reviewers too.** The Mac is in use: there only the window's own crates, signing, Keychain,
+  launchd, Mac speed and a short check of Mac processes. The root workspace is checked on a Mac once before the merge, by GitHub's macOS job. Each brief
+  names its default machine, each report where its heavy runs ran. Each
   result names its system and commit. How to reach it is in the file outside the repository.
 - `main` is merged in when it matters. In so far: `v0.32.0`, #711, #712 (the faster CI, which W0-A builds on).
 - Each lane: own worktree and branch `rust/<lane>`; the orchestrator merges, then removes the worktree and its `target`.
@@ -21,29 +23,40 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 0.** The plan is corrected against the tag. In work: one outside review of it, the reviews of W0-B and W0-D, U10's last run, W0-F.
-Next: W0-A, after the review of the plan.
+**Wave 0, building.** The plan is corrected against the tag and reviewed; its 25 findings are answered in the plan (§3.2, §3.16, §4, §7).
+In work: W0-A, the fix rounds of W0-B and W0-D, U10's second review, W0-F. The user's Atlas has had the first message.
+Next: merge these, run CI on `feat/rust-core`, then Wave 1.
 
 ## Lanes
 | Lane | Branch | State |
 |---|---|---|
 | Plan facts at the tag | merged | done: 27 numbered cites left, all read; every v1 store has a line in §4.2 or §4.3 |
-| W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,070 items, 9,667 rows and 1,086 groups, 10,632 open, no unplanned loss. 1,738 new items took the answer of an existing group: reviewer samples them. In review |
+| W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,341 items, 9,815 rows and 1,120 groups, 10,806 open; the 129 closed ones are `legacy`, by review alone. No unplanned loss. Fix round done; of 150 inherited answers drawn again 4 were wrong, and everything of their kind was corrected. Each lane's parity reviewer still reads its own rows |
 | W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
-| W0-D fixtures | merged | done: 167 broken variants, 160 judged by v1 itself; corpus of 250 commands. In review |
-| W0-F Chromium | `chore/chromium-update`, from the tag | in work; its own pull request to `main` |
-| W0-A workspace | `rust/w0-a` | waits for the review of the plan |
+| W0-D fixtures | merged | done: 167 broken variants, 160 judged by v1 itself; corpus of 250 commands. Review: block (10 names wrong, a wildcard that matched everything, narrow examples). In its fix round |
+| W0-F Chromium | `chore/chromium-update`, from the tag | built at `308e20396`: Chromium 156.0.8078.149. Smoke scene and guards pass; the other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B). Reviewed (approve with fixes, all made). **Pull request #713 to `main`, which waits for the user.** CI is green at `6598e05f3`; merged into this branch |
+| W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. First full CI run of this branch follows |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local) | final run done at `d3b9c960c`: 13,293 runs with 28,596 kills, 0 wrong; every planted fault caught. Known limit: a dead holder **and** a store older than what happened repeats work (42 of 330). In its second review, then its text goes into §3.4, §4 and W1-B |
+| U10 crashes mid-message | `rust/spike-u10` (local) | final run at `4c3e91153`, macOS: 13,432 runs with 28,799 kills, 0 wrong, and 71 of 330 wrong in the power-cut row, the known limit (holder gone **and** store older). Every finding of the second review reproduced and fixed. **That review is incomplete:** the reviewer's provider stopped it twice with a false *cybersecurity* flag. A simplifier found seven cuts, all accepted (only the attached core asks for an upgrade; no half-close, no `RESUME`, no `cap`). The first run on Linux had 2 of 474 wrong with the holder killed, and the checker died once. Both are in work with the cuts. Then its text goes into §3.4, §4 and W1-B |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes
 - `tests/parity/v1-passes.json` (W0-E writes, W0-B's check reads): `{"scenarios": {"<name>": {"digest": "<sha256>",
   "v1_commit": "…", "core_sha256": "…", "at": "<UTC time>"}}}`. `python3 tests/parity/run.py --digest NAME` prints a
   scenario's current digest; a recorded pass with another digest is stale.
-- A row's test is `parity:<name>`, or a v2 test with the v1 cases it re-uses and why the result can't be seen from outside.
+- A row's test is `parity:<name>#<step>`, or a v2 test with the v1 cases it re-uses and why the result can't be seen from outside. `tests/parity/v2-passes.json`
+  (W2-C writes) has the form of `v1-passes.json`, with `v2_commit`.
+
+## For the user
+- Reviews by Astra of crash, process and security code can be stopped by OpenAI's filter, as happened to U10. W1-B, W2-B, W3-E and W4-G are of that kind. If it
+  happens there, the lane is marked *review incomplete* here. OpenAI offers its *Daybreak* access for such work; only the user can apply.
 
 ## Found on the way
+- For W1-B: on Linux `siginfo_t`'s `si_pid` is a method, on macOS a field too (U10's prototype used the field). For W4-F: the core gets its time zone from
+  outside or uses `TimeZoneDatabase::bundled()`; parsing a zoned time from text reads the machine's files, and Clippy can't see that. For W5-B: use
+  `deckhand-files` with `default-features = false`. For W1-E: tar and gzip crates aren't in §2.2 yet.
+- GitHub lists 20 known flaws in `main`'s dependencies. 18 are the npm package `tar`, a development tool in `tests/formal` (fixed in 8.0.2): W1-A owns that
+  folder and updates it. The other two are in the window: `rsa` (fixed in 0.10) and `glib` (Linux only, fixed in 0.20): W5-B sees whether they are reached.
 - 70 of v1's Odin tests have an indented `@(test)` (`src/fsio`, inside `when` blocks): a line-start regex misses them.
 - **v1 bug:** the holder's `next_timer_ms` (`src/holder/holder.odin`) leaves out the supervisor's planned relaunch, so a
   crashed core with no open terminal came back after about 60 s, not 1 s.
@@ -54,4 +67,3 @@ Next: W0-A, after the review of the plan.
 ## Plan corrections still to make
 - `set_confirm_policy` has the modes `ask`, `trusted` and `auto`; the matrix of §3.13 has Deny, Ask, Allow. W1-A must say what `trusted` becomes.
 - Results of U10 into §3.4 and §9.
-- W3-D's second reader: the memory rows that §3.16 changes go from `kept` to `changed by plan`.

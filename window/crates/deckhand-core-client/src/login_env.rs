@@ -221,6 +221,7 @@ pub fn run(argv: &[&str], timeout: Duration, env: &[(String, String)]) -> Option
     cmd.args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
     unsafe {
+        #[expect(clippy::disallowed_methods, reason = "goes when this start moves to posix_spawn (docs/plans/rust-core-rewrite.md, W2-F)")]
         cmd.pre_exec(|| {
             libc::setsid();
             Ok(())

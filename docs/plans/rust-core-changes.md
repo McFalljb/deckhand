@@ -46,3 +46,6 @@ None.
 | 2026-12-23 | The one memory check knows accounts, tool output and callers from other machines; every job run has an identity | The owner alone couldn't keep v1's limits for linked projects and accounts | §3.16 C, W3-D |
 | 2026-12-23 | A shell counts as `AtPrompt` only on evidence, else `Unknown` | Silence would have sent text to a startup file's `read` | §3.2, W2-E |
 | 2026-12-23 | Checks of Wave 2 that needed later lanes use scripted partners and are repeated later; the scene map belongs to the orchestrator | They couldn't have passed in Wave 2 | §7 |
+| 2026-12-23 | A newer Chromium build means built later *and* of a higher version | 158.0.7 is older than 156.0.35 and lacks its fixes | W0-F |
+| 2026-12-23 | Browser tabs are offline in test mode by themselves | v1's window needs a variable for it, and scenes forgot it | W5-B |
+| 2026-12-23 | A parity row that names a scenario closes only with a recorded pass on v2 | The check took a pass on v1 for enough | §5.1, W2-C |

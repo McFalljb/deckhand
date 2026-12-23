@@ -1,0 +1,34 @@
+[package]
+name = "deckhand-protocol"
+description = "What Deckhand and its clients say to each other: commands, results, events, views, and what agents see."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The generators of the schema, TypeScript, and what agents see. Never in a shipped program.
+export = ["dep:schemars", "dep:ts-rs"]
+
+[[bin]]
+name = "deckhand-gen"
+required-features = ["export"]
+
+[[test]]
+name = "gen_agent"
+required-features = ["export"]
+
+[dependencies]
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+trybuild.workspace = true

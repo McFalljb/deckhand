@@ -2152,14 +2152,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-trust"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sha1_smol",
+]
+
+[[package]]
 name = "deckhand-wire"
 version = "0.1.0"
 dependencies = [
+ "deckhand-trust",
  "libc",
  "notify",
  "serde",
  "serde_json",
- "sha1_smol",
  "tempfile",
 ]
 

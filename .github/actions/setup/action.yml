@@ -17,6 +17,9 @@ inputs:
   rust:
     description: install the Rust release window/rust-toolchain.toml pins and restore cargo's caches (jobs that build the window)
     default: "false"
+  crates:
+    description: install the Rust release rust-toolchain.toml pins, cargo-nextest and cargo-deny (Linux), and restore the root workspace's caches
+    default: "false"
 runs:
   using: composite
   steps:
@@ -117,6 +120,41 @@ runs:
       if: inputs.rust == 'true'
       shell: bash
       run: git ls-files -z window/vendor | xargs -0 touch -t 202001010000
+
+    # The root workspace (crates/). cargo-nextest and cargo-deny are the releases devbox.json names, by
+    # checksum: scripts/check-rust.sh refuses to run any other. cargo-deny looks at every target from one system.
+    - name: Rust (rust-toolchain.toml), cargo-nextest and cargo-deny
+      if: inputs.crates == 'true'
+      shell: bash
+      run: |
+        rustup toolchain install && rustc --version
+        printf 'CARGO_PROFILE_DEV_DEBUG=0\nCARGO_INCREMENTAL=0\n' >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/rust-tools"
+        echo "$RUNNER_TEMP/rust-tools" >> "$GITHUB_PATH"
+        get() { # SHA256 URL PROGRAM: its archive's, put where PATH looks
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/tool.tar.gz" "https://github.com/$2"
+          echo "$1  $RUNNER_TEMP/tool.tar.gz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/tool" && tar -xzf "$RUNNER_TEMP/tool.tar.gz" -C "$RUNNER_TEMP/tool"
+          find "$RUNNER_TEMP/tool" -name "$3" -type f -exec mv {} "$RUNNER_TEMP/rust-tools/" \;
+        }
+        nextest=nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146
+        if [ "$RUNNER_OS" = macOS ]; then
+          get 39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8 "$nextest-universal-apple-darwin.tar.gz" cargo-nextest
+        else
+          get 682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428 "$nextest-x86_64-unknown-linux-gnu.tar.gz" cargo-nextest
+          get 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz cargo-deny
+        fi
+    # (target/* and not target: only then does cache leave a folder in it out. The test results must be this run's)
+    - name: Cache cargo's downloads and the root workspace's build
+      if: inputs.crates == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          target/*
+          !target/nextest
+        key: crates-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
 
     - name: Cache CEF
       if: inputs.cef == 'true'

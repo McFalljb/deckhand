@@ -1,0 +1,21 @@
+[package]
+name = "deckhand-sim"
+description = "Tests only: cores, a holder and their clients in one thread, with faults and a seed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+deckhand-core.workspace = true
+deckhand-holder-wire.workspace = true
+deckhand-holder.workspace = true
+deckhand-protocol.workspace = true
+itf.workspace = true
+proptest-state-machine.workspace = true
+proptest.workspace = true
+serde_json.workspace = true

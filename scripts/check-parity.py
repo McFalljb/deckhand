@@ -36,16 +36,21 @@ own; the group stays, with at least one. The fields:
                                person or an agent could do. Needs no test
             lost               nobody planned it: needs the user's yes in `approval`: { id, who, date, what }
   proposed  "loss: why" or "change: why": a question to the user, which the gate waits for
-  progress  "done", or left out while open. Done needs `test`: "parity:<scenario>" (tests/parity) or
-            "v2:<suite>::<name>", both as the runner writes them in its JUnit XML, or a list of them
+  progress  "done", or left out while open. Done needs `test`, one or a list of
+            "parity:<scenario>#<step>": the step of the scenario (tests/parity) that shows it: what it does, or
+                               a fact it expects. The scenario has a recorded pass on v2 as it is written now
+            "v2:<suite>::<name>": as the runner writes them in its JUnit XML
   no_v1_pass   for a kept or merged row without a parity scenario: why v1 can't be asked from outside,
   v1_cases     and the ids of the inventory's items whose cases the v2 test took
+  note      for people. A file of tests/scripts that scenes of several lanes start says "shared: …"
   held_by   for `logic`, a procedure of v1 that decides something: the behaviour rows that hold what it
             decides. They have the tests, and are done before it is; if they are another lane's, so is it
 
 A merged row is held to the same proof as a kept one. Folding ten commands into one is where half of a
 job goes missing, and the scenario compares outcomes, so the new name is no excuse. What the plan changed
-is tested against the plan; it needs a test, but no pass on v1.
+is tested against the plan; it needs a test, but no pass on v1. A pass on v1 shows that a scenario
+describes something real, and nothing about v2: tests/parity/v2-passes.json says what passed there, in the
+same form as v1-passes.json.
 """
 import argparse
 import collections
@@ -108,11 +113,11 @@ def said(row, field):
 RULES = """
 files.unreadable item.twice item.collision item.reworded item.two-answers item.no-row row.no-id row.twice row.for-nothing
 group.gone group.covers group.mixed behaviour.words behaviour.reworded approval.words row.field row.status row.lane
-row.progress row.proposed merged.target legacy.reason legacy.authority plan.place lost.unapproved logic.held-by done.no-test test.missing
-test.no-pass test.not-passed test.v1-reason test.v1-cases lane.unknown lane.open lane.judge lane.known lane.approves
+row.progress row.proposed scene.files merged.target legacy.reason legacy.authority plan.place lost.unapproved logic.held-by done.no-test test.missing
+test.no-pass test.no-v2-pass test.not-tied test.not-passed test.v1-reason test.v1-cases lane.unknown lane.open lane.judge lane.known lane.approves
 lane.group lane.removed lane.other lane.moved lane.reworded gate.question final.open final.not-frozen
 source.unreadable source.too-few source.new source.gone source.changed
-told.table told.file told.new told.split told.status told.asks told.note told.excuse
+told.table told.proof told.review told.file told.new told.split told.status told.asks told.note told.excuse
 """.split()
 OFF = ""
 
@@ -215,6 +220,20 @@ def check_items(p, report):
             report.fault("row.for-nothing", f"a row for nothing in the inventory: {row['id']}")
 
 
+def check_scenes(p, report):
+    """A lane has the files of its own scenes. Those of a scene: with its name, or in the areas it lists."""
+    owners = p.owners()
+    lanes = {i["id"][6:]: (owners[i["id"]]["lane"], re.findall(r"tests/scripts/[^\s|]+", i["text"])) for i in p.items if i["kind"] == "scene" and i["id"] in owners}
+    for i in p.items:
+        if not i["id"].startswith("test_shell:tests/scripts/") or i["id"] not in owners:
+            continue
+        file, row = i["id"][11:], owners[i["id"]]
+        name = pathlib.PurePath(file).stem
+        users = {name} & lanes.keys() or {s for s, (_, globs) in lanes.items() if any(fnmatch.fnmatchcase(file, g) for g in globs)}
+        if users and row["lane"] not in {lanes[s][0] for s in users} and not row.get("note", "").startswith("shared: "):
+            report.fault("scene.files", f"{file} is {row['lane']}'s, but its scenes are not: {', '.join(f'{s} ({lanes[s][0]})' for s in sorted(users))}")
+
+
 def check_rows(p, report, ran, closing):
     """Each answer's own words: status, lane, plan, approvals and tests. ran: what the runners wrote.
     closing(row): whether this run is the one that lets it count as done, so its tests have to be in there."""
@@ -266,12 +285,18 @@ def check_rows(p, report, ran, closing):
             report.fault("done.no-test", f"done without a test: {who}")
         for test in tests:
             if test.startswith("parity:"):
-                if test[7:] not in parity.names:
+                name, _, step = test[7:].partition("#")
+                if name not in parity.names:
                     report.fault("test.missing", f"{who}: {test} is no scenario of tests/parity")
-                elif v1 and (why := parity.no_pass(test[7:])):
+                    continue
+                if step not in parity.steps(name):
+                    report.fault("test.not-tied", f"{who}: {test} doesn't name a step of the scenario (parity:{name}#<what it does or expects>)")
+                if v1 and (why := parity.no_pass(name, "v1")):
                     report.fault("test.no-pass", f"{who}: {test} {why}")
+                if why := parity.no_pass(name, "v2"):
+                    report.fault("test.no-v2-pass", f"{who}: {test} {why}")
             elif not re.fullmatch(r"v2:\S.*::\S.*", test):
-                report.fault("test.missing", f'{who}: {test} is not "parity:<scenario>" or "v2:<suite>::<name>"')
+                report.fault("test.missing", f'{who}: {test} is not "parity:<scenario>#<step>" or "v2:<suite>::<name>"')
             elif closing(row) and not ran.get(test):
                 report.fault("test.not-passed", f"{who}: {test} " + ("failed" if test in ran else "isn't among the results: --ran FILE"))
         if tests and v1 and not any(t.startswith("parity:") for t in tests):
@@ -320,15 +345,15 @@ class Plan:
 
 
 class Scenarios:
-    """The parity scenarios there are, and which passed on v1 as they are written now."""
+    """The parity scenarios there are, and which passed on each core as they are written now."""
 
     def __init__(self, p):
         self.root = p.root
-        named = sorted({t[7:] for r in p.all() if r.get("progress") == "done" for t in listed(r, "test") if t.startswith("parity:")})
+        named = sorted({t[7:].partition("#")[0] for r in p.all() if r.get("progress") == "done" for t in listed(r, "test") if t.startswith("parity:")})
         self.names = {line.split()[0] for line in self.runner("--list").splitlines() if line.strip()} if named else set()
-        path = p.root / RUNNER / "v1-passes.json"
-        self.passes = json.loads(path.read_text())["scenarios"] if named and path.exists() else {}
-        ask = [s for s in named if s in self.names and s in self.passes]
+        files = {core: p.root / RUNNER / f"{core}-passes.json" for core in ("v1", "v2")}
+        self.passes = {core: json.loads(f.read_text())["scenarios"] if named and f.exists() else {} for core, f in files.items()}
+        ask = [s for s in named if s in self.names and any(s in passes for passes in self.passes.values())]
         with concurrent.futures.ThreadPoolExecutor(16) as pool:
             self.digests = dict(zip(ask, pool.map(lambda s: self.runner("--digest", s).strip(), ask)))
 
@@ -337,11 +362,16 @@ class Scenarios:
         run = subprocess.run([sys.executable, "-B", str(self.root / RUNNER / "run.py"), *args], capture_output=True, text=True)
         return run.stdout if run.returncode == 0 else ""
 
-    def no_pass(self, name):
-        """Why this scenario proves nothing about v1; None when it passed there as it is now."""
-        if name not in self.passes:
-            return "has no recorded pass on v1"
-        return None if self.digests.get(name) == self.passes[name]["digest"] else "was changed after it passed on v1 (a stale pass)"
+    def steps(self, name):
+        """What the scenario's steps do, and the facts they expect."""
+        steps = tomllib.loads((self.root / RUNNER / "cases" / f"{name}.toml").read_text()).get("step", [])
+        return {s[k] for s in steps for k in ("do", "core") if k in s} | {fact for s in steps for fact in s.get("see", {})}
+
+    def no_pass(self, name, core):
+        """Why this scenario proves nothing about that core; None when it passed there as it is now."""
+        if name not in self.passes[core]:
+            return f"has no recorded pass on {core}"
+        return None if self.digests.get(name) == self.passes[core][name]["digest"] else f"was changed after it passed on {core} (a stale pass)"
 
 
 # ---- what a lane changed ---------------------------------------------------------------------------
@@ -404,15 +434,22 @@ def check_lane(p, before, lane, changed_files, report):
         report.fault(rule, f"{words.get(rule, 'changed')}: {which}: {change}")
 
     # whoever wrote it when: what the lane's word stands for
+    shown = collections.defaultdict(list)
     excuses, proofs, answers = collections.Counter(), collections.Counter(), {"test": collections.Counter(), "held_by": collections.Counter()}
     for r in p.all():
         if r.get("lane") == lane:
             proofs[proof(p, r)] += size(r)
-            if proof(p, r) in ("a pass on v1", "a v2 test alone", "changed by plan", "held by a behaviour"):
+            if not is_open(r) and r["status"] in ("legacy", "lost"):
+                report.fault("told.review", f"closed by review alone, no test: {r['id']} ({size(r)}): {r.get('reason') or r['status']}")
+            for test in listed(r, "test") if not is_open(r) else []:
+                shown[test].append(r["id"])
+            if proof(p, r) in ("a pass on v1 and v2", "a v2 test alone", "changed by plan", "held by a behaviour"):
                 field = "held_by" if p.is_logic(r) else "test"
                 answers[field].update({x: size(r) for x in set(listed(r, field))})
                 if "no_v1_pass" in r:
                     excuses[r["no_v1_pass"]] += size(r)
+    for test, ids in sorted(shown.items()):
+        report.fault("told.proof", f"{test} proves: {' '.join(ids)}")
     for why, n in excuses.most_common():
         report.fault("told.excuse", f"not tried on v1, {n} items: {why}")
     statuses = [collections.Counter(r["status"] for r in owners.values() if r["lane"] == lane) for owners in (was, now)]
@@ -433,7 +470,7 @@ def proof(p, row):
         return row["status"]
     if p.is_logic(row):
         return "held by a behaviour"
-    return "a pass on v1" if any(t.startswith("parity:") for t in listed(row, "test")) else "a v2 test alone"
+    return "a pass on v1 and v2" if any(t.startswith("parity:") for t in listed(row, "test")) else "a v2 test alone"
 
 
 def git(root, *args, check=True):
@@ -574,6 +611,10 @@ def gate(p, report):
     print(f"\nlosses nobody planned, approved by the user: {len(lost)}")
     for r in lost:
         print(f"  {r['id']}")
+    reviewed = [r for r in p.all() if r["status"] in ("legacy", "lost")]
+    print(f"\nclosed by review alone, without a test: {len(reviewed)} rows for {sum(map(size, reviewed))} items")
+    for r in reviewed:
+        print(f"  {r['id']} ({size(r)}, {r['lane']}): {r.get('reason') or r['status']}")
     for r in p.all():
         if "proposed" in r:
             report.fault("gate.question", f"waits for the user: {r['id']}: {r['proposed']}")
@@ -593,6 +634,7 @@ def run(root, source=None, lane=None, base=None, want_gate=False, final=False, r
         report.fault("files.unreadable", f"can't read the parity files: {e}")
         return report
     check_items(p, report)
+    check_scenes(p, report)
     check_rows(p, report, ran, closing=lambda row: final or lane and row.get("lane") == lane)
     if source:
         check_source(p, source, report)
@@ -608,7 +650,7 @@ def run(root, source=None, lane=None, base=None, want_gate=False, final=False, r
             report.fault("final.open", f"open: {r['id']}")
         if not p.frozen:
             report.fault("final.not-frozen", "the inventory is not frozen: it has to be of the last v1 release")
-    print(f"{len(p.items)} items of v1 in {len(p.rows)} rows and {len(p.groups)} groups; {len(open_rows)} open, {len(p.all()) - len(open_rows)} closed")
+    print(f"{len(p.items)} items of v1 in {len(p.rows)} rows and {len(p.groups)} groups; {len(open_rows)} open, {len(p.all()) - len(open_rows)} closed, {sum(r['status'] in ('legacy', 'lost') for r in p.all())} of them by review alone (--gate names them)")
     if not (lane or final) and (n := len({t for r in p.all() if r.get("progress") == "done" for t in listed(r, "test") if t.startswith("v2:")})):
         print(f"{n} v2 tests are named by closed rows. Whether they pass, only --lane and --final look at, with --ran")
     return report
@@ -661,6 +703,8 @@ cases = pathlib.Path(__file__).parent / "cases"
 print("\\n".join(f.stem for f in cases.iterdir()) if sys.argv[1] == "--list" else hashlib.sha256((cases / (sys.argv[2] + ".toml")).read_bytes()).hexdigest())
 """
 A_TEST = "v2:deckhand-core::it_works"
+A_CASE = '[[step]]\ndo = "stage it"\nsee = { "what is staged" = 1 }\n'
+A_STEP = "#stage it"
 RAN = """<testsuites><testsuite name="deckhand-core">
 <testcase name="it_works"/><testcase name="it_fails"><failure/></testcase><testcase name="not_yet"><skipped/></testcase>
 </testsuite></testsuites>"""
@@ -679,7 +723,9 @@ class Tree:
         items = [i for all_ in by_kind.values() for i in {id(i): i for i in [*all_[:3], *all_[-3:]]}.values()]
         legacy = next(g for g in real.groups if g["status"] == "legacy" and g["covers"].startswith("test_odin:"))
         named = {s for g in [legacy, procedures(real), group_of(real, "W3-A"), group_of(real, "W4-A")] for s in g["seen"].split()[:12]}
-        items += [i for i in real.items if fingerprint(i) in named and i not in items]
+        # a scene with a file of its own that other lanes' scenes list too, and a file they share
+        named_too = {"scene:services-page", "scene:services-basic", "scene:setup", *(f"test_shell:tests/scripts/{f}" for f in ("services-page.sh", "fake-pi-json.py"))}
+        items += [i for i in real.items if (fingerprint(i) in named or i["id"] in named_too) and i not in items]
         prints = {fingerprint(i) for i in items}
         ids = {i["id"] for i in items}
         real.rows = [r for r in real.rows if r["id"] in ids or r["id"].startswith("behaviour:")]
@@ -690,7 +736,7 @@ class Tree:
         real.groups = [g for g in real.groups if g["seen"]]
         real.items = items
         real.frozen = False
-        first(real, "kept", ids_from="command:").update(progress="done", test="parity:stage_one_hunk")
+        first(real, "kept", ids_from="command:").update(progress="done", test="parity:stage_one_hunk" + A_STEP)
         lost = first(real, "kept")
         lost.update(status="lost")
         real.approvals = [{"id": lost["id"], "who": "the user", "date": "2027-01-01", "what": "it may go"}]
@@ -703,10 +749,11 @@ class Tree:
         cases = at / RUNNER / "cases"
         cases.mkdir(parents=True)
         (at / RUNNER / "run.py").write_text(STAND_IN_RUNNER)
-        (cases / "stage_one_hunk.toml").write_text("steps = 1\n")
-        passed = hashlib.sha256(b"steps = 1\n").hexdigest()
-        (at / RUNNER / "v1-passes.json").write_text(json.dumps({"scenarios": {"stage_one_hunk": {"digest": passed}}}))
-        shutil.copyfile(cases / "stage_one_hunk.toml", cases / "never_ran.toml")
+        for name in ("stage_one_hunk", "not_on_v1", "not_on_v2"):
+            (cases / f"{name}.toml").write_text(A_CASE)
+        passed = {"digest": hashlib.sha256(A_CASE.encode()).hexdigest()}
+        for core in ("v1", "v2"):
+            (at / RUNNER / f"{core}-passes.json").write_text(json.dumps({"scenarios": {n: passed for n in ("stage_one_hunk", "not_on_v1", "not_on_v2") if n != f"not_on_{core}"}}))
         for args in (["init", "-q"], ["add", "scripts"], ["commit", "-m", "before there was a list"]):
             git(at, *self.me, *args)
         write(at, real)
@@ -740,7 +787,7 @@ def procedures(p):
 def planted():
     """(what goes wrong, how: a change to a fresh copy, how it is run, [(rule, words)] that must be said and nothing else)."""
     lane, final = {"lane": "W3-A", "base": "HEAD", "ran": ["ran.xml"]}, {"final": True, "ran": ["ran.xml"]}
-    USUAL = [("told.excuse", ""), ("told.table", "")]  # what a lane that is finished always says here
+    USUAL = [("told.excuse", ""), ("told.table", ""), ("told.proof", f"{A_TEST} proves: "), ("told.review", "closed by review alone, no test: ")]  # what a lane that is finished always says here
 
     def on(change, *which, **more):
         return lambda t, p: change(first(p, *which, **more))
@@ -806,6 +853,17 @@ def planted():
         b.update(status="legacy", reason="an old format")
         procedures(p).update(progress="done", held_by=[b["id"]])
 
+    def lane_is(id_, lane):
+        def change(t, p):
+            old = p.owners()[id_]
+            print_ = fingerprint(next(i for i in p.items if i["id"] == id_))
+            if "seen" not in old:
+                return old.update(lane=lane)
+            old["seen"] = " ".join(s for s in old["seen"].split() if s != print_)
+            p.groups = [g for g in p.groups if g["seen"]]
+            p.rows.append({"id": id_, "status": "kept", "lane": lane, "fp": print_})
+        return change
+
     def stale(text):
         passes = json.loads(text)
         passes["scenarios"]["stage_one_hunk"]["digest"] = "0" * 64
@@ -862,21 +920,29 @@ def planted():
         ("an approval with no name", lambda t, p: approve(t, p, who=" "), {}, [("approval.words", "an approval needs id, who, date and what")]),
         ("a question to the user", set_(proposed="loss: nobody uses it"), {"want_gate": True}, [("gate.question", "waits for the user: ")]),
         ("a question that asks nothing", set_(proposed="loss: "), {}, [("row.proposed", "proposed is")]),
+        ("a scene's file in another lane", lane_is("test_shell:tests/scripts/services-page.sh", "W5-F"), {}, [("scene.files", "tests/scripts/services-page.sh is W5-F's, but its scenes are not: services-page (W5-B)")]),
+        ("a scene given away without its files", lane_is("scene:services-page", "W5-C"), {}, [("scene.files", "services-page (W5-C)")]),
         # its test
         ("done without a test", set_(progress="done"), {}, [("done.no-test", "done without a test: ")]),
-        ("a test in words", finished("tested by hand", **excuse), {}, [("test.missing", 'tested by hand is not "parity:<scenario>"')]),
+        ("a test in words", finished("tested by hand", **excuse), {}, [("test.missing", 'tested by hand is not "parity:<scenario>#<step>"')]),
         ("a v2 test", finished(A_TEST, **excuse), {}, []),
         ("a kept row whose test never ran on v1", finished(A_TEST, v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1 nor the reason there is none")]),
         ("a blank for why it never ran on v1", finished(A_TEST, **{**excuse, "no_v1_pass": " "}), {}, [("test.v1-reason", "neither a pass on v1")]),
         ("a merged row whose test never ran on v1", finished(A_TEST, "merged", v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1")]),
         ("v1 cases that aren't there", finished(A_TEST, **{**excuse, "v1_cases": ["test_odin:x"]}), {}, [("test.v1-cases", "doesn't name items of the inventory")]),
         ("a planned change with a v2 test", finished(A_TEST, "changed by plan"), {}, []),
-        ("a planned change with a scenario", finished("parity:never_ran", "changed by plan"), {}, []),
+        ("a planned change with a scenario", finished("parity:not_on_v1" + A_STEP, "changed by plan"), {}, []),
+        ("a planned change with a scenario that didn't pass on v2", finished("parity:not_on_v2" + A_STEP, "changed by plan"), {}, [("test.no-v2-pass", "has no recorded pass on v2")]),
         ("a planned change with an empty scenario", finished("parity:", "changed by plan"), {}, [("test.missing", "parity: is no scenario")]),
         ("a planned change with a scenario that isn't there", finished("parity:nonexistent", "changed by plan"), {}, [("test.missing", "parity:nonexistent is no scenario")]),
-        ("a scenario with no pass on v1", finished("parity:never_ran"), {}, [("test.no-pass", "parity:never_ran has no recorded pass on v1")]),
+        ("a scenario with no pass on v1", finished("parity:not_on_v1" + A_STEP), {}, [("test.no-pass", "parity:not_on_v1#stage it has no recorded pass on v1")]),
         ("a stale pass", edit(f"{RUNNER}/v1-passes.json", stale), {}, [("test.no-pass", "was changed after it passed on v1 (a stale pass)")]),
-        ("a scenario that is gone", gone, {}, [("test.missing", "parity:stage_one_hunk is no scenario")]),
+        ("a scenario that passed on v1 only", finished("parity:not_on_v2" + A_STEP), {}, [("test.no-v2-pass", "parity:not_on_v2#stage it has no recorded pass on v2")]),
+        ("a pass on v2 that is stale", edit(f"{RUNNER}/v2-passes.json", stale), {}, [("test.no-v2-pass", "was changed after it passed on v2 (a stale pass)")]),
+        ("a fact the scenario expects", finished("parity:stage_one_hunk#what is staged"), {}, []),
+        ("a scenario without the step that shows it", finished("parity:stage_one_hunk"), {}, [("test.not-tied", "doesn't name a step of the scenario")]),
+        ("a step that isn't there", finished("parity:stage_one_hunk#commit it"), {}, [("test.not-tied", "stage_one_hunk#commit it doesn't name a step")]),
+        ("a scenario that is gone", gone, {}, [("test.missing", "parity:stage_one_hunk#stage it is no scenario")]),
         ("a procedure with nothing that holds it", lambda t, p: procedures(p).update(progress="done"), {}, [("logic.held-by", "doesn't name the behaviour rows")]),
         ("a procedure held by something else", lambda t, p: procedures(p).update(progress="done", held_by=[first(p)["id"]]), {}, [("logic.held-by", "doesn't name the behaviour rows")]),
         ("a procedure held by what is legacy", held_by_legacy, {}, [("logic.held-by", "doesn't name the behaviour rows")]),
@@ -1035,6 +1101,10 @@ IN_THE_SOURCE = [
     ("a new button in a panel", "window/defaults/panels/jobs/main.js", None, '\nexport const later = () => Button.new("brand-new").label("Brand new").on_click(() => {});\n', ("source.new", "control:window/defaults/panels/jobs/main.js:brand-new\n")),
     ("a new item in a panel's menu", "window/defaults/panels/sidebar/menus.js", None, '\nexport const later = [["brand-new", "Brand new…", () => {}]];\n', ("source.new", "control:window/defaults/panels/sidebar/menus.js:brand-new\n")),
     ("a button that does something else", "window/defaults/panels/jobs/main.js", '{ type: "jobs_resume" }', '{ type: "jobs_pause" }', ("source.changed", "control:window/defaults/panels/jobs/main.js:jobs-resume\n")),
+    ("a helper's button that does something else", "window/defaults/panels/ide/search.js", 'toggle("case", "case-sensitive"', 'toggle("word", "case-sensitive"', ("source.gone", "control:window/defaults/panels/ide/search.js:case")),
+    ("a helper's button with another handler", "window/defaults/panels/ide/search.js", "this.fold(!this.folded)", "this.start()", ("source.changed", "control:window/defaults/panels/ide/search.js:fold\n")),
+    ("a list that opens something else", "window/defaults/panels/ide/search.js", ".on_open((id, aside) => this.open(id, aside))", ".on_open((id, aside) => this.fold(id))", ("source.changed", "control:window/defaults/panels/ide/search.js:Search:on_open\n")),
+    ("a control that changes behind the cut", "window/defaults/panels/atlas/log.js", 'left as they are` : ""}.', 'left as they are` : ""}!', ("source.changed", "control:window/defaults/panels/atlas/log.js:this-confirm-undo-everything-since-then\n")),
     ("a new state in a panel", "window/defaults/panels/jobs/words.js", 'timeout: ["danger", "Timed out"],', 'timeout: ["danger", "Timed out"],\n  brand: ["danger", "Brand new"],', ("source.new", "pill:window/defaults/panels/jobs/words.js:brand-new\n")),
     ("a new key in a panel", "window/defaults/panels/ide/explorer.js", 'else if (key === "f2") this.rename();', 'else if (key === "f2") this.rename();\n    else if (key === "f12") this.brandNew();', ("source.new", "window_key:window/defaults/panels/ide/explorer.js:Explorer:f12\n")),
     ("a new key in the window's Rust", "window/crates/deckhand-kit/src/overlay.rs", None, '\nfn brand_new(cx: &mut App) {\n    cx.bind_keys([KeyBinding::new("f12", DismissOverlay, None)]);\n}\n', ("source.new", "window_key:window/crates/deckhand-kit/src/overlay.rs:brand_new\n")),
@@ -1093,10 +1163,12 @@ CONDITIONS = [
     ("a lane can split another's group", 'if fields or a["id"] != b["id"]:', 'if fields:'),
     ("a status change isn't told", 'if fields & A_LANE_MAY_SAY:', 'if False:'),
     ("a blank is a reason", 'str(row.get(field, "")))) >= 2', 'str(row.get(field, "")))) >= 0'),
-    ("any scenario will do for a planned change", 'if test[7:] not in parity.names:', 'if v1 and test[7:] not in parity.names:'),
-    ("a kept row needs no pass", 'elif v1 and (why', 'elif False and (why'),
+    ("any scenario will do for a planned change", 'if name not in parity.names:', 'if v1 and name not in parity.names:'),
+    ("a kept row needs no pass", 'if v1 and (why', 'if False and (why'),
     ("a merged row needs no pass", 'tests, v1 = listed(row, "test"), status != "changed by plan"', 'tests, v1 = listed(row, "test"), status == "kept"'),
-    ("a stale pass will do", 'self.digests.get(name) == self.passes[name]["digest"]', 'True'),
+    ("a stale pass will do", 'self.digests.get(name) == self.passes[core][name]["digest"]', 'True'),
+    ("a pass on v1 counts for v2", 'parity.no_pass(name, "v2")', 'parity.no_pass(name, "v1")'),
+    ("a scene's file is whoever's lists it", '{name} & lanes.keys() or', ''),
     ("a test needn't have run", 'and not ran.get(test)', 'and ran.get(test, True) is False'),
     ("an ignored test will do", 'if "skipped" not in said_of:', 'if True:'),
     ("one pass makes up for a failure", 'ran.get(test, True) and not', 'ran.get(test, False) or not'),

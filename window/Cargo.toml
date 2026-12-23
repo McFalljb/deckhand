@@ -5,7 +5,6 @@ resolver = "3"
 members = [
   "crates/deckhand-wire",
   "crates/deckhand-core-client",
-  "crates/ghostty-sys",
   "crates/deckhand-terminal",
   "crates/deckhand-editor",
   "crates/deckhand-surfaces",
@@ -39,7 +38,6 @@ quickjs-jit = "=0.15.0"
 # the workspace's own crates
 deckhand-wire = { path = "crates/deckhand-wire" }
 deckhand-core-client = { path = "crates/deckhand-core-client" }
-ghostty-sys = { path = "crates/ghostty-sys" }
 deckhand-terminal = { path = "crates/deckhand-terminal" }
 deckhand-editor = { path = "crates/deckhand-editor" }
 deckhand-surfaces = { path = "crates/deckhand-surfaces" }
@@ -49,6 +47,10 @@ deckhand-kit = { path = "crates/deckhand-kit" }
 deckhand-shell = { path = "crates/deckhand-shell" }
 deckhand-find = { path = "crates/deckhand-find" }
 
+# of the root workspace, shared with the core
+deckhand-trust = { path = "../crates/deckhand-trust" }
+ghostty-sys = { path = "../crates/ghostty-sys" }
+
 # shared third-party crates
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -56,7 +58,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 libc = "0.2"
-sha1_smol = "1"
 tempfile = "3"
 
 # Minimal pinned patches (every change marked `// DECKHAND:`):

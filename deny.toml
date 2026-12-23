@@ -1,0 +1,40 @@
+# cargo deny, for the root workspace (scripts/check-rust.sh deny).
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+unused-allowed-license = "deny"
+
+[bans]
+multiple-versions = "allow" # crates we don't choose move at their own pace; ours are below
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # rustls runs on ring
+  { crate = "aws-lc-sys" },
+  { crate = "openssl-sys" },
+  # two of these in one program would not talk to each other
+  { crate = "rustls", deny-multiple-versions = true },
+  { crate = "serde_json", deny-multiple-versions = true },
+  { crate = "tokio", deny-multiple-versions = true },
+  { crate = "tokio-tungstenite", deny-multiple-versions = true },
+  { crate = "tree-sitter", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,14 +1,17 @@
 //! The one way Deckhand starts the user's `git`: on a repository it wrote down before, without the programs that a
 //! folder could make it run.
 //!
-//! [`find`] looks for the repository of a folder once, when the user adds a project or Deckhand makes a worktree.
+//! [`Git::find`] looks for the repository of a folder once, when the user adds a project or Deckhand makes a worktree.
 //! After that [`Git::run`] names the recorded folders to `git`, which never looks for itself, and refuses a
 //! repository that a guest can write to or that was turned into a pointer to another one.
 //!
 //! **Off, whatever the settings say:** `core.fsmonitor`, hooks in files and in the settings, pagers, programs that
-//! show differences, and submodules. `status` and `diff` leave submodules out altogether, and `git add` isn't
-//! offered, because all three run `git` *in* a submodule, where its own settings name programs.
-//! [`Command::UpdateIndex`] with `--add --remove -z --stdin` does the same for a file and doesn't.
+//! show differences, and everything that runs `git` *in* a submodule, where its own settings name programs. So
+//! `status` and `diff` show a submodule whose commit moved, and not what is changed inside it: for that, look at each
+//! of [`Git::submodules`] as a repository of its own. And `git add` isn't offered: [`Command::UpdateIndex`] with
+//! `--add --remove -z --stdin` does the same for a file.
+//!
+//! **Another user's repository** is refused, unless the user's own settings name it in `safe.directory`, as for `git`.
 //!
 //! **Not off:** the filters (such as Git LFS) and the fetching of missing objects that the *recorded* repository's
 //! own settings, or the user's, ask for. Without them files would look changed that aren't. A guest can't write
@@ -18,7 +21,7 @@ mod run;
 
 pub use run::RunLimits;
 
-use crate::read::{ReadError, read_own};
+use crate::read::{Links, Of, Over, ReadError, open};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
@@ -27,7 +30,7 @@ use std::{
         ffi::{OsStrExt, OsStringExt},
         fs::MetadataExt,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::atomic::AtomicBool,
 };
 
@@ -51,13 +54,22 @@ pub struct Found {
     pub is_redirected: bool,
 }
 
+/// A submodule that is checked out.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Submodule {
+    /// Where it is in the checkout.
+    pub path: PathBuf,
+    /// Itself, to run commands on like on any other one. It may have submodules too.
+    pub repository: Repository,
+}
+
 #[derive(Debug)]
 pub enum GitError {
     /// It isn't a folder, or isn't where it was when it was recorded.
     Missing(PathBuf),
     /// It isn't what a repository has there.
     Malformed(PathBuf),
-    /// It belongs to another user, whose settings `git` would follow.
+    /// It belongs to another user, whose settings `git` would follow, and the user's own don't name it as safe.
     NotOurs(PathBuf),
     /// A guest can write to the repository.
     Guest(PathBuf),
@@ -79,7 +91,7 @@ impl fmt::Display for GitError {
         match self {
             Self::Missing(path) => write!(f, "{} isn't there any more", path.display()),
             Self::Malformed(path) => write!(f, "{} isn't part of a git repository", path.display()),
-            Self::NotOurs(path) => write!(f, "{} belongs to another user", path.display()),
+            Self::NotOurs(path) => write!(f, "{} belongs to another user, and git's safe.directory doesn't name the repository", path.display()),
             Self::Guest(path) => write!(f, "a sandbox can write to {}", path.display()),
             Self::Redirected(path) => write!(f, "{} leads to another repository now", path.display()),
             Self::TimedOut => f.write_str("git took too long and was stopped"),
@@ -99,49 +111,46 @@ impl From<io::Error> for GitError {
     }
 }
 
-/// The repository that `folder` is in, if any. It starts no program. The folder has to be one the user trusts.
-pub fn find(folder: &Path) -> Result<Option<Found>, GitError> {
-    let real = folder.canonicalize().map_err(|_| GitError::Missing(folder.into()))?;
-    for work_tree in real.ancestors() {
-        let dot = work_tree.join(".git");
-        let Ok(about) = dot.symlink_metadata() else { continue };
-        let git_dir =
-            if about.is_file() { pointer(&dot, "gitdir:", work_tree)?.ok_or_else(|| GitError::Missing(dot.clone()))? } else { dot.canonicalize().map_err(|_| GitError::Missing(dot.clone()))? };
-        let common_dir = common_dir(&git_dir)?;
-        if !(git_dir.join("HEAD").symlink_metadata().is_ok() && common_dir.join("objects").is_dir() && common_dir.join("refs").is_dir()) {
-            if about.is_dir() {
-                continue; // (only a folder with this name: git passes it over too)
-            }
-            return Err(GitError::Malformed(git_dir));
-        }
-        let is_worktree =
-            || git_dir.parent() == Some(&common_dir.join("worktrees")) && matches!((pointer(&git_dir.join("gitdir"), "", &git_dir), dot.canonicalize()), (Ok(Some(back)), Ok(dot)) if back == dot);
-        let is_redirected = !about.is_dir() && !is_worktree();
-        let repository = Repository { work_tree: work_tree.into(), git_dir, common_dir };
-        repository.check(&[])?;
-        return Ok(Some(Found { repository, is_redirected }));
+/// The repository whose checkout starts at `work_tree`, if one does. `owner` is as in [`pointer`].
+fn look_at(work_tree: &Path, owner: Option<u32>) -> Result<Option<Found>, GitError> {
+    let dot = work_tree.join(".git");
+    let Ok(about) = dot.symlink_metadata() else { return Ok(None) };
+    let missing = || GitError::Missing(dot.clone());
+    let git_dir = if about.is_file() { pointer(&dot, "gitdir:", work_tree, owner)?.ok_or_else(missing)? } else { dot.canonicalize().map_err(|_| missing())? };
+    let common_dir = common_dir(&git_dir, owner)?;
+    if !(git_dir.join("HEAD").symlink_metadata().is_ok() && common_dir.join("objects").is_dir() && common_dir.join("refs").is_dir()) {
+        // (only a folder with this name: git passes it over too)
+        return if about.is_dir() { Ok(None) } else { Err(GitError::Malformed(git_dir)) };
     }
-    Ok(None)
+    let is_worktree = || {
+        let back = pointer(&git_dir.join("gitdir"), "", &git_dir, owner);
+        git_dir.parent() == Some(&common_dir.join("worktrees")) && matches!((back, dot.canonicalize()), (Ok(Some(back)), Ok(dot)) if back == dot)
+    };
+    let is_redirected = !about.is_dir() && !is_worktree();
+    Ok(Some(Found { repository: Repository { work_tree: work_tree.into(), git_dir, common_dir }, is_redirected }))
 }
 
-/// The place that a file of git's names in its first line, after `start`. `None` if there is no such file.
-fn pointer(file: &Path, start: &str, within: &Path) -> Result<Option<PathBuf>, GitError> {
-    let text = match read_own(file, POINTER) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(None),
-        Err(ReadError::NotOurs) => return Err(GitError::NotOurs(file.into())),
-        Err(_) => return Err(GitError::Malformed(file.into())),
+/// The place that a file of git's names in its first line, after `start`. `None` if there is no such file. The file
+/// has to belong to `owner`, if there is one.
+fn pointer(file: &Path, start: &str, within: &Path, owner: Option<u32>) -> Result<Option<PathBuf>, GitError> {
+    let malformed = || GitError::Malformed(file.into());
+    let mut open = match open(file, Links::Refuse, Of::SignIn) {
+        Err(ReadError::Missing) => return Ok(None),
+        file => file.map_err(|_| malformed())?,
     };
+    if owner.is_some_and(|owner| owner != open.owner()) {
+        return Err(GitError::NotOurs(file.into()));
+    }
+    let text = open.read_unchanged(POINTER).map_err(|_| malformed())?;
     let line = text.split(|byte| *byte == b'\n').next().unwrap_or_default();
     let path = line.strip_prefix(start.as_bytes()).map(<[u8]>::trim_ascii).filter(|path| !path.is_empty());
-    let path = path.ok_or_else(|| GitError::Malformed(file.into()))?;
-    let path = within.join(OsStr::from_bytes(path));
+    let path = within.join(OsStr::from_bytes(path.ok_or_else(malformed)?));
     path.canonicalize().map(Some).map_err(|_| GitError::Missing(path))
 }
 
 /// The folder with the branches and objects of `git_dir`: another one, if that is a worktree's.
-fn common_dir(git_dir: &Path) -> Result<PathBuf, GitError> {
-    Ok(pointer(&git_dir.join("commondir"), "", git_dir)?.unwrap_or_else(|| git_dir.into()))
+fn common_dir(git_dir: &Path, owner: Option<u32>) -> Result<PathBuf, GitError> {
+    Ok(pointer(&git_dir.join("commondir"), "", git_dir, owner)?.unwrap_or_else(|| git_dir.into()))
 }
 
 impl Repository {
@@ -160,14 +169,14 @@ impl Repository {
         &self.common_dir
     }
 
-    /// Whether it still is what was recorded, and no guest can write to it.
-    fn check(&self, guests: &[PathBuf]) -> Result<(), GitError> {
+    /// Whether it still is what was recorded, belongs to `owner`, if there is one, and no guest can write to it.
+    fn check(&self, guests: &[PathBuf], owner: Option<u32>) -> Result<(), GitError> {
         for folder in [&self.work_tree, &self.git_dir, &self.common_dir] {
             // (a link anywhere in the path changes the real one, and git follows a file in place of its folder)
             let about = folder.symlink_metadata().ok().filter(|about| about.is_dir() && folder.canonicalize().is_ok_and(|real| real == *folder));
             let about = about.ok_or_else(|| GitError::Missing(folder.clone()))?;
             if *folder != self.work_tree {
-                if about.uid() != rustix::process::geteuid().as_raw() {
+                if owner.is_some_and(|owner| owner != about.uid()) {
                     return Err(GitError::NotOurs(folder.clone()));
                 }
                 for guest in guests {
@@ -178,7 +187,7 @@ impl Repository {
             }
         }
         // (`GIT_COMMON_DIR` doesn't help: git still follows this file for the branches)
-        if common_dir(&self.git_dir)? != self.common_dir {
+        if common_dir(&self.git_dir, owner)? != self.common_dir {
             return Err(GitError::Redirected(self.git_dir.clone()));
         }
         Ok(())
@@ -231,7 +240,7 @@ impl Command {
             Self::Apply => &["apply"],
             Self::Branch => &["branch"],
             Self::CheckIgnore => &["check-ignore"],
-            Self::Diff => &["diff", "--ignore-submodules=all", "--no-ext-diff", "--no-textconv"],
+            Self::Diff => &["diff", "--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv"],
             Self::ForEachRef => &["for-each-ref"],
             Self::LsFiles => &["ls-files"],
             Self::MergeBase => &["merge-base"],
@@ -240,7 +249,7 @@ impl Command {
             Self::RevParse => &["rev-parse"],
             Self::Rm => &["rm"],
             Self::ShowRef => &["show-ref"],
-            Self::Status => &["status", "--ignore-submodules=all"],
+            Self::Status => &["status", "--ignore-submodules=dirty"],
             Self::SymbolicRef => &["symbolic-ref"],
             Self::UpdateIndex => &["update-index"],
             Self::Worktree => &["worktree"],
@@ -274,7 +283,8 @@ pub struct Git<'a> {
     pub limits: RunLimits,
 }
 
-const ALWAYS: &[&str] = &["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "--git-dir"];
+const ALWAYS: &[&str] =
+    &["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "--git-dir"];
 
 /// Variables of the environment that would lead `git` to another repository, or change what it does with this one.
 const NOT_INHERITED: [&str; 19] = [
@@ -299,11 +309,116 @@ const NOT_INHERITED: [&str; 19] = [
     "GIT_WORK_TREE",
 ];
 
+fn me() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
 impl Git<'_> {
+    /// The repository that `folder` is in, if any. The folder has to be one the user trusts.
+    pub fn find(&self, folder: &Path, stop: &AtomicBool) -> Result<Option<Found>, GitError> {
+        self.find_as(me(), folder, stop)
+    }
+
+    fn find_as(&self, me: u32, folder: &Path, stop: &AtomicBool) -> Result<Option<Found>, GitError> {
+        let real = folder.canonicalize().map_err(|_| GitError::Missing(folder.into()))?;
+        for work_tree in real.ancestors() {
+            let found = self.allowed(me, work_tree, stop, |owner| {
+                let found = look_at(work_tree, owner)?;
+                found.as_ref().map_or(Ok(()), |found| found.repository.check(self.guests, owner))?;
+                Ok(found)
+            })?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The submodules of a checkout that are checked out themselves. Where a submodule's git folder is follows from
+    /// the repository, or it is in the submodule: what the submodule says about it isn't asked, since a guest may have
+    /// written that. One that `.gitmodules` doesn't have isn't there.
+    pub fn submodules(&self, repository: &Repository, stop: &AtomicBool) -> Result<Vec<Submodule>, GitError> {
+        let file = repository.work_tree.join(".gitmodules");
+        let settings = match open(&file, Links::Refuse, Of::SignIn).and_then(|mut file| file.read(self.limits.output, Over::Refuse)) {
+            Err(ReadError::Missing) => return Ok(Vec::new()),
+            settings => settings.map_err(|_| GitError::Malformed(file.clone()))?.bytes,
+        };
+        let is_inside = |path: &Path| path.components().all(|part| matches!(part, Component::Normal(_))) && !path.as_os_str().is_empty();
+        let output = self.config(&["--file", "-", "--get-regexp", r"^submodule\..*\.path$"], &settings, stop)?;
+        if output.code > 1 {
+            return Err(GitError::Malformed(file));
+        }
+        let mut names = Vec::new();
+        for entry in output.bytes.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+            // "submodule.<name>.path" and its value. (A key without one ends right there)
+            let at = entry.iter().position(|byte| *byte == b'\n').ok_or_else(|| GitError::Malformed(file.clone()))?;
+            let name = Path::new(OsStr::from_bytes(&entry["submodule.".len()..at - ".path".len()]));
+            let path = Path::new(OsStr::from_bytes(&entry[at + 1..]));
+            if is_inside(name) && is_inside(path) {
+                names.push((path, name));
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let args = ["-z", "--stage", "--"].map(OsStr::new).into_iter().chain(names.iter().map(|(path, _)| path.as_os_str()));
+        let output = self.run(repository, Command::LsFiles, args, b"", stop)?;
+        if output.code != 0 {
+            return Err(io::Error::other(output.errors).into());
+        }
+        let is_one = |path: &Path| output.bytes.split(|byte| *byte == 0).any(|line| line.starts_with(b"160000 ") && line.ends_with(&[b"\t", path.as_os_str().as_bytes()].concat()));
+        let mut submodules = Vec::new();
+        for (path, name) in names {
+            let work_tree = repository.work_tree.join(path);
+            let Ok(dot) = work_tree.join(".git").symlink_metadata() else { continue };
+            let git_dir = if dot.is_dir() { work_tree.join(".git") } else { repository.git_dir.join("modules").join(name) };
+            let is_new = !submodules.iter().any(|known: &Submodule| known.path == path);
+            if is_new && is_one(path) && git_dir.join("HEAD").symlink_metadata().is_ok() {
+                // (it is no worktree of another one. If it became one, no command runs on it)
+                submodules.push(Submodule { path: path.into(), repository: Repository { work_tree, common_dir: git_dir.clone(), git_dir } });
+            }
+        }
+        Ok(submodules)
+    }
+
+    /// Does `look` for a repository of this user's, and then for anyone's, if the user's settings allow that.
+    fn allowed<T>(&self, me: u32, work_tree: &Path, stop: &AtomicBool, look: impl Fn(Option<u32>) -> Result<T, GitError>) -> Result<T, GitError> {
+        match look(Some(me)) {
+            Err(GitError::NotOurs(_)) if self.is_safe(work_tree, stop)? => look(None),
+            result => result,
+        }
+    }
+
+    /// Whether `safe.directory` names a checkout, by git's own rules. Git doesn't ask it when it is told where the
+    /// repository is. Only the settings of the user and the machine count: a repository can't vouch for itself.
+    fn is_safe(&self, work_tree: &Path, stop: &AtomicBool) -> Result<bool, GitError> {
+        let output = self.config(&["--show-scope", "--type=path", "--get-all", "safe.directory"], b"", stop)?;
+        // (none, or settings that can't be read)
+        if output.code != 0 {
+            return Ok(false);
+        }
+        let mut is_safe = false;
+        let fields: Vec<_> = output.bytes.split(|byte| *byte == 0).collect();
+        for entry in fields.chunks_exact(2).filter(|entry| matches!(entry[0], b"system" | b"global")) {
+            let path = |bytes| Path::new(OsStr::from_bytes(bytes)).canonicalize();
+            is_safe = match entry[1] {
+                b"" => false, // none of those before
+                // (the second: at the top of the checkout, which is where it runs)
+                b"*" | b"." | b"/*" => true,
+                relative if !relative.starts_with(b"/") => is_safe,
+                entry => match entry.strip_suffix(b"/*") {
+                    Some(above) => is_safe || path(above).is_ok_and(|above| work_tree != above && work_tree.starts_with(above)),
+                    None => is_safe || path(entry).is_ok_and(|named| named == work_tree),
+                },
+            };
+        }
+        Ok(is_safe)
+    }
+
     /// Runs `command` at the top of the checkout, with `input` to read, until `stop` says otherwise. Paths in `args`
     /// mean the files with these very names. An exit code other than 0 isn't an error here.
     pub fn run(&self, repository: &Repository, command: Command, args: impl IntoIterator<Item = impl AsRef<OsStr>>, input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
-        repository.check(self.guests)?;
+        self.allowed(me(), &repository.work_tree, stop, |owner| repository.check(self.guests, owner))?;
         let hooks = if command.may_run_hooks() { self.hooks(repository, stop)? } else { Vec::new() };
         let mut git = self.command(repository);
         if command != Command::CheckIgnore {
@@ -339,11 +454,26 @@ impl Git<'_> {
     }
 
     fn command(&self, repository: &Repository) -> std::process::Command {
-        let mut git = std::process::Command::new(self.program);
+        let mut git = self.bare_command();
         git.args(ALWAYS).arg(&repository.git_dir).arg("--work-tree").arg(&repository.work_tree).current_dir(&repository.work_tree);
+        git
+    }
+
+    /// Asks for settings without any repository.
+    fn config(&self, args: &[&str], input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
+        let mut git = self.bare_command();
+        git.args(["config", "-z"]).args(args).current_dir("/").env("GIT_DIR", "/dev/null").env("GIT_CONFIG_COUNT", "0");
+        run::run(git, input, self.limits, stop)
+    }
+
+    fn bare_command(&self) -> std::process::Command {
+        let mut git = std::process::Command::new(self.program);
         for name in NOT_INHERITED {
             git.env_remove(name);
         }
         git
     }
 }
+
+#[cfg(test)]
+mod tests;

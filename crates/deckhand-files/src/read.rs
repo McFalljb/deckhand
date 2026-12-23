@@ -124,6 +124,7 @@ impl From<&Metadata> for Stamp {
 pub struct Opened {
     file: File,
     stamp: Stamp,
+    owner: u32,
     real: PathBuf,
 }
 
@@ -181,7 +182,7 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     {
         return Err(ReadError::Credential);
     }
-    Ok(Opened { stamp: Stamp::from(&about), file, real })
+    Ok(Opened { stamp: Stamp::from(&about), owner: about.uid(), file, real })
 }
 
 impl Opened {
@@ -193,6 +194,11 @@ impl Opened {
 
     pub fn stamp(&self) -> Stamp {
         self.stamp
+    }
+
+    /// The user whom it belongs to.
+    pub(crate) fn owner(&self) -> u32 {
+        self.owner
     }
 
     /// The file itself, to read it in pieces.

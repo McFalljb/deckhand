@@ -1,6 +1,6 @@
 //! The `git` launcher, against the real `git` and folders that are set as traps.
 
-use deckhand_files::git::{Command, Found, Git, GitError, Output, Repository, RunLimits, find};
+use deckhand_files::git::{Command, Found, Git, GitError, Output, Repository, RunLimits};
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
@@ -16,6 +16,7 @@ static GO: AtomicBool = AtomicBool::new(false);
 struct Place {
     _folder: tempfile::TempDir,
     root: PathBuf,
+    program: PathBuf,
 }
 
 impl Place {
@@ -23,7 +24,7 @@ impl Place {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         fs::create_dir(root.join("home")).unwrap();
-        let place = Self { _folder: folder, root };
+        let place = Self { _folder: folder, program: root.join("git"), root };
         // the real git, with none of this machine's settings
         place.script("git", &format!("HOME='{}' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='{0}/settings' exec git \"$@\"", place.at("home").display()));
         place.write("home/settings", "[user]\nname = t\nemail = t@example.invalid\n[init]\ndefaultBranch = main\n[protocol \"file\"]\nallow = always\n");
@@ -56,8 +57,16 @@ impl Place {
         assert!(self.plain(name, &["add", "."]) && self.plain(name, &["commit", "-qm", name]));
     }
 
+    fn git<'a>(&'a self, guests: &'a [PathBuf]) -> Git<'a> {
+        Git { program: &self.program, guests, limits: LIMITS }
+    }
+
+    fn look(&self, path: &str) -> Result<Option<Found>, GitError> {
+        self.git(&[]).find(&self.at(path), &GO)
+    }
+
     fn find(&self, path: &str) -> Found {
-        find(&self.at(path)).unwrap().unwrap()
+        self.look(path).unwrap().unwrap()
     }
 
     /// Gives a file another time and the same text.
@@ -77,7 +86,7 @@ impl Place {
     }
 
     fn run_with(&self, guests: &[PathBuf], repository: &Repository, command: Command, args: &[&str], input: &str) -> Result<Output, GitError> {
-        Git { program: &self.at("git"), guests, limits: LIMITS }.run(repository, command, args, input.as_bytes(), &GO)
+        self.git(guests).run(repository, command, args, input.as_bytes(), &GO)
     }
 
     fn run(&self, repository: &Repository, command: Command, args: &[&str], input: &str) -> String {
@@ -133,8 +142,8 @@ fn run_all(place: &Place, repository: &Repository) {
 #[test]
 fn a_repository_is_found_from_any_folder_in_it() {
     let place = Place::new();
-    assert_eq!(find(&place.at("home")).unwrap(), None);
-    assert!(matches!(find(&place.at("none")), Err(GitError::Missing(_))));
+    assert_eq!(place.look("home").unwrap(), None);
+    assert!(matches!(place.look("none"), Err(GitError::Missing(_))));
     place.repository("r");
     fs::create_dir_all(place.at("r/x/.git")).unwrap(); // only a folder with this name
     let found = place.find("r/x");
@@ -185,10 +194,10 @@ fn a_git_file_that_leads_elsewhere_is_said_to() {
     assert!(place.find("w").is_redirected);
 
     place.write("none/.git", "gitdir: nowhere\n");
-    assert!(matches!(find(&place.at("none")), Err(GitError::Missing(_))));
+    assert!(matches!(place.look("none"), Err(GitError::Missing(_))));
     for text in ["", "something\n", "gitdir:\n", "gitdir: ../home\n"] {
         place.write("text/.git", text);
-        assert!(matches!(find(&place.at("text")), Err(GitError::Malformed(_))), "{text}");
+        assert!(matches!(place.look("text"), Err(GitError::Malformed(_))), "{text}");
     }
 }
 
@@ -319,6 +328,11 @@ fn nothing_in_a_submodule_is_run() {
         assert!(place.plain("r", &["config", key, value]));
     }
     assert!(place.plain("r", &["config", "-f", ".gitmodules", "submodule.sub.ignore", "none"]));
+    for event in ["reference-transaction", "post-index-change"] {
+        place.script(&format!("r/.git/modules/sub/hooks/{event}"), &format!("exec '{trap}' < /dev/null"));
+        assert!(place.plain("r/sub", &["config", "--add", "hook.trap.event", event]));
+    }
+    assert!(place.plain("r/sub", &["config", "hook.trap.command", &trap]));
     place.was_caught();
     assert!(place.plain("r", &["status"]) && place.was_caught());
     assert!(place.plain("r", &["add", "-A"]) && place.was_caught());
@@ -326,6 +340,19 @@ fn nothing_in_a_submodule_is_run() {
     place.was_caught();
 
     let repository = place.find("r").repository;
+    let status = |repository: &Repository| place.run(repository, Command::Status, STATUS, "");
+    assert!(!status(&repository).contains("sub"), "what isn't committed in it isn't seen from here");
+    // a commit that moved is, and needs nothing but its name
+    let head = |within: &str| fs::read_to_string(place.at(within)).unwrap();
+    let before = head("r/.git/modules/sub/refs/heads/main");
+    assert!(place.plain("r/sub", &["commit", "-qam", "more"]) && place.was_caught());
+    let after = head("r/.git/modules/sub/refs/heads/main");
+    place.write("r/sub/a", "and changed again");
+    assert!(status(&repository).contains(" M sub\0"));
+    for args in [&[][..], &["HEAD"], &["-M", "--no-color", "HEAD", "--", "sub"]] {
+        let patch = place.run(&repository, Command::Diff, args, "");
+        assert!(patch.contains(&format!("-Subproject commit {before}+Subproject commit {after}")), "{patch}");
+    }
     run_all(&place, &repository);
     place.run(&repository, Command::Status, &[], "");
     place.run(&repository, Command::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "sub\0");
@@ -333,6 +360,49 @@ fn nothing_in_a_submodule_is_run() {
     assert!(!place.was_caught());
     // one opened by itself says that it is somebody's
     assert!(place.find("r/sub").is_redirected);
+}
+
+#[test]
+fn a_submodule_is_a_repository_of_its_own() {
+    let place = Place::new();
+    for name in ["inner", "r"] {
+        place.repository(name);
+    }
+    let submodules = |repository: &Repository| place.git(&[]).submodules(repository, &GO).unwrap();
+    let main = place.find("r").repository;
+    assert!(submodules(&main).is_empty());
+    assert!(place.plain("r", &["submodule", "add", "-q", "--name", "a name", "../inner", "lib/one"]));
+    // one that has its git folder in itself, one that isn't there yet, and one that git doesn't know
+    assert!(place.plain("r", &["clone", "-q", "../inner", "two"]) && place.plain("r", &["submodule", "add", "-q", "../inner", "two"]));
+    assert!(place.plain("r", &["submodule", "add", "-q", "../inner", "three"]) && place.plain("r", &["submodule", "-q", "deinit", "-f", "three"]));
+    let settings = fs::read_to_string(place.at("r/.gitmodules")).unwrap();
+    let more = "[submodule \"no\"]\n\tpath = a\n[submodule \"../../x\"]\n\tpath = lib/one\n[submodule \"out\"]\n\tpath = ../inner\n";
+    place.write("r/.gitmodules", &format!("{settings}{more}"));
+    let found = submodules(&main);
+    let seen: Vec<_> = found.iter().map(|sub| (sub.path.to_str().unwrap(), sub.repository.work_tree(), sub.repository.git_dir())).collect();
+    assert_eq!(seen, [("lib/one", &*place.at("r/lib/one"), &*place.at("r/.git/modules/a name")), ("two", &*place.at("r/two"), &*place.at("r/two/.git"))]);
+
+    // it is looked at like any other
+    place.write("r/lib/one/a", "changed inside");
+    assert_eq!(place.run(&found[0].repository, Command::Status, STATUS, ""), " M a\0");
+    let guests = [place.at("r/two"), place.at("r/lib")];
+    assert!(place.run_with(&guests, &found[0].repository, Command::Status, STATUS, "").is_ok());
+    assert!(matches!(place.run_with(&guests, &found[1].repository, Command::Status, STATUS, ""), Err(GitError::Guest(_))));
+    // where its own file points to doesn't matter
+    place.repository("other");
+    place.write("r/lib/one/.git", &format!("gitdir: {}\n", place.at("other/.git").display()));
+    assert_eq!(submodules(&main), found);
+    // and a folder that is a link isn't one
+    fs::rename(place.at("r/lib/one"), place.at("one")).unwrap();
+    symlink(place.at("one"), place.at("r/lib/one")).unwrap();
+    assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Command::Status, STATUS, "").is_err() == (sub.path == PathBuf::from("lib/one"))));
+
+    for text in ["[submodule \"x\"\n", "[submodule \"x\"]\npath\n"] {
+        place.write("r/.gitmodules", text);
+        assert!(matches!(place.git(&[]).submodules(&main, &GO), Err(GitError::Malformed(_))), "{text}");
+    }
+    fs::remove_file(place.at("r/.gitmodules")).unwrap();
+    assert!(submodules(&main).is_empty());
 }
 
 #[test]

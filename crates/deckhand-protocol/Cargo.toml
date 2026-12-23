@@ -19,6 +19,10 @@ name = "deckhand-gen"
 required-features = ["export"]
 
 [[test]]
+name = "generated"
+required-features = ["export"]
+
+[[test]]
 name = "gen_agent"
 required-features = ["export"]
 
@@ -27,8 +31,10 @@ schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ts-rs = { workspace = true, optional = true }
+# (it warns of serde attributes it has no use for, such as `try_from`)
+ts-rs = { workspace = true, optional = true, features = ["no-serde-warnings", "serde-json-impl"] }
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true
 trybuild.workspace = true

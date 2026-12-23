@@ -1,0 +1,434 @@
+// Made by deckhand-gen from crates/deckhand-protocol. Don't edit:
+// cargo run -p deckhand-protocol --features export --bin deckhand-gen
+
+declare module "deckhand" {
+  /** What the desk shows, for a plugin with the capability `read_state`. */
+  export interface PluginViews {
+    /** The projects. */
+    readonly projects?: { readonly [key in ProjectId]?: ProjectRow };
+    /** The open sessions. */
+    readonly sessions?: { readonly [key in SessionId]?: SessionRow };
+    /** Their tabs. */
+    readonly tabs?: { readonly [key in TabId]?: TabRow };
+    /** How each session's tabs are laid out. */
+    readonly panes?: { readonly [key in SessionId]?: PaneLayout };
+    /** Every agent, in a tab or not. */
+    readonly agents?: { readonly [key in AgentId]?: AgentRow };
+    /** Conversations that aren't open. */
+    readonly history?: { readonly [key in ConversationId]?: ConversationRow };
+    /** Open documents. Their text comes with `doc.open`. */
+    readonly docs?: { readonly [key in DocId]?: DocRow };
+    /** What can be started, and with which account and model it would be. */
+    readonly start?: StartView;
+    /** What needs the user, in the order to look at it. */
+    readonly attention?: AttentionView;
+    /** The bell. */
+    readonly notifications?: NotificationsView;
+    /** The machines, the Dry Docks and the folders opened last. */
+    readonly workspaces?: WorkspacesView;
+    /** The checkout this client looks at: its files, changes and what was searched. */
+    readonly files?: FilesView;
+    /** The jobs. */
+    readonly jobs?: JobsView;
+    /** The services. */
+    readonly services?: { readonly [key in ServiceId]?: ServiceRow };
+    /** Atlas, and the changes that agents propose. */
+    readonly atlas?: AtlasView;
+    /** The harnesses and the tools their agents have. */
+    readonly tools?: ToolsView;
+    /** What the accounts used, and how much is left. */
+    readonly usage?: UsageView;
+    /** The settings. */
+    readonly settings?: SettingsView;
+    /** How Deckhand itself is. */
+    readonly status?: StatusView;
+    /** What this client has selected. */
+    readonly desk?: DeskView;
+    /** How this client's window is arranged. */
+    readonly navigation?: NavigationView;
+    /** Who this client is to the core. */
+    readonly client?: ClientView;
+    /** What this client may do now. */
+    readonly actions?: ActionsView;
+  }
+
+  export type AccountName = string;
+  export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, problem?: Line, };
+  export type ActionItem = { id: Line, rev: number, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, answered?: Text, };
+  export type ActionsView = { can: Array<CommandName>, };
+  /**
+   * When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
+   * `WaitingOnBackground`, `Idle` is the one told.
+   */
+  export type ActivityState = { "state": "working" } & Working | { "state": "waiting_on_background" } & WaitingOnBackground | { "state": "needs_user" } & NeedsUser | { "state": "parked" } & Parked | { "state": "idle" } & Idle | { "state": "unknown" } & Unknown | { "state": "exited" } & Exited;
+  export type AgentChanged = { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState, tab?: TabId, session?: SessionId, };
+  export type AgentId = `agt_${number}` | `agt_${number}@${string}`;
+  export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
+  /**
+   * What an agent may do, as the machine it runs on worked it out. A capability that isn't there is
+   * denied.
+   */
+  export type AgentRights = { role: AgentRole, capabilities: { [key in Capability]?: Decision }, reach: Reach, };
+  /**
+   * What an agent is here for. Each has a policy of its own.
+   */
+  export type AgentRole = "atlas" | "tab_agent" | "job";
+  export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
+  export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+  export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
+  export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit_code?: number, };
+  export type Appearance = "system" | "light" | "dark";
+  export type AskId = `ask_${number}` | `ask_${number}@${string}`;
+  export type AskOption = { label: Line, about?: Line, };
+  export type AtlasView = { name: Line, open: boolean, mark: Mark, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, warning?: Line, };
+  export type AttentionRow = { mark: Mark, title: Line, at: Wall, ask?: AskId, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, };
+  export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail: number, };
+  /**
+   * A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
+   */
+  export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
+  export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
+  export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, this_one?: boolean, };
+  export type BrowserTab = { url: string, loading: boolean, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: Line, blocked_popup?: string, };
+  /**
+   * Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
+   * and until then nothing can be asked.
+   */
+  export type Caller = { "kind": "user_here", } | { "kind": "user_in_browser", device: DeviceId, } | { "kind": "user_elsewhere", machine: MachineId, } | { "kind": "agent", agent: AgentId, role: AgentRole, } | { "kind": "sandboxed", sandbox: SandboxId, session: SessionId, } | { "kind": "script", } | { "kind": "plugin", plugin: PluginId, } | { "kind": "app", tab: TabId, } | { "kind": "tab_host", tab: TabId, } | { "kind": "core", };
+  /**
+   * A group of things an agent can be allowed.
+   */
+  export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
+  export type ChangeRow = { path: string, scope: ChangeScope, state: GitState, staged: Staged, binary: boolean, credential: boolean, added?: number, removed?: number, from?: string, };
+  export type ChangeScope = "uncommitted" | "committed";
+  export type ChangedFile = { path: string, scope: ChangeScope, staged: boolean, };
+  export type ChangesTab = { root: FileArg, };
+  export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: number, behind?: number, };
+  export type ClientView = { caller: Caller, };
+  export type CloseConfirm = { kind: TabKind, rule: CloseRule, };
+  /**
+   * When closing a running tab asks.
+   */
+  export type CloseRule = "auto" | "always" | "never";
+  /**
+   * `arguments` without texts and secrets. A private reply isn't in it either.
+   */
+  export type CommandEvent = { command: CommandName, by: Caller, ok: boolean, arguments?: JsonValue, code?: ErrorCode, };
+  /**
+   * The name of every command.
+   */
+  export type CommandName = "state.get" | "help" | "project.add" | "project.select" | "project.rename" | "project.forget_missing" | "project.rescan" | "workspace.open" | "workspace.forget" | "folder.set" | "worktree.list" | "worktree.remove" | "worktree.session" | "session.open" | "session.focus" | "session.show_none" | "session.next_needing_you" | "session.close" | "session.hide" | "session.pin" | "session.mark_unread" | "session.mark_all_read" | "session.info" | "session.search" | "shell.open" | "tab.close" | "tab.focus" | "tab.keep" | "tab.move" | "pane.split" | "pane.close" | "pane.focus" | "pane.resize" | "pane.equalize" | "pane.zoom" | "terminal.copy_selection" | "terminal.open_link" | "terminal.send_text" | "view.focus" | "view.layout" | "view.panel" | "view.panel_collapse" | "view.sidebar" | "view.fold" | "view.expand_row" | "view.sort" | "view.filter" | "view.left_tab" | "view.page" | "view.page_detail" | "home.show" | "home.start" | "home.pick_model" | "home.set_model" | "home.set_name" | "home.overview" | "notice.list" | "notice.mark_read" | "notice.clear" | "notice.post" | "confirm.accept" | "confirm.cancel" | "ask.answer" | "request.cancel" | "request.outcome" | "setting.set" | "policy.set" | "setup.open" | "setup.refresh_shell_env" | "app.quit" | "token.copy_control" | "update.check" | "update.skip" | "update.later" | "update.download" | "update.install" | "update.set_check" | "holder.replace" | "holder.recover" | "holder.restart" | "usage.refresh" | "usage.set" | "web.set_access" | "web.set_listen" | "web.pair" | "web.devices" | "web.revoke" | "machine.set_enabled" | "machine.set_reachable" | "machine.pair" | "machine.update" | "machine.repair" | "machine.remove" | "machine.rename" | "machine.connect" | "machine.open_page" | "agent.start" | "agent.resume" | "agent.stop" | "agent.restart" | "agent.reload" | "agent.reload_later" | "agent.rename" | "agent.move" | "agent.dismiss_banner" | "agent.send" | "agent.reply" | "agent.status" | "agent.list" | "agent.inbox" | "agent.mail_approve" | "agent.mail_cancel" | "agent.mail_drop" | "agent.mute" | "agent.held" | "wait" | "ask_user" | "agent.account.add" | "agent.account.remove" | "agent.account.rename" | "agent.account.set_default" | "agent.install" | "agent.configure" | "agent.configure_reset" | "agent.extension" | "agent.capabilities" | "agent.rule_list" | "agent.rule_set" | "agent.rule_approve" | "agent.rule_remove" | "agent.report" | "panel.set" | "panel.remove" | "panel.action" | "action_item.set" | "action_item.answer" | "comment.add" | "comment.edit" | "comment.delete" | "comment.resolve" | "comment.clear" | "comment.send" | "comment.keep" | "comment.list" | "comment.take" | "file.list" | "file.find" | "file.search" | "file.create" | "file.create_folder" | "file.move" | "file.copy" | "file.trash" | "file.restore" | "file.reveal" | "file.copy_path" | "file.open" | "file.show" | "files.expand" | "files.collapse_all" | "files.reveal" | "files.set_root" | "files.filter" | "files.hide_ignored" | "doc.open" | "doc.edit" | "doc.save" | "doc.reload" | "doc.keep" | "doc.compare" | "doc.undo" | "doc.redo" | "doc.close" | "doc.recover" | "doc.image" | "doc.state" | "doc.goto" | "doc.wrap" | "doc.open_markdown" | "doc.view_source" | "doc.scroll" | "doc.follow_link" | "changes.open" | "changes.list" | "changes.select" | "changes.stage" | "changes.unstage" | "changes.stage_hunk" | "changes.discard" | "changes.commit" | "changes.diff_file" | "dock.create" | "dock.list" | "dock.add_resource" | "dock.remove_resource" | "dock.recipe_save" | "dock.recipe_delete" | "browser.open" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.tabs" | "browser.read" | "browser.screenshot" | "browser.wait" | "browser.console" | "browser.network" | "browser.click" | "browser.hover" | "browser.type" | "browser.press" | "browser.scroll" | "browser.select" | "browser.upload" | "browser.zoom" | "browser.find" | "browser.find_close" | "browser.edit" | "browser.devtools" | "browser.open_outside" | "browser.download" | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.stop_agent" | "browser.take_over" | "app.open" | "app.list" | "app.restart" | "app.input" | "app.events" | "app.call" | "app.screenshot" | "app.inspect" | "memory.search" | "memory.open" | "memory.note" | "memory.forget" | "memory.pin" | "memory.lock" | "memory.move" | "memory.sql" | "memory.rebuild" | "memory.set_enabled" | "memory.set_retention" | "memory.link_projects" | "skill.list" | "skill.write" | "skill.lint" | "skill.graduate" | "skill.scope" | "skill.trust" | "skill.verify" | "skill.remove" | "skill.purge" | "skill.record_use" | "skill.adopt" | "subagent.list" | "subagent.set" | "subagent.create" | "subagent.clone" | "subagent.delete" | "subagent.archive" | "subagent.purge" | "subagent.adopt" | "library.instructions" | "library.instructions_set" | "library.instructions_adopt" | "library.instruction_plan" | "library.tools" | "library.tool_activate" | "library.tool_policy" | "library.prompt_create" | "library.template_save" | "library.template_apply" | "library.template_sync" | "library.template_unlink" | "library.adoptions" | "library.adoption_restore" | "library.adoption_purge" | "ledger.list" | "ledger.check" | "ledger.record" | "ledger.undo" | "proposal.list" | "proposal.approve" | "proposal.dismiss" | "proposal.rejected" | "proposal.restore" | "grant.create" | "grant.list" | "grant.pause" | "grant.resume" | "grant.revoke" | "grant.narrow" | "grant.undo_group" | "job.list" | "job.runs" | "job.report" | "job.follow_up" | "job.run" | "job.stop" | "job.pause" | "job.resume" | "job.edit" | "job.save" | "job.create" | "job.mark_read" | "job.enable" | "job.delete" | "job.set_owner" | "job.open" | "job.set_pi_path" | "job.set_limits" | "service.list" | "service.logs" | "service.start" | "service.stop" | "service.restart" | "service.save" | "service.delete" | "plugin.list" | "plugin.check" | "plugin.reload" | "plugin.propose" | "plugin.approve" | "plugin.disable" | "plugin.revert" | "plugin.open" | "plugin.set_enabled" | "plugin.pause_all" | "plugin.allow_hide_rows" | "plugin.action" | "plugin.register_action" | "plugin.report_error" | "plugin.prompt" | "plugin.prompt_reply" | "plugin.exec" | "plugin.exec_status" | "plugin.exec_cancel" | "plugin.bar_set" | "plugin.bar_remove" | "plugin.style_set" | "plugin.style_clear" | "plugin.store";
+  /**
+   * What confines an agent, as its adapter knows from how it was started. Not known counts as
+   * `ReadOnly` wherever that matters.
+   */
+  export type Confinement = "none" | "sandboxed" | "read_only" | "not_known";
+  /**
+   * `estimated`: Deckhand counted, the harness didn't say.
+   */
+  export type ContextUse = { used: number, window: number, estimated: boolean, at: Wall, };
+  export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
+  export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
+  /**
+   * What happens when an agent uses a capability. In order: a later one allows more.
+   */
+  export type Decision = "deny" | "ask" | "allow";
+  export type DeskView = { home_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, };
+  export type DetailPage = "plugins" | "services";
+  export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
+  /**
+   * `note`: why it isn't all of it.
+   */
+  export type DiffView = { text: string, loading: boolean, note?: Line, };
+  export type DiskState = "same" | "changed" | "missing";
+  export type DocId = `doc_${number}` | `doc_${number}@${string}`;
+  /**
+   * It has unsaved text exactly when `rev` isn't `saved_rev`.
+   */
+  export type DocRow = { doc: DocId, path: FileArg, rev: number, saved_rev: number, disk: DiskState, line_end: LineEnd, readonly: boolean, language?: Line, recovered?: Line, };
+  export type DocTab = { view: DocView, path: FileArg, doc?: DocId, };
+  export type DocView = "editor" | "page" | "image" | "diff";
+  export type DockId = `dock_${string}` | `dock_${string}@${string}`;
+  export type DockMethod = "worktree" | "copy" | "symlink";
+  export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
+  export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockResource>, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
+  export type DownloadId = `dl_${number}` | `dl_${number}@${string}`;
+  export type DownloadRow = { download: DownloadId, name: Line, received: number, done: boolean, total?: number, failed?: Line, asks_first?: boolean, };
+  /**
+   * Why something was refused.
+   */
+  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+  /**
+   * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
+   */
+  export type Event = { seq: number, at: Wall, what: Happened, };
+  export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
+  export type ExecState = "queued" | "running" | "done";
+  export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: number, stdout?: string, stderr?: string, };
+  export type Exited = { outcome: Outcome, };
+  export type Failed = { code: ErrorCode, message?: Line, };
+  export type FileArg = string;
+  export type FilesView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: ChangedFile, diff?: DiffView, search?: SearchView, };
+  export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
+  /**
+   * Something that happened, for whoever listens. What is so now is in the views.
+   */
+  export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
+  export type HarnessId = "pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {});
+  /**
+   * `can`: what its adapter says it can do, by the operation's name.
+   */
+  export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, version?: Line, notes?: Array<Line>, };
+  export type HeldText = { text: Text, at: Wall, from?: AgentId, };
+  export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
+  export type HostPath = string;
+  export type Idle = Record<symbol, never>;
+  export type JobFinished = { job: JobId, name: Line, run: RunRow, };
+  export type JobId = string;
+  export type JobOfProject = { project: ProjectId, };
+  export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats;
+  export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: boolean, owner?: JobOwner, owner_name?: Line, next?: Wall, last?: RunRow, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, project?: ProjectId, };
+  /**
+   * 0 switches one off. The last three stop a job that went wrong, and can't be switched off.
+   */
+  export type JobSetLimits = { run_usd?: number, run_seconds?: number, run_turns?: number, day_usd?: number, week_usd?: number, month_usd?: number, at_once?: number, same_call?: number, silent_seconds?: number, failures?: number, };
+  export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: number, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
+  export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+  export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
+  export type LimitUse = { percent: number, resets?: Wall, };
+  export type Line = string;
+  export type LineEnd = "lf" | "crlf";
+  /**
+   * The user reviewed a plugin installed here: it may run here, with these capabilities.
+   */
+  export type LocalApproved = { plugin: PluginId, package: Sha256, capabilities: Array<PluginCapability>, at: Wall, };
+  export type Lost = Record<symbol, never>;
+  export type MachineId = string;
+  /**
+   * Of another machine's words only what was cleaned.
+   */
+  export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
+  export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
+  export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
+  export type MailId = `mail_${number}` | `mail_${number}@${string}`;
+  export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: number, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
+  export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
+  export type ManifestAction = { id: Line, title: Line, subtitle?: Line, shortcut?: Line, };
+  /**
+   * Which events its worker hears. Without any: every one it may read.
+   */
+  export type ManifestEvent = { event: Line, };
+  export type ManifestLinkHandler = { id: Line, pattern: Line, action?: Line, pane?: Line, };
+  export type ManifestPane = { id: Line, title: Line, kind: PaneKind, entry?: Line, argv?: Array<string>, folder?: Line, placement?: Line, };
+  /**
+   * The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.
+   */
+  export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "exited" | "quiet";
+  export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
+  export type NeedsUser = { ask: AskId, };
+  export type NoticeId = `ntc_${number}` | `ntc_${number}@${string}`;
+  export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "service" | "plugin" | "agent";
+  export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
+  export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, plugin?: PluginId, };
+  export type NotificationSettings = { finished?: NotifyBy, waiting?: NotifyBy, errors?: NotifyBy, jobs?: NotifyBy, dock_badge?: boolean, };
+  export type NotificationsView = { unread: number, rows: Array<NoticeRow>, };
+  /**
+   * How one kind of notice reaches the user besides the bell.
+   */
+  export type NotifyBy = { bell: boolean, system: boolean, sound: boolean, };
+  /**
+   * How work ended. Done with warnings is done.
+   */
+  export type Outcome = { "result": "done" } & Succeeded | { "result": "failed" } & Failed | { "result": "stopped" } & Stopped | { "result": "lost" } & Lost;
+  export type OwnedByAtlas = Record<symbol, never>;
+  export type OwnedByChats = Record<symbol, never>;
+  export type PaneId = `pane_${number}` | `pane_${number}@${string}`;
+  export type PaneKind = "panel" | "terminal";
+  export type PaneLayout = { root: PaneNode, focused: PaneId, zoomed?: PaneId, };
+  export type PaneLeaf = { pane: PaneId, tabs: Array<TabId>, active?: TabId, };
+  export type PaneNode = { "kind": "pane" } & PaneLeaf | { "kind": "split" } & PaneSplitNode;
+  /**
+   * `per_mille`: the first one's share.
+   */
+  export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, first: PaneNode, second: PaneNode, };
+  export type PanelRow = { id: Line, text: Line, subtitle?: Line, badge?: Line, tone?: Tone, indent?: number, heading?: boolean, chips?: Array<Line>, actions?: Array<PanelRowAction>, details?: { [key in string]: JsonValue }, };
+  export type PanelRowAction = { id: Line, label: Line, asks_first?: boolean, prompt?: Line, };
+  export type Parked = { why: Quota, until?: Wall, };
+  /**
+   * Where something runs. Always said, never assumed.
+   */
+  export type Placement = "host" | { "sandbox": SandboxId };
+  export type PluginActionEvent = { plugin: PluginId, action: Line, args?: JsonValue, session?: SessionId, project?: ProjectId, };
+  export type PluginBar = { id: Line, text: Line, tone?: Tone, action?: Line, session?: SessionId, };
+  /**
+   * A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is
+   * named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs
+   * it as that plugin, never as the user.
+   */
+  export type PluginCall = { plugin: PluginId, package: Sha256, action: Line, args?: JsonValue, session?: SessionId, };
+  /**
+   * What a plugin may do, once the user approved it.
+   */
+  export type PluginCapability = "display" | "read_state" | "focus" | "send_text" | "run_process" | "file_write" | "network" | "harness_rules" | "exec" | "service";
+  export type PluginExecDone = { plugin: PluginId, status: ExecStatusReply, };
+  export type PluginId = string;
+  /**
+   * `plugin.toml`. A key that isn't here is refused.
+   */
+  export type PluginManifest = { id: PluginId, version: Line, api: number, name: Line, capabilities: Array<PluginCapability>, description?: Line, icon?: Line, open?: Line, background?: boolean, actions?: Array<ManifestAction>, events?: Array<ManifestEvent>, panes?: Array<ManifestPane>, link_handlers?: Array<ManifestLinkHandler>, services?: Array<ServiceSpec>, };
+  /**
+   * What a plugin shows outside its own panel. Deckhand draws it.
+   */
+  export type PluginShown = { bars: Array<PluginBar>, styles: Array<PluginStyle>, actions: Array<ManifestAction>, };
+  export type PluginStyle = { on: StyledRow, color?: Line, icon?: Line, order?: number, hidden?: boolean, };
+  export type PolicyView = { preset: Preset, roles: Array<AgentRights>, projects: Array<ProjectPolicy>, };
+  /**
+   * A set of decisions with a name. `Custom` is what is left once one was changed by hand.
+   */
+  export type Preset = "strict" | "balanced" | "free" | "custom";
+  export type ProjectId = `prj_${number}` | `prj_${number}@${string}`;
+  /**
+   * Where a project chose otherwise.
+   */
+  export type ProjectPolicy = { project: ProjectId, preset: Preset, roles: Array<AgentRights>, };
+  export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
+  /**
+   * Where a project chose otherwise.
+   */
+  export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
+  export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
+  export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
+  export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, agent?: AgentId, plugin?: PluginId, };
+  export type Quota = { harness: HarnessId, account?: Line, };
+  /**
+   * How far an agent reaches. In order: each includes those before it.
+   */
+  export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
+  export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
+  export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, };
+  /**
+   * The user reviewed a plugin of another machine: its panel may be drawn here, for that machine's
+   * plugin. Nothing of it runs here, and the same package installed here still needs its own approval.
+   */
+  export type RemoteUiApproved = { package: Sha256, at: Wall, };
+  export type RestartPolicy = "always" | "on_failure" | "never";
+  export type RunId = `run_${string}` | `run_${string}@${string}`;
+  export type RunRow = { run: RunId, status: RunStatus, started: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, exit_code?: number, };
+  export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown";
+  /**
+   * A sandbox. No launch makes one yet.
+   */
+  export type SandboxId = number;
+  export type SearchHit = { path: string, line: number, text: string, };
+  export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: number, };
+  export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
+  export type ServiceId = string;
+  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, since?: Wall, pid?: number, last_exit?: Outcome, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
+  /**
+   * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused.
+   */
+  export type ServiceSpec = { name: Line, argv: Array<string>, description?: Line, folder?: Line, pass_env?: Array<string>, ports?: Array<number>, open?: Line, health?: Line, restart?: RestartPolicy, start?: StartPolicy, };
+  export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "unhealthy" | "stopping" | "backoff" | "away" | "failed" | "waiting_for_review";
+  export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
+  export type SessionFocused = { session: SessionId, title: Line, };
+  export type SessionId = `ses_${number}` | `ses_${number}@${string}`;
+  export type SessionOpened = { session: SessionId, project?: ProjectId, harness?: HarnessId, conversation?: ConversationId, };
+  /**
+   * Without a project: a chat.
+   */
+  export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, pinned: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, folder?: FileArg, used?: Wall, };
+  /**
+   * A setting and its new value.
+   */
+  export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm };
+  export type SettingsView = { settings: Array<Setting>, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, job_pi?: FileArg, };
+  export type Sha256 = string;
+  /**
+   * What a shell is at. One function in the core decides it.
+   */
+  export type ShellState = "starting" | "at_prompt" | "running" | "unknown" | "exited";
+  export type ShellTab = { state: ShellState, folder?: FileArg, program?: Line, exit_code?: number, };
+  export type SidebarFilter = { text: Line, running: boolean, waiting: boolean, pinned: boolean, show_hidden: boolean, };
+  export type SidebarSection = "open" | "projects" | "sessions" | "chats" | "this_mac";
+  export type SidebarView = "projects" | "attention";
+  export type SortBy = "recent" | "name" | "created" | "attention";
+  export type SplitId = `split_${number}` | `split_${number}@${string}`;
+  export type Staged = "none" | "partly" | "all";
+  export type StartPolicy = "login" | "deckhand" | "manual";
+  /**
+   * `needs`: what is missing before it can start.
+   */
+  export type StartRow = { harness: HarnessId, name: Line, ready: boolean, account?: AccountName, accounts?: Array<AccountName>, model?: Line, needs?: Line, skips_permissions?: boolean, };
+  export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, };
+  /**
+   * `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
+   */
+  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, not_saved?: Line, shell_env_problem?: Line, };
+  export type Stopped = { by: Caller, };
+  /**
+   * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
+   */
+  export type StoredValue = unknown;
+  export type StyledFile = { path: string, };
+  export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "file" } & StyledFile;
+  export type StyledSession = { session: SessionId, };
+  export type Succeeded = { warnings: Array<Line>, };
+  export type Support = "yes" | "no" | "partly";
+  export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit_code?: number, };
+  export type TabId = `tab_${number}` | `tab_${number}@${string}`;
+  export type TabKind = "agent" | "shell" | "editor" | "diff" | "markdown" | "image" | "browser" | "app" | "changes";
+  /**
+   * What the program in a tab said of itself, by OSC 7501.
+   */
+  export type TabReport = { by: Line, at: Wall, message?: Line, per_cent?: number, };
+  export type TabRow = { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: boolean, shows: TabShows, opened_by?: AgentId, report?: TabReport, };
+  /**
+   * What is in a tab.
+   */
+  export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab;
+  export type TaskId = `task_${number}` | `task_${number}@${string}`;
+  export type TaskKind = "command" | "watch" | "timer" | "subagent" | "detached";
+  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit_code?: number, outcome?: Outcome, last_output?: Text, };
+  export type Text = string;
+  export type TextSize = "small" | "medium" | "default" | "large";
+  export type Tick = Record<symbol, never>;
+  export type Todo = { text: Line, state: TodoState, };
+  export type TodoState = "pending" | "working" | "done";
+  export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
+  export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, harnesses?: Array<HarnessId>, reason?: Line, next_step?: Line, project?: ProjectId, };
+  /**
+   * Everywhere, if nothing is named.
+   */
+  export type ToolScope = { projects?: Array<ProjectId>, harnesses?: Array<HarnessId>, models?: Array<Line>, };
+  export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
+  export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
+  export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
+  export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+  /**
+   * Who reports for it is gone or silent, so nothing is claimed.
+   */
+  export type Unknown = { since: Wall, };
+  export type UpdateState = "up_to_date" | "available" | "downloading" | "ready" | "installing" | "failed";
+  export type UpdateView = { state: UpdateState, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
+  export type UsageLimit = { name: Line, used: LimitUse, };
+  export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, plan?: Line, limits?: Array<UsageLimit>, today?: UsageSum, week?: UsageSum, month?: UsageSum, context?: ContextUse, problem?: Line, };
+  export type UsageSum = { tokens: number, turns: number, usd: number, };
+  export type UsageView = { rows: Array<UsageRow>, refreshing: boolean, };
+  /**
+   * Its turn is over, and work it will be woken by still runs.
+   */
+  export type WaitingOnBackground = { what: [TaskId, ...Array<TaskId>], };
+  /**
+   * A moment, in milliseconds since 1970.
+   */
+  export type Wall = number;
+  /**
+   * `pairing`: until when a code is good. Never the code.
+   */
+  export type WebView = { on: boolean, listening: boolean, address: Line, browsers: Array<BrowserRow>, pairing?: Wall, problem?: Line, };
+  export type Working = Record<symbol, never>;
+  /**
+   * `order`: how the projects are sorted, those of every machine.
+   */
+  export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<FileArg>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+}

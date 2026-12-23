@@ -206,6 +206,28 @@ projects_read_again_inside_a_new_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.cwd, cwd)
 }
 
+// The same of the saved session that is resumed: its file is one of a list that is gone when the user goes to
+// another project meanwhile.
+@(test)
+sessions_read_again_inside_a_resume :: proc(t: ^testing.T) {
+	context.allocator = reset()
+	dir := tk_dir(t, "dhx-resume")
+	one, other := fmt.tprintf("%s/one", dir), fmt.tprintf("%s/a-much-longer-name-for-the-other-project", dir)
+	for cwd in ([]string{one, other}) do os.make_directory_all(cwd)
+	fake_home({one, other}, {"a-1", "b-22222222222222222222"})
+	rescan_now(claude = false)
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+	id, away := project_by_cwd(one).id, project_by_cwd(other).id
+	testing.expect(t, run_command(Select_Project{project_id = id}, {kind = .UI}).ok)
+	if !testing.expect_value(t, len(state.sessions), 1) do return
+	file := strings.clone(state.sessions[0].path, context.temp_allocator)
+	fw.within = Select_Project{project_id = away}
+	r := run_command(Open_Session_Cmd{project_id = id, pi_session_id = "a-1"}, {kind = .UI})
+	testing.expect(t, r.ok && fw.within == nil, r.error)
+	if s := find_session(r.created_id); testing.expect(t, s != nil) do testing.expect_value(t, s.session_file, file)
+}
+
 // Rows are capped per tab across its panels (a max-size set would overflow
 // the glyph run cache and reshape every frame), row text is short.
 @(test)

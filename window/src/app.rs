@@ -893,6 +893,7 @@ impl DeckhandApp {
             self.follow_focus(window, cx);
             self.follow_recent(window, cx);
         }
+        self.follow_deciding(cx);
         if prompting {
             self.inspect.update(cx, |inspect, cx| inspect.interrupt(cx));
         }
@@ -901,6 +902,17 @@ impl DeckhandApp {
 
     fn prompting(&self, cx: &App) -> bool {
         self.layer.upgrade().is_some_and(|layer| layer.read(cx).is_active())
+    }
+
+    /// Whether text may go is the user's to decide now, or the core is still to do what they said: until that
+    /// is over no file is saved by itself. (Whatever the prompt is about: a session, a folder and an agent's
+    /// command can have files in them too.)
+    fn follow_deciding(&self, cx: &mut Context<Self>) {
+        let answered = self.asked.values().any(|after| matches!(after, After::Confirmed(_)));
+        let deciding = self.leaving || self.prompting(cx) || answered || !self.closing_cmds.is_empty();
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.set_deciding(deciding, cx));
+        }
     }
 
     fn inspect_open(&self, cx: &App) -> bool {
@@ -929,13 +941,14 @@ impl DeckhandApp {
         if command["type"] == "comments_ask_cancel" {
             self.closing_cmds.clear();
             surfaces.update(cx, |s, _| s.close_cancelled_all());
-            return;
+            return self.follow_deciding(cx);
         }
         if let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab") {
             if let Some(id) = id {
                 self.closing_cmds.insert(id.to_string(), tab);
             }
             surfaces.update(cx, |s, _| s.closing(tab));
+            self.follow_deciding(cx);
         }
     }
 
@@ -1368,6 +1381,7 @@ impl DeckhandApp {
         if let Some(command) = command {
             self.command(&command, after, cx);
         }
+        self.follow_deciding(cx);
     }
 
     fn tell_inspect(&self, ticket: u64, made: Option<u64>, cx: &mut Context<Self>) {
@@ -1517,6 +1531,7 @@ impl DeckhandApp {
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_lost(cx));
         }
+        self.follow_deciding(cx);
         self.sync_prompts(cx);
     }
 
@@ -1755,12 +1770,11 @@ impl DeckhandApp {
         if result.pending && !finished {
             return;
         }
-        if let Some(tab) = self.closing_cmds.remove(id)
-            && !result.ok
-            && result.needs_confirmation.is_none()
-            && let Some(surfaces) = &self.surfaces
-        {
-            surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        if let Some(tab) = self.closing_cmds.remove(id) {
+            if let Some(surfaces) = self.surfaces.as_ref().filter(|_| !result.ok && result.needs_confirmation.is_none()) {
+                surfaces.update(cx, |s, _| s.close_cancelled(tab));
+            }
+            self.follow_deciding(cx);
         }
         self.note_asker(id, result, cx);
         if let Some(request) = host::script_request(id) {
@@ -1768,6 +1782,7 @@ impl DeckhandApp {
         }
         self.launch_added(id, result, cx);
         let Some(after) = self.asked.remove(id) else { return };
+        self.follow_deciding(cx);
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
@@ -2851,6 +2866,7 @@ mod link_tests {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
 
+    use deckhand_editor::settings::Autosave;
     use deckhand_wire::hello::HelloReply;
     use deckhand_wire::skew::Skew;
     use deckhand_wire::transport::Options;
@@ -3738,6 +3754,63 @@ mod link_tests {
         assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
         desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "Last used tab", cx)).unwrap();
         assert_eq!(desk.press("enter"), go);
+    }
+
+    /// While the user is asked whether text may go nothing of it is saved. Discard discards; Cancel resumes.
+    #[test]
+    fn a_prompt_to_close_never_saves_what_it_asks_about() {
+        let settings = |autosave| EditorSettings { autosave, ..Default::default() };
+        let tabs = json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]);
+        let saves = |asked: Vec<Value>| asked.iter().filter(|asked| asked["type"] == "doc_save").count();
+        let after = |desk: &mut Desk, time: Duration| {
+            let mut asked = desk.settle();
+            desk.cx.advance_clock(time);
+            asked.extend(desk.settle());
+            saves(asked)
+        };
+        let long = Duration::from_secs(10);
+        for autosave in [Autosave::Pause, Autosave::Leave] {
+            for closes_tab in [false, true] {
+                for discards in [false, true] {
+                    let told = format!("{autosave:?}, a tab: {closes_tab}, discards: {discards}");
+                    let mut desk = Desk::new(tabs.clone());
+                    desk.cx.update(|cx| desk.view.update(cx, |_, cx| cx.set_global(settings(autosave))));
+                    desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+                    assert_eq!(after(&mut desk, Duration::ZERO), 0);
+                    let ask = json!({"type": "close_tab", "tab_id": 7});
+                    if closes_tab {
+                        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[&json!({"id": 3, "token": "t", "class": "tab_close", "summary": "Close?", "command": ask}).to_string()])]);
+                    } else {
+                        let view = desk.view.clone();
+                        assert!(!desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap());
+                    }
+                    assert_eq!(after(&mut desk, long), 0, "{told}: it is asked");
+                    let choice = if discards { Choice::Approve } else { Choice::Cancel };
+                    answer(&mut desk.cx, desk.handle, &desk.view, choice);
+                    if !discards {
+                        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[])]);
+                        // (the keyboard is in the file again; it goes elsewhere)
+                        let mut saved = after(&mut desk, long);
+                        desk.blur();
+                        saved += after(&mut desk, long);
+                        assert_eq!(saved, 1, "{told}");
+                    } else if closes_tab {
+                        // the core has not done it yet
+                        desk.cx.advance_clock(long);
+                        draw(&mut desk.cx, desk.handle);
+                        let mut asked = desk.settle();
+                        asked.extend(desk.tabs(json!([tabs[1]])));
+                        assert!(asked.iter().any(|asked| asked["type"] == "close_tab" && asked["confirm"] == "t"), "{told}: {asked:?}");
+                        assert_eq!(saves(asked) + after(&mut desk, long), 0, "{told}");
+                    } else {
+                        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "{told}: the window closed");
+                        desk.cx.advance_clock(long);
+                        desk.cx.run_until_parked();
+                        assert_eq!(saves(desk.link.sent().into_iter().map(|m| m["command"].clone()).collect()), 0, "{told}");
+                    }
+                }
+            }
+        }
     }
 
     /// A press in Settings, the file, the panels, and an editor that is open: one is the others'.

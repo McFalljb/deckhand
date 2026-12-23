@@ -3642,14 +3642,17 @@ mod link_tests {
             assert_eq!(desk.ui("tab_switcher")["at"], 1);
             // another key is nobody's (⌃J joins lines in the editor), and Esc leaves it as it was
             assert_eq!(desk.press("ctrl-j"), none);
+            assert_eq!(desk.press("ctrl-alt-cmd-a"), none); // (a menu's own)
             desk.press("ctrl-escape");
             assert_eq!((desk.ui("tab_switcher"), desk.hold("")), (Value::Null, vec![]), "{id}");
+            assert_eq!(desk.press("ctrl-j").iter().any(|asked| asked["type"] == "doc_edit"), id == 7, "{id}: the editor has its keys again");
         }
         // all the way around is no change
         (0..5).for_each(|_| drop(desk.press("ctrl-tab")));
         assert_eq!(desk.hold(""), none);
         // from the menu and the palette it is one step
         assert_eq!(desk.run("recent_tab"), [go(7)]);
+        assert_ne!(desk.press("ctrl-alt-cmd-a"), none, "the menu's keys are its own again");
     }
 
     #[test]

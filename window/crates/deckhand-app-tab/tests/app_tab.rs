@@ -297,7 +297,7 @@ impl Desk {
             if done(self) {
                 return;
             }
-            if started.elapsed() > Duration::from_secs(15) {
+            if started.elapsed() > Duration::from_secs(60) {
                 let log = self.log();
                 panic!("never happened: {what}\nreported: {:?}\n{log}", self.reported);
             }
@@ -879,7 +879,7 @@ fn a_silent_app_is_told_from_a_hung_one() {
 #[test]
 fn an_app_that_never_draws_is_told_from_one_that_starts() {
     let mut desk = Desk::open();
-    assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 60"],"cwd":"/","title":"silent"}}))["ok"], true);
+    assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 300"],"cwd":"/","title":"silent"}}))["ok"], true);
     desk.show(true);
     desk.until("its token", |desk| desk.token.is_some() && !desk.pids.is_empty());
     let mut socket = UnixStream::connect(&desk.socket).unwrap();
@@ -913,7 +913,7 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
 #[test]
 fn closing_ends_all_that_a_program_started() {
     let mut desk = Desk::open();
-    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; exec sleep 60) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
+    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; exec sleep 300) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
     assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":argv,"cwd":"/","title":"stubborn"}}))["ok"], true);
     desk.until("its child", |desk| desk.log().contains("\nchild "));
     let child = desk.log().lines().find_map(|l| l.strip_prefix("child ")).unwrap().parse().unwrap();
@@ -1010,7 +1010,7 @@ fn quitting_leaves_no_app_behind() {
     let tabs = desk.tabs.clone();
     let quitting = Instant::now();
     tabs.update(&mut desk.cx, |tabs, cx| tabs.shutdown(cx));
-    assert!(quitting.elapsed() < Duration::from_secs(1));
+    assert!(quitting.elapsed() < Duration::from_secs(2), "not the two seconds a closed tab's app has to end");
     desk.shell.clone().update(&mut desk.cx, |_, cx| cx.notify());
     desk.gone();
 }

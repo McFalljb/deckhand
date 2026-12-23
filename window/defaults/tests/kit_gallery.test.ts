@@ -2,9 +2,10 @@
 // the types declare, its search finds them, and it only ever previews. The real runtime loads it in
 // `cargo test -p deckhand-shell` and `deckhand check`.
 
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/kit_gallery`;
@@ -63,11 +64,14 @@ const cx = { notify: () => void notified++ };
 const settings: Record<string, string> = {};
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-mock.module("gpui-kit", () => ({ View: class {} }));
-mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("deckhand", () => ({ setUi: tell("setUi"), toast: tell("toast"), command: tell("command"), run: tell("run"), watch: (select: any) => ({ get value() { return select({ settings }); } }) }));
-
-const { default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, titled, tokens, visibleSections } = (await import("../panels/kit_gallery/main.js")) as any;
+const [{ default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, titled, tokens, visibleSections }] = await load(
+  {
+    "gpui-kit": { View: class {} },
+    "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
+    deckhand: { setUi: tell("setUi"), toast: tell("toast"), command: tell("command"), run: tell("run"), watch: (select: any) => ({ get value() { return select({ settings }); } }) },
+  },
+  "panels/kit_gallery/main.js",
+);
 
 /** Every element under one, itself first, wherever it was given: a child, a control, a row, a footer. */
 function all(root: any): Drawn[] {

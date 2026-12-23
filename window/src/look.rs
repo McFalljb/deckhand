@@ -273,6 +273,7 @@ mod tests {
         assert_eq!(told[3]["files"][0]["count"], 2 * PORTION + 1);
     }
 
+    #[cfg(unix)] // (elsewhere the guard hides every file)
     #[test]
     fn a_secret_by_any_of_its_names_is_no_file_to_save_by_itself() {
         let dir = tempfile::tempdir().unwrap();

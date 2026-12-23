@@ -101,7 +101,7 @@ async fn save_file(surfaces: &Entity<Surfaces>, file: &str, cx: &mut AsyncApp) -
     ended
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // (it makes a link to a folder)
 mod tests {
     use std::{fs, path::PathBuf};
 

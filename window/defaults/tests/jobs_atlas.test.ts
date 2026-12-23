@@ -2,13 +2,12 @@
 // core that answers what a test says. After every test, each command that was sent is held against the
 // core's own list. The real runtime loads both panels in `cargo test -p deckhand-shell`.
 
-import { plugin } from "bun";
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { createDeckhandStore } from "../lib/store.js";
+import { load } from "./load";
 
+const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const ROOT = new URL("..", import.meta.url).pathname;
 const CORE = `${ROOT}../../src/core/`;
 const read = (path: string) => readFileSync(path, "utf8");
@@ -92,7 +91,7 @@ function state(kind: string, args: any[]) {
   return self;
 }
 
-const store: any = createDeckhandStore();
+const store: any = lib.createDeckhandStore();
 let sent: Command[] = [];
 let toasts: string[] = [];
 let copied = "";
@@ -151,29 +150,14 @@ const setUi = (partial: any) => {
 };
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-// Another test's mock of the same module cannot be given a new export, whichever file comes first: the
-// panels here get modules of their own.
-plugin({
-  name: "jobs-atlas",
-  setup: (build) => void build.onLoad({ filter: /\/panels\/(jobs|atlas|services)\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: read(path).replace(/ from "(gpui-kit|deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";').replace(/"\.\.\/modals\/(folder|chrome)\.js"/g, '"jobs-atlas/$1"') })),
-});
-mock.module("jobs-atlas/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
-mock.module("jobs-atlas/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("jobs-atlas/deckhand", () => ({ store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch }));
-
-// what other panels share: these get a copy of it that has their stand-ins
-const shared = mkdtempSync(`${tmpdir()}/shared-`);
-for (const name of ["folder", "chrome"]) {
-  writeFileSync(`${shared}/${name}.js`, read(`${ROOT}panels/modals/${name}.js`).replace(/ from "(deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";'));
-  mock.module(`jobs-atlas/${name}`, () => require(`${shared}/${name}.js`));
-}
-
-const { default: Jobs } = (await import("../panels/jobs/main.js")) as any;
-const { default: Atlas } = (await import("../panels/atlas/main.js")) as any;
-const { IDS, TABS } = (await import("../panels/atlas/bar.js")) as any;
-const Note = (await import("../panels/jobs/note.js")) as any;
-const { addable } = (await import("../panels/jobs/steps.js")) as any;
-const { default: Services, offers } = (await import("../panels/services/main.js")) as any;
+const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services, offers }] = await load(
+  {
+    "gpui-kit": { View: class {}, div: () => element("div", []) },
+    "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
+    deckhand: { store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch },
+  },
+  "panels/jobs/main.js", "panels/atlas/main.js", "panels/atlas/bar.js", "panels/jobs/note.js", "panels/jobs/steps.js", "panels/services/main.js",
+);
 
 // ---- what is drawn ----
 

@@ -157,7 +157,7 @@ fn what_a_mod_passes_the_window_is_bounded() {
     let long = "const long = 'x'.repeat(1 << 20);";
     let background = "const bg = (values, colorSpace = 'srgb') => ({ __background: true, kind: 'solid', values, opacityFactor: 1, colorSpace });";
     let huge = "const huge = 'x'.repeat(9 << 20);";
-    let started = std::time::Instant::now();
+    let started = time_budget::ran();
     for line in [
         format!("{shared} return action('x', all)"),
         format!("{shared} return host.command(all)"),
@@ -196,7 +196,7 @@ fn what_a_mod_passes_the_window_is_bounded() {
         assert!(said[0].starts_with("RangeError") && said[0].contains(budget), "{line}: {said:?}");
         assert_eq!(rig.sent(), Vec::<Value>::new());
     }
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    time_budget::expect("what a mod passes, refused", time_budget::ran() - started, std::time::Duration::from_secs(2), time_budget::REST);
     // a list that is only long is refused before it is walked
     let (_, said) = tried(&["const all = []; all.length = 2 ** 31 - 1; return globalThis.__template_instantiate(0, all)"]);
     assert!(said[0].starts_with("RangeError") && said[0].contains("bridge limit"), "{said:?}");
@@ -599,10 +599,10 @@ fn a_mod_that_loops_throws_or_hoards_harms_only_itself() {
         let mut rig = Rig::new(&[own.clone(), slot.clone()].concat(), &[]);
         let bad = main(init, body);
         rig.full(json!({ "jobs": { "unread": 1 } }));
-        let started = std::time::Instant::now();
+        let started = time_budget::ran();
         rig.mods(json!([a_mod("bad", "h", &[("main.js", &bad)]), a_mod("good", "h", &[("main.js", &good)])]));
         rig.delta(2, json!({ "jobs": { "unread": 2 } }));
-        assert!(started.elapsed().as_secs() < 20, "{what}: {:?}", started.elapsed());
+        time_budget::expect(&format!("a mod that {what}"), time_budget::ran() - started, std::time::Duration::from_secs(2), time_budget::REST);
         assert!(rig.pane("bad", "main").contains(why), "{what}: {}", rig.pane("bad", "main"));
         assert!(rig.problems()["mod:bad"].as_str().unwrap_or_default().contains(why), "{what}: {}", rig.problems());
         assert!(rig.pane("good", "main").contains("good 2"), "{what}: {}", rig.pane("good", "main"));
@@ -618,14 +618,14 @@ fn a_mod_that_queues_work_without_end_leaves_the_window_its_time() {
         &[],
     );
     // straight to the shell: `run_until_parked` would wait for the end of what has none
-    let started = std::time::Instant::now();
+    let started = time_budget::ran();
     let body = json!({ "mods": [a_mod("bad", "h", &[("main.js", &main(endless, "text('bad')"))])] });
     let shell = rig.shell.clone();
     rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shell.mods_ui_bundle(body, cx))).unwrap();
     let delta = json!({ "rev": 1, "views": { "jobs": { "unread": 5 } } }).to_string();
     rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shell.view_message(true, &delta, cx).map(drop))).unwrap().unwrap();
     rig.cx.update_window(rig.window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-    assert!(started.elapsed().as_secs() < 5, "{endless}: {:?}", started.elapsed());
+    time_budget::expect("a mod's work without end", time_budget::ran() - started, std::time::Duration::from_millis(500), time_budget::REST);
     let view = rig.cx.update(|cx| shell.read(cx).panel_view("own"));
     assert!(rig.described(view).contains("own 5"), "{endless}");
 }

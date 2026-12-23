@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
@@ -92,20 +93,8 @@ const MODULES: Record<string, any> = {
   },
 };
 
-/**
- * A panel's class, with the window's modules as they are here. Not `mock.module`: that is one for all
- * test files of the run, with the exports the first of them gave it.
- */
-async function load(name: string, file = "main") {
-  const { outputs } = await Bun.build({ entrypoints: [`${ROOT}panels/${name}/${file}.js`], external: Object.keys(MODULES), format: "cjs" });
-  const module = { exports: {} as any };
-  new Function("module", "exports", "require", await outputs[0].text())(module, module.exports, (id: string) => MODULES[id]);
-  return module.exports;
-}
-const { default: Inspector } = await load("inspector");
-const { default: UpdateBar } = await load("update_bar");
-const { default: StatusBar } = await load("status_bar");
-const Rail = await load("work", "rail"); // the agent sidebar while it is shut
+// (Rail: the agent sidebar while it is shut)
+const [{ default: Inspector }, { default: UpdateBar }, { default: StatusBar }, Rail] = await load(MODULES, "panels/inspector/main.js", "panels/update_bar/main.js", "panels/status_bar/main.js", "panels/work/rail.js");
 
 /** The views change as deltas do: only the slices given are new. True when the panel would draw again. */
 function change(slices: any): boolean {

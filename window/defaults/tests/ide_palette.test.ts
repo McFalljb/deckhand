@@ -2,11 +2,13 @@
 // what it is told. Every command they send is held to the core's own list as it is sent. The real runtime
 // loads them in `cargo test -p deckhand-shell -- check` and `deckhand check`.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { applyViewDelta, applyViewFull, store } from "../lib/store.js";
+import { load } from "./load";
 
+const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
+const { applyViewDelta, applyViewFull, store } = lib;
 const ROOT = new URL("..", import.meta.url).pathname;
 const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
@@ -266,11 +268,6 @@ function watch(select: any, equality = Object.is) {
 }
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-// A test file that ran before this one has its own stand-ins in the panels it loaded, which this one shares.
-for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
-for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
-mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
-mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 /** What the Mac's folder chooser is answered with. */
 let chosen: string | null = null;
 /** The files on the clipboard. */
@@ -300,7 +297,7 @@ function follow(all: Look[], request: any) {
 }
 /** What was asked to be replaced, and what the panel is told of it. */
 let replaces: Look[] = [];
-mock.module("deckhand", () => ({
+const WINDOW = {
   replace: (request: any) => follow(replaces, request),
   copyFiles: (paths: string[]) => void (board = [...paths]),
   copiedFiles: async () => board,
@@ -318,15 +315,12 @@ mock.module("deckhand", () => ({
     sent.push(request);
     return answers[request.type]?.(request) ?? { ok: true };
   },
-}));
+};
 
-const { default: Ide } = (await import("../panels/ide/main.js")) as any;
-const { default: Overlays } = (await import("../panels/overlays/main.js")) as any;
-const { changeGroups, folderOf, repoRoot, uncommitted } = (await import("../panels/ide/model.js")) as any;
-const { Ops } = (await import("../panels/ide/ops.js")) as any;
-const { pathsToType } = (await import("../lib/paths.js")) as any;
-const model = (await import("../panels/overlays/model.js")) as any;
-const { EDITOR_KEYS } = (await import("../panels/settings/shortcuts.js")) as any;
+const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { EDITOR_KEYS }] = await load(
+  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
+  "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/settings/shortcuts.js",
+);
 
 /** Every element under one, itself first, wherever it was given. */
 function all(root: any): Drawn[] {

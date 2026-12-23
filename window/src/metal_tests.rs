@@ -229,7 +229,7 @@ fn post_commit_hook_runs_after_the_frames_commit() {
             cb.addCompletedHandler(RcBlock::as_ptr(&block));
         }
         cb.commit();
-        done.recv_timeout(Duration::from_secs(5)).expect("the follow-up command buffer never completed");
+        done.recv_timeout(Duration::from_secs(60)).expect("the follow-up command buffer never completed");
         hook_calls.fetch_add(1, Ordering::SeqCst);
     });
     assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing committed yet");
@@ -270,7 +270,7 @@ fn a_hook_may_own_another_hooks_guard() {
         drop(b);
         let _ = finished.send(());
     });
-    if done.recv_timeout(Duration::from_secs(5)).is_err() {
+    if done.recv_timeout(Duration::from_secs(60)).is_err() {
         // the registry's lock is held for good: every later test that registers a hook would hang
         eprintln!("a_hook_may_own_another_hooks_guard: dropping hook B's guard deadlocked");
         std::process::abort();

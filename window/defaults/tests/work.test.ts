@@ -2,11 +2,13 @@
 // Every command it sends is checked against the core's own list (types/deckhand.d.ts). The real
 // runtime loads the panel in `cargo test -p deckhand-shell` and `deckhand check`.
 
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { createDeckhandStore } from "../lib/store.js";
+import { load } from "./load";
 
+const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
+const { createDeckhandStore } = lib;
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/work`;
 const DECLARED = readFileSync(`${ROOT}types/deckhand-ui.d.ts`, "utf8");
@@ -107,11 +109,7 @@ function tell() {
 }
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-// another test's mock of the same module may stand, and a mock on top of it cannot add an export
-for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
-mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
-mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("deckhand", () => ({
+const DECKHAND = {
   ...made(["Surface", "ModSlot"], element),
   store: { getState: () => store.getState() },
   watch(selector: any, equality = Object.is) {
@@ -123,11 +121,12 @@ mock.module("deckhand", () => ({
   run: (id: string) => void ran.push(id),
   toast: (...args: any[]) => void toasted.push(args),
   setUi,
-}));
+};
 
-const { default: Work } = (await import("../panels/work/main.js")) as any;
-const { iconOf, inIde, panesOf, statusOf, surfaceKindOf } = (await import("../panels/work/model.js")) as any;
-const { targetsOf } = (await import("../panels/work/handoff.js")) as any;
+const [{ default: Work }, { iconOf, inIde, panesOf, statusOf, surfaceKindOf }, { targetsOf }] = await load(
+  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  "panels/work/main.js", "panels/work/model.js", "panels/work/handoff.js",
+);
 
 // ---- the core's lists ----
 

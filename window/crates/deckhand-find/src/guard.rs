@@ -236,6 +236,9 @@ impl Guard {
 
     /// Whether the file at `path`, which no link is a part of, is hidden.
     pub fn hides(&self, path: &Path) -> bool {
+        if cfg!(not(unix)) {
+            return true; // the rules are of paths with `/`, and nothing tells which file an open one is
+        }
         let (Some(whole), Some(dir)) = (lower(path), path.parent()) else { return true };
         let name = whole.rsplit('/').next().unwrap_or_default();
         if names_secret(name)
@@ -328,6 +331,11 @@ fn id_of(file: &Metadata) -> Option<(u64, u64)> {
     Some((file.dev(), file.ino()))
 }
 
+#[cfg(not(unix))]
+fn id_of(_: &Metadata) -> Option<(u64, u64)> {
+    None
+}
+
 /// Whether the two are names of one file, by a link of either kind too.
 pub fn same_file(a: &Path, b: &Path) -> bool {
     let id = |path: &Path| std::fs::metadata(path).ok().and_then(|file| id_of(&file));
@@ -338,6 +346,11 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 fn names_of(file: &Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt as _;
     file.nlink()
+}
+
+#[cfg(not(unix))]
+fn names_of(_: &Metadata) -> u64 {
+    1
 }
 
 /// No link is followed, on a Mac not one on the way either. (Elsewhere [`path_of`] tells.)
@@ -353,7 +366,13 @@ pub(crate) fn open_as_it_is(path: &Path) -> Option<File> {
     File::options().read(true).custom_flags(NO_LINK | libc::O_NONBLOCK).open(path).ok()
 }
 
+#[cfg(not(unix))]
+fn open_as_it_is(_: &Path) -> Option<File> {
+    None
+}
+
 /// Whether the open folder `dir` is still the one at `path`, and no link is on the way there.
+#[cfg(unix)]
 pub(crate) fn is_folder_at(dir: &File, path: &Path) -> bool {
     let there = open_as_it_is(path).filter(|there| path_of(there).is_some_and(|real| real == path));
     let id = |file: &File| file.metadata().ok().and_then(|about| id_of(&about));
@@ -365,6 +384,11 @@ pub(crate) fn is_folder_at(dir: &File, path: &Path) -> bool {
 pub fn real_path(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt as _;
     path_of(&File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?)
+}
+
+#[cfg(not(unix))]
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()
 }
 
 /// Where an open file is, after every link on the way to it.
@@ -386,7 +410,12 @@ fn path_of(file: &File) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+fn path_of(_: &File) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(all(test, unix))] // (elsewhere everything is hidden)
 mod tests {
     use super::*;
 

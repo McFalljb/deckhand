@@ -7,6 +7,8 @@ mod inspect;
 mod isolation;
 mod perf;
 mod reload;
+#[path = "../../../tests/time_budget.rs"]
+mod time_budget;
 mod undo;
 
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};

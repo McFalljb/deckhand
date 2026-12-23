@@ -226,7 +226,8 @@ hs_framed_left: [dynamic]u8
 // nobody takes framed connections; with the door open (a separate core), refused with a line
 // token, with a wrong window token, and from a process that descends from the core; with the
 // window token the reply carries §5.2's fields, the connection leaves the line server as the ui
-// caller, and the bytes the client sent right after its hello line reach the handler.
+// caller, and the bytes the client sent right after its hello line reach the handler. On Linux no
+// window is let in, whatever it shows (§8.3): there a hub's hello takes the connection over.
 @(test)
 socket_framed_hello :: proc(t: ^testing.T) {
 	tk_window(t)
@@ -254,29 +255,40 @@ socket_framed_hello :: proc(t: ^testing.T) {
 	}
 	// a line token's caller never gets the framed wire, nor a wrong window token
 	tok2 := socket_mint_token({kind = .Control}, context.temp_allocator)
+	NOT_THE_TOKEN :: "framed mode is only for Deckhand's window" when ODIN_OS == .Darwin else NO_WINDOW_HERE
 	n, rn = hs_plain(tok2, `,"framed":true`)
-	testing.expect(t, strings.has_prefix(json_path(rn, "result.error"), "framed mode is only for Deckhand's window"), rn)
+	testing.expect(t, strings.has_prefix(json_path(rn, "result.error"), NOT_THE_TOKEN), rn)
 	hs_close(n)
 	n, rn = hs_plain(strings.repeat("0", 64, context.temp_allocator), `,"framed":true`)
-	testing.expect(t, strings.has_prefix(json_path(rn, "result.error"), "framed mode is only for Deckhand's window"), rn)
+	testing.expect(t, strings.has_prefix(json_path(rn, "result.error"), NOT_THE_TOKEN), rn)
 	hs_close(n)
+	when ODIN_OS != .Darwin {
+		n, rn = hs_plain(wtok, `,"framed":true`)
+		testing.expect_value(t, json_path(rn, "result.error"), NO_WINDOW_HERE)
+		hs_close(n)
+		when TEST_HOOKS do window_door_hub_for_test(allowed = true, without_sshd = true)
+	}
+	defer when ODIN_OS != .Darwin && TEST_HOOKS do window_door_hub_for_test(allowed = false, without_sshd = false)
+	WHO :: "" when ODIN_OS == .Darwin else `,"peer":"hub"`
 	// a process that descends from the core (a tab's program) is no window
 	window_door_pids_for_test(i32(posix.getpid()), 0)
-	n, rn = hs_plain(wtok, `,"framed":true`)
-	testing.expect_value(t, json_path(rn, "result.error"), "a program running in a Deckhand tab can't be its window")
+	n, rn = hs_plain(wtok, `,"framed":true` + WHO)
+	testing.expect_value(t, json_path(rn, "result.error"), "a program running in a Deckhand tab can't be its " + ("window" when ODIN_OS == .Darwin else "hub"))
 	hs_close(n)
 	window_door_pids_for_test(0, 0)
-	// the window's code must be the window's: another identifier is refused
-	hs_window_ids([]string{"dev.deckhand.not-the-window"})
-	n, rn = hs_plain(wtok, `,"framed":true`)
-	testing.expect(t, strings.has_prefix(json_path(rn, "result.error"), "the window's code is not Deckhand's"), rn)
-	hs_close(n)
-	hs_window_ids(ids)
+	// the window's code must be the window's: another identifier is refused (Linux has no code signature to read)
+	when ODIN_OS == .Darwin {
+		hs_window_ids([]string{"dev.deckhand.not-the-window"})
+		n, rn = hs_plain(wtok, `,"framed":true`)
+		testing.expect(t, strings.has_prefix(json_path(rn, "result.error"), "the window's code is not Deckhand's"), rn)
+		hs_close(n)
+		hs_window_ids(ids)
+	}
 	testing.expect(t, hs_framed_fd < 0, "nothing was handed over")
 	c := hs_connect()
 	frame := make([dynamic]u8, context.temp_allocator)
 	cw.encode(&frame, 0, .Data, transmute([]u8)string(`{"type":"state.subscribe"}`))
-	line := fmt.tprintf("{{\"id\":\"f\",\"v\":1,\"type\":\"hello\",\"token\":\"%s\",\"framed\":true}}\n", wtok)
+	line := fmt.tprintf("{{\"id\":\"f\",\"v\":1,\"type\":\"hello\",\"token\":\"%s\",\"framed\":true%s}}\n", wtok, WHO)
 	both := strings.concatenate({line, string(frame[:])}, context.temp_allocator)
 	sock_write_all(c.fd, transmute([]u8)both)
 	r := hs_recv(c)

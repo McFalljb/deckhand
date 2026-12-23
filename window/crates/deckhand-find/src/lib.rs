@@ -8,6 +8,9 @@ pub mod replace;
 pub mod score;
 pub mod search;
 pub mod symbols;
+#[cfg(all(test, unix))]
+#[path = "../../tests/time_budget.rs"]
+mod time_budget;
 
 pub use files::list;
 pub use guard::{Guard, Places, is_secret_name, pi_dir, real_path, same_file};

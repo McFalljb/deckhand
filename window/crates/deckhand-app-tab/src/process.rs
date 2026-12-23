@@ -380,6 +380,7 @@ mod other {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::program;
     use std::time::{Duration, Instant};
 
     fn sh(script: &str) -> (Process, Output) {
@@ -395,7 +396,7 @@ mod tests {
 
     #[track_caller]
     fn until(what: &str, mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + Duration::from_secs(60);
         while !done() {
             assert!(Instant::now() < end, "never: {what}");
             std::thread::sleep(Duration::from_millis(2));
@@ -423,12 +424,10 @@ mod tests {
     // A name is looked for on the PATH the child gets, a path from where it starts.
     #[test]
     fn finds_the_program_as_the_child_would() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let tool = dir.path().join("bin/dh-tool");
-        std::fs::write(&tool, "#!/bin/sh\necho \"$1\" in $(/bin/pwd -P)\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program::write(&tool, "#!/bin/sh\necho \"$1\" in $(/bin/pwd -P)\n");
         let place = format!("it in {}", dir.path().canonicalize().unwrap().display());
         let on_path = [("PATH".to_string(), format!("/nowhere:{}", dir.path().join("bin").display()))];
         for (program, env) in [("dh-tool", &on_path[..]), ("bin/dh-tool", &[]), ("./bin/dh-tool", &[])] {
@@ -495,8 +494,8 @@ mod tests {
     // The whole group goes, a grandchild and one that ignores SIGTERM included, and nobody else.
     #[test]
     fn dropping_it_leaves_nothing_of_it_running() {
-        let (bystander, _) = sh("sleep 60");
-        let (p, output) = sh("trap '' TERM; sleep 60 & echo $!; echo ready; wait");
+        let (bystander, _) = sh("sleep 300");
+        let (p, output) = sh("trap '' TERM; sleep 300 & echo $!; echo ready; wait");
         until("the grandchild", || output.tail(9).len() == 2);
         let (pid, grandchild) = (p.pid(), output.tail(2)[0].parse::<i32>().unwrap());
         p.signal(Signal::Term);

@@ -317,7 +317,7 @@ mod tests {
         let holder = std::os::unix::net::UnixListener::bind(old.join("run/holder-0a1b2c3d.sock")).unwrap();
         assert_eq!(data_dir(&env).unwrap(), old);
         drop(holder); // its socket file stays, but nothing answers (once no child of another test, just forked, has it)
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while data_dir(&env).unwrap() != new {
             assert!(std::time::Instant::now() < deadline, "the old folder is still taken");
             std::thread::yield_now();

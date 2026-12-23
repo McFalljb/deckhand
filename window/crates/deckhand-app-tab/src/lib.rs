@@ -13,6 +13,9 @@
 mod keys;
 mod output;
 mod process;
+#[cfg(all(test, unix))]
+#[path = "../../tests/program.rs"]
+mod program;
 mod shot;
 mod tabs;
 mod view;

@@ -2,11 +2,10 @@
 // nothing, open it draws every page, and whatever is pressed sends commands the core has. The real runtime
 // loads it in `cargo test -p deckhand-shell` and `deckhand check`.
 
-import { plugin } from "bun";
-import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/settings`;
@@ -195,59 +194,39 @@ async function command(request: any) {
 }
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-// A stand-in is every test file's: the panel gets these under names of its own, or it would be given the
-// ones of the file that ran first.
-plugin({
-  name: "the settings' own stand-ins",
-  setup: (build) => void build.onLoad({ filter: /panels\/settings\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: readFileSync(path, "utf8").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace(/"\.\.\/modals\/(chrome|folder)\.js"/g, '"settings-test/$1"') })),
-});
-mock.module("settings-test/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
-mock.module("settings-test/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("settings-test/deckhand", () => ({
-  command, setUi,
-  run: (id: string) => void ran.push(id),
-  perfSnapshot: () => (measured++, snapshot),
-  pickFolder: async () => folder,
-  Surface: { new: (...args: any[]) => element("Surface", args) },
-  toast: (...args: any[]) => void toasts.push(args),
-  store: {
-    getState: () => now,
-    subscribeWithSelector: () => {
-      throw new Error("a subscription to the store outlives a reload of the panel");
+const WINDOW: Record<string, any> = {
+  "gpui-kit": { View: class {}, div: () => element("div", []) },
+  "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
+  deckhand: {
+    command, setUi,
+    run: (id: string) => void ran.push(id),
+    perfSnapshot: () => (measured++, snapshot),
+    pickFolder: async () => folder,
+    Surface: { new: (...args: any[]) => element("Surface", args) },
+    toast: (...args: any[]) => void toasts.push(args),
+    store: {
+      getState: () => now,
+      subscribeWithSelector: () => {
+        throw new Error("a subscription to the store outlives a reload of the panel");
+      },
+    },
+    watch: (select: any) => {
+      const one = { select, value: select(now) };
+      watches.push(one);
+      return one;
     },
   },
-  watch: (select: any) => {
-    const one = { select, value: select(now) };
-    watches.push(one);
-    return one;
-  },
-}));
+};
 
-// The bar, the list on the left and the cards are every dialog's (panels/modals/chrome.js), and so is the button
-// for a folder: other tests load them with stand-ins of theirs, so the settings are given copies that have these.
-const shared = mkdtempSync(`${tmpdir()}/shared-`);
-for (const name of ["chrome", "folder"]) {
-  writeFileSync(`${shared}/${name}.js`, read(`panels/modals/${name}.js`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"'));
-  mock.module(`settings-test/${name}`, () => require(`${shared}/${name}.js`));
-}
-
-const { default: Settings } = (await import("../panels/settings/main.js")) as any;
-const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
-const { WIDTHS } = (await import(`${shared}/chrome.js`)) as any;
-const { EDITOR_KEYS, SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
-const { KINDS } = (await import("../panels/settings/library.js")) as any;
-const { profileChange } = (await import("../panels/settings/tools.js")) as any;
-const { steps } = (await import("../panels/settings/harnesses.js")) as any;
-
-// The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
-const copy = mkdtempSync(`${tmpdir()}/overlays-`);
-for (const name of ["main.js", "model.js", "setup.js"])
-  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"'));
-writeFileSync(`${copy}/recent.js`, "export const switcherOf = () => null;\nexport const switcher = () => null;"); // nor ⌃Tab
-writeFileSync(`${copy}/find.js`, "export class Find { state = { is_open: () => false }; }"); // ⌘P has no part in this
-mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
-const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
-rmSync(copy, { recursive: true });
+const [{ default: Settings }, { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS }, { WIDTHS }, { EDITOR_KEYS, SHORTCUTS }, { KINDS }, { profileChange }, { steps }] = await load(
+  WINDOW,
+  "panels/settings/main.js", "panels/settings/model.js", "panels/modals/chrome.js", "panels/settings/shortcuts.js", "panels/settings/library.js", "panels/settings/tools.js", "panels/settings/harnesses.js",
+);
+// The setup checklist is the overlays panel's: it reads the store by itself, and neither ⌘P nor ⌃Tab has a part in this.
+const [{ default: Overlays }] = await load(
+  { ...WINDOW, "../../lib/store.js": { shallow: Object.is, store: { getState: () => now } }, "./find.js": { Find: class { state = { is_open: () => false }; } }, "./recent.js": { switcherOf: () => null, switcher: () => null } },
+  "panels/overlays/main.js",
+);
 
 // ---- what the core shows ----
 
@@ -2857,7 +2836,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder", "copy_control_token", "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
-}, 60_000);
+}, 240_000); // (five seconds of work: a minute was not enough on a Mac with a load of 200)
 const plain = new Map<() => void, number>();
 
 describe("what is worked out", () => {

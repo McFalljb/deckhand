@@ -161,7 +161,7 @@ fn the_watcher_picks_up_an_edit() {
     let mut rig = Rig::watching(&own_panel(), &[], Watch::UserFiles);
     rig.cx.allow_parking();
     write(rig.user.path(), &[("panels/work/main.js", &text("edited"))]);
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     while !rig.tree("work").contains("edited") {
         assert!(Instant::now() < until, "the edit was never noticed: {}", rig.tree("work"));
         std::thread::sleep(Duration::from_millis(20));

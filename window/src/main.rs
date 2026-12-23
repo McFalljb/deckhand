@@ -19,6 +19,9 @@ mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
 mod os;
+#[cfg(all(test, unix))]
+#[path = "../crates/tests/program.rs"]
+mod program;
 mod protected;
 mod recent_tabs;
 mod rename;

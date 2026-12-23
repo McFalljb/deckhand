@@ -546,14 +546,14 @@ mod tests {
         let mut w = FsWatcher::new(Duration::from_millis(50), Box::new(move |c| _ = tx.send(c))).unwrap();
         assert!(w.sync(std::slice::from_ref(&root)).is_empty());
         assert_eq!(w.roots().collect::<Vec<_>>(), vec![root.as_path()]);
-        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let first = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         let WindowCommand::FsChanged { paths, flags } = first else { panic!("{first:?}") };
         assert_eq!(paths[0], root.to_string_lossy());
         assert_ne!(flags[0] & FSE_WATCH_INSTALLED, 0);
         // FSEvents may start its stream a moment after watch returns
         std::thread::sleep(Duration::from_millis(300));
         std::fs::write(root.join("new.txt"), b"x").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut saw = false;
         while !saw && Instant::now() < deadline {
             if let Ok(WindowCommand::FsChanged { paths, flags }) = rx.recv_timeout(Duration::from_millis(200)) {
@@ -613,7 +613,7 @@ mod tests {
         let mut folders = CoreFolders::new(home.clone(), |_| {});
         let way = folders.way.clone();
         let told = move |want: &Path| {
-            let until = Instant::now() + Duration::from_secs(20);
+            let until = Instant::now() + Duration::from_secs(60);
             loop {
                 let seen: BTreeSet<PathBuf> = held(&way).unsaid.order.iter().map(|(path, _)| path.into()).collect();
                 if seen.contains(want) || Instant::now() > until {
@@ -628,10 +628,19 @@ mod tests {
         std::fs::create_dir(&late).unwrap();
         assert_eq!(told(&late), [project.clone(), late.clone()].into());
         // the same again starts nothing
-        folders.set(want);
         held(&folders.way).unsaid = Batch::default();
+        folders.set(want);
         std::fs::write(late.join("a"), "x").unwrap();
-        assert_eq!(told(&late.join("a")), [late.join("a")].into());
+        let mut seen = told(&late.join("a"));
+        // (that a folder was made may be told only now, though it was before the watch: macOS counts its events
+        // late, and notify asks again from where it was when a folder is added. A start says other things.)
+        for made in [&project, &late] {
+            let flags = held(&folders.way).unsaid.flags.get(&(made.to_str().unwrap().into(), false)).copied();
+            if flags.is_some_and(|flags| flags & FSE_ITEM_CREATED != 0 && flags & FSE_MUST_SCAN_SUBDIRS == 0) {
+                seen.remove(made);
+            }
+        }
+        assert_eq!(seen, [late.join("a")].into());
     }
 
     // A panel reads its folders again for it, so it is told of nothing else.

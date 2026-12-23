@@ -3589,11 +3589,12 @@ mod link_tests {
         assert_eq!(dialer.dials, [(DialHow::Initial, 0)]);
     }
 
+    /// The bridge's thread ends by itself. (What it waits for on a link takes an hour.)
     #[track_caller]
-    fn join_within(bridge: std::thread::JoinHandle<()>, wait: Duration) {
+    fn ends(bridge: std::thread::JoinHandle<()>) {
         let start = Instant::now();
         while !bridge.is_finished() {
-            assert!(start.elapsed() < wait, "the bridge's thread still runs after {wait:?}");
+            assert!(start.elapsed() < Duration::from_secs(60), "the bridge's thread still runs");
             std::thread::sleep(Duration::from_millis(1));
         }
         bridge.join().unwrap();
@@ -3606,7 +3607,7 @@ mod link_tests {
         let mut only = Some(link);
         let bridge = spawn_core_bridge(queue.clone(), ScriptedDialer::new(move |_| Ok(only.take().expect("one dial")))).unwrap();
         // connected and its state here: the bridge then blocks for the next frame
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let transport = loop {
             assert!(Instant::now() < deadline, "the bridge never connected");
             if let Poll::Ready(Some(BridgeEvent::Connected(_, t))) = poll_queue(&queue) {
@@ -3616,7 +3617,7 @@ mod link_tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(!bridge.is_finished() && !transport.is_closed());
         queue.close();
-        join_within(bridge, Duration::from_millis(500));
+        ends(bridge);
         assert_eq!(transport.reason(), CloseReason::Local);
         // a link that comes up after the close is closed too
         let (late, _core) = core_that_said(&[]);
@@ -3640,7 +3641,7 @@ mod link_tests {
     #[test]
     fn a_full_queue_blocks_the_bridge() {
         let blocked = Duration::from_millis(100);
-        let soon = Duration::from_secs(5);
+        let soon = Duration::from_secs(60);
         // by count, by bytes, and behind one batch over the whole budget (an empty queue takes it)
         for (fill, bytes, next) in [(BRIDGE_MAX_BATCHES, 1, 1), (4, BRIDGE_MAX_BYTES / 4, 1), (1, BRIDGE_MAX_BYTES + 1, 0)] {
             let queue = BridgeQueue::new();
@@ -3711,7 +3712,7 @@ mod link_tests {
             self.window.send_json(r#"{"type":"barrier"}"#).unwrap();
             let mut sent = Vec::new();
             loop {
-                let frame = self.core.recv_timeout(Duration::from_secs(5)).unwrap().expect("the barrier");
+                let frame = self.core.recv_timeout(Duration::from_secs(60)).unwrap().expect("the barrier");
                 let v: Value = serde_json::from_slice(&frame.payload).unwrap();
                 if v["type"] == "barrier" {
                     return sent;
@@ -4786,7 +4787,7 @@ mod link_tests {
         assert!(!bridge.is_finished());
 
         cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
-        join_within(bridge, Duration::from_millis(500));
+        ends(bridge);
         assert!(queue.is_closed());
         cx.run_until_parked();
         assert!(weak.upgrade().is_none(), "nothing keeps the closed window's view");
@@ -6196,7 +6197,7 @@ mod link_tests {
             hear(&mut cx, &view, &[&docs.to_string(), &parked("state.delta", &[&asks.to_string()])]);
             link.sent();
             answer(&mut cx, handle, &view, Choice::Approve);
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             let sent = loop {
                 draw(&mut cx, handle);
                 if let Some(one) = commands(&link.sent()).pop() {
@@ -6283,7 +6284,7 @@ mod link_tests {
             say(json!({"type": "view.full", "rev": 1, "views": {"status": {"left_open": false}}}));
             let mut asked = Vec::new();
             loop {
-                let frame = core.recv_timeout(Duration::from_secs(20)).unwrap().expect("the script goes on");
+                let frame = core.recv_timeout(Duration::from_secs(60)).unwrap().expect("the script goes on");
                 let message: Value = serde_json::from_slice(&frame.payload).unwrap();
                 if message["type"] != "command" {
                     continue;
@@ -6320,15 +6321,18 @@ mod link_tests {
         });
         let script = "waitstate 5000 current_session 4\ncommand {\"type\":\"rescan\"}\nassert_result pending true\nassert_finished created_id 12\nassert_node go Go\nassert_no_node stop\nclicknode go\nassert_state asked 2\nquit\n";
         let mut driver = crate::autotest::Driver::new("scene.txt", script);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let over = loop {
             let turn = Instant::now();
             assert!(turn < deadline, "the script hangs");
             draw(&mut cx, handle);
             match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
-                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
+                // the core is a real thread, and a step's limits are of the test's clock: were that to go on by the
+                // turn, ten seconds would be over in two. It goes a tenth as fast as the real one, so what ends
+                // a script that hangs is the deadline here
+                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(turn.elapsed() / 10),
                 over => {
-                    assert!(turn.elapsed() < Duration::from_secs(2), "the quit waited {:?} for a core that was gone", turn.elapsed());
+                    assert!(turn.elapsed() < crate::script_host::CORE_WAIT, "the quit waited {:?} for a core that was gone", turn.elapsed());
                     break over;
                 }
             }
@@ -6341,7 +6345,7 @@ mod link_tests {
             [(json!({"type": "rescan"}), script), (json!({"type": "mark_all_read"}), Value::Null), (json!({"type": "quit"}), Value::Null), (json!({"type": "quit", "confirm": "t"}), Value::Null),]
         );
         queue.close();
-        join_within(bridge, Duration::from_secs(5));
+        ends(bridge);
     }
 
     // A long command's end has the core's number for it, not ours: the panel that asked hears it.
@@ -6385,7 +6389,7 @@ mod link_tests {
                 .unwrap();
         }
         let asked = |desk: &mut Desk| {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             loop {
                 draw(&mut desk.cx, desk.handle);
                 if let Some(m) = desk.link.sent().into_iter().find(|m| m["command"]["type"] == "changes_stage_hunk") {

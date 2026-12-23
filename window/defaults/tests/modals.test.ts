@@ -3,11 +3,13 @@
 // the runtime refuses is refused here too: a method a component does not have, a handler that answers with a
 // promise, a command, an argument, an action or an icon there is none of.
 
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { applyViewDelta, applyViewFull, createDeckhandStore, store } from "../lib/store.js";
+import { load } from "./load";
 
+const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
+const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
 const ROOT = new URL("..", import.meta.url).pathname;
 const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const UI = read("types/deckhand-ui.d.ts");
@@ -134,12 +136,7 @@ store.subscribe((now) => {
 const mergeUi = (partial: any) => store.setState((now) => ({ ui: Object.fromEntries(Object.entries({ ...now.ui, ...partial }).filter(([, value]) => value != null)) }));
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
-// and so do the panels it loaded, which this one shares: they are bound to its runtime
-for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
-mock.module("gpui-kit", () => ({ View: class {} }));
-mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("deckhand", () => ({
+const DECKHAND = {
   store,
   setUi: mergeUi,
   pickFolder: async () => null,
@@ -163,13 +160,12 @@ mock.module("deckhand", () => ({
     watching.push(one);
     return { get value() { return one.value; } };
   },
-}));
+};
 
-const { messageTo, refusalOf, sessionRefusal, takersOf } = (await import("../panels/modals/agents.js")) as any;
-const { default: Modals, FOCUS } = (await import("../panels/modals/main.js")) as any;
-const { WIDTHS } = (await import("../panels/modals/chrome.js")) as any;
-const { groupOf } = (await import("../panels/modals/fleet.js")) as any;
-const { spanOf, until } = (await import("../panels/modals/usage.js")) as any;
+const [{ messageTo, refusalOf, sessionRefusal, takersOf }, { default: Modals, FOCUS }, { WIDTHS }, { groupOf }, { spanOf, until }] = await load(
+  { "gpui-kit": { View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  "panels/modals/agents.js", "panels/modals/main.js", "panels/modals/chrome.js", "panels/modals/fleet.js", "panels/modals/usage.js",
+);
 
 // ---- looking at the panel ----
 

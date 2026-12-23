@@ -34,7 +34,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       case "$path" in
         window/defaults/themes/*) window=true crates=true ;;
         window/src/*|window/defaults/*|window/crates/deckhand-shell/src/*|tests/scripts/*.txt) window=true ;;
-        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|vendor/tree-sitter/rust/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/window.py|.github/*) window=true crates=true ;;
+        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|vendor/tree-sitter/rust/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/window.py|scripts/window_cargo.py|scripts/linker/*|devbox.json|devbox.lock|.github/*) window=true crates=true ;;
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in

@@ -22,6 +22,7 @@
 //! cannot be told. (What they put in goes in all the same, and what is new there stays.) And so when the
 //! core has forgotten whether it took an edit: Compare has the file then, not what others did unsaved.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -373,6 +374,8 @@ pub struct DocSync {
     /// What a difference of two texts may take ([`ops::changes_within`]). Tests have it give up at any
     /// point: it may cost some fineness, never text.
     pub diff_steps: usize,
+    /// How many such searches gave up.
+    pub gave_up_searches: Cell<usize>,
 }
 
 /// Where a document's commands go. The window puts [`deckhand_wire::Transport`] behind it.
@@ -467,6 +470,7 @@ impl DocSync {
             events: Vec::new(),
             counts: Counts::default(),
             diff_steps: ops::DIFF_STEPS,
+            gave_up_searches: Cell::default(),
         }
     }
 
@@ -551,7 +555,13 @@ impl DocSync {
         self.queue.iter().any(|i| matches!(i, Item::Edit { .. }))
     }
     fn difference(&self, a: &Rope, b: &Rope) -> Vec<Op> {
-        ops::changes_within(a, b, self.diff_steps).0
+        self.compared(a, b).0
+    }
+    /// The difference, and whether the search for it got to its end.
+    fn compared(&self, a: &Rope, b: &Rope) -> (Vec<Op>, bool) {
+        let (ops, exact) = ops::changes_within(a, b, self.diff_steps);
+        self.gave_up_searches.update(|n| n + usize::from(!exact));
+        (ops, exact)
     }
     fn front_out(&self) -> bool {
         matches!(self.sent, Some((_, Sent::Front { .. })))
@@ -808,7 +818,7 @@ impl DocSync {
     /// since the reload was asked for. It stays held when `conf` is so different that whether it has
     /// what was taken out since cannot be told.
     fn give_up(&mut self, over: &Rope, typed: &[Op]) {
-        let (back, exact) = ops::changes_within(over, &self.conf, self.diff_steps);
+        let (back, exact) = self.compared(over, &self.conf);
         if !exact && ops::overlap(typed, &back, false) {
             self.events.push(SyncEvent::Conflict);
             return;
@@ -1264,7 +1274,7 @@ impl DocSync {
     pub(crate) fn adopt(&mut self, mut other: DocSync) {
         let (ours, exact) = match !self.held && self.conf == other.conf {
             true => (self.queued_as_one(), true),
-            false => ops::changes_within(&other.conf, &self.text, self.diff_steps),
+            false => self.compared(&other.conf, &self.text),
         };
         let mine = if other.held { self.difference(&other.conf, &other.text) } else { other.queued_as_one() };
         // (both may have the file's own text in what they put there; coarse, what one took out may be back)
@@ -1345,7 +1355,7 @@ impl DocSync {
             if !known && unsaved {
                 self.drop_queued(|i| !matches!(i, Item::Reload { .. } | Item::Keep { .. }), &OpEnd::Failed("the document was opened again: try again".into()));
             }
-            let (theirs, exact) = ops::changes_within(&self.conf, &new, self.diff_steps);
+            let (theirs, exact) = self.compared(&self.conf, &new);
             self.conf = new;
             if !exact && ops::overlap(&self.queued_as_one(), &theirs, false) {
                 self.hold(); // what we took out may be in it still, and would be back with nobody told

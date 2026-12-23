@@ -42,6 +42,9 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import odin_build
+
 LOGS = "build/unit"
 TIMES = "build/unit-times.json"
 # Per-process wall-clock limit (seconds; UNIT_TIMEOUT / --timeout): ~6-10x the slowest chunk
@@ -148,7 +151,8 @@ ODIN_MODULE_PER_FILE = ["-internal-module-per-file"]
 
 
 def build_cmd(pkg, binary):
-    return ["odin", "build", pkg, "-build-mode:test", "-out:" + binary] + DEFINES + PACKAGE_DEFINES.get(pkg, []) + ODIN_MODULE_PER_FILE
+    """Nothing to do where the binary is what this would build (scripts/odin_build.py)."""
+    return [sys.executable, "-B", "scripts/odin_build.py", os.path.basename(binary), pkg, "-build-mode:test"] + DEFINES + PACKAGE_DEFINES.get(pkg, []) + ODIN_MODULE_PER_FILE
 
 
 def find_tests():
@@ -842,12 +846,11 @@ def main():
                 if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
                     sys.exit(f"unit.py: {script} failed")
             # the mod host, which the core's tests run
-            host_cmd = ["odin", "build", "tools/deckhand-mod-host", "-out:build/.deckhand-mod-host.new", "-o:speed"]
-            if sys.platform == "darwin":
-                host_cmd.append("-minimum-os-version:14.0")
-            if subprocess.run(host_cmd).returncode != 0:
+            # (as ./build.sh test builds it, so that neither has to do it again after the other)
+            flags = ["-o:none", *ODIN_MODULE_PER_FILE] + (["-minimum-os-version:14.0"] if sys.platform == "darwin" else [])
+            if odin_build.build("deckhand-mod-host", "tools/deckhand-mod-host", flags)[1] != 0:
                 sys.exit("unit.py: the test build failed: build/deckhand-mod-host")
-            os.replace("build/.deckhand-mod-host.new", "build/deckhand-mod-host")
+            odin_build.install("deckhand-mod-host")
             built.append("build/deckhand-mod-host")
         # every package at once: with ODIN_MODULE_PER_FILE each keeps several cores busy only part of the time
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
@@ -860,9 +863,12 @@ def main():
                     continue
                 procs.append((binary, subprocess.Popen(build_cmd(pkg, binary))))
             bad = [binary for binary, p in procs if p.wait() != 0]
+            for binary, _ in procs:
+                if binary not in bad:
+                    odin_build.install(os.path.basename(binary))
         except BaseException:
             for _, p in procs:
-                p.kill()
+                p.terminate()  # (it stops its odin)
             raise
         if bad:
             sys.exit(f"unit.py: the test build failed: {', '.join(bad)}")

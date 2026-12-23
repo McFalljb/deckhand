@@ -1,0 +1,309 @@
+//! What the IDE panel asks of git: to look (`look()` of the `deckhand` module, by [`answer`]), and to do
+//! what the user just pressed (`git()`, by [`Acts`]). Nothing here starts by itself.
+//!
+//! `git({do, root, …})`, where `root` is the top of the checkout: `switch` (`branch`), `create` (`name`,
+//! `from`, `follows`), `delete` (`branch`), `fetch`, `pull`, `join` (`how`: "merge" or "rebase", after a pull that
+//! said "apart"), `push` (`remote`), `abort` a merge or a rebase, and `stop` what fetches, pulls or pushes there now.
+//! It says `{progress: {what, part}}` on its way, then `{ok, state}`, with [`Trouble`]'s fields when it is not.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use deckhand_shell::Finds;
+use gpui_kit::{App, Entity};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::log::{self, Asked};
+use super::repo::{self, How, Trouble, Watch};
+use crate::surfaces::Surfaces;
+
+fn say(found: &Finds, what: &Value) {
+    found.try_send(what.to_string()).ok();
+}
+
+/// Answers `{type: "git_state" | "git_branches" | "git_name" | "git_log" | "git_commit", root, …}` once. It
+/// waits for git: never on the window's thread.
+pub fn answer(request: &Value, stop: &dyn Fn() -> bool) -> Value {
+    let word = |key: &str| request[key].as_str().unwrap_or_default();
+    let number = |key: &str| request[key].as_u64().unwrap_or(0) as usize;
+    let root = Path::new(word("root"));
+    let said = match word("type") {
+        "git_state" => repo::state(root).map(|state| json!({ "state": state })),
+        "git_branches" => repo::branches(root).map(|branches| json!({ "branches": branches })),
+        "git_name" => Ok(json!({ "problem": repo::name_problem(root, word("name")) })),
+        "git_log" => {
+            let asked = Asked { path: request["path"].as_str(), text: word("text"), skip: number("skip"), most: number("most").clamp(1, 500) };
+            log::log(root, &asked, stop).map(|(commits, more)| json!({ "commits": commits, "more": more }))
+        }
+        "git_commit" => log::commit(root, word("hash")).map(|commit| json!({ "commit": commit })),
+        other => Err(format!("git is not asked for `{other}`")),
+    };
+    said.unwrap_or_else(|why| json!({ "error": why }))
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+enum Do {
+    Switch {
+        branch: String,
+    },
+    Create {
+        name: String,
+        from: Option<String>,
+        #[serde(default)]
+        follows: bool,
+    },
+    Delete {
+        branch: String,
+    },
+    Fetch,
+    Pull,
+    Join {
+        how: How,
+    },
+    Push {
+        remote: Option<String>,
+    },
+    Abort,
+    Stop,
+}
+
+impl Do {
+    /// Whether files of the checkout become others.
+    fn changes_files(&self) -> bool {
+        match self {
+            Self::Switch { .. } | Self::Pull | Self::Join { .. } | Self::Abort => true,
+            Self::Create { from, .. } => from.is_some(),
+            Self::Delete { .. } | Self::Fetch | Self::Push { .. } | Self::Stop => false,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Request {
+    root: PathBuf,
+    #[serde(flatten)]
+    what: Do,
+}
+
+/// The files of the checkout `root` among `paths`: not those of another one that is inside it.
+fn own(root: &Path, paths: Vec<String>) -> Vec<String> {
+    let within = |path: &str| {
+        let path = Path::new(path);
+        let path = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+        let inside = path.strip_prefix(root).ok()?;
+        let mut above = inside.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
+        (!above.any(|folder| root.join(folder).join(".git").exists())).then(|| inside.to_string_lossy().into_owned())
+    };
+    paths.iter().filter_map(|path| within(path)).collect()
+}
+
+/// The first half of a pull is on the network, and may be stopped; the second is not, and may not.
+fn on_network(root: &Path, what: &Do, stop: &AtomicBool, found: &Finds) -> Result<(), Trouble> {
+    let mut last = None;
+    let mut hears = |said: &str| {
+        let now = repo::progress(said);
+        if now.is_some() && now != last {
+            if let Some((what, part)) = &now {
+                say(found, &json!({ "progress": { "what": what, "part": part } }));
+            }
+            last = now;
+        }
+    };
+    let mut watch = Watch { stop: &|| stop.load(Ordering::Relaxed), hears: &mut hears };
+    match what {
+        Do::Fetch | Do::Pull => repo::fetch(root, &mut watch),
+        Do::Push { remote } => repo::push(root, remote.as_deref(), &mut watch),
+        _ => Ok(()),
+    }
+}
+
+fn here(root: &Path, what: &Do) -> Result<(), Trouble> {
+    match what {
+        Do::Switch { branch } => repo::switch(root, branch),
+        Do::Create { name, from, follows } => repo::create(root, name, from.as_deref(), *follows),
+        Do::Delete { branch } => repo::delete(root, branch),
+        Do::Pull => repo::join(root, How::Forward),
+        Do::Join { how } => repo::join(root, *how),
+        Do::Abort => repo::abort(root),
+        Do::Fetch | Do::Push { .. } | Do::Stop => Ok(()),
+    }
+}
+
+/// What the user has git do: one thing at a time in each checkout.
+#[derive(Default)]
+pub struct Acts {
+    /// Where something runs, and what stops it.
+    running: Rc<RefCell<HashMap<PathBuf, Arc<AtomicBool>>>>,
+}
+
+impl Acts {
+    /// `unsaved` names the files with text that is not saved, as they are when it is called.
+    fn start(&self, request: Value, found: Finds, unsaved: impl Fn(&App) -> Vec<String> + 'static, cx: &mut App) {
+        let refuse = |found: &Finds, trouble: Trouble| say(found, &said(&Err(trouble), None));
+        let Request { root, what } = match serde_json::from_value(request) {
+            Ok(request) => request,
+            Err(why) => return refuse(&found, Trouble::new("failed", why.to_string())),
+        };
+        if let Do::Stop = what {
+            if let Some(stop) = self.running.borrow().get(&root) {
+                stop.store(true, Ordering::Relaxed);
+            }
+            return say(&found, &json!({ "ok": true }));
+        }
+        if self.running.borrow().contains_key(&root) {
+            return refuse(&found, Trouble::new("failed", "Git is still at work here"));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running.borrow_mut().insert(root.clone(), stop.clone());
+        let running = self.running.clone();
+        cx.spawn(async move |cx| {
+            let background = cx.background_executor().clone();
+            // (asked again once it is fetched: that may have taken a while)
+            let may = async |cx: &mut gpui_kit::AsyncApp| {
+                if !what.changes_files() {
+                    return Ok(());
+                }
+                let (paths, root) = (cx.update(|cx| unsaved(cx)), root.clone());
+                let files = background.spawn(async move { own(&root, paths) }).await;
+                if files.is_empty() { Ok(()) } else { Err(Trouble { files, ..Trouble::new("unsaved", "These files have text that is not saved") }) }
+            };
+            let done = async {
+                may(cx).await?;
+                let (at, does, tells) = (root.clone(), what.clone(), found.clone());
+                background.spawn(async move { on_network(&at, &does, &stop, &tells) }).await?;
+                if matches!(what, Do::Pull) {
+                    may(cx).await?;
+                }
+                let (at, does) = (root.clone(), what.clone());
+                background.spawn(async move { here(&at, &does) }).await
+            }
+            .await;
+            running.borrow_mut().remove(&root);
+            let state = background.spawn(async move { repo::state(&root).ok() }).await;
+            say(&found, &said(&done, state.as_ref()));
+        })
+        .detach();
+    }
+
+    pub fn ask(&self, request: Value, found: Finds, surfaces: Option<Entity<Surfaces>>, cx: &mut App) {
+        self.start(request, found, move |cx| surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default(), cx);
+    }
+}
+
+fn said(done: &Result<(), Trouble>, state: Option<&repo::State>) -> Value {
+    let mut told = done.as_ref().err().map_or_else(|| json!({}), |trouble| json!(trouble));
+    told["ok"] = done.is_ok().into();
+    told["state"] = json!(state);
+    told
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::super::tests::Repo;
+    use super::*;
+
+    fn ask(acts: &Acts, request: Value, unsaved: &[PathBuf], cx: &mut TestAppContext) -> async_channel::Receiver<String> {
+        let (found, finds) = async_channel::unbounded();
+        let unsaved: Vec<String> = unsaved.iter().map(|path| path.to_str().unwrap().to_owned()).collect();
+        cx.update(|cx| acts.start(request, found, move |_| unsaved.clone(), cx));
+        finds
+    }
+
+    async fn end(finds: async_channel::Receiver<String>) -> Value {
+        loop {
+            let said: Value = serde_json::from_str(&finds.recv().await.unwrap()).unwrap();
+            if !said["ok"].is_null() {
+                return said;
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn no_file_is_changed_under_text_that_is_not_saved(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let repo = Repo::new();
+        let root: PathBuf = repo.path("").components().collect();
+        let file = repo.write("src/a.rs", "one\n");
+        repo.commit();
+        repo.git(&["branch", "other"]);
+        repo.git(&["worktree", "add", "-q", "-b", "inner", "trees/inner"]);
+        let inner = repo.path("trees/inner/src/a.rs");
+        let acts = Acts::default();
+        let asks = |what: Value| {
+            let mut request = json!({ "root": root });
+            request.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+            request
+        };
+        let dirty = [file.clone(), inner.clone(), "/elsewhere/b.rs".into()];
+        for what in [json!({"do": "switch", "branch": "other"}), json!({"do": "create", "name": "x", "from": "other"}), json!({"do": "pull"}), json!({"do": "join", "how": "rebase"}), json!({"do": "abort"})] {
+            let said = end(ask(&acts, asks(what.clone()), &dirty, cx)).await;
+            assert_eq!((&said["kind"], &said["files"], &said["state"]["branch"]), (&json!("unsaved"), &json!(["src/a.rs"]), &json!("main")), "{what}");
+        }
+        // a branch from here leaves every file as it is, and another checkout's text is not this one's
+        assert_eq!(end(ask(&acts, asks(json!({"do": "create", "name": "new"})), &dirty, cx)).await["ok"], true);
+        let said = end(ask(&acts, asks(json!({"do": "switch", "branch": "other"})), &[inner], cx)).await;
+        assert_eq!((&said["ok"], &said["state"]["branch"]), (&json!(true), &json!("other")), "{said}");
+        assert_eq!(end(ask(&acts, json!({"do": "force", "root": root}), &[], cx)).await["ok"], false);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    async fn one_thing_runs_in_a_checkout_until_it_ends_or_is_stopped(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (repo, hub) = (Repo::new(), tempfile::tempdir().unwrap());
+        let root: PathBuf = repo.path("").components().collect();
+        repo.write("a", "1\n");
+        repo.commit();
+        repo.git(&["init", "-q", "--bare", hub.path().to_str().unwrap()]);
+        repo.git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
+        let hook = repo.write(".git/hooks/pre-push", "#!/bin/sh\necho 'Writing objects:  50% (1/2)' >&2\necho 'Writing objects:  50% (1/2)' >&2\n");
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let acts = Acts::default();
+        // (it starts once this waits for it)
+        let pushing = ask(&acts, json!({"do": "push", "root": root}), &[], cx);
+        let second = end(ask(&acts, json!({"do": "fetch", "root": root}), &[], cx)).await;
+        assert_eq!(second["why"], "Git is still at work here");
+        let pushing = {
+            assert_eq!(end(ask(&acts, json!({"do": "stop", "root": root}), &[], cx)).await["ok"], true);
+            end(pushing).await
+        };
+        assert_eq!((&pushing["kind"], &pushing["state"]["unpushed"]), (&json!("stopped"), &Value::Null), "{pushing}");
+        let pushing = ask(&acts, json!({"do": "push", "root": root}), &[], cx);
+        let mut half = 0;
+        let said = loop {
+            let said: Value = serde_json::from_str(&pushing.recv().await.unwrap()).unwrap();
+            half += usize::from(said == json!({"progress": {"what": "Writing objects", "part": 50}}));
+            if !said["ok"].is_null() {
+                break said;
+            }
+        };
+        assert_eq!(half, 1, "each step is told once");
+        assert_eq!((&said["ok"], &said["state"]["upstream"]), (&json!(true), &json!("origin/main")), "{said}");
+    }
+
+    #[test]
+    fn the_panel_is_answered_once() {
+        let repo = Repo::new();
+        repo.write("a", "1\n");
+        repo.commit();
+        let ask = |mut request: Value| {
+            request["root"] = json!(repo.path(""));
+            answer(&request, &|| false)
+        };
+        assert_eq!(ask(json!({"type": "git_state"}))["state"]["branch"], "main");
+        assert_eq!(ask(json!({"type": "git_branches"}))["branches"][0]["here"], true);
+        assert_eq!(ask(json!({"type": "git_name", "name": "main"}))["problem"], "There is a branch of this name");
+        let log = ask(json!({"type": "git_log", "path": null, "text": "", "most": 5}));
+        assert_eq!((&log["commits"][0]["subject"], &log["more"]), (&json!("a commit"), &json!(false)));
+        assert_eq!(ask(json!({"type": "git_commit", "hash": log["commits"][0]["hash"]}))["commit"]["count"], 1);
+        assert!(ask(json!({"type": "git_push"}))["error"].is_string());
+    }
+}

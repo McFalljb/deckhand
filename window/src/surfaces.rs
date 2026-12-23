@@ -1799,6 +1799,11 @@ impl Surfaces {
         !docs.unsaved().is_empty() || !docs.dirty_unseen(cx).is_empty()
     }
 
+    /// Those files.
+    pub fn unsaved_files(&self, cx: &App) -> Vec<String> {
+        self.docs.read(cx).unsaved_files(cx)
+    }
+
     /// Saves every file with unsaved changes, but none that is another on disk by now: its tab asks.
     pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.files.values().filter_map(|file| file.view.code(cx)).collect();

@@ -308,6 +308,13 @@ impl DocStore {
         self.rows.iter().filter(|r| r.dirty && !r.tabs.is_empty() && !self.rows_old && !here(r.id)).map(|r| r.id).collect()
     }
 
+    /// Every file with text that is not saved, whether or not it was looked at here.
+    pub fn unsaved_files(&self, cx: &App) -> Vec<String> {
+        let here = |id: u64| self.docs.iter().any(|d| d.read(cx).sync().live_id() == id);
+        let unseen = self.rows.iter().filter(|r| r.dirty && !self.rows_old && !here(r.id)).map(|r| r.path.clone());
+        self.dirty(cx).iter().map(|d| d.read(cx).sync().path().to_owned()).chain(unseen).collect()
+    }
+
     fn recount(&mut self, cx: &mut Context<Self>) {
         let now: Vec<String> = self.docs.iter().map(|d| d.read(cx).sync()).filter(|s| s.dirty() && !s.discarding()).map(|s| s.path().to_owned()).collect();
         if now != self.unsaved {

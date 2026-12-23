@@ -2,20 +2,23 @@
 //! to stage one change of it. (The core lists the changes and stages files; the changes of a file that is
 //! being edited are those of the text that is here.)
 //!
-//! Every call runs git and waits for it: never on the window's thread. As the core does
-//! (`GIT_FLAGS`, src/core/changes_run.odin), without optional locks, the repository's hooks or its
-//! file-system monitor, and never for longer than [`TIMEOUT`].
+//! Its parts: [`run`] starts git, [`repo`] has the branches and what goes to the other side and comes
+//! from it, [`act`] does that when the user asks, [`log`] has the commits and [`blame`] whose each line is.
+//!
+//! Every call runs git and waits for it: never on the window's thread.
+
+pub mod act;
+pub mod blame;
+pub mod log;
+pub mod repo;
+pub mod run;
 
 use std::ffi::OsStr;
-use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use deckhand_find::is_secret_name;
+use run::{Failed, Git};
 
-const TIMEOUT: Duration = Duration::from_secs(5);
 /// More of a file than this is not compared.
 const TEXT_MAX: usize = 16 << 20;
 
@@ -114,7 +117,7 @@ pub fn set_index(path: &Path, was: &str, now: &str) -> Result<(), String> {
     }
     let mode = entry.split(' ').next().unwrap_or("100644");
     // (`was` is as it is in the index, and `now` was made of it: no filter has a part in it)
-    let object = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), Some(now), 1 << 16).map_err(|why| why.to_string())?;
+    let object = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), now, 1 << 16).map_err(|why| why.to_string())?;
     let entry = format!("{mode},{},{file}", String::from_utf8_lossy(&object).trim());
     let top = text(run(&folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()], 1 << 16).map_err(|why| why.to_string())?).unwrap_or_default();
     run(Path::new(top.trim_end_matches('\n')), &["update-index".as_ref(), "--cacheinfo".as_ref(), entry.as_ref()], 1 << 16).map(drop).map_err(|why| why.to_string())
@@ -156,7 +159,7 @@ pub fn hunk_now(root: &Path, path: &str, half: Half, start: usize, body: &str) -
 /// out only where the file still has its lines.
 pub fn discard(root: &Path, patch: &str) -> Result<(), String> {
     let args = ["apply", "-R", "--whitespace=nowarn"].map(OsStr::new);
-    give(root, &args, Some(patch), 1 << 16).map(drop).map_err(|why| why.to_string())
+    give(root, &args, patch, 1 << 16).map(drop).map_err(|why| why.to_string())
 }
 
 /// The folder and the name git knows the file by: where a link leads, as an edit of it does. A file that
@@ -197,91 +200,14 @@ fn text(bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Why git gave no answer.
-#[derive(Debug)]
-enum Failed {
-    /// What it said as it ended
-    Exit(String),
-    TimedOut,
-    TooBig,
-    NotStarted(String),
-}
-
-impl std::fmt::Display for Failed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Exit(said) => write!(f, "Git failed: {}", said.lines().last().unwrap_or("it did not say why").trim_start_matches("fatal: ")),
-            Self::TimedOut => write!(f, "Git took too long"),
-            Self::TooBig => write!(f, "The file is too large to compare"),
-            Self::NotStarted(why) => write!(f, "Git could not be started: {why}"),
-        }
-    }
-}
-
-fn git() -> Command {
-    #[allow(unused_mut)]
-    let mut git = Command::new("git");
-    // (devbox, which runs the tests, points Apple's git at a developer folder that has none)
-    #[cfg(test)]
-    git.env_remove("DEVELOPER_DIR");
-    git
-}
-
 /// What git prints in `folder`: at most `cap` bytes.
 fn run(folder: &Path, args: &[&OsStr], cap: usize) -> Result<Vec<u8>, Failed> {
-    give(folder, args, None, cap)
+    Git::looks(folder).run(args, cap)
 }
 
 /// The same, with `input` for it to read.
-fn give(folder: &Path, args: &[&OsStr], input: Option<&str>, cap: usize) -> Result<Vec<u8>, Failed> {
-    let mut git = git();
-    git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C"]).arg(folder).args(args);
-    // the repository is the folder's, whatever this program was started from
-    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"] {
-        git.env_remove(name);
-    }
-    git.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = git.spawn().map_err(|why| Failed::NotStarted(why.to_string()))?;
-    let until = Instant::now() + TIMEOUT;
-    let out = reads(child.stdout.take(), cap);
-    let said = reads(child.stderr.take(), 1 << 16);
-    if let Some((mut pipe, input)) = child.stdin.take().zip(input.map(str::to_owned)) {
-        std::thread::spawn(move || drop(pipe.write_all(input.as_bytes())));
-    }
-    let printed = match out.recv_timeout(TIMEOUT) {
-        Ok(printed) if printed.len() <= cap => printed,
-        ended => {
-            stop(&mut child);
-            return Err(if ended.is_ok() { Failed::TooBig } else { Failed::TimedOut });
-        }
-    };
-    let said = said.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_else(|_| {
-        let _ = child.kill();
-        Vec::new()
-    });
-    match child.wait() {
-        Ok(status) if status.success() => Ok(printed),
-        Ok(_) => Err(Failed::Exit(String::from_utf8_lossy(&said).trim().to_owned())),
-        Err(why) => Err(Failed::Exit(why.to_string())),
-    }
-}
-
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Reads all of a pipe on a thread of its own, so that neither fills up; one byte over `cap` at most.
-fn reads(pipe: Option<impl Read + Send + 'static>, cap: usize) -> mpsc::Receiver<Vec<u8>> {
-    let (tell, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(cap as u64 + 1).read_to_end(&mut all);
-        }
-        let _ = tell.send(all);
-    });
-    heard
+fn give(folder: &Path, args: &[&OsStr], input: &str, cap: usize) -> Result<Vec<u8>, Failed> {
+    Git::looks(folder).reads(input).run(args, cap)
 }
 
 #[cfg(test)]
@@ -313,7 +239,7 @@ pub mod tests {
         }
 
         pub fn git(&self, args: &[&str]) -> String {
-            let out = git().arg("-C").arg(self.0.path()).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            let out = run::command().arg("-C").arg(self.0.path()).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         }
@@ -436,7 +362,7 @@ pub mod tests {
         let tree = away.path().join("tree");
         repo.git(&["worktree", "add", "-q", "-b", "other", tree.to_str().unwrap()]);
         std::fs::write(tree.join("a.rs"), "other\n").unwrap();
-        let there = git().arg("-C").arg(&tree).args(["commit", "-qam", "there"]).output().unwrap();
+        let there = run::command().arg("-C").arg(&tree).args(["commit", "-qam", "there"]).output().unwrap();
         assert!(there.status.success(), "{there:?}");
         assert_eq!((head(&file), head(&tree.join("a.rs"))), (has("main\n"), has("other\n")));
         // and is watched where that is

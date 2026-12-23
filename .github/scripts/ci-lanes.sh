@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ci.yml's lanes: which parts of CI a pull request's changed files need (native, window, web, pi, cef,
-# formal), written to $GITHUB_OUTPUT. Pushes and manual runs get every lane (pi=false: the pi job
+# formal, rust, rules), written to $GITHUB_OUTPUT. Pushes and manual runs get every lane (pi=false: the pi job
 # runs on native). Run by the `paths` job and, so that they need not wait for it, by the long macOS
 # and Linux jobs themselves as their first step after the checkout (fetch-depth 2 on a pull request).
 # Env: GITHUB_EVENT_NAME, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
 set -euo pipefail
-native=true window=true web=true pi=false cef=true formal=true
+native=true window=true web=true pi=false cef=true formal=true rust=true rules=true
 if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-  native=false window=false web=false pi=false cef=false formal=false
+  native=false window=false web=false pi=false cef=false formal=false rust=false rules=false
   # GitHub's pull_request checkout is a synthetic merge commit (HEAD^1 = base, HEAD^2 = PR head),
   # so HEAD^1 is always present at fetch-depth: 2 even when main advances past event.base.sha.
   # No rename detection so both paths of a move are considered.
@@ -29,7 +29,16 @@ if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       case "$path" in
         window/*|schema/*|src/native/*|src/js_sandbox/*|src/core/ui_view*|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/scripts/*.txt|.github/*) window=true ;;
       esac
+      # the root workspace, and what its build and tests read outside crates/
       case "$path" in
+        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
+        window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
+      esac
+      case "$path" in
+        # a crate that the window is built with too (its lockfile names it) counts as the window's own
+        crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true native=true; fi ;;
+        Cargo.toml|.cargo/*) window=true ;; # what those crates inherit, and cargo's settings in window/
+        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|tests/check-rust*) ;;
         docs/GUIDE.md|docs/PROTOCOL.md) native=true ;;
         docs/*|README.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|CLAUDE.md|LICENSE) ;;
         web/*) web=true ;;
@@ -43,7 +52,7 @@ if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
     if [[ "$native" == true ]]; then web=true; fi
   else
     echo "::warning::paths: could not compute PR diff (diff_base=${diff_base:-none}); falling back to all lanes"
-    native=true window=true web=true cef=true formal=true
+    native=true window=true web=true cef=true formal=true rust=true rules=true
   fi
 fi
-printf 'native=%s\nwindow=%s\nweb=%s\npi=%s\ncef=%s\nformal=%s\n' "$native" "$window" "$web" "$pi" "$cef" "$formal" | tee -a "$GITHUB_OUTPUT"
+printf 'native=%s\nwindow=%s\nweb=%s\npi=%s\ncef=%s\nformal=%s\nrust=%s\nrules=%s\n' "$native" "$window" "$web" "$pi" "$cef" "$formal" "$rust" "$rules" | tee -a "$GITHUB_OUTPUT"

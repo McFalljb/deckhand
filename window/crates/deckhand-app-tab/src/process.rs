@@ -344,6 +344,7 @@ mod launch {
         command.args(&argv[1..]).current_dir(cwd).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out.try_clone()?);
         // SAFETY: both calls are async-signal-safe and touch no memory of the parent.
         unsafe {
+            #[expect(clippy::disallowed_methods, reason = "goes when this start moves to posix_spawn (docs/plans/rust-core-rewrite.md, W2-F)")]
             command.pre_exec(|| {
                 #[cfg(target_os = "linux")]
                 libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);

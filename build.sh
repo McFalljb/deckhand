@@ -483,7 +483,8 @@ test_window() {
   build_fake_app
   # our crates by name: --workspace takes in the vendored gpui-shell too, whose default features pull in
   # the other GPUI backend, which Rust 1.98.1 does not compile
-  TMPDIR=/tmp window_cargo test --locked -p 'deckhand*' -p ghostty-sys
+  TMPDIR=/tmp window_cargo test --locked -p 'deckhand*'
+  scripts/check-rust.sh test # the crates it shares with the core are the root workspace's
 }
 # the bundled panels, themes, keys and layout
 test_window_defaults() (

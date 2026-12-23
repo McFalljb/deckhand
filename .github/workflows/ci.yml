@@ -7,7 +7,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/rust-core]
     paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md"]
   pull_request:
   workflow_dispatch:
@@ -49,6 +49,8 @@ jobs:
       pi: ${{ steps.changed.outputs.pi }}
       cef: ${{ steps.changed.outputs.cef }}
       formal: ${{ steps.changed.outputs.formal }}
+      rust: ${{ steps.changed.outputs.rust }}
+      rules: ${{ steps.changed.outputs.rules }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
@@ -192,6 +194,65 @@ jobs:
           done
           echo "${crates[*]}"
           cargo test --locked --no-fail-fast "${crates[@]}"
+      # (on macOS and Linux the rust job tests them)
+      - name: Test the crates it shares with the root workspace
+        if: runner.os == 'Windows'
+        run: |
+          crates=()
+          for name in $(sed -n 's|.*path = "\.\./crates/\([^"]*\)".*|\1|p' window/Cargo.toml); do crates+=(-p "$name"); done
+          echo "${crates[*]}"
+          cargo test --locked --no-fail-fast "${crates[@]}"
+
+  # The root workspace (crates/): Deckhand v2's core, holder, CLI and plugin host
+  # (docs/plans/rust-core-rewrite.md). Format, Clippy, the tests, and the CLI in its own profile.
+  rust:
+    needs: paths
+    if: needs.paths.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
+      - name: Format, Clippy, tests and the CLI's own build
+        run: scripts/check-rust.sh fmt clippy test cli
+      # which tests passed where, for scripts/check-parity.py --ran
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-${{ matrix.os }}
+          path: target/nextest/default/junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # What holds for both Rust workspaces and is the same on every system: what each program may be built
+  # from, licenses and advisories, and the list of what v2 has to do. Compiles next to nothing.
+  rust-rules:
+    needs: paths
+    if: needs.paths.outputs.rules == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Everything v1 does has an answer in v2's list
+        run: python3 scripts/check-parity.py && python3 scripts/check-parity.py --self-test
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
+      - name: What each Rust program is built from; licenses and advisories
+        run: scripts/check-rust.sh boundary deny
+      - name: Each of those rules refuses what is planted
+        run: tests/check-rust-boundary-test.sh
 
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:
@@ -728,7 +789,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, window-defaults, window, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, window-defaults, window, rust, rust-rules, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

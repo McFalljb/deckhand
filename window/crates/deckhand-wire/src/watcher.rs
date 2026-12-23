@@ -574,9 +574,18 @@ mod tests {
         std::fs::create_dir(&late).unwrap();
         assert_eq!(told(&late), [project.clone(), late.clone()].into());
         // the same again starts nothing
-        folders.set(want);
         held(&folders.way).unsaid = Batch::default();
+        folders.set(want);
         std::fs::write(late.join("a"), "x").unwrap();
-        assert_eq!(told(&late.join("a")), [late.join("a")].into());
+        let mut seen = told(&late.join("a"));
+        // (that a folder was made may be told only now, though it was before the watch: macOS counts its events
+        // late, and notify asks again from where it was when a folder is added. A start says other things.)
+        for made in [&project, &late] {
+            let flags = held(&folders.way).unsaid.flags.get(&(made.to_str().unwrap().into(), false)).copied();
+            if flags.is_some_and(|flags| flags & FSE_ITEM_CREATED != 0 && flags & FSE_MUST_SCAN_SUBDIRS == 0) {
+                seen.remove(made);
+            }
+        }
+        assert_eq!(seen, [late.join("a")].into());
     }
 }

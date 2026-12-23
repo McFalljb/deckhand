@@ -145,7 +145,23 @@ fn the_processor_time_of_a_group() {
     assert!(before <= start.elapsed() * 5 / 2, "{before:?} in {:?}", start.elapsed());
     kill_process_group(group, Signal::KILL).unwrap();
     leader.wait().unwrap();
-    while group_cpu(group).is_some_and(|t| t > Duration::ZERO) {
+    while group_cpu(group).is_some() {
         assert!(start.elapsed() < LONG);
     }
+}
+
+/// Nobody has asked yet how it ended, so it keeps its number, its group and, on Linux, the time it used.
+#[test]
+fn who_has_ended_uses_no_processor_time() {
+    let (_guard, mut child) = start(Command::new("/bin/sh").args(["-c", "i=0; while [ $i -lt 50000 ]; do i=$((i+1)); done; echo done; read x"]));
+    let id = pid(&child);
+    child.stdout.as_mut().unwrap().read_exact(&mut [0; 5]).unwrap();
+    assert!(group_cpu(id).is_some_and(|t| t > Duration::ZERO), "it lives, and has worked");
+    drop(child.stdin.take());
+    let start = Instant::now();
+    while life(id, 0) != Life::Ended {
+        assert!(start.elapsed() < SOON.unwrap());
+    }
+    assert_eq!(group_cpu(id), None);
+    child.wait().unwrap();
 }

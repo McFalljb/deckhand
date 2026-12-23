@@ -1,7 +1,7 @@
 //! `schema/holder-v2.json`: the holder's language, byte by byte. A holder outlives updates of the app, so from the
 //! first release on the frozen part of that file never changes, and the rest only grows.
 
-use deckhand_holder_wire::frame::{Frame, TYPES};
+use deckhand_holder_wire::frame::{Frame, TYPES, Type};
 use deckhand_holder_wire::launch::{Confinement, Kind, Launch, Role, SANDBOX_HELPER, Service, Size};
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::*;
@@ -45,6 +45,13 @@ fn the_frozen_bytes() {
     assert_eq!(to_core(ToCore::Refused { key: ChildKey::new(5), code: Code::Gap, wire: 3, text: "no" }), refused(5, 22));
 }
 
+/// Also when the wire's version has risen and the rest of the file is a new one.
+#[test]
+fn the_frozen_part_of_the_file_never_changes() {
+    let file: Value = serde_json::from_str(include_str!("../../../schema/holder-v2.json")).unwrap();
+    assert_eq!(schema()["frozen"], file["frozen"]);
+}
+
 /// The file says what this code does. After a change that is allowed, take the text that the failure names.
 #[test]
 fn the_file_is_this_language() {
@@ -67,7 +74,7 @@ fn the_bytes_in_the_file_are_read() {
     for m in file["frozen"]["messages"].as_array().unwrap().iter().chain(file["messages"].as_array().unwrap()) {
         let text = m["bytes"].as_str().unwrap();
         let bytes: Vec<u8> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect();
-        let frame = Frame::parse(&bytes).unwrap();
+        let frame = Frame::parse(&bytes, Type::of(bytes[4]).unwrap().brings_the_lock()).unwrap();
         let says = match m["from"].as_str().unwrap() {
             "core" => format!("{:?}", ToHolder::read(&frame).unwrap()),
             _ => format!("{:?}", ToCore::read(&frame).unwrap()),
@@ -79,7 +86,7 @@ fn the_bytes_in_the_file_are_read() {
 }
 
 fn schema() -> Value {
-    let types: Vec<_> = TYPES.iter().map(|(t, most)| json!({ "type": *t as u8, "name": format!("{t:?}"), "data_max": most })).collect();
+    let types: Vec<_> = TYPES.iter().map(|(t, most)| json!({ "type": *t as u8, "name": format!("{t:?}"), "data_max": most, "brings_the_lock": t.brings_the_lock() })).collect();
     let (frozen_types, types) = types.into_iter().partition::<Vec<_>, _>(|t| FROZEN.contains(&t["name"].as_str().unwrap()));
     let (frozen, messages) = messages().into_iter().partition::<Vec<_>, _>(|m| FROZEN.iter().any(|f| m["says"].as_str().unwrap().starts_with(f)));
     json!({
@@ -92,6 +99,12 @@ fn schema() -> Value {
             "REFUSED": "key: the child, or 0 for the link. number: the code. data: the newest version the holder speaks (u32), then text for people",
             "UPGRADE": "number: as in HELLO. data: the path of the new program",
             "messages": frozen,
+            "handoff": {
+                "take": hex(&handoff::TAKE), "go": hex(&handoff::GO),
+                "give": hex(&handoff::Give { descriptors: 5, state: 300 }.to_bytes()),
+                "done": hex(&handoff::Took::Done.to_bytes()),
+                "dry": hex(&handoff::Took::Dry { revision: 7, wire: Versions { oldest: 1, newest: 1 } }.to_bytes()),
+            },
         },
         "wire": { "oldest": WIRE.oldest, "newest": WIRE.newest },
         "types": types,
@@ -103,14 +116,7 @@ fn schema() -> Value {
             "output_held": OUTPUT_HELD_MAX, "errors_held": ERRORS_HELD_MAX, "input_held": INPUT_HELD_MAX,
         },
         "messages": messages,
-        "handoff": {
-            "take": hex(&handoff::TAKE), "go": hex(&handoff::GO),
-            "give": hex(&handoff::Give { descriptors: 5, state: 300 }.to_bytes()),
-            "done": hex(&handoff::Took::Done.to_bytes()),
-            "dry": hex(&handoff::Took::Dry { revision: 7, wire: WIRE }.to_bytes()),
-            "state_version": deckhand_holder_wire::state::VERSION,
-            "state": state(),
-        },
+        "state": { "version": deckhand_holder_wire::state::VERSION, "bytes": state() },
     })
 }
 
@@ -121,12 +127,16 @@ fn messages() -> Vec<Value> {
     let launch = |role| Launch { argv: vec!["/bin/sh".into(), "-l".into()], env: vec!["A=1".into()], cwd: "/tmp".into(), label: "a".into(), role, confinement: Confinement };
     let service = Service { log: "/run/a.log".into(), run_lock: "/run/a.lock".into(), spec: "1f".into() };
     let input = Input { state: InputState::Open, accepted: 9, written: 4 };
-    let record = |process, program| ChildRecord { label: "a".into(), process, program, input, output_base: 3, age_ms: 1000, size: Some(size), adopted: true };
+    let record = |process, program| ChildRecord { label: "a".into(), process, program, input, output_base: 3, age_ms: 1000, size: None, adopted: true };
+    let no_input = |state, record: ChildRecord| ChildRecord { input: Input { state, accepted: 0, written: 0 }, output_base: 0, ..record };
+    let on_a_terminal = |record: ChildRecord| ChildRecord { size: Some(size), ..record };
     let program = Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) });
+    // Written in, and never `WIRE`: what is frozen stays as it is when that rises
+    let wire = Versions { oldest: 1, newest: 1 };
     let to_holder = [
-        ToHolder::Hello { wire: WIRE, secret: None },
-        ToHolder::Hello { wire: WIRE, secret: Some(&[9; 32]) },
-        ToHolder::Upgrade { wire: WIRE, program: "/new" },
+        ToHolder::Hello { wire, secret: None },
+        ToHolder::Hello { wire, secret: Some(&[9; 32]) },
+        ToHolder::Upgrade { wire, program: "/new" },
         ToHolder::Stored { mark: b"mark" },
         ToHolder::Spawn { key, launch: launch(Role::Terminal(size)) },
         ToHolder::Spawn { key, launch: launch(Role::Service(service)) },
@@ -157,10 +167,14 @@ fn messages() -> Vec<Value> {
         ToCore::Refused { key: Some(key), code: Code::Gap, wire: 1, text: "no" },
         holder(After::Nothing, None),
         holder(After::Crash, Some("why".into())),
-        ToCore::Child { key, kind: Kind::Terminal, record: record(Process::Starting, None) },
-        ToCore::Child { key, kind: Kind::Terminal, record: record(Process::Running, program) },
-        ToCore::Child { key, kind: Kind::Service, record: record(Process::Failed { step: Step::Program, errno: 2 }, None) },
-        ToCore::Child { key, kind: Kind::Stdio, record: record(Process::Ended { code: Some(1), signal: None, out_end: 8 }, program) },
+        ToCore::Child { key, kind: Kind::Terminal, record: on_a_terminal(no_input(InputState::Open, record(Process::Starting, None))) },
+        ToCore::Child { key, kind: Kind::Terminal, record: on_a_terminal(record(Process::Running, program)) },
+        ToCore::Child { key, kind: Kind::Service, record: no_input(InputState::Broken, record(Process::Failed { step: Step::Program, errno: 2 }, None)) },
+        ToCore::Child {
+            key,
+            kind: Kind::Stdio,
+            record: ChildRecord { input: Input { state: InputState::Broken, ..input }, ..record(Process::Ended { code: Some(1), signal: None, out_end: 8 }, program) },
+        },
         ToCore::Listed,
         ToCore::Output { key, piece },
         ToCore::Errors { key, piece },

@@ -81,6 +81,10 @@ impl Type {
     pub fn of(number: u8) -> Option<Self> {
         TYPES.iter().map(|(t, _)| *t).find(|t| *t as u8 == number)
     }
+    /// Whether the lock comes with it, as a descriptor at its first byte. None comes with any other.
+    pub fn brings_the_lock(self) -> bool {
+        matches!(self, Self::KeepLock | Self::LockHeld)
+    }
 }
 
 /// The most data a frame of this type may have. An unknown one, from a newer program, may have the most of any.
@@ -95,45 +99,48 @@ pub struct Frame<'a> {
     pub key: u64,
     pub number: u64,
     pub data: &'a [u8],
+    /// A descriptor came with its first byte.
+    pub descriptor: bool,
 }
 
 /// The stream can't be read on: nothing says where the next frame begins. The link ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Broken;
 
-/// How many bytes the frame that starts here has in all; `None` while too little of it is there to say. It
-/// judges by the first five bytes, so a frame that is too long is never waited for.
-pub fn measure(start: &[u8]) -> Result<Option<usize>, Broken> {
-    let Some((length, rest)) = start.split_first_chunk::<4>() else { return Ok(None) };
-    let Some(number_of_type) = rest.first() else { return Ok(None) };
+/// How many bytes the frame with this header has in all. One that is too long is never waited for.
+pub fn measure(header: &[u8]) -> Result<usize, Broken> {
+    let (length, rest) = header.split_first_chunk::<4>().ok_or(Broken)?;
+    let number_of_type = rest.first().ok_or(Broken)?;
     let length = u32::from_le_bytes(*length) as usize;
     let smallest = HEADER_BYTES - 4;
     if length < smallest || length - smallest > data_max(*number_of_type) {
         return Err(Broken);
     }
-    Ok(Some(4 + length))
+    Ok(4 + length)
 }
 
 /// The same for the first frame a holder reads on a link: `HELLO`, or a window's `SUPERVISE`. Anything else is
 /// refused before its data is read.
-pub fn measure_first(start: &[u8]) -> Result<Option<usize>, Broken> {
-    match start.get(4) {
+pub fn measure_first(header: &[u8]) -> Result<usize, Broken> {
+    match header.get(4) {
         Some(t) if *t != Type::Hello as u8 && *t != Type::Supervise as u8 => Err(Broken),
-        _ => measure(start),
+        _ => measure(header),
     }
 }
 
 impl<'a> Frame<'a> {
-    /// Reads a frame that [`measure`] found to be whole.
-    pub fn parse(whole: &'a [u8]) -> Result<Self, Broken> {
-        if measure(whole)? != Some(whole.len()) {
+    /// Reads a frame that [`measure`] found to be whole. `descriptor`: whether one came with it. If none belongs there the
+    /// link ends, and the caller closes it. If one is missing, the message that wants it is refused
+    /// ([`crate::message::Code::Lock`]).
+    pub fn parse(whole: &'a [u8], descriptor: bool) -> Result<Self, Broken> {
+        if measure(whole)? != whole.len() || (descriptor && !Type::of(whole[4]).is_some_and(Type::brings_the_lock)) {
             return Err(Broken);
         }
         let u64_at = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| whole[at + i]));
-        Ok(Self { number_of_type: whole[4], key: u64_at(5), number: u64_at(13), data: &whole[HEADER_BYTES..] })
+        Ok(Self { number_of_type: whole[4], key: u64_at(5), number: u64_at(13), data: &whole[HEADER_BYTES..], descriptor })
     }
 
-    /// Appends the frame. The caller has kept to [`data_max`].
+    /// Appends the frame. The caller has kept to [`data_max`], and sends the descriptor, if one belongs to it.
     pub fn put(&self, out: &mut Vec<u8>) {
         assert!(self.data.len() <= data_max(self.number_of_type), "a frame the other end would refuse");
         out.reserve(HEADER_BYTES + self.data.len());
@@ -164,16 +171,16 @@ mod tests {
         let head = |length: usize, t: u8| [&(length as u32).to_le_bytes()[..], &[t]].concat();
         for t in 0..=255 {
             let most = 17 + data_max(t);
-            assert_eq!(measure(&head(most, t)), Ok(Some(4 + most)));
+            assert_eq!(measure(&head(most, t)), Ok(4 + most));
             assert_eq!(measure(&head(most + 1, t)), Err(Broken));
-            assert_eq!(measure(&head(17, t)), Ok(Some(21)));
+            assert_eq!(measure(&head(17, t)), Ok(21));
             assert_eq!(measure(&head(16, t)), Err(Broken));
             let first = [Type::Hello as u8, Type::Supervise as u8].contains(&t);
             assert_eq!(measure_first(&head(17, t)).is_ok(), first, "type {t} as the first frame");
         }
         assert_eq!(measure(&head(u32::MAX as usize, 99)), Err(Broken));
         for cut in 0..5 {
-            assert_eq!(measure(&head(17, 1)[..cut]), Ok(None));
+            assert_eq!(measure(&head(17, 1)[..cut]), Err(Broken));
         }
     }
 }

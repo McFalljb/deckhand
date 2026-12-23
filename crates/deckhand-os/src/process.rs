@@ -219,16 +219,12 @@ pub fn program(process: Pid) -> Option<(u64, u64)> {
 struct About {
     born: u64,
     ended: bool,
-    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there the kernel lists a group"))]
-    group: i32,
-    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there it has a call of its own"))]
-    cpu: Duration,
 }
 
 /// The processor time that the living processes of a group have used so far. A look at who is in it, not a snapshot:
-/// what a process used is gone from the sum when it ends, so it can also fall. `None`: nobody is in it.
+/// what a process used is gone from the sum when it ends, reaped or not, so it can also fall. `None`: nobody lives in it.
 pub fn group_cpu(group: Pid) -> Option<Duration> {
-    let used: Vec<_> = members(group).into_iter().filter_map(cpu).collect();
+    let used = cpu_of_the_living(group);
     (!used.is_empty()).then(|| used.iter().sum())
 }
 
@@ -249,7 +245,13 @@ mod linux {
 
     pub fn about(process: Pid) -> io::Result<About> {
         let text = std::fs::read(format!("/proc/{process}/stat"))?;
-        parse(&text).ok_or(io::ErrorKind::InvalidData.into())
+        Ok(parse(&text).ok_or(io::ErrorKind::InvalidData)?.about)
+    }
+
+    pub(super) struct Stat {
+        pub about: About,
+        pub group: i32,
+        pub cpu: Duration,
     }
 
     pub(super) fn ticks_per_second() -> u64 {
@@ -258,7 +260,7 @@ mod linux {
     }
 
     /// `pid (name) state parent group … user system … start …`, where the name may have anything in it.
-    pub(super) fn parse(stat: &[u8]) -> Option<About> {
+    pub(super) fn parse(stat: &[u8]) -> Option<Stat> {
         let after_name = stat.iter().rposition(|b| *b == b')')? + 1;
         let fields: Vec<_> = str::from_utf8(&stat[after_name..]).ok()?.split_ascii_whitespace().collect();
         // proc(5) counts from 1, and the state is its field 3
@@ -267,17 +269,15 @@ mod linux {
         let ticks = ticks_per_second();
         let used = number(14)?.checked_add(number(15)?)?;
         let cpu = Duration::from_millis(used.checked_mul(1000)? / ticks);
-        Some(About { born: number(22)?, ended: matches!(field(3)?, "Z" | "X"), group: field(5)?.parse().ok()?, cpu })
+        let about = About { born: number(22)?, ended: matches!(field(3)?, "Z" | "X") };
+        Some(Stat { about, group: field(5)?.parse().ok()?, cpu })
     }
 
-    pub fn members(group: Pid) -> Vec<Pid> {
+    pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
         let Ok(all) = std::fs::read_dir("/proc") else { return vec![] };
-        let pids = all.filter_map(|e| Pid::from_raw(e.ok()?.file_name().to_str()?.parse().ok()?));
-        pids.filter(|p| about(*p).is_ok_and(|it| it.group == group.as_raw_nonzero().get())).collect()
-    }
-
-    pub fn cpu(process: Pid) -> Option<Duration> {
-        about(process).ok().map(|it| it.cpu)
+        let pids = all.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok());
+        let stats = pids.filter_map(|pid| parse(&std::fs::read(format!("/proc/{pid}/stat")).ok()?));
+        stats.filter(|it| !it.about.ended && it.group == group.as_raw_nonzero().get()).map(|it| it.cpu).collect()
     }
 }
 
@@ -325,10 +325,14 @@ mod macos {
         // SAFETY: that is this kind's struct, of numbers only. The 1 asks for one that waits to be reaped, too.
         let it: libc::proc_bsdinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTBSDINFO, 1) }?;
         let born = it.pbi_start_tvsec * 1_000_000 + it.pbi_start_tvusec;
-        Ok(About { born, ended: it.pbi_status == libc::SZOMB, group: it.pbi_pgid as i32, cpu: Duration::ZERO })
+        Ok(About { born, ended: it.pbi_status == libc::SZOMB })
     }
 
-    pub fn members(group: Pid) -> Vec<Pid> {
+    pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
+        members(group).into_iter().filter_map(|process| cpu(process, group)).collect()
+    }
+
+    fn members(group: Pid) -> Vec<Pid> {
         let group = group.as_raw_nonzero().get();
         let mut pids = vec![0 as c_int; 64];
         loop {
@@ -342,9 +346,14 @@ mod macos {
         }
     }
 
-    pub fn cpu(process: Pid) -> Option<Duration> {
+    /// If it lives and is in the group still.
+    fn cpu(process: Pid, group: Pid) -> Option<Duration> {
         // SAFETY: that is this kind's struct, of numbers only.
-        let task: libc::proc_taskinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTASKINFO, 0) }.ok()?;
+        let all: libc::proc_taskallinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTASKALLINFO, 0) }.ok()?;
+        if all.pbsd.pbi_status == libc::SZOMB || all.pbsd.pbi_pgid as i32 != group.as_raw_nonzero().get() {
+            return None;
+        }
+        let task = all.ptinfo;
         // It counts in the clock's own ticks, each of `tick[0] / tick[1]` nanoseconds
         let mut tick = [0_u32; 2];
         // SAFETY: `tick` is writable, and like the C struct: two u32, first the numerator.
@@ -361,7 +370,7 @@ mod tests {
         let rest = "S 1 77 5 0 -1 4194304 1 2 3 4 150 50 0 0 20 0 1 0 98765 1 2 3";
         for name in ["sh", "a b", ") Z 9 9 (", "\u{1}"] {
             let it = super::linux::parse(format!("42 ({name}) {rest}").as_bytes()).unwrap();
-            assert_eq!((it.born, it.ended, it.group), (98765, false, 77), "{name:?}");
+            assert_eq!((it.about.born, it.about.ended, it.group), (98765, false, 77), "{name:?}");
             assert_eq!(it.cpu.as_millis() as u64 * super::linux::ticks_per_second(), 200_000);
         }
         for bad in ["", "42", "42 (sh)", "42 (sh) S 1 77", "42 (sh) S x"] {

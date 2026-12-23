@@ -13,18 +13,18 @@ use deckhand_holder_wire::frame::{Frame, measure};
 use deckhand_holder_wire::handoff::may_take_over;
 use deckhand_holder_wire::io::*;
 use deckhand_holder_wire::launch::{Confinement, Kind, Launch, Role, Size};
-use deckhand_holder_wire::limits::WIRE;
+use deckhand_holder_wire::limits::{HEADER_BYTES, WIRE};
 use deckhand_holder_wire::message::*;
 use deckhand_holder_wire::record::*;
 use deckhand_holder_wire::state::{Child, Owner, State, Watch};
 use deckhand_holder_wire::{ChildKey, Instance, Moment, Versions};
-use deckhand_os::framed::{Framed, Incoming, TooLong};
+use deckhand_os::framed::{Incoming, Message, Unreadable};
 
 #[derive(Default)]
 struct Link {
     /// Each byte with the descriptor that was sent with it.
-    sent: VecDeque<(u8, Option<Rc<()>>)>,
-    got: Vec<u8>,
+    sent: VecDeque<(u8, Option<Rc<u32>>)>,
+    got: VecDeque<(u8, Option<Rc<u32>>)>,
     gone: bool,
     open: bool,
 }
@@ -49,17 +49,34 @@ struct Scripted {
     knock: VecDeque<LinkId>,
     links: BTreeMap<LinkId, Link>,
     agents: BTreeMap<ChildKey, Agent>,
-    lock: Option<Rc<()>>,
-    /// Every descriptor that was ever sent.
-    sent: Vec<Weak<()>>,
+    lock: Option<Rc<u32>>,
+    /// Every descriptor that was ever sent. Each has a number of its own.
+    sent: Vec<Weak<u32>>,
     /// What the holder that was replaced left to the next one.
     left: Option<(Vec<u8>, usize)>,
     log: String,
 }
 
 impl Scripted {
-    fn open(&self) -> usize {
-        self.sent.iter().filter(|d| d.strong_count() > 0).count()
+    fn new(chunk: usize) -> Self {
+        Self { now: Moment(0), chunk, knock: VecDeque::new(), links: BTreeMap::new(), agents: BTreeMap::new(), lock: None, sent: vec![], left: None, log: String::new() }
+    }
+    /// The numbers of those that somebody still has.
+    fn open(&self) -> Vec<u32> {
+        self.sent.iter().filter_map(|d| d.upgrade().map(|d| *d)).collect()
+    }
+    fn connect(&mut self, link: u64) {
+        self.links.insert(LinkId(link), Link { open: true, ..Default::default() });
+        self.knock.push_back(LinkId(link));
+    }
+    /// The message without its last `cut` bytes, and a descriptor with this number at its first one.
+    fn say(&mut self, link: u64, said: &ToHolder<'_>, descriptor: Option<u32>, cut: usize) {
+        let mut bytes = vec![];
+        said.put(&mut bytes).unwrap();
+        bytes.truncate(bytes.len() - cut);
+        let mut descriptor = descriptor.map(Rc::new);
+        self.sent.extend(descriptor.as_ref().map(Rc::downgrade));
+        self.links.get_mut(&LinkId(link)).unwrap().sent.extend(bytes.into_iter().map(|b| (b, descriptor.take())));
     }
 }
 
@@ -70,11 +87,11 @@ impl Clock for Scripted {
 }
 
 impl Links for Scripted {
-    type Descriptor = Rc<()>;
+    type Descriptor = Rc<u32>;
     fn accept(&mut self) -> Accept {
         self.knock.pop_front().map_or(Accept::Nobody, Accept::Link)
     }
-    fn read_link(&mut self, link: LinkId, into: &mut [u8], along: &mut Vec<Rc<()>>) -> Read {
+    fn read_link(&mut self, link: LinkId, into: &mut [u8], along: &mut Vec<Rc<u32>>) -> Read {
         let link = self.links.get_mut(&link).unwrap();
         let mut bytes = link.sent.iter().map(|(b, _)| *b).collect();
         let read = take(&mut bytes, self.chunk, link.gone, into);
@@ -89,7 +106,7 @@ impl Links for Scripted {
             return Write::Gone;
         }
         let n = bytes.len().min(self.chunk);
-        link.got.extend(&bytes[..n]);
+        link.got.extend(bytes[..n].iter().map(|b| (*b, None)));
         Write::Took(n)
     }
     fn close_link(&mut self, link: LinkId) {
@@ -98,14 +115,20 @@ impl Links for Scripted {
     fn is_window(&mut self, _: LinkId) -> bool {
         false
     }
-    fn keep_lock(&mut self, lock: Rc<()>) {
+    fn keep_lock(&mut self, lock: Rc<u32>) {
         self.lock = Some(lock);
     }
     fn has_lock(&self) -> bool {
         self.lock.is_some()
     }
     fn write_link_with_lock(&mut self, link: LinkId, bytes: &[u8]) -> Write {
-        self.write_link(link, bytes)
+        let written = self.write_link(link, bytes);
+        if let Write::Took(n @ 1..) = written {
+            let got = &mut self.links.get_mut(&link).unwrap().got;
+            let at = got.len() - n;
+            got[at].1 = self.lock.clone();
+        }
+        written
     }
     fn stop_listening(&mut self) {}
 }
@@ -204,11 +227,13 @@ struct Loop<Io: Links> {
     output: Vec<u8>,
     sent: u64,
     out: Vec<u8>,
+    /// Where in `out` the frame begins that the lock goes with.
+    lock_at: Option<usize>,
 }
 
 impl<Io: HolderIo> Loop<Io> {
     fn new() -> Self {
-        Self { link: None, agent: None, program: None, input: vec![], accepted: 0, base: 0, output: vec![], sent: 0, out: vec![] }
+        Self { link: None, agent: None, program: None, input: vec![], accepted: 0, base: 0, output: vec![], sent: 0, out: vec![], lock_at: None }
     }
 
     /// The next holder.
@@ -244,37 +269,53 @@ impl<Io: HolderIo> Loop<Io> {
     /// True: this holder was replaced.
     fn turn(&mut self, io: &mut Io) -> bool {
         while let Accept::Link(new) = io.accept() {
-            if let Some((old, _)) = self.link.replace((new, Incoming::new(1000))) {
+            if let Some((old, _)) = self.link.replace((new, incoming())) {
                 io.close_link(old);
             }
-            self.out.clear();
+            (self.out, self.lock_at) = (vec![], None);
         }
         let Some((link, mut came)) = self.link.take() else { return false };
         loop {
             let mut along = vec![];
             let Read::Bytes(count) = io.read_link(link, came.room(), &mut along) else { break };
-            came.came(count, along);
-            while let Some(whole) = came.next(|b| measure(b).map_err(|_| TooLong)).unwrap().map(<[u8]>::to_vec) {
-                if self.hear(ToHolder::read(&Frame::parse(&whole).unwrap()).unwrap(), &mut came, io) {
-                    return true;
+            came.came(count, along).unwrap();
+            let Some(m) = next(&mut came) else { continue };
+            // a descriptor that nobody asked for is closed, and the link with it
+            let Ok(frame) = Frame::parse(m.bytes, m.descriptor.is_some()) else {
+                io.close_link(link);
+                return false;
+            };
+            match ToHolder::read(&frame) {
+                Ok(said) => {
+                    if self.hear(said, m.descriptor, io) {
+                        return true;
+                    }
                 }
+                Err(Fault(code, text)) => ToCore::Refused { key: None, code, wire: 1, text }.put(&mut self.out).unwrap(),
             }
         }
         if let Some(key) = self.agent {
             self.serve(key, io);
         }
         self.link = Some((link, came));
-        while let Write::Took(n @ 1..) = io.write_link(link, &self.out) {
+        loop {
+            let written = match self.lock_at {
+                Some(0) => io.write_link_with_lock(link, &self.out),
+                at => io.write_link(link, &self.out[..at.unwrap_or(self.out.len())]),
+            };
+            let Write::Took(n @ 1..) = written else { break };
             self.out.drain(..n);
+            self.lock_at = self.lock_at.and_then(|at| at.checked_sub(n));
         }
         false
     }
 
-    fn hear(&mut self, said: ToHolder<'_>, came: &mut Incoming<Io::Descriptor>, io: &mut Io) -> bool {
+    fn hear(&mut self, said: ToHolder<'_>, descriptor: Option<Io::Descriptor>, io: &mut Io) -> bool {
         match said {
             ToHolder::Hello { wire, .. } => {
                 ToCore::Welcome { wire: wire.shared(WIRE).unwrap(), instance: Instance([1; 16]), mark: b"" }.put(&mut self.out).unwrap();
                 if io.has_lock() {
+                    self.lock_at = Some(self.out.len());
                     ToCore::LockHeld.put(&mut self.out).unwrap();
                 }
             }
@@ -291,7 +332,7 @@ impl<Io: HolderIo> Loop<Io> {
                 self.output.drain(..(offset - self.base) as usize);
                 (self.base, self.sent) = (offset, offset);
             }
-            ToHolder::KeepLock => io.keep_lock(came.claim().pop().expect("a lock came with it")),
+            ToHolder::KeepLock => io.keep_lock(descriptor.expect("it was read, so the lock is there")),
             ToHolder::Front { key, ask } => ToCore::FrontIs { key, ask, front: io.front(key, self.program.unwrap()) }.put(&mut self.out).unwrap(),
             ToHolder::Ping { ask } => ToCore::Pong { ask }.put(&mut self.out).unwrap(),
             ToHolder::Upgrade { wire, program } => match io.upgrade(program, wire, &self.state()) {
@@ -324,25 +365,38 @@ impl<Io: HolderIo> Loop<Io> {
     }
 }
 
+fn incoming<D>() -> Incoming<D> {
+    Incoming::new(HEADER_BYTES, 1000)
+}
+fn next<D>(incoming: &mut Incoming<D>) -> Option<Message<'_, D>> {
+    incoming.next(|header| measure(header).map_err(|_| Unreadable::TooLong)).unwrap()
+}
+
+/// What a core reads of a link: the messages in words, the output apart, and the number of the lock that came.
+fn heard(world: &Scripted, link: u64) -> (Vec<(u64, u8)>, Vec<String>) {
+    let (mut output, mut others) = (vec![], vec![]);
+    let mut came = incoming();
+    for (byte, descriptor) in &world.links[&LinkId(link)].got {
+        came.room()[0] = *byte;
+        came.came(1, descriptor.iter().cloned().collect()).unwrap();
+        let Some(m) = next(&mut came) else { continue };
+        match ToCore::read(&Frame::parse(m.bytes, m.descriptor.is_some()).unwrap()).unwrap() {
+            ToCore::Output { piece, .. } => output.extend((piece.offset..).zip(piece.bytes.iter().copied())),
+            ToCore::Welcome { wire, .. } => others.push(format!("welcome {wire}")),
+            ToCore::FrontIs { ask, front, .. } => others.push(format!("front {ask} {}", front.same_program)),
+            ToCore::Refused { code, .. } => others.push(format!("{code:?}")),
+            ToCore::LockHeld => others.push(format!("lock {}", m.descriptor.unwrap())),
+            other => others.push(format!("{other:?}")),
+        }
+    }
+    (output, others)
+}
+
 fn life(chunk: usize) -> String {
-    let mut world = Scripted { now: Moment(0), chunk, knock: VecDeque::new(), links: BTreeMap::new(), agents: BTreeMap::new(), lock: None, sent: vec![], left: None, log: String::new() };
+    let mut world = Scripted::new(chunk);
     let mut holder = Loop::new();
     let key = ChildKey::new(9).unwrap();
-    // each message with a descriptor of its own, whether it is for one or not
-    let say = |world: &mut Scripted, link: u64, said: &[ToHolder<'_>], cut: usize| {
-        for m in said {
-            let (mut bytes, descriptor) = (vec![], Rc::new(()));
-            m.put(&mut bytes).unwrap();
-            bytes.truncate(bytes.len() - cut);
-            world.sent.push(Rc::downgrade(&descriptor));
-            let mut along = Some(descriptor);
-            world.links.get_mut(&LinkId(link)).unwrap().sent.extend(bytes.into_iter().map(|b| (b, along.take())));
-        }
-    };
-    let connect = |world: &mut Scripted, link: u64| {
-        world.links.insert(LinkId(link), Link { open: true, ..Default::default() });
-        world.knock.push_back(LinkId(link));
-    };
+    let say = |world: &mut Scripted, link: u64, said: &[ToHolder<'_>]| said.iter().for_each(|m| world.say(link, m, (*m == ToHolder::KeepLock).then_some(70), 0));
     let run = |world: &mut Scripted, holder: &mut Loop<Scripted>| {
         for _ in 0..5 {
             if holder.turn(world) {
@@ -356,60 +410,44 @@ fn life(chunk: usize) -> String {
     let input = |offset, bytes| ToHolder::Input { key, piece: Piece { offset, bytes } };
     let hello = || ToHolder::Hello { wire: WIRE, secret: None };
 
-    connect(&mut world, 1);
-    say(&mut world, 1, &[hello(), ToHolder::Spawn { key, launch }, input(0, b"one ")], 0);
+    world.connect(1);
+    say(&mut world, 1, &[hello(), ToHolder::Spawn { key, launch }, input(0, b"one ")]);
     run(&mut world, &mut holder);
     world.agents.get_mut(&key).unwrap().output.extend(b"hello world");
     run(&mut world, &mut holder);
     // the core confirms a part, and dies in the middle of its next frame
-    say(&mut world, 1, &[ToHolder::Confirm { key, offset: 6 }], 0);
-    say(&mut world, 1, &[input(4, b"two")], 2);
+    say(&mut world, 1, &[ToHolder::Confirm { key, offset: 6 }]);
+    world.say(1, &input(4, b"two"), None, 2);
     world.links.get_mut(&LinkId(1)).unwrap().gone = true;
     run(&mut world, &mut holder);
-    connect(&mut world, 2);
-    say(&mut world, 2, &[hello()], 0);
+    world.connect(2);
+    say(&mut world, 2, &[hello()]);
     run(&mut world, &mut holder);
-    assert_eq!(world.open(), 0, "what no message wanted is closed, and what a cut one had");
-    say(&mut world, 2, &[ToHolder::KeepLock, ToHolder::Confirm { key, offset: 6 }, input(0, b"one two"), ToHolder::Front { key, ask: 1 }], 0);
+    assert!(!world.links[&LinkId(1)].open && world.links[&LinkId(2)].open, "one core at a time");
+    say(&mut world, 2, &[ToHolder::KeepLock, ToHolder::Confirm { key, offset: 6 }, input(0, b"one two"), ToHolder::Front { key, ask: 1 }]);
     run(&mut world, &mut holder);
     // an upgrade that would leave the core with nobody to talk to, and one that happens
-    say(&mut world, 2, &[ToHolder::Upgrade { wire: Versions { oldest: WIRE.newest + 1, newest: 9 }, program: "/older" }, ToHolder::Ping { ask: 2 }], 0);
+    say(&mut world, 2, &[ToHolder::Upgrade { wire: Versions { oldest: WIRE.newest + 1, newest: 9 }, program: "/older" }, ToHolder::Ping { ask: 2 }]);
     run(&mut world, &mut holder);
     assert!(world.links[&LinkId(2)].open, "the link goes on");
-    say(&mut world, 2, &[ToHolder::Upgrade { wire: WIRE, program: "/newer" }], 0);
+    say(&mut world, 2, &[ToHolder::Upgrade { wire: WIRE, program: "/newer" }]);
     run(&mut world, &mut holder);
     assert!(world.links.values().all(|l| !l.open), "all links end with the old holder");
-    connect(&mut world, 3);
-    say(&mut world, 3, &[hello(), ToHolder::Front { key, ask: 3 }], 0);
+    world.connect(3);
+    say(&mut world, 3, &[hello(), ToHolder::Front { key, ask: 3 }]);
     run(&mut world, &mut holder);
     world.agents.get_mut(&key).unwrap().runs += 1; // an exec
-    say(&mut world, 3, &[ToHolder::Front { key, ask: 4 }, ToHolder::Confirm { key, offset: 8 }, input(4, b"two three"), ToHolder::Release { key }], 0);
+    say(&mut world, 3, &[ToHolder::Front { key, ask: 4 }, ToHolder::Confirm { key, offset: 8 }, input(4, b"two three"), ToHolder::Release { key }]);
     run(&mut world, &mut holder);
 
     assert!(world.links[&LinkId(3)].open);
-    assert_eq!((world.lock.is_some(), world.open()), (true, 1), "the lock is held, and nothing else");
+    assert_eq!(world.open(), [70], "the lock is held, through the upgrade too");
     assert_eq!(world.agents[&key].input, b"one two three", "each byte once");
     assert_eq!(world.agents[&key].signals, [9]);
-    let heard = |link: u64| {
-        let (mut output, mut others) = (vec![], vec![]);
-        let mut rest = &world.links[&LinkId(link)].got[..];
-        while let Some(n) = measure(rest).unwrap() {
-            match ToCore::read(&Frame::parse(&rest[..n]).unwrap()).unwrap() {
-                ToCore::Output { piece, .. } => {
-                    assert_eq!(piece.offset, if link == 2 { 6 } else { 8 } + output.len() as u64);
-                    output.extend(piece.bytes);
-                }
-                ToCore::Welcome { wire, .. } => others.push(format!("welcome {wire}")),
-                ToCore::FrontIs { ask, front, .. } => others.push(format!("front {ask} {}", front.same_program)),
-                ToCore::Refused { code, .. } => others.push(format!("{code:?}")),
-                other => others.push(format!("{other:?}")),
-            }
-            rest = &rest[n..];
-        }
-        (output, others)
-    };
-    assert_eq!(heard(2), (b"world".to_vec(), ["welcome 1", "front 1 true", "Upgrade", "Pong { ask: 2 }"].map(String::from).to_vec()), "from where the store was, and no further back");
-    assert_eq!(heard(3), (b"rld".to_vec(), ["welcome 1", "LockHeld", "front 3 true", "front 4 false"].map(String::from).to_vec()), "from the next holder");
+    let words = |words: &[&str]| words.iter().map(|w| String::from(*w)).collect::<Vec<_>>();
+    let from = |offset: u64, bytes: &[u8]| (offset..).zip(bytes.iter().copied()).collect::<Vec<_>>();
+    assert_eq!(heard(&world, 2), (from(6, b"world"), words(&["welcome 1", "front 1 true", "Upgrade", "Pong { ask: 2 }"])), "from where the store was, and no further back");
+    assert_eq!(heard(&world, 3), (from(8, b"rld"), words(&["welcome 1", "lock 70", "front 3 true", "front 4 false"])), "from the next holder");
     let mut story = String::new();
     write!(story, "{:?} {:?}", world.now, world.links.values().map(|l| &l.got).collect::<Vec<_>>()).unwrap();
     story
@@ -423,29 +461,36 @@ fn a_script_is_a_whole_world() {
     }
 }
 
-/// A lock over a real socket, its frame cut at every place: it is there when the frame is whole and can be judged.
+/// Whose descriptor is whose, however the bytes come: each `KEEP_LOCK` keeps its own or is refused, never another's.
 #[test]
-fn a_lock_waits_for_the_rest_of_its_frame() {
-    let mut frame = vec![];
-    ToHolder::KeepLock.put(&mut frame).unwrap();
-    for cut in 1..frame.len() {
-        let (core, holder) = deckhand_os::sock::pair().unwrap();
-        let mut holder = Framed::new(holder, 1000, 0).unwrap();
-        let (mut open, lock) = std::io::pipe().unwrap();
-        let lock = std::os::fd::OwnedFd::from(lock);
-        let next = |holder: &mut Framed| {
-            holder.fill().unwrap();
-            holder.next(|b| measure(b).map_err(|_| TooLong)).unwrap().map(|whole| ToHolder::read(&Frame::parse(whole).unwrap()) == Ok(ToHolder::KeepLock))
-        };
-        deckhand_os::sock::send(&core, &frame[..cut], &[std::os::fd::AsFd::as_fd(&lock)]).unwrap();
-        drop(lock);
-        assert_eq!(next(&mut holder), None);
-        deckhand_os::sock::send(&core, &frame[cut..], &[]).unwrap();
-        assert_eq!(next(&mut holder), Some(true));
-        let kept = holder.claim();
-        assert_eq!(kept.len(), 1, "cut at {cut}");
-        // the end is seen only when the last one is closed
-        drop(kept);
-        assert_eq!(std::io::Read::read(&mut open, &mut [0]).unwrap(), 0);
+fn a_lock_is_the_one_that_came_with_its_frame() {
+    let key = ChildKey::new(9).unwrap();
+    let (lock, input) = (ToHolder::KeepLock, ToHolder::Input { key, piece: Piece { offset: 0, bytes: b"text" } });
+    // what is said, which lock is held then, how many were refused, and whether the link still stands
+    type Story<'a> = (&'a [(&'a ToHolder<'a>, Option<u32>)], Option<u32>, usize, bool);
+    let stories: [Story<'_>; 7] = [
+        (&[(&lock, None), (&lock, Some(1))], Some(1), 1, true),
+        (&[(&lock, Some(1)), (&lock, None)], Some(1), 1, true),
+        (&[(&lock, Some(1)), (&lock, Some(2))], Some(2), 0, true),
+        (&[(&lock, Some(1)), (&input, None), (&lock, Some(2))], Some(2), 0, true),
+        (&[(&lock, None), (&input, None), (&lock, Some(1)), (&input, None)], Some(1), 1, true),
+        // an INPUT has none. What follows it isn't read any more
+        (&[(&input, Some(1)), (&lock, Some(2))], None, 0, false),
+        (&[(&lock, Some(1)), (&input, Some(2))], Some(1), 0, false),
+    ];
+    for (said, held, refused, stands) in stories {
+        for chunk in 1..200 {
+            let (mut world, mut holder) = (Scripted::new(chunk), Loop::new());
+            world.connect(1);
+            for (m, descriptor) in said {
+                world.say(1, m, *descriptor, 0);
+            }
+            holder.turn(&mut world);
+            world.links.get_mut(&LinkId(1)).unwrap().sent.clear();
+            assert_eq!(world.lock.as_deref(), held.as_ref(), "{said:?} in pieces of {chunk}");
+            assert_eq!(world.open(), held.into_iter().collect::<Vec<_>>(), "nobody has another: {said:?} in pieces of {chunk}");
+            assert_eq!(world.links[&LinkId(1)].open, stands, "{said:?} in pieces of {chunk}");
+            assert_eq!(heard(&world, 1).1, vec!["Lock"; refused], "{said:?} in pieces of {chunk}");
+        }
     }
 }

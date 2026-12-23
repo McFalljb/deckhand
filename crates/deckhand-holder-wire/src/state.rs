@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::launch::{Kind, Size, is_path};
-use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, LABEL_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINALS_MAX, end_of};
-use crate::record::{Input, InputState, Process, Program, numbers_fit};
+use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINALS_MAX, end_of};
+use crate::record::{ChildRecord, Input, InputState, Process, Program};
 use crate::secret::Secret;
 use crate::{ChildKey, Instance, Moment};
 
@@ -245,6 +245,20 @@ impl State {
 }
 
 impl Child {
+    /// What the holder says of it.
+    pub fn record(&self, now: Moment) -> ChildRecord {
+        ChildRecord {
+            label: self.label.clone(),
+            process: self.process.clone(),
+            program: self.program,
+            input: self.input,
+            output_base: self.output_base,
+            age_ms: u64::try_from(now.since(self.launched).as_millis()).unwrap_or(u64::MAX),
+            size: self.size,
+            adopted: self.adopted,
+        }
+    }
+
     fn head(&self) -> ChildHead {
         ChildHead {
             key: self.key.get(),
@@ -269,15 +283,12 @@ impl Child {
 
     fn check(&self, owned: &BTreeSet<Owner>) -> Result<(), Refused> {
         let Self { key, kind, input, .. } = self;
-        if self.label.len() > LABEL_MAX || self.queued.len() > INPUT_HELD_MAX || self.output.len() > OUTPUT_HELD_MAX || self.errors.len() > ERRORS_HELD_MAX {
+        self.record(self.launched).check(*kind).map_err(Refused)?;
+        if self.queued.len() > INPUT_HELD_MAX || self.output.len() > OUTPUT_HELD_MAX || self.errors.len() > ERRORS_HELD_MAX {
             return Err(Refused("a child with more than a holder keeps"));
         }
-        if self.size.is_some_and(|s| !s.fits()) || self.size.is_some() != (*kind == Kind::Terminal) {
-            return Err(Refused("a size that isn't a terminal's"));
-        }
-        numbers_fit(&self.process, input, self.output_base, self.output.len()).map_err(Refused)?;
+        let output_end = end_of(self.output_base, self.output.len()).ok_or(Refused("output that no stream reaches"))?;
         end_of(self.errors_base, self.errors.len()).ok_or(Refused("error output that no stream reaches"))?;
-        let output_end = self.output_base + self.output.len() as u64;
         let (writes, reads) = match kind {
             Kind::Terminal => (owned.contains(&Owner::Terminal(*key)), owned.contains(&Owner::Terminal(*key))),
             _ => (owned.contains(&Owner::Input(*key)), owned.contains(&Owner::Output(*key))),
@@ -287,20 +298,16 @@ impl Child {
             Process::Running => true,
             Process::Failed { .. } => false,
             // what isn't read yet must still be there to read
-            Process::Ended { out_end, .. } if out_end > output_end && !reads => return Err(Refused("output that nobody can read any more")),
+            Process::Ended { out_end, .. } if out_end < output_end || (out_end > output_end && !reads) => return Err(Refused("an end that isn't where the output ends")),
             Process::Ended { .. } => false,
         };
-        if self.program.is_some_and(|p| p.pid <= 1) || self.program.is_none() != matches!(self.process, Process::Failed { .. }) {
-            return Err(Refused("a child without its process"));
-        }
         let left = input.accepted - input.written;
         if self.queued_if_idle > self.queued.len() || (self.queued_if_idle > 0 && *kind != Kind::Terminal) {
             return Err(Refused("text for a shell that isn't one's"));
         }
         let right = match input.state {
-            InputState::Open => runs && writes && left == (self.queued.len() - self.queued_if_idle) as u64,
-            InputState::Closed => left == 0 && self.queued.is_empty(),
-            InputState::Broken => self.queued.is_empty(),
+            InputState::Open => writes && left == (self.queued.len() - self.queued_if_idle) as u64,
+            InputState::Closed | InputState::Broken => self.queued.is_empty(),
         };
         if !right || (*kind == Kind::Stdio && writes != (input.state == InputState::Open)) || (self.closing && (*kind, input.state) != (Kind::Stdio, InputState::Open)) {
             return Err(Refused("input that doesn't add up"));
@@ -309,7 +316,7 @@ impl Child {
         if self.released && !(runs && silent) {
             return Err(Refused("a released child that isn't only waiting to be reaped"));
         }
-        if (*kind == Kind::Service && !(silent && input.accepted == 0)) || (*kind == Kind::Terminal && !self.errors.is_empty()) {
+        if (*kind == Kind::Service && !silent) || (*kind == Kind::Terminal && !self.errors.is_empty()) {
             return Err(Refused("bytes of a stream this kind of child doesn't have"));
         }
         Ok(())

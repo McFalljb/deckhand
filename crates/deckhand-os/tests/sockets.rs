@@ -140,6 +140,8 @@ fn want<'a>(name: char, fd: &'a impl AsFd, read: bool, write: bool) -> poll::Wan
     poll::Want { name, fd: fd.as_fd(), read, write }
 }
 const SHORT: Option<Duration> = Some(Duration::from_millis(20));
+/// Long enough for anything that comes at all.
+const SOON: Option<Duration> = Some(Duration::from_secs(20));
 
 #[test]
 fn a_wait_says_who_is_ready_for_what_was_wanted() {
@@ -168,7 +170,7 @@ fn a_wait_never_ends_before_its_time() {
     }
 }
 
-/// Four threads leave news and wake the loop; it sleeps without a limit, and misses none.
+/// Four threads leave news and wake the loop; it sleeps until it is woken, and misses none.
 #[test]
 fn no_wake_is_lost() {
     use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
@@ -186,7 +188,7 @@ fn no_wake_is_lost() {
         }
         let mut heard = 0;
         while heard < 20_000 {
-            poll::wait(&[want('w', &wakes, true, false)], None).unwrap();
+            assert!(!poll::wait(&[want('w', &wakes, true, false)], SOON).unwrap().is_empty(), "a wake was lost");
             wakes.clear();
             heard += news.swap(0, SeqCst);
         }

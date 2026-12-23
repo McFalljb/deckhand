@@ -71,6 +71,13 @@
     "REFUSED": "key: the child, or 0 for the link. number: the code. data: the newest version the holder speaks (u32), then text for people",
     "UPGRADE": "number: as in HELLO. data: the path of the new program",
     "WELCOME": "number: the version both speak. data: the holder's instance (16 bytes), then the mark it was last told",
+    "handoff": {
+      "done": "444f4e45000000000000000000000000",
+      "dry": "44525920070000000100000001000000",
+      "give": "44484732050000002c01000000000000",
+      "go": "474f2020",
+      "take": "4448543200000000"
+    },
     "header": "length u32 (of what follows it), type u8, child key u64 (0: none), number u64, data; little-endian",
     "messages": [
       {
@@ -106,35 +113,30 @@
     ],
     "types": [
       {
+        "brings_the_lock": false,
         "data_max": 4096,
         "name": "Hello",
         "type": 1
       },
       {
+        "brings_the_lock": false,
         "data_max": 4096,
         "name": "Welcome",
         "type": 2
       },
       {
+        "brings_the_lock": false,
         "data_max": 4096,
         "name": "Refused",
         "type": 3
       },
       {
+        "brings_the_lock": false,
         "data_max": 4096,
         "name": "Upgrade",
         "type": 4
       }
     ]
-  },
-  "handoff": {
-    "done": "444f4e45000000000000000000000000",
-    "dry": "44525920070000000100000001000000",
-    "give": "44484732050000002c01000000000000",
-    "go": "474f2020",
-    "state": "44485332010000007f0200007b22696e7374616e6365223a223037303730373037303730373037303730373037303730373037303730373037222c226d61726b223a223664363137323662222c2272756e5f646972223a222f72756e222c22646174615f646972223a222f64617461222c22736f636b6574223a222f72756e2f73222c22737563636573736f725f756e74696c223a6e756c6c2c227761746368223a7b2270726f6772616d223a22222c226661696c75726573223a302c22676176655f7570223a66616c73652c2273746172745f6174223a6e756c6c2c22617761697465645f73696e6365223a6e756c6c7d2c226368696c6472656e223a5b7b226b6579223a352c226b696e64223a22737464696f222c226c6162656c223a2261222c2270726f63657373223a2272756e6e696e67222c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c226c61756e63686564223a312c2273697a65223a6e756c6c2c2261646f70746564223a66616c73652c2272656c6561736564223a66616c73652c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a367d2c22636c6f73696e67223a747275652c22717565756564223a332c227175657565645f69665f69646c65223a302c226f75747075745f62617365223a332c226f7574707574223a332c226572726f72735f62617365223a302c226572726f7273223a307d5d2c2264657363726970746f7273223a5b5b226c697374656e6572222c305d2c5b22696e707574222c355d2c5b226f7574707574222c355d2c5b226572726f7273222c355d5d7d6162636f7574",
-    "state_version": 1,
-    "take": "4448543200000000"
   },
   "kinds": [
     {
@@ -292,9 +294,9 @@
       "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Crash, upgrade_failed: Some(\"why\") })"
     },
     {
-      "bytes": "cb00000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a227374617274696e67222c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
+      "bytes": "cb00000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a227374617274696e67222c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Starting, program: None, input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Starting, program: None, input: Input { state: Open, accepted: 0, written: 0 }, output_base: 0, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
     },
     {
       "bytes": "0801000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a2272756e6e696e67222c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
@@ -302,14 +304,14 @@
       "says": "Child { key: ChildKey(5), kind: Terminal, record: ChildRecord { label: \"a\", process: Running, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
     },
     {
-      "bytes": "e800000011050000000000000002000000000000007b226c6162656c223a2261222c2270726f63657373223a7b226661696c6564223a7b2273746570223a2270726f6772616d222c226572726e6f223a327d7d2c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
+      "bytes": "b100000011050000000000000002000000000000007b226c6162656c223a2261222c2270726f63657373223a7b226661696c6564223a7b2273746570223a2270726f6772616d222c226572726e6f223a327d7d2c22696e707574223a7b227374617465223a2262726f6b656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Service, record: ChildRecord { label: \"a\", process: Failed { step: Program, errno: 2 }, program: None, input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Service, record: ChildRecord { label: \"a\", process: Failed { step: Program, errno: 2 }, program: None, input: Input { state: Broken, accepted: 0, written: 0 }, output_base: 0, age_ms: 1000, size: None, adopted: true } }"
     },
     {
-      "bytes": "1f01000011050000000000000003000000000000007b226c6162656c223a2261222c2270726f63657373223a7b22656e646564223a7b22636f6465223a312c226f75745f656e64223a387d7d2c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
+      "bytes": "e800000011050000000000000003000000000000007b226c6162656c223a2261222c2270726f63657373223a7b22656e646564223a7b22636f6465223a312c226f75745f656e64223a387d7d2c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c22696e707574223a7b227374617465223a2262726f6b656e222c226163636570746564223a392c227772697474656e223a347d2c226f75747075745f62617365223a332c226167655f6d73223a313030302c2261646f70746564223a747275657d",
       "from": "holder",
-      "says": "Child { key: ChildKey(5), kind: Stdio, record: ChildRecord { label: \"a\", process: Ended { code: Some(1), signal: None, out_end: 8 }, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Open, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }), adopted: true } }"
+      "says": "Child { key: ChildKey(5), kind: Stdio, record: ChildRecord { label: \"a\", process: Ended { code: Some(1), signal: None, out_end: 8 }, program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }), input: Input { state: Broken, accepted: 9, written: 4 }, output_base: 3, age_ms: 1000, size: None, adopted: true } }"
     },
     {
       "bytes": "110000001200000000000000000000000000000000",
@@ -372,128 +374,157 @@
       "says": "LockHeld"
     }
   ],
+  "state": {
+    "bytes": "44485332010000007f0200007b22696e7374616e6365223a223037303730373037303730373037303730373037303730373037303730373037222c226d61726b223a223664363137323662222c2272756e5f646972223a222f72756e222c22646174615f646972223a222f64617461222c22736f636b6574223a222f72756e2f73222c22737563636573736f725f756e74696c223a6e756c6c2c227761746368223a7b2270726f6772616d223a22222c226661696c75726573223a302c22676176655f7570223a66616c73652c2273746172745f6174223a6e756c6c2c22617761697465645f73696e6365223a6e756c6c7d2c226368696c6472656e223a5b7b226b6579223a352c226b696e64223a22737464696f222c226c6162656c223a2261222c2270726f63657373223a2272756e6e696e67222c2270726f6772616d223a7b22706964223a37372c22626f726e223a31322c2266696c65223a7b22646576696365223a322c22696e6f6465223a33347d7d2c226c61756e63686564223a312c2273697a65223a6e756c6c2c2261646f70746564223a66616c73652c2272656c6561736564223a66616c73652c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a392c227772697474656e223a367d2c22636c6f73696e67223a747275652c22717565756564223a332c227175657565645f69665f69646c65223a302c226f75747075745f62617365223a332c226f7574707574223a332c226572726f72735f62617365223a302c226572726f7273223a307d5d2c2264657363726970746f7273223a5b5b226c697374656e6572222c305d2c5b22696e707574222c355d2c5b226f7574707574222c355d2c5b226572726f7273222c355d5d7d6162636f7574",
+    "version": 1
+  },
   "types": [
     {
+      "brings_the_lock": false,
       "data_max": 16384,
       "name": "Holder",
       "type": 16
     },
     {
+      "brings_the_lock": false,
       "data_max": 16384,
       "name": "Child",
       "type": 17
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Listed",
       "type": 18
     },
     {
+      "brings_the_lock": false,
       "data_max": 65536,
       "name": "Output",
       "type": 19
     },
     {
+      "brings_the_lock": false,
       "data_max": 65536,
       "name": "Errors",
       "type": 20
     },
     {
+      "brings_the_lock": false,
       "data_max": 1,
       "name": "InputResult",
       "type": 21
     },
     {
+      "brings_the_lock": false,
       "data_max": 16384,
       "name": "FrontIs",
       "type": 22
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Pong",
       "type": 23
     },
     {
+      "brings_the_lock": false,
       "data_max": 16384,
       "name": "Supervision",
       "type": 24
     },
     {
+      "brings_the_lock": false,
       "data_max": 32,
       "name": "Bye",
       "type": 25
     },
     {
+      "brings_the_lock": true,
       "data_max": 0,
       "name": "LockHeld",
       "type": 26
     },
     {
+      "brings_the_lock": false,
       "data_max": 64,
       "name": "Stored",
       "type": 32
     },
     {
+      "brings_the_lock": false,
       "data_max": 1048576,
       "name": "Spawn",
       "type": 33
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Confirm",
       "type": 34
     },
     {
+      "brings_the_lock": false,
       "data_max": 65536,
       "name": "Input",
       "type": 35
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "CloseInput",
       "type": 36
     },
     {
+      "brings_the_lock": false,
       "data_max": 1048576,
       "name": "InputIfIdle",
       "type": 37
     },
     {
+      "brings_the_lock": false,
       "data_max": 8,
       "name": "Resize",
       "type": 38
     },
     {
+      "brings_the_lock": false,
       "data_max": 1,
       "name": "Signal",
       "type": 39
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Release",
       "type": 40
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Front",
       "type": 41
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Ping",
       "type": 42
     },
     {
+      "brings_the_lock": false,
       "data_max": 4096,
       "name": "Supervise",
       "type": 43
     },
     {
+      "brings_the_lock": false,
       "data_max": 0,
       "name": "Goodbye",
       "type": 44
     },
     {
+      "brings_the_lock": true,
       "data_max": 0,
       "name": "KeepLock",
       "type": 45

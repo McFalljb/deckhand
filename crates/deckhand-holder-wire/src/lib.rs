@@ -61,9 +61,13 @@ pub struct Versions {
 }
 
 impl Versions {
+    /// Versions begin at 1, and the newest isn't older than the oldest. Anything else says nothing.
+    pub fn is_a_range(self) -> bool {
+        (1..=self.newest).contains(&self.oldest)
+    }
     /// The version that both speak: the lower of the two newest, if neither has given it up.
     pub fn shared(self, other: Self) -> Option<u32> {
         let wire = self.newest.min(other.newest);
-        (wire > 0 && wire >= self.oldest.max(other.oldest)).then_some(wire)
+        (self.is_a_range() && other.is_a_range() && wire >= self.oldest.max(other.oldest)).then_some(wire)
     }
 }

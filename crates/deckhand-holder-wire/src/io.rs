@@ -13,7 +13,8 @@
 //!
 //! **The world owns every descriptor and process,** under the names the holder gave it. The holder never sees one,
 //! so it can't leak one. All it ever holds is a descriptor that came over a link, as a value of the world's own
-//! ([`Links::Descriptor`]) that is good for one thing, and closed when it is dropped. A name that isn't there (any more) reads as [`Read::End`] and writes as [`Write::Gone`].
+//! ([`Links::Descriptor`]) that is good for one thing, and closed when it is dropped. A name that isn't there (any more) reads as [`Read::End`] and
+//! writes as [`Write::Gone`].
 
 use crate::launch::{Launch, Size};
 use crate::message::{Fault, Whom};
@@ -89,8 +90,8 @@ pub enum Accept {
 
 /// The connections. Who is at the other end is checked in here: at the start, and with every read.
 pub trait Links {
-    /// Came over a link, and is closed when dropped. It belongs to the frame that began in the read it came with, so it is
-    /// kept until that frame is whole (`deckhand_os::framed::Incoming`): the rest can come much later.
+    /// Came over a link, and is closed when dropped. It is sent with the first byte of a frame. No read goes past the end
+    /// of the frame it is in, so it belongs to that frame (`deckhand_os::framed::Incoming`).
     type Descriptor;
     fn accept(&mut self) -> Accept;
     /// Never more than `into`, and what came with it is added to `along`. What a process sent before it died still counts as its words.

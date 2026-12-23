@@ -177,6 +177,13 @@ fn a_program_started_meanwhile_gets_nothing() {
         (0..200).filter(|n| matches!(unsafe { libc::fcntl(*n, libc::F_GETFD) }, flags @ 0.. if flags & libc::FD_CLOEXEC == 0)).count() as i32
     }
     let makers: [(&str, fn()); 3] = [("a pipe", || drop(fd::pipe())), ("a pair", || drop(sock::pair())), ("a socket", || drop(sock::connect("/nowhere".as_ref())))];
+    /// Tells the other thread to end, however this one leaves: the scope waits for it.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
     let expected = passed_on();
     for (what, make) in makers {
         let stop = AtomicBool::new(false);
@@ -186,19 +193,20 @@ fn a_program_started_meanwhile_gets_nothing() {
                     make();
                 }
             });
+            let _stop = Stop(&stop);
             let mut leaks = 0;
             for _ in 0..500 {
                 // SAFETY: the child makes system calls only, and ends.
                 match unsafe { libc::fork() } {
                     // SAFETY: it ends the child, and nothing else.
                     0 => unsafe { libc::_exit(i32::from(passed_on() != expected)) },
+                    -1 => panic!("fork: {}", std::io::Error::last_os_error()),
                     child => {
                         let child = Guard(Pid::from_raw(child).unwrap());
                         leaks += ended(child.0).code.unwrap();
                     }
                 }
             }
-            stop.store(true, SeqCst);
             leaks
         });
         assert_eq!(leaks, 0, "{what} in {leaks} of 500 copies");

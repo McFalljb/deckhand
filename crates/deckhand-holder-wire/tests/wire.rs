@@ -9,8 +9,8 @@ use deckhand_holder_wire::{ChildKey, Instance, Versions};
 use proptest::prelude::*;
 
 fn parsed(bytes: &[u8]) -> Frame<'_> {
-    assert_eq!(measure(bytes), Ok(Some(bytes.len())));
-    Frame::parse(bytes).unwrap()
+    assert_eq!(measure(bytes), Ok(bytes.len()));
+    Frame::parse(bytes, Type::of(bytes[4]).unwrap().brings_the_lock()).unwrap()
 }
 
 fn key() -> impl Strategy<Value = ChildKey> {
@@ -41,24 +41,36 @@ fn launch() -> impl Strategy<Value = Launch> {
         confinement: Confinement,
     })
 }
-fn record() -> impl Strategy<Value = ChildRecord> {
+/// A child that can be.
+fn record() -> impl Strategy<Value = (Kind, ChildRecord)> {
     let number = any::<Option<i32>>();
+    let step = prop::sample::select(vec![Step::Prepare, Step::Log, Step::Lock, Step::Folder, Step::Program, Step::Time]);
     let process = prop_oneof![
         Just(Process::Starting),
         Just(Process::Running),
-        (prop::sample::select(vec![Step::Prepare, Step::Log, Step::Lock, Step::Folder, Step::Program, Step::Time]), any::<i32>()).prop_map(|(step, errno)| Process::Failed { step, errno }),
+        (step, any::<i32>()).prop_map(|(step, errno)| Process::Failed { step, errno }),
         (number.clone(), number, offset()).prop_map(|(code, signal, out_end)| Process::Ended { code, signal, out_end }),
     ];
+    let program = (2..=i32::MAX, any::<u64>(), any::<Option<(u64, u64)>>()).prop_map(|(pid, born, file)| Program { pid, born, file: file.map(|(device, inode)| File { device, inode }) });
     let state = prop::sample::select(vec![InputState::Open, InputState::Closed, InputState::Broken]);
-    let program =
-        prop::option::of((any::<i32>(), any::<u64>(), any::<Option<(u64, u64)>>()).prop_map(|(pid, born, file)| Program { pid, born, file: file.map(|(device, inode)| File { device, inode }) }));
-    (text(), process, program, (state, offset(), offset()), offset(), any::<u64>(), prop::option::of(size()), any::<bool>()).prop_map(
-        |(label, process, program, input, mut output_base, age_ms, size, adopted)| {
-            let input = Input { state: input.0, accepted: input.1.max(input.2), written: input.1.min(input.2) };
-            if let Process::Ended { out_end, .. } = process {
-                output_base = output_base.min(out_end);
+    let kind = prop::sample::select(Kind::ALL.to_vec());
+    (kind, text(), process, program, (state, offset(), offset()), offset(), any::<u64>(), size(), any::<bool>()).prop_map(
+        |(kind, label, mut process, program, (state, a, b), mut output_base, age_ms, size, adopted)| {
+            let mut input = Input { state, accepted: a.max(b), written: a.min(b) };
+            match (&process, state) {
+                (Process::Failed { .. } | Process::Ended { .. }, InputState::Open) => input.state = InputState::Broken,
+                (_, InputState::Closed) => input.written = input.accepted,
+                _ => {}
             }
-            ChildRecord { label, process, program, input, output_base, age_ms, size, adopted }
+            if kind == Kind::Service {
+                (input, output_base) = (Input { state: InputState::Broken, accepted: 0, written: 0 }, 0);
+            }
+            if let Process::Ended { out_end, .. } = &mut process {
+                *out_end = if kind == Kind::Service { 0 } else { *out_end };
+                output_base = output_base.min(*out_end);
+            }
+            let program = matches!(process, Process::Running | Process::Ended { .. }).then_some(program);
+            (kind, ChildRecord { label, process, program, input, output_base, age_ms, size: (kind == Kind::Terminal).then_some(size), adopted })
         },
     )
 }
@@ -74,7 +86,7 @@ struct Parts {
     path: String,
     launch: Launch,
     size: Size,
-    record: ChildRecord,
+    record: (Kind, ChildRecord),
 }
 fn parts() -> impl Strategy<Value = Parts> {
     let bytes = prop::collection::vec(any::<u8>(), 0..60);
@@ -136,7 +148,7 @@ impl Parts {
             ToCore::Bye { secret: self.secret.as_ref() },
             ToCore::LockHeld,
         ];
-        said.extend(Kind::ALL.map(|kind| ToCore::Child { key, kind, record: self.record.clone() }));
+        said.push(ToCore::Child { key, kind: self.record.0, record: self.record.1.clone() });
         said.extend([InputResult::Written, InputResult::Busy, InputResult::Gone].map(|result| ToCore::InputResult { key, ask: self.number, result }));
         said.extend(Code::all().map(|code| ToCore::Refused { key: (offset % 2 == 0).then_some(key), code, wire, text: &self.path }));
         said
@@ -172,7 +184,7 @@ proptest! {
     #[test]
     fn hostile_frames_are_only_refused(t in any::<u8>(), key in prop_oneof![0..3_u64, any::<u64>()], number in prop_oneof![0..9_u64, any::<u64>()], data in prop::collection::vec(any::<u8>(), 0..80)) {
         let data = &data[..data.len().min(data_max(t))];
-        let frame = Frame { number_of_type: t, key, number, data };
+        let frame = Frame { number_of_type: t, key, number, data, descriptor: Type::of(t).is_some_and(Type::brings_the_lock) };
         let mut out = vec![];
         if let Ok(m) = ToHolder::read(&frame) {
             m.put(&mut out).unwrap();
@@ -191,7 +203,7 @@ proptest! {
         let key = ChildKey::new(1).unwrap();
         let (mut a, mut b) = (vec![], vec![]);
         ToHolder::Spawn { key, launch }.put(&mut a).unwrap();
-        ToCore::Child { key, kind: Kind::Stdio, record }.put(&mut b).unwrap();
+        ToCore::Child { key, kind: record.0, record: record.1 }.put(&mut b).unwrap();
         for whole in [&a, &b] {
             let frame = parsed(whole);
             let mut data = frame.data.to_vec();
@@ -207,7 +219,7 @@ proptest! {
 }
 
 fn code(t: Type, key: u64, number: u64, data: &[u8]) -> Option<Code> {
-    ToHolder::read(&Frame { number_of_type: t as u8, key, number, data }).err().map(|fault| fault.0)
+    ToHolder::read(&Frame { number_of_type: t as u8, key, number, data, descriptor: false }).err().map(|fault| fault.0)
 }
 
 /// Every number at its bound, and one beyond.
@@ -276,7 +288,7 @@ fn nothing_is_sent_that_would_be_refused() {
 }
 
 fn spawn(kind: u64, launch: &str) -> Result<ToHolder<'_>, Fault> {
-    ToHolder::read(&Frame { number_of_type: Type::Spawn as u8, key: 1, number: kind, data: launch.as_bytes() })
+    ToHolder::read(&Frame { number_of_type: Type::Spawn as u8, key: 1, number: kind, data: launch.as_bytes(), descriptor: false })
 }
 const STDIO: &str = r#"{"argv":["/bin/cat"],"env":[],"cwd":"","label":"","confinement":{}}"#;
 
@@ -327,16 +339,16 @@ fn a_launch_that_makes_no_sense_is_refused() {
 /// A newer holder says more about a child than this core knows, and an older one less.
 #[test]
 fn records_of_newer_and_older_holders_are_read() {
-    let child = |json: &str| match ToCore::read(&Frame { number_of_type: Type::Child as u8, key: 1, number: 3, data: json.as_bytes() }) {
+    let child = |json: &str| match ToCore::read(&Frame { number_of_type: Type::Child as u8, key: 1, number: 3, data: json.as_bytes(), descriptor: false }) {
         Ok(ToCore::Child { record, .. }) => record,
         other => panic!("{other:?}"),
     };
-    let old = r#"{"label":"a","process":"running","input":{"state":"open","accepted":5,"written":3},"output_base":9,"age_ms":4}"#;
-    let new = r#"{"label":"a","sandbox":{"id":7},"process":"running","input":{"state":"open","accepted":5,"written":3,"read":1},"output_base":9,"age_ms":4,"memory":[1,2]}"#;
+    let old = r#"{"label":"a","process":"running","program":{"pid":7,"born":1},"input":{"state":"open","accepted":5,"written":3},"output_base":9,"age_ms":4}"#;
+    let new = r#"{"label":"a","sandbox":{"id":7},"process":"running","program":{"pid":7,"born":1,"threads":3},"input":{"state":"open","accepted":5,"written":3,"read":1},"output_base":9,"age_ms":4,"memory":[1,2]}"#;
     let known = ChildRecord {
         label: "a".into(),
         process: Process::Running,
-        program: None,
+        program: Some(Program { pid: 7, born: 1, file: None }),
         input: Input { state: InputState::Open, accepted: 5, written: 3 },
         output_base: 9,
         age_ms: 4,
@@ -344,7 +356,7 @@ fn records_of_newer_and_older_holders_are_read() {
         adopted: false,
     };
     assert_eq!((child(old), child(new)), (known.clone(), known));
-    let ended = child(&old.replace(r#""running""#, r#"{"ended":{"out_end":12,"core_dumped":true}}"#));
+    let ended = child(&old.replace(r#""running""#, r#"{"ended":{"out_end":12,"core_dumped":true}}"#).replace("open", "broken"));
     assert_eq!(ended.process, Process::Ended { code: None, signal: None, out_end: 12 });
     // the other way: an older holder is asked to start something by a newer core
     let newer = STDIO.replace(r#""label":"""#, r#""label":"","priority":5"#);

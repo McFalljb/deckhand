@@ -113,6 +113,10 @@ mod tests {
         let (wire, core) = (Versions { oldest: 2, newest: 4 }, Versions { oldest: 1, newest: 3 });
         let may = |revision, wire| may_take_over(revision, wire, 7, core).is_ok();
         assert!(may(7, wire) && may(8, wire) && !may(6, wire));
-        assert!(!may(8, Versions { oldest: 0, newest: 0 }) && !may(8, Versions { oldest: 3, newest: 2 }), "no versions");
+        assert!(!may(8, Versions { oldest: 4, newest: 9 }), "the core speaks only older ones");
+        for (oldest, newest) in [(0, 0), (0, 4), (3, 2), (5, 4), (4, 1)] {
+            assert!(!may(8, Versions { oldest, newest }), "{oldest} to {newest} is no range");
+        }
+        assert!(may_take_over(8, wire, 7, Versions { oldest: 0, newest: 3 }).is_err(), "nor is the core's");
     }
 }

@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::launch::Size;
-use crate::limits::end_of;
+use crate::launch::{Kind, Size};
+use crate::limits::{LABEL_MAX, end_of};
 
 /// One child. Sent for each when a core attaches, and again on every change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,27 +29,37 @@ pub struct ChildRecord {
 }
 
 impl ChildRecord {
-    pub(crate) fn check(&self) -> Result<(), &'static str> {
-        if self.size.is_some_and(|s| !s.fits()) {
-            return Err("a size no terminal has");
+    /// Whether a child of this kind can be so. What a holder says of a child is asked this at both ends of the wire, and
+    /// what it hands over too.
+    pub(crate) fn check(&self, kind: Kind) -> Result<(), &'static str> {
+        let Self { process, input, output_base, .. } = self;
+        if self.label.len() > LABEL_MAX {
+            return Err("a label that is too long");
         }
-        numbers_fit(&self.process, &self.input, self.output_base, 0)
-    }
-}
-
-/// Whether a child's numbers can be true together. What a holder says about a child and what it hands over are both
-/// asked this. `held`: how many bytes of output are there from `output_base` on. A record doesn't say, so there it is 0.
-pub(crate) fn numbers_fit(process: &Process, input: &Input, output_base: u64, held: usize) -> Result<(), &'static str> {
-    let output_end = end_of(output_base, held).ok_or("output that no stream reaches")?;
-    if end_of(input.accepted, 0).is_none() {
-        return Err("input that no stream reaches");
-    }
-    if input.written > input.accepted {
-        return Err("more input written than accepted");
-    }
-    match *process {
-        Process::Ended { out_end, .. } if out_end < output_end || end_of(out_end, 0).is_none() => Err("an end before the output's"),
-        _ => Ok(()),
+        if self.size.is_some_and(|s| !s.fits()) || self.size.is_some() != (kind == Kind::Terminal) {
+            return Err("a size that isn't a terminal's");
+        }
+        let started = matches!(process, Process::Running | Process::Ended { .. });
+        if self.program.is_some() != started || self.program.is_some_and(|p| p.pid <= 1) {
+            return Err("a child without its process");
+        }
+        // Nothing is known of its end yet, so it may as well be here
+        let out_end = if let Process::Ended { out_end, .. } = process { out_end } else { output_base };
+        if out_end < output_base || end_of(*out_end, 0).is_none() {
+            return Err("output that ends before it begins, or beyond any stream");
+        }
+        let right = match input.state {
+            InputState::Open => matches!(process, Process::Starting | Process::Running) && input.written <= input.accepted,
+            InputState::Closed => input.written == input.accepted,
+            InputState::Broken => input.written <= input.accepted,
+        };
+        if !right || end_of(input.accepted, 0).is_none() {
+            return Err("input that doesn't add up");
+        }
+        if kind == Kind::Service && (input.state, input.accepted, *out_end) != (InputState::Broken, 0, 0) {
+            return Err("a stream that a service doesn't have");
+        }
+        Ok(())
     }
 }
 

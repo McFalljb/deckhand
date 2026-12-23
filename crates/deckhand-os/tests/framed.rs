@@ -2,20 +2,19 @@
 #![cfg(unix)]
 
 use std::collections::VecDeque;
-use std::io::Read;
-use std::ops::Range;
-use std::os::fd::AsFd;
-use std::rc::{Rc, Weak};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::rc::Rc;
 
-use deckhand_os::framed::{Framed, Incoming, Outgoing, TooLong};
+use deckhand_os::framed::{Framed, Incoming, Outgoing, Unreadable};
 use deckhand_os::sock;
 use proptest::prelude::*;
 
 const MOST: usize = 40_000;
 
 /// A message here: its whole length as two bytes, then anything.
-fn measure(start: &[u8]) -> Result<Option<usize>, TooLong> {
-    Ok(start.first_chunk().map(|n| usize::from(u16::from_le_bytes(*n))))
+const HEADER: usize = 2;
+fn measure(header: &[u8]) -> Result<usize, Unreadable> {
+    Ok(usize::from(u16::from_le_bytes(header.try_into().unwrap())))
 }
 fn message(length: usize) -> Vec<u8> {
     let mut m = vec![length as u8; length];
@@ -26,41 +25,31 @@ fn message(length: usize) -> Vec<u8> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
-    /// Every other piece brings a token along, and each message that has a mark claims.
+    /// Some messages have a token at their first byte. A read brings all tokens of its bytes, as Linux does.
     #[test]
     fn any_pieces_give_the_same_messages(lengths in prop::collection::vec((prop_oneof![2..40_usize, 2..=MOST], any::<bool>()), 0..12), pieces in prop::collection::vec(1..30_000_usize, 1..8)) {
         let sent: Vec<_> = lengths.iter().map(|(n, _)| message(*n)).collect();
         let stream = sent.concat();
-        let (mut at, mut got, mut began) = (0, vec![], 0);
-        let mut reads: Vec<(Range<usize>, Weak<usize>)> = vec![];
-        let mut incoming = Incoming::new(MOST);
+        let begins = sent.iter().scan(0, |at, m| Some(std::mem::replace(at, *at + m.len())));
+        let mut tokens: VecDeque<_> = begins.enumerate().filter(|(i, _)| lengths[*i].1).map(|(i, at)| (at, Rc::new(i))).collect();
+        let alive: Vec<_> = tokens.iter().map(|(_, token)| Rc::downgrade(token)).collect();
+        let (mut at, mut got) = (0, vec![]);
+        let mut incoming = Incoming::new(HEADER, MOST);
         for piece in pieces.iter().cycle() {
-            while let Some(m) = incoming.next(measure).unwrap().map(<[u8]>::to_vec) {
-                if lengths[got.len()].1 {
-                    // the read it began in, unless an earlier message of that read took it
-                    let claimed: Vec<_> = incoming.claim().iter().map(|token: &Rc<usize>| **token).collect();
-                    let read = reads.iter().position(|(range, _)| range.contains(&began)).unwrap();
-                    let taken = got.iter().zip(&lengths).scan(0, |to, (m, (_, claims))| { *to += Vec::len(m); Some((*to - m.len(), *claims)) }).any(|(from, claims)| claims && reads[read].0.contains(&from));
-                    prop_assert_eq!(claimed, if taken || pieces[read % pieces.len()] % 2 == 0 { vec![] } else { vec![read] });
-                    prop_assert!(incoming.claim().is_empty(), "once");
-                }
-                began += m.len();
-                got.push(m);
+            if let Some(m) = incoming.next(measure).unwrap() {
+                prop_assert_eq!(m.descriptor, lengths[got.len()].1.then(|| Rc::new(got.len())), "its own, or none");
+                got.push(m.bytes.to_vec());
             }
-            // what a message that is still coming may claim is there, and nothing else
-            let kept: Vec<_> = reads.iter().filter(|(_, token)| token.strong_count() > 0).map(|(range, _)| range.contains(&began)).collect();
-            prop_assert!(kept.is_empty() || kept == [true], "{kept:?}");
+            prop_assert!(alive.iter().filter(|token| token.strong_count() > 0).count() <= tokens.len() + 1, "one waits at most");
             if at == stream.len() {
                 break;
             }
             let room = incoming.room();
-            prop_assert!(!room.is_empty() && room.len() <= MOST + 16 * 1024);
             let n = room.len().min(*piece).min(stream.len() - at);
             room[..n].copy_from_slice(&stream[at..at + n]);
-            let token = Rc::new(reads.len());
-            reads.push((at..at + n, Rc::downgrade(&token)));
             at += n;
-            incoming.came(n, if piece % 2 == 0 { vec![] } else { vec![token] });
+            let along = std::iter::from_fn(|| tokens.pop_front_if(|(place, _)| *place < at)).map(|(_, token)| token).collect();
+            prop_assert_eq!(incoming.came(n, along), Ok(()));
         }
         prop_assert_eq!(got, sent);
         prop_assert!(!incoming.is_partial());
@@ -88,27 +77,44 @@ proptest! {
     }
 }
 
+/// One read.
+fn put(incoming: &mut Incoming<u8>, bytes: &[u8], along: &[u8]) -> Result<(), Unreadable> {
+    incoming.room()[..bytes.len()].copy_from_slice(bytes);
+    incoming.came(bytes.len(), along.to_vec())
+}
+
 #[test]
 fn a_message_that_is_too_long_is_not_awaited() {
-    let mut incoming = Incoming::<()>::new(100);
-    let put = |incoming: &mut Incoming<()>, bytes: &[u8]| {
-        incoming.room()[..bytes.len()].copy_from_slice(bytes);
-        incoming.came(bytes.len(), vec![]);
-    };
-    put(&mut incoming, &[101, 0]);
-    assert_eq!(incoming.next(measure), Err(TooLong), "two bytes are enough to know");
-    // and one that never says how long it is
-    let mut incoming = Incoming::<()>::new(100);
-    put(&mut incoming, &[0; 99]);
-    assert_eq!(incoming.next(|_| Ok::<_, TooLong>(None)), Ok(None));
-    put(&mut incoming, &[0]);
-    assert_eq!(incoming.next(|_| Ok::<_, TooLong>(None)), Err(TooLong));
+    let mut incoming = Incoming::new(HEADER, 100);
+    put(&mut incoming, &[101, 0], &[]).unwrap();
+    assert_eq!(incoming.next(measure), Err(Unreadable::TooLong), "its header is enough to know");
+    let mut incoming = Incoming::new(HEADER, 100);
+    put(&mut incoming, &[100, 0], &[]).unwrap();
+    assert_eq!(incoming.next(measure), Ok(None));
+    assert_eq!(incoming.room().len(), 98, "and no more than the message");
+}
+
+/// Nobody could tell what these are for.
+#[test]
+fn a_descriptor_in_the_wrong_place_is_the_end() {
+    let end = Err(Unreadable::Descriptors);
+    assert_eq!(put(&mut Incoming::new(HEADER, 100), &[9, 0], &[1, 2]), end, "two with one message");
+    assert_eq!(put(&mut Incoming::new(HEADER, 100), &[], &[1]), end, "with nothing");
+    for before in [&[9][..], &[9, 0], &[9, 0, 1, 1]] {
+        let mut incoming = Incoming::new(HEADER, 100);
+        for byte in before {
+            assert_eq!(incoming.next(measure), Ok(None));
+            put(&mut incoming, &[*byte], &[]).unwrap();
+        }
+        assert_eq!(incoming.next(measure), Ok(None));
+        assert_eq!(put(&mut incoming, &[0], &[1]), end, "after {} bytes", before.len());
+    }
 }
 
 #[test]
 fn over_a_real_socket() {
     let (a, b) = sock::pair().unwrap();
-    let (mut a, mut b) = (Framed::new(a, MOST, 1 << 20).unwrap(), Framed::new(b, MOST, 0).unwrap());
+    let (mut a, mut b) = (Framed::new(a, HEADER, MOST, 1 << 20).unwrap(), Framed::new(b, HEADER, MOST, 0).unwrap());
     let sent: Vec<_> = (0..20).map(|i| message(2 + i * 1999)).collect();
     assert!(sent.iter().all(|m| a.outgoing.add(m)));
     let mut got = vec![];
@@ -116,7 +122,7 @@ fn over_a_real_socket() {
         a.flush().unwrap();
         b.fill().unwrap();
         while let Some(m) = b.next(measure).unwrap() {
-            got.push(m.to_vec());
+            got.push(m.bytes.to_vec());
         }
     }
     assert_eq!(got, sent);
@@ -124,9 +130,9 @@ fn over_a_real_socket() {
     assert!(a.outgoing.add(&message(50)[..20]));
     a.flush().unwrap();
     drop(a);
-    b.fill().unwrap();
-    assert_eq!(b.next(measure), Ok(None));
-    assert_eq!(b.fill().unwrap(), 0);
+    while b.fill().unwrap() > 0 {
+        assert!(b.next(measure).unwrap().is_none());
+    }
     assert!(b.is_partial(), "it was cut off");
 }
 
@@ -136,49 +142,51 @@ fn a_link_whose_reader_sleeps_holds_nobody_up() {
     let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
     let limit = std::time::Duration::from_secs(4);
     a.set_write_timeout(Some(limit)).unwrap();
-    let mut a = Framed::new(a.into(), MOST, 8 << 20).unwrap();
+    let mut a = Framed::new(a.into(), HEADER, MOST, 8 << 20).unwrap();
     assert!(a.outgoing.add(&vec![1; 8 << 20]));
     let start = std::time::Instant::now();
     assert!(!a.flush().unwrap());
     assert!(start.elapsed() < limit / 2, "{:?}", start.elapsed());
 }
 
-/// A message of 30 bytes with a descriptor at its first one, cut at every place, with a message before and after it.
-/// Whoever handles it can take the descriptor however it came; if nobody does, it is closed.
+/// Real sockets, whose systems join what was sent in ways of their own. Each message gets the very descriptor that was
+/// sent with it, or none, wherever the stream is cut, and whether or not it is read at the cut.
 #[test]
-fn a_descriptor_waits_for_the_whole_message() {
-    for cut in 1..30 {
-        for taken in [true, false] {
-            let (a, b) = sock::pair().unwrap();
-            let mut b = Framed::new(b, MOST, 0).unwrap();
-            let (mut reader, writer) = std::io::pipe().unwrap();
-            let (with, other) = (message(30), message(9));
-            assert_eq!(sock::send(&a, &other, &[]).unwrap(), 9);
-            assert_eq!(sock::send(&a, &with[..cut], &[writer.as_fd()]).unwrap(), cut);
-            drop(writer);
-            let mut got = vec![];
-            let mut read_all = |b: &mut Framed| {
-                while b.fill().is_ok() {
-                    while let Some(length) = b.next(measure).unwrap().map(<[u8]>::len) {
-                        let fds = if length == 30 && taken { b.claim() } else { vec![] };
-                        got.push((length, fds));
+fn a_descriptor_comes_with_its_own_message() {
+    let files = [tempfile::tempfile().unwrap(), tempfile::tempfile().unwrap()];
+    let identity = |fd: BorrowedFd<'_>| rustix::fs::fstat(fd).map(|s| (s.st_dev, s.st_ino)).unwrap();
+    let cases: [&[Option<usize>]; 5] = [&[None, Some(0)], &[Some(0), None], &[Some(0), Some(1)], &[Some(0), None, Some(1)], &[None, Some(1), None, None, Some(0)]];
+    for with in cases {
+        let messages: Vec<_> = (0..with.len()).map(|i| message(HEADER + 5 * i)).collect(); // the first is only a header
+        for cut in 0..messages.concat().len() {
+            for read_at_the_cut in [true, false] {
+                let (a, b) = sock::pair().unwrap();
+                let mut b = Framed::new(b, HEADER, MOST, 0).unwrap();
+                let mut got = vec![];
+                let mut read_all = |b: &mut Framed| {
+                    while b.fill().is_ok() {
+                        while let Some(m) = b.next(measure).unwrap() {
+                            got.push((m.bytes.to_vec(), m.descriptor.map(|fd| identity(fd.as_fd()))));
+                        }
                     }
+                };
+                let mut begin = 0;
+                for (m, with) in messages.iter().zip(with) {
+                    let at = cut.checked_sub(begin).filter(|at| (1..m.len()).contains(at)).unwrap_or(m.len());
+                    let fds: Vec<_> = with.iter().map(|i| files[*i].as_fd()).collect();
+                    assert_eq!(sock::send(&a, &m[..at], &fds).unwrap(), at);
+                    if read_at_the_cut && at < m.len() {
+                        read_all(&mut b);
+                    }
+                    if at < m.len() {
+                        sock::send(&a, &m[at..], &[]).unwrap();
+                    }
+                    begin += m.len();
                 }
-            };
-            read_all(&mut b);
-            sock::send(&a, &with[cut..], &[]).unwrap();
-            read_all(&mut b);
-            sock::send(&a, &other, &[]).unwrap();
-            read_all(&mut b);
-            assert_eq!(got.iter().map(|(length, fds)| (*length, fds.len())).collect::<Vec<_>>(), [(9, 0), (30, usize::from(taken)), (9, 0)], "cut at {cut}");
-            let [_, (_, fds), _] = &mut got[..] else { panic!() };
-            if let Some(fd) = fds.pop() {
-                rustix::io::write(&fd, b"through").unwrap();
+                read_all(&mut b);
+                let sent: Vec<_> = messages.iter().cloned().zip(with.iter().map(|w| w.map(|i| identity(files[i].as_fd())))).collect();
+                assert_eq!(got, sent, "{with:?} cut at {cut}, read there: {read_at_the_cut}");
             }
-            // nobody has it any more: this end is seen, though the link is still open
-            let mut text = String::new();
-            reader.read_to_string(&mut text).unwrap();
-            assert_eq!(text, if taken { "through" } else { "" }, "cut at {cut}");
         }
     }
 }

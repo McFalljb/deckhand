@@ -1,8 +1,9 @@
 //! What a process that was forked, and still is its parent's program, can't do.
+#![cfg(unix)]
 
 /// Code that has only `kernel` can't reach the Security framework.
 #[test]
-fn it_does_not_compile() {
+fn mistakes_that_dont_compile() {
     trybuild::TestCases::new().compile_fail("tests/after_fork/*.rs");
 }
 
@@ -19,6 +20,7 @@ fn a_forked_process_gets_no_proof() {
         // SAFETY: it ends the process, and nothing else.
         unsafe { libc::_exit(if refused { 7 } else { 1 }) }
     }
+    assert!(child > 0, "fork: {}", std::io::Error::last_os_error());
     let mut status = 0;
     // SAFETY: `child` is ours, and `status` is writable.
     assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
@@ -26,7 +28,6 @@ fn a_forked_process_gets_no_proof() {
 }
 
 /// A forked process has a copy of everything, of a proof in the thread's own storage too. There it proves nothing.
-#[cfg(unix)]
 #[test]
 fn a_proof_ends_with_the_process_that_asked_for_it() {
     use deckhand_trust::kernel::self_token;
@@ -46,6 +47,7 @@ fn a_proof_ends_with_the_process_that_asked_for_it() {
         // SAFETY: it ends the process, and nothing else.
         unsafe { libc::_exit(if refused { 7 } else { 1 }) }
     }
+    assert!(child > 0, "fork: {}", std::io::Error::last_os_error());
     let mut status = 0;
     // SAFETY: `child` is ours, and `status` is writable.
     assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);

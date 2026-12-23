@@ -24,8 +24,10 @@ fn holder() -> HolderRecord {
     HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None }
 }
 fn child(key: u64, kind: Kind) -> ToCore<'static> {
-    let input = Input { state: InputState::Open, accepted: 0, written: 0 };
-    let record = ChildRecord { label: String::new(), process: Process::Running, program: None, input, output_base: 0, age_ms: 0, size: None, adopted: false };
+    let input = Input { state: if kind == Kind::Service { InputState::Broken } else { InputState::Open }, accepted: 0, written: 0 };
+    let size = (kind == Kind::Terminal).then_some(Size { columns: 80, rows: 24, width: 0, height: 0 });
+    let program = Some(Program { pid: 7, born: 1, file: None });
+    let record = ChildRecord { label: String::new(), process: Process::Running, program, input, output_base: 0, age_ms: 0, size, adopted: false };
     ToCore::Child { key: ChildKey::new(key).unwrap(), kind, record }
 }
 
@@ -99,27 +101,50 @@ fn attaches(core: Versions, holder: Versions) -> bool {
 #[test]
 fn a_child_whose_numbers_cannot_be_is_refused() {
     let key = ChildKey::new(1).unwrap();
+    let program = Some(Program { pid: 7, born: 1, file: None });
     let ended = |out_end| Process::Ended { code: None, signal: None, out_end };
     let record = |accepted, written, output_base, process: &Process| {
-        let input = Input { state: InputState::Open, accepted, written };
-        ChildRecord { label: String::new(), process: process.clone(), program: None, input, output_base, age_ms: 0, size: None, adopted: false }
+        let state = if *process == Process::Running { InputState::Open } else { InputState::Broken };
+        ChildRecord { label: String::new(), process: process.clone(), program, input: Input { state, accepted, written }, output_base, age_ms: 0, size: None, adopted: false }
     };
+    let with = |state, record: ChildRecord| ChildRecord { input: Input { state, ..record.input }, ..record };
+    let size = Some(Size { columns: 80, rows: 24, width: 0, height: 0 });
+    let failed = Process::Failed { step: Step::Program, errno: 2 };
     let beyond = OFFSET_MAX + 1;
-    for (record, sound) in [
-        (record(OFFSET_MAX, OFFSET_MAX, OFFSET_MAX, &ended(OFFSET_MAX)), true),
-        (record(5, 4, 9, &ended(9)), true),
-        (record(beyond, 0, 0, &Process::Running), false),
-        (record(beyond, beyond, 0, &Process::Running), false),
-        (record(4, 5, 0, &Process::Running), false),
-        (record(0, 0, beyond, &Process::Running), false),
-        (record(0, 0, 0, &ended(beyond)), false),
-        (record(0, 0, 9, &ended(8)), false),
-        (ChildRecord { size: Some(Size { columns: 80, rows: 0, width: 0, height: 0 }), ..record(0, 0, 0, &Process::Running) }, false),
+    for (kind, record, sound) in [
+        (Kind::Stdio, record(OFFSET_MAX, OFFSET_MAX, OFFSET_MAX, &ended(OFFSET_MAX)), true),
+        (Kind::Stdio, record(5, 4, 9, &ended(9)), true),
+        (Kind::Stdio, record(9, 4, 0, &Process::Running), true),
+        (Kind::Stdio, with(InputState::Closed, record(9, 9, 0, &Process::Running)), true),
+        (Kind::Stdio, with(InputState::Closed, record(9, 4, 0, &Process::Running)), false),
+        (Kind::Stdio, with(InputState::Open, record(9, 4, 0, &ended(0))), false),
+        (Kind::Stdio, ChildRecord { program: None, ..record(9, 4, 0, &failed) }, true),
+        (Kind::Stdio, with(InputState::Open, ChildRecord { program: None, ..record(9, 4, 0, &failed) }), false),
+        (Kind::Stdio, record(0, 0, 0, &failed), false),
+        (Kind::Stdio, with(InputState::Open, ChildRecord { program: None, ..record(9, 0, 0, &Process::Starting) }), true),
+        (Kind::Stdio, record(0, 0, 0, &Process::Starting), false),
+        (Kind::Stdio, ChildRecord { program: None, ..record(0, 0, 0, &Process::Running) }, false),
+        (Kind::Stdio, ChildRecord { program: Some(Program { pid: 1, born: 1, file: None }), ..record(0, 0, 0, &Process::Running) }, false),
+        (Kind::Stdio, ChildRecord { size, ..record(0, 0, 0, &Process::Running) }, false),
+        (Kind::Stdio, ChildRecord { label: "x".repeat(LABEL_MAX + 1), ..record(0, 0, 0, &Process::Running) }, false),
+        (Kind::Terminal, ChildRecord { size, ..record(9, 4, 0, &Process::Running) }, true),
+        (Kind::Terminal, record(9, 4, 0, &Process::Running), false),
+        (Kind::Service, with(InputState::Broken, record(0, 0, 0, &Process::Running)), true),
+        (Kind::Service, record(0, 0, 0, &Process::Running), false),
+        (Kind::Service, ChildRecord { program: None, ..record(9, 4, 0, &failed) }, false),
+        (Kind::Service, record(0, 0, 0, &ended(5)), false),
+        (Kind::Stdio, record(beyond, 0, 0, &Process::Running), false),
+        (Kind::Stdio, record(beyond, beyond, 0, &Process::Running), false),
+        (Kind::Stdio, record(4, 5, 0, &Process::Running), false),
+        (Kind::Stdio, record(0, 0, beyond, &Process::Running), false),
+        (Kind::Stdio, record(0, 0, 0, &ended(beyond)), false),
+        (Kind::Stdio, record(0, 0, 9, &ended(8)), false),
+        (Kind::Terminal, ChildRecord { size: Some(Size { columns: 80, rows: 0, width: 0, height: 0 }), ..record(0, 0, 0, &Process::Running) }, false),
     ] {
         let (json, mut sent) = (serde_json::to_vec(&record).unwrap(), vec![]);
-        let read = ToCore::read(&Frame { number_of_type: Type::Child as u8, key: 1, number: 3, data: &json });
+        let read = ToCore::read(&Frame { number_of_type: Type::Child as u8, key: 1, number: kind as u64, data: &json, descriptor: false });
         assert_eq!(read.is_ok(), sound, "{record:?}");
-        let put = ToCore::Child { key, kind: Kind::Stdio, record: record.clone() }.put(&mut sent);
+        let put = ToCore::Child { key, kind, record: record.clone() }.put(&mut sent);
         assert_eq!((put.is_ok(), sent.is_empty()), (sound, !sound), "{record:?}");
     }
 }

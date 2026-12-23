@@ -396,7 +396,7 @@ impl<'a> ToHolder<'a> {
                     _ => return Err(message("a goodbye this holder doesn't know")),
                 })
             }
-            Type::KeepLock => empty().and(Ok(Self::KeepLock))?,
+            Type::KeepLock => empty().and(the_lock(frame)).and(Ok(Self::KeepLock))?,
             _ => return Err(message("a message that only a holder sends")),
         })
     }
@@ -414,7 +414,7 @@ impl<'a> ToCore<'a> {
             }
             Self::Holder(record) => put_json(out, Type::Holder, 0, 0, record)?,
             Self::Child { key, kind, record } => {
-                record.check().map_err(message)?;
+                record.check(*kind).map_err(message)?;
                 put_json(out, Type::Child, key.get(), *kind as u64, record)?;
             }
             Self::Listed => put(out, Type::Listed, 0, 0, none),
@@ -448,8 +448,9 @@ impl<'a> ToCore<'a> {
             Type::Holder => Self::Holder(json(data)?),
             Type::Child => {
                 let record: ChildRecord = json(data)?;
-                record.check().map_err(message)?;
-                Self::Child { key: child()?, kind: crate::launch::Kind::of(number)?, record }
+                let kind = crate::launch::Kind::of(number)?;
+                record.check(kind).map_err(message)?;
+                Self::Child { key: child()?, kind, record }
             }
             Type::Listed => Self::Listed,
             Type::Output => Self::Output { key: child()?, piece: piece(number, data)? },
@@ -467,14 +468,14 @@ impl<'a> ToCore<'a> {
             Type::Pong => Self::Pong { ask: number },
             Type::Supervision => Self::Supervision(json(data)?),
             Type::Bye => Self::Bye { secret: optional_secret(data)? },
-            Type::LockHeld => Self::LockHeld,
+            Type::LockHeld => the_lock(frame).and(Ok(Self::LockHeld))?,
             _ => return Err(message("a message that only a core sends")),
         })
     }
 }
 
 fn put(out: &mut Vec<u8>, t: Type, key: u64, number: u64, data: &[u8]) {
-    Frame { number_of_type: t as u8, key, number, data }.put(out);
+    Frame { number_of_type: t as u8, key, number, data, descriptor: t.brings_the_lock() }.put(out);
 }
 
 fn put_piece(out: &mut Vec<u8>, t: Type, key: ChildKey, piece: &Piece) -> Result<(), Fault> {
@@ -494,6 +495,10 @@ fn put_json(out: &mut Vec<u8>, t: Type, key: u64, number: u64, record: &impl Ser
     Ok(())
 }
 
+fn the_lock(frame: &Frame) -> Result<(), Fault> {
+    if frame.descriptor { Ok(()) } else { Err(Fault(Code::Lock, "no lock came with it")) }
+}
+
 fn json<T: DeserializeOwned>(data: &[u8]) -> Result<T, Fault> {
     serde_json::from_slice(data).map_err(|_| message("a record that can't be read"))
 }
@@ -505,7 +510,7 @@ fn wire(number: u64) -> Result<u32, Fault> {
 /// The newest in the lower half, the oldest in the upper one.
 fn versions(number: u64) -> Result<Versions, Fault> {
     let wire = Versions { oldest: (number >> 32) as u32, newest: number as u32 };
-    if (1..=wire.newest).contains(&wire.oldest) { Ok(wire) } else { Err(message("no wire versions")) }
+    if wire.is_a_range() { Ok(wire) } else { Err(message("no wire versions")) }
 }
 
 fn put_versions(wire: Versions) -> Result<u64, Fault> {

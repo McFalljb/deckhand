@@ -25,6 +25,7 @@ use deckhand_editor::doc_store::{Comparison, DocStore, Document, OpenDoc, Recove
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
+use deckhand_editor::local_images::LocalImages;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_find::{Symbol, same_file, symbols};
 use deckhand_kit::{ActiveTheme, CodeCommand, KitThemeExt as _};
@@ -1076,6 +1077,8 @@ pub struct Surfaces {
     git_watch: Option<GitWatch>,
     /// Of what the projects say of the open files.
     config_watch: Option<FileWatch>,
+    /// Of the images in the Markdown previews.
+    image_watch: Option<FileWatch>,
     /// where the editors show who wrote the lines, and git's reading of that, by tab, with the number of the text: the next takes its place
     blames: Blames,
     blaming: HashMap<u64, (u64, Task<()>)>,
@@ -1174,6 +1177,7 @@ impl Surfaces {
             staging: BTreeSet::new(),
             git_watch: None,
             config_watch: None,
+            image_watch: None,
             blames: Blames::Off,
             blaming: HashMap::new(),
             finding_commit: None,
@@ -2510,6 +2514,24 @@ impl Surfaces {
         }
     }
 
+    /// The images of each Markdown preview.
+    fn images(&self, cx: &App) -> Vec<Entity<LocalImages>> {
+        self.files.values().filter_map(|file| if let FileView::Markdown(view) = &file.view { Some(view.read(cx).images().clone()) } else { None }).collect()
+    }
+
+    /// Hears of every image a Markdown preview shows, by whatever program it is written.
+    fn watch_images(&mut self, cx: &mut Context<Self>) {
+        let shown: BTreeSet<PathBuf> = self.images(cx).iter().flat_map(|images| images.read(cx).paths().cloned()).collect();
+        if self.image_watch.is_none() && !shown.is_empty() {
+            let folders = |files: &[PathBuf]| files.iter().filter_map(|file| file.parent()).filter(|dir| dir.is_dir()).map(Into::into).collect();
+            let changed = |this: &mut Self, cx: &mut Context<Self>| this.images(cx).iter().for_each(|images| images.update(cx, |images, cx| images.files_changed(cx)));
+            self.image_watch = Some(FileWatch::new(CONFIG_SETTLES, folders, |_| true, changed, cx));
+        }
+        if let Some(watch) = &mut self.image_watch {
+            watch.sync(shown.into_iter().collect());
+        }
+    }
+
     /// The user is asked, or was, whether text may go: [`DocStore::set_deciding`].
     pub fn set_deciding(&mut self, deciding: bool, cx: &mut Context<Self>) {
         self.docs.update(cx, |docs, cx| docs.set_deciding(deciding, cx));
@@ -2569,6 +2591,7 @@ impl Surfaces {
         self.outline(tab_id, cx);
         self.read_base(tab_id, cx);
         self.watch_configs(cx);
+        self.watch_images(cx);
     }
 
     fn on_doc(&mut self, tab_id: u64, event: &SyncEvent, cx: &mut Context<Self>) {
@@ -3276,6 +3299,7 @@ impl Surfaces {
         }
         let Some(file) = self.files.remove(&tab_id) else { return };
         self.watch_configs(cx);
+        self.watch_images(cx);
         if file.told.is_some() {
             self.link.send(&out::tab_facts(tab_id, None));
         }
@@ -4546,6 +4570,49 @@ pub mod tests {
         assert_eq!(git(6), json!({"tracked": true, "added": 2, "modified": 1, "removed": 2}));
         assert_eq!(git(7), json!({"tracked": false, "added": 3, "modified": 0, "removed": 0}), "all of its lines");
         assert_eq!(git(8), Value::Null, "in no repository");
+    }
+
+    #[test]
+    fn a_preview_shows_an_image_as_another_program_wrote_it_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().canonicalize().unwrap().join("a.svg");
+        let write = |side: usize| std::fs::write(&image, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"/>"#)).unwrap();
+        write(10);
+        let page = image.with_file_name("a.md").to_string_lossy().into_owned();
+        std::fs::write(&page, "![](a.svg)\n").unwrap();
+        let mut desk = Desk::new();
+        desk.state(json!([markdown(11, &page)]));
+        desk.show(11);
+        desk.serve();
+        let images = desk.with(|s, window, cx| s.mount_markdown(&page, 11, window, cx).read(cx).images().clone());
+        let held = |desk: &mut Desk| {
+            desk.show(11);
+            desk.cx.read_entity(&images, |images, _| images.held())
+        };
+        desk.until("it is read", |desk| held(desk) > 0);
+        let small = held(&mut desk);
+        write(20);
+        desk.until("it is read again", |desk| held(desk) == small * 4);
+        desk.state(json!([shell(8)]));
+        desk.with(|s, _, _| assert_eq!(s.image_watch.as_ref().map(|watch| watch.paths().len()), Some(0), "no image, nothing to hear of"));
+    }
+
+    #[test]
+    fn the_buttons_of_a_preview_are_about_its_own_file() {
+        let mut desk = Desk::new();
+        desk.state(json!([markdown(11, "/p/a.md"), markdown(12, "/p/b.md")]));
+        desk.show(11);
+        let other = desk.with(|s, window, cx| s.mount_markdown("/p/b.md", 12, window, cx));
+        desk.sent();
+        desk.cx.update(|cx| {
+            other.update(cx, |_, cx| {
+                cx.emit(MarkdownEvent::Edit);
+                cx.emit(MarkdownEvent::Reveal);
+            })
+        });
+        desk.cx.run_until_parked();
+        let asked: Vec<_> = desk.commands().into_iter().map(|m| m["command"].clone()).collect();
+        assert_eq!(asked, [json!({ "type": "markdown_open", "tab": 12 }), json!({ "type": "reveal_in_finder", "path": "/p/b.md" })]);
     }
 
     #[test]

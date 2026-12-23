@@ -1963,6 +1963,39 @@ fn a_document_holds_so_many_images_and_so_many_bytes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What is on screen stays there until its new version was read.
+#[test]
+fn an_image_that_changed_on_disk_is_read_again() {
+    let dir = scratch("md-changes");
+    let path = dir.join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let mut desk = Desk::new(Core::new(""));
+    let images = desk.cx.update(|cx| cx.new(|cx| LocalImages::new(Places::under("/nobody"), 20 * 20 * 4, cx)));
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let view = Shown { images: images.clone(), paths: vec![path.clone()], got: got.clone() };
+    let (window, _view) = desk.window(move |_, _| view);
+    let mut until = |held: usize, shows: bool, blank: bool| {
+        for _ in 0..12_000 {
+            desk.on(window, |w, cx| w.simulate_next_frame(cx));
+            assert!(blank || got.borrow()[0].is_some(), "it went before the next was there");
+            if (desk.cx.update(|cx| images.read(cx).held()), got.borrow()[0]) == (held, Some(shows)) {
+                return desk.cx.update(|cx| images.update(cx, |images, cx| images.files_changed(cx)));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            desk.cx.update(|cx| images.update(cx, |images, cx| images.files_changed(cx)));
+        }
+        panic!("not {held} bytes and {shows}");
+    };
+    until(400, true, true);
+    std::fs::write(&path, png(20, 20)).unwrap();
+    until(1600, true, false);
+    std::fs::remove_file(&path).unwrap();
+    until(0, false, false);
+    std::fs::write(&path, png(10, 10)).unwrap();
+    until(400, true, false);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ---- images ----
 
 const RED: [u8; 4] = [255, 0, 0, 255];

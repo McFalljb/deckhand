@@ -4175,6 +4175,16 @@ mod link_tests {
         let mut told = Vec::new();
         let mut over = |mut desk: Desk| {
             desk.settle();
+            // (this much is said of panes nobody measured, and where there is no find or it found nothing)
+            let unmeasured = desk.cx.update_window(desk.handle, |_, window, cx| json!(window_facts(window, cx).centre)).unwrap();
+            for m in &mut desk.told {
+                if m["facts"]["centre"] == unmeasured {
+                    m["facts"]["centre"] = json!(WindowFacts::default().centre);
+                }
+                if m["facts"]["md"]["matches"] == -1 {
+                    m["facts"]["md"]["matches"] = json!(0);
+                }
+            }
             told.append(&mut desk.told);
         };
         let other = |desk: &mut Desk| {
@@ -4217,6 +4227,10 @@ mod link_tests {
         desk.settle();
         desk.blur();
         desk.tabs(json!([[11, "markdown_tab", {"path": "/p/links.md"}]]));
+        desk.settle();
+        desk.cx.update_window(desk.handle, |_, window, cx| desk.surfaces.update(cx, |s, cx| s.in_editor(11, deckhand_kit::CodeCommand::Find, window, cx))).unwrap();
+        desk.settle();
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "one", cx)).unwrap();
         desk.settle();
         desk.tabs(json!([[12, "editor_tab", {"path": FILE}]]));
         desk.press("x");

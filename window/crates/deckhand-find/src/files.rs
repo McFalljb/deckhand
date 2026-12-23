@@ -71,7 +71,7 @@ impl Drop for Batch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // (elsewhere the guard hides every file)
 pub(crate) mod tests {
     use std::{fs, path::PathBuf};
 

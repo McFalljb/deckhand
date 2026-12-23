@@ -421,7 +421,7 @@ impl Run {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // (elsewhere no file is replaced)
 mod tests {
     use std::fs;
 

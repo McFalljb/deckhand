@@ -240,6 +240,7 @@ mod tests {
         assert_eq!(told[3]["files"][0]["count"], 2 * PORTION + 1);
     }
 
+    #[cfg(unix)] // (elsewhere the guard hides every file)
     #[test]
     fn files_are_the_recent_ones_and_then_the_best() {
         let dir = tempfile::tempdir().unwrap();

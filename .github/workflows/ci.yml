@@ -149,12 +149,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["macos-15","ubuntu-latest","windows-latest"]' || '["macos-15"]') }}
-    name: window (${{ matrix.os }})
+        # macOS in two halves (Test, below), the others whole
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]') }}
+    name: window (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       DECKHAND_NO_CEF: "1"
+      WINDOW_PART: ${{ matrix.part }} # (its cache is its own: .github/actions/setup)
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"
       # LLVM's linker, which comes with Rust: Microsoft's refuses compiler_rt.obj in libghostty-vt
@@ -175,9 +177,21 @@ jobs:
         if: runner.os != 'macOS'
         run: cd window && cargo build --locked
       - name: Test
-        shell: bash # the quotes: a pattern for cargo
-        # not --workspace: that takes in the vendored crates (build.sh's test_window)
-        run: cd window && cargo test --locked --no-fail-fast -p 'deckhand*' -p ghostty-sys
+        shell: bash
+        # not --workspace: that takes in the vendored crates (build.sh's test_window). The first half is
+        # named, the second is every other crate, so that a new one is tested. About as long as each other.
+        run: |
+          cd window
+          first="deckhand deckhand-app-tab deckhand-shell" crates=()
+          for name in deckhand $(ls crates/*/Cargo.toml | cut -d/ -f2); do
+            case "$WINDOW_PART: $first " in
+              1/2:*" $name "*|1/1:*) crates+=(-p "$name") ;;
+              1/2:*|2/2:*" $name "*) ;;
+              *) crates+=(-p "$name") ;;
+            esac
+          done
+          echo "${crates[*]}"
+          cargo test --locked --no-fail-fast "${crates[@]}"
 
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:

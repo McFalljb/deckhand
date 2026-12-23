@@ -20,6 +20,14 @@ fn token_of(code: &Code, text: &str, words: &str) -> Token {
     code.spans.iter().find(|span| (span.start..span.end).contains(&at)).map_or(Token::Plain, |span| span.token)
 }
 
+/// Clients know the colours by these numbers.
+#[test]
+fn a_token_keeps_its_number() {
+    use Token::*;
+    let tokens = [Plain, Comment, Keyword, String, Escape, Number, Constant, Function, Type, Property, Attribute, Tag, Operator, Punctuation, Heading, Link];
+    assert!(tokens.iter().enumerate().all(|(number, token)| *token as usize == number));
+}
+
 #[test]
 fn a_file_name_gives_its_language() {
     for (path, name) in [

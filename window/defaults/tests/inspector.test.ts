@@ -598,6 +598,8 @@ describe("the update bar", () => {
       expect(named("Divider")).toHaveLength(1);
       if (state === "reconnecting") expect(ids()).toEqual([]);
       else expect(await ran("quit")).toEqual(["quit"]);
+      expect(ids().includes("connect-again")).toBe(["offline", "disconnected"].includes(state));
+      if (state === "offline") expect(await ran("connect-again")).toEqual(["connect_again"]);
       expect(ids().includes("take-back")).toBe(state === "viewed_elsewhere");
       if (state === "viewed_elsewhere") expect(await ran("take-back")).toEqual(["take_back"]);
     }

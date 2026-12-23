@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use deckhand_browser::BrowserView;
 use deckhand_core_client::args::{AppArgs, ShotArgs};
 #[cfg(unix)]
-use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
+use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF, RECONNECT_BACKOFF_MAX};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::login::CORE_OTHER_LOGIN_TOAST;
@@ -366,6 +366,8 @@ enum Does {
     PreviousCore,
     /// the view that another machine or a browser took
     TakeBack,
+    /// the core, once nothing dials it any more
+    ConnectAgain,
     /// the palette, with no core to have its focus on it
     Palette,
     /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
@@ -1449,6 +1451,7 @@ impl DeckhandApp {
             "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
             "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
             "palette" if matches!(self.connection, ConnectionState::ViewedElsewhere(_)) => return Some(Does::Palette),
+            "connect_again" => return matches!(self.connection, ConnectionState::Disconnected(_)).then_some(Does::ConnectAgain),
             "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
@@ -1663,6 +1666,10 @@ impl DeckhandApp {
             Does::TakeBack => {
                 #[cfg(unix)]
                 self.dial_again(DialHow::Reconnect, cx);
+            }
+            Does::ConnectAgain => {
+                #[cfg(unix)]
+                self.dial_again(DialHow::Initial, cx);
             }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
@@ -2467,12 +2474,16 @@ impl DeckhandApp {
     }
 
     fn on_reconnecting(&mut self, why: String, cx: &mut Context<Self>) {
+        self.on_waiting(ConnectionState::Reconnecting(why), cx);
+    }
+
+    fn on_waiting(&mut self, connection: ConnectionState, cx: &mut Context<Self>) {
         self.link_lost(cx);
         // its answer went with the link: add_project finds the project if it was added
         if let Launch::Adding { dir, claude, .. } = &self.launch {
             self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
         }
-        self.set_connection(ConnectionState::Reconnecting(why), cx);
+        self.set_connection(connection, cx);
     }
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
@@ -2486,6 +2497,7 @@ impl DeckhandApp {
             BridgeEvent::Connected(info, transport) => self.on_connected(info, transport, cx),
             BridgeEvent::Frames(frames) => self.on_frames(frames, cx),
             BridgeEvent::Reconnecting(why) => self.on_reconnecting(why, cx),
+            BridgeEvent::Starting => self.on_waiting(ConnectionState::Connecting("Deckhand's background core is starting. That takes longer while the Mac is busy.".into()), cx),
             BridgeEvent::Disconnected(why) => self.on_disconnected(why, cx),
             BridgeEvent::Ask(CoreQuestion::KeepsStopping { .. }) if std::mem::replace(&mut self.offered_previous, true) => {}
             BridgeEvent::Ask(question) => self.ask_about_core(question, cx),
@@ -3341,6 +3353,10 @@ fn core_info(link: &Link) -> CoreInfo {
     CoreInfo { version: link.hello.version.clone(), generation: link.hello.generation, peer_pid: link.peer.pid, core_id: link.hello.core.clone(), replaced_other_login: link.replaced_other_login }
 }
 
+/// How long the first dial is tried again for a core that is only slow, as at a login.
+#[cfg(unix)]
+const SLOW_START_FOR: Duration = Duration::from_secs(60);
+
 /// Which dial this is (client_core.odin's client_core_connect, client_core_reconnect).
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3396,6 +3412,12 @@ fn way_back(e: &DialError, chosen: bool, ask: impl FnOnce() -> Option<SuperviseS
     ask().filter(|st| st.previous && !st.core).map(|st| CoreQuestion::KeepsStopping { crashes: st.crashes })
 }
 
+/// Whether the core that did not answer in time is still on its way. `ask`: as `way_back`'s.
+#[cfg(unix)]
+fn starts(e: &DialError, ask: impl FnOnce() -> Option<SuperviseStatus>) -> bool {
+    e.slow && ask().map_or(e.runs, |st| !st.gave_up && (st.core || st.crashes > 0 || e.runs))
+}
+
 #[cfg(unix)]
 fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, DialError> {
     use deckhand_core_client::client::{self, CORE_HANDOVER_WAIT, Dial, handover_to};
@@ -3440,6 +3462,8 @@ pub enum BridgeEvent {
     Connected(CoreInfo, Arc<Transport>),
     Frames(Vec<OwnedFrame>),
     Reconnecting(String),
+    /// the first dial goes on: the core is only slow
+    Starting,
     Disconnected(String),
     /// after a Disconnected: what the user can do about it
     Ask(CoreQuestion),
@@ -3618,6 +3642,10 @@ trait CoreDialer {
     fn first(&self) -> DialHow {
         DialHow::Initial
     }
+    /// Whether this failure is of a core that is only slow to come up ([`starts`]).
+    fn starts(&mut self, e: &DialError) -> bool {
+        starts(e, || None)
+    }
     /// What the user can do about this failure, now that nothing is dialled any more.
     fn way_back(&mut self, _: &DialError) -> Option<CoreQuestion> {
         None
@@ -3647,6 +3675,10 @@ impl CoreDialer for CoreDial {
         self.first
     }
 
+    fn starts(&mut self, e: &DialError) -> bool {
+        starts(e, || holder_supervise_ask(&CoreHome::of_this_user().ok()?.run, "status"))
+    }
+
     fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
         let home = CoreHome::of_this_user().ok()?;
         way_back(e, core_use_previous_serve(&home.data).is_some(), || holder_supervise_ask(&home.run, "status"))
@@ -3665,16 +3697,32 @@ fn spawn_core_bridge(tx: Arc<BridgeQueue>, mut dialer: impl CoreDialer + Send + 
 /// until the policy gives up (and what the user can do about it is asked), the core says quit, another viewer takes it, or the window goes.
 #[cfg(unix)]
 fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
-    let first = dialer.first();
-    let mut lost = match attach(tx, dialer, first) {
-        Attach::Up(transport) => match pump(tx, &transport, None) {
-            Pumped::Lost(why) => why,
-            Pumped::State | Pumped::Stopped => return,
-        },
-        Attach::NoState(why) => why,
-        // no core to begin with (15 s and its launches are in the dial), or one this window can't use
-        Attach::NotDialled(e) => return give_up(tx, dialer, e),
-        Attach::Stopped => return,
+    let (begun, mut how, mut wait) = (dialer.now(), dialer.first(), RECONNECT_BACKOFF);
+    let mut lost = loop {
+        let e = match attach(tx, dialer, how) {
+            Attach::Up(transport) => match pump(tx, &transport, None) {
+                Pumped::Lost(why) => break why,
+                Pumped::State | Pumped::Stopped => return,
+            },
+            Attach::NoState(e) if !e.slow => break e.why,
+            // no core to begin with (15 s and its launches are in the dial), or one this window can't use
+            Attach::NoState(e) | Attach::NotDialled(e) => e,
+            Attach::Stopped => return,
+        };
+        if dialer.now().duration_since(begun) >= SLOW_START_FOR || !dialer.starts(&e) {
+            return give_up(tx, dialer, e);
+        }
+        if !tx.push(BridgeEvent::Starting) {
+            return;
+        }
+        dialer.pause(tx, wait);
+        if tx.is_closed() {
+            return;
+        }
+        wait = (wait * 2).min(RECONNECT_BACKOFF_MAX);
+        if how == DialHow::Previous {
+            how = DialHow::Initial; // it is chosen by now
+        }
     };
     // one for every outage: a link that comes up and drops again spends the same minute's budget
     let mut reconnect = Reconnect::default();
@@ -3721,9 +3769,9 @@ fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconne
                 stopped = true;
                 Ok(())
             }
-            Attach::NoState(why) => {
+            Attach::NoState(e) => {
                 last = DialError::default();
-                Err((why, false))
+                Err((e.why, false))
             }
             Attach::NotDialled(e) => {
                 last = e;
@@ -3757,7 +3805,7 @@ enum Attach {
     Up(Arc<Transport>),
     NotDialled(DialError),
     /// it answered the hello, then sent no state (client_core_subscribe)
-    NoState(String),
+    NoState(DialError),
     Stopped,
 }
 
@@ -3778,8 +3826,9 @@ fn attach(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, how: DialHow) -> Attach
         Pumped::State => Attach::Up(transport),
         Pumped::Stopped => Attach::Stopped,
         Pumped::Lost(why) => {
+            let slow = !transport.is_closed();
             transport.close(); // the core sees the end and lets it go
-            Attach::NoState(format!("Deckhand's background core sent no state ({why})"))
+            Attach::NoState(DialError { why: format!("Deckhand's background core sent no state ({why})"), slow, runs: slow, ..Default::default() })
         }
     }
 }
@@ -4062,11 +4111,13 @@ mod link_tests {
         dials: Vec<(DialHow, u64)>,
         /// what the session holder's supervisor says of its core
         supervisor: Option<SuperviseStatus>,
+        /// how long a dial that fails takes on that clock
+        takes: Duration,
     }
 
     impl<F: FnMut(usize) -> Result<Link, DialError>> ScriptedDialer<F> {
         fn new(script: F) -> Self {
-            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new(), supervisor: None }
+            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new(), supervisor: None, takes: Duration::ZERO }
         }
     }
 
@@ -4074,7 +4125,10 @@ mod link_tests {
         fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
             self.dials.push((how, self.paused.as_millis() as u64));
             assert!(self.dials.len() <= 20, "dialled without end: {:?}", self.dials);
-            (self.script)(self.dials.len() - 1)
+            (self.script)(self.dials.len() - 1).inspect_err(|_| self.paused += self.takes)
+        }
+        fn starts(&mut self, e: &DialError) -> bool {
+            starts(e, || self.supervisor.clone())
         }
         fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
             way_back(e, false, || self.supervisor.clone())
@@ -4108,6 +4162,7 @@ mod link_tests {
             BridgeEvent::Connected(..) => "connected".into(),
             BridgeEvent::Frames(_) => "frames".into(),
             BridgeEvent::Reconnecting(_) => "reconnecting".into(),
+            BridgeEvent::Starting => "starting".into(),
             BridgeEvent::Disconnected(why) => format!("disconnected: {why}"),
             BridgeEvent::Ask(question) => format!("asks: {question:?}"),
         })
@@ -4192,6 +4247,64 @@ mod link_tests {
         let mut dialer = ScriptedDialer { supervisor: status(false, true), ..ScriptedDialer::new(|_| Err(refused.clone())) };
         let events = bridge_events(&mut dialer);
         assert!(matches!(&events[..], [said] if said.contains("(pid 4711)") && said.contains("session holder does not keep ends")), "{events:?}");
+    }
+
+    // At a login the core can take longer than a dial waits: the window goes on, says that it starts, and gives
+    // up after a minute. What no time can help keeps its answer.
+    #[test]
+    fn a_core_that_is_only_slow_is_waited_for() {
+        let slow = |runs| DialError { slow: true, runs, ..dial_error("no", true) };
+        let status = |core, crashes, gave_up| Some(SuperviseStatus { core, crashes, gave_up, previous: true });
+        let takes = CORE_START_WAIT;
+        for (runs, supervisor) in [(true, None), (true, status(false, 0, false)), (false, status(true, 0, false)), (false, status(false, 2, false))] {
+            let script = |n: usize| if n < 3 { Err(slow(runs)) } else { says_and_drops(&[VIEW_FULL, QUIT]) };
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), takes, ..ScriptedDialer::new(script) };
+            assert_eq!(bridge_events(&mut dialer)[..4], ["starting", "starting", "starting", "connected"], "{runs} {supervisor:?}");
+            assert_eq!(dialer.dials, [0, 15_250, 30_750, 46_750].map(|at| (DialHow::Initial, at)), "each wait is twice the one before");
+
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), takes, ..ScriptedDialer::new(|_| Err(slow(runs))) };
+            let events = bridge_events(&mut dialer);
+            assert_eq!((dialer.dials.len(), &events[..4]), (4, &["starting", "starting", "starting", "disconnected: no"].map(String::from)[..]), "it never comes");
+            // one that listens and says nothing is dialled more often, and no longer
+            let mut dialer = ScriptedDialer { supervisor, takes: Duration::from_secs(5), ..ScriptedDialer::new(|_| Err(slow(runs))) };
+            bridge_events(&mut dialer);
+            let last = dialer.dials.last().unwrap().1;
+            assert!((50_000..60_000).contains(&last), "{:?}", dialer.dials);
+        }
+        // the choice of the previous core is made once
+        struct Chosen<F>(ScriptedDialer<F>);
+        impl<F: FnMut(usize) -> Result<Link, DialError>> CoreDialer for Chosen<F> {
+            fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
+                self.0.dial(how)
+            }
+            fn first(&self) -> DialHow {
+                DialHow::Previous
+            }
+            fn starts(&mut self, e: &DialError) -> bool {
+                self.0.starts(e)
+            }
+            fn pause(&mut self, tx: &BridgeQueue, d: Duration) {
+                self.0.pause(tx, d);
+            }
+        }
+        let mut dialer = Chosen(ScriptedDialer::new(|n| if n == 0 { Err(slow(true)) } else { says_and_drops(&[VIEW_FULL, QUIT]) }));
+        run_bridge(&BridgeQueue::new(), &mut dialer);
+        assert_eq!(dialer.0.dials, [(DialHow::Previous, 0), (DialHow::Initial, 250)]);
+
+        let refused = DialError { refused_identity_pid: Some(4711), ..dial_error("no", false) };
+        let newer = DialError { newer_generation: true, ..dial_error("no", false) };
+        for (error, supervisor) in [
+            (refused, status(true, 0, false)),
+            (newer, status(true, 0, false)),
+            (dial_error("no", true), status(true, 0, false)), // it says why it does not start
+            (slow(true), status(false, 6, true)),             // crashed for good
+            (slow(false), status(false, 0, false)),           // nothing starts one
+            (slow(false), None),
+        ] {
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), ..ScriptedDialer::new(|_| Err(error.clone())) };
+            assert!(bridge_events(&mut dialer)[0].starts_with("disconnected"), "{error:?} {supervisor:?}");
+            assert_eq!(dialer.dials.len(), 1);
+        }
     }
 
     /// A window whose dials all fail, or end, as `script` says, and how each was dialled.
@@ -4310,6 +4423,8 @@ mod link_tests {
         lost.ended(1);
         lost.run("take_back");
         assert_eq!(lost.ended(1).len(), 1, "nobody has it");
+        lost.run("connect_again");
+        assert_eq!(lost.ended(2), [DialHow::Initial; 2], "as when Deckhand opens");
     }
 
     /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.

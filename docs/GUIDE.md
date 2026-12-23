@@ -599,8 +599,10 @@ Meanwhile what needs the core (typing in a terminal, closing or renaming tabs, t
 settings) is refused with "Not connected to Deckhand's background core yet. Try again in a
 moment." It is not kept for later; ⌘S still saves an open file. The window gives up only when no
 core answers for 15 seconds (a sleep of the Mac doesn't count) or six tries in a minute fail: then it
-says "Deckhand lost its background core", with the reason, how the connection ended, and where
-its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
+says "Not connected to Deckhand's core", with the reason; files with unsaved changes stay open so you
+can save them. When Deckhand opens and the core only takes long, as at a login while the Mac is busy,
+the window says that it is starting and goes on trying for about a minute. **Try Again** (the action
+**Connect again**) looks for it, and starts it, once the window has given up. If it keeps crashing (or never
 comes up), the window offers **Use Previous Core** (the one from before the last update). The palette's
 **Use previous core** does the same at any time, after it asked you; that choice holds until you
 install another version. A running core that is newer than the app you opened is only replaced after

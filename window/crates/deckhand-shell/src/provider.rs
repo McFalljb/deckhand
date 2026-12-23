@@ -44,9 +44,9 @@ pub const SET_EDITOR: &str = "set_editor";
 /// `command({type: "save_and_rename", from, to})`: a `rename_path` for which the window first saves what has
 /// unsaved text there. The answer to one it refused for that.
 pub const SAVE_AND_RENAME: &str = "save_and_rename";
-/// Actions of the window's that write to the user's files by themselves, take the view from whoever has it, or
+/// Actions of the window's that write to the user's files by themselves, start a core, take the view from whoever has it, or
 /// put another session holder in place.
-const BY_HAND: [&str; 3] = ["undo_replace", "take_back", "restart_session_holder"];
+const BY_HAND: [&str; 4] = ["undo_replace", "connect_again", "take_back", "restart_session_holder"];
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
 
 const MOD_HEAP: usize = 64 << 20;

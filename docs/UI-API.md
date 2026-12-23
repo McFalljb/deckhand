@@ -112,7 +112,7 @@ your own files by a relative path. There is no npm, no network and no file acces
 - `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves to its
   answer: look at `ok`. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
   which every panel sees. None of them works in `render`. `run("undo_replace")`,
-  `run("take_back")` and `run("restart_session_holder")` are only taken in the handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
+  `run("connect_again")`, `run("take_back")` and `run("restart_session_holder")` are only taken in the handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
   project's files, is for Deckhand's own panels only.
 - `ui.editor` is how the user wants the editors, as Settings › Editor shows it: `autosave` (`"off"`, `"pause"`,
   `"leave"`), `trim_spaces`, `final_newline`, `wrap_code`, `wrap_markdown`, `line_numbers`, `indent_guides`, `tab_size`,

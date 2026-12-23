@@ -135,7 +135,15 @@ shot markdown/w1600-light
 resize 2000 1000
 wait 300
 shot markdown/w2000-light
-# ---- the image was one texture for its two references, and goes with the tab
+# ---- the image was one texture for its two references
+command {"type":"markdown_scroll","tab_id":$tab,"line":1}
+eventually
+assert_image_textures 1
+# ---- it changes on disk, and back; it goes with the tab
+replace_in_file $homedir/proj/soup.png IDAT|JUNK
+eventually
+assert_image_textures 0
+replace_in_file $homedir/proj/soup.png JUNK|IDAT
 eventually
 assert_image_textures 1
 command {"type":"markdown_open","path":"README.md"}

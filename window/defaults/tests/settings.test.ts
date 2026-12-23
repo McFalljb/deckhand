@@ -2621,6 +2621,16 @@ describe("the setup checklist", () => {
     expect(changes()).toEqual([]);
   });
 
+  test("the core is asked again while it still looks for an agent, whose command it does not know until then", async () => {
+    await setup({}, [{ id: "claude", state: "unchecked" }]);
+    expect([buttons().includes("setup-run-claude"), timers.length]).toEqual([false, 1]);
+    replies.get_state = { focus: { agents: [{ id: "claude", state: "missing", command: "claude update", runnable: true }] } };
+    sent = [];
+    timers[0].run();
+    await settle();
+    expect([buttons().includes("setup-run-claude"), sent, timers.length]).toEqual([true, [{ type: "get_state" }], 1]);
+  });
+
   test("offers the main folder the core found, and says how; what is typed stays, and so does what is set", async () => {
     const found = { path: "/notes", why: "named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder" };
     const why = () => named("Text", `Found: ${found.why}.`).length;

@@ -72,7 +72,7 @@ export class Find {
         const plan = findPlan(this.text);
         if (!this.opened || isSymbol(this.text) || plan.text !== text) continue;
         const state = store.getState();
-        this.offer(plan.line > 0 && text === "" ? lineItems(fileTab(state), plan) : foundItems(state, text, said?.files ?? []));
+        this.offer(plan.line > 0 && text === "" ? lineItems(fileTab(state), plan) : foundItems(state, text, said?.files ?? [], said?.error));
         return this.state.settle();
       }
     } finally {

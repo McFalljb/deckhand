@@ -96,16 +96,18 @@ pub fn write_crop(dir: &Path, n: u64, pixels: Vec<u8>, size: (u32, u32)) -> io::
 
 /// Removes screenshots nobody will read any more, and the crops of processes that are gone.
 pub fn prune(data: &Path, now: SystemTime) {
+    let old = |entry: &std::fs::DirEntry| entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > MAX_AGE));
     let files = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e)));
     for (name, entry) in files(shots_dir(data)) {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > MAX_AGE));
-        if old && (name.ends_with(".png") || name.ends_with(".png.tmp")) {
+        if old(&entry) && (name.ends_with(".png") || name.ends_with(".png.tmp")) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
     for (name, entry) in files(crops_dir(data)) {
         let pid = name.strip_prefix("c-").and_then(|n| n.split_once('-')).filter(|(_, n)| n.ends_with(".png") || n.ends_with(".png.tmp")).and_then(|(pid, _)| pid.parse::<i32>().ok());
-        if pid.is_some_and(|pid| pid > 0 && !alive(pid)) {
+        // (where nothing tells whether a process is there: another one's that is as old as such a screenshot)
+        let gone = |pid: i32| if cfg!(unix) { !alive(pid) } else { pid.unsigned_abs() != std::process::id() && old(&entry) };
+        if pid.is_some_and(|pid| pid > 0 && gone(pid)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }

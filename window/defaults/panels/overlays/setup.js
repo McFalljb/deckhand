@@ -34,7 +34,7 @@ function agent(view, one) {
   const run = view.run.value;
   const mine = run.item === id;
   // as the core would do it for the way it was installed here; before it says so, the way of its maker
-  const plan = view.plan.find((it) => it.id === id && it.command);
+  const plan = view.plan.value.find((it) => it.id === id && it.command);
   const words = plan?.command ?? need?.command;
   const update = one.installed === true;
   const runs = Boolean(need?.command && plan?.runnable);

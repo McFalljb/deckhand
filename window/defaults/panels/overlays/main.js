@@ -46,6 +46,7 @@ const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefine
 /** How long the core is given, each time it is asked anew, to have looked for the agents. */
 const PLAN_WAITS = [0, 150, 500, 1000, 2000];
 
+const NO_PLAN = Object.freeze([]);
 const NO_RUN = Object.freeze({ term_id: 0, item: "", status: "" });
 
 /** The main folder, as the core's registry of settings has it. */
@@ -106,8 +107,9 @@ export default class Overlays extends View {
     this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
     /** The install that Setup shows. */
     this.run = watch((s) => /** @type {any} */ (s.ui.harness_run) ?? NO_RUN, shallow);
-    /** What the core would run to install or update each agent; read again when what is known of them changes. */
-    this.plan = [];
+    /** What the core would run to install or update each agent; read again when what is known of them changes. In `ui`,
+     * for it comes after a draw: what runs then can be nobody's, and `notify` draws nothing. */
+    this.plan = watch((s) => /** @type {any} */ (s.ui.setup_plan) ?? NO_PLAN);
     this.recent = watch((s) => (wants(s, "welcome") ? s.workspaces.recent_folders : null));
     this.project = SelectState.new([]);
     this.harness = ""; // "": the default
@@ -447,7 +449,7 @@ export default class Overlays extends View {
     const now = this.shown.welcome ? [this.settings.value, this.run.value] : null;
     if (!again && same(now, this.planned)) return;
     this.planned = now;
-    if (!now) return void (this.plan = []);
+    if (!now) return setUi({ setup_plan: null });
     for (const wait of PLAN_WAITS) {
       if (wait > 0) await new Promise((done) => this.cx.timer.after(wait, done));
       if (this.planned !== now) return;
@@ -455,8 +457,9 @@ export default class Overlays extends View {
       if (this.planned !== now) return;
       const plan = data?.focus?.agents ?? [];
       if (plan.length === 0) continue;
-      this.plan = plan;
-      return this.cx.notify();
+      setUi({ setup_plan: plan });
+      // (one that it still looks for has no command yet, whatever the settings say of it by now)
+      if (!plan.some((it) => it.state === "unchecked")) return;
     }
   }
 

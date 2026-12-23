@@ -659,13 +659,16 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
     fs::write(&file, "one").unwrap();
     let file = file.to_str().unwrap();
     let init = format!(
-        "this.said = ''; this.ask = async () => {{ try {{ deckhand.copyFiles(['{file}']); const files = await deckhand.copiedFiles(); const [stamp, none] = await deckhand.fileStamps([...files, '/no/such']); this.said = `${{files}} ${{typeof stamp.file}} ${{stamp.empty}} ${{none}}`; }} catch (e) {{ this.said = String(e); }} cx.notify(); }};"
+        "this.said = ''; this.ask = async () => {{ try {{ deckhand.copyFiles([{}]); const files = await deckhand.copiedFiles(); const [stamp, none] = await deckhand.fileStamps([...files, '/no/such']); this.said = `${{files}} ${{typeof stamp.file}} ${{stamp.empty}} ${{none}}`; }} catch (e) {{ this.said = String(e); }} cx.notify(); }};",
+        json!(file)
     );
     let source = panel(&init, "div().id('all').size_full().on_click(() => void this.ask()).child(text(this.said))");
     let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
     rig.press(600., 400.);
     rig.settle();
-    assert!(rig.tree("own").contains(&format!("{file} string false null")), "{}", rig.tree("own"));
+    // (elsewhere it is not told which file one is: `null`)
+    let said = format!("{file} {} false null", if cfg!(unix) { "string" } else { "object" });
+    assert!(rig.tree("own").contains(&format!("{said:?}")), "{}", rig.tree("own"));
 
     let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
     rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
@@ -783,4 +786,44 @@ fn a_closed_shell_leaves_nothing_behind() {
     cx.update(|cx| drop(cx.new(|_| ())));
     assert!(weak.upgrade().is_none() && overlays.upgrade().is_none(), "{} {}", weak.upgrade().is_none(), overlays.upgrade().is_none());
     assert_eq!(cx.update(|cx| count(cx)), 0);
+}
+
+/// The shipped panel, with the modules it takes from others.
+fn shipped_overlays() -> Vec<(String, String)> {
+    let mut files = vec![("panels/overlays/panel.json".into(), fs::read_to_string(format!("{DEFAULTS}/panels/overlays/panel.json")).unwrap())];
+    for panel in ["overlays", "work", "modals", "ide", "sidebar"] {
+        for file in fs::read_dir(format!("{DEFAULTS}/panels/{panel}")).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "js") && (panel == "overlays" || !path.ends_with("main.js")) {
+                files.push((format!("panels/{panel}/{}", path.file_name().unwrap().to_str().unwrap()), fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    files
+}
+
+// What the core says just after a draw runs what the panel left for then, and that is nobody's: no `notify` there draws.
+#[test]
+fn setup_offers_an_install_whatever_the_core_says_as_it_opens() {
+    let mut rig = Rig::new(&shipped_overlays(), &[]);
+    let claude = json!({ "id": "claude", "name": "Claude Code", "state": "missing", "installed": false });
+    rig.full(json!({ "settings": { "harnesses": [claude] }, "workspaces": {}, "sessions": {}, "navigation": {} }));
+    assert_eq!(rig.problems(), json!({}));
+    let shell = rig.shell.clone();
+    let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.set_ui(Map::from_iter([("welcome_open".to_string(), true.into())]), cx);
+    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, open)).unwrap();
+    let delta = json!({ "v": 1, "type": "view.delta", "rev": 2, "views": { "jobs": { "unread": 1 } } }).to_string();
+    rig.cx
+        .update_window(rig.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            shell.update(cx, |shell, cx| shell.view_message(false, &delta, cx)).unwrap();
+        })
+        .unwrap();
+    rig.settle();
+    let (asked, request) = rig.host.sent.borrow_mut().pop().expect("the panel asks what the core would run");
+    assert_eq!(request.command()["type"], "get_state");
+    let plan = json!({ "id": "claude", "state": "missing", "action": "install", "command": "install-claude", "runnable": true });
+    rig.update(|shell, _, _| shell.reply(asked, &json!({ "ok": true, "data": { "focus": { "agents": [plan] } } }).to_string()));
+    let tree = rig.tree("overlays");
+    assert!(tree.contains("Button :label(registered) :size(registered) :loading("), "Install, which alone can be busy: {tree}");
 }

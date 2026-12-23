@@ -56,8 +56,8 @@ declare module "deckhand" {
   export function copiedFiles(): Promise<string[]>;
 
   export interface FileStamp {
-    /** Which file it is: the same wherever it is moved, another for one that took its place. */
-    readonly file: string;
+    /** Which file it is: the same wherever it is moved, another for one that took its place. `null`: this system does not tell. */
+    readonly file: string | null;
     /** How it stands: another once it was written to, of a folder at any depth. `null`: a folder with too much in it to say. */
     readonly state: string | null;
     readonly empty: boolean;

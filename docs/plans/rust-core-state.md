@@ -36,7 +36,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
-The branch is green in CI at `8e0a32410` (W1-B, `main` up to #718, the linking check on both systems). Merged: W1-E, W1-B. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review), W1-F (waits for CI).
+The branch is green in CI at `8e0a32410` (W1-B, `main` up to #718, the linking check on both systems). Merged: W1-E, W1-B, W1-F. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review).
 Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, then W1-A's part 3 (catalogue, `Activity`) and W1-G; their briefs are written.
 
 ## Lanes
@@ -53,7 +53,7 @@ Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, t
 | W1-C files and stores | `rust/w1-c` | built (`75c2824f0`). First review round: blocked, 14 findings, all accepted; fix round in work, with git's `safe.directory` and moved submodules kept as in v1. Second round to come, with runs |
 | W1-D syntax | `rust/w1-d` | built (`4ca815e20`), green on GitHub's Mac and Linux. First review: blocked, five findings, all accepted: time and memory of hostile texts aren't really bounded, and four of the Markdown code and its tests. Fix round in work |
 | W1-E release signing | merged (`d637ddabe`) | both review rounds done; green on GitHub's Mac and Linux at `d73220467`; no parity row open. For W6-C: how to pack the archive is in plan §3.6 |
-| W1-F JS sandbox | `rust/w1-f` | approved; the time limit now holds while a regular expression is compiled (`29654d69c`), 34 patterns of the orchestrator's own stop within 111 ms of 100. Merge when a full CI run on top of W1-B is green, Windows included. Known: no test holds the two guards against using a dead engine |
+| W1-F JS sandbox | merged | done: approved in the second review; the time limit holds while a regular expression is compiled, 34 patterns of the orchestrator's own stop within 111 ms of 100. Full CI green, Windows included (which also proves the corrected git tests). Known: no test holds the two guards against using a dead engine |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local, `faacd1b2b`) | done: two full runs green with the stricter checker at `6b1a83585`; results are in the plan (§3.4, §9). Keep the branch and its worktree until W2-B has taken over its wire tests and faults |
 | U1 size | in W1-D | answered, plan §9 |
@@ -96,6 +96,8 @@ Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, t
   looked for single ones. Corrected in `window/src/git/repo/tests.rs`; `main` was told.
 - **What a program loads:** the `libc` crate makes every Rust program ask for libiconv, and nix's linker takes nix's. `deckhand-os/build.rs` points at macOS's own. Before a merge
   run `scripts/check-rust.sh links` on a Mac under devbox: GitHub's Macs have no nix and can't show it. On Linux only CI's build is fit for others; W6-C packs that one.
+- **Merging lanes:** the parity list conflicts when two lanes close neighbouring rows. Merge it row by row, never by hand (a script beside the orchestrator's briefs does it).
+- **Compile time:** the tests of `deckhand-protocol` took over 5 minutes of CPU and 5 GB on `rust/w1-a-fixes`; its worker looks for the cause. Every later lane builds that crate.
 - **Syncs:** `File::sync_all` on a Mac flushes the whole drive for every program (about 15 ms, and all others wait). One for each operation at most, counted in the tests; loops with
   syncs only on Linux or on a RAM disk.
 - For W3-A: syntax runs on a bounded number of background workers; a text that ran out of time stays plain and isn't read again until it changes.

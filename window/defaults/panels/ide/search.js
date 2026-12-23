@@ -278,6 +278,7 @@ export class Search {
     for (const one of whole ? file.ids : [id]) for (const all of [this.hits, this.able]) all.delete(one);
     file.ids = whole ? [] : file.ids.filter((one) => one !== id);
     file.able = whole ? 0 : file.able - 1;
+    file.count = file.ids.length;
     if (file.ids.length === 0) this.files.delete(rel);
     this.list.remove(id);
     return true;

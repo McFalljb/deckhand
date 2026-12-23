@@ -2160,6 +2160,11 @@ describe("replacing what the search found", () => {
     const asked = looks.length;
     await ends({});
     expect([looks.length, rows(), all()]).toEqual([asked, ["/a.rs", "a.rs:1:1", "a.rs:1:8", "/src/b.rs", "src/b.rs:2:1", "/old.txt", "old.txt:1:1"], "Replace 3 in 2 files"]);
+    // (one of what is left can be taken back in by itself)
+    act("/a.rs", "leave");
+    act("a.rs:1:1", "take");
+    expect(all()).toBe("Replace 2 in 2 files");
+    act("a.rs:1:8", "take");
     act("/src/b.rs", "replace");
     await ends({});
     expect([looks.length, rows(), all()]).toEqual([asked, ["/a.rs", "a.rs:1:1", "a.rs:1:8", "/old.txt", "old.txt:1:1"], "Replace 2 in 1 file"]);

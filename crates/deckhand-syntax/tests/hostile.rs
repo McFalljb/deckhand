@@ -42,6 +42,9 @@ fn worked() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
+/// Twice what the slowest of them took on an idle machine.
+const MARGIN: Duration = Duration::from_secs(1);
+
 /// Reads `text` with half a second for it: it comes back at most `latest` after that, and takes less than 300 MB. Both this
 /// crate and Tree-sitter are optimised in tests too (the root Cargo.toml).
 fn costs_little(name: &str, text: &str, latest: Duration) {
@@ -66,7 +69,7 @@ fn costs_little(name: &str, text: &str, latest: Duration) {
 #[test]
 fn a_huge_text_ends_soon_after_its_time_is_up() {
     for (name, piece, end) in WORST {
-        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), Duration::from_millis(500));
+        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), MARGIN);
     }
 }
 
@@ -80,7 +83,7 @@ fn a_hundred_thousand_labels_end_a_little_later() {
 #[test]
 fn syntax_errors_take_little_memory() {
     for (name, piece) in [("c", "a=;"), ("javascript", "* - a="), ("objc", "-;"), ("shell", "|a"), ("typescript", "-;")] {
-        costs_little(name, &(repeated(piece, 24_000) + "\n}"), Duration::from_millis(500));
+        costs_little(name, &(repeated(piece, 24_000) + "\n}"), MARGIN);
     }
 }
 

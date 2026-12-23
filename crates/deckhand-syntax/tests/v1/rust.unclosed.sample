@@ -1,0 +1,2 @@
+fn f() {
+    const A: u8 = 1;

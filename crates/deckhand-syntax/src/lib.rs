@@ -115,10 +115,13 @@ pub struct Code {
 }
 
 /// How much one [`Syntax::read`] may do.
+///
+/// It comes back a few milliseconds after it is told to stop when the text is ordinary. Texts written to hurt, of up to
+/// 512 KiB and with half a second for them, took up to half a second more on an idle machine, and Go labels nested by
+/// the hundred thousand 1.2 seconds. They took up to 3 KB of memory for each byte, and never 300 MB.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
-    /// The longest text it reads. The memory it takes grows with the text: ordinary code needs little, but a text
-    /// of nothing but brackets took 1.5 KB for each of its bytes.
+    /// The longest text it reads.
     pub bytes: usize,
     pub symbols: usize,
     /// The longest embedded code that is read: a code block or the front matter of a Markdown text. A longer one is plain.
@@ -145,6 +148,7 @@ pub enum Refused {
     NotText,
     /// More things are open at once than in anything written to be read (see `MAX_BRACKETS`).
     TooDeep,
+    /// Reading the same text again would take as long again: wait until it changes.
     OutOfTime,
     Cancelled,
     /// The system has no room for another thread.

@@ -1,0 +1,11 @@
+0..1 Constant f
+2..4 Punctuation ::
+5..9 Keyword proc
+9..11 Punctuation ()
+12..13 Punctuation {
+15..16 Constant A
+17..19 Punctuation ::
+20..21 Number 1
+outline
+1-1 0 fn f
+2-2 0 const A

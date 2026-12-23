@@ -10,6 +10,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use deckhand_find::symbols::{self, Symbol};
 use deckhand_kit::code::edits::{Change, Edit};
+use deckhand_kit::code::settings::indent_of;
 use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
 use deckhand_kit::{Button as KitButton, ControlSize, KitThemeExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -116,7 +117,7 @@ impl CodeEditorView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = languages::language_of(doc.read(cx).sync().path());
         let settings = EditorSettings::of(cx).clone();
-        let soft_wrap = wraps(&settings, &language);
+        let soft_wrap = settings.wraps(&language);
         let (editor, gutter, ruler) = {
             let (numbers, guides) = (settings.line_numbers, settings.indent_guides);
             let editor = cx.new(|cx| EditorState::new(window, cx).language(language.clone()).line_number(numbers).folding(true).indent_guides(guides).soft_wrap(soft_wrap).searchable(false));
@@ -414,10 +415,9 @@ impl CodeEditorView {
     /// How the file indents: as its `.editorconfig` says, else as its text does, else as the settings say.
     fn follow_indent(&mut self, cx: &mut Context<Self>) {
         let rules = self.doc.read(cx).rules().copied().unwrap_or_default();
-        let (said, own) = (self.indent_said, &self.settings);
-        let hard_tabs = rules.hard_tabs.or(said.map(|said| said.hard_tabs)).unwrap_or(own.hard_tabs);
-        // (tabs do not say how wide they are)
-        let tab_size = rules.tab_size.or(said.filter(|said| !said.hard_tabs && !hard_tabs).map(|said| said.tab_size)).unwrap_or(own.tab_size);
+        let hard_tabs = rules.hard_tabs.unwrap_or(self.settings.indent(self.indent_said).hard_tabs);
+        let said = self.indent_said.filter(|said| said.hard_tabs == hard_tabs);
+        let tab_size = rules.tab_size.unwrap_or(self.settings.indent(said).tab_size);
         let set = self.editor.read(cx).indent_tab_size();
         self.indent = TabSize { tab_size, hard_tabs };
         if (set.tab_size, set.hard_tabs) != (tab_size, hard_tabs) {
@@ -428,8 +428,8 @@ impl CodeEditorView {
     /// The user changed how editors are. Wrapping that was turned over here alone stays, unless that is what changed.
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.settings, EditorSettings::of(cx).clone());
-        let (wrap, numbers, guides) = (wraps(&self.settings, &self.language), self.settings.line_numbers, self.settings.indent_guides);
-        if wrap != wraps(&was, &self.language) {
+        let (wrap, numbers, guides) = (self.settings.wraps(&self.language), self.settings.line_numbers, self.settings.indent_guides);
+        if wrap != was.wraps(&self.language) {
             self.set_soft_wrap(wrap, window, cx);
         }
         self.editor.update(cx, |e, cx| {
@@ -467,7 +467,7 @@ impl CodeEditorView {
                 None => self.note = Some(why.clone().into()),
             },
             SyncEvent::Saved => self.note = None,
-            SyncEvent::OpOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
+            SyncEvent::Untidied | SyncEvent::OpOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
         }
         cx.notify();
     }
@@ -1012,27 +1012,6 @@ fn eol_fixes(ops: &[Op], eol: &str) -> Vec<Op> {
         }
     }
     fixes
-}
-
-/// Whether an editor of this language wraps long lines unless it was told otherwise: prose has lines as
-/// long as its paragraphs, and code is broken where its author broke it.
-fn wraps(settings: &EditorSettings, language: &str) -> bool {
-    if language == "markdown" { settings.wrap_markdown } else { settings.wrap_code }
-}
-
-/// How the text is indented: its first indented lines say. None: there are none.
-fn indent_of(text: &str) -> Option<TabSize> {
-    let mut narrowest = usize::MAX;
-    for line in text.lines().take(1000).filter(|l| !l.trim().is_empty()) {
-        if line.starts_with('\t') {
-            return Some(TabSize { tab_size: 4, hard_tabs: true });
-        }
-        let spaces = line.len() - line.trim_start_matches(' ').len();
-        if spaces >= 2 {
-            narrowest = narrowest.min(spaces);
-        }
-    }
-    (narrowest <= 8).then_some(TabSize { tab_size: narrowest, hard_tabs: false })
 }
 
 /// "12" or "12:5".

@@ -2045,6 +2045,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "tempfile",
  "tree-sitter-language",
  "usvg",
 ]

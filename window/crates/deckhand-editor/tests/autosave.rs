@@ -1,5 +1,5 @@
-//! Saves nobody asked for, and what a save does to the text first, in a window without a screen against
-//! a reference core. And the settings, which open editors follow.
+//! Saves nobody asked for, and what the user's save does to the text first, in a window without a screen
+//! against a reference core. And the settings, which open editors follow.
 #![cfg(target_os = "macos")]
 
 mod common;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::desk::Desk;
 use common::{Core, Rng};
 use deckhand_editor::code_editor::CodeEditorView;
-use deckhand_editor::doc_store::{Document, PAUSE, Recoverable};
+use deckhand_editor::doc_store::{Document, PAUSE, RULES_WAIT, Recoverable};
 use deckhand_editor::doc_sync::DocCommand;
 use deckhand_editor::ops::Op;
 use deckhand_editor::settings::{Autosave, EditorSettings, FileRules};
@@ -38,6 +38,10 @@ fn set(desk: &mut Desk, change: impl FnOnce(&mut EditorSettings)) {
 fn page(text: &str, change: impl FnOnce(&mut EditorSettings)) -> Page {
     let mut desk = Desk::new(Core::new(text));
     set(&mut desk, change);
+    page_of(desk)
+}
+
+fn page_of(mut desk: Desk) -> Page {
     let (window, view) = desk.editor(FILE);
     let doc = desk.document(FILE, 1);
     let mut page = Page { desk, window, view, doc };
@@ -45,10 +49,25 @@ fn page(text: &str, change: impl FnOnce(&mut EditorSettings)) -> Page {
     page
 }
 
+fn set_rules(desk: &mut Desk, doc: &Entity<Document>, rules: FileRules) {
+    desk.cx.update(|cx| {
+        doc.update(cx, |d, cx| {
+            let asked = d.ask_rules();
+            d.set_rules(asked, rules, cx);
+        })
+    });
+}
+
 impl Page {
     fn rules(&mut self, rules: FileRules) {
-        self.desk.cx.update(|cx| self.doc.update(cx, |d, cx| d.set_rules(rules, cx)));
+        set_rules(&mut self.desk, &self.doc, rules);
         self.desk.settle();
+    }
+    /// The user is asked whether text may go, or was.
+    fn deciding(&mut self, on: bool) {
+        let store = self.desk.store.clone();
+        self.desk.cx.update(|cx| store.update(cx, |s, cx| s.set_deciding(on, cx)));
+        self.desk.cx.run_until_parked();
     }
     fn types(&mut self, text: &'static str) {
         self.desk.on(self.window, |w, cx| w.input(text, cx));
@@ -75,37 +94,34 @@ impl Page {
 const MOMENT: Duration = Duration::from_millis(600);
 
 #[test]
-fn a_pause_saves_and_undo_goes_back_past_it() {
-    let mut p = page("a  \nb\n", |s| (s.autosave, s.trim_spaces, s.final_newline) = (Autosave::Pause, true, true));
+fn a_pause_saves_the_text_as_it_is() {
+    let mut p = page("a  \nb", |s| (s.autosave, s.trim_spaces, s.final_newline) = (Autosave::Pause, true, true));
     p.types("x ");
     p.after(MOMENT);
     p.types("y ");
     p.after(MOMENT);
-    assert_eq!(p.disk(), "a  \nb\n", "still typing");
+    assert_eq!(p.disk(), "a  \nb", "still typing");
     p.after(MOMENT);
-    assert_eq!(p.disk(), "x y a  \nb\n", "the line that is typed in stays as it is");
+    assert_eq!((p.disk(), p.desk.core.text.as_str()), ("x y a  \nb", "x y a  \nb"), "only saved, whatever a save of the user's does");
     assert!(p.desk.unsaved().is_empty());
     assert_eq!(p.caret(), (1, 5));
-    p.press("cmd-down");
-    p.types("c  ");
-    p.after(PAUSE);
-    assert_eq!((p.disk(), p.desk.core.text.as_str()), ("x y a\nb\nc  \n", "x y a\nb\nc  \n"));
-    assert_eq!(p.caret(), (3, 4));
-    // what the save did goes with what was typed before it; and the undo is saved, but not tidied
-    p.press("cmd-z");
-    p.desk.settle();
-    assert_eq!(p.desk.core.text, "x y a  \nb\n");
-    p.after(PAUSE);
-    assert_eq!(p.disk(), "x y a  \nb\n");
-    p.press("cmd-shift-z");
-    p.desk.settle();
-    assert_eq!(p.desk.core.text, "x y a\nb\nc  \n", "and can be done again");
-    while p.desk.core.text != "a  \nb\n" {
-        let was = p.desk.core.text.clone();
-        p.press("cmd-z");
+    // undo goes back past it, and that is saved too
+    let changes = |p: &mut Page, key| {
+        p.press(key);
         p.desk.settle();
-        assert_ne!(p.desk.core.text, was, "undo stops at a save");
-    }
+        p.after(PAUSE);
+    };
+    changes(&mut p, "cmd-z");
+    assert_eq!((p.disk(), p.desk.core.text.as_str()), ("a  \nb", "a  \nb"));
+    changes(&mut p, "cmd-shift-z");
+    assert_eq!(p.disk(), "x y a  \nb");
+    // the user's own save tidies, as a step of its own
+    p.press("cmd-s");
+    p.desk.settle();
+    assert_eq!(p.caret(), (1, 5));
+    assert_eq!(p.disk(), "x y a\nb\n");
+    changes(&mut p, "cmd-z");
+    assert_eq!(p.disk(), "x y a  \nb");
 }
 
 #[test]
@@ -144,16 +160,30 @@ fn nothing_is_saved_by_itself_where_it_should_not_be() {
     let mut p = page("a  \n", pause);
     p.rules(FileRules { secret: true, ..Default::default() });
     p.rules(FileRules::default());
-    p.press("cmd-down");
-    p.types("x");
-    p.after(PAUSE * 5);
-    assert_eq!(p.disk(), "a  \n");
-    p.press("cmd-s");
-    p.desk.settle();
-    assert_eq!(p.disk(), "a  \nx");
+    let by_hand = |p: &mut Page, saved: &str| {
+        p.press("cmd-down");
+        p.types("x");
+        p.after(PAUSE * 5);
+        assert_eq!(p.disk(), "a  \n");
+        p.press("cmd-s");
+        p.desk.settle();
+        assert_eq!(p.disk(), saved);
+    };
+    by_hand(&mut p, "a  \nx");
+    // so too one that the core alone knows for one, by a name this window never saw
+    let mut core = Core::new("a  \n");
+    core.recovery = "excluded_sensitive";
+    let mut desk = Desk::new(core);
+    set(&mut desk, pause);
+    by_hand(&mut page_of(desk), "a  \nx");
+    // a file with another name, which it would lose, or on another machine: the user's own save, as any
+    let mut p = page("a  \n", pause);
+    p.rules(FileRules { by_hand: true, ..Default::default() });
+    by_hand(&mut p, "a\nx");
 
     // a file whose rules are not known yet
     let mut desk = Desk::new(Core::new("a\n"));
+    desk.rules = None;
     set(&mut desk, pause);
     let (window, _view) = desk.editor(FILE);
     desk.on(window, |w, cx| w.input("x", cx));
@@ -203,17 +233,169 @@ fn a_file_that_changed_on_disk_stops_it_until_the_user_decides() {
     assert_eq!(p.disk(), "xya\n", "the user kept this text");
 }
 
+fn composes(p: &mut Page, text: Option<&'static str>) {
+    let editor = p.desk.cx.update(|cx| p.view.read(cx).editor().clone());
+    p.desk.on(p.window, |window, cx| {
+        editor.update(cx, |e, cx| match text {
+            Some(text) => e.replace_and_mark_text_in_range(None, text, None, window, cx),
+            None => e.replace_text_in_range(None, "日本", window, cx),
+        })
+    });
+}
+
 #[test]
 fn a_composition_is_waited_for() {
-    let mut p = page("a\n", |s| (s.autosave, s.final_newline) = (Autosave::Pause, true));
-    let editor = p.desk.cx.update(|cx| p.view.read(cx).editor().clone());
+    let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
     p.types("x");
-    p.desk.on(p.window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "にほ", None, window, cx)));
+    composes(&mut p, Some("にほ"));
     p.after(PAUSE * 5);
     assert_eq!(p.disk(), "a\n");
-    p.desk.on(p.window, |window, cx| editor.update(cx, |e, cx| e.replace_text_in_range(None, "日本", window, cx)));
+    composes(&mut p, None);
     p.after(PAUSE);
     assert_eq!(p.disk(), "x日本a\n");
+    // one that ends with nothing
+    p.types("y");
+    composes(&mut p, Some("に"));
+    p.after(PAUSE * 2);
+    composes(&mut p, Some(""));
+    p.after(PAUSE);
+    p.after(PAUSE);
+    assert_eq!(p.disk(), "x日本ya\n");
+}
+
+/// The question is asked when the save goes, not when the pause is over: what became true while the core had not
+/// answered counts, and so it does when the save has to go again.
+#[test]
+fn what_speaks_against_it_counts_until_it_is_sent() {
+    type Against = fn(&mut Page);
+    let off: Against = |p| set(&mut p.desk, |s| s.autosave = Autosave::Off);
+    let input: Against = |p| composes(p, Some("に"));
+    let prompt: Against = |p| p.deciding(true);
+    let secret: Against = |p| set_rules(&mut p.desk, &p.doc.clone(), FileRules { secret: true, ..Default::default() });
+    for (i, against) in [off, input, prompt, secret].into_iter().enumerate() {
+        // the pause is over, and the edit is not answered yet
+        let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+        p.types("x");
+        p.desk.wait(PAUSE * 2);
+        assert_eq!(p.saves(), 0);
+        against(&mut p);
+        p.desk.settle();
+        assert_eq!((p.disk(), p.desk.core.text.as_str()), ("a\n", "xa\n"), "{i}");
+        // it is out, and another's edit comes before it
+        let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+        p.types("x");
+        p.desk.settle();
+        p.desk.wait(PAUSE);
+        assert_eq!(p.saves(), 1);
+        p.desk.agent(AGENT, vec![Op::new(0, 0, "theirs ")]);
+        against(&mut p);
+        p.desk.settle();
+        assert_eq!(p.disk(), "a\n", "{i}");
+    }
+    // with nothing against it, it goes as soon as it can
+    let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+    p.types("x");
+    p.desk.wait(PAUSE * 2);
+    p.desk.settle();
+    assert_eq!(p.disk(), "xa\n");
+    p.types("y");
+    p.desk.settle();
+    p.desk.wait(PAUSE);
+    p.desk.agent(AGENT, vec![Op::new(0, 0, "theirs ")]);
+    p.desk.settle();
+    assert_eq!(p.disk(), "theirs xya\n");
+}
+
+#[test]
+fn nothing_is_saved_while_the_user_is_asked_whether_it_may_go() {
+    for kind in [Autosave::Pause, Autosave::Leave] {
+        let mut p = page("a\n", |s| s.autosave = kind);
+        p.types("x");
+        p.desk.settle();
+        // the prompt takes the keyboard
+        p.deciding(true);
+        p.desk.on(p.window, |w, cx| w.blur(cx));
+        p.desk.on(p.window, |_, _| {});
+        p.after(PAUSE * 5);
+        assert_eq!(p.disk(), "a\n", "{kind:?}");
+        // Cancel: it is as before
+        p.deciding(false);
+        p.after(PAUSE);
+        assert_eq!(p.disk(), "xa\n", "{kind:?}");
+        // Discard: the window goes with it
+        let editor = p.desk.cx.update(|cx| p.view.read(cx).editor().clone());
+        p.desk.on(p.window, |w, cx| editor.update(cx, |e, cx| e.focus(w, cx)));
+        p.types("y");
+        p.desk.settle();
+        p.deciding(true);
+        let disk = p.disk().to_owned();
+        drop((p.view, editor));
+        p.desk.cx.update_window(p.window, |_, window, _| window.remove_window()).unwrap();
+        p.desk.settle();
+        p.desk.wait(PAUSE * 2);
+        p.desk.settle();
+        assert_eq!(p.desk.core.disk, Some(disk), "{kind:?}");
+    }
+}
+
+/// What another client typed is not this user's to save, also when they pressed Undo over it.
+#[test]
+fn an_undo_that_changed_nothing_owes_no_save() {
+    let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+    p.desk.agent(AGENT, vec![Op::new(0, 0, "theirs ")]);
+    for key in ["cmd-z", "cmd-shift-z"] {
+        p.press(key);
+        p.after(PAUSE * 2);
+        assert_eq!((p.disk(), p.desk.core.text.as_str()), ("a\n", "theirs a\n"), "{key}");
+    }
+    p.types("x");
+    p.after(PAUSE);
+    assert_ne!(p.disk(), "a\n", "but with this user's");
+}
+
+#[test]
+fn the_users_save_waits_for_the_projects_word_but_not_long() {
+    let open = || {
+        let mut desk = Desk::new(Core::new("a  \n"));
+        desk.rules = None;
+        set(&mut desk, |s| s.trim_spaces = true);
+        let (window, _view) = desk.editor(FILE);
+        let doc = desk.document(FILE, 1);
+        desk.on(window, |w, cx| {
+            w.input("x", cx);
+            w.press("cmd-s", cx);
+        });
+        desk.settle();
+        assert_eq!(desk.core.disk.as_deref(), Some("a  \n"), "not known yet");
+        (desk, doc, window, _view)
+    };
+    let (mut desk, doc, ..) = open();
+    set_rules(&mut desk, &doc, FileRules { final_newline: Some(false), ..Default::default() });
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("xa\n"));
+    let (mut desk, doc, ..) = open();
+    set_rules(&mut desk, &doc, FileRules { trim_spaces: Some(false), ..Default::default() });
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("xa  \n"));
+    let (mut desk, ..) = open();
+    desk.wait(RULES_WAIT);
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("xa  \n"), "it never came: as it is");
+}
+
+#[test]
+fn a_late_answer_takes_no_newer_ones_place() {
+    let mut p = page("a\n", |_| {});
+    let of = |size| FileRules { tab_size: Some(size), ..Default::default() };
+    let now = p.desk.cx.update(|cx| {
+        p.doc.update(cx, |d, cx| {
+            let (first, second) = (d.ask_rules(), d.ask_rules());
+            d.set_rules(second, of(2), cx);
+            d.set_rules(first, of(8), cx);
+            d.rules().unwrap().tab_size
+        })
+    });
+    assert_eq!(now, Some(2));
 }
 
 #[test]
@@ -221,8 +403,12 @@ fn while_a_save_is_out_no_other_waits_behind_it() {
     let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
     for text in ["1", "2", "3", "4"] {
         p.types(text);
-        p.desk.wait(PAUSE * 2); // the core says nothing yet
+        if text == "1" {
+            p.desk.settle();
+        }
+        p.desk.wait(PAUSE * 2); // the core says nothing to the save
     }
+    assert_eq!(p.saves(), 1);
     let mut saves = 0;
     for _ in 0..3 {
         loop {
@@ -237,11 +423,11 @@ fn while_a_save_is_out_no_other_waits_behind_it() {
 }
 
 /// Quick typing, an agent, another program that writes the file, undo and late answers, in any order:
-/// nobody's text is written over, one save is out at a time, and in the end the file has the text.
+/// nobody's text is written over, one save is out at a time, none changes the text, and in the end the file has it.
 #[test]
 fn any_order_of_typing_and_answers_loses_nothing() {
     const PIECES: [&str; 5] = ["a", " ", "\n", "b  \n", "é"];
-    let (mut conflicts, mut saved, mut tidied) = (0, 0, 0);
+    let (mut conflicts, mut saved, mut spaces) = (0, 0, 0);
     for seed in 0..24u64 {
         let mut rng = Rng(seed);
         let kind = if seed % 2 == 0 { Autosave::Pause } else { Autosave::Leave };
@@ -272,6 +458,11 @@ fn any_order_of_typing_and_answers_loses_nothing() {
             assert!(p.saves() <= 1, "seed {seed}: two saves at once");
             let overwrites = p.desk.sent.borrow().iter().any(|(_, c)| matches!(c, DocCommand::DocSave { overwrite_disk, .. } if !overwrite_disk.is_empty()));
             assert!(!overwrites, "seed {seed}");
+            for (_, command) in p.desk.sent.borrow().iter() {
+                if let DocCommand::DocEdit { ops, .. } = command {
+                    assert!(ops.iter().all(|o| !o.ins.is_empty()), "seed {seed}: only what is typed is sent");
+                }
+            }
             if let Some(text) = &foreign {
                 assert_eq!(p.disk(), text, "seed {seed}: another program's text was written over");
             }
@@ -294,11 +485,11 @@ fn any_order_of_typing_and_answers_loses_nothing() {
             None => {
                 assert_eq!(p.disk(), text, "seed {seed}");
                 saved += 1;
-                tidied += usize::from(text.contains("b\n"));
+                spaces += usize::from(text.contains("b  \n"));
             }
         }
     }
-    assert!(conflicts > 2 && saved > 6 && tidied > 2, "{conflicts} {saved} {tidied}");
+    assert!(conflicts > 2 && saved > 6 && spaces > 2, "{conflicts} {saved} {spaces}");
 }
 
 #[test]
@@ -342,7 +533,7 @@ fn markdown_keeps_its_line_breaks_unless_the_project_says_otherwise() {
     let (window, _view) = desk.editor("/p/a.md");
     let doc = desk.document("/p/a.md", 1);
     let save = |desk: &mut Desk, rules: FileRules| {
-        desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_rules(rules, cx)));
+        set_rules(desk, &doc, rules);
         desk.on(window, |w, cx| {
             w.press("cmd-down", cx);
             w.input("c", cx);

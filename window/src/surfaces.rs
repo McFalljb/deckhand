@@ -55,6 +55,7 @@ use crate::host::AtlasFolder;
 use crate::look;
 use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
+use crate::watch::FileWatch;
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut App) {
@@ -709,6 +710,8 @@ struct GitWatch {
 
 /// So long after a change of the index or HEAD they are read: git makes several in a row.
 const GIT_SETTLES: Duration = Duration::from_millis(120);
+const CONFIG: &str = ".editorconfig";
+const CONFIG_SETTLES: Duration = Duration::from_millis(100);
 
 /// What a Changes tab shows: the change that is chosen in it.
 #[derive(Default, PartialEq)]
@@ -934,6 +937,8 @@ pub struct Surfaces {
     /// what git has of the files in the editors
     bases: HashMap<u64, Base>,
     git_watch: Option<GitWatch>,
+    /// Of what the projects say of the open files.
+    config_watch: Option<FileWatch>,
     hunks: HunkWishes,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
@@ -1008,6 +1013,7 @@ impl Surfaces {
             heads: HashMap::new(),
             bases: HashMap::new(),
             git_watch: None,
+            config_watch: None,
             hunks: HunkWishes::default(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
@@ -2119,9 +2125,13 @@ impl Surfaces {
             cx.subscribe(&doc, |this, doc, event, cx| {
                 if let SyncEvent::OpOver { op, end } = event {
                     this.op_over(*op, end, doc.read(cx).sync().rev());
-                    if doc.read(cx).sync().path().ends_with("/.editorconfig") {
+                    if Path::new(doc.read(cx).sync().path()).ends_with(CONFIG) {
                         this.read_rules(cx);
                     }
+                }
+                if *event == SyncEvent::Untidied {
+                    let path = doc.read(cx).sync().path().to_owned();
+                    cx.emit(SurfacesEvent::Toast(format!("{path} was saved as it is. Tidying it would change more lines than one undo can put back")));
                 }
                 if matches!(event, SyncEvent::Failed(_) | SyncEvent::Conflict)
                     && let Some(asked) = this.replied.take()
@@ -2136,28 +2146,54 @@ impl Surfaces {
         doc
     }
 
-    /// What the project says of the files on screen may be another by now.
+    /// What the projects say of the open files may be another by now: also of those that are not on screen,
+    /// which Save all saves too.
     pub fn read_rules(&mut self, cx: &mut Context<Self>) {
-        let shown: Vec<_> = self.visible.iter().filter_map(|id| Some((*id, self.files.get(id)?.doc.as_ref()?.0.clone()))).collect();
-        for (tab_id, doc) in shown {
+        // (one read for a document, however many tabs show it)
+        let open: HashMap<_, _> = self.files.iter().filter_map(|(id, file)| Some((file.doc.as_ref()?.0.entity_id(), (*id, file.doc.as_ref()?.0.clone())))).collect();
+        for (tab_id, doc) in open.into_values() {
             self.read_rules_of(&doc, tab_id, cx);
         }
     }
 
-    /// (another machine's file has none, and so it is never saved by itself)
     fn read_rules_of(&self, doc: &Entity<Document>, tab_id: u64, cx: &mut Context<Self>) {
-        if self.state.tab(tab_id).is_some_and(|tab| tab.machine != 0) {
-            return;
-        }
-        let path = PathBuf::from(doc.read(cx).sync().path());
-        let read = cx.background_spawn(async move { look::rules(&path) });
-        doc.update(cx, |_, cx| {
+        let elsewhere = self.state.tab(tab_id).is_some_and(|tab| tab.machine != 0);
+        doc.update(cx, |doc, cx| {
+            let (asked, path) = (doc.ask_rules(), PathBuf::from(doc.sync().path()));
+            if elsewhere {
+                return doc.set_rules(asked, look::rules_elsewhere(&path), cx);
+            }
+            let read = cx.background_spawn(async move { look::rules(&path) });
             cx.spawn(async move |doc, cx| {
                 let rules = read.await;
-                doc.update(cx, |doc, cx| doc.set_rules(rules, cx)).ok();
+                doc.update(cx, |doc, cx| doc.set_rules(asked, rules, cx)).ok();
             })
             .detach();
         });
+    }
+
+    /// Hears of every `.editorconfig` over an open file, by whatever program it is written.
+    fn watch_configs(&mut self, cx: &mut Context<Self>) {
+        let here = |(id, _): &(&u64, &Mounted)| self.state.tab(**id).is_none_or(|tab| tab.machine == 0);
+        let open = self.files.iter().filter(here).filter(|(_, file)| file.doc.is_some());
+        let folders: BTreeSet<PathBuf> = open.flat_map(|(_, file)| look::config_folders(Path::new(&file.path))).filter(|dir| dir.is_dir()).map(Into::into).collect();
+        if self.config_watch.is_none() && !folders.is_empty() {
+            self.config_watch = Some(FileWatch::new(CONFIG_SETTLES, |path| path.ends_with(CONFIG), Self::read_rules, cx));
+        }
+        if let Some(watch) = &mut self.config_watch {
+            watch.sync(folders.into_iter().collect());
+        }
+    }
+
+    /// The user is asked, or was, whether text may go: [`DocStore::set_deciding`].
+    pub fn set_deciding(&mut self, deciding: bool, cx: &mut Context<Self>) {
+        self.docs.update(cx, |docs, cx| docs.set_deciding(deciding, cx));
+    }
+
+    /// Whether a file has unsaved changes that is at one of these places.
+    pub fn is_unsaved(&self, places: &[PathBuf], cx: &App) -> bool {
+        let is_it = |path: &str| places.iter().any(|place| place == Path::new(path) || place.canonicalize().is_ok_and(|real| Path::new(path).canonicalize().is_ok_and(|path| path == real)));
+        self.docs.read(cx).is_dirty(is_it, cx)
     }
 
     fn insert_file(&mut self, path: &str, tab_id: u64, view: FileView, doc: Option<Entity<Document>>, cx: &mut Context<Self>) {
@@ -2201,6 +2237,7 @@ impl Surfaces {
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
         self.read_base(tab_id, cx);
+        self.watch_configs(cx);
     }
 
     fn on_doc(&mut self, tab_id: u64, event: &SyncEvent, cx: &mut Context<Self>) {
@@ -2769,6 +2806,7 @@ impl Surfaces {
             self.answer(&call.id, &CommandResult::fail("the tab closed"), false);
         }
         let Some(file) = self.files.remove(&tab_id) else { return };
+        self.watch_configs(cx);
         if file.told.is_some() {
             self.link.send(&out::tab_facts(tab_id, None));
         }
@@ -3241,6 +3279,16 @@ pub mod tests {
             self.cx.read_entity(&doc, |d, _| d.sync().text().to_string())
         }
 
+        /// Until the window's own thread for it has heard of what is written.
+        fn until(&mut self, what: &str, ready: impl Fn(&mut Self) -> bool) {
+            let late = Instant::now() + Duration::from_secs(20);
+            while !ready(self) {
+                assert!(Instant::now() < late, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+                self.cx.run_until_parked();
+            }
+        }
+
         fn dirty(&mut self, path: &str) -> bool {
             let doc = self.doc(path);
             self.cx.read_entity(&doc, |d, _| d.sync().dirty())
@@ -3332,6 +3380,34 @@ pub mod tests {
 
     fn opened(doc: u64, text: &str) -> Value {
         json!({"ok": true, "data": {"doc_id": doc, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": text}})
+    }
+
+    /// Written by another program, and for a file that no pane shows too: Save all saves it.
+    #[test]
+    fn what_a_project_says_of_a_file_counts_as_soon_as_it_is_written() {
+        let mut desk = Desk::new();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join("src")).unwrap();
+        let path = project.path().join("src/a.rs").to_str().unwrap().to_owned();
+        std::fs::write(&path, "one\n").unwrap();
+        desk.state(json!([file(7, &path, "file"), shell(8)]));
+        desk.show(7);
+        desk.serve();
+        desk.with(|s, _, cx| s.set_visible(7, false, cx));
+        let width = |desk: &mut Desk| {
+            let doc = desk.doc(&path);
+            desk.cx.read_entity(&doc, |d, _| d.rules().and_then(|rules| rules.tab_size))
+        };
+        let config = project.path().join(CONFIG);
+        for size in [3, 5] {
+            std::fs::write(&config, format!("root = true\n[*]\nindent_size = {size}\n")).unwrap();
+            desk.until("the config is read", |desk| width(desk) == Some(size));
+        }
+        std::fs::remove_file(&config).unwrap();
+        desk.until("it is gone", |desk| width(desk).is_none());
+        // with no file there is nothing to hear of
+        desk.state(json!([shell(8)]));
+        desk.with(|s, _, _| assert_eq!(s.config_watch.as_ref().map(FileWatch::folders), Some(0)));
     }
 
     // A view that goes while its attach is unanswered can't detach a channel it never heard of.

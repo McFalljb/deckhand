@@ -164,6 +164,7 @@ impl Shared {
 
 pub struct FsWatcher {
     watcher: RecommendedWatcher,
+    mode: RecursiveMode,
     roots: BTreeSet<PathBuf>,
     shared: Arc<Shared>,
     batcher: Option<JoinHandle<()>>,
@@ -213,7 +214,13 @@ impl FsWatcher {
                 }
             })
             .map_err(notify::Error::io)?;
-        Ok(FsWatcher { watcher, roots: BTreeSet::new(), shared, batcher: Some(batcher) })
+        Ok(FsWatcher { watcher, mode: RecursiveMode::Recursive, roots: BTreeSet::new(), shared, batcher: Some(batcher) })
+    }
+
+    /// Only what is right in a folder is told, nothing of the folders in it.
+    pub fn flat(mut self) -> Self {
+        self.mode = RecursiveMode::NonRecursive;
+        self
     }
 
     /// The folders watched now.
@@ -236,7 +243,7 @@ impl FsWatcher {
             if self.roots.contains(&p) {
                 continue;
             }
-            match self.watcher.watch(&p, RecursiveMode::Recursive) {
+            match self.watcher.watch(&p, self.mode) {
                 Ok(()) => {
                     self.shared.add(&p.to_string_lossy(), FSE_WATCH_INSTALLED);
                     self.roots.insert(p);

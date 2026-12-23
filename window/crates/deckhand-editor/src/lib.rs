@@ -21,7 +21,6 @@ pub mod settings;
 /// The views' keys. Once, after `deckhand_kit::init` (which has the code editor's).
 pub fn init(cx: &mut gpui_kit::App) {
     languages::init();
-    cx.set_global(settings::EditorSettings::default());
     diff_view::init(cx);
     markdown_view::init(cx);
 }

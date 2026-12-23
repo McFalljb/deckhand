@@ -3238,7 +3238,7 @@ mod link_tests {
             hear(
                 &mut self.cx,
                 &self.view,
-                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
+                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state, "docs": {"docs": [{"id": 3, "path": FILE, "tabs": [7], "rev": 1, "saved_rev": 1, "recovery": "eligible"}]}}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
             );
             self.settle()
         }

@@ -34,7 +34,7 @@ Next: W0-A, after the review of the plan.
 | W0-F Chromium | `chore/chromium-update`, from the tag | in work; its own pull request to `main` |
 | W0-A workspace | `rust/w0-a` | waits for the review of the plan |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local) | final run |
+| U10 crashes mid-message | `rust/spike-u10` (local) | final run done at `d3b9c960c`: 13,293 runs with 28,596 kills, 0 wrong; every planted fault caught. Known limit: a dead holder **and** a store older than what happened repeats work (42 of 330). In its second review, then its text goes into §3.4, §4 and W1-B |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes

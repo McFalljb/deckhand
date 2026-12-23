@@ -8,8 +8,9 @@
 //!   for none the ones the user was in last. It answers `{files: [{path, name, folder, at, recent}]}` once;
 //!   `at` is what matched of the name, in bytes.
 //! - `{type: "symbols", tab}`: what the file in a tab has in it, or without `tab` the one on screen
-//!   ([`Surfaces::follow_symbols`]). It answers `{symbols: [{name, kind, line, column, depth, detail}]}` now
-//!   and at each change, until it is stopped.
+//!   ([`Surfaces::follow_symbols`]). It answers `{symbols: [{name, kind, line, column, depth, detail}], at}` now
+//!   and at each change, and `{at}` when the caret goes to another of them, until it is stopped; `at` is the
+//!   place in `symbols` of the one it is in, or null.
 
 use std::{
     ops::Range,
@@ -85,7 +86,7 @@ impl Look {
                 Err(error) => say(&found, json!({ "error": error.to_string() })),
             },
             Some("symbols") => match surfaces {
-                Some(surfaces) => surfaces.update(cx, |s, _| s.follow_symbols(request["tab"].as_u64().unwrap_or(0), found)),
+                Some(surfaces) => surfaces.update(cx, |s, cx| s.follow_symbols(request["tab"].as_u64().unwrap_or(0), found, cx)),
                 None => say(&found, json!({ "symbols": [] })),
             },
             _ => say(&found, json!({ "error": "there is nothing of that kind to look up" })),

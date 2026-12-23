@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/search.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -142,6 +142,7 @@ function state(kind: string, args: any[]) {
 function rowList(self: any) {
   Object.assign(self, { rows: [], chosen: null });
   self.selected = () => self.chosen;
+  self.select = (id: string | null) => void (self.chosen = self.rows.some((one: any) => one.id === id) ? id : null);
   // (gpui-shell's own limit)
   const taken = (rows: any[]) => {
     if (rows.reduce((sum, one) => sum + Object.keys(one).length, 0) > 1024) throw new RangeError("component delegate objects contain too many keys");
@@ -433,6 +434,74 @@ describe("the explorer", () => {
     expect(titles()).toEqual(["No project is open"]);
     press("ide-add");
     expect(store.getState().ui.new_menu_open).toBe(true);
+  });
+});
+
+describe("the outline", () => {
+  const FILE = [{ id: 41, kind: "editor", title: "lib.rs", set: "ide", session: 7 }, { id: 42, kind: "markdown", title: "a.md", set: "ide", session: 7 }, { id: 70, kind: "pi", title: "pi", session: 7 }];
+  const on = (active_tab: number) => ({ ...VIEWS, tabs: { items: FILE }, desk: { ...VIEWS.desk, active_tab } });
+  const symbol = (name: string, line: number, depth = 0) => ({ name, kind: "fn", line, column: 4, depth });
+  const say = async (said: any) => (looks.at(-1)!.say(said), await settle());
+  const list = () => named("RowList")[0]?.args[0];
+  const open = async (active_tab = 41, ui: any = {}) => {
+    start(Ide, { ide_open: true, ide_tab: "tree", ...ui }, on(active_tab));
+    await settle();
+  };
+
+  test("lists the symbols of the file on screen and marks the one the cursor is in", async () => {
+    await open();
+    expect(looks.map((one) => one.request)).toEqual([{ type: "symbols", tab: 41 }]);
+    expect(list()).toBeUndefined(); // nothing for a file that has none, or not yet
+    await say({ symbols: [symbol("Thing", 3), symbol("new", 9, 1)], at: 1 });
+    expect([list().rows, list().chosen]).toEqual([[{ id: "0", label: "Thing" }, { id: "1", label: "new", depth: 1 }], "1"]);
+    await say({ at: 0 });
+    expect(list().chosen).toBe("0");
+    await say({ at: null });
+    expect(list().chosen).toBeNull();
+    last(named("RowList")[0], "on_open")("1", false, cx);
+    expect(sent.at(-1)).toEqual({ type: "goto", tab_id: 41, line: 9, col: 4 });
+  });
+
+  test("goes with the file on screen: an older one says nothing more, and a row of it goes nowhere", async () => {
+    await open();
+    const first = looks.at(-1)!;
+    await say({ symbols: Array.from({ length: 2000 }, (_, i) => symbol(`f${i}`, i + 1)), at: null });
+    expect(list().rows).toHaveLength(2000);
+    show(on(42));
+    await settle();
+    expect([first.stopped, looks.at(-1)!.request.tab, list().rows.length]).toEqual([true, 42, 2000]);
+    sent.length = 0;
+    last(named("RowList")[0], "on_open")("5", false, cx);
+    expect(sent.filter((one) => one.type === "goto" || one.type === "markdown_scroll")).toEqual([]);
+    await say({ symbols: [symbol("Install", 12)], at: null });
+    last(named("RowList")[0], "on_open")("0", false, cx);
+    expect(sent.at(-1)).toEqual({ type: "markdown_scroll", tab_id: 42, line: 12 });
+    // a terminal has none, and while the drawer shows its changes nothing is followed
+    show(on(70));
+    await settle();
+    expect([list(), looks.at(-1)!.stopped, looks.length]).toEqual([undefined, true, 2]);
+    show(on(41));
+    setUi({ ide_tab: "changes" });
+    await settle();
+    expect(looks).toHaveLength(2);
+    setUi({ ide_tab: "tree" });
+    await settle();
+    expect(looks.at(-1)!.request.tab).toBe(41);
+  });
+
+  test("folds, and stays so", async () => {
+    await open();
+    await say({ symbols: [symbol("a", 1)], at: 0 });
+    press("outline-fold");
+    expect([list(), button("outline-fold").args[1]]).toEqual([undefined, "chevron-right"]);
+    setUi({ ide_open: false });
+    await settle();
+    setUi({ ide_open: true });
+    await settle();
+    await say({ symbols: [symbol("a", 1)], at: 0 });
+    expect(list()).toBeUndefined();
+    press("outline-fold");
+    expect(list().rows).toHaveLength(1);
   });
 });
 
@@ -1147,7 +1216,7 @@ describe("the explorer's files", () => {
       const [, file] = TABS.items;
       const cases: [string, any, any[]][] = [
         ["alone", ide([{ id: 1, active: 41 }], [file]), []],
-        ["with another", ide([{ id: 1, active: 41 }], [file, { ...file, id: 42 }]), [{ type: "split_pane", direction: "right", pane: 1, tab_id: 41 }]],
+        ["with another", ide([{ id: 1, active: 41 }], [file, { ...file, id: 42 }]), [{ type: "split_pane", direction: "right", tab_id: 41 }]],
         ["two panes", ide([{ id: 1, active: 41 }, { id: 2, active: 42 }], [file, { ...file, id: 42, pane: 2 }]), [{ type: "move_tab", tab_id: 41, pane: 2 }]],
         ["it is there", ide([{ id: 1, active: 42 }, { id: 2, active: 41 }], [{ ...file, pane: 2 }, { ...file, id: 42 }]), []],
       ];

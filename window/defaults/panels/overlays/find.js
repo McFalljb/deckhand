@@ -4,9 +4,9 @@
 import { PaletteState } from "deckhand-ui";
 import { look } from "deckhand";
 import { store } from "../../lib/store.js";
-import { checkout } from "../ide/model.js";
+import { checkout, fileTab } from "../ide/model.js";
 import { openFile } from "../ide/open.js";
-import { findPlan, fileTab, foundItems, lineItems, symbolItems } from "./model.js";
+import { findPlan, foundItems, lineItems, symbolItems } from "./model.js";
 
 /** How many files are listed: more letters find the others. */
 const MOST = 50;
@@ -67,7 +67,7 @@ export class Find {
         const plan = findPlan(this.text);
         if (!this.opened || isSymbol(this.text) || plan.text !== text) continue;
         const state = store.getState();
-        this.offer(plan.line > 0 && text === "" ? lineItems(state, plan) : foundItems(state, text, said?.files ?? []));
+        this.offer(plan.line > 0 && text === "" ? lineItems(fileTab(state), plan) : foundItems(state, text, said?.files ?? []));
         return this.state.settle();
       }
     } finally {

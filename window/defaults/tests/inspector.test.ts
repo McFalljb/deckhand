@@ -67,8 +67,6 @@ let answer: any = { ok: true };
 let watchers: { select: any; equal: any; value: any }[] = [];
 let listeners: { select: any; hear: any; value: any }[] = [];
 let spawned: Promise<void>[] = [];
-/** What the window was asked for of its files. */
-let looks: { request: any; stopped: boolean; say: (said: any) => void }[] = [];
 const tell = (what: string, result?: () => any) => (...args: any[]) => (told.push({ what, args }), result?.());
 const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), theme: () => ({ colors: { border: "border" } }) };
 
@@ -82,11 +80,6 @@ const MODULES: Record<string, any> = {
     store: {
       getState: () => views,
       subscribeWithSelector: (select: any, hear: any) => void listeners.push({ select, hear, value: select(views) }),
-    },
-    look: (request: any) => {
-      const own = { request, stopped: false, say: (_: any) => {} };
-      looks.push(own);
-      return { next: () => new Promise((done) => (own.say = done)), stop: () => void ((own.stopped = true), own.say(null)) };
     },
     toast: tell("toast"),
     run: tell("run"),
@@ -228,7 +221,7 @@ describe("the panels' files", () => {
     const sources = PANELS.flatMap((name) => readdirSync(`${ROOT}panels/${name}`).filter((one) => one.endsWith(".js")).map((file) => read(`${ROOT}panels/${name}/${file}`))).join("\n");
     const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("(\w+)"/g)].map((found) => found[1] ?? found[2]));
     expect(types.size).toBeGreaterThan(5);
-    expect([...types].filter((type) => type !== "symbols" /* `look`'s */ && !API.includes(`"${type}": {`))).toEqual([]);
+    expect([...types].filter((type) => !API.includes(`"${type}": {`))).toEqual([]);
     const actions = [...sources.matchAll(/\brun\("(\w+)"\)/g)].map(([, id]) => id);
     expect([...actions, "settings", "atlas_tab_chat"].filter((id) => !API.includes(`| "${id}"`))).toEqual([]);
   });
@@ -483,7 +476,7 @@ describe("the session on screen", () => {
     expect(form().args[1]).toBe("This question is gone");
   });
 
-  test("a document: its name and state, how many are open, its headings, and the project's tools", async () => {
+  test("a document: its name and state, how many are open, and the project's tools", async () => {
     const page = { id: 90, session: 7, kind: "markdown", set: "ide", title: "README.md", dirty: true };
     open(Inspector, {
       desk: { active_tab: 90 },
@@ -491,36 +484,13 @@ describe("the session on screen", () => {
       agents: { items: [{ ...AGENT, panels: [{ id: "todos", rows: [{ id: "1", text: "Mine" }] }] }] },
     });
     change({ tools: { catalog: { items: [{ id: "t", name: "Search", here: { on: true } }, { id: "u", name: "Off", here: { on: false } }] } } });
-    const settle = () => (said(), new Promise((done) => setImmediate(done)));
-    await settle();
-    expect(looks.at(-1)!.request).toEqual({ type: "symbols", tab: 90 });
-    looks.at(-1)!.say({ symbols: [{ name: "Install", kind: "heading", line: 12, column: 1, depth: 0 }, { name: "On a Mac", kind: "heading", line: 20, column: 1, depth: 1 }] });
-    await settle();
-    expect(said()).toEqual(expect.arrayContaining(["README.md", "Modified", "2 open · 1 unsaved", "Outline", "Install", "Project tools", "Search"]));
+    expect(said()).toEqual(expect.arrayContaining(["README.md", "Modified", "2 open · 1 unsaved", "Project tools", "Search"]));
     expect(said()).not.toContain("Off");
     expect(said()).not.toContain("Mine"); // an agent's workers are not a file's
     change({ tabs: { items: [...views.tabs.items, { id: 92, session: 7, kind: "changes", set: "ide", title: "Changes" }] }, desk: { active_tab: 92 } });
     expect(said()).toContain("Mine"); // but its changes are looked at while it works
     change({ desk: { active_tab: 90 } });
-    told = [];
-    pick("On a Mac, line 20");
-    expect(told[0].args).toEqual([{ type: "markdown_scroll", tab_id: 90, line: 20 }]);
     expect(await ran("tools-manage")).toEqual(["show_tools"]);
-    // another file's is another, and a terminal has none
-    change({ desk: { active_tab: 91 } });
-    expect(said()).not.toContain("Install");
-    await settle();
-    expect(looks.map(({ request, stopped }) => [request.tab, stopped]).slice(-2)).toEqual([[90, true], [91, false]]);
-    looks.at(-1)!.say({ symbols: Array.from({ length: 201 }, (_, i) => ({ name: `f${i}`, kind: "fn", line: i + 1, column: 4, depth: 0 })) });
-    await settle();
-    expect([said().includes("f199"), said().includes("f200")]).toEqual([true, false]);
-    told = [];
-    pick("f1, line 2");
-    expect(told[0].args).toEqual([{ type: "goto", tab_id: 91, line: 2, col: 4 }]);
-    expect(await ran("outline-find")).toEqual(["goto_symbol"]);
-    change({ desk: { active_tab: TABS[0].id } });
-    await settle();
-    expect([said().includes("Outline"), looks.at(-1)!.stopped]).toEqual([false, true]);
   });
 
   test("the panes of mods that go beside the work are under it", () => {

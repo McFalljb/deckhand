@@ -10,8 +10,9 @@ import {
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { Checkouts } from "./checkouts.js";
-import { Explorer, fileTab } from "./explorer.js";
-import { TABS, baseName, changeGroups, changeRows, checkout, committed, fileToOpen, findChange, repoRoot, sessionFor, sessionHere, sessionOn, stagedWithAll, statusBadge, uncommitted } from "./model.js";
+import { Explorer } from "./explorer.js";
+import { TABS, baseName, changeGroups, changeRows, checkout, committed, fileTab, fileToOpen, findChange, repoRoot, sessionFor, sessionHere, sessionOn, stagedWithAll, statusBadge, uncommitted } from "./model.js";
+import { Outline } from "./outline.js";
 import { Search } from "./search.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
@@ -51,7 +52,7 @@ export default class Ide extends View {
     this.checkouts = new Checkouts(send);
     this.explorer = new Explorer(cx, { send, root: () => this.at.value.root, repo: () => this.repo(), changed: () => this.said().files, ask: () => void this.ask() });
     // the file in front, while the Explorer follows it, and what the window's own actions ask of it
-    this.front = watch((s) => (s.ui.ide_open === true && s.ui.ide_follow === true ? fileTab(s) : 0));
+    this.front = watch((s) => (s.ui.ide_open === true && s.ui.ide_follow === true ? (fileTab(s)?.id ?? 0) : 0));
     this.wish = watch((s) => JSON.stringify(s.ui.explorer_ask ?? "")); // (its text: `ui` is another object after every change)
     // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
     // while it is closed nothing of it is drawn, so no draw sees that it was.
@@ -96,6 +97,11 @@ export default class Ide extends View {
     this.opening = null;
     this.message = TextAreaState.new("Commit message");
     this.message.on("change", (_, cx) => cx.notify());
+
+    this.outline = new Outline(cx, send);
+    // the file it is of, while it can be seen
+    this.outlined = watch((s) => (s.ui.ide_open === true && !["changes", "search"].includes(String(s.ui.ide_tab)) ? (fileTab(s)?.id ?? 0) : 0));
+    this.folded = watch((s) => s.ui.ide_outline_folded === true);
 
     this.search = new Search(cx, send, () => this.at.value.root);
     // `search_next` and `search_prev`: "3 -1", each press counted. They work while the drawer is closed.
@@ -481,6 +487,8 @@ export default class Ide extends View {
     const called = this.called.value;
     const [front, wish] = [this.front.value, this.wish.value];
     const { seen } = this;
+    const outlined = this.outlined.value;
+    if (outlined !== this.outline.own.tab) this.cx.timer.after(0, () => void this.outline.follow(outlined));
     if (seen?.root === root && seen.tab === tab && seen.called === called && seen.front === front && seen.wish === wish) return;
     const moved = seen !== undefined && seen.root !== root;
     this.seen = { root, tab, called, front, wish };
@@ -530,7 +538,7 @@ export default class Ide extends View {
       )
       .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())
-      .children(root ? [() => this.explorer.render(), () => this.changed(), () => this.search.render()][tab]() : [none])
+      .children(root ? [() => [...this.explorer.render(), ...this.outline.render(this.folded.value)], () => this.changed(), () => this.search.render()][tab]() : [none])
       .children(this.checkouts.render())
       .children(this.explorer.layers());
   }

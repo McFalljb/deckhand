@@ -98,19 +98,20 @@ declare module "deckhand-ui" {
    */
   export const TableState: { (columns: Array<string>, widths: Array<number>, numeric?: Array<string>): TableState; new: (columns: Array<string>, widths: Array<number>, numeric?: Array<string>) => TableState };
   /**
-   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
    */
   export interface RowListState { readonly __gpuiComponentState: unique symbol;
-    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void;
-    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
     selected(): string | null;
+    select(id: string | null): void;
     step(by: number, headings?: boolean): string | null;
     open_selected(aside?: boolean): void;
     fold_all(folded: boolean): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
    */
   export const RowListState: { (label: string): RowListState; new: (label: string) => RowListState };
   /**

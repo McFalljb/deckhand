@@ -280,6 +280,9 @@ export default class KitGallery extends View {
       { id: "a2", label: "deck.open(session)", at: [0, 4], lead: "340" },
       { id: "b", label: "README.md", icon: "file-text", heading: true, count: 1 },
       { id: "b1", label: "A deck for coding agents", at: [2, 6], lead: "3" },
+      { id: "c", label: "Outline", heading: true },
+      { id: "c1", label: "Deck" },
+      { id: "c2", label: "open", depth: 1 },
     ]);
     this.palette = PaletteState.new();
     this.palette.set_items(COMMANDS);

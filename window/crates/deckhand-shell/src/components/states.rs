@@ -507,13 +507,14 @@ fn list_row(one: &ComponentDataValue) -> anyhow::Result<ListRow> {
         detail: optional_string(field(one, "detail"), "a row's detail")?,
         lead: optional_string(field(one, "lead"), "a row's lead")?,
         icon: optional_string(field(one, "icon"), "a row's icon")?.map(|name| icon(&name)),
+        depth: if let ComponentDataValue::Number(depth) = field(one, "depth") { *depth as usize } else { 0 },
         heading: *field(one, "heading") == ComponentDataValue::Boolean(true),
         count: if let ComponentDataValue::Number(count) = field(one, "count") { Some(*count as usize) } else { None },
     })
 }
 
 fn row_list() -> StateDescriptor {
-    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void";
+    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void";
     let rows = |args: &[ComponentDataValue]| list(arg(args, 0), "the rows")?.iter().map(list_row).collect::<anyhow::Result<Vec<_>>>();
     let id = |id: Option<&SharedString>| id.map_or(ComponentDataValue::Null, |id| ComponentDataValue::String(id.to_string()));
     StateDescriptor::new("RowListState", "RowListState", vec![text("label")], |arguments, window, cx| {
@@ -525,7 +526,7 @@ fn row_list() -> StateDescriptor {
         });
         Ok(Box::new(RowListSlot { list, on_open, _subscription: Rc::new(subscription) }))
     })
-    .with_documentation("The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.")
+    .with_documentation("The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.")
     .with_methods(vec![
         StateMethodDescriptor::new::<RowListSlot>("set_rows", ROWS, move |slot, args, _, cx| {
             let rows = rows(args)?;
@@ -538,6 +539,11 @@ fn row_list() -> StateDescriptor {
             NOTHING
         }),
         reads::<RowListSlot>("selected", "(): string | null", move |slot, cx| id(slot.list.read(cx).selected())),
+        StateMethodDescriptor::new::<RowListSlot>("select", "(id: string | null): void", |slot, args, _, cx| {
+            let id = optional_string(arg(args, 0), "a row's id")?;
+            slot.list.update(cx, |list, cx| list.select(id, cx));
+            NOTHING
+        }),
         StateMethodDescriptor::new::<RowListSlot>("step", "(by: number, headings?: boolean): string | null", move |slot, args, _, cx| {
             let ComponentDataValue::Number(by) = arg(args, 0) else { anyhow::bail!("a step is 1 or -1") };
             let headings = *arg(args, 1) == ComponentDataValue::Boolean(true);

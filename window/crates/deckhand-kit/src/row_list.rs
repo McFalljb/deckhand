@@ -20,6 +20,9 @@ use crate::{primitives::Badge, theme::KitThemeExt as _};
 const ROW: f32 = 24.;
 /// The column of a row's `lead`: a line number of five digits.
 const LEAD: f32 = 36.;
+/// How far a level is moved in, and how many are.
+const LEVEL: f32 = 12.;
+const DEEPEST: usize = 6;
 
 #[derive(Clone, Default)]
 pub struct ListRow {
@@ -33,6 +36,8 @@ pub struct ListRow {
     /// Before the label, in the code font: a line number.
     pub lead: Option<SharedString>,
     pub icon: Option<Icon>,
+    /// How many levels it is moved in: what it is a part of is over it.
+    pub depth: usize,
     /// The rows after it, up to the next one, are in it. A click folds them away.
     pub heading: bool,
     /// How many there are of what it stands for.
@@ -225,6 +230,7 @@ impl RowList {
             .h(px(ROW))
             .w_full()
             .px(px(s.sm))
+            .pl(px(s.sm + LEVEL * row.depth.min(DEEPEST) as f32))
             .gap(px(s.xs))
             .text_size(px(t.sm))
             .cursor_pointer()

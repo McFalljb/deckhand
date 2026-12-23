@@ -174,9 +174,8 @@ export function foundItems(state, text, files) {
   return [...files.filter((one) => one.recent).map(row), ...others, ...files.filter((one) => !one.recent).map(row)];
 }
 
-/** For `:120` alone: the line in the file on screen. */
-export function lineItems(state, { line, col }) {
-  const tab = fileTab(state);
+/** For `:120` alone: the line in the file on screen, whose tab this is. */
+export function lineItems(tab, { line, col }) {
   return [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab }];
 }
 
@@ -210,9 +209,6 @@ export function findPlan(typed) {
   const [, text, line, col] = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?:?$/s.exec(typed.trim());
   return { text: text.trim(), line: Number(line ?? 0), col: Number(col ?? 0) };
 }
-
-/** The tab of the file on screen; `undefined`: there is none. @param {any} state */
-export const fileTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab.id === desk.active_tab && (tab.kind === "editor" || tab.kind === "markdown"));
 
 /** What the core's focus, moved by a shortcut or a menu, opens here. */
 export function opensFor(widget, target = "") {

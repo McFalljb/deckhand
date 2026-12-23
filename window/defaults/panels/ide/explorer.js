@@ -5,8 +5,9 @@ import { Button, ContextMenu, EmptyState, FormModal, IconButton, Input, InputSta
 import { copiedFiles, copyFiles, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
 import { pathsToType } from "../../lib/paths.js";
-import { inIde, isAgent, panesOf, sessionOf, splitOf, tabsOf, treeOf } from "../work/model.js";
-import { baseName, fileIcon, folderOf, pathProblem, sessionHere, sessionOn, statusByPath, statusMark, withinDir } from "./model.js";
+import { isAgent, sessionOf } from "../work/model.js";
+import { baseName, fileIcon, fileTab, folderOf, pathProblem, sessionHere, sessionOn, statusByPath, statusMark, withinDir } from "./model.js";
+import { openFile } from "./open.js";
 import { Ops, freeName, placeProblem, placesIn } from "./ops.js";
 import { Tree } from "./tree.js";
 
@@ -25,12 +26,6 @@ const TOGETHER_MAX = 500;
 const KEYS = ["cmd-n", "cmd-backspace", "cmd-enter", "cmd-d", "alt-cmd-c", "shift-alt-cmd-c", "cmd-up", "cmd-down"];
 
 /** @typedef {{ id: string, label: string, icon?: string, shortcut?: string, checked?: boolean, disabled?: boolean, danger?: boolean, separated?: boolean, on: (cx: any) => void }} Item */
-
-/** The tab in front of the session on screen, if it shows a file. */
-export function fileTab(state) {
-  const tab = (state.tabs?.items ?? []).find((one) => one.id === treeOf(state)?.active) ?? (state.tabs?.items ?? []).find((one) => one.id === sessionOf(state)?.active_tab);
-  return tab && ["editor", "markdown"].includes(tab.kind) ? tab.id : 0;
-}
 
 /** The agent of the session on screen, if it can be typed to. */
 function agentHere(state) {
@@ -310,20 +305,7 @@ export class Explorer {
 
   /** In the pane beside, or in a new one. */
   async openSide(path) {
-    const before = store.getState();
-    const from = inIde(before) ? treeOf(before)?.focused : 0;
-    const { ok, created_id } = await this.ide.send({ type: "open_file", path });
-    if (!ok) return;
-    const state = store.getState();
-    const panes = panesOf(treeOf(state), tabsOf(state), true);
-    const at = panes.findIndex((pane) => pane.tabs.some((tab) => tab.id === created_id));
-    // (it was open in another pane already, or there is nothing it could be beside)
-    if (at >= 0 && (panes.length === 1 || panes[at].id === from)) {
-      const next = panes[(at + 1) % panes.length].id;
-      const command = panes.length > 1 ? { type: "move_tab", tab_id: created_id, pane: next } : splitOf(panes[at], true, "right", { id: created_id });
-      if (command) await this.ide.send(command);
-    }
-    this.list.leave();
+    if ((await openFile(this.ide.send, { path }, true)).ok) this.list.leave();
   }
 
   async openAll(paths) {
@@ -365,11 +347,11 @@ export class Explorer {
 
   /** The file in front. The store has no path of it, so the core is asked. */
   async revealActive(quiet = false) {
-    const tab_id = fileTab(store.getState());
+    const tab_id = fileTab(store.getState())?.id;
     if (!tab_id) return;
     if (this.root !== this.ide.root()) await this.refresh();
     const { ok, data } = await this.ide.send({ type: "editor_state", tab_id });
-    if (ok && data?.path && tab_id === fileTab(store.getState())) await this.reveal(data.path, quiet);
+    if (ok && data?.path && tab_id === fileTab(store.getState())?.id) await this.reveal(data.path, quiet);
   }
 
   /** What the window's own actions ask (`ui.explorer_ask`). */

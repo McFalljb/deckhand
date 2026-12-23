@@ -64,7 +64,7 @@ const INIT: &str = r#"
   this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines"); this.code = ui.CodeEditorState.new("markdown", "What to do", "Two\nlines");
   this.pick = ui.SelectState.new(["a", "b"], ["First", "Second"], "a"); this.edit = ui.InlineEditState.new("Title", "deckhand"); this.said = '';
   this.table = ui.TableState.new(["Run", "Took"], [200, 90], ["Took"]); this.table.set_rows([{ id: "1", cells: ["First", { text: "2 s", sort: 2 }] }, { id: "2", cells: ["Second", { text: "11 s", sort: 11 }] }]);
-  this.found = ui.RowListState.new("None"); this.rows = ui.RowListState.new("Found"); this.rows.set_rows([{ id: "f", label: "a.rs", detail: "src", icon: "file", heading: true, count: 1 }]); this.rows.append([{ id: "h", label: "let é = 1", at: [4, 6], lead: "12" }]);
+  this.found = ui.RowListState.new("None"); this.rows = ui.RowListState.new("Found"); this.rows.set_rows([{ id: "f", label: "a.rs", detail: "src", icon: "file", heading: true, count: 1 }]); this.rows.append([{ id: "h", label: "let é = 1", at: [4, 6], lead: "12" }, { id: "d", label: "inside", depth: 2 }]); this.rows.select("h"); this.rows.select(null);
   this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
   this.tree = ui.TreeState.new(); this.tree.set_dragged(["/p/0", "/p/1"]); this.menu = ui.MenuState.new(); this.first = 0; this.end = 10;
   this.find.on("change", (_, cx) => cx.notify());

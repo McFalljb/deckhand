@@ -462,6 +462,8 @@ struct Mounted {
     /// the text they are of
     symbols_of: Rope,
     reading: Option<Task<()>>,
+    /// the symbol the caret is in, as those who follow them were told
+    symbol_at: Option<usize>,
     /// window.tab_facts as this link's core has them
     told: Option<TabFacts>,
     unsaved: Unsaved,
@@ -2103,7 +2105,10 @@ impl Surfaces {
             let mut events = vec![cx.subscribe(&doc, move |this, _, event, cx| this.on_doc(tab_id, event, cx)), cx.observe(&doc, move |this, _, cx| this.doc_changed(tab_id, cx))];
             if let FileView::Markdown(view) = &view {
                 let preview = view.read(cx).preview().clone();
-                let changed = move |this: &mut Self, cx: &mut Context<Self>| this.preview_changed(tab_id, cx);
+                let changed = move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.preview_changed(tab_id, cx);
+                    this.tell_place(tab_id, cx); // its source came on or went
+                };
                 events.extend([cx.observe(view, move |this, _, cx| changed(this, cx)), cx.observe(&preview, move |this, _, cx| changed(this, cx))]); // it scrolled, or has a text
             }
             (doc, events)
@@ -2111,7 +2116,10 @@ impl Surfaces {
         let (outline, unsaved) = (Outline::default(), Unsaved::Unknown);
         if let Some(code) = view.code(cx) {
             cx.subscribe(&code, move |this, _, event, cx| match event {
-                EditorEvent::Moved => this.note_soon(cx),
+                EditorEvent::Moved => {
+                    this.note_soon(cx);
+                    this.tell_place(tab_id, cx);
+                }
                 EditorEvent::Run(action) => cx.emit(SurfacesEvent::Run(action)),
                 EditorEvent::Index { was, now } => this.set_index(tab_id, was.clone(), now.clone(), cx),
             })
@@ -2124,8 +2132,10 @@ impl Surfaces {
                 e.set_travels(self.travel.can_go(true), self.travel.can_go(false), cx);
             });
         }
-        self.files
-            .insert(tab_id, Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: Rope::default(), reading: None, told: None, unsaved });
+        self.files.insert(
+            tab_id,
+            Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: Rope::default(), reading: None, symbol_at: None, told: None, unsaved },
+        );
         self.read_symbols(tab_id, cx);
         self.apply_goto(tab_id, cx);
         self.tell(tab_id, cx);
@@ -2795,28 +2805,57 @@ impl Surfaces {
                 if let Some(code) = file.view.code(cx) {
                     code.update(cx, |e, cx| e.set_symbols(found, cx));
                 }
-                this.tell_symbols(tab_id);
+                this.tell_symbols(tab_id, cx);
                 this.read_symbols(tab_id, cx); // what was typed meanwhile
             });
         }));
     }
 
-    fn tell_symbols(&mut self, tab_id: u64) {
+    /// The place in its symbols of the one the caret is in; none in a page that is only read.
+    fn symbol_at(&self, tab_id: u64, cx: &App) -> Option<usize> {
+        match &self.files.get(&tab_id)?.view {
+            FileView::Editor(view) => view.read(cx).symbol_here(),
+            FileView::Markdown(view) if view.read(cx).mode() == MarkdownMode::Source => view.read(cx).source().read(cx).symbol_here(),
+            _ => None,
+        }
+    }
+
+    fn tell_symbols(&mut self, tab_id: u64, cx: &App) {
+        let at = self.symbol_at(tab_id, cx);
+        let Some(file) = self.files.get_mut(&tab_id) else { return };
+        file.symbol_at = at;
+        let symbols = file.symbols.clone();
+        self.say_symbols(tab_id, || json!({ "symbols": &symbols[..], "at": at }));
+    }
+
+    /// The caret moved: only which symbol it is in is told, and only when that is another.
+    fn tell_place(&mut self, tab_id: u64, cx: &App) {
+        if self.symbols_for.is_empty() {
+            return;
+        }
+        let at = self.symbol_at(tab_id, cx);
+        let Some(file) = self.files.get_mut(&tab_id) else { return };
+        if std::mem::replace(&mut file.symbol_at, at) != at {
+            self.say_symbols(tab_id, || json!({ "at": at }));
+        }
+    }
+
+    fn say_symbols(&mut self, tab_id: u64, said: impl FnOnce() -> Value) {
         self.symbols_for.retain(|(_, to)| !to.is_closed());
-        let Some(file) = self.files.get(&tab_id) else { return };
         let mut to = self.symbols_for.iter().filter(|(tab, _)| *tab == tab_id).peekable();
         if to.peek().is_some() {
-            let said = json!({ "symbols": &file.symbols[..] }).to_string();
+            let said = said().to_string();
             to.for_each(|(_, to)| drop(to.try_send(said.clone())));
         }
     }
 
-    /// Tells `to` what the tab's file has in it, now if that is known and whenever it changes. 0: the tab on screen.
-    pub fn follow_symbols(&mut self, tab_id: u64, to: Finds) {
+    /// Tells `to` what the tab's file has in it, now if that is known and whenever it changes, and which of
+    /// them the caret is in. 0: the tab on screen.
+    pub fn follow_symbols(&mut self, tab_id: u64, to: Finds, cx: &App) {
         let tab_id = if tab_id == 0 { self.active_tab() } else { tab_id };
         self.symbols_for.push((tab_id, to));
         if self.files.get(&tab_id).is_some_and(|f| f.reading.is_none()) {
-            self.tell_symbols(tab_id);
+            self.tell_symbols(tab_id, cx);
         }
     }
 
@@ -4588,7 +4627,7 @@ pub mod tests {
         desk.state(json!([markdown(11, "/p/notes.md"), file(12, "/p/a.txt", "file")]));
         desk.with(|s, window, cx| s.mount_markdown("/p/notes.md", 11, window, cx));
         let (to, told) = async_channel::unbounded();
-        desk.with(|s, _, _| s.follow_symbols(0, to));
+        desk.with(|s, _, cx| s.follow_symbols(0, to, cx));
         let names = |desk: &mut Desk| {
             desk.serve();
             desk.cx.advance_clock(READS);
@@ -4607,6 +4646,24 @@ pub mod tests {
         desk.cx.advance_clock(READS);
         desk.serve();
         assert!(desk.with(|s, _, _| s.symbols_for.is_empty()), "nobody waits any more");
+    }
+
+    #[test]
+    fn the_symbol_the_caret_is_in_is_told_when_it_is_another() {
+        let mut desk = Desk::new();
+        desk.state(json!([file(11, "/p/notes.md", "file")]));
+        let view = desk.with(|s, window, cx| s.mount_editor("/p/notes.md", 11, window, cx));
+        let (to, told) = async_channel::unbounded();
+        desk.with(|s, _, cx| s.follow_symbols(0, to, cx));
+        desk.serve();
+        let said = || std::iter::from_fn(|| told.try_recv().ok()).map(|text| serde_json::from_str::<Value>(&text).unwrap()).collect::<Vec<_>>();
+        assert_eq!(said().last().map(|one| (one["symbols"].as_array().unwrap().len(), one["at"].clone())), Some((2, json!(0))));
+        let mut to_line = |line: usize| {
+            desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(line, 1, cx)));
+            desk.cx.run_until_parked();
+            said()
+        };
+        assert_eq!((to_line(3), to_line(5), to_line(7), to_line(1)), (vec![], vec![json!({ "at": 1 })], vec![], vec![json!({ "at": 0 })]));
     }
 
     #[test]

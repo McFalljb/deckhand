@@ -13,7 +13,11 @@ export async function openFile(send, file, aside = false) {
   if (!aside || !answer.ok) return answer;
   const session = desk.current_session;
   const tab_id = answer.created_id;
+  // (in a session of its own, it is beside nothing)
+  if (store.getState().desk.current_session !== session) return answer;
   const { panes: there = [], focused } = panes?.sessions?.find((one) => one.session === session)?.ide ?? {};
+  const was = (tabs?.items ?? []).find((tab) => tab.id === tab_id);
+  if (there.length > 1 && was?.pane && was.pane !== focused) return answer; // it was open beside
   const at = there.findIndex((one) => one.id === focused);
   const beside = there.length > 1 ? there[at + 1] ?? there[at - 1] : null;
   if (beside) await send({ type: "move_tab", tab_id, pane: beside.id });

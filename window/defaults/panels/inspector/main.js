@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
-import { command, look, run, toast, watch } from "deckhand";
+import { command, run, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
@@ -17,8 +17,6 @@ export default class Inspector extends View {
     this.session = watch(sessionOf, shallow);
     this.agents = watch(agentsOf, shallow);
     this.doc = watch(docOf, shallow);
-    /** What the document in front has in it, and what tells of it while it is there: the window reads it itself. @type {{ tab: number, looking: import("deckhand").Looking | null, symbols: any[] }} */
-    this.outline = { tab: 0, looking: null, symbols: [] };
     this.tools = watch(toolsOf, shallow);
     /** Whether what an agent's rows offer may be done from here, and its questions answered. */
     this.mayAct = watch((s) => s.desk.allowed?.["panel.action"] === true);
@@ -45,23 +43,6 @@ export default class Inspector extends View {
     this.details = OverlayState.new("modal");
     /** The worker or the shell whose details are open, by its key. */
     this.inspected = "";
-  }
-
-  /** Keeps to the document in front. After each draw: a draw asks for nothing. */
-  async follow() {
-    const tab = this.doc.value?.id ?? 0;
-    if (tab === this.outline.tab) return;
-    this.outline.looking?.stop();
-    const own = (this.outline = { tab, looking: null, symbols: [] });
-    if (!tab) return;
-    try {
-      own.looking = look({ type: "symbols", tab });
-    } catch {
-      return; // a copy of this panel in the user's folder may not look into files
-    }
-    for (let said; (said = await own.looking.next()) && this.outline === own; this.cx.notify()) own.symbols = said.symbols;
-    // it ended by itself: the window was not up yet, and the next draw asks again
-    if (this.outline === own) own.tab = 0;
   }
 
   // ---- what its sections share ----
@@ -166,7 +147,6 @@ export default class Inspector extends View {
   }
 
   render(cx) {
-    Promise.resolve().then(() => this.follow());
     return Panel.new()
       .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))

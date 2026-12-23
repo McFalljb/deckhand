@@ -1,5 +1,7 @@
 // What the IDE drawer works out from the core's views before it draws: no elements and no commands.
 
+import { treeOf } from "../work/model.js";
+
 /**
  * `ui.ide_tab` of each tab. The Explorer has another name too, "explorer": with that one the overlays turn
  * the core's Files tab on, which shows the project's files in the place of the session on screen.
@@ -20,6 +22,12 @@ const NOWHERE = Object.freeze({ root: "", name: "", branch: "" });
 
 /** The session on screen, Atlas's too; 0: none. @param {any} state */
 export const sessionOn = ({ desk, sessions }) => (desk?.home_open ? sessions?.home : desk?.current_session) ?? 0;
+
+/** The tab of the file on screen; `undefined`: there is none. @param {any} state */
+export function fileTab(state) {
+  const active = treeOf(state)?.active || state.desk.active_tab;
+  return (state.tabs?.items ?? []).find((tab) => tab.id === active && (tab.kind === "editor" || tab.kind === "markdown"));
+}
 
 /** Whether a session of this Mac's is on screen: the core puts a tab in no other. @param {any} state */
 export const sessionHere = (state) => sessionOn(state) !== 0 && !(state.sessions?.open ?? []).find((one) => one.id === sessionOn(state))?.machine;

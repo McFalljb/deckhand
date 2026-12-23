@@ -269,6 +269,12 @@ impl CodeEditorView {
         cx.notify();
     }
 
+    /// The place in the file's symbols of the innermost one the caret is in.
+    pub fn symbol_here(&self) -> Option<usize> {
+        let inner = *symbols::around(&self.symbols, self.at.0.0).last()?;
+        self.symbols.iter().position(|one| std::ptr::eq(one, inner))
+    }
+
     pub fn set_travels(&mut self, back: bool, forward: bool, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.travels, (back, forward)) != (back, forward) {
             cx.notify();

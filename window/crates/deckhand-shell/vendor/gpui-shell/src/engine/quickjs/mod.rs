@@ -10139,6 +10139,12 @@ fn context_object<'js>(ctx: &Ctx<'js>, binding: ContextBinding) -> JsResult<Obje
         let member: Value = members.get(name.clone())?;
         object.set(name, member)?;
     }
+    // DECKHAND: an async `cx` goes on meaning the view it was given to. What a draw left for later may
+    // run in another view's turn, or in nobody's. (That of one call is refused outside its view's turn.)
+    let own = match binding {
+        ContextBinding::Ambient => scope::current_view().map(|view| view.downgrade()),
+        ContextBinding::Call(_) => None,
+    };
     object.set(
         "notify",
         Func::from(
@@ -10181,10 +10187,10 @@ fn context_object<'js>(ctx: &Ctx<'js>, binding: ContextBinding) -> JsResult<Obje
                         Some(token)
                     }
                 };
-                let notify_ctx = ctx.clone();
+                let (notify_ctx, own) = (ctx.clone(), &own); // DECKHAND: `own`
                 binding.with_app(&ctx, move |app| -> JsResult<()> {
                     let view = match target {
-                        None => current,
+                        None => own.as_ref().map_or(current, |own| own.upgrade()), // DECKHAND: `own`, unless it is gone
                         Some(token) => {
                             let current = current.as_ref().ok_or_else(|| {
                                 js_error::type_error(

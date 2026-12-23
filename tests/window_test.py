@@ -102,6 +102,8 @@ class Window(unittest.TestCase):
             self.assertTrue((top / folder / "Cargo.toml").is_file(), folder)
             said = self.lanes(f"{folder}/src/a")
             self.assertEqual((said["window"], said["crates"]), ("true", "true"), f"the window is built with {folder}: ci-lanes.sh")
+            # what is not ours is compiled once for all checkouts, by the contents of its folder
+            self.assertEqual(folder.startswith("vendor/"), folder in window.window_cargo.FOLDERS, f"{folder}: window_cargo.FOLDERS")
         # CI makes some of it look old, so that its cache is used: then the cache's key must have it
         setup = (top / ".github/actions/setup/action.yml").read_text()
         key = re.search(r"key: window-.*", setup)[0]

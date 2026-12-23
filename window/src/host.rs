@@ -195,6 +195,16 @@ impl HostApi for Host {
             return match command["type"].as_str() {
                 Some("rename_path") => self.rename(id, request.origin(), command, false, cx),
                 Some(SAVE_AND_RENAME) => self.rename(id, request.origin(), command, true, cx),
+                Some("quit" | "update_install") => {
+                    let app = self.app.borrow().clone();
+                    cx.defer(move |cx| {
+                        let _ = app.update(cx, |app, cx| match app.asks_first(&request.origin(), &command, cx) {
+                            // (as when the core asks: whatever comes of it is the user's)
+                            true => app.shell().read(cx).reply(id, &json!({ "ok": false, "error": "needs_confirmation", "needs_confirmation": {} }).to_string()),
+                            false => app.host().forward(id, request.origin(), &command, cx),
+                        });
+                    })
+                }
                 _ => self.forward(id, request.origin(), &command, cx),
             };
         };

@@ -544,11 +544,13 @@ buttons: **Close Window** (or press ⌘Q again) closes it, and the bar doesn't c
 **Stop All Sessions and Quit…** is the menu item
 below; **Cancel** keeps the window. If Deckhand's background core has stopped, the window just
 closes. Open Deckhand again and everything is as you left it, a turn that went on meanwhile
-included. Unsaved files keep the window open until you save or close them.
+included. With unsaved files, or a job you are writing that is not saved, Deckhand asks before it
+closes.
 
 **Quit Deckhand and Stop All Sessions…** (the Deckhand menu) stops everything: the window,
 Deckhand Core, the holder, every tab's program and every [service](#services). It asks first while
-something runs, and names the services that will stop. The next
+something runs, and names the services that will stop. A job you are writing is asked about before
+that. The next
 start restores your sessions as after any quit: pi and Claude resume their conversations, shells
 start fresh.
 
@@ -5232,7 +5234,7 @@ available":
   reload. Reopen apps from **+ → App tab…** or use **Restart** on a retained tab.
   A job run gets up to two minutes to finish, then stops ("stopped
   (update)"). Deckhand asks first only when something would stop (an app tab, a job, unsaved
-  files). Kept Claude tabs keep the plugin they started with until you restart them; the plugin
+  files) or a job you are writing is not saved. Kept Claude tabs keep the plugin they started with until you restart them; the plugin
   bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). Kept pi tabs
   and Atlas switch to the new Deckhand's pi integration with a reload, keeping their conversation:
   when it changed, the reload bar says "Deckhand updated — Reload 2 idle tabs" (nothing shows when

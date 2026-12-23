@@ -23,7 +23,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 1 has started; of Wave 0, W0-D's last fixes and U10 are open.** The plan is corrected against the tag and reviewed; its 25 findings are answered in the plan (§3.2, §3.16, §4, §7).
+**Wave 1 has started; of Wave 0, only U10 is open.** The plan is corrected against the tag and reviewed; its 25 findings are answered in the plan (§3.2, §3.16, §4, §7).
 In work: W0-A, the fix rounds of W0-B and W0-D, U10's second review, W0-F. The user's Atlas has had the first message.
 Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1-D, W1-E and W1-F; W1-B follows when U10 is in the plan.
 
@@ -33,7 +33,7 @@ Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1
 | Plan facts at the tag | merged | done: 27 numbered cites left, all read; every v1 store has a line in §4.2 or §4.3 |
 | W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,341 items, 9,815 rows and 1,120 groups, 10,806 open; the 129 closed ones are `legacy`, by review alone. No unplanned loss. Fix round done; of 150 inherited answers drawn again 4 were wrong, and everything of their kind was corrected. Each lane's parity reviewer still reads its own rows |
 | W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
-| W0-D fixtures | `rust/w0-d` | first round merged. Second review: approve with eight fixes, the last ones, in work. 182 broken variants, 181 judged by v1 itself; corpus of 260 commands. Used first by W5-A and W5-D, so Wave 1 doesn't wait for it |
+| W0-D fixtures | merged (`b37de8448`) | two review rounds, all findings fixed. `tests/import-v1`: 184 variants, 183 judged by v1 itself, 0 wrong on macOS and Linux. `tests/readonly-corpus`: 260 commands, 0 wrong on macOS |
 | W0-F Chromium | `chore/chromium-update`, from the tag | built at `308e20396`: Chromium 156.0.8078.149. Smoke scene and guards pass; the other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B). Reviewed (approve with fixes, all made). **Pull request #713 to `main`, which waits for the user.** CI is green at `6598e05f3`; merged into this branch |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
 | W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |

@@ -61,7 +61,7 @@ Scenes run the app as it ships, the window and a separate core (`deckhand-core-s
 - `holder-rev`: the holder's code changed only with a `HOLDER_REV` bump;
 - `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
 - `window-defaults`: the window's shipped panels (`bun test`, `tsc`), `scripts/check-ui-kit.mjs`, `scripts/check-native-kit.mjs` (the same for the native screens), and the text checks over the window's sources: every action, menu item, key and command documented (`check-docs-coverage.py`), none lost (`check-ui-parity.py`), the core's terminal colours the themes' (`theme-sync.py --check`), environment reads;
-- `window`: `cargo test` of `window/`'s crates on macOS, without CEF (`scenes build` compiles the browser). Ubuntu and Windows, where Deckhand ships no window, build and test them nightly and in manual runs only;
+- `window`: `cargo test` of `window/`'s crates on macOS, in two jobs, without CEF (`scenes build` compiles the browser). Ubuntu and Windows, where Deckhand ships no window, build and test them nightly and in manual runs only;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
 - `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
 - `formal`: lockfile-pinned Z3 SMT proofs and Quint protocol specs (`cd tests/formal && npm ci && npm test` on Ubuntu, Node 22.18) when `tests/formal/**` or modeled core/holder subsystems change;

@@ -141,8 +141,11 @@ const SHORTCUT = new RegExp(
 const COLOR = /(?<![\w.]|\bfn\s+)(?:(?:rgb|hsl)a?|black|white|red|green|blue|yellow|opaque_grey)\s*(?=\()/g;
 /** `Hsla { … }`, where it is a value and not the type before a body. */
 const COLOR_FIELDS = /(?<![\w.]|->\s*(?:\w+::)*|\b(?:for|impl|struct)\s+(?:\w+::)*)(?:Hsla|Rgba)\s*(?=\{)/g;
-/** `0x1a2b3c` or `0x1a2b_3cff`, given to something. */
-const HEX_NUMBER = /(?<=[(,[:=]\s*)0x(?:[\da-f]_?){6}(?:(?:[\da-f]_?){2})?(?:u32)?(?!\w)/gi;
+/**
+ * `0x1a2b3c` or `0x1a2b_3cff`, given to something. What is before it is looked at once there is a `0x`:
+ * from every place, over long runs of blanks, it took Node 22 minutes.
+ */
+const HEX_NUMBER = /0x(?<=[(,[:=]\s*0x)(?:[\da-f]_?){6}(?:(?:[\da-f]_?){2})?(?:u32)?(?!\w)/gi;
 const HEX_TEXT = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])/gi;
 
 /**

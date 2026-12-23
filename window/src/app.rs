@@ -3373,6 +3373,14 @@ mod link_tests {
         fn blur(&mut self) {
             self.cx.update_window(self.handle, |_, window, cx| window.blur(cx)).unwrap();
         }
+
+        /// The system's text for the tab's terminal, as a key or an input method makes it.
+        fn type_in(&mut self, tab: u64, text: &str) {
+            self.settle();
+            let terminal = self.cx.read_entity(&self.surfaces, |s, _| s.terminal(tab).unwrap().clone());
+            self.cx.update_window(self.handle, |_, window, cx| terminal.update(cx, |t, cx| gpui_kit::EntityInputHandler::replace_text_in_range(t, None, text, window, cx))).unwrap();
+            self.settle();
+        }
     }
 
     const FILE: &str = "/p/a.txt";
@@ -3903,6 +3911,22 @@ mod link_tests {
         desk.views(views);
         front(&mut desk, false);
         assert_eq!(front(&mut desk, true), [unread(8)]);
+    }
+
+    #[test]
+    fn the_core_hears_that_the_user_types_to_an_agent() {
+        let mut desk = Desk::new(json!([[7, "claude_tab", {}], [8, "shell_tab", {}]]));
+        desk.internal();
+        desk.type_in(7, "a");
+        assert_eq!(desk.internal(), [json!({"claude_typed": {"tab_id": 7}})]);
+        // it knows by now
+        let row = json!({"id": 7, "machine": 0, "cwd": "/w", "pane": 1, "kind": {"claude_tab": {}}, "live": {"claude_typed": true}});
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "version": 2, "sections": {"tabs:1": [row]}}).to_string()]);
+        desk.type_in(7, "b");
+        assert!(desk.internal().is_empty());
+        desk.tabs(json!([[8, "shell_tab", {}]]));
+        desk.type_in(8, "a");
+        assert!(desk.internal().is_empty(), "a shell is no agent");
     }
 
     #[test]

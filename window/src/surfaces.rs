@@ -329,6 +329,8 @@ struct KindRow {
 #[serde(default)]
 struct LiveRow {
     app_connected: bool,
+    /// the core knows that the user typed since the last message
+    claude_typed: bool,
     pid: i64,
     held_term: u64,
 }
@@ -2130,6 +2132,7 @@ impl Surfaces {
         let terminal = cx.new(|cx| TerminalView::new(tab_id, options, move |out| link.send_frame(&out), window, cx).expect("memory for a terminal"));
         cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| match event {
             TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(tab_id, link, *in_tab, cx),
+            TerminalEvent::Typed => this.typed(tab_id),
             TerminalEvent::LinkMenu { link, position } => this.show_link_menu(tab_id, link, *position, window, cx),
             _ => {}
         })
@@ -2139,6 +2142,15 @@ impl Surfaces {
         }
         self.terminals.insert(tab_id, terminal.clone());
         terminal
+    }
+
+    /// The core sends an agent nothing, and starts it anew for nothing, while the user's own words are in its
+    /// prompt (`claude_note_typed`, src/core/claude.odin).
+    fn typed(&self, tab_id: u64) {
+        let agent = |t: &&TabRow| t.machine == 0 && !t.live.claude_typed && matches!(t.kind().0, "agent_tab" | "claude_tab" | "agy_tab" | "copilot_tab");
+        if self.state.tab(tab_id).filter(agent).is_some() {
+            self.link.send(&out::window_command("", &WindowCommand::ClaudeTyped { tab_id }, true));
+        }
     }
 
     fn open_terminal_link(&mut self, tab_id: u64, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {

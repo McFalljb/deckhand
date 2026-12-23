@@ -80,6 +80,8 @@ pub enum TerminalEvent {
     LinkMenu { link: LinkTarget, position: Point<Pixels> },
     /// The search's matches or its current one changed ([`TerminalView::search`]).
     SearchChanged,
+    /// The user typed or pasted something that is no Enter or Escape: there may be text in the prompt.
+    Typed,
     /// The stream attached, or the terminal went ([`TerminalView::state`]).
     StateChanged(StreamState),
 }
@@ -426,6 +428,7 @@ impl TerminalView {
             out.push(b'\r');
         }
         self.input(&out, cx);
+        cx.emit(TerminalEvent::Typed);
     }
 
     /// Pastes the clipboard's text. False: it has none.
@@ -494,6 +497,9 @@ impl TerminalView {
                     return; // the window's
                 }
                 self.input(&out, cx);
+                if !matches!(k.key.as_str(), "enter" | "escape") {
+                    cx.emit(TerminalEvent::Typed);
+                }
                 true
             }
         };
@@ -1480,6 +1486,7 @@ impl EntityInputHandler for TerminalView {
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.preedit = None;
         self.input(text.as_bytes(), cx);
+        cx.emit(TerminalEvent::Typed);
         cx.notify();
     }
 

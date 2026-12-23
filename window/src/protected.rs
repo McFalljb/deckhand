@@ -270,6 +270,8 @@ pub struct QuitNotice {
     pub job_draft: bool,
     /// The background core and its sessions run on after the window closes.
     pub sessions_run_on: bool,
+    /// The command that waits for the answer, which ends the core too. None: only the window closes.
+    pub then: Option<Value>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1504,7 +1506,7 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
         Prompt::ModPrompt(_) => column, // the question is the title
         Prompt::Quit(q) => column
             .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line_path(f)))))
-            .when(q.job_draft, |el| el.child("The job you are editing is not saved. Closing now loses it."))
+            .when(q.job_draft, |el| el.child("The job you are writing is not saved. Closing now loses it."))
             .when(q.sessions_run_on, |el| el.child("Your sessions keep running: Deckhand's background core keeps your sessions and jobs going after the window closes.")),
     }
 }

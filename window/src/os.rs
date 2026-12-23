@@ -47,6 +47,65 @@ fn bundle_version(bundle: &NSBundle) -> String {
     version.filter(|v| version_parse(v).is_some()).unwrap_or_default() // (scripts/bundle-app.sh's "0.1" is none)
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    static ON_QUIT_EVENT: std::cell::OnceCell<Box<dyn Fn()>> = const { std::cell::OnceCell::new() };
+}
+
+/// Has `ask` run when the Dock, a script or another app asks this one to quit, and the app stay: whoever
+/// asks ends it then. macOS would end it at once, with what is not saved. A logout, a restart and a
+/// shutdown are not held, nor is the app's own end. (GPUI's delegate has no such method: it gets one.)
+#[cfg(target_os = "macos")]
+pub fn on_quit_event(ask: impl Fn() + 'static) {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    let _ = ON_QUIT_EVENT.with(|on| on.set(Box::new(ask)));
+    // SAFETY: both have these methods and answer an object or nil, on the main thread, where GPUI runs.
+    let delegate: Option<&AnyObject> = unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![app, delegate]
+    };
+    if !delegate.is_some_and(|delegate| hold_quit_events(delegate.class())) {
+        eprintln!("Deckhand: a quit from the Dock will not ask about unsaved work");
+    }
+}
+
+/// Gives a delegate's class `applicationShouldTerminate:`. False: it has one of its own.
+#[cfg(target_os = "macos")]
+fn hold_quit_events(class: &objc2::runtime::AnyClass) -> bool {
+    use objc2::{
+        ffi, msg_send,
+        runtime::{AnyObject, Imp, Sel},
+        sel,
+    };
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        const CANCEL: usize = 0;
+        const NOW: usize = 1;
+        // SAFETY: the manager is always there; the event it gives, or nil, is only looked at here.
+        let event: Option<&AnyObject> = unsafe {
+            let manager: *mut AnyObject = msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager];
+            msg_send![manager, currentAppleEvent]
+        };
+        let held = event.is_some_and(is_plain_quit) && ON_QUIT_EVENT.with(|on| on.get().map(|ask| ask()).is_some());
+        if held { CANCEL } else { NOW }
+    }
+    type ShouldTerminate = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize;
+    // SAFETY: the function is what the types say: NSUInteger (id, SEL, id). A method is only added.
+    unsafe { ffi::class_addMethod(std::ptr::from_ref(class).cast_mut(), sel!(applicationShouldTerminate:), std::mem::transmute::<ShouldTerminate, Imp>(should_terminate), c"Q@:@".as_ptr()) }.as_bool()
+}
+
+/// Whether an Apple event asks to quit, and gives no reason: a logout, a restart and a shutdown do.
+#[cfg(target_os = "macos")]
+fn is_plain_quit(event: &objc2::runtime::AnyObject) -> bool {
+    use objc2::{msg_send, runtime::AnyObject};
+    let code = |code: &[u8; 4]| u32::from_be_bytes(*code);
+    // SAFETY: an NSAppleEventDescriptor has these, with these types.
+    unsafe {
+        let (class, id): (u32, u32) = (msg_send![event, eventClass], msg_send![event, eventID]);
+        let why: *mut AnyObject = msg_send![event, attributeDescriptorForKeyword: code(b"why?")];
+        (class, id) == (code(b"aevt"), code(b"quit")) && why.is_null()
+    }
+}
+
 /// About Deckhand.
 pub fn about(version: &str) -> String {
     if version.is_empty() { "Deckhand (development build)".into() } else { format!("Deckhand {version}") }
@@ -459,5 +518,34 @@ mod tests {
         }
         assert_eq!(app_version(), "", "a test is no release");
         assert_eq!([about("1.2.3"), about("")], ["Deckhand 1.2.3", "Deckhand (development build)"]);
+    }
+
+    /// A quit event as the Dock and scripts send it is held, one with a reason (a logout) or another event is
+    /// not; and AppKit finds the answer in a delegate that had none. (Without an event it is the app's own end.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_plain_quit_from_outside_waits() {
+        use objc2::{class, msg_send, runtime::AnyObject, runtime::ClassBuilder};
+        let code = |code: &[u8; 4]| u32::from_be_bytes(*code);
+        let event = |id: &[u8; 4], why: bool| unsafe {
+            let nothing = std::ptr::null_mut::<AnyObject>();
+            let event: *mut AnyObject =
+                msg_send![class!(NSAppleEventDescriptor), appleEventWithEventClass: code(b"aevt"), eventID: code(id), targetDescriptor: nothing, returnID: -1i16, transactionID: 0i32];
+            if why {
+                let reason: *mut AnyObject = msg_send![class!(NSAppleEventDescriptor), descriptorWithEnumCode: code(b"logo")];
+                let _: () = msg_send![event, setAttributeDescriptor: reason, forKeyword: code(b"why?")];
+            }
+            is_plain_quit(&*event)
+        };
+        assert_eq!([event(b"quit", false), event(b"quit", true), event(b"oapp", false)], [true, false, false]);
+
+        let class = ClassBuilder::new(c"DeckhandTestDelegate", class!(NSObject)).unwrap().register();
+        assert!(hold_quit_events(class));
+        assert!(!hold_quit_events(class), "one that has its own keeps it");
+        let now: usize = unsafe {
+            let delegate: *mut AnyObject = msg_send![class, new];
+            msg_send![delegate, applicationShouldTerminate: std::ptr::null_mut::<AnyObject>()]
+        };
+        assert_eq!(now, 1);
     }
 }

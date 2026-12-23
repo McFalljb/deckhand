@@ -38,6 +38,9 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 pub const REVIEW_MOD: &str = "review_mod";
 /// The other command that only the user's own press may send: it runs what installs an agent.
 const HARNESS_INSTALL: &str = "harness_install";
+/// `command({type: "save_and_rename", from, to})`: a `rename_path` for which the window first saves what has
+/// unsaved text there. The answer to one it refused for that.
+pub const SAVE_AND_RENAME: &str = "save_and_rename";
 /// Actions of the window's that write to the user's files by themselves.
 const BY_HAND: [&str; 1] = ["undo_replace"];
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
@@ -353,8 +356,8 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.async_function("command", move |args| {
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
-        // the window's own, not the core's: it puts a prompt over everything
-        if let Some(kind) = [REVIEW_MOD, HARNESS_INSTALL].into_iter().find(|kind| command["type"] == *kind) {
+        // what installs an agent, and the window's own: one puts a prompt over everything, the other writes files
+        if let Some(kind) = [REVIEW_MOD, SAVE_AND_RENAME, HARNESS_INSTALL].into_iter().find(|kind| command["type"] == *kind) {
             by_hand(kind)?;
         }
         to.send(request)

@@ -62,9 +62,11 @@ export class Ops {
   /**
    * @param {(request: any) => Promise<any>} send says why when the core refuses
    * @param {() => void} changed when something starts or ends
+   * @param {(files: string[], renames: boolean, go: () => Promise<any>) => Promise<any>} saves asks whether these may be saved, to be renamed or moved, and is what `go` is then, if they may
    */
-  constructor(send, changed) {
+  constructor(send, changed, saves) {
     this.send = send;
+    this.saves = saves;
     this.changed = changed;
     /** What can be undone and done again, in each checkout. @type {Map<string, { undo: Done[], redo: Done[] }>} */
     this.history = new Map();
@@ -138,7 +140,9 @@ export class Ops {
   async moveEach(moves) {
     const items = [];
     for (const { from, to } of moves) {
-      if (!(await this.send({ type: "rename_path", from, to })).ok) break;
+      let done = await this.send({ type: "rename_path", from, to });
+      if (done.unsaved) done = await this.saves(done.unsaved, folderOf(from) === folderOf(to), () => this.send({ type: "save_and_rename", from, to }));
+      if (!done?.ok) break;
       items.push(await this.stamped({ path: to, from }));
     }
     return items;
@@ -170,6 +174,19 @@ export class Ops {
       return gone;
     });
     return (items ?? []).length > 0;
+  }
+
+  /** What was trashed last to make room is back at `paths`, where nothing came after all. @param {string} root @param {string[]} paths */
+  async putBack(root, paths) {
+    const { undo } = this.of(root);
+    const at = undo.findLastIndex((one) => one.kind === "gone");
+    const room = undo[at]?.items.filter((one) => paths.includes(one.path)) ?? [];
+    if (room.length === 0) return;
+    await this.alone(paths, async () => {
+      const { left } = await this.turn({ kind: "gone", items: room });
+      const items = undo[at].items.filter((one) => !room.includes(one) || left.includes(one));
+      undo.splice(at, 1, ...(items.length > 0 ? [{ ...undo[at], items }] : []));
+    });
   }
 
   async trashAll(paths) {

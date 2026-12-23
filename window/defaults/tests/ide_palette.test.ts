@@ -29,7 +29,11 @@ const SINCE: Record<string, string[]> = {
   new_claude_session: ["harness"],
 };
 
+/** The window's own (provider.rs), which are no commands of the core's. */
+const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"] };
+
 function assertCommand({ type, ...args }: any) {
+  if (OWN[type]) return expect(Object.keys(args)).toEqual(OWN[type]);
   const known = COMMANDS.get(type);
   if (!known && !SINCE[type]) throw new Error(`the core has no command ${type}`);
   const fields = [...(known ?? []).map((one) => one.name), ...(SINCE[type] ?? [])];
@@ -425,7 +429,7 @@ describe("the panels' files", () => {
     const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
     const looked = ["search", "files", "symbols", "git_state", "git_branches", "git_name", "git_log", "git_commit"]; // `look`'s, which are no commands
-    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !looked.includes(type))).toEqual([]);
+    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !OWN[type] && !looked.includes(type))).toEqual([]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
       expect([type, fields.filter((field) => !new RegExp(`[\`"]${field}[\`"]`).test(said))]).toEqual([type, []]);
@@ -1207,6 +1211,17 @@ describe("a press is about the checkout it was made in", () => {
     expect(await said("fetch", { upstream: null, behind: 0 }, { upstream: null, behind: 0 })).toBe("Fetched origin");
     expect(await said("push", {}, { target: "origin/main" }, { to: "fork/review" })).toBe("Pushed to fork/review");
   });
+
+  test("what cannot be read once it is done is not said to be as before, and is asked for again", async () => {
+    for (const [does, says] of [["fetch", "Fetched"], ["pull", "Pulled"], ["push", "Pushed"]]) {
+      await open();
+      view.branch.start(view.branch.state, { do: does });
+      const reads = () => gitLooks.filter((one) => one.request.type === "git_state").length;
+      const before = reads();
+      await end(gits.at(-1)!, { ok: true, state: null, to: "origin/main" });
+      expect([toasts.at(-1)[0], reads()]).toEqual([says, before + 1]);
+    }
+  });
 });
 
 describe("the history", () => {
@@ -1336,6 +1351,32 @@ describe("the history", () => {
       await settle();
       expect(view.commits.commit).toBeNull();
     }
+    // another file's commits, or the whole branch's
+    for (const path of ["b.rs", ""]) {
+      await open();
+      let late = (_: any) => {};
+      gitSays.git_commit = () => new Promise((resolve) => (late = resolve));
+      setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 1 } });
+      await settle();
+      setUi({ ide_git_ask: { what: "history", root: REPO, path, hash: null, n: 2 } });
+      await settle();
+      expect(gitLooks.filter((one) => one.request.type === "git_commit").at(-1)!.stopped).toBe(true);
+      late({ commit: WHOLE });
+      await settle();
+      expect([view.commits.path, view.commits.commit, shown()]).toEqual([path, null, undefined]);
+    }
+    // the first of two waits still for where the checkout is
+    await open();
+    const state = gitSays.git_state({});
+    let known = (_: any) => {};
+    gitSays.git_state = () => new Promise((resolve) => (known = resolve));
+    setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 3 } });
+    await settle();
+    setUi({ ide_git_ask: { what: "history", n: 4 } });
+    await settle();
+    known(state);
+    await settle();
+    expect([view.commits.path, view.commits.commit, shown()]).toEqual(["", null, undefined]);
     // the keyboard is not left in a list that is gone
     await open();
     await choose(view.commits.list, "hash-1");
@@ -1606,6 +1647,30 @@ describe("the explorer's files", () => {
       expect([toasts, name.value(), view.explorer.naming.op]).toEqual([[["the target already exists", "danger"]], "zoo.txt", "rename"]);
     });
 
+    // The window refuses it, as the core has the text by the old name alone.
+    test("a file with unsaved text is renamed once it is saved, or not at all", async () => {
+      await open();
+      const { rename_path } = answers;
+      const refused = { ok: false, error: "Not renamed", unsaved: [`${REPO}/README.md`] };
+      [answers.rename_path, answers.save_and_rename] = [() => refused, rename_path];
+      const rename = { type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/ABOUT.md` };
+      const answer = async (yes: boolean) => (last(named("ConfirmModal", view.explorer.saving)[0], "on_close")(yes, cx), yes && last(named("ConfirmModal", view.explorer.saving)[0], "on_confirm")(cx), settle());
+      await key("r", "f2");
+      await enter("ABOUT.md");
+      expect([view.explorer.saving.shown, changes(), last(named("ConfirmModal", view.explorer.saving)[0], "confirm_label")]).toEqual([true, [rename], "Save and rename"]);
+      await answer(false);
+      expect([changes(), view.explorer.name.value(), view.explorer.naming.sending, toasts]).toEqual([[rename], "ABOUT.md", false, []]);
+      await enter("ABOUT.md");
+      await answer(true);
+      expect([changes(), cursor(), toasts]).toEqual([[rename, rename, { ...rename, type: "save_and_rename" }], "ABOUT.md", []]);
+      // it could not be saved: that is said, and asked once
+      answers.save_and_rename = () => refused;
+      await drop([`${REPO}/ABOUT.md`], "src");
+      expect(last(named("ConfirmModal", view.explorer.saving)[0], "confirm_label")).toBe("Save and move");
+      await answer(true);
+      expect(toasts).toEqual([["Not renamed", "danger"]]);
+    });
+
     test("⌘N asks for a file in the folder that is chosen, and opens it; the button by the filter too", async () => {
       await open();
       await key("s", "cmd-n");
@@ -1776,6 +1841,35 @@ describe("the explorer's files", () => {
           // and all of it is undone, what was replaced too
           for (let i = 0; i < 3; i++) await key("cmd-z");
           expect([copy, answer, disk.shot()]).toEqual([copy, answer, before]);
+        }
+      }
+    });
+
+    test("a file is not replaced by one that does not come after all", async () => {
+      for (const copy of [false, true]) {
+        for (const come of [[], ["a.rs"]]) {
+          await open([]);
+          for (const [path, text] of [["docs/a.rs", "old a"], ["docs/b.rs", "old b"], ["a.rs", "new a"], ["b.rs", "new b"]]) disk.make(`${REPO}/${path}`, false, text);
+          ticks.forEach((tick) => tick());
+          await settle();
+          const before = disk.shot();
+          const { rename_path: rename, fs_copy: copies } = answers;
+          // (the user leaves the question whether it is saved first; a copy has none)
+          const comes = (one: any) => come.includes(one.from.split("/").pop());
+          answers.rename_path = (one) => (comes(one) ? rename(one) : { ok: false, error: "Not renamed", unsaved: [one.from] });
+          answers.fs_copy = (one) => (comes(one) ? copies(one) : { ok: false, error: "the disk is full" });
+          await drop([`${REPO}/a.rs`, `${REPO}/b.rs`], "docs", copy);
+          press("clash-replace");
+          await settle();
+          if (!copy) last(named("ConfirmModal", view.explorer.saving)[0], "on_close")(false, cx);
+          await settle();
+          const after = { ...before, ...(come.length > 0 && { [`${REPO}/docs/a.rs`]: "new a" }) };
+          if (come.length > 0 && !copy) delete after[`${REPO}/a.rs`];
+          expect([copy, come, disk.shot()]).toEqual([copy, come, after]);
+          for (let i = 0; i < 3; i++) await key("cmd-z");
+          Object.assign(answers, { rename_path: rename, fs_copy: copies });
+          for (let i = 0; i < 3; i++) await key("cmd-z");
+          expect([copy, come, disk.shot()]).toEqual([copy, come, before]);
         }
       }
     });

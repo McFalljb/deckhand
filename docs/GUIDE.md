@@ -528,11 +528,14 @@ buttons: **Close Window** (or press ⌘Q again) closes it, and the bar doesn't c
 **Stop All Sessions and Quit…** is the menu item
 below; **Cancel** keeps the window. If Deckhand's background core has stopped, the window just
 closes. Open Deckhand again and everything is as you left it, a turn that went on meanwhile
-included. Unsaved files keep the window open until you save or close them.
+included. With unsaved files, or a job you are writing that is not saved, Deckhand asks before it
+closes, also when you quit it from the Dock or by a script. Logging out, restarting and shutting down
+your Mac do not wait for that.
 
 **Quit Deckhand and Stop All Sessions…** (the Deckhand menu) stops everything: the window,
 Deckhand Core, the holder, every tab's program and every [service](#services). It asks first while
-something runs, and names the services that will stop. The next
+something runs, and names the services that will stop. A job you are writing is asked about before
+that. The next
 start restores your sessions as after any quit: pi and Claude resume their conversations, shells
 start fresh.
 
@@ -2451,8 +2454,10 @@ Deckhand has a small code editor with syntax highlighting.
 - **Fold** ⌥⌘[ and **Unfold** ⌥⌘] the block at the caret, or click the arrow beside the line's number;
   **Fold all** and **Unfold all** do it for the whole file. **Show or hide whitespace** draws spaces and tabs.
 - **To search the text of the project's files**, use [**Search in project…**](#the-files-tab) (⇧⌘F).
-- **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
-  then a rename). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
+- **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file
+  that takes the file's place). If another program saves the file in the same moment, its version
+  stays on disk, yours stays unsaved in the editor, and you choose as when the file changes on disk
+  (below). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
   meanwhile is left for you to choose.
 - **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
   a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
@@ -2661,6 +2666,8 @@ project when no session is open. Use **Session** to go back.
   **⌘↓** opens too, and **⌘↑** goes to the folder a file is in.
   **⌘N** makes a new file here (elsewhere it is **New…**), **F2** renames, **⌘D** duplicates and
   **⌘⌫** moves to the Trash. **Settings › Notifications, Keys & Updates** lists them.
+  A file with unsaved changes, or a folder with one in it, is renamed or moved once you say
+  **Save and rename** or **Save and move**.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.
@@ -2833,7 +2840,7 @@ In the Mac window's IDE, click the branch in the header, or run **Switch branch�
   that Git ignores, you see which files are in the way and nothing is done. While a file of the checkout has unsaved text, nothing that changes
   files runs; **Save all** is offered. If an agent is working in the checkout, you are asked first.
 - What you press is about what you saw. If the branch or its commits are others by then, because an agent or a
-  terminal changed them, nothing is done and you are told what is different.
+  terminal changed them, or a remote has another address, nothing is done and you are told what is different.
 
 Beside the branch is how far it is from the one it follows (**↑** yours, **↓** theirs) and a button for
 the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull or push…**) has all of them.
@@ -2855,7 +2862,7 @@ the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull 
 ### History and blame
 
 **History** in the Mac window's IDE has the commits of the branch, newest first. Search by words of the message,
-an author or the start of a hash. Choose a commit for its message and files, and a file for what the commit did
+an author's name or address, or the start of a hash. Choose a commit for its message and files, and a file for what the commit did
 to it, in the big area. **Esc** goes back a step. The copy button copies the whole hash.
 **Show the history of this file**, in the editor's menus and the palette, has the commits of one file, also under
 the names it had before.
@@ -5214,7 +5221,7 @@ available":
   reload. Reopen apps from **+ → App tab…** or use **Restart** on a retained tab.
   A job run gets up to two minutes to finish, then stops ("stopped
   (update)"). Deckhand asks first only when something would stop (an app tab, a job, unsaved
-  files). Kept Claude tabs keep the plugin they started with until you restart them; the plugin
+  files) or a job you are writing is not saved. Kept Claude tabs keep the plugin they started with until you restart them; the plugin
   bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). Kept pi tabs
   and Atlas switch to the new Deckhand's pi integration with a reload, keeping their conversation:
   when it changed, the reload bar says "Deckhand updated — Reload 2 idle tabs" (nothing shows when

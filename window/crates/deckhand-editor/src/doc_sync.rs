@@ -18,7 +18,9 @@
 //! When a core that has nothing of the unsaved text opened a file that had changed, the document is
 //! *held*: `conf` goes on following the core, but `text` is the user's alone, tied to it by nothing,
 //! and no edit or save waits or goes, until the user keeps the text, reloads, or closes the last tab.
-//! So it is too when a snapshot is so different that where our unsent edits go cannot be told.
+//! So it is too when a snapshot is so different that whether it has what our unsent edits take out
+//! cannot be told. (What they put in goes in all the same, and what is new there stays.) And so when the
+//! core has forgotten whether it took an edit: Compare has the file then, not what others did unsaved.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -211,10 +213,11 @@ enum Item {
         op: u64,
         overwrite: &'static str,
     },
-    /// `over`: the text it gives up, when it was asked for while the document was held.
+    /// `over`: the text it gives up, when it was asked for while the document was held, and what
+    /// was typed into it since.
     Reload {
         op: u64,
-        over: Option<Rope>,
+        over: Option<(Rope, Vec<Op>)>,
     },
     Keep {
         op: u64,
@@ -323,6 +326,9 @@ pub struct DocSync {
     last_group: u64,
     events: Vec<SyncEvent>,
     pub counts: Counts,
+    /// What a difference of two texts may take ([`ops::changes_within`]). Tests have it give up at any
+    /// point: it may cost some fineness, never text.
+    pub diff_steps: usize,
 }
 
 /// Where a document's commands go. The window puts [`deckhand_wire::Transport`] behind it.
@@ -412,6 +418,7 @@ impl DocSync {
             last_group: 0,
             events: Vec::new(),
             counts: Counts::default(),
+            diff_steps: ops::DIFF_STEPS,
         }
     }
 
@@ -479,6 +486,9 @@ impl DocSync {
     fn has_edits(&self) -> bool {
         self.queue.iter().any(|i| matches!(i, Item::Edit { .. }))
     }
+    fn changes(&self, a: &Rope, b: &Rope) -> Vec<Op> {
+        ops::changes_within(a, b, self.diff_steps).0
+    }
     fn front_out(&self) -> bool {
         matches!(self.sent, Some((_, Sent::Front { .. })))
     }
@@ -504,8 +514,12 @@ impl DocSync {
     /// The text is to be the document's: it goes as one edit of the core's, before anything that is
     /// not out yet (a close must not go without it).
     fn release_hold(&mut self) {
+        self.release(self.changes(&self.conf, &self.text));
+    }
+
+    /// [`Self::release_hold`], when it is known what the text has that the core's has not.
+    fn release(&mut self, mine: Vec<Op>) {
         self.held = false;
-        let mine = ops::changes(&self.conf, &self.text);
         if !mine.is_empty() {
             self.last_group += 1;
             self.queue.insert(usize::from(self.front_out()), Item::Edit { ops: mine, group: self.last_group });
@@ -563,6 +577,11 @@ impl DocSync {
         self.text.apply(&mine);
         self.deliver(&mine, Some(view), false);
         if self.held {
+            for item in &mut self.queue {
+                if let Item::Reload { over: Some((_, since)), .. } = item {
+                    *since = ops::compose(since, &mine);
+                }
+            }
             return true;
         }
         let group = self.undo_group(&mine, now);
@@ -674,37 +693,30 @@ impl DocSync {
         if self.held {
             for item in &mut self.queue {
                 if let Item::Reload { op, over } = item {
-                    *over = Some(self.text.clone()); // what was typed between goes too
+                    *over = Some((self.text.clone(), Vec::new())); // what was typed between goes too
                     return *op;
                 }
             }
         }
         let op = next_op();
-        self.ask(Item::Reload { op, over: self.held.then(|| self.text.clone()) });
+        self.ask(Item::Reload { op, over: self.held.then(|| (self.text.clone(), Vec::new())) });
         op
     }
-    /// The core reloaded the file, and `over` was held: `conf` is the text, with what was typed
-    /// since the reload was asked for. If the user typed after requesting Reload and the diff
-    /// cannot be computed exactly within the deadline, stay held rather than silently dropping
-    /// post-Reload edits.
-    fn give_up(&mut self, over: &Rope) {
-        let text = if *self.text == *over {
-            self.conf.clone()
-        } else {
-            let (back, back_ok) = ops::changes_checked(over, &self.conf);
-            let (typed, typed_ok) = ops::changes_checked(over, &self.text);
-            if !back_ok || !typed_ok {
-                self.events.push(SyncEvent::Conflict);
-                return;
-            }
-            let typed = ops::transform(&typed, &back, true);
-            let mut text = self.conf.clone();
-            ops::apply(&mut text, &typed);
-            text
-        };
-        self.deliver(&ops::changes(&self.text, &text), None, false);
-        self.text = Numbered::new(text);
-        self.release_hold();
+    /// The core reloaded the file, and `over` was held: `conf` is the text, with what was `typed`
+    /// since the reload was asked for. It stays held when `conf` is so different that whether it has
+    /// what was taken out since cannot be told.
+    fn give_up(&mut self, over: &Rope, typed: &[Op]) {
+        let (back, exact) = ops::changes_within(over, &self.conf, self.diff_steps);
+        if !exact && ops::overlap(typed, &back, false) {
+            self.events.push(SyncEvent::Conflict);
+            return;
+        }
+        let (mut typed, back) = ops::cross(typed, &back, true);
+        // (what was taken out and typed again is no edit, where the reloaded text has it)
+        typed.retain(|o| self.conf.slice(o.at..o.end()) != *o.ins);
+        self.text.apply(&back);
+        self.deliver(&back, None, false);
+        self.release(typed);
     }
     /// The conflict goes and the text stays, unsaved: the next save writes over the file.
     pub fn keep_mine(&mut self) {
@@ -984,8 +996,8 @@ impl DocSync {
             Item::Undo | Item::Redo => self.need_open |= ack.rev > self.rev, // its patch came before this
             Item::Save { .. } => unreachable!("done or refused, above"),
             Item::Reload { op, over } => {
-                if let Some(over) = over.filter(|_| self.held) {
-                    self.give_up(&over);
+                if let Some((over, since)) = over.filter(|_| self.held) {
+                    self.give_up(&over, &since);
                 }
                 self.need_open |= ack.rev > self.rev;
                 (self.saved_rev, self.core_dirty, self.conflict) = (ack.rev, false, false);
@@ -1060,10 +1072,14 @@ impl DocSync {
     /// tabs, its views and what was done in them. The core has one replica of ours to keep up. What
     /// waits for the user in either waits in both.
     pub(crate) fn adopt(&mut self, mut other: DocSync) {
-        let ours = ops::changes(&other.conf, &self.text);
-        let held = self.held || other.held;
-        let mine = if other.held { ops::changes(&other.conf, &other.text) } else { other.queued_ops().fold(Vec::new(), |all, o| ops::compose(&all, o)) };
-        let mine = ops::transform(&mine, &ours, true);
+        let (ours, exact) = match !self.held && self.conf == other.conf {
+            true => (self.queued_as_one(), true),
+            false => ops::changes_within(&other.conf, &self.text, self.diff_steps),
+        };
+        let mine = if other.held { self.changes(&other.conf, &other.text) } else { other.queued_as_one() };
+        // (both may have the file's own text in what they put there; coarse, what one took out may be back)
+        let held = self.held || other.held || ops::overlap(&mine, &ours, exact);
+        let (mine, ahead) = ops::cross(&mine, &ours, true);
         if !mine.is_empty() {
             self.text.apply(&mine);
             self.deliver(&mine, None, false);
@@ -1073,7 +1089,6 @@ impl DocSync {
                 self.queue.push_back(Item::Edit { ops: mine, group: self.last_group });
             }
         }
-        let ahead = ops::changes(&other.text, &self.text);
         for (view, mut outbox) in std::mem::take(&mut other.outboxes) {
             if !ahead.is_empty() {
                 outbox.push(Batch { ops: ahead.clone(), own: false });
@@ -1132,21 +1147,27 @@ impl DocSync {
         let unsaved = self.dirty();
         if self.held {
             self.conf = new;
-        } else if known {
-            let (theirs, exact) = ops::changes_checked(&self.conf, &new);
+        } else if known || new == self.conf {
+            // (a new core with the text our edits are of: they go as they are, but what others did there is not
+            // what the user gave up)
+            if !known && unsaved {
+                self.drop_queued(|i| !matches!(i, Item::Reload { .. } | Item::Keep { .. }), &OpEnd::Failed("the document was opened again: try again".into()));
+            }
+            let (theirs, exact) = ops::changes_within(&self.conf, &new, self.diff_steps);
             self.conf = new;
-            if !exact && self.has_edits() {
-                self.hold(); // moved over these, an edit could be lost with nobody told
+            if !exact && ops::overlap(&self.queued_as_one(), &theirs, false) {
+                self.hold(); // what we took out may be in it still, and would be back with nobody told
             } else if !theirs.is_empty() {
                 self.rebase_queue(theirs, false, false);
             }
         } else if !first && unsaved {
             // another core, or a batch nobody can say was taken: what the user sees wins whole …
             // … unless the file is not as we knew it, so that a save would write over a change
-            // nobody has seen (the core has read it: it knows of no conflict)
-            let as_known = new == self.conf || self.disk.as_ref() == Some(&new);
+            // nobody has seen (the core has read it: it knows of no conflict), or the same core has
+            // what others did since
+            let as_known = fresh && self.disk.as_ref() == Some(&new);
             self.conf = new;
-            if fresh && !as_known && self.conf != *self.text {
+            if !as_known && self.conf != *self.text {
                 self.hold();
             } else {
                 self.burst = None;
@@ -1154,7 +1175,7 @@ impl DocSync {
                 self.release_hold(); // as text that was held and is kept
             }
         } else {
-            let theirs = ops::changes(&self.text, &new);
+            let theirs = self.changes(&self.text, &new);
             self.conf = new;
             self.rebase_queue(theirs, false, false); // no edits queued: nothing of ours to keep
         }
@@ -1204,6 +1225,10 @@ impl DocSync {
         self.queue.iter().filter_map(|i| if let Item::Edit { ops, .. } = i { Some(ops) } else { None })
     }
 
+    fn queued_as_one(&self) -> Vec<Op> {
+        self.queued_ops().fold(Vec::new(), |all, o| ops::compose(&all, o))
+    }
+
     /// After every change: the lengths add up (held, the text is apart).
     fn assert_len(&self) {
         if self.held {
@@ -1221,6 +1246,15 @@ impl DocSync {
             }
             if self.unsure || self.refused_edit {
                 return Err("held, and waiting for an edit".into());
+            }
+            for item in &self.queue {
+                if let Item::Reload { over: Some((over, since)), .. } = item {
+                    let mut text = over.clone();
+                    ops::apply(&mut text, since);
+                    if text != *self.text {
+                        return Err(format!("a reload does not know what was typed since: {since:?}"));
+                    }
+                }
             }
         }
         let mut text = self.conf.clone();
@@ -1243,5 +1277,44 @@ impl DocSync {
             return Err(format!("saved_rev {} is past rev {}", self.saved_rev, self.rev));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A document the core has as `text`, with `ops` done here, and no search that finds anything.
+    fn edited(rev: u64, text: &str, ops: Vec<Op>) -> (DocSync, ViewId) {
+        let mut sync = DocSync::new(format!("/p/{rev}"), rev + 1);
+        sync.diff_steps = 0;
+        let (view, now) = (sync.add_view(), Instant::now());
+        let (id, _) = sync.poll(now).unwrap();
+        let data = serde_json::json!({"doc_id": 7, "rev": rev, "text": text});
+        let opened = CommandResult { data: Some(serde_json::value::to_raw_value(&data).unwrap()), ..CommandResult::ok() };
+        assert!(sync.on_reply(id, Some(&opened), now));
+        sync.take_remote(view);
+        assert!(sync.local_edit(view, ops, now));
+        (sync, view)
+    }
+
+    #[test]
+    fn two_edited_documents_that_are_one_file_are_merged_or_asked_about() {
+        let (x, y) = (vec![Op::new(0, 0, "X"), Op::new(5, 1, "")], vec![Op::new(1, 1, ""), Op::new(6, 0, "Y")]);
+        let all = |ins: &str| vec![Op::new(0, 6, ins)];
+        // (the text the second was opened with, what was done in each, what comes of it unless the user is asked)
+        for (text, one, two, merged) in
+            [("abcdef", x.clone(), y.clone(), Some("XacdeY")), ("abcdef", x.clone(), x.clone(), Some("XXabcde")), ("abcdef", all("XabcdefY"), all("PabcdefQ"), None), ("abcdefg", x, y, None)]
+        {
+            let (mut first, _) = edited(0, "abcdef", one);
+            let (second, view) = edited(1, text, two);
+            let mut shown = second.text().clone();
+            first.adopt(second);
+            first.check().unwrap();
+            assert_eq!(first.conflict(), merged.is_none(), "{text} {merged:?}");
+            assert!(merged.is_none_or(|merged| *first.text() == *merged), "{:?}", first.text());
+            first.take_remote(view).iter().for_each(|batch| ops::apply(&mut shown, &batch.ops));
+            assert!(shown == *first.text(), "{shown:?}");
+        }
     }
 }

@@ -37,8 +37,9 @@ const NONE_CHOSEN = Object.freeze({ path: "", scope: "uncommitted", staged: fals
  * @param {{ type: string; [argument: string]: unknown }} request
  */
 async function send(request) {
-  const result = await command(/** @type {any} */ (request));
-  if (!result.ok && !result.needs_confirmation) toast(result.error || "The core refused it", "danger");
+  const result = /** @type {any} */ (await command(/** @type {any} */ (request)));
+  // (`unsaved`: the Explorer asks what then)
+  if (!result.ok && !result.needs_confirmation && (!result.unsaved || request.type !== "rename_path")) toast(result.error || "The core refused it", "danger");
   return result;
 }
 
@@ -570,8 +571,11 @@ export default class Ide extends View {
       if (this.at.value.root === here.root) this.branch.openMenu();
       return;
     }
+    const turn = this.commits.newer();
+    const now = root && (await this.branch.known())?.root;
+    if (this.commits.turn !== turn) return;
     // a file of another checkout: the drawer goes there
-    if (root && root !== (await this.branch.known())?.root) setUi({ ide_root: root });
+    if (root && root !== now) setUi({ ide_root: root });
     this.commits.of(path);
     this.commits.words.focus(); // its arrow keys go through the list
     if (hash) await this.commits.show(hash, was || path);

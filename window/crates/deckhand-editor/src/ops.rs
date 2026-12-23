@@ -4,15 +4,17 @@
 //! batch applies to.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::ops::Range;
-use std::time::{Duration, Instant};
 
 use deckhand_wire::doc::DocOp;
 use gpui_kit::component::input::Rope;
-use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices_deadline};
+use similar::algorithms::{Capture, Compact, DiffHook, Replace};
+use similar::{DiffOp, DiffTag};
 
-/// [`changes`] gives up looking for smaller changes after this long.
-const DIFF_TIME: Duration = Duration::from_millis(100);
+/// [`changes`] gives up looking for smaller changes after this many steps: some 100 ms of them. Steps and
+/// not time, so that two texts have one answer, however busy the machine is.
+pub const DIFF_STEPS: usize = 16 << 20;
 /// Texts longer than this together are matched by their words before their bytes.
 const WORDS_FROM: usize = 4 << 10;
 
@@ -165,6 +167,13 @@ pub fn cross(a: &[Op], b: &[Op], a_after: bool) -> (Vec<Op>, Vec<Op>) {
     (transform(a, b, a_after), transform(b, a, !a_after))
 }
 
+/// Whether both take out some of the same text (both are on the same text); `put`: and each has text
+/// to put there.
+pub fn overlap(a: &[Op], b: &[Op], put: bool) -> bool {
+    let takes = |o: &&Op| o.del > 0 && !(put && o.ins.is_empty());
+    a.iter().filter(takes).any(|o| b.iter().filter(takes).any(|x| x.at < o.end() && o.at < x.end()))
+}
+
 enum Seg<'a> {
     Keep(usize),
     Del(usize),
@@ -271,16 +280,13 @@ pub fn diff(a: &Rope, b: &Rope) -> Vec<Op> {
 /// What turns `a` into `b`, each change an op of its own (lines, then the bytes of those that
 /// changed), so that an edit between two of them keeps its place when it is moved over them.
 pub fn changes(a: &Rope, b: &Rope) -> Vec<Op> {
-    changes_checked(a, b).0
+    changes_within(a, b, DIFF_STEPS).0
 }
 
-/// [`changes`], and whether they are all there is to find. False: time was up, and an op may
-/// replace text that did not change, so that an edit moved over it can be lost.
-pub fn changes_checked(a: &Rope, b: &Rope) -> (Vec<Op>, bool) {
-    changes_within(a, b, DIFF_TIME)
-}
-
-fn changes_within(a: &Rope, b: &Rope, time: Duration) -> (Vec<Op>, bool) {
+/// [`changes`] in no more than `steps`, and whether they are all there is to find. False: it gave up, and
+/// an op may replace text that did not change. What an edit moved over it puts in is kept all the same;
+/// what it takes out of such text comes back ([`overlap`]).
+pub fn changes_within(a: &Rope, b: &Rope, steps: usize) -> (Vec<Op>, bool) {
     let (mut out, mut exact) = (Vec::new(), true);
     for whole in diff(a, b) {
         // whole lines: where one was changed at both ends, what it was is still in one piece
@@ -289,9 +295,9 @@ fn changes_within(a: &Rope, b: &Rope, time: Duration) -> (Vec<Op>, bool) {
         let after = rest.min(a.bytes_at(whole.end()).take_while(|c| *c != b'\n').count() + 1);
         let (old, new) = (a.slice(start..whole.end() + after).to_string(), b.slice(start..b.len() - rest + after).to_string());
         let (was, now): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
-        let mut look = Look { left: time, exact: true };
+        let mut look = Look { left: steps, exact: true };
         let (mut i, mut j) = (0, 0);
-        for part in look.diff(&was, &now) {
+        for part in look.lines(&was, &now) {
             let (tag, was, now) = (part.tag(), &was[part.old_range()], &now[part.new_range()]);
             let (i2, j2) = (i + was.iter().map(|l| l.len()).sum::<usize>(), j + now.iter().map(|l| l.len()).sum::<usize>());
             if tag != DiffTag::Equal {
@@ -305,23 +311,107 @@ fn changes_within(a: &Rope, b: &Rope, time: Duration) -> (Vec<Op>, bool) {
 }
 
 /// A search for what two texts share.
-struct Look {
-    /// The time there is for searches (what else is done is linear).
-    left: Duration,
-    /// No search ran out of time.
-    exact: bool,
+pub(crate) struct Look {
+    /// The steps there are for searches (what else is done is linear).
+    pub left: usize,
+    /// No search ran out of them.
+    pub exact: bool,
 }
 
 /// A run both texts have: where in the old one, where in the new one, how long.
 type Run = (usize, usize, usize);
 
 impl Look {
-    fn diff<T: std::hash::Hash + Eq + Ord>(&mut self, old: &[T], new: &[T]) -> Vec<DiffOp> {
-        let start = Instant::now();
-        let parts = capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(start + self.left));
-        self.left = self.left.saturating_sub(start.elapsed());
-        self.exact &= !self.left.is_zero(); // it gives up only when none is left
-        parts
+    /// The smallest difference of two texts' lines (or words), or one with whole blocks where it gave up.
+    /// Each line is read once, for its number: a step costs the same however long they are.
+    pub fn lines(&mut self, old: &[&str], new: &[&str]) -> Vec<DiffOp> {
+        let mut numbers = HashMap::new();
+        let [old, new] = [old, new].map(|lines| {
+            let number = |line| {
+                let next = numbers.len();
+                *numbers.entry(line).or_insert(next)
+            };
+            lines.iter().copied().map(number).collect::<Vec<usize>>()
+        });
+        self.diff(&old, &new)
+    }
+
+    fn diff<T: Copy + Eq>(&mut self, old: &[T], new: &[T]) -> Vec<DiffOp> {
+        let mut found = Compact::new(Replace::new(Capture::new()), old, new);
+        self.search(&mut found, (old, 0), (new, 0));
+        let Ok(()) = found.finish();
+        found.into_inner().into_inner().into_ops()
+    }
+
+    /// Myers' algorithm, the one in linear space ("An O(ND) Difference Algorithm and Its Variations", 4b).
+    /// `similar` has it too, but stops only by the clock. Each text comes with where it starts in the whole.
+    fn search<T: Eq>(&mut self, out: &mut impl DiffHook<Error = Infallible>, (mut old, mut i): (&[T], usize), (mut new, mut j): (&[T], usize)) {
+        let same = |p: &(&T, &T)| p.0 == p.1;
+        let pre = old.iter().zip(new).take_while(same).count();
+        if pre > 0 {
+            let Ok(()) = out.equal(i, j, pre);
+        }
+        ((old, i), (new, j)) = ((&old[pre..], i + pre), (&new[pre..], j + pre));
+        let suf = old.iter().rev().zip(new.iter().rev()).take_while(same).count();
+        (old, new) = (&old[..old.len() - suf], &new[..new.len() - suf]);
+        let middle = if old.is_empty() || new.is_empty() { None } else { self.middle(old, new) };
+        if let Some((x, y)) = middle {
+            self.search(out, (&old[..x], i), (&new[..y], j));
+            self.search(out, (&old[x..], i + x), (&new[y..], j + y));
+        } else {
+            if !old.is_empty() {
+                let Ok(()) = out.delete(i, old.len(), j);
+            }
+            if !new.is_empty() {
+                let Ok(()) = out.insert(i, j, new.len());
+            }
+        }
+        if suf > 0 {
+            let Ok(()) = out.equal(i + old.len(), j + new.len(), suf);
+        }
+    }
+
+    /// Where the shortest way from one text to the other, which start and end with different things, can be
+    /// cut in two: where the ways from its start meet those from its end. None: no steps are left.
+    fn middle<T: Eq>(&mut self, old: &[T], new: &[T]) -> Option<(usize, usize)> {
+        let (n, m) = (old.len(), new.len());
+        let delta = n as isize - m as isize;
+        let odd = delta & 1 == 1;
+        // of each diagonal k = x - y, the farthest x: from the start, and from the end backwards
+        // (d rounds are d * (d + 1) steps, so there are no more than this)
+        let most = (n + m).div_ceil(2).min(self.left.isqrt()) + 1;
+        let at = |k: isize| (k + most as isize) as usize;
+        let mut far = [vec![0; 2 * most + 1], vec![0; 2 * most + 1]];
+        for d in 0..most as isize {
+            let round = 2 * (d as usize + 1);
+            if self.left < round {
+                break;
+            }
+            self.left -= round;
+            for back in [false, true] {
+                for k in (-d..=d).rev().step_by(2) {
+                    let [ahead, behind] = &mut far;
+                    let (mine, other) = if back { (behind, ahead) } else { (ahead, behind) };
+                    let from = if k == -d || (k != d && mine[at(k - 1)] < mine[at(k + 1)]) { mine[at(k + 1)] } else { mine[at(k - 1)] + 1 };
+                    let y = (from as isize - k) as usize;
+                    let run = match (from < n && y < m, back) {
+                        (false, _) => 0,
+                        (_, false) => old[from..].iter().zip(&new[y..]).take_while(|p| p.0 == p.1).count(),
+                        (_, true) => old[..n - from].iter().rev().zip(new[..m - y].iter().rev()).take_while(|p| p.0 == p.1).count(),
+                    };
+                    self.left = self.left.saturating_sub(run);
+                    let x = from + run;
+                    mine[at(k)] = x;
+                    // they meet on a way forward when it is an odd number of changes long, else backward
+                    if odd != back && (k - delta).abs() <= d - isize::from(odd) && x + other[at(delta - k)] >= n {
+                        return Some(if back { (n - x, m - (y + run)) } else { (from, y) });
+                    }
+                }
+            }
+        }
+        self.left = 0;
+        self.exact = false;
+        None
     }
 
     fn bytes(&mut self, old: &str, new: &str, i: usize, j: usize, out: &mut Vec<Run>) {
@@ -352,7 +442,7 @@ impl Look {
         if old.len() + new.len() > WORDS_FROM {
             // the words each has once keep their places, and the bytes between two of them are few
             let (was, now) = words_once(old, new);
-            for part in self.diff(&was.iter().map(|w| w.1).collect::<Vec<_>>(), &now.iter().map(|w| w.1).collect::<Vec<_>>()) {
+            for part in self.lines(&was.iter().map(|w| w.1).collect::<Vec<_>>(), &now.iter().map(|w| w.1).collect::<Vec<_>>()) {
                 if part.tag() != DiffTag::Equal {
                     continue;
                 }
@@ -495,18 +585,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_search_that_runs_out_of_time_says_so() {
-        let find = |a: &str, b: &str, time| {
+    fn a_search_that_gives_up_says_so() {
+        let find = |a: &str, b: &str, steps| {
             let (from, to) = (Rope::from_str(a), Rope::from_str(b));
-            let (ops, exact) = changes_within(&from, &to, time);
+            let (ops, exact) = changes_within(&from, &to, steps);
             let mut text = from.clone();
             apply(&mut text, &ops);
             assert!(valid(&from, &ops) && text == to, "right in any case: {ops:?}");
             (ops, exact)
         };
         let changes = vec![Op::new(1, 1, "1"), Op::new(4, 0, "2")];
-        assert_eq!(find("abcde", "a1cd2e", DIFF_TIME), (changes, true));
-        assert_eq!(find("abcde", "a1cd2e", Duration::ZERO), (vec![Op::new(1, 3, "1cd2")], false));
-        assert!(find("abc", "abc", Duration::ZERO).1, "nothing to look for");
+        assert_eq!(find("abcde", "a1cd2e", DIFF_STEPS), (changes, true));
+        assert_eq!(find("abcde", "a1cd2e", 0), (vec![Op::new(1, 3, "1cd2")], false));
+        assert!(find("abc", "abc", 0).1, "nothing to look for");
+    }
+
+    /// The smallest there is, for every two short texts, and right with any number of steps.
+    #[test]
+    fn a_search_finds_the_smallest_difference() {
+        let texts: Vec<Vec<u8>> = (0..=6).flat_map(|n| (0..3u32.pow(n)).map(move |i| (0..n).map(|k| (i / 3u32.pow(k) % 3) as u8).collect())).collect();
+        let mut gave_up = 0;
+        for (ix, old) in texts.iter().enumerate() {
+            for new in texts.iter().skip(ix % 7).step_by(7) {
+                let mut most = vec![0; new.len() + 1]; // the longest text that is in both
+                for a in old {
+                    let mut diagonal = 0;
+                    for (j, b) in new.iter().enumerate() {
+                        let above = most[j + 1];
+                        most[j + 1] = if a == b { diagonal + 1 } else { above.max(most[j]) };
+                        diagonal = above;
+                    }
+                }
+                for left in [usize::MAX, ix % 40] {
+                    let mut look = Look { left, exact: true };
+                    let (mut i, mut j, mut shared) = (0, 0, 0);
+                    for part in look.diff(old, new) {
+                        (i, j) = (i + part.old_range().len(), j + part.new_range().len());
+                        if part.tag() == DiffTag::Equal {
+                            assert_eq!(old[part.old_range()], new[part.new_range()]);
+                            shared += part.old_range().len();
+                        }
+                    }
+                    assert_eq!((i, j), (old.len(), new.len()));
+                    assert!(shared == most[new.len()] || !look.exact, "{old:?} {new:?}: {shared}");
+                    assert!(look.exact || left < usize::MAX);
+                    gave_up += usize::from(!look.exact);
+                }
+            }
+        }
+        assert!(gave_up > 10_000, "{gave_up}");
+    }
+
+    /// Lines that differ only at their ends: were each step to read them, it would be 270 GB.
+    #[test]
+    fn a_step_costs_the_same_however_long_the_lines_are() {
+        let [a, b] = ["a", "b"].map(|end| "a".repeat(64 << 10) + end);
+        let mut look = Look { left: 4 << 20, exact: true };
+        let (found, took) = crate::timed(|| look.lines(&[a.as_str(); 2048], &[b.as_str(); 2048]));
+        assert_eq!(found.len(), 1);
+        assert!(!look.exact && took < std::time::Duration::from_secs(1), "{took:?}");
     }
 }

@@ -3,17 +3,22 @@
 
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use deckhand_wire::doc::DocPatch;
 use deckhand_wire::result::CommandResult;
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use gpui_kit::component::input::EditorState;
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use serde::Deserialize;
 
 use crate::doc_sync::{Batch, DocRow, DocSink, DocSync, SyncEvent, ViewId};
+use crate::languages;
+use crate::settings::{Autosave, EditorSettings, FileRules, tidied};
 
 /// Message ids of document commands: "doc:<n>".
 const ID_PREFIX: &str = "doc:";
+/// An autosave waits until nothing was typed for this long.
+pub const PAUSE: Duration = Duration::from_secs(1);
 
 /// A row of State's `docs_recoverable`: unsaved text of a file, which the core found when it started.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -46,14 +51,43 @@ pub struct Document {
     recoverable: Option<Recoverable>,
     /// How [`Self::recoverable`] differs from the file, while the user looks at that.
     comparison: Option<Rc<str>>,
+    /// What goes for this file whatever the settings say; None: not known yet, so nothing is saved by itself.
+    rules: Option<FileRules>,
+    /// The editors that show it, and the one of them with the keyboard.
+    editors: Vec<(ViewId, WeakEntity<EditorState>)>,
+    keyboard: Option<ViewId>,
+    autosave: Autosaving,
+}
+
+/// What was changed here and is still to be saved by itself.
+#[derive(Default)]
+struct Autosaving {
+    /// [`DocSync::changes`] as last seen.
+    changes: u64,
+    /// Some of them no save was asked for yet.
+    owed: bool,
+    /// It goes when this is over.
+    wait: Option<Task<()>>,
 }
 
 impl EventEmitter<SyncEvent> for Document {}
 impl EventEmitter<Recover> for Document {}
 
 impl Document {
-    fn new(sync: DocSync, sink: Rc<dyn DocSink>) -> Self {
-        Self { sync: Rc::new(RefCell::new(sync)), sink, retry: None, same_as: None, recoverable: None, comparison: None }
+    fn new(sync: DocSync, sink: Rc<dyn DocSink>, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<EditorSettings>(Self::follow_autosave).detach();
+        Self {
+            sync: Rc::new(RefCell::new(sync)),
+            sink,
+            retry: None,
+            same_as: None,
+            recoverable: None,
+            comparison: None,
+            rules: None,
+            editors: Vec::new(),
+            keyboard: None,
+            autosave: Autosaving::default(),
+        }
     }
 
     pub fn sync(&self) -> Ref<'_, DocSync> {
@@ -66,6 +100,17 @@ impl Document {
             cx.emit(event);
         }
         self.retry = None;
+        let (editors, keyboard, rules) = (std::mem::take(&mut self.editors), self.keyboard.take(), self.rules);
+        let owed = std::mem::take(&mut self.autosave).owed;
+        first.update(cx, |d, _| {
+            d.editors.extend(editors);
+            d.keyboard = keyboard.or(d.keyboard);
+            d.autosave.owed |= owed;
+            // (a secret by either name is one)
+            if rules.is_some_and(|rules| rules.secret) {
+                d.rules.get_or_insert_default().secret = true;
+            }
+        });
         let shared = first.read(cx).sync.clone();
         let mine = std::mem::replace(&mut self.sync, shared).replace(DocSync::new("", 0));
         let follow = [
@@ -89,6 +134,152 @@ impl Document {
         out
     }
 
+    // ---- saves ----
+
+    /// What the document is: itself, or the one it is another name for.
+    fn first(&self) -> Option<Entity<Document>> {
+        self.same_as.as_ref().map(|(first, _)| first.clone())
+    }
+
+    pub fn rules(&self) -> Option<&FileRules> {
+        self.rules.as_ref()
+    }
+
+    /// What goes for the file, as it was read just now.
+    pub fn set_rules(&mut self, mut rules: FileRules, cx: &mut Context<Self>) {
+        rules.secret |= self.rules.is_some_and(|own| own.secret);
+        if self.rules.replace(rules) != Some(rules) {
+            if let Some(first) = self.first().filter(|_| rules.secret) {
+                // (by one of its names is enough)
+                first.update(cx, |d, _| d.rules.get_or_insert_default().secret = true);
+            }
+            self.follow_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    /// An editor of `view` shows it: a save leaves its carets where they are, and waits for its input method.
+    pub(crate) fn shown_in(&mut self, view: ViewId, editor: WeakEntity<EditorState>, cx: &mut Context<Self>) {
+        match self.first() {
+            Some(first) => first.update(cx, |d, cx| d.shown_in(view, editor, cx)),
+            None => self.editors.push((view, editor)),
+        }
+    }
+
+    pub(crate) fn not_shown_in(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        match self.first() {
+            Some(first) => first.update(cx, |d, cx| d.not_shown_in(view, cx)),
+            None => {
+                self.editors.retain(|(own, _)| *own != view);
+                self.keyboard_at(view, false, cx);
+            }
+        }
+    }
+
+    /// The keyboard came to the editor of `view`, or left it.
+    pub(crate) fn keyboard_at(&mut self, view: ViewId, here: bool, cx: &mut Context<Self>) {
+        if let Some(first) = self.first() {
+            return first.update(cx, |d, cx| d.keyboard_at(view, here, cx));
+        }
+        if here {
+            self.keyboard = Some(view);
+        } else if self.keyboard == Some(view) {
+            self.keyboard = None;
+            if EditorSettings::of(cx).autosave == Autosave::Leave {
+                self.autosave(cx);
+            }
+        }
+    }
+
+    /// The user's save, after what the settings have a save do first. Its number, as [`DocSync::save_op`]'s.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        if let Some(first) = self.first() {
+            return first.update(cx, |d, cx| d.save(cx));
+        }
+        self.tidy(false, cx);
+        self.act(cx, DocSync::save_op)
+    }
+
+    /// Whether what each editor of it shows is the document's text: no input method composes there, and
+    /// nothing is on its way there. Where their carets are then.
+    fn carets(&self, cx: &App) -> Option<Vec<usize>> {
+        let sync = self.sync();
+        let mut carets = Vec::new();
+        for editor in self.editors.iter().filter_map(|(_, editor)| editor.upgrade()) {
+            let editor = editor.read(cx);
+            if editor.is_composing() || editor.text() != sync.text() {
+                return None;
+            }
+            carets.extend(editor.selections().into_iter().flat_map(|(range, _)| [range.start, range.end]));
+        }
+        Some(carets)
+    }
+
+    fn tidy(&mut self, auto: bool, cx: &mut Context<Self>) {
+        let Some(rules) = self.rules.filter(|rules| !rules.secret) else { return };
+        let settings = EditorSettings::of(cx);
+        let ops = {
+            let sync = self.sync();
+            // two spaces at the end of a line of Markdown break it: only the project's own word takes them
+            let trim = rules.trim_spaces.unwrap_or(settings.trim_spaces && languages::language_of(sync.path()) != "markdown");
+            let newline = rules.final_newline.unwrap_or(settings.final_newline);
+            if !(trim || newline) || auto && !sync.typed_last() {
+                return;
+            }
+            let Some(carets) = self.carets(cx) else { return };
+            tidied(sync.text(), trim, newline.then_some(sync.eol()), &carets, auto && self.keyboard.is_some())
+        };
+        self.act(cx, |s| s.tidy(ops));
+    }
+
+    /// Saves what is owed now, if nothing speaks against it. What an input method composes is not the
+    /// user's text yet: later then.
+    fn autosave(&mut self, cx: &mut Context<Self>) {
+        self.autosave.wait = None;
+        if !self.may_autosave(cx) {
+            return;
+        }
+        if self.carets(cx).is_none() {
+            return self.autosave_later(cx);
+        }
+        self.autosave.owed = false;
+        self.tidy(true, cx);
+        self.act(cx, DocSync::autosave);
+    }
+
+    fn may_autosave(&self, cx: &App) -> bool {
+        self.autosave.owed && EditorSettings::of(cx).autosave != Autosave::Off && self.recoverable.is_none() && self.rules.is_some_and(|rules| !rules.secret) && self.sync().can_autosave()
+    }
+
+    fn autosave_later(&mut self, cx: &mut Context<Self>) {
+        let wait = cx.background_executor().timer(PAUSE);
+        self.autosave.wait = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |this, cx| this.autosave(cx));
+        }));
+    }
+
+    /// Something changed, here or in the settings: is there something to save by itself, and when?
+    fn follow_autosave(&mut self, cx: &mut Context<Self>) {
+        if self.same_as.is_some() {
+            return;
+        }
+        // (an undo of what is saved makes it dirty only once the core did it)
+        let (changes, clean) = (self.sync().changes(), self.sync().settled() && !self.sync().dirty());
+        if std::mem::replace(&mut self.autosave.changes, changes) != changes {
+            self.autosave.owed = true;
+            self.autosave.wait = None; // the pause begins again
+        }
+        self.autosave.owed &= !clean;
+        // (what is changed while the keyboard is elsewhere has no leaving to wait for)
+        let waits = EditorSettings::of(cx).autosave == Autosave::Leave && self.keyboard.is_some();
+        if waits || !self.may_autosave(cx) {
+            self.autosave.wait = None;
+        } else if self.autosave.wait.is_none() {
+            self.autosave_later(cx);
+        }
+    }
+
     /// The file's unsaved text from before the core stopped.
     pub fn recoverable(&self) -> Option<&Recoverable> {
         self.recoverable.as_ref()
@@ -107,6 +298,7 @@ impl Document {
     fn set_recoverable(&mut self, found: Option<&Recoverable>, cx: &mut Context<Self>) {
         if self.recoverable.as_ref() != found {
             (self.recoverable, self.comparison) = (found.cloned(), None);
+            self.follow_autosave(cx);
             cx.notify();
         }
     }
@@ -135,8 +327,13 @@ impl Document {
             })
         });
         for event in sync.take_events() {
+            if event == SyncEvent::Conflict {
+                self.autosave.owed = true; // once the user has decided
+            }
             cx.emit(event);
         }
+        drop(sync);
+        self.follow_autosave(cx);
         cx.notify();
     }
 }
@@ -179,7 +376,7 @@ impl DocStore {
         if !self.online {
             sync.link_lost();
         }
-        let doc = cx.new(|_| Document::new(sync, self.sink.clone()));
+        let doc = cx.new(|cx| Document::new(sync, self.sink.clone(), cx));
         cx.observe(&doc, |this, _, cx| this.recount(cx)).detach();
         cx.subscribe(&doc, |this, doc, event: &SyncEvent, cx| {
             if *event == SyncEvent::Closed {

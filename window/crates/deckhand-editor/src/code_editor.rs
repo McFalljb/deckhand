@@ -29,6 +29,7 @@ use crate::find::{self, FindBar, FindEvent};
 use crate::git_marks::{GitBase, GitMark};
 use crate::languages;
 use crate::ops::{self, Op};
+use crate::settings::EditorSettings;
 
 mod peek;
 
@@ -77,6 +78,10 @@ pub struct CodeEditorView {
     /// The caret the toolbar shows ([`Self::cursor`]), and how many there are.
     at: ((usize, usize), usize),
     indent: TabSize,
+    /// How the text itself is indented, where it says so.
+    indent_said: Option<TabSize>,
+    /// The settings it was last drawn by.
+    settings: EditorSettings,
     /// The core's word for why the text cannot be changed.
     readonly_why: Option<SharedString>,
     /// The component's text as the document last knew it, but for the batches still in our outbox.
@@ -108,10 +113,11 @@ pub struct CodeEditorView {
 impl CodeEditorView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = languages::language_of(doc.read(cx).sync().path());
-        // prose has lines as long as its paragraphs; code is broken where its author broke it
-        let soft_wrap = language == "markdown";
+        let settings = EditorSettings::of(cx).clone();
+        let soft_wrap = wraps(&settings, &language);
         let (editor, gutter, ruler) = {
-            let editor = cx.new(|cx| EditorState::new(window, cx).language(language.clone()).line_number(true).folding(true).indent_guides(true).soft_wrap(soft_wrap).searchable(false));
+            let (numbers, guides) = (settings.line_numbers, settings.indent_guides);
+            let editor = cx.new(|cx| EditorState::new(window, cx).language(language.clone()).line_number(numbers).folding(true).indent_guides(guides).soft_wrap(soft_wrap).searchable(false));
             let (gutter, ruler) = editor.update(cx, |e, cx| (e.create_gutter_decorations_collection(vec![], cx), e.create_overview_ruler_decorations_collection(vec![], cx)));
             (editor, gutter, ruler)
         };
@@ -133,8 +139,12 @@ impl CodeEditorView {
             cx.subscribe_in(&doc, window, Self::on_sync),
             cx.observe(&doc, |this, _, cx| {
                 this.follow_recoverable(cx);
+                this.follow_indent(cx);
                 cx.notify();
             }),
+            cx.observe_global_in::<EditorSettings>(window, Self::follow_settings),
+            cx.on_focus_in(&editor.focus_handle(cx), window, |this, _, cx| this.keyboard(true, cx)),
+            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.keyboard(false, cx)),
             cx.observe_global::<Theme>(|this, cx| {
                 this.show_marks(cx);
                 this.show_found(cx);
@@ -142,16 +152,19 @@ impl CodeEditorView {
             cx.on_release(|this, cx| {
                 let (view, save) = (this.view, this.save_after);
                 this.doc.update(cx, |d, cx| {
-                    d.act(cx, |s| {
-                        s.remove_view(view);
-                        if save {
-                            s.save(); // what was typed before the composition
-                        }
-                    })
+                    d.not_shown_in(view, cx);
+                    d.act(cx, |s| s.remove_view(view));
+                    if save {
+                        d.save(cx); // what was typed before the composition
+                    }
                 });
             }),
         ];
-        let view = doc.update(cx, |d, cx| d.act(cx, |s| s.add_view()));
+        let view = doc.update(cx, |d, cx| {
+            let view = d.act(cx, |s| s.add_view());
+            d.shown_in(view, editor.downgrade(), cx);
+            view
+        });
         let tools = cx.new(|cx| CodeTools::new(&editor, cx));
         let mut this = Self {
             doc,
@@ -165,7 +178,9 @@ impl CodeEditorView {
             symbols: Rc::new([]),
             travels: (false, false),
             at: ((1, 1), 1),
-            indent: indent_of(""),
+            indent: TabSize { tab_size: settings.tab_size, hard_tabs: settings.hard_tabs },
+            indent_said: None,
+            settings,
             readonly_why: None,
             shown: Rope::new(),
             pending_goto: None,
@@ -385,13 +400,45 @@ impl CodeEditorView {
     /// A text with nothing to keep of the one before: the first of a document.
     fn replace_text(&mut self, text: Rope, window: &mut Window, cx: &mut Context<Self>) {
         let whole = text.to_string();
-        self.indent = indent_of(&whole);
-        self.editor.update(cx, |e, cx| {
-            e.set_tab_size(self.indent, cx);
-            e.set_value(whole, window, cx);
-        });
+        self.indent_said = indent_of(&whole);
+        self.editor.update(cx, |e, cx| e.set_value(whole, window, cx));
         self.shown = text;
+        self.follow_indent(cx);
         self.changed(cx);
+    }
+
+    /// How the file indents: as its `.editorconfig` says, else as its text does, else as the settings say.
+    fn follow_indent(&mut self, cx: &mut Context<Self>) {
+        let rules = self.doc.read(cx).rules().copied().unwrap_or_default();
+        let (said, own) = (self.indent_said, &self.settings);
+        let hard_tabs = rules.hard_tabs.or(said.map(|said| said.hard_tabs)).unwrap_or(own.hard_tabs);
+        // (tabs do not say how wide they are)
+        let tab_size = rules.tab_size.or(said.filter(|said| !said.hard_tabs && !hard_tabs).map(|said| said.tab_size)).unwrap_or(own.tab_size);
+        let set = self.editor.read(cx).indent_tab_size();
+        self.indent = TabSize { tab_size, hard_tabs };
+        if (set.tab_size, set.hard_tabs) != (tab_size, hard_tabs) {
+            self.editor.update(cx, |e, cx| e.set_tab_size(self.indent, cx));
+        }
+    }
+
+    /// The user changed how editors are. Wrapping that was turned over here alone stays, unless that is what changed.
+    fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was = std::mem::replace(&mut self.settings, EditorSettings::of(cx).clone());
+        let (wrap, numbers, guides) = (wraps(&self.settings, &self.language), self.settings.line_numbers, self.settings.indent_guides);
+        if wrap != wraps(&was, &self.language) {
+            self.set_soft_wrap(wrap, window, cx);
+        }
+        self.editor.update(cx, |e, cx| {
+            e.set_line_number(numbers, window, cx);
+            e.set_indent_guides(guides, window, cx);
+        });
+        self.follow_indent(cx);
+        cx.notify();
+    }
+
+    fn keyboard(&mut self, here: bool, cx: &mut Context<Self>) {
+        let view = self.view;
+        self.doc.update(cx, |d, cx| d.keyboard_at(view, here, cx));
     }
 
     /// The text is another: what is worked out from it is again.
@@ -463,7 +510,7 @@ impl CodeEditorView {
             return None;
         }
         self.absorb(None, window, cx);
-        self.doc.update(cx, |d, cx| d.act(cx, |s| s.save_op()))
+        self.doc.update(cx, |d, cx| d.save(cx))
     }
 
     /// What is typed and not in the document yet, is; not while an input method composes.
@@ -939,19 +986,25 @@ fn eol_fixes(ops: &[Op], eol: &str) -> Vec<Op> {
     fixes
 }
 
-/// How the file indents: its first indented lines say.
-fn indent_of(text: &str) -> TabSize {
+/// Whether an editor of this language wraps long lines unless it was told otherwise: prose has lines as
+/// long as its paragraphs, and code is broken where its author broke it.
+fn wraps(settings: &EditorSettings, language: &str) -> bool {
+    if language == "markdown" { settings.wrap_markdown } else { settings.wrap_code }
+}
+
+/// How the text is indented: its first indented lines say. None: there are none.
+fn indent_of(text: &str) -> Option<TabSize> {
     let mut narrowest = usize::MAX;
     for line in text.lines().take(1000).filter(|l| !l.trim().is_empty()) {
         if line.starts_with('\t') {
-            return TabSize { tab_size: 4, hard_tabs: true };
+            return Some(TabSize { tab_size: 4, hard_tabs: true });
         }
         let spaces = line.len() - line.trim_start_matches(' ').len();
         if spaces >= 2 {
             narrowest = narrowest.min(spaces);
         }
     }
-    TabSize { tab_size: if narrowest <= 8 { narrowest } else { 4 }, hard_tabs: false }
+    (narrowest <= 8).then_some(TabSize { tab_size: narrowest, hard_tabs: false })
 }
 
 /// "12" or "12:5".
@@ -980,8 +1033,8 @@ mod tests {
         assert_eq!(parse_place(" 12:5 "), Some((12, 5)));
         assert_eq!(parse_place("12:"), Some((12, 1)));
         assert_eq!(parse_place("x"), None);
-        assert!(indent_of("a\n\tb").hard_tabs);
-        assert_eq!(indent_of("a\n    b\n  c\n").tab_size, 2);
-        assert_eq!(indent_of("").tab_size, 4);
+        assert!(indent_of("a\n\tb").is_some_and(|tab| tab.hard_tabs));
+        assert_eq!(indent_of("a\n    b\n  c\n").map(|tab| tab.tab_size), Some(2));
+        assert!(indent_of("a\nb").is_none());
     }
 }

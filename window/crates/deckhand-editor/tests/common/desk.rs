@@ -80,7 +80,10 @@ impl Desk {
         let (window, view) = self.window(move |window, cx| CodeEditorView::new(doc, window, cx));
         self.settle();
         let editor = self.cx.update(|cx| view.read(cx).editor().clone());
-        self.on(window, |window, cx| editor.update(cx, |e, cx| e.focus(window, cx)));
+        self.on(window, |window, cx| {
+            window.activate_window();
+            editor.update(cx, |e, cx| e.focus(window, cx));
+        });
         (window, view)
     }
 

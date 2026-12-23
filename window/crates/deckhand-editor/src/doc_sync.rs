@@ -207,9 +207,11 @@ enum Item {
     },
     Undo,
     Redo,
+    /// `auto`: nobody asked for it, so a file that is gone stays gone.
     Save {
         op: u64,
         overwrite: &'static str,
+        auto: bool,
     },
     /// `over`: the text it gives up, when it was asked for while the document was held.
     Reload {
@@ -321,6 +323,9 @@ pub struct DocSync {
     refused: Option<String>,
     burst: Option<Burst>,
     last_group: u64,
+    /// How often the user changed the text here, and whether they typed it last, not undid or redid.
+    changes: u64,
+    typed: bool,
     events: Vec<SyncEvent>,
     pub counts: Counts,
 }
@@ -382,6 +387,8 @@ impl DocSync {
             refused: None,
             burst: None,
             last_group: 0,
+            changes: 0,
+            typed: false,
             events: Vec::new(),
             counts: Counts::default(),
         }
@@ -442,6 +449,21 @@ impl DocSync {
     }
     pub fn tabs(&self) -> impl Iterator<Item = u64> + '_ {
         self.tabs.iter().map(|t| t.0)
+    }
+    /// How often the user changed the text here: another number, another change.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+    /// The user's last change was typed, or a command's in the editor: not an undo, whose way back and
+    /// whose next step a change of ours would take.
+    pub fn typed_last(&self) -> bool {
+        self.typed
+    }
+    /// Whether a save nobody asked for may go now: there is something to save, no other save is on its way,
+    /// and nothing waits for the user to decide.
+    pub fn can_autosave(&self) -> bool {
+        let saving = self.queue.iter().any(|i| matches!(i, Item::Save { .. }));
+        self.online && self.is_open() && self.dirty() && !(saving || self.readonly || self.conflict() || self.missing || self.refused_edit || self.closing())
     }
     fn has_edits(&self) -> bool {
         self.queue.iter().any(|i| matches!(i, Item::Edit { .. }))
@@ -524,11 +546,29 @@ impl DocSync {
         }
         ops::apply(&mut self.text, &mine);
         self.deliver(&mine, Some(view), false);
+        (self.changes, self.typed) = (self.changes + 1, true);
         if self.held {
             return true;
         }
         let group = self.undo_group(&mine, now);
         self.refused_edit = false;
+        self.queue_edit(mine, group);
+        true
+    }
+
+    /// What a save changes first ([`crate::settings::tidied`]): undone with what was typed before it.
+    pub fn tidy(&mut self, ops: Vec<Op>) {
+        if ops.is_empty() || !self.is_open() || self.readonly || self.held || !ops::valid(&self.text, &ops) {
+            return;
+        }
+        ops::apply(&mut self.text, &ops);
+        self.deliver(&ops, None, false);
+        let group = if self.burst.take().is_some() { self.last_group } else { self.new_group() };
+        self.queue_edit(ops, group);
+    }
+
+    /// The user's edit on [`Self::text`], which has it, waits to go.
+    fn queue_edit(&mut self, mine: Vec<Op>, group: u64) {
         let front_out = self.front_out() || self.unsure;
         let joins = self.queue.len() > usize::from(front_out);
         match self.queue.back_mut() {
@@ -537,7 +577,13 @@ impl DocSync {
         }
         self.drop_empty_edits(); // typed and deleted again
         self.assert_len();
-        true
+    }
+
+    /// The core joins a group only by its id: never one an earlier window used.
+    fn new_group(&mut self) -> u64 {
+        let micros = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+        self.last_group = micros.max(self.last_group + 1);
+        self.last_group
     }
 
     /// A run of typing, or of deleting, at the same carets is one undo step.
@@ -554,14 +600,7 @@ impl DocSync {
             let here = ops.iter().map(|o| o.at).eq(carets()) || (kind == Kind::Delete && ops.iter().map(Op::end).eq(carets()));
             kind != Kind::Other && kind == b.kind && here && now.duration_since(b.at) < UNDO_BURST
         });
-        let group = if joins {
-            self.last_group
-        } else {
-            // the core joins a group only by its id: never one an earlier window used
-            let micros = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
-            micros.max(self.last_group + 1)
-        };
-        self.last_group = group;
+        let group = if joins { self.last_group } else { self.new_group() };
         let mut shift = 0isize;
         let carets = ops
             .iter()
@@ -601,12 +640,14 @@ impl DocSync {
     /// Nothing while held: the core's steps are not of this text.
     pub fn undo(&mut self) {
         if !self.held {
+            (self.changes, self.typed) = (self.changes + 1, false);
             self.ask(Item::Undo);
         }
     }
     /// As [`Self::undo`].
     pub fn redo(&mut self) {
         if !self.held {
+            (self.changes, self.typed) = (self.changes + 1, false);
             self.ask(Item::Redo);
         }
     }
@@ -622,8 +663,17 @@ impl DocSync {
         }
         self.refused_edit = false;
         let op = next_op();
-        self.ask(Item::Save { op, overwrite: "" });
+        self.ask(Item::Save { op, overwrite: "", auto: false });
         Some(op)
+    }
+    /// A save nobody asked for, when it may go ([`Self::can_autosave`]). The core refuses it over a file
+    /// that is another by now, as it does any, and this one makes no file that is gone.
+    pub fn autosave(&mut self) -> bool {
+        let can = self.can_autosave();
+        if can {
+            self.ask(Item::Save { op: next_op(), overwrite: "", auto: true });
+        }
+        can
     }
     /// The file's text replaces the document's; the user chose it. Text that is held stays until the
     /// core has done it: it may refuse, or never answer.
@@ -928,7 +978,11 @@ impl DocSync {
                 self.disk = (self.rev == ack.saved_rev).then(|| self.conf.clone());
                 self.events.extend([SyncEvent::Saved, SyncEvent::OpOver { op, end: OpEnd::Done(self.rev) }]);
             }
-            Item::Save { op, overwrite: "" } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { op, overwrite: "missing" }),
+            Item::Save { op, auto: true, .. } if r.error.starts_with(MISSING) => {
+                self.missing = true;
+                self.events.push(SyncEvent::OpOver { op, end: OpEnd::Failed(r.error.clone()) });
+            }
+            Item::Save { op, overwrite: "", auto } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { op, overwrite: "missing", auto }),
             Item::Save { .. } if r.error.contains("is not the document's") => {
                 self.queue.push_front(front); // a patch came meanwhile, or never did
                 self.counts.retries += 1;

@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, Context, EventEmitter, FocusHandle, KeyBinding, Window, actions};
+use gpui_kit::{App, Context, EventEmitter, FocusHandle, KeyBinding, Subscription, Window, actions};
 
 actions!(deckhand_kit, [DismissOverlay]);
 
@@ -219,13 +219,14 @@ pub struct Overlays {
     stack: OverlayStack,
     focus: HashMap<OverlayId, LayerFocus>,
     discard_focus: LayerFocus,
+    on_focus_lost: Option<Subscription>,
 }
 
 impl EventEmitter<OverlayEvent> for Overlays {}
 
 impl Overlays {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { stack: OverlayStack::default(), focus: HashMap::new(), discard_focus: LayerFocus { handle: cx.focus_handle(), restore: None } }
+        Self { stack: OverlayStack::default(), focus: HashMap::new(), discard_focus: LayerFocus { handle: cx.focus_handle(), restore: None }, on_focus_lost: None }
     }
 
     pub fn stack(&self) -> &OverlayStack {
@@ -238,12 +239,24 @@ impl Overlays {
 
     /// Opens a layer and focuses it. To start in a field, focus that field after this.
     pub fn open(&mut self, kind: OverlayKind, window: &mut Window, cx: &mut Context<Self>) -> OverlayId {
+        if self.on_focus_lost.is_none() {
+            self.on_focus_lost = Some(cx.on_focus_lost(window, Self::focus_lost));
+        }
         let id = self.change(None, window, cx, |stack| stack.open(kind));
         let handle = cx.focus_handle();
         let restore = window.focused(cx);
         window.focus(&handle, cx);
         self.focus.insert(id, LayerFocus { handle, restore });
         id
+    }
+
+    /// What had the keyboard is not drawn any more (a tab of a page that is drawn anew): the topmost layer
+    /// has it then. Without it no key would come here, Escape neither.
+    fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let top = self.stack.top().and_then(|top| self.focus_handle(top.id));
+        if let Some(handle) = self.stack.discard.map(|_| &self.discard_focus.handle).or(top).cloned() {
+            window.focus(&handle, cx);
+        }
     }
 
     pub fn set_dirty(&mut self, id: OverlayId, dirty: bool, cx: &mut Context<Self>) {

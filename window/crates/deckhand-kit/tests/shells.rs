@@ -364,6 +364,7 @@ struct FormPage {
     form: Option<OverlayId>,
     row: Option<Entity<InlineEditRow>>,
     field: Entity<InputState>,
+    no_field: bool,
     submitted: Rc<Cell<usize>>,
     saved: Rc<RefCell<Vec<String>>>,
     _saved: Subscription,
@@ -376,7 +377,7 @@ impl FormPage {
         let saved = Rc::new(RefCell::new(Vec::new()));
         let log = saved.clone();
         let _saved = cx.subscribe(&row, move |_, _, InlineEditEvent::Saved(value): &InlineEditEvent, _| log.borrow_mut().push(value.to_string()));
-        Self { overlays, form: None, row: Some(row), field: cx.new(|cx| InputState::new(window, cx)), submitted: Rc::default(), saved, _saved }
+        Self { overlays, form: None, row: Some(row), field: cx.new(|cx| InputState::new(window, cx)), no_field: false, submitted: Rc::default(), saved, _saved }
     }
 
     fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,7 +398,10 @@ impl Render for FormPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let submitted = self.submitted.clone();
         div().relative().size_full().children(self.form.map(|id| {
-            FormModal::new(&self.overlays, id, "Job").on_submit(move |_, _| submitted.set(submitted.get() + 1)).children(self.row.clone()).child(Input::new(&self.field).accessibility_label("Folder"))
+            FormModal::new(&self.overlays, id, "Job")
+                .on_submit(move |_, _| submitted.set(submitted.get() + 1))
+                .children(self.row.clone())
+                .children((!self.no_field).then(|| Input::new(&self.field).accessibility_label("Folder")))
         }))
     }
 }
@@ -415,6 +419,21 @@ fn escape_leaves_the_inline_edit_then_the_form() {
     h.keys("escape");
     assert!(!h.update(|p, _, cx| p.form_is_open(cx)));
     assert!(h.update(|p, _, _| p.saved.borrow().is_empty() && p.submitted.get() == 0));
+}
+
+#[test]
+fn escape_closes_a_form_that_lost_what_had_the_keyboard() {
+    let mut h = Harness::open(FormPage::new);
+    h.update(FormPage::open_form);
+    h.update(|p, window, cx| p.field.update(cx, |field, cx| field.focus(window, cx)));
+    h.settle();
+    h.update(|p, _, cx| {
+        p.no_field = true;
+        cx.notify();
+    });
+    h.settle();
+    h.keys("escape");
+    assert!(!h.update(|p, _, cx| p.form_is_open(cx)));
 }
 
 #[test]

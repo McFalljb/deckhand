@@ -118,7 +118,7 @@ fn run_all(place: &Place, repository: &Repository) {
     run(Command::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "a"], "");
     assert_ne!(fs::read_to_string(&file).unwrap(), "changed\n");
     run(Command::Branch, &["one"], "");
-    run(Command::Branch, &["-d", "one"], "");
+    run(Command::Branch, &["-d", "--", "one"], "");
     run(Command::SymbolicRef, &["refs/remotes/origin/HEAD", "refs/heads/main"], "");
     assert_eq!(run(Command::SymbolicRef, &["--short", "HEAD"], ""), "main\n");
     let tree = place.at("tree").display().to_string();
@@ -130,11 +130,11 @@ fn run_all(place: &Place, repository: &Repository) {
     } else {
         run(Command::Worktree, &["remove", &tree], "");
     }
-    run(Command::Branch, &["-D", "tree"], "");
+    run(Command::Branch, &["-D", "--", "tree"], "");
     let head = run(Command::RevParse, &["HEAD"], "");
     assert_eq!(run(Command::MergeBase, &["HEAD", "main"], ""), head);
     assert!(run(Command::RevList, &["HEAD"], "").contains(head.trim()));
-    assert!(run(Command::ForEachRef, &["refs/heads"], "").contains(head.trim()) && run(Command::ShowRef, &["--heads"], "").contains(head.trim()));
+    assert!(run(Command::ForEachRef, &["refs/heads"], "").contains(head.trim()) && run(Command::ShowRef, &["--verify", "refs/heads/main"], "").contains(head.trim()));
     assert!(run(Command::LsFiles, &["-z", "--cached", "--others", "--exclude-standard"], "").contains("a\0"));
     assert_eq!(place.run_with(&[], repository, Command::CheckIgnore, &["--stdin", "-z"], "a\0").unwrap().code, 1);
 }
@@ -179,6 +179,12 @@ fn a_git_file_that_leads_elsewhere_is_said_to() {
         let found = place.find(name);
         assert!(found.is_redirected && found.repository.work_tree() == place.at(name) && found.repository.common_dir() == place.at("victim/.git"), "{name}");
     }
+    // a folder of its own that has its branches elsewhere
+    fs::create_dir_all(place.at("evil/.git")).unwrap();
+    place.write("evil/.git/HEAD", "ref: refs/heads/main\n");
+    place.write("evil/.git/commondir", "../../victim/.git\n");
+    let evil = place.find("evil");
+    assert!(evil.is_redirected && evil.repository.common_dir() == place.at("victim/.git"));
     // a folder that says it is a worktree of the victim, which doesn't know it
     fs::create_dir_all(place.at("forged/git")).unwrap();
     for (name, text) in [("git/HEAD", "ref: refs/heads/main\n"), ("git/commondir", "../../victim/.git\n"), ("git/gitdir", "../.git\n"), (".git", "gitdir: git\n")] {
@@ -311,6 +317,60 @@ fn no_program_that_the_repository_names_is_run() {
 }
 
 #[test]
+fn an_option_that_is_not_listed_never_reaches_git() {
+    let place = Place::new();
+    place.repository("r");
+    let trap = place.trap();
+    let set = |key: &str, value: &str| assert!(place.plain("r", &["config", key, value]), "{key}");
+    place.write("r/.git/info/attributes", "a diff=trap merge=trap\n");
+    for key in ["diff.external", "diff.trap.command", "diff.trap.textconv", "merge.trap.driver", "gpg.program", "core.editor"] {
+        set(key, &trap);
+    }
+    let repository = place.find("r").repository;
+    // a patch that fits only by a merge
+    place.write("r/a", "one\n");
+    let patch = place.run(&repository, Command::Diff, &[], "");
+    place.write("r/a", "two\n");
+    assert!(place.plain("r", &["add", "a"]) && !place.was_caught());
+    let runs = |command, args: &[&str], input: &str| place.run_with(&[], &repository, command, args, input);
+    // without the list these run it
+    assert!(place.plain("r", &["status", "-v"]) && place.was_caught());
+
+    let refused: &[(Command, &[&str])] = &[
+        (Command::Status, &["-v"]),
+        (Command::Status, &["-vv"]),
+        (Command::Status, &["--porcelain=v1", "--verb"]),
+        (Command::Apply, &["-3"]),
+        (Command::Apply, &["--cached", "--3way"]),
+        (Command::Diff, &["--ext-diff"]),
+        (Command::Diff, &["--textconv", "HEAD"]),
+        (Command::Diff, &["--output=../written"]),
+        (Command::Diff, &["HEAD", "--ext-diff"]),
+        (Command::Branch, &["--edit-description"]),
+        (Command::ForEachRef, &["--format=%(signature)"]),
+        (Command::ForEachRef, &["--format=%(refname) %(*signature:grade)"]),
+        (Command::Restore, &["--merge", "--", "a"]),
+        (Command::Restore, &["-p"]),
+        // a branch by the name of an option
+        (Command::Branch, &["-D", "main"]),
+        (Command::Branch, &["--force", "main"]),
+        (Command::RevList, &["--count", "-D"]),
+        (Command::Worktree, &["add", "tree", "-f"]),
+        (Command::LsFiles, &["-"]),
+    ];
+    let branches = || place.run(&repository, Command::ForEachRef, &["--format=%(refname:short)", "refs/heads"], "");
+    for (command, args) in refused {
+        assert!(matches!(runs(*command, args, &patch), Err(GitError::NotAllowed(_))), "{command:?} {args:?}");
+        assert!(!place.was_caught(), "{command:?} {args:?}");
+    }
+    assert_eq!(branches(), "main\n");
+    assert!(!place.at("written").exists());
+    // behind the two dashes it is only a name
+    place.write("r/-v", "new");
+    assert_eq!(place.run(&repository, Command::LsFiles, &["-z", "--others", "--", "-v"], ""), "-v\0");
+}
+
+#[test]
 fn nothing_in_a_submodule_is_run() {
     let place = Place::new();
     place.repository("inner");
@@ -400,6 +460,13 @@ fn a_submodule_is_a_repository_of_its_own() {
     symlink(place.at("one"), place.at("r/lib/one")).unwrap();
     assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Command::Status, STATUS, "").is_err() == (sub.path == *"lib/one")));
 
+    // the checkout is looked at before anything in it is
+    fs::rename(place.at("r"), place.at("moved")).unwrap();
+    symlink(place.at("moved"), place.at("r")).unwrap();
+    assert!(matches!(place.git(&[]).submodules(&main, &GO), Err(GitError::Missing(_))));
+    fs::remove_file(place.at("r")).unwrap();
+    fs::rename(place.at("moved"), place.at("r")).unwrap();
+
     for text in ["[submodule \"x\"\n", "[submodule \"x\"]\npath\n"] {
         place.write("r/.gitmodules", text);
         assert!(matches!(place.git(&[]).submodules(&main, &GO), Err(GitError::Malformed(_))), "{text}");
@@ -418,7 +485,7 @@ fn a_file_with_only_another_time_is_not_changed() {
     place.touch("r/a");
     assert_eq!(place.run(&repository, Command::Status, STATUS, ""), "");
     assert!(index() == before);
-    for args in [&[][..], &["--numstat", "-z", "-M", "HEAD"], &["--name-status", "-z", "-M", "HEAD"], &["--name-only"], &["--raw"]] {
+    for args in [&[][..], &["--numstat", "-z", "-M", "HEAD"], &["--name-status", "-z", "-M", "HEAD"]] {
         place.touch("r/a");
         assert_eq!(place.run(&repository, Command::Diff, args, ""), "", "{args:?}");
     }

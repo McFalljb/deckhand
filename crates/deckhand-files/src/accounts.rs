@@ -4,9 +4,10 @@
 //! Each reads it again when it has the lock and keeps what it doesn't know, so no change of the other one is lost.
 
 use crate::{
-    lock::{Lock, LockError},
+    json_file::LEFT_BEHIND,
+    lock::{self, Lock, LockError},
     read::{ReadError, read_own},
-    write::{Lasts, Sync, WriteError, folder_of, make_folders, write_atomic},
+    write::{self, Lasts, Sync, WriteError, folder_of, make_folders, sweep_beside, write_atomic},
 };
 use serde_json::{Map, Value};
 use std::{fmt, io, os::unix::fs::MetadataExt, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
@@ -53,6 +54,12 @@ pub fn update(file: &Path, most: usize, now: SystemTime, change: impl FnOnce(&mu
     let mut name = file.as_os_str().to_owned();
     name.push(".lock");
     let lock = Lock::take(Path::new(&name), now).map_err(AccountsError::Lock)?;
+    // what killed programs left: of a write, Pi's of one, and of taking the lock
+    let is_litter = |end: &str| {
+        let (of_pi, of_the_lock) = (end.strip_prefix(".tmp-"), end.strip_prefix(".lock"));
+        write::is_litter(end) || of_pi.is_some_and(lock::is_of_a_process) || of_the_lock.is_some_and(lock::is_litter)
+    };
+    sweep_beside(file, now, LEFT_BEHIND, is_litter);
     let mut accounts = read(file, most)?;
     if !change(&mut accounts) {
         return Ok(());

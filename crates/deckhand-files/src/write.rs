@@ -24,7 +24,7 @@
 //! tells one that was lost.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt,
     fs::{File, Metadata},
     hash::{BuildHasher, RandomState},
@@ -190,12 +190,12 @@ pub(crate) fn if_it_can(synced: io::Result<()>) -> io::Result<()> {
 
 /// How far a sync goes. On a Mac only the last one costs much: it flushes the whole drive, for every program. So an
 /// operation has one of those at most, at its end, and it covers all that the disk was given before. (Linux has one
-/// kind for all three.)
+/// kind for all three. A Mac's disk that can't put writes in order needs a full one in its place.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Sync {
     /// The disk is given it, to write in whatever order: for each of many files, before one of the others.
     Given,
-    /// Nothing that is written later is on the disk before it.
+    /// Nothing that is written later is on the disk before it. An error if the disk can't promise that.
     InOrder,
     /// It survives a power cut.
     Kept,
@@ -208,16 +208,17 @@ pub(crate) fn sync(file: &File, how: Sync) -> io::Result<()> {
     let fsync = || rustix::fs::fsync(file).map_err(io::Error::from);
     let synced = match how {
         Sync::Given => return fsync(),
+        #[cfg(test)]
+        Sync::InOrder if log::NO_BARRIER.get() => Err(Errno::NOTSUP.into()),
         Sync::InOrder => barrier(file),
         // (F_FULLFSYNC on a Mac)
         Sync::Kept => file.sync_all(),
     };
     match synced {
+        // without an order, only the text's being there keeps its name from being there first
+        Err(error) if is_unsupported(&error) && how == Sync::InOrder => sync(file, Sync::Kept),
         // a network disk may have neither, and does what it can then
-        Err(error) if is_unsupported(&error) => {
-            let fallback = fsync();
-            if how == Sync::InOrder { fallback } else { if_it_can(fallback).and(Err(error)) }
-        }
+        Err(error) if is_unsupported(&error) => if_it_can(fsync()).and(Err(error)),
         synced => synced,
     }
 }
@@ -250,6 +251,8 @@ pub(crate) mod log {
     }
 
     thread_local! {
+        /// Whether the disk is one that can't put writes in order.
+        pub(crate) static NO_BARRIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static DID: std::cell::RefCell<Vec<Did>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
@@ -339,14 +342,22 @@ pub(crate) fn swap(a: &Path, b: &Path) -> bool {
 /// Removes the temporary files that writes of `path` left when they were cut short. One younger than `age` may
 /// belong to another program that is writing now.
 pub fn sweep(path: &Path, now: SystemTime, age: Duration) {
-    let Some(start) = path.file_name().map(|name| format!("{}.tmp-", name.to_string_lossy())) else { return };
+    sweep_beside(path, now, age, is_litter);
+}
+
+/// Whether a name that goes on like this after a file's own is what a killed [`write_atomic`] left of it.
+pub(crate) fn is_litter(end: &str) -> bool {
+    end.strip_prefix(".tmp-").is_some_and(|digits| digits.len() == 16 && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Removes files beside `path` that are named as it is and then as `is_litter` says, and are older than `age`.
+pub(crate) fn sweep_beside(path: &Path, now: SystemTime, age: Duration, is_litter: impl Fn(&str) -> bool) {
+    let Some(start) = path.file_name().map(OsStr::to_string_lossy) else { return };
     let is_old = |file: &Metadata| file.is_file() && file.modified().is_ok_and(|then| now.duration_since(then).is_ok_and(|since| since > age));
     for entry in std::fs::read_dir(folder_of(path)).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let digits = name.to_str().and_then(|name| name.strip_prefix(&start));
-        let is_ours = digits.is_some_and(|digits| digits.len() == 16 && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')));
-        if is_ours && entry.metadata().is_ok_and(|file| is_old(&file)) {
-            // (litter: the next write tries again)
+        let is_litter = entry.file_name().to_str().and_then(|name| name.strip_prefix(&*start)).is_some_and(&is_litter);
+        if is_litter && entry.metadata().is_ok_and(|file| is_old(&file)) {
+            // (the next write tries again)
             let _ = std::fs::remove_file(entry.path());
         }
     }

@@ -36,7 +36,9 @@ fn a_write_that_fails_at_any_step_leaves_the_old_file_or_the_new_one() {
 fn a_write_that_may_not_survive_a_power_cut_says_so() {
     // a file that no disk has, and that can't be told to stay
     let file = File::open(if cfg!(target_vendor = "apple") { "/dev" } else { "/proc/version" }).unwrap();
-    assert!(promised(sync(&file, Sync::Kept)).unwrap().is_err() && if_it_can(sync(&file, Sync::Kept)).is_ok());
+    for how in [Sync::Kept, Sync::InOrder] {
+        assert!(promised(sync(&file, how)).unwrap().is_err() && if_it_can(sync(&file, how)).is_ok(), "{how:?}");
+    }
     for step in [At::Written, At::Renamed] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");

@@ -196,8 +196,14 @@ fn a_sign_in_is_refused_under_any_name() {
     let names = [
         ".pi/agent/auth.json",
         ".pi/agent/cursor-sdk-2.json",
+        ".pi/agent/Cursor-SDK-3.json",
+        ".pi/agent/cursor-sdk-4.JSON",
         ".pi/agent/intercom/anything",
+        "pi-elsewhere/auth.json",
         ".claude.json",
+        ".claude.json.backup",
+        ".claude/.claude.json.backup.1",
+        ".Claude-Home/.credentials.json",
         ".claude/.credentials.json",
         ".claude-work/.claude.json",
         ".config/claude-home/.credentials.json",
@@ -207,6 +213,8 @@ fn a_sign_in_is_refused_under_any_name() {
         ".gemini-work/antigravity-acp/acp_token.json",
         ".copilot/config.json",
         ".copilot/session-store.db",
+        ".copilot/mcp-secrets/tok",
+        ".copilot/mcp-oauth-config/oauth.json",
         "../data/web_push_vapid.json",
         "../data/antigravity/profiles/work/antigravity-acp/acp_token.json",
     ];
@@ -218,7 +226,7 @@ fn a_sign_in_is_refused_under_any_name() {
         symlink(&file, world.home.join(format!("proj/link-{n}.txt"))).unwrap();
     }
     let by_hand = Account { agent: Agent::Codex, dir: world.home.join("codex-by-hand"), removed: false };
-    let credentials = Credentials::new(&Places { codex: Some("~/codex-elsewhere".into()), accounts: vec![by_hand], ..world.places() });
+    let credentials = Credentials::new(&Places { pi: Some("~/pi-elsewhere".into()), codex: Some("~/codex-elsewhere".into()), accounts: vec![by_hand], ..world.places() });
     for (n, name) in names.iter().chain(&harmless).enumerate() {
         for kind in ["hard", "link"] {
             let path = world.home.join(format!("proj/{kind}-{n}.txt"));
@@ -274,6 +282,24 @@ fn a_home_folder_behind_a_link_is_guarded_by_both_names() {
     for home in [&link, &world.home] {
         assert!(credentials.is_credential(&home.join(".codex/history.jsonl")));
         assert!(credentials.is_secret_place(&home.join(".ssh/config")));
+    }
+}
+
+#[test]
+fn a_folder_behind_a_link_is_guarded_before_anything_is_in_it() {
+    let world = world();
+    let (home, data) = (world.home.with_file_name("link"), world.home.with_file_name("link-data"));
+    symlink(&world.home, &home).unwrap();
+    symlink(&world.data, &data).unwrap();
+    let credentials = Credentials::new(&Places { home: Some(home.clone()), data: data.clone(), ..Places::default() });
+    for name in [".pi/agent/auth.json", ".copilot/config.json", ".codex/sessions/s.jsonl", "../data/web_push_vapid.json", "@data/profiles/new/GEMINI.md"] {
+        let real = world.write(name);
+        let link = real.strip_prefix(&world.data).map_or_else(|_| home.join(name), |rest| data.join(rest));
+        fs::remove_file(world.home.join("again")).unwrap_or_default();
+        symlink(&real, world.home.join("again")).unwrap();
+        for path in [&real, &link, &world.home.join("again")] {
+            assert!(refused(path, &credentials), "{}", path.display());
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use rustix::{
 };
 use std::{
     io::{self, Read, Write},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
@@ -27,10 +27,11 @@ pub struct RunLimits {
 const ERRORS: usize = 16 * 1024;
 
 /// A program that leads its own process group. Its number stays its own until it is waited for, which only happens
-/// after the whole group was killed, so no signal can reach a stranger.
+/// after the whole group was killed ([`Self::finish`]), so no signal can reach a stranger.
 struct Running {
     child: Box<dyn ChildWrapper>,
     pid: Pid,
+    was_waited_for: bool,
 }
 
 impl Running {
@@ -39,6 +40,7 @@ impl Running {
     }
 
     fn signal(&self, signal: Signal) {
+        assert!(!self.was_waited_for, "a number that was given back is nobody's to signal");
         // (it fails if none of them runs any more)
         let _ = kill_process_group(self.pid, signal);
     }
@@ -50,13 +52,21 @@ impl Running {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+
+    /// Kills what is left of the group and waits for the program, once. One that has ended keeps its exit code.
+    fn finish(&mut self) -> io::Result<ExitStatus> {
+        self.signal(Signal::KILL);
+        self.was_waited_for = true;
+        self.child.wait()
+    }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.signal(Signal::KILL);
-        // (nothing can be done about one that can't be waited for)
-        let _ = self.child.wait();
+        if !self.was_waited_for {
+            // (nothing can be done about one that can't be waited for)
+            let _ = self.finish();
+        }
     }
 }
 
@@ -85,7 +95,7 @@ pub(super) fn run(mut command: Command, mut input: &[u8], limits: RunLimits, sto
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = CommandWrap::from(command).wrap(ProcessGroup::leader()).spawn()?;
     let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    let mut running = Running { child, pid };
+    let mut running = Running { child, pid, was_waited_for: false };
     let (mut stdin, mut stdout, mut stderr) = (running.child.stdin().take(), running.child.stdout().take(), running.child.stderr().take());
     stdin.as_ref().map(|pipe| ioctl_fionbio(pipe, true)).transpose().map_err(io::Error::from)?;
     stdout.as_ref().map(|pipe| ioctl_fionbio(pipe, true)).transpose().map_err(io::Error::from)?;
@@ -138,7 +148,7 @@ pub(super) fn run(mut command: Command, mut input: &[u8], limits: RunLimits, sto
         return Err(why);
     }
     errors.truncate(ERRORS);
-    let code = running.child.wait()?.code().ok_or(GitError::Killed)?;
+    let code = running.finish()?.code().ok_or(GitError::Killed)?;
     Ok(Output { bytes, code, errors: String::from_utf8_lossy(&errors).into_owned() })
 }
 

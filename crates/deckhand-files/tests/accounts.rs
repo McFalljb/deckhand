@@ -10,7 +10,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -101,6 +101,83 @@ fn deckhand_and_pi_lose_nothing_of_each_other() {
     assert_eq!((&after["accounts"][0]["later"], &after["later"]), (&json!([1]), &json!({ "a": null })));
     let left: Vec<_> = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(left, ["accounts.json"]);
+}
+
+/// A program that runs until it is dropped, at the latest.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+const WRITER: &str = "DECKHAND_TEST_ACCOUNTS_WRITER";
+
+/// Not a test: the program that [`killed_writers_lose_nothing_of_the_others`] starts, by this name.
+#[test]
+fn a_writer_of_its_own() {
+    let Ok(writer) = std::env::var(WRITER) else { return };
+    let [file, name, count] = *writer.split('|').collect::<Vec<_>>() else { panic!("{writer}") };
+    let start = SystemTime::now();
+    for n in 0..count.parse::<usize>().unwrap() {
+        patiently(Path::new(file), |accounts| add(accounts, json!({ "name": format!("{name}-{n}") })));
+        if start.elapsed().unwrap() > Duration::from_secs(30) {
+            return; // (whoever started it is gone)
+        }
+    }
+}
+
+#[test]
+fn killed_writers_lose_nothing_of_the_others() {
+    const EACH: usize = 20;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("antigravity");
+    let file = root.join("accounts.json");
+    fs::create_dir(&root).unwrap();
+    let start = |name: &str, count: usize| {
+        let mut writer = Command::new(std::env::current_exe().unwrap());
+        writer.args(["--exact", "a_writer_of_its_own"]).env(WRITER, format!("{}|{name}|{count}", file.display()));
+        Running(writer.stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap())
+    };
+    let mut survivors = [start("a", EACH), start("b", EACH)];
+    let was_one_at_work = || fs::read_to_string(&file).is_ok_and(|text| text.contains("victim"));
+    let mut killed = 0;
+    while survivors.iter_mut().any(|writer| writer.0.try_wait().unwrap().is_none()) || killed < 10 || !was_one_at_work() {
+        let victim = start(&format!("victim{killed}"), usize::MAX);
+        // (at another moment each time)
+        std::thread::sleep(Duration::from_millis(10 + killed * 7 % 90));
+        drop(victim);
+        killed += 1;
+    }
+    for writer in &mut survivors {
+        assert!(writer.0.wait().unwrap().success());
+    }
+    let after = read(&file, MOST).unwrap();
+    let mut names: Vec<&str> = after["accounts"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect();
+    let count = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), count, "none is there twice");
+    for writer in ["a", "b"] {
+        assert_eq!(names.iter().filter(|name| name.starts_with(&format!("{writer}-"))).count(), EACH, "{writer}");
+    }
+
+    // what they left goes with a later write, and nothing else does
+    for left in ["json.lock.new-7-0123456789abcdef", "json.lock.stale-7-k3x9", "json.tmp-0123456789abcdef", "json.tmp-7-k3x9", "json.lock.new-x", "json.lock.old-7-a"] {
+        fs::write(file.with_extension(left), "").unwrap();
+    }
+    let left = || {
+        let mut names: Vec<_> = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    // (this takes over the lock of the last one that was killed, too)
+    update(&file, MOST, SystemTime::now(), |_| true).unwrap();
+    assert!(left().len() >= 7, "a new one may be another program's that is writing now");
+    update(&file, MOST, SystemTime::now() + Duration::from_secs(120), |_| true).unwrap();
+    assert_eq!(left(), ["accounts.json", "accounts.json.lock.new-x", "accounts.json.lock.old-7-a"]);
 }
 
 #[test]

@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// A temporary file older than this belongs to no program that is still writing.
-const LEFT_BEHIND: Duration = Duration::from_secs(60);
+pub(crate) const LEFT_BEHIND: Duration = Duration::from_secs(60);
 
 /// Why a file that is there gives no value.
 #[derive(Debug)]

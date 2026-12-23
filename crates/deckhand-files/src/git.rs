@@ -6,8 +6,9 @@
 //! repository that a guest can write to or that was turned into a pointer to another one.
 //!
 //! **Off, whatever the settings say:** `core.fsmonitor`, hooks in files and in the settings, pagers, programs that
-//! show differences, and everything that runs `git` *in* a submodule, where its own settings name programs. So
-//! `status` and `diff` show a submodule whose commit moved, and not what is changed inside it: for that, look at each
+//! show or merge differences or check signatures, and everything that runs `git` *in* a submodule, where its own
+//! settings name programs. For that each [`Command`] gets only a few options, and any other is an error before `git`
+//! starts. So `status` and `diff` show a submodule whose commit moved, and not what is changed inside it: look at each
 //! of [`Git::submodules`] as a repository of its own. And `git add` isn't offered: [`Command::UpdateIndex`] with
 //! `--add --remove -z --stdin` does the same for a file.
 //!
@@ -49,8 +50,8 @@ pub struct Repository {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found {
     pub repository: Repository,
-    /// Its `.git` leads to another folder, which doesn't name this checkout as a worktree of its own: a submodule,
-    /// a separate git folder, a worktree that was moved, or a trap. Ask the user before you keep it.
+    /// Its `.git`, or the branches of that, are in another folder, which doesn't name this checkout as a worktree of its
+    /// own: a submodule, a separate git folder, a worktree that was moved, or a trap. Ask the user before you keep it.
     pub is_redirected: bool,
 }
 
@@ -75,6 +76,8 @@ pub enum GitError {
     Guest(PathBuf),
     /// It now leads to another repository than the recorded one.
     Redirected(PathBuf),
+    /// An option that isn't on the command's list, or a name that looks like one.
+    NotAllowed(OsString),
     /// It took longer than [`RunLimits::time`].
     TimedOut,
     /// More output than [`RunLimits::output`].
@@ -94,6 +97,7 @@ impl fmt::Display for GitError {
             Self::NotOurs(path) => write!(f, "{} belongs to another user, and git's safe.directory doesn't name the repository", path.display()),
             Self::Guest(path) => write!(f, "a sandbox can write to {}", path.display()),
             Self::Redirected(path) => write!(f, "{} leads to another repository now", path.display()),
+            Self::NotAllowed(option) => write!(f, "git isn't started with {} here", option.display()),
             Self::TimedOut => f.write_str("git took too long and was stopped"),
             Self::TooMuch => f.write_str("git's answer is too large"),
             Self::Stopped => f.write_str("git was stopped"),
@@ -126,7 +130,7 @@ fn look_at(work_tree: &Path, owner: Option<u32>) -> Result<Option<Found>, GitErr
         let back = pointer(&git_dir.join("gitdir"), "", &git_dir, owner);
         git_dir.parent() == Some(&common_dir.join("worktrees")) && matches!((back, dot.canonicalize()), (Ok(Some(back)), Ok(dot)) if back == dot)
     };
-    let is_redirected = !about.is_dir() && !is_worktree();
+    let is_redirected = !(about.is_dir() && common_dir == git_dir) && !is_worktree();
     Ok(Some(Found { repository: Repository { work_tree: work_tree.into(), git_dir, common_dir }, is_redirected }))
 }
 
@@ -211,7 +215,8 @@ fn is_within(path: &Path, folder: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// What `git` may be asked for. None of these reaches the network by itself, and an alias can't take their names.
+/// What `git` may be asked for, each with the few options that Deckhand needs. None of these reaches the network by
+/// itself, and an alias can't take their names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     Apply,
@@ -254,6 +259,44 @@ impl Command {
             Self::UpdateIndex => &["update-index"],
             Self::Worktree => &["worktree"],
         }
+    }
+
+    /// The options that it may get. One that ends with `=` takes any value. With others some commands start a program
+    /// that the repository names (`status -v`, `apply -3`) or write a file (`diff --output`).
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::Apply => &["--cached", "--whitespace=nowarn", "-R"],
+            Self::Branch => &["-d", "-D"],
+            Self::CheckIgnore => &["--stdin", "-z"],
+            Self::Diff => &["--cached", "--name-status", "--no-color", "--numstat", "-M", "-z"],
+            Self::ForEachRef => &["--format=", "--merged="],
+            Self::LsFiles => &["--cached", "--deleted", "--exclude-standard", "--others", "--stage", "-z"],
+            Self::MergeBase => &["--is-ancestor"],
+            Self::Restore => &["--source=HEAD", "--staged", "--worktree"],
+            Self::RevList => &["--branches", "--count", "--left-right", "--not", "--remotes", "--tags"],
+            Self::RevParse => &["--absolute-git-dir", "--quiet", "--show-toplevel", "--verify", "-q"],
+            Self::Rm => &["--cached", "--ignore-unmatch", "-q"],
+            Self::ShowRef => &["--verify", "-q"],
+            Self::Status => &["--ignored=matching", "--porcelain=v1", "--untracked-files=all", "--untracked-files=normal", "-z"],
+            Self::SymbolicRef => &["--short", "-q"],
+            Self::UpdateIndex => &["--add", "--remove", "--stdin", "-z"],
+            Self::Worktree => &["--detach", "--force", "--porcelain", "--quiet", "-b", "-q", "-z"],
+        }
+    }
+
+    fn check(self, args: &[OsString]) -> Result<(), GitError> {
+        let names = args.iter().position(|arg| arg == "--");
+        for arg in args[..names.unwrap_or(args.len())].iter().filter(|arg| arg.as_bytes().starts_with(b"-")) {
+            let is_listed = self.options().iter().any(|option| if option.ends_with('=') { arg.as_bytes().starts_with(option.as_bytes()) } else { arg == option });
+            // (a branch may have the name of an option that deletes the others)
+            let is_name = self == Self::Branch && names.is_none();
+            // (it asks `gpg.program`. A branch in the format may have any name)
+            let has_signature = self == Self::ForEachRef && ["(signature", "(*signature"].iter().any(|field| arg.to_string_lossy().contains(field));
+            if !is_listed || is_name || has_signature {
+                return Err(GitError::NotAllowed(arg.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// Whether it can write the index or a branch, which is when git runs hooks. `diff` can: it writes down that a
@@ -338,6 +381,7 @@ impl Git<'_> {
     /// the repository, or it is in the submodule: what the submodule says about it isn't asked, since a guest may have
     /// written that. One that `.gitmodules` doesn't have isn't there.
     pub fn submodules(&self, repository: &Repository, stop: &AtomicBool) -> Result<Vec<Submodule>, GitError> {
+        self.check(repository, stop)?;
         let file = repository.work_tree.join(".gitmodules");
         let settings = match open(&file, Links::Refuse, Of::SignIn).and_then(|mut file| file.read(self.limits.output, Over::Refuse)) {
             Err(ReadError::Missing) => return Ok(Vec::new()),
@@ -381,6 +425,10 @@ impl Git<'_> {
         Ok(submodules)
     }
 
+    fn check(&self, repository: &Repository, stop: &AtomicBool) -> Result<(), GitError> {
+        self.allowed(me(), &repository.work_tree, stop, |owner| repository.check(self.guests, owner))
+    }
+
     /// Does `look` for a repository of this user's, and then for anyone's, if the user's settings allow that.
     fn allowed<T>(&self, me: u32, work_tree: &Path, stop: &AtomicBool, look: impl Fn(Option<u32>) -> Result<T, GitError>) -> Result<T, GitError> {
         match look(Some(me)) {
@@ -415,10 +463,16 @@ impl Git<'_> {
         Ok(is_safe)
     }
 
-    /// Runs `command` at the top of the checkout, with `input` to read, until `stop` says otherwise. Paths in `args`
-    /// mean the files with these very names. An exit code other than 0 isn't an error here.
+    /// Runs `command` at the top of the checkout, with `input` to read, until `stop` says otherwise. An exit code other
+    /// than 0 isn't an error here.
+    ///
+    /// What begins with `-` has to be one of the few options that the command may get, unless it comes after a `--`: put
+    /// that before names that others choose, and always before the names of branches to delete. Paths mean the files with
+    /// these very names.
     pub fn run(&self, repository: &Repository, command: Command, args: impl IntoIterator<Item = impl AsRef<OsStr>>, input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
-        self.allowed(me(), &repository.work_tree, stop, |owner| repository.check(self.guests, owner))?;
+        let args: Vec<OsString> = args.into_iter().map(|arg| arg.as_ref().to_owned()).collect();
+        command.check(&args)?;
+        self.check(repository, stop)?;
         let hooks = if command.may_run_hooks() { self.hooks(repository, stop)? } else { Vec::new() };
         let mut git = self.command(repository);
         if command != Command::CheckIgnore {

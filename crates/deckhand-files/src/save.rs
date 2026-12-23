@@ -85,8 +85,9 @@ pub enum Saved {
     /// It isn't, and the file is as it was, or as another program made it. Read it again before the next try,
     /// and don't go by its size and time: another program may have put those back.
     Untouched(Why),
-    /// It isn't, and another version of the file is at `beside` now. The user has to be told its name.
-    KeptBeside(PathBuf),
+    /// It isn't, and another version of the file is at this path now. The user has to be told its name. An error: the
+    /// disk couldn't be made to keep it, or can't promise it.
+    KeptBeside(PathBuf, io::Result<()>),
 }
 
 #[derive(Debug)]
@@ -141,6 +142,10 @@ trait Disk {
     fn sync(&self, file: &File) -> io::Result<()> {
         sync(file, Sync::InOrder)
     }
+    /// Waits until the disk has all that was written, and the names in `folder`.
+    fn keep(&self, folder: &Path) -> io::Result<()> {
+        sync_folder(folder, Sync::Kept)
+    }
 }
 
 struct RealDisk;
@@ -152,7 +157,7 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
     if text.len() > found.most {
         return Saved::Untouched(Why::TooLarge);
     }
-    if found.version.is_some() && target.exists() && !may_write(target) {
+    if found.version.is_some() && target.symlink_metadata().is_ok_and(|file| file.is_file()) && !may_write(target) {
         return Saved::Untouched(Why::ReadOnly);
     }
     let new_mode = if found.version.is_some() { 0o600 } else { mode };
@@ -168,11 +173,11 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
         End::Untouched(why) => Saved::Untouched(why),
         End::KeptBeside => {
             temporary.keep = true;
-            Saved::KeptBeside(temporary.path.clone())
+            Saved::KeptBeside(temporary.path.clone(), keep_beside(disk, &temporary.path))
         }
         End::Saved => {
             // (this one covers the text too, which is on the disk before its name)
-            let named = sync_folder(folder_of(target), Sync::Kept);
+            let named = disk.keep(folder_of(target));
             // (the old text, which came out with the swap, is only litter)
             let _ = std::fs::remove_file(&temporary.path);
             match kept.and(named) {
@@ -181,6 +186,18 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
             }
         }
     }
+}
+
+/// Has the disk keep what was put at `beside`. Its own program may not have waited for the text.
+fn keep_beside(disk: &impl Disk, beside: &Path) -> io::Result<()> {
+    let text = match open(beside, Links::Refuse, Of::SignIn) {
+        Ok(file) => disk.sync(&file.into_file()),
+        Err(ReadError::Link | ReadError::NotAFile) => Ok(()), // nothing but a name
+        Err(ReadError::Io(error)) => Err(error),
+        Err(error) => Err(io::Error::other(error)),
+    };
+    let named = disk.keep(folder_of(beside));
+    text.and(named)
 }
 
 fn write(disk: &mut impl Disk, file: &mut File, found: &Found, text: &[u8]) -> io::Result<(Version, Kept)> {
@@ -244,10 +261,17 @@ fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Versio
 /// What another program saved is back at `target`. Whether that was right: ours may have been changed while it
 /// was there, and then the newest stays in place.
 fn give_back(disk: &mut impl Disk, beside: &Path, target: &Path, ours: Version) -> End {
-    let narrowed = beside.symlink_metadata().ok().filter(|file| is_same_file(file, &ours)).map(|file| Stamp::from(&file).mode);
+    let still_ours = beside.symlink_metadata().ok().filter(|file| is_same_file(file, &ours));
     let mut mine = ours;
-    mine.stamp.mode = narrowed.unwrap_or(ours.stamp.mode);
+    mine.stamp.mode = still_ours.as_ref().map_or(ours.stamp.mode, |file| Stamp::from(file).mode);
     if !holds(beside, &mine, true) {
+        // (with the permissions that the file had before the save and may have lost meanwhile)
+        if let Some(file) = still_ours
+            && let Ok(back) = target.symlink_metadata()
+            && back.is_file()
+        {
+            let _ = narrow(beside, &file, mine.stamp.mode & Stamp::from(&back).mode);
+        }
         disk.swap(beside, target);
         return End::KeptBeside;
     }

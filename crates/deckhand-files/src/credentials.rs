@@ -147,8 +147,10 @@ impl Credentials {
             let dir = dir.as_deref()?;
             Some(dir.strip_prefix("~").map_or_else(|_| dir.into(), |rest| home.join(rest))).filter(|dir: &PathBuf| dir.is_absolute())
         };
-        let mut dirs = vec![(said(&places.pi).unwrap_or_else(|| home.join(".pi/agent")), Agent::Pi)];
-        for (place, usual, agent) in [(&places.claude, ".claude", Agent::Claude), (&places.codex, ".codex", Agent::Codex), (&places.copilot, ".copilot", Agent::Copilot)] {
+        let mut dirs = Vec::new();
+        for (place, usual, agent) in
+            [(&places.pi, ".pi/agent", Agent::Pi), (&places.claude, ".claude", Agent::Claude), (&places.codex, ".codex", Agent::Codex), (&places.copilot, ".copilot", Agent::Copilot)]
+        {
             dirs.extend(said(place).map(|dir| (dir, agent)));
             dirs.push((home.join(usual), agent));
         }
@@ -175,10 +177,19 @@ impl Credentials {
         sign_ins.retain(|file| file.is_absolute());
         // (all of these are refused by name, under a home folder that is too high to guard whole too)
         let hidden: Vec<PathBuf> = sign_ins.iter().cloned().chain([profiles]).chain(copilot_secrets(&dirs)).collect();
-        for (dir, _) in dirs.iter().filter(|(_, agent)| *agent == Agent::Pi) {
-            sign_ins.extend(entries(dir, "cursor-sdk").filter(|file| file.extension().is_some_and(|end| end == "json")));
-            sign_ins.extend(entries(&dir.join("intercom"), ""));
+        // (and these too, by rules that need no list)
+        for (dir, agent) in &dirs {
+            match agent {
+                Agent::Pi => {
+                    sign_ins.extend(entries(dir, "cursor-sdk").filter(|file| file.extension().is_some_and(|end| end.eq_ignore_ascii_case("json"))));
+                    sign_ins.extend(entries(&dir.join("intercom"), ""));
+                }
+                Agent::Claude => sign_ins.extend(entries(dir, ".claude.json.")),
+                Agent::Copilot => sign_ins.extend(COPILOT_SECRETS.iter().flat_map(|name| entries(&dir.join(name), ""))),
+                Agent::Codex | Agent::Antigravity => {}
+            }
         }
+        sign_ins.extend(entries(&home, ".claude.json."));
 
         let user = both(&home);
         let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent }));
@@ -205,7 +216,10 @@ impl Credentials {
             || self.is_in_marked_folder(&path, &whole)
     }
 
-    /// Whether an open file is a sign-in under any name.
+    /// Whether an open file is a sign-in under any name. The files are listed when the rules are made: those with
+    /// a place of their own, and what is directly in the folders for nothing but secrets. A second name (a hard link)
+    /// of one that is made later, or is deeper in such a folder, or is only private, such as a chat, isn't told: who can
+    /// make one could read the file anyway.
     pub fn is_sign_in(&self, dev: u64, ino: u64) -> bool {
         self.ids.contains(&(dev, ino))
     }
@@ -310,9 +324,10 @@ fn copilot_secrets(dirs: &[(PathBuf, Agent)]) -> impl Iterator<Item = PathBuf> {
     dirs.iter().filter(|(_, agent)| *agent == Agent::Copilot).flat_map(|(dir, _)| COPILOT_SECRETS.map(|name| dir.join(name)))
 }
 
-fn entries(folder: &Path, start: &str) -> impl Iterator<Item = PathBuf> {
+/// What is directly in a folder and begins with `start`, which is in lower case.
+fn entries<'a>(folder: &Path, start: &'a str) -> impl Iterator<Item = PathBuf> + use<'a> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    entries.filter(move |entry| entry.file_name().to_string_lossy().starts_with(start)).map(|entry| entry.path())
+    entries.filter(move |entry| entry.file_name().to_string_lossy().to_lowercase().starts_with(start)).map(|entry| entry.path())
 }
 
 /// `path` without `.` and `..`, by its text alone.
@@ -334,9 +349,10 @@ fn lower(path: &Path) -> String {
     path.to_string_lossy().trim_end_matches('/').to_lowercase()
 }
 
-/// A path as it is written and as it is.
+/// A path as it is written and as it is. What isn't there yet will be in the folder that is.
 fn both(path: &Path) -> Vec<String> {
-    let mut both: Vec<String> = [Some(clean(path)), path.canonicalize().ok()].iter().flatten().map(|path| lower(path)).collect();
+    let real = path.ancestors().find_map(|there| Some(there.canonicalize().ok()?.join(path.strip_prefix(there).ok()?)));
+    let mut both: Vec<String> = [Some(path), real.as_deref()].into_iter().flatten().map(|path| lower(&clean(path))).collect();
     both.retain(|path| !path.is_empty());
     both.dedup();
     both

@@ -199,43 +199,56 @@ pub fn copy_path(packages: &Path, id: &str, hash: PackageHash) -> PathBuf {
 }
 
 /// Makes the read-only copy of a package, unless it is there, and says where it is. It is whole when this returns,
-/// and the disk has it, if it can promise that: so an approval that is written after it has its copy.
+/// and the disk has it, if it can promise that: so an approval that is written after it has its copy. Several cores may
+/// make the same one.
 pub fn make_copy(packages: &Path, id: &str, package: &Package) -> Result<PathBuf, CopyError> {
-    make_copy_with(packages, id, package, &|_| {})
+    make_copy_with(packages, id, package, &mut |_, _| {})
 }
 
-/// `written` gets the folder when all is in it, and nothing was looked at yet.
-fn make_copy_with(packages: &Path, id: &str, package: &Package, written: &dyn Fn(&Path)) -> Result<PathBuf, CopyError> {
+/// Where a copy that is being made stands, for the tests.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// All is in this folder, and nothing was looked at yet.
+    Written,
+    /// Another core was faster, and its copy is there.
+    Taken,
+}
+
+fn make_copy_with(packages: &Path, id: &str, package: &Package, at: &mut dyn FnMut(At, &Path)) -> Result<PathBuf, CopyError> {
     if !is_name(OsStr::new(id)) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
     let hash = package.hash();
     let path = copy_path(packages, id, hash);
-    if read_copy(packages, id, hash, package.limits())?.is_some() {
-        // (whoever made it may have been stopped right before this)
-        tree::set_mode(&path, SEALED)?;
-        if_it_can(sync_folder(&packages.join(id), Sync::Kept))?;
-        return Ok(path);
-    }
     let parent = packages.join(id);
-    make_folders(&parent, Some(Sync::Given))?;
-    let folder = NewFolder::within(&parent)?;
-    for (name, bytes) in &package.contents {
-        let is_executable = package.list.0[name].is_executable;
-        let mut file = folder.file(name, if is_executable { 0o500 } else { 0o400 })?;
-        file.write_all(bytes)?;
-        if_it_can(sync(&file, Sync::Given))?;
+    for has_tried_twice in [false, false, true] {
+        if read_copy(packages, id, hash, package.limits())?.is_some() {
+            // (whoever made it may have been stopped right before this, or not have come to it yet)
+            tree::set_mode(&path, SEALED)?;
+            if_it_can(sync_folder(&parent, Sync::Kept))?;
+            return Ok(path);
+        }
+        if has_tried_twice {
+            break;
+        }
+        make_folders(&parent, Some(Sync::Given))?;
+        let folder = NewFolder::within(&parent)?;
+        for (name, bytes) in &package.contents {
+            let is_executable = package.list.0[name].is_executable;
+            let mut file = folder.file(name, if is_executable { 0o500 } else { 0o400 })?;
+            file.write_all(bytes)?;
+            if_it_can(sync(&file, Sync::Given))?;
+        }
+        at(At::Written, &folder.path());
+        if !Package::read(&folder.path(), package.limits(), Of::Copy).is_ok_and(|copy| copy.hash() == hash) {
+            return Err(CopyError::Differs);
+        }
+        match folder.publish(OsStr::new(&hash.to_string()), SEALED)? {
+            Published::Done => return Ok(path),
+            Published::Taken => at(At::Taken, &path),
+        }
     }
-    written(&folder.path());
-    if !Package::read(&folder.path(), package.limits(), Of::Copy).is_ok_and(|copy| copy.hash() == hash) {
-        return Err(CopyError::Differs);
-    }
-    match folder.publish(OsStr::new(&hash.to_string()), SEALED)? {
-        Published::Done => {}
-        // (another core was faster)
-        Published::Taken => drop(read_copy(packages, id, hash, package.limits())?),
-    }
-    Ok(path)
+    Err(io::Error::other("another program makes the copy and removes it again").into())
 }
 
 /// Reads the copy of a package to run it or to show its panel. `None` if there is none. What this gives is what was

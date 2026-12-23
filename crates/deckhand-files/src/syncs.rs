@@ -15,7 +15,7 @@ use crate::{
         Sync::{Given, InOrder, Kept},
         log::{
             Did::{self, Named, Sync},
-            take,
+            NO_BARRIER, take,
         },
         make_folder, write_atomic,
     },
@@ -46,6 +46,13 @@ fn a_file_is_put_in_order_before_its_name_and_kept_once_after_it() {
     assert_eq!(one_save(), whole, "one that is there");
     assert_eq!(did(|| write_atomic(&path, b"text", 0o600, Lasts::PowerCut).unwrap()), whole);
     assert_eq!(did(|| write_atomic(&path, b"text", 0o600, Lasts::Crash).unwrap()), [Named]);
+
+    // a disk that can't put writes in order has the text before its name all the same
+    NO_BARRIER.set(true);
+    let whole_without = [&TEXT[..], &[Sync(Kept)], &NAME].concat();
+    assert_eq!(one_save(), whole_without);
+    assert_eq!(did(|| write_atomic(&path, b"text", 0o600, Lasts::PowerCut).unwrap()), whole_without);
+    NO_BARRIER.set(false);
 
     // with folders to make, and a file to keep a copy of
     for (lasts, new, again) in [(Lasts::PowerCut, [&[Sync(Given); 2][..], &whole].concat(), [&TEXT[..], &[Named], &whole].concat()), (Lasts::Crash, vec![Named], vec![Named; 2])] {

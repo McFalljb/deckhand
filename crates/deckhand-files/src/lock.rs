@@ -5,17 +5,22 @@
 //! at all, and only one program gets it. One whose program is gone is moved aside first. If what was moved isn't
 //! the lock that was looked at, somebody else was faster, and it is put back.
 //!
-//! **Its limit:** for the moment until it is put back, a third program can take the lock while the second one still
-//! has it. No side can prevent that alone, so whoever has a lock asks [`Lock::is_held`] before it writes.
+//! **Its limits:** for the moment until it is put back, a third program can take the lock while the second one still
+//! has it. And whoever lets go of a lock looks whether it is still its own and then removes it, by its name: one that
+//! was moved aside and taken again between the two is removed with it. No side can prevent either alone, so whoever has
+//! a lock asks [`Lock::is_held`] before it writes.
+//!
+//! **What the other half has to do too:** judge the file that it has open, and keep that open until the lock is taken
+//! over. Two looks at the name can be at two files, and the second one may get the number of the first.
 //!
 //! A lock may also be put back when its program has just finished with it, and a new process can have the number of
 //! one that is gone. So one with this process's own number may be nobody's. Whoever has it holds the file itself with
-//! `flock` too, which tells the two apart. Only one that still has its name is old: whoever is done with a lock
+//! `flock` too, which tells the two apart. Only one that is still in its place is old: whoever is done with a lock
 //! removes it first.
 
 use crate::{
     read::{Links, Of, Over, ReadError, open},
-    write::nonce,
+    write::{nonce, same_file},
 };
 use rustix::fs::{FlockOperation, flock};
 use std::{
@@ -115,9 +120,10 @@ impl Lock {
             if !is_gone {
                 return Err(LockError::Held(seen.pid));
             }
-            // Its program may have let go of it since the look, and even ended. Then it has no name any more, and what
-            // is at the path now is somebody else's
-            if there.metadata()?.nlink() == 0 {
+            // Its program may have let go of it since the look, and even ended. Then what is at the path now, if
+            // anything, is somebody else's. (While it is open no other file can have its number)
+            let judged = there.metadata()?;
+            if !path.symlink_metadata().is_ok_and(|now| same_file(&now, &judged)) {
                 continue;
             }
             at(At::Judged);
@@ -148,6 +154,17 @@ impl Drop for Lock {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+/// Whether a name that goes on like this after a lock's own is what a killed program left of taking it.
+pub(crate) fn is_litter(end: &str) -> bool {
+    end.strip_prefix(".new-").or_else(|| end.strip_prefix(".stale-")).is_some_and(is_of_a_process)
+}
+
+/// Whether `end` is a process's number and something random, as Pi's programs and [`beside`] put them in a name.
+pub(crate) fn is_of_a_process(end: &str) -> bool {
+    let is = |part: &str, allowed: fn(&u8) -> bool| !part.is_empty() && part.bytes().all(|byte| allowed(&byte));
+    end.split_once('-').is_some_and(|(pid, random)| is(pid, u8::is_ascii_digit) && is(random, |byte| byte.is_ascii_digit() || byte.is_ascii_lowercase()))
 }
 
 struct Litter(PathBuf);

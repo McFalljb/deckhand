@@ -127,9 +127,13 @@ fn a_lock_that_another_program_took_over_first_is_given_back() {
 #[test]
 fn a_lock_that_was_let_go_after_the_look_is_not_an_old_one() {
     let (folder, path) = place();
-    // by this process, or by one that has ended since
-    for by_us in [true, false] {
+    // by this process, or by one that has ended since, and which may have left it a second name when it was killed
+    for (by_us, has_second_name) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut first = Some(Lock::take(&path, NOW()).unwrap());
+        let second = folder.path().join("a.json.lock.new-1-0123456789abcdef");
+        if has_second_name {
+            fs::hard_link(&path, &second).unwrap();
+        }
         if !by_us {
             write(&path, gone());
         }
@@ -145,6 +149,7 @@ fn a_lock_that_was_let_go_after_the_look_is_not_an_old_one() {
         });
         assert!(matches!(result, Err(LockError::Held(Some(pid))) if pid == std::process::id()));
         assert!(next.unwrap().is_held());
+        assert_eq!(fs::remove_file(&second).is_ok(), has_second_name);
     }
     assert!(names(&folder).is_empty());
 }

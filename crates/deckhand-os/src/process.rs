@@ -81,7 +81,8 @@ pub fn reap(child: Pid) -> io::Result<Option<Exit>> {
 #[derive(Debug)]
 pub struct Ends {
     set: OwnedFd,
-    /// Linux: each process's own descriptor. Closing it takes it out of the set.
+    /// Linux: each process's own descriptor. It is taken out of the set before it is closed: a forked copy of it would
+    /// keep it there, and ready for ever.
     #[cfg(target_os = "linux")]
     watched: std::collections::BTreeMap<i32, OwnedFd>,
 }
@@ -104,9 +105,14 @@ impl Ends {
         use rustix::event::epoll;
         let fd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
         let pid = process.as_raw_nonzero().get();
+        self.forget(pid)?;
         epoll::add(&self.set, &fd, epoll::EventData::new_u64(pid as u64), epoll::EventFlags::IN)?;
         self.watched.insert(pid, fd);
         Ok(())
+    }
+
+    fn forget(&mut self, pid: i32) -> io::Result<()> {
+        Ok(self.watched.remove(&pid).map_or(Ok(()), |fd| rustix::event::epoll::delete(&self.set, fd))?)
     }
 
     /// Those that ended since, each once. Linux doesn't say how to anybody but the parent.
@@ -121,7 +127,7 @@ impl Ends {
             };
             for event in &events[..n] {
                 let pid = event.data.u64() as i32;
-                self.watched.remove(&pid);
+                self.forget(pid)?;
                 ended.push((Pid::from_raw(pid).expect("it was one"), None));
             }
             if n < events.len() {

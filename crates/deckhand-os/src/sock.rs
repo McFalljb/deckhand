@@ -6,7 +6,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use rustix::net::{AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketType};
+use rustix::net::{AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 
 /// The most descriptors that a kernel takes with one message: 253 on Linux, 254 on macOS.
 const KERNEL_MOST: usize = 254;
@@ -23,14 +23,20 @@ pub fn prepare(socket: impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Linux: no program that another thread starts at this moment gets it either.
+#[cfg(target_os = "linux")]
+const FLAGS: SocketFlags = SocketFlags::CLOEXEC;
+#[cfg(not(target_os = "linux"))]
+const FLAGS: SocketFlags = SocketFlags::empty();
+
 fn new() -> io::Result<OwnedFd> {
-    let socket = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    let socket = rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, FLAGS, None)?;
     prepare(&socket)?;
     Ok(socket)
 }
 
 pub fn pair() -> io::Result<(OwnedFd, OwnedFd)> {
-    let (a, b) = rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, rustix::net::SocketFlags::empty(), None)?;
+    let (a, b) = rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, FLAGS, None)?;
     prepare(&a)?;
     prepare(&b)?;
     Ok((a, b))
@@ -67,7 +73,7 @@ pub fn connect(path: &Path) -> io::Result<OwnedFd> {
 /// The next one that waits to be let in. `WouldBlock`: nobody. `ConnectionAborted`: it has left again.
 pub fn accept(listener: impl AsFd) -> io::Result<OwnedFd> {
     #[cfg(target_os = "linux")]
-    let socket = rustix::net::accept_with(listener, rustix::net::SocketFlags::CLOEXEC)?;
+    let socket = rustix::net::accept_with(listener, FLAGS)?;
     #[cfg(not(target_os = "linux"))]
     let socket = rustix::net::accept(listener)?;
     prepare(&socket)?;
@@ -100,6 +106,9 @@ pub struct Received {
 /// Reads what is there. **Every read of a socket whose other end may be a stranger's goes through this one:** macOS puts
 /// sent descriptors into the reading process even if it uses plain `read`, says nothing about it, and lets started
 /// programs inherit them.
+///
+/// If not every descriptor that was sent could be had, because this process has too many, that is an error and those that
+/// came are closed. The bytes are gone, so the link is of no use any more.
 pub fn receive(socket: impl AsFd, into: &mut [u8]) -> io::Result<Received> {
     assert!(!into.is_empty(), "nothing read would look like the end");
     // There must be room for all that can come: what doesn't fit is open on macOS all the same, and nobody knows
@@ -109,16 +118,19 @@ pub fn receive(socket: impl AsFd, into: &mut [u8]) -> io::Result<Received> {
     let flags = RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC;
     #[cfg(not(target_os = "linux"))]
     let flags = RecvFlags::DONTWAIT;
-    let bytes = rustix::net::recvmsg(socket, &mut [IoSliceMut::new(into)], &mut control, flags)?.bytes;
+    let got = rustix::net::recvmsg(socket, &mut [IoSliceMut::new(into)], &mut control, flags)?;
     let mut fds = vec![];
     for message in control.drain() {
         if let RecvAncillaryMessage::ScmRights(sent) = message {
             fds.extend(sent);
         }
     }
+    if got.flags.contains(ReturnFlags::CTRUNC) {
+        return Err(io::Error::other("fewer descriptors came than were sent"));
+    }
     #[cfg(not(target_os = "linux"))]
     for fd in &fds {
         crate::fd::keep(fd)?;
     }
-    Ok(Received { bytes, fds })
+    Ok(Received { bytes: got.bytes, fds })
 }

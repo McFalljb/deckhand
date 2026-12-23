@@ -1812,7 +1812,8 @@ memory_archive_and_forgotten_notes_are_never_read_back :: proc(t: ^testing.T) {
 	}
 }
 
-// Only the managed <notes>/memory holds archives: the same names elsewhere are ordinary notes.
+// Only the managed <notes>/memory holds ARCHIVE.md and FORGOTTEN.md: the same names elsewhere are ordinary
+// notes. The retired MEMORY.md and daily/ are left out of every memory folder.
 @(test)
 memory_archive_names_outside_the_managed_folder_stay_readable :: proc(t: ^testing.T) {
 	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
@@ -1823,13 +1824,15 @@ memory_archive_names_outside_the_managed_folder_stay_readable :: proc(t: ^testin
 	testing.expect(t, tk_write(fmt.tprintf("%s/atlas/archive.md", h.notes), "# Old plans\natlas_archive_canary\n"))
 	testing.expect(t, tk_write(fmt.tprintf("%s/forgotten.md", custom), "# Lost songs\ncustom_forgotten_canary\n"))
 	testing.expect(t, tk_write(fmt.tprintf("%s/memory/FORGOTTEN.md", h.notes), "managed_forgotten_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/MEMORY.md", custom), "custom_retired_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/daily/2026-12-01.md", custom), "custom_daily_canary\n"))
 	state.settings.folders[.Memory] = custom
 	mem_rebuild(t, ui)
 	for canary in ([]string{"atlas_archive_canary", "custom_forgotten_canary"}) {
 		r := run_command(Memory_Open{id = mem_id(t, {query = canary}, ui)}, ui)
 		testing.expectf(t, r.ok && strings.contains(r.data, canary), "memory_open %s: %s", canary, r.error)
 	}
-	mem_hits(t, {query = "managed_forgotten_canary"}, ui, 0)
+	for canary in ([]string{"managed_forgotten_canary", "custom_retired_canary", "custom_daily_canary"}) do mem_hits(t, {query = canary}, ui, 0)
 }
 
 @(test)

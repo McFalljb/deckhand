@@ -1876,6 +1876,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scop
 	}
 
 	// Fill remaining slots (up to MEMORY_RECENT_SESSIONS_MAX) with titled closed pi sessions.
+	if len(out^) >= MEMORY_RECENT_SESSIONS_MAX do return
 	for row in memory_recent_session_rows(db, sc, "pi", "s.title NOT IN ('', ?2)", PI_TRANSCRIPT_UNTITLED) {
 		if len(out^) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if !seen_sess[row.session_id] do append(out, row)

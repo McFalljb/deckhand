@@ -1396,13 +1396,15 @@ memory_rel_title :: proc(real, base_real: string) -> string {
 	return filepath.base(real)
 }
 
-// The archives in the managed folder, also when path was reached through another root that holds it.
+// Notes no route reads: the retired MEMORY.md and daily/ of every memory folder, and the managed folder's
+// ARCHIVE.md and FORGOTTEN.md. Checks every root, as one can hold another.
 @(private = "file")
 memory_archived_path :: proc(path: string, roots: []Memory_Notes_Root) -> bool {
 	for r in roots {
-		if !r.managed || !within(path, r.dir) do continue
+		if r.kind != "memory" || !within(path, r.dir) do continue
 		rel := strings.to_lower(path[len(r.dir):], context.temp_allocator)
-		return rel == "/memory.md" || rel == "/archive.md" || rel == "/forgotten.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
+		if rel == "/memory.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/") do return true
+		if r.managed && (rel == "/archive.md" || rel == "/forgotten.md") do return true
 	}
 	return false
 }

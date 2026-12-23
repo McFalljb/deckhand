@@ -200,6 +200,11 @@ impl Focusable for TerminalView {
     }
 }
 
+/// The cells that are whole in `room`.
+fn fits(room: Pixels, cell: Pixels) -> i32 {
+    (room / cell).floor() as i32
+}
+
 impl TerminalView {
     /// `send` is called with every frame for the core, in order.
     pub fn new(tab_id: u64, options: TerminalOptions, send: impl Fn(Outgoing) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, ghostty_sys::Error> {
@@ -633,6 +638,19 @@ impl TerminalView {
         Some(ghostty_sys::Point::new(nearest(at.x / m.cell_w, t.cols()) as u16, nearest(at.y / m.cell_h, t.rows()) as u32))
     }
 
+    /// The middle of a cell in the window, for a scene script: also of one that would be off the grid. None:
+    /// it is not drawn yet.
+    pub fn cell_center(&self, col: f32, row: f32) -> Option<Point<Pixels>> {
+        let (_, m) = self.metrics.as_ref()?;
+        Some(self.origin() + point(m.cell_w * (col + 0.5), m.cell_h * (row + 0.5)))
+    }
+
+    /// The columns that fit in a pane this wide.
+    pub fn cols_in(&self, width: Pixels) -> Option<u16> {
+        let (_, m) = self.metrics.as_ref()?;
+        Some(fits(width - self.options.padding * 2.0, m.cell_w).clamp(0, i32::from(u16::MAX)) as u16)
+    }
+
     /// The top left cell's corner.
     fn origin(&self) -> Point<Pixels> {
         self.bounds.origin + point(self.options.padding, self.options.padding)
@@ -1040,8 +1058,8 @@ impl TerminalView {
         let mut wake = |at: Option<Instant>| due = [due, at].into_iter().flatten().min();
 
         // the grid the pane fits
-        let fits = |room: Pixels, cell: Pixels| ((room - self.options.padding * 2.0) / cell).floor() as i32;
-        let (cols, rows) = (fits(bounds.size.width, m.cell_w), fits(bounds.size.height, m.cell_h));
+        let padding = self.options.padding * 2.0;
+        let (cols, rows) = (fits(bounds.size.width - padding, m.cell_w), fits(bounds.size.height - padding, m.cell_h));
         if cols >= 2 && rows >= 2 {
             let cell = (f32::from(m.cell_w) * scale, f32::from(m.cell_h) * scale);
             let (cols, rows) = (cols.min(i32::from(u16::MAX)) as u16, rows.min(i32::from(u16::MAX)) as u16);

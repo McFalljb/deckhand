@@ -22,6 +22,8 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, PlatformInput, WeakEntity, Window};
 use serde_json::{Value, json};
 
+mod panes;
+
 use crate::app::{BridgeQueue, DeckhandApp};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
 
@@ -459,9 +461,18 @@ impl ScriptHost for Desk<'_> {
             }
             ("screen_hashes", []) => return self.screen_hashes(),
             ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
-            _ => return self.core_step(verb, rest),
+            _ => {
+                return match self.pane_step(verb, rest) {
+                    HostStep::Unknown => self.core_step(verb, rest),
+                    done => done,
+                };
+            }
         }
         HostStep::Done
+    }
+
+    fn check(&mut self, verb: &str, rest: &str) -> Option<Result<String, String>> {
+        self.pane_check(verb, rest)
     }
 }
 

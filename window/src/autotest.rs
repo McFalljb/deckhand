@@ -433,6 +433,9 @@ pub enum Next {
     /// After the next frame.
     Frame,
     At(Instant),
+    /// Once what this turn did has gone its way: GPUI puts off much of it (a command that a key sends) to
+    /// the end of the turn.
+    Turn,
     /// Never: the script asks the window to quit with this exit status, without confirmation.
     Quit {
         status: i32,
@@ -586,6 +589,7 @@ impl Driver {
                     host.log(&format!("done: {} asserts, {} failed", self.asserts, self.failures));
                     self.stopped = Some(self.quit(keep_core));
                 }
+                Ran::Done if is_input(&line.step) => return Next::Turn,
                 Ran::Done | Ran::Waits | Ran::Again | Ran::Missing(_) => {}
             }
         }
@@ -1139,6 +1143,7 @@ pub fn spawn(mut driver: Driver, cx: &App, mut tick: impl FnMut(&mut Driver, &mu
         loop {
             let pause = match cx.update(|cx| (tick(&mut driver, cx), cx.background_executor().now())) {
                 (Next::Frame, _) => FRAME,
+                (Next::Turn, _) => Duration::ZERO,
                 (Next::At(at), now) => at.saturating_duration_since(now),
                 (Next::Quit { .. } | Next::End, _) => return,
             };
@@ -1304,6 +1309,7 @@ mod tests {
                 (self.world)(self);
                 match driver.tick(self) {
                     Next::Frame => self.now += FRAME,
+                    Next::Turn => {}
                     Next::At(at) => {
                         assert!(at > self.now, "it asks to be called again at once");
                         self.now = at;
@@ -1677,6 +1683,16 @@ quit";
     }
 
     /// On the real executor: a wait is one timer, not a poll, and the task ends with the script.
+    /// What a key sends is sent at the end of the turn: a step that reads the core comes after it.
+    #[test]
+    fn an_input_ends_the_turn() {
+        let mut host = Mock::new(state());
+        let mut driver = Driver::new("s", "key a\nassert_state nothing <missing>\nquit");
+        assert_eq!(driver.tick(&mut host), Next::Turn);
+        assert!(!host.log.iter().any(|line| line.contains("assert")), "{:?}", host.log);
+        assert_eq!(driver.tick(&mut host), Next::Quit { status: 0, keep_core: false });
+    }
+
     #[test]
     fn spawns_on_the_foreground_executor() {
         let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));

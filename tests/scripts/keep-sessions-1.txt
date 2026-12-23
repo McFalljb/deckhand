@@ -29,7 +29,7 @@ assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t6 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 waitfor t6 c5 10000
 assert_state open_sessions.0.tabs.# 7
-assert_state open_sessions.0.tabs.6.held 7
+assert_state open_sessions.0.tabs.6.holder_term 7
 state_json keep-sessions-before
 dump keep-sessions-before
 ui_command {"type":"quit"}

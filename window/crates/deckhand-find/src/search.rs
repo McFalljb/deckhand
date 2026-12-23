@@ -275,6 +275,9 @@ fn globs(text: &str) -> Result<Option<GlobSet>, String> {
 /// Looks for the words in the project's files, and tells what it finds file by file in the order of their
 /// paths until `stop` or [`HITS_MAX`]. An error is of the words, the globs or the folder, in one line.
 pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Vec<Found>)) -> Result<Done, String> {
+    if cfg!(not(unix)) {
+        return Err("Files are not searched on this system yet".into()); // (the guard hides every one)
+    }
     if query.text.is_empty() {
         return Ok(Done::default());
     }

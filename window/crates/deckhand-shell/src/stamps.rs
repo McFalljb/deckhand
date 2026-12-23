@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 const ENTRIES_MAX: usize = 20_000;
 
 /// `{file, state, empty}` of each path, `null` where there is nothing. `file` is the same as long as it is
-/// that file, wherever it is moved; `state` as long as nothing was written in it, of a folder at any depth.
+/// that file, wherever it is moved, and `null` where the system does not say which file one is; `state` as
+/// long as nothing was written in it, of a folder at any depth.
 /// What went from a folder and came back leaves it as it was: the folder's own times tell of that, and are
 /// not asked. Links are not followed.
 pub(crate) fn of(paths: &[String]) -> Value {
@@ -54,7 +55,7 @@ fn inside(root: &Path) -> Option<Vec<(PathBuf, String)>> {
                 return None;
             }
             let (path, meta) = (entry.path(), entry.metadata().ok()?); // (of a link: its own)
-            let what = if meta.is_dir() { "/".into() } else { format!("{} {}", identity(&meta), written(&meta)) };
+            let what = if meta.is_dir() { "/".into() } else { format!("{} {}", identity(&meta).unwrap_or_default(), written(&meta)) };
             all.push((path.strip_prefix(root).ok()?.to_path_buf(), what));
             if meta.is_dir() {
                 folders.push(path);
@@ -74,20 +75,28 @@ fn modified(meta: &fs::Metadata) -> u128 {
 }
 
 #[cfg(unix)]
-fn identity(meta: &fs::Metadata) -> String {
+fn identity(meta: &fs::Metadata) -> Option<String> {
     use std::os::unix::fs::MetadataExt as _;
-    format!("{} {}", meta.dev(), meta.ino())
+    Some(format!("{} {}", meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn identity(meta: &fs::Metadata) -> String {
-    format!("{:?}", meta.created().ok())
+fn identity(_: &fs::Metadata) -> Option<String> {
+    None // (Windows gives a new file the time that the one before it at that place was made)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(unix))]
+    #[test]
+    fn no_file_is_told_from_another() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(of(&[file.path().to_str().unwrap().into()])[0]["file"], Value::Null);
+    }
+
+    #[cfg(unix)] // (elsewhere no file is told from another, and nothing is undone)
     #[test]
     fn a_file_is_known_where_it_goes_and_a_change_of_it_at_any_depth() {
         let root = tempfile::tempdir().unwrap();

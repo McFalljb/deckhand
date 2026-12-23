@@ -175,6 +175,9 @@ impl Look {
 
 /// (Whoever types on meanwhile waits for the one list: another would take as long.)
 fn files(wanted: &Wanted, recent: &[String], listed: &Mutex<Option<Listed>>, stop: &(dyn Fn() -> bool + Sync)) -> Value {
+    if cfg!(not(unix)) {
+        return json!({ "files": [], "error": "Files are not listed on this system yet" }); // (the guard hides every one)
+    }
     let Ok(root) = wanted.root.canonicalize() else { return json!({ "files": [] }) };
     let mut listed = listed.lock().unwrap_or_else(|broken| broken.into_inner());
     let known = match listed.take().filter(|l| l.root == root && l.since.elapsed() < LISTED) {
@@ -317,6 +320,7 @@ mod tests {
         assert_eq!(of("/nobody/a.rs"), [] as [&str; 0]);
     }
 
+    #[cfg(unix)] // (elsewhere none is listed, and that is said)
     #[test]
     fn files_are_the_recent_ones_and_then_the_best() {
         let dir = tempfile::tempdir().unwrap();

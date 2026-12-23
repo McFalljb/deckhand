@@ -2054,6 +2054,13 @@ describe("the explorer's files", () => {
       await key("z", "cmd-backspace");
       await refuses(() => disk.make(`${REPO}/zoo.txt`), "its place is taken");
       disk.files.delete(`${REPO}/zoo.txt`);
+      // where the system does not say which file one is
+      stamps = (path) => disk.stamp(path) && { ...disk.stamp(path), file: null };
+      press("files-new-file");
+      await settle();
+      await enter("untold.md");
+      await refuses(() => {}, "files cannot be told apart");
+      [stamps] = [disk.stamp, view.explorer.ops.of(REPO).undo.pop()];
       await key("cmd-z"); // and can be tried again
       expect(disk.has(`${REPO}/zoo.txt`)).toBe(true);
     });
@@ -3077,6 +3084,13 @@ describe("the overlays", () => {
         await choose("quick_open", id);
         expect(sent.at(-1)).toEqual(command);
       }
+    });
+
+    test("why no files are listed is said among the rest, and is nothing to choose", async () => {
+      await start();
+      await answer({ files: [], error: "Files are not listed here" });
+      expect(palette().items[0]).toEqual({ id: "none", label: "Files are not listed here", section: "Files", disabled: true });
+      expect(listed()).toContainEqual(["Open sessions", "Fix the handshake"]);
     });
 
     test("what is typed is looked up one at a time, and only the last of it is shown", async () => {

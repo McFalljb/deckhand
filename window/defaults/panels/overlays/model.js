@@ -188,9 +188,10 @@ export const paletteItems = (state) => [
 const projectItems = ({ workspaces }) => projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd));
 
 /** What ⌘P lists for `text`: the files that were found, best first, then sessions and projects. For nothing typed, the files the user was in last come first. */
-export function foundItems(state, text, files) {
+export function foundItems(state, text, files, why = "") {
   const others = [...sessionItems(state), ...projectItems(state)];
   const row = ({ path, name, folder, at, recent }) => ({ ...item(`file:${path}`, name, recent ? "Recent files" : "Files", folder), ...(text && { at: at.flat() }) });
+  if (why) return [{ ...item("none", why, "Files"), ...(text && { at: [] }), disabled: true }, ...others];
   if (text) return [...files.map(row), ...others];
   return [...files.filter((one) => one.recent).map(row), ...others, ...files.filter((one) => !one.recent).map(row)];
 }

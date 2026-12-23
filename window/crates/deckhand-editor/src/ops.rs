@@ -167,9 +167,11 @@ pub fn cross(a: &[Op], b: &[Op], a_after: bool) -> (Vec<Op>, Vec<Op>) {
     (transform(a, b, a_after), transform(b, a, !a_after))
 }
 
-/// Whether both take out some of the same text (both are on the same text).
-pub fn overlap(a: &[Op], b: &[Op]) -> bool {
-    a.iter().filter(|o| o.del > 0).any(|o| b.iter().any(|x| x.del > 0 && x.at < o.end() && o.at < x.end()))
+/// Whether both take out some of the same text (both are on the same text); `put`: and each has text
+/// to put there.
+pub fn overlap(a: &[Op], b: &[Op], put: bool) -> bool {
+    let takes = |o: &&Op| o.del > 0 && !(put && o.ins.is_empty());
+    a.iter().filter(takes).any(|o| b.iter().filter(takes).any(|x| x.at < o.end() && o.at < x.end()))
 }
 
 enum Seg<'a> {

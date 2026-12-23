@@ -1031,11 +1031,11 @@ fn held(text: &str, disk: &str) -> Sim {
     s
 }
 
-/// What is typed between a reload of held text and its reply goes to the core as just that, and an undo
-/// takes just that away again: no character of the file, each of which is there once, is there twice or
+/// What is typed between a reload of held text and its reply, or with no link until a new core opened the
+/// same file, goes to the core as just that, and an undo takes just that away again: no character of the file, each of which is there once, is there twice or
 /// gone, whatever another client moves meanwhile and however little a comparison finds.
 #[test]
-fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
+fn what_is_typed_before_the_core_has_the_text_is_undone_as_just_that() {
     const FILE: &str = "abcdefghijklmnop";
     let sorted = |text: &str| {
         let mut chars: Vec<char> = text.chars().collect();
@@ -1043,15 +1043,20 @@ fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
         chars.into_iter().collect::<String>()
     };
     let (mut undone, mut stayed, mut asked) = (0, 0, 0);
-    for (seed, search) in (0..1000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+    let seeds = (0..1000u64).flat_map(|seed| Search::all(seed).into_iter().chain(Search::all(seed)).enumerate().map(move |(n, search)| (seed, search, n < 3)));
+    for (seed, search, restarted) in seeds {
         let mut rng = Rng(seed);
         let some = |rng: &mut Rng| FILE.chars().filter(|_| rng.chance(80)).collect::<String>();
         let (text, disk) = (format!("M{}", some(&mut rng)), some(&mut rng) + "D");
-        let mut s = held(&text, &disk);
+        let mut s = if restarted { opened(&disk) } else { held(&text, &disk) };
         s.search = search;
-        s.sync.reload();
-        let mut typed = String::new();
-        for i in 0..1 + rng.below(4) {
+        if restarted {
+            s.drop_link();
+        } else {
+            s.sync.reload();
+        }
+        let (mut typed, edits) = (String::new(), 1 + rng.below(4));
+        for i in 0..edits {
             s.poll();
             let at = rng.below(s.views[0].1.chars().count());
             let at = s.views[0].1.char_indices().nth(at).unwrap().0;
@@ -1062,6 +1067,13 @@ fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
             } else if s.views[0].1.as_bytes()[at].is_ascii() {
                 s.edit(0, vec![Op::new(at, 1, "")]);
             }
+        }
+        if restarted {
+            s.core.restart(false);
+            s.link(false);
+            s.poll();
+            s.core_step();
+            s.window_step();
         }
         // each of the agent's edits puts one character somewhere else
         for _ in 0..12 {
@@ -1082,7 +1094,7 @@ fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
         }
         s.steps();
         if s.sync.conflict() {
-            assert!(!matches!(s.search, Search::Whole), "seed {seed}");
+            assert!(!restarted && !matches!(s.search, Search::Whole), "seed {seed}");
             asked += 1;
             continue;
         }
@@ -1091,12 +1103,13 @@ fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
             stayed += 1;
             continue;
         }
-        s.sync.undo();
+        // (each step is still its own, but for what a reload moved)
+        (0..if restarted { edits } else { 1 }).for_each(|_| s.sync.undo());
         s.settle();
         assert_eq!(sorted(&s.core.text), sorted(&disk), "seed {seed}: {:?}", s.core.text);
         undone += 1;
     }
-    assert!(undone > 1500 && stayed > 500 && asked > 20, "{undone} {stayed} {asked}");
+    assert!(undone > 3000 && stayed > 1000 && asked > 20, "{undone} {stayed} {asked}");
     // more was pasted than can be compared: before the reply, or with no core until another one had the file
     for restarted in [false, true] {
         let mut s = if restarted { opened("hLQR") } else { held("dLQR", "hLQR") };
@@ -1118,6 +1131,42 @@ fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
         s.settle();
         assert_eq!((s.core.text.as_str(), s.held), ("hLRQ", 0), "{restarted}");
     }
+}
+
+/// A new core, that has the text as it was.
+fn anew(s: &mut Sim) {
+    s.core.restart(false);
+    s.link(false);
+    s.settle();
+}
+
+/// … so another client's move of it is not undone into a second one.
+#[test]
+fn what_was_taken_out_and_typed_again_is_not_one_edit_of_a_new_core() {
+    let mut s = opened("ab");
+    s.drop_link();
+    s.edit(0, vec![Op::new(1, 1, "")]);
+    type_at(&mut s, 1, "b");
+    anew(&mut s);
+    s.agent(AGENT_HIGH, vec![Op::new(0, 0, "b"), Op::new(1, 1, "")]);
+    s.settle();
+    s.sync.undo();
+    s.settle();
+    assert_eq!(s.core.text, "ba");
+}
+
+/// None is made anew of all before it, however many there are.
+#[test]
+fn unsent_edits_go_to_a_new_core_as_they_are() {
+    let mut s = opened("ab");
+    s.drop_link();
+    (0..50).for_each(|_| type_at(&mut s, 0, "\n"));
+    let sent = s.sync.counts.sent;
+    anew(&mut s);
+    assert_eq!(s.sync.counts.sent - sent, 50);
+    s.sync.undo();
+    s.settle();
+    assert_eq!(s.core.text, "\n".repeat(49) + "ab");
 }
 
 /// The core cannot say whether it took an edit once it has forgotten it: the others' edits since are not

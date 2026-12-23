@@ -1166,12 +1166,15 @@ pub struct Toast {
 
 impl Toast {
     pub fn new(tone: Tone, message: impl Into<SharedString>) -> Self {
+        let message = message.into();
         let note = match tone {
-            Tone::Success => Notification::success(message),
-            Tone::Warning => Notification::warning(message),
-            Tone::Danger => Notification::error(message),
-            Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message),
+            Tone::Success => Notification::success(message.clone()),
+            Tone::Warning => Notification::warning(message.clone()),
+            Tone::Danger => Notification::error(message.clone()),
+            Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message.clone()),
         };
+        // (its message is drawn by the library, where no script can read it)
+        let note = if scripted() { note.message("").content(move |_, _, _| read(message.clone())) } else { note };
         // An error stays until it is read.
         let goes = tone != Tone::Danger;
         Self { note: note.autohide(goes), goes }

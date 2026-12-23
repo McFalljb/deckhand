@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""The window's tests (window/'s crates) as CI runs them on a Mac: `cargo test`, but for the waiting.
+"""The window's tests (window/'s crates): `cargo test`, but for the waiting.
 
-    tests/window.py [--part 1/2|2/2] [--programs N] [CRATE ...]
+    tests/window.py [CRATE ...] [--only TEXT]     all of them, or these crates' (those with TEXT in their name)
+    tests/window.py --changed [BASE] [--list]     those that what changed since BASE can affect
+    tests/window.py --part 1/2|2/2                CI's
 
 Cargo runs one test program after another, once all are linked. Most of them draw, so they run one test
-at a time, or wait for a clock or another program: here each starts as soon as it is linked, and N (2)
-run side by side. All run whatever fails, then the doc tests. A program's threads are cargo's (RUST_TEST_THREADS).
-Without crates: all of window/crates and the window, or one part of them. App tabs' need ./build.sh fake-app.
+at a time, or wait for a clock or another program: here each starts as soon as it is linked, and N
+(--programs) run side by side. All run whatever fails, then the doc tests. A program's threads are cargo's
+(RUST_TEST_THREADS). App tabs' need ./build.sh fake-app.
+
+--changed goes by the files changed since BASE (default: main's merge base), committed or not: a crate
+that has one of them or names it in its sources, and every crate that uses such a crate. A file of
+window/ that no crate can be told from means all of them.
 """
 
 import argparse
 import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,10 +27,17 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scenes
+import window_cargo
+
 WINDOW = Path(__file__).resolve().parent.parent / "window"
 # CI's two jobs, about as long as each other: the first part is named and the second is every other crate,
 # so that a new one is tested. App tabs are in the second, which alone needs the fake app and so Odin.
 FIRST = ["deckhand", "deckhand-shell"]
+# what builds and runs the tests: with it changed, all of them
+BUILD = ["tests/window.py", "scripts/window_cargo.py", "scripts/linker/cc", "devbox.json", "devbox.lock"]
 # A program that takes this long hangs: it is ended, and what it printed says where.
 LIMIT = 600
 
@@ -38,12 +52,88 @@ def crates(part, window=WINDOW):
     return {None: every, "1/2": FIRST, "2/2": [name for name in every if name not in FIRST]}[part]
 
 
+def folder_of(name, window=WINDOW):
+    return window if name == "deckhand" else window / "crates" / name
+
+
+def sources(folder):
+    """A crate's own Rust files (the window's folder has the other crates in it)."""
+    tops = [folder / "src"] if folder.name == "window" else [folder]
+    return [path for top in tops for path in top.rglob("*.rs") if folder / "vendor" not in path.parents]
+
+
+def names(folder):
+    """The files and folders outside itself that a crate's sources name, as it is built or as it is
+    tested: every text in them that is a path from the source, the crate or the repository."""
+    top, found = folder_of("deckhand").parent, set()
+    for source in sources(folder):
+        for said in set(re.findall(r'"([\w@.-]*/[\w@./ -]*)"', source.read_text(encoding="utf-8"))):
+            for base in (source.parent, folder, top):
+                path = Path(os.path.normpath(f"{base}/{said}"))
+                if base == top and path.parent == top:
+                    continue  # ("src/": any project's)
+                if top in path.parents and folder not in path.parents and path not in (folder, WINDOW, WINDOW / "crates") and path.exists():
+                    found.add(path.relative_to(top).as_posix())
+    return found
+
+
+def uses():
+    """{crate: the crates of ours it needs, for its tests too}"""
+    every = crates(None)
+    said = {name: (folder_of(name) / "Cargo.toml").read_text() for name in every}
+    # (the workspace's own list of them is in the window's)
+    said["deckhand"] = re.sub(r"(?ms)^\[workspace\.dependencies\].*?(?=^\[)", "", said["deckhand"])
+    return {name: {other for other in every if re.search(rf"(?m)^{other}\s*[.=]", said[name])} for name in every}
+
+
+def affected(files):
+    """{crate: None for all its test programs, or the names of some} for these changed files."""
+    every, found, whole = crates(None), {}, set()
+    inside = {name: f"window/{'' if name == 'deckhand' else f'crates/{name}/'}" for name in every}
+    named = None
+    for file in files:
+        own = next((name for name in every if name != "deckhand" and file.startswith(inside[name])), None)
+        own = own or ("deckhand" if file.startswith("window/src/") else None)
+        tests = f"{inside[own]}tests/" if own else ""
+        if own and file.startswith(tests):
+            # (nobody else sees them; a file right in there is a program of its own)
+            only = Path(file).stem if Path(file).suffix == ".rs" and "/" not in file[len(tests):] else None
+            if only is None or found.get(own, set()) is None:
+                found[own] = None
+            else:
+                found.setdefault(own, set()).add(only)
+            continue
+        if own:
+            whole.add(own)
+        named = named or {name: names(folder_of(name)) for name in every}
+        by = {name for name in every if any(file == path or file.startswith(path + "/") for path in named[name])}
+        if file.endswith((".md", ".odin")):  # (only a test reads those, of the crate it is in)
+            found.update(dict.fromkeys(by))
+        else:
+            whole |= by
+        if not own and not by and (file.startswith("window/") or file in BUILD) and not file.endswith(".md"):
+            return dict.fromkeys(every)
+    needs = uses()
+    while more := {name for name in every if name not in whole and needs[name] & whole}:
+        whole |= more
+    found.update(dict.fromkeys(whole))
+    return {name: found[name] for name in every if name in found}
+
+
 def cargo(*args):
-    return [os.environ.get("CARGO", "cargo"), "test", "--locked", *args]
+    argv, env = window_cargo.toolchain("test", ["--locked", *args])
+    return {"args": argv, "env": env}
 
 
-def packages(names):
-    return [arg for name in names for arg in ("-p", name)]
+def packages(names, part=False):
+    """Cargo's arguments for the tests of these crates. The features of what they depend on come from all
+    the crates named, and with other features it is all compiled anew: so the window, which uses every
+    crate, is always named, and what is built of it is left out."""
+    args = [arg for name in names for arg in ("-p", name)]
+    if part or "deckhand" in names:
+        return args
+    has = lambda what: any((WINDOW / "crates" / name / what).exists() for name in names)
+    return ["-p", "deckhand", *args, *(["--lib"] if has("src/lib.rs") else []), *(["--test", "*"] if has("tests") else [])]
 
 
 def program(message):
@@ -56,13 +146,13 @@ def program(message):
     return (name if set(target["kind"]) & {"lib", "bin"} else f"{name} {target['name']}", message["executable"], folder)
 
 
-def run(name, argv, folder):
+def run(name, args, folder, env=None):
     """Runs one to its end and prints all it said at once. (name, seconds, whether it passed)"""
     start = time.monotonic()
     late = ""
     # (a file: what a test left running would keep a pipe open)
     with tempfile.TemporaryFile() as out:
-        child = subprocess.Popen(argv, cwd=folder, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        child = subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         try:
             code = child.wait(timeout=LIMIT)
         except subprocess.TimeoutExpired:
@@ -79,21 +169,41 @@ def run(name, argv, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--part", choices=["1/2", "2/2"])
-    parser.add_argument("--programs", type=int, default=2, help="how many run side by side")
+    parser.add_argument("--changed", nargs="?", const="", metavar="BASE")
+    parser.add_argument("--only", metavar="TEXT", help="the tests with TEXT in their name")
+    parser.add_argument("--list", action="store_true", help="say which crates, and run nothing")
+    # (a Mac to work on has the cores for more than CI's two)
+    parser.add_argument("--programs", type=int, default=2 if os.environ.get("CI") else max(2, (os.cpu_count() or 4) // 3), help="how many run side by side")
     parser.add_argument("crates", nargs="*")
     args = parser.parse_args()
-    names = args.crates or crates(args.part)
-    print(" ".join(names), flush=True)
+    if args.changed is not None:
+        base, files = scenes.changed_files(args.changed)
+        wanted = affected(files)
+        print(f"changed since {base[:12]}: {len(files)} files")
+    else:
+        wanted = dict.fromkeys(args.crates or crates(args.part))
+    if unknown := set(wanted) - set(crates(None)):
+        parser.error(f"no such crate: {' '.join(sorted(unknown))}")
+    print(" ".join(name if only is None else f"{name} ({' '.join(sorted(only))})" for name, only in wanted.items()) or "nothing here is affected", flush=True)
+    if args.list or not wanted:
+        return 0
+    names, chosen = list(wanted), packages(wanted, part=args.part)
 
     start = time.monotonic()
+    window_cargo.restore()
+    before = window_cargo.look()
     with concurrent.futures.ThreadPoolExecutor(args.programs) as pool:
-        build = subprocess.Popen(cargo("--no-run", "--message-format=json-render-diagnostics", *packages(names)), cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+        build = subprocess.Popen(**cargo("--no-run", "--message-format=json-render-diagnostics", *chosen), cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         started, tests = set(), []
         for line in build.stdout:
             found = program(json.loads(line)) if line.startswith("{") else None
             if found and found[1] not in started:
-                started.add(found[1])
-                tests.append(pool.submit(run, found[0], [found[1]], found[2]))
+                name, path, folder = found
+                crate, _, target = name.partition(" ")
+                if crate not in wanted or (wanted[crate] is not None and target not in wanted[crate]):
+                    continue
+                started.add(path)
+                tests.append(pool.submit(run, name, [path, *([args.only] if args.only else [])], folder))
         if build.wait() != 0:
             print("window.py: the build failed", file=sys.stderr)
             pool.shutdown(cancel_futures=True)
@@ -101,8 +211,9 @@ def main():
         built = time.monotonic() - start
         # (of the same crates, a program alone too: with others the dependencies have other features, and are
         # built anew. Cargo refuses only when none of them can have doc tests)
-        if any((WINDOW / "crates" / name / "src/lib.rs").is_file() for name in names):
-            tests.append(pool.submit(run, "doc tests", cargo("--no-fail-fast", "--doc", *packages(names)), WINDOW))
+        documented = [name for name in names if wanted[name] is None and (WINDOW / "crates" / name / "src/lib.rs").is_file()]
+        if documented and not args.only:
+            tests.append(pool.submit(run, "doc tests", folder=WINDOW, **cargo("--no-fail-fast", "--doc", *(packages(names, part=True) if args.part else ["-p", "deckhand", *packages(documented, part=True)]))))
         ended = [test.result() for test in tests]
     print(f"\nbuilt after {built:.1f} s, over after {time.monotonic() - start:.1f} s:")
     for name, took, ok in sorted(ended, key=lambda one: -one[1]):
@@ -110,6 +221,8 @@ def main():
     # (every crate has tests: none at all means that cargo's messages were not understood)
     if not started:
         print("window.py: cargo named no test program", file=sys.stderr)
+    if set(names) == set(crates(None)):
+        window_cargo.keep("test", before)
     return 0 if started and all(ok for _, _, ok in ended) else 1
 
 

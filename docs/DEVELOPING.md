@@ -43,6 +43,8 @@ git clone --recursive https://github.com/McFalljb/deckhand.git
 cd deckhand
 ./build.sh            # release build: build/Deckhand.app and build/deckhand (first build downloads CEF, ~135 MB)
 ./build.sh run        # build and run
+./build.sh debug      # what to use while working: seconds after a change
+./build.sh test --changed   # the tests a change can affect (TESTING.md)
 ./build.sh test       # every unit layer (TESTING.md)
 build/deckhand [DIR]  # optional DIR: open a new pi chat there on start
 ```
@@ -71,10 +73,28 @@ links (never the system's libsqlite3; its only way to open a file is read only a
 `build.sh` and `tests/unit.py` run these scripts, and so must anything that runs `odin build` or `odin
 test` on `src/core` or `src/coremain` by hand (`odin check` does not need them).
 
-Odin has no incremental builds, so every `./build.sh` compiles the core again (Cargo rebuilds only
-what changed in the window). The compiles
+**What a build leaves out.** Each of these goes by contents or is Cargo's own; a changed file is always
+built, and `DECKHAND_RELEASE=1` leaves out nothing.
+
+- Cargo compiles only what changed in the window. A development build has line numbers for panics and
+  backtraces, but nothing for a debugger (`CARGO_PROFILE_DEV_DEBUG=2 ./build.sh debug` has), and with
+  devbox's Rust it is linked by Apple's linker (`scripts/linker/cc`), not nixpkgs' older one.
+- Odin compiles a whole program each time. `scripts/odin_build.py` skips one whose sources, `#load`ed
+  files, libraries, flags and compiler are those its binary was built from (`build/NAME.stamp`). Use it
+  for a new Odin program in `build.sh`.
+- `scripts/made.py` does the same for the parts of the bundle that are copied and signed.
+- **A new worktree** starts with the compiled dependencies of another one (`scripts/window_cargo.py`,
+  which runs cargo for `build.sh` and `tests/window.py`): copies on write in
+  `~/Library/Caches/deckhand/window-target`, the last three sets of dependencies. They hold none of our
+  crates. `DECKHAND_BUILD_CACHE=0` turns this and the caches of C archives and of `web/dist`
+  (`~/Library/Caches/deckhand-build`) off; all of it may be deleted at any time.
+
+By hand, run cargo as `python3 scripts/window_cargo.py COMMAND ARGS...`: another linker, minimum macOS or
+set of crates (`-p`) than the scripts' makes Cargo compile the dependencies again.
+
+The compiles
 don't depend on one another, so `build.sh` runs them at once in a job pool: the window, the core
-(holder and `deckhand-core-serve`), the CLI, the mod host, and the minimum-macOS probe. Each job's
+(holder and `deckhand-core-serve`), the CLI and the mod host. Each job's
 log is `build/jobs/NAME.log`, and a failed job's log is printed. Each binary is built beside its
 place (`build/.NAME.new`, the window's `build/.deckhand-app.new`), and the whole set is renamed in
 only once every job has passed, the minimum-macOS check included. A failed build leaves the last

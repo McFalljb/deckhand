@@ -33,7 +33,7 @@ class Window(unittest.TestCase):
             cargo = Path(fake, "cargo")
             cargo.write_text(CARGO)
             cargo.chmod(0o755)
-            env = {**os.environ, "CARGO": str(cargo), "FAKE": fake}
+            env = {**os.environ, "CARGO": str(cargo), "FAKE": fake, "DECKHAND_BUILD_CACHE": "0"}
             return subprocess.run([sys.executable, "-B", window.__file__, "deckhand-kit"], env=env, capture_output=True, text=True, timeout=60)
 
     def artifact(self, name, path, test=True):
@@ -94,7 +94,7 @@ class Window(unittest.TestCase):
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for said in [f"in {KIT}", "deckhand-kit two: ok", "doc tests of test --locked --no-fail-fast --doc -p deckhand-kit"]:
+        for said in [f"in {KIT}", "deckhand-kit two: ok", f"doc tests of test --manifest-path {window.WINDOW}/Cargo.toml --locked --no-fail-fast --doc -p deckhand -p deckhand-kit"]:
             self.assertIn(said, done.stdout)
         self.assertNotIn("a program", done.stdout)
 

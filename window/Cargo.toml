@@ -130,11 +130,23 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = ["s
 objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "libc", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "block2", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice"] }
 
+# A development build has what a panic and a backtrace need of our crates, and nothing for a debugger: the
+# linker reads all of it at every build. (CARGO_PROFILE_DEV_DEBUG=2 for a build to step through.)
+[profile.dev]
+debug = "line-tables-only"
+
 # Apple's compact unwind table names a place in __eh_frame in 24 bits, and in a debug build nearly every
 # function has one. Past 16 MB the linker cuts it off without a word, and a backtrace crashes the test
 # program. Dependencies that are optimized a little have far fewer functions.
 [profile.dev.package."*"]
 opt-level = 1
+debug = false
+strip = "none" # (else `rust-objcopy` strips the procedural macros: slower, and macOS 27 does not load what it leaves)
+
+# (in this folder, and so not among "*")
+[profile.dev.package.gpui-shell]
+opt-level = 1
+debug = false
 
 # QuickJS itself (C): most of what a test with panels does is to read and run their scripts.
 [profile.dev.package.quickjs-jit-sys]

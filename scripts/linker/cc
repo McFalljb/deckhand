@@ -1,0 +1,11 @@
+#!/bin/sh
+# `cc` for a development build of the window with devbox's Rust on a Mac (scripts/window_cargo.py puts it
+# first on PATH). nixpkgs' cc links with an older ld than the Command Line Tools' and takes several times as
+# long: what rustc links (it always says -nodefaultlibs) goes to Apple's, all else to the next cc on PATH.
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = --first ]; then shift; PATH="$here:$PATH" exec "$@"; fi # COMMAND ARGS...: with this one first
+for arg; do
+  if [ "$arg" = -nodefaultlibs ]; then exec env -u DEVELOPER_DIR -u SDKROOT /usr/bin/cc "$@"; fi
+done
+PATH=$(printf ':%s:' "$PATH" | sed "s|:$here:|:|g; s|^:||; s|:\$||")
+exec cc "$@"

@@ -308,7 +308,7 @@ const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, s
 
 const NAMES = { pi: "pi", claude: "Claude Code", codex: "Codex", copilot: "Copilot", agy: "Antigravity" };
 
-export const projectsOf = (workspaces) => (workspaces.items ?? []).filter((one) => one.machine === 0 && !one.missing && !one.hidden);
+export const projectsOf = (workspaces, on = 0) => (workspaces.items ?? []).filter((one) => one.machine === 0 && !one.missing && (!one.hidden || one.id === on));
 export const nameOf = (project) => project?.display || project?.name || project?.label || "";
 
 /** The open sessions, the last shown first; not Atlas's own. */

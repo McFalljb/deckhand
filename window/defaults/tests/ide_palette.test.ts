@@ -3230,6 +3230,17 @@ describe("the overlays", () => {
       expect(question()!.args[2]).toContain("1 message ");
     });
 
+    test("the form is on the project it was opened for, also one that is hidden", async () => {
+      const HIDDEN = { ...PROJECT, id: 9, display: "tidied", hidden: true };
+      const items = [PROJECT, HIDDEN, { ...HIDDEN, id: 10 }];
+      const shown = () => [view.project.value(), view.project.options.map((one: any) => one.value)];
+      await open({ new_menu_open: true }, { ...VIEWS, workspaces: { selected: 9, items } });
+      expect(shown()).toEqual(["9", ["1", "9"]]);
+      show({ workspaces: { selected: 1, items } }); // something else selects another meanwhile
+      await settle();
+      expect(shown()).toEqual(["9", ["1", "9"]]);
+    });
+
     test("whatever is typed, there is the way to ⌘P, which has the projects by name", async () => {
       await run("open_file");
       const { items } = layer("palette_open");

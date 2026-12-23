@@ -100,7 +100,8 @@ export default class Overlays extends View {
     this.ideOpen = watch((s) => s.ui.ide_open === true);
 
     // a new session
-    this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
+    this.on = 0; // the project the form was opened on: it stays among the choices
+    this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces, this.on || s.workspaces.selected).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
     this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness, home: homeOf(s.settings) } : NO_SETTINGS), shallow);
     this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
     /** The install that Setup shows. */
@@ -202,6 +203,7 @@ export default class Overlays extends View {
     const [on, chats] = [workspaces.items?.find((one) => one.id === workspaces.selected), workspaces.items?.find((one) => one.group === "chats" && !one.machine)];
     const chat = navigation.focus_target === "new_chat";
     if (opening) this.elsewhere = !chat && on?.machine ? `“${nameOf(on)}” is on another machine, and this starts on this Mac. The + beside it in the Bridge starts a session there.` : "";
+    if (opening) this.on = workspaces.selected;
     const chosen = opening ? String(chat && chats ? chats.id : workspaces.selected) : this.project.value();
     this.project.set_options(items);
     const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
@@ -213,6 +215,7 @@ export default class Overlays extends View {
     this.shown[name] = false;
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
+    if (name === "new_menu_open") this.on = 0;
     const pending = isPending(name);
     setUi({ [name === "welcome" ? "welcome_open" : name]: null, ...(pending && { [`${name}_pending`]: null }) });
     if (name === "welcome") return this.setupClosed();

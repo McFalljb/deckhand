@@ -3417,8 +3417,12 @@ mod link_tests {
 
     impl Desk {
         fn new(tabs: Value) -> Self {
+            Self::drawn(tabs, "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))")
+        }
+
+        fn drawn(tabs: Value, body: &str) -> Self {
             let user = tempfile::tempdir().unwrap();
-            super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
+            super::tests::fixture_panel(user.path(), "panes", "work", body);
             let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
             let (surfaces, dir) = with_surfaces(&mut cx, handle, &view);
             cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
@@ -3592,6 +3596,24 @@ mod link_tests {
             assert_eq!(desk.run(id), [json!({ "type": "open_file", "path": path, "session": 1 })], "{id}");
         }
         assert_eq!(desk.enabled(&["edit_pi_models", "agent_prompt"]), [true, true]);
+    }
+
+    /// The Finder's files over a terminal are the pane's round it (`takesFiles`, panels/work/main.js): the
+    /// terminal, which is drawn over that, does not swallow them.
+    #[test]
+    fn files_from_the_finder_reach_the_pane_through_its_terminal() {
+        use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+        let surface = "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))";
+        let typed = "void deckhand.command({ type: 'send_text', tab_id: 7, text: paths.join(' ') })";
+        let mut desk = Desk::drawn(json!([[7, "shell_tab", {}]]), &format!("ui.DropArea.new('pane').on_drop((paths) => {{ {typed}; }}).child({surface})"));
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.terminal(7).is_some()), "it is on screen");
+        let position = gpui_kit::point(px(320.), px(240.));
+        let paths = ExternalPaths(["/d/a b.png".into(), "/d/c".into()].into_iter().collect());
+        for event in [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }] {
+            desk.cx.update_window(desk.handle, |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx)).unwrap();
+            draw(&mut desk.cx, desk.handle);
+        }
+        assert_eq!(desk.settle(), [json!({ "type": "send_text", "tab_id": 7, "text": "/d/a b.png /d/c" })]);
     }
 
     #[test]

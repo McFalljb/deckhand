@@ -218,7 +218,7 @@ for term, h in handed.items():
     if refs.get(term) != "equal": fail.append(f"terminal {term}: against the reference: {refs.get(term)}")
 def tabs(p): # the session the scene opened: the one whose tabs are held
     for s in json.load(open(p))["open_sessions"]:
-        if any(t.get("held") for t in s["tabs"]): return {t["title"]: t for t in s["tabs"]}
+        if any(t.get("holder_term") for t in s["tabs"]): return {t["title"]: t for t in s["tabs"]}
     return {}
 before, after = tabs(sys.argv[3]), tabs(sys.argv[4])
 if len(before) != 3: fail.append(f"{len(before)} held tabs before the update, want 3")

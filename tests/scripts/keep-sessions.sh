@@ -112,8 +112,8 @@ def tabs(p):
 before, after = tabs(sys.argv[3]), tabs(sys.argv[4])
 for title, t in before.items():
     a = after.get(title)
-    if not a or not t.get("held"): fail.append(f"{title}: not held, or gone"); continue
-    if a.get("pid") != t.get("pid") or a.get("held") != t.get("held"): fail.append(f"{title}: pid/held {t.get('pid')}/{t.get('held')} -> {a.get('pid')}/{a.get('held')}")
+    if not a or not t.get("holder_term"): fail.append(f"{title}: not held, or gone"); continue
+    if a.get("pid") != t.get("pid") or a.get("holder_term") != t.get("holder_term"): fail.append(f"{title}: pid/held {t.get('pid')}/{t.get('holder_term')} -> {a.get('pid')}/{a.get('holder_term')}")
     if a.get("inexact") or a["status"] != "running": fail.append(f"{title}: {a}")
 def last(p):
     n = [int(x) for x in re.findall(r"t6 c(\d+)", open(p).read())]

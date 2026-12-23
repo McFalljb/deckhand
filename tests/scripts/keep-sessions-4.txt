@@ -5,7 +5,7 @@
 # new tab.
 wait 300
 waitstate 8000 open_sessions.0.tabs.6.status running
-waitstate 3000 open_sessions.0.tabs.6.held 7
+waitstate 3000 open_sessions.0.tabs.6.holder_term 7
 waitfor Restored tab 5000
 screen_hashes
 waitstate 8000 open_sessions.0.tabs.6.holder_lost true
@@ -18,6 +18,6 @@ eventually 8000
 assert_toast Session holder restarted
 command {"type":"new_shell_tab","session":$session}
 assert_result ok true
-waitstate 8000 open_sessions.0.tabs.7.held 1
+waitstate 8000 open_sessions.0.tabs.7.holder_term 1
 assert_state open_sessions.0.tabs.6.status exited
 quit

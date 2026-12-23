@@ -15,11 +15,21 @@ import "core:strings"
 
 JSON_SCHEMA_DRAFT :: "https://json-schema.org/draft/2020-12/schema"
 
+// Commands the user sends from a window or a browser of this machine only: never another machine's
+// core (caller_may's own switch).
+@(private = "file")
+ui_only_command :: proc(type: string) -> bool {
+	switch type {
+	case "search_chats", "action_item_answer", "changes_select", "explorer_page", "search_project": return true
+	}
+	return false
+}
+
 // Whether `caller` may see (and send, subject to per-command checks) `s` in list_commands and describe.
 caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.kind == .Mod do return mod_caller_allows_spec(caller, s)
-	if s.type == "search_chats" || s.type == "action_item_answer" do return caller.kind == .UI && !caller_from_hub(caller)
+	if ui_only_command(s.type) do return caller.kind == .UI && !caller_from_hub(caller)
 	if (s.type == "memory_note" || s.type == "memory_timeline" || s.type == "memory_nap") && caller_from_hub(caller) do return false
 	if s.type == "notify_post" do return false
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
@@ -40,7 +50,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 // flags only, never the attached link's.
 hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
-	if s.type == "search_chats" || s.type == "action_item_answer" do return caller.kind == .UI && !caller.hub
+	if ui_only_command(s.type) do return caller.kind == .UI && !caller.hub
 	if (s.type == "memory_note" || s.type == "memory_timeline" || s.type == "memory_nap") && caller.hub do return false
 	if caller.web && !web_may_run(s.type, s.who) do return false
 	if s.who == .User_Here && caller.hub do return false

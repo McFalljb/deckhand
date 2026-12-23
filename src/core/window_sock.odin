@@ -493,18 +493,6 @@ core_peer_still :: proc(fd: Sock_Fd, peer: trust.Peer) -> bool {
 	return trust.peer_still(peer, trust.peer_read(fd)) == .Allow
 }
 
-// What the window says when a core's hello reply shows skew (§7.5; M4-E adds the handovers).
-// "" = it works.
-core_skew_message :: proc(s: cw.Skew) -> string {
-	switch s {
-	case .Ok, .Core_Older: return ""
-	case .Core_Below_Min: return "Deckhand's background core is out of date: Quit Deckhand and Stop All Sessions, then open Deckhand again"
-	case .Core_Newer_Generation: return "Update Deckhand: its background core is newer than this app"
-	case .Core_Older_Generation: return "Deckhand's background core is older than this app: Quit Deckhand and Stop All Sessions, then open Deckhand again"
-	}
-	return ""
-}
-
 // This run's core id (hex), which this core's hub links send (`--core`, machines.odin).
 window_door_core_id :: proc() -> string {
 	sync.guard(&door.mu)

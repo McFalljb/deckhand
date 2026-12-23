@@ -466,18 +466,6 @@ notify_pi_shown :: proc(session: u64) -> bool {
 	return pt != nil && session_tab_shown(s, pt.id)
 }
 
-// A page changed the user's clipboard during an agent's action (browser_act.odin): an entry in
-// the bell, tied to the tab's session, whatever the groups.
-notify_page_clipboard :: proc(tab_id: u64, what: string) {
-	n := Notice{kind = .Error, title = notice_text(what), place = notice_text("Browser")}
-	if s, _, _ := find_tab(tab_id); s != nil {
-		n.session, n.project_id = s.id, s.project_id
-		n.pi_session_id = strings.clone(s.pi_session_id)
-		if pt := session_pi_tab(s); pt != nil do n.tab_id = pt.id
-	}
-	notice_post(n, any_group = true)
-}
-
 // The session on screen has unread entries (main.odin: the window coming to
 // the front reads them; nothing is queued otherwise).
 notify_wants_seen :: proc(session: u64) -> bool {

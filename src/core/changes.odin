@@ -182,6 +182,7 @@ Changes_Repo :: struct {
 	started:        time.Tick,
 	asked:          time.Tick,
 	runs:           int, // scans started (tests)
+	count:          int, // distinct changed paths, as the last scan had them (changes_count)
 }
 
 changes_repos: [dynamic]^Changes_Repo
@@ -228,17 +229,6 @@ changes_view :: proc(tab_id: u64) -> ^Changes_View {
 		}
 	}
 	return v
-}
-
-// The action running on the tab's checkout and the last one's outcome: the core's (a window
-// with a separate core: the tab's Tab_Live), else the view's own.
-changes_status :: proc(v: ^Changes_View) -> (busy, notice: string, err: bool) {
-	if replica_process {
-		_, tab, _ := find_tab(v.tab_id)
-		if tab == nil do return
-		return tab.live.changes_busy, tab.live.changes_notice, tab.live.changes_notice_err
-	}
-	return v.busy, v.notice, v.notice_err
 }
 
 // The checkout's model (made on first use; nil = not a git checkout).
@@ -602,11 +592,12 @@ changes_scan_done :: proc(c: Changes_Scan_Done) {
 		if a, b := change_status_rank(x.status), change_status_rank(y.status); a != b do return a < b
 		return x.path < y.path
 	})
+	r.count = changes_count(r)
 	for _, v in changes_views do if v.root == r.root do changes_view_follow(v, r)
 	// Invalidate parked selections, but start a fresh read only for the visible one.
 	for _, slot in viewports do if slot.rt.changes.root == r.root do slot.rt.changes.diff_gen = 0
 	if viewer.changes.root == r.root do viewer.changes.diff_gen = 0
-	ui_sup.sent_version = ~state.version
+	view_stream_mark_dirty()
 }
 
 // Never shown: what the editor refuses (agents' sign-ins and state) and
@@ -661,7 +652,7 @@ change_status_of_wire :: proc(s: string) -> u8 {
 	return 0
 }
 
-// Distinct changed paths (the button's count).
+// Distinct changed paths (the + menu's count).
 changes_count :: proc(r: ^Changes_Repo) -> int {
 	if r == nil do return 0
 	n := 0
@@ -991,43 +982,6 @@ changes_show :: proc(v: ^Changes_View, abs: string) {
 		text = text[:end]
 	}
 	window_changes_diff(v.tab_id, abs, text) // keeps the scroll position (a refresh of the same file)
-}
-
-// The new file's line for diff line `at` (0-based) of a unified diff's
-// hunks; 0 = before any hunk.
-diff_new_line :: proc(text: string, at: int) -> int {
-	lines := strings.split_lines(text, context.temp_allocator)
-	start, hunk := 0, -1
-	for i := min(at, len(lines) - 1); i >= 0; i -= 1 {
-		if strings.has_prefix(lines[i], "@@ ") {
-			hunk = i
-			break
-		}
-	}
-	if hunk < 0 {
-		// before the first hunk: the first hunk's start
-		for l in lines do if strings.has_prefix(l, "@@ ") do return diff_hunk_start(l)
-		return 0
-	}
-	start = diff_hunk_start(lines[hunk])
-	n := start
-	for i in hunk + 1 ..< min(at + 1, len(lines)) {
-		if strings.has_prefix(lines[i], "-") do continue
-		if i == at do break
-		n += 1
-	}
-	return max(n, 1)
-}
-
-// "@@ -a,b +c,d @@" -> c.
-diff_hunk_start :: proc(head: string) -> int {
-	i := strings.index(head, " +")
-	if i < 0 do return 1
-	rest := head[i + 2:]
-	j := strings.index_any(rest, ", ")
-	if j >= 0 do rest = rest[:j]
-	n, _ := strconv.parse_int(rest)
-	return max(n, 1)
 }
 
 // ---- commands ----

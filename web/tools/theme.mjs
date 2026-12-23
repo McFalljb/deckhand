@@ -1,144 +1,92 @@
-// Exports the looks (Graphite, the default, then Warm, Ghostty and Study 06; dark and light) from the native app's tokens to the web
-// client: chrome colours from src/theme.odin, terminal colours from src/core/term_palette.odin.
-// Writes web/src/theme.gen.css (CSS variables) and web/src/theme.gen.ts (xterm.js colours).
-// Run by build.mjs; the outputs are committed so typecheck and tests need no build.
+// Generates the browser client's themes from the four theme files every Deckhand client shares
+// (window/defaults/themes/*.json; nothing else is read): src/theme.gen.css, the Tailwind v4 @theme
+// tokens and each look's colours, dark and light, and src/theme.gen.ts, the look names and the
+// terminals' palettes. Run by build.mjs; the outputs are committed so typecheck and tests need no
+// build (tests/theme.test.ts fails when they are stale).
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "..");
-const repo = join(web, "..");
+const dir = join(web, "..", "window", "defaults", "themes");
 
-// The `.<Look> = { … }` block of the table that starts with `table :=`.
-function block(src, table, look = "Graphite") {
-  const at = src.indexOf(table + " :=");
-  if (at < 0) throw new Error(`no ${table} in the Odin source`);
-  const g = src.indexOf("." + look + " =", at);
-  if (g < 0) throw new Error(`no ${look} in ${table}`);
-  return tableBody(src, g, `${look} in ${table}`);
+export const NAMES = ["standard", "deckhand", "ghostty", "warm"];
+export const DEFAULT = "deckhand"; // a fresh install's look, and any unknown name's
+const MODES = ["dark", "light"];
+const COLOR_GROUPS = ["bg", "text", "border", "accent", "status", "selection", "syntax"];
+// Tailwind's namespace per group: bg-panel, text-muted, border-strong, bg-accent, text-danger …
+const NAMESPACE = { bg: "background-color-", text: "text-color-", border: "border-color-", accent: "color-accent-", status: "color-", selection: "color-selection-", syntax: "color-syn-" };
+
+const kebab = (s) => s.replace(/_/g, "-");
+const isColor = (v) => typeof v === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v);
+const rem = (px) => `${+(px / 16).toFixed(5)}rem`;
+
+function colors(mode) {
+  return COLOR_GROUPS.flatMap((g) => Object.entries(mode[g]).map(([k, v]) => [g, k, v]));
 }
 
-function tableBody(src, start, name) {
-  const open = src.indexOf("{", start);
-  let depth = 0;
-  for (let i = open; i < src.length; i++) {
-    if (src[i] === "{") depth++;
-    else if (src[i] === "}" && --depth === 0) return src.slice(open + 1, i);
-  }
-  throw new Error(`unclosed ${name} block`);
-}
-
-function hex(nums) {
-  const [r, g, b, a = 255] = nums.map((n) => Number(n));
-  const h = (x) => x.toString(16).padStart(2, "0");
-  return a === 255 ? `#${h(r)}${h(g)}${h(b)}` : `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
-}
-
-function rgba(s) {
-  return hex(s.split(",").map((x) => x.trim()).filter(Boolean));
-}
-
-function chrome(body) {
-  const out = {};
-  for (const m of body.matchAll(/(\w+)\s*=\s*\{([^}]*)\}/g)) out[m[1]] = rgba(m[2]);
-  return out;
-}
-
-function term(body) {
-  const one = (name) => rgba(body.match(new RegExp(`${name}\\s*=\\s*\\{([^}]*)\\}`))[1]);
-  const ansiBody = body.slice(body.indexOf("ansi"));
-  const ansi = [...ansiBody.matchAll(/\{(0x[^}]*)\}/g)].map((m) => rgba(m[1]));
-  if (ansi.length !== 16) throw new Error("expected 16 ANSI colours");
-  return { fg: one("fg"), bg: one("bg"), cursor: one("cursor"), ansi };
-}
-
-// The editor's colours (EDITOR_COLORS: line numbers, diffs, syntax) as chrome keys.
-function editor(body) {
-  const out = {};
-  for (const k of ["line_number", "current_line", "find_match", "diff_added", "diff_modified", "diff_removed"]) out[k] = rgba(body.match(new RegExp(`\\b${k}\\s*=\\s*\\{([^}]*)\\}`))[1]);
-  for (const m of body.matchAll(/\.(\w+)\s*=\s*\{(0x[^}]*)\}/g)) out["syn_" + m[1].toLowerCase()] = rgba(m[2]);
-  return out;
-}
-
-// The bundled Lua palettes are literal tables. Read only their colour literals;
-// don't execute a Lua package during a web build. Check before writing any CSS.
-function checkPalette(look, mode, source, native, terminal) {
-  const variant = `${look} ${mode}`;
-  const group = (source, name) => {
-    const start = source.search(new RegExp(`\\b${name}\\s*=\\s*\\{`));
-    if (start < 0) throw new Error(`${variant}: missing Lua ${name}`);
-    return tableBody(source, start, `${variant} ${name}`);
+function check(name, t) {
+  const bad = (what) => {
+    throw new Error(`${name}.json: ${what}`);
   };
-  const body = group(source, mode);
-  const term = group(body, "term"), editor = group(body, "editor");
-  const colors = (s) => Object.fromEntries([...s.matchAll(/(\w+)(?:"\])?\s*=\s*"#([\da-f]{6}(?:[\da-f]{2})?)"/gi)]
-    .map(([, key, value]) => [key, hex(value.match(/../g).map((n) => parseInt(n, 16)))]));
-  const ui = colors(body.replace(term, "").replace(editor, "")), code = colors(editor), tty = colors(term);
-  const ansi = [...group(term, "ansi").matchAll(/"(#[\da-f]{6})"/gi)].map((m) => m[1].toLowerCase());
-  const check = (name, lua, odin) => {
-    if (lua !== odin) throw new Error(`${variant} ${name}: Lua ${lua}, Odin ${odin}`);
-  };
-  for (const [name, value] of Object.entries(native)) {
-    const key = name.replace(/^syn_/, "");
-    check(name, name.startsWith("syn_") || key in code ? code[key] : ui[key], value);
-  }
-  for (const name of ["fg", "bg", "cursor"]) check(`term.${name}`, tty[name], terminal[name]);
-  check("term.ansi.length", ansi.length, terminal.ansi.length);
-  terminal.ansi.forEach((value, i) => check(`term.ansi[${i}]`, ansi[i], value));
-}
-
-const theme = readFileSync(join(repo, "src/theme.odin"), "utf8");
-const palette = readFileSync(join(repo, "src/core/term_palette.odin"), "utf8");
-const LOOKS = ["Graphite", "Warm", "Ghostty", "Study06"];
-const looks = {};
-for (const L of LOOKS) {
-  const dark = { ...chrome(block(theme, "THEMES", L)), ...editor(block(theme, "EDITOR_COLORS", L)) };
-  const light = { ...chrome(block(theme, "THEMES_LIGHT", L)), ...editor(block(theme, "EDITOR_COLORS_LIGHT", L)) };
-  looks[L.toLowerCase()] = {
-    dark,
-    light,
-    term: {
-      dark: { ...term(block(palette, "TERM_COLORS", L)), selection: dark.term_selection },
-      light: { ...term(block(palette, "TERM_COLORS_LIGHT", L)), selection: light.term_selection },
-    },
-  };
-  const lua = readFileSync(join(repo, "ui/deckhand/themes", L.toLowerCase() + ".lua"), "utf8").replace(/--.*$/gm, "");
-  const look = looks[L.toLowerCase()];
-  for (const mode of ["dark", "light"]) checkPalette(L, mode, lua, look[mode], look.term[mode]);
-}
-const { dark, light } = looks.graphite;
-
-const KEYS = ["bg_app", "bg_sidebar", "bg_panel", "bg_elevated", "bg_field", "hover", "selected", "text", "text_secondary", "text_muted", "text_on_accent", "border", "accent", "dock_accent", "dock_bg", "dock_sel", "dock_line", "atlas_accent", "atlas_bg", "atlas_sel", "atlas_line", "selection", "scrim", "shadow", "running", "waiting", "done", "error", "line_number", "diff_added", "diff_modified", "diff_removed", "syn_plain", "syn_comment", "syn_keyword", "syn_string", "syn_escape", "syn_number", "syn_constant", "syn_function", "syn_type", "syn_property", "syn_attribute", "syn_tag", "syn_operator", "syn_punctuation", "syn_heading", "syn_link"];
-const vars = (t) => KEYS.map((k) => `  --${k.replace(/_/g, "-")}: ${t[k]};`).join("\n");
-
-// the other looks: the page sets data-look and data-light on <html> (app/App.tsx)
-const others = LOOKS.slice(1)
-  .map((L) => {
-    const k = L.toLowerCase();
-    return `:root[data-look="${k}"]:not([data-light="1"]) {\n  color-scheme: dark;\n${vars(looks[k].dark)}\n}\n:root[data-look="${k}"][data-light="1"] {\n  color-scheme: light;\n${vars(looks[k].light)}\n}\n`;
-  })
-  .join("");
-
-const css = `/* Generated by web/tools/theme.mjs from src/theme.odin (every look). Do not edit. */
-:root {
-  color-scheme: dark;
-${vars(dark)}
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-appearance="dark"]) {
-    color-scheme: light;
-${vars(light).replace(/^/gm, "  ")}
+  if (t.name !== name) bad(`name is ${t.name}`);
+  for (const m of MODES) {
+    for (const g of [...COLOR_GROUPS, "elevation", "terminal"]) if (!t[m]?.[g]) bad(`no ${m}.${g}`);
+    for (const [g, k, v] of colors(t[m])) if (!isColor(v)) bad(`${m}.${g}.${k} is ${v}`);
+    const term = t[m].terminal;
+    if (term.ansi.length !== 16 || ![term.fg, term.bg, term.cursor, term.selection, ...term.ansi].every(isColor)) bad(`${m}.terminal`);
   }
 }
-:root[data-appearance="light"] {
-  color-scheme: light;
-${vars(light)}
-}
-${others}`;
 
-const termLooks = Object.fromEntries(Object.entries(looks).map(([k, v]) => [k, v.term]));
-const ts = `// Generated by web/tools/theme.mjs from src/core/term_palette.odin (every look). Do not edit.
+export function readThemes() {
+  const themes = Object.fromEntries(NAMES.map((n) => [n, JSON.parse(readFileSync(join(dir, `${n}.json`), "utf8"))]));
+  const shape = (t) => JSON.stringify(MODES.map((m) => colors(t[m]).map(([g, k]) => `${g}.${k}`).sort()));
+  for (const n of NAMES) {
+    check(n, themes[n]);
+    if (shape(themes[n]) !== shape(themes[DEFAULT])) throw new Error(`${n}.json: its colours are not ${DEFAULT}.json's`);
+  }
+  return themes;
+}
+
+function vars(t, mode) {
+  const out = colors(t[mode]).map(([g, k, v]) => `--dh-${g}-${kebab(k)}: ${v};`);
+  for (const [k, e] of Object.entries(t[mode].elevation)) out.push(`--dh-shadow-${k}: 0 ${e.y}px ${e.blur}px ${e.color};`);
+  for (const [k, v] of Object.entries(t.radius)) out.push(`--dh-radius-${k}: ${v}px;`);
+  return [`color-scheme: ${mode};`, ...out];
+}
+
+const block = (selector, lines, pad = "") => `${pad}${selector} {\n${lines.map((l) => `${pad}  ${l}\n`).join("")}${pad}}\n`;
+
+export function generate(themes = readThemes()) {
+  const base = themes[DEFAULT];
+  const theme = [
+    "--color-*: initial;",
+    "--shadow-*: initial;",
+    "--radius-*: initial;",
+    "--text-*: initial;",
+    "--color-transparent: transparent;",
+    "--color-current: currentColor;",
+    ...colors(base.dark).map(([g, k]) => `--${NAMESPACE[g]}${kebab(k)}: var(--dh-${g}-${kebab(k)});`),
+    ...Object.keys(base.dark.elevation).map((k) => `--shadow-${k}: var(--dh-shadow-${k});`),
+    ...Object.keys(base.radius).map((k) => `--radius-${k}: var(--dh-radius-${k});`),
+    "--radius-full: 9999px;",
+    ...["xs", "sm", "md", "lg", "xl"].map((k) => `--text-${k}: ${rem(base.typography[k])};`),
+    "--spacing: 4px;", // px, not rem: a smaller text size must not shrink a touch target
+  ];
+  const css =
+    "/* Generated by web/tools/theme.mjs from window/defaults/themes/*.json. Do not edit. */\n" +
+    block("@theme inline", theme) +
+    block(":root", vars(base, "dark")) +
+    `@media (prefers-color-scheme: light) {\n${block(":root:not([data-mode])", vars(base, "light"), "  ")}}\n` +
+    NAMES.flatMap((n) => MODES.map((m) => block(`:root[data-theme="${n}"][data-mode="${m}"]`, vars(themes[n], m)))).join("");
+
+  const looks = Object.fromEntries(
+    NAMES.map((n) => [n, { label: themes[n].label, ...Object.fromEntries(MODES.map((m) => [m, { base: themes[n][m].bg.base, terminal: themes[n][m].terminal }])) }]),
+  );
+  const ts = `// Generated by web/tools/theme.mjs from window/defaults/themes/*.json. Do not edit.
+export type ThemeName = ${NAMES.map((n) => JSON.stringify(n)).join(" | ")};
+export type ThemeMode = "dark" | "light";
 export interface TermColors {
   fg: string;
   bg: string;
@@ -146,8 +94,20 @@ export interface TermColors {
   selection: string;
   ansi: string[];
 }
-export const TERM_LOOKS: Record<string, { dark: TermColors; light: TermColors }> = ${JSON.stringify(termLooks)};
+export interface ThemeLook {
+  base: string; // the page's own background (the browser's bars take it)
+  terminal: TermColors;
+}
+export const DEFAULT_THEME: ThemeName = ${JSON.stringify(DEFAULT)};
+export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, ThemeLook>> = ${JSON.stringify(looks, null, 2)};
 `;
+  return { css, ts };
+}
 
-writeFileSync(join(web, "src/theme.gen.css"), css);
-writeFileSync(join(web, "src/theme.gen.ts"), ts);
+export function write() {
+  const { css, ts } = generate();
+  writeFileSync(join(web, "src/theme.gen.css"), css);
+  writeFileSync(join(web, "src/theme.gen.ts"), ts);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) write();

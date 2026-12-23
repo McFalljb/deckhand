@@ -77,10 +77,6 @@ HARNESS_GUARD_PATHS := [Harness][2]string {
 	.Copilot = {`$HOME/.local/bin/copilot`, `/opt/homebrew/bin/copilot`},
 }
 
-// After the click, Enter is not the terminal's for this long: the habitual Enter (Next) must not
-// answer a y/N the command asks at once.
-HARNESS_ENTER_GRACE :: time.Second
-
 // sh single quotes around s.
 sh_quote :: proc(s: string) -> string {
 	q, _ := strings.replace_all(s, "'", `'\''`, context.temp_allocator)

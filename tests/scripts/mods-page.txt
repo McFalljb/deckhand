@@ -1,70 +1,86 @@
-# The Mods page (tests/scripts/mods-page.sh): three mods in the data dir's mods folder, Lua mods
-# turned on, the Bridge's Mods, the cards, the details, the switch and a card's click.
-wait 1200
-assert_state open_sessions.# 1
+# The Mods page (tests/scripts/mods-page.sh): three mods in the data dir's mods folder. The window asks
+# about the one that wants to run commands, itself; the Bridge's Mods, the list and the details; a mod
+# turned off and on again; a mod's page in a browser tab; the Mods of Settings and the way back.
+waitstate 15000 open_sessions.# 1
 ui_command {"type":"set_mods_enabled","on":true}
-clicknode deckhand.navigation/mods
+# ---- the version that asks to run commands: Deckhand's own prompt, with what it may do. Put off, it is
+# turned off, and runs nothing
+eventually
+assert_node protected-choice-1 Approve This Version
+assert_drawn Can run any command on this Mac
+assert_node */"Mods, *" Mods|3
+assert_node */"Mods, 3, 1 needs you" Mods|3
+shot mods-page/asked-dark
+clicknode protected-choice-0
+eventually
+assert_no_node protected-choice-1
+# ---- the Bridge's Mods opens the page: how many run, and each with its status
+clicknode */"Mods, *"
 eventually
 assert_state layout.left_tab mods
-# Check mods (the page's header) reads the list again, as the user's own switch does
-clicknode actions/check
-eventually
-assert_drawn 3 installed · 2 on
-# ---- the Bridge's Mods: the count, and a dot while one needs you (runner asks to run commands)
-assert_node deckhand.navigation/mods Mods|3|1 mod needs you
-# needs you first, then on by name
-assert_node mod:runner/card/open/copy/head/title/meta/status Needs approval
-assert_node mod:notes/card/open/copy/head/title/meta/status On
-assert_node mod:pr-dash/card/open/copy/head/title/meta/status On
-assert_node mod:pr-dash/card/open/copy/click Opens 127.0.0.1:8787 in a browser tab
-assert_node mod:notes/card/open/copy/click Opens its details
-assert_node mod:runner/card/open/copy/warning Asks to run any command on this Mac
-assert_in_window mod:runner
+assert_drawn 2 running
+assert_drawn 1 disabled
 shot mods-page/page-dark
-# ---- a card whose click opens its details: beside the cards, × closes them
-clicknode mod:notes/card/open
+# ---- the one that was put off says what it asks for, and Review asks again: approved, it runs
+clicknode mods-list/*/"Test runner, Disabled"
 eventually
-assert_state page_detail.id notes
-assert_node deckhand.mod_detail/header/title/name Sticky notes
-shot mods-page/detail-dark
-clicknode deckhand.mod_detail/header/close
+assert_node mod-review Review & enable…
+assert_drawn Waiting for your approval
+assert_drawn Can run any command on this Mac
+assert_no_node mod-disable
+clicknode mod-review
 eventually
-assert_no_node deckhand.mod_detail/header
-# ---- the switch: off, then on again (at this Mac)
-clicknode mod:notes/card/side/control/slot/toggle
+assert_node protected-choice-1 Approve This Version
+assert_drawn 2 running
+clicknode protected-choice-1
 eventually
-assert_node mod:notes/card/open/copy/head/title/meta/status Off
-assert_drawn 3 installed · 1 on
-clicknode mod:notes/card/side/control/slot/toggle
+assert_no_node protected-choice-1
+assert_drawn 3 running
+assert_node */"Mods, 3" Mods|3
+# ---- a mod turned off (asked first), and its search
+clicknode mods-list/*/"Sticky notes, Running"
 eventually
-assert_node mod:notes/card/open/copy/head/title/meta/status On
-# ---- a new version that asks: Review… opens its details, where Approve is, under what it asks
-# for (not pressed)
-clicknode mod:runner/card/side/control/slot/review
+assert_drawn A panel of notes beside your sessions.
+clicknode mod-disable
 eventually
-assert_state page_detail.id runner
-assert_node asks/warning Can run any command on this Mac once approved
-assert_node asks/approve Approve this version
-clicknode deckhand.mod_detail/header/close
+assert_drawn It stops at once, with its panes, actions and commands. To turn it on again is an approval, which this page cannot give.
+clicknode confirm-ok
 eventually
-# ---- a card that opens a page: one browser tab, labelled with the mod's name
-clicknode mod:pr-dash/card/open
+assert_no_node confirm-ok
+assert_drawn 1 disabled
+hovernode mods-list/*/"Sticky notes, Disabled"
+assert_drawn 2 running
+# ---- one that opens a page: a browser tab, labelled with the mod's name, and the Mods page is gone
+clicknode mods-list/*/"PR Dashboard, Running"
 eventually
+assert_node mod-open Open
+clicknode mod-open
+eventually
+assert_node strip-tab-*/"Browser, opened by mod PR Dashboard*" Browser
 assert_state layout.left_tab sessions
-assert_drawn Opened by mod PR Dashboard
+assert_no_node mods-list
 shot mods-page/opened-dark
-# ---- Settings › Safety › Mods: the switches and the link to the page, no per-mod buttons
+# ---- Settings > Tool Library > Mods: the switches, and the way to the page
 key comma cmd
 eventually
-clicknode rail/section:safety
+assert_focused settings/*
+clicknode list/"Tool Library"
+clicknode settings-library/"Add and edit tools"
+clicknode settings-tools/"Mods"
 eventually
-clicknode sub:mods
-eventually
-assert_no_node mods/approve
-assert_drawn 3 mods · 1 needs you
+assert_drawn Mods enabled
+assert_no_node */"Approve*"
+# the one that is off (the first by id) is turned on in the page, which this leads to
+assert_node mod-0-page Show in Mods
 shot mods-page/settings-dark
-clicknode open_mods_page
+clicknode mod-0-page
 eventually
+assert_no_node overlay-0/*
 assert_state layout.left_tab mods
-assert_no_node rail/section:safety
+hovernode mods-list/*/"Sticky notes, Disabled"
+# ---- the page closes, and the session is in front again
+clicknode mods-close
+eventually
+assert_no_node mods-list
+assert_state layout.left_tab sessions
 quit

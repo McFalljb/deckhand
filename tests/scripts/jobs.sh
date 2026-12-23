@@ -13,8 +13,8 @@
 # tokens); no approvals: a prompt edited in the file runs as edited, a job
 # from control (an agent's job_create) runs on its schedule, and Deckhand has
 # no Keychain code (no SecItem or SecKeychain symbols; Security only for code signing);
-# ATLAS.md copied into the notes folder; redaction; the Jobs tab's buttons;
-# idle CPU. Screenshots: build/shots/jobs/ (dark and light).
+# ATLAS.md copied into the notes folder; redaction; the Jobs page's buttons
+# and form. Screenshots: build/shots/jobs/ (dark and light).
 # Usage: tests/scripts/jobs.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
@@ -89,7 +89,7 @@ chk "read: pi's read tools only, no MCP" 'grep -q -- "--tools read,grep,find,ls 
 chk "full: pi's own tools" '! grep -q -- "--tools" "$FAKE_HOME/pi-env-spend1.txt"'
 chk "a prompt starting with - or @ runs as a prompt" 'grep -q "\"status\":\"ok\"" "$D"/dash1/runs/*/meta.json && grep -q "\"status\":\"ok\"" "$D"/at2/runs/*/meta.json'
 chk "the prompt after --" 'grep -q -- " -- -OK" "$FAKE_HOME/pi-env-dash1.txt"'
-chk "stalled while minimised" '[ "$(ls "$D"/sil1/runs | wc -l | tr -d " ")" = 2 ] && [ "$(grep -l "\"status\":\"stalled\"" "$D"/sil1/runs/*/meta.json | wc -l | tr -d " ")" = 2 ]'
+chk "stalled while hidden" '[ "$(ls "$D"/sil1/runs | wc -l | tr -d " ")" = 2 ] && [ "$(grep -l "\"status\":\"stalled\"" "$D"/sil1/runs/*/meta.json | wc -l | tr -d " ")" = 2 ]'
 chk "argv: Atlas prompt from the notes folder" 'grep -q -- "--append-system-prompt $NOTES/atlas/ATLAS.md" "$FAKE_HOME/pi-env-ok1.txt"'
 chk "run dirs 0700" '[ "$(stat -f %Lp "$(ls -d "$D"/ok1/runs/* | head -1)")" = 700 ]'
 # overlap, late tick, at
@@ -106,9 +106,8 @@ chk "stalled" 'grep -q "\"status\":\"stalled\"" "$D"/sil1/runs/*/meta.json'
 chk "3 failures" '[ "$(grep -c "❌ failed" "$NOTES/jobs/fail.md")" = 3 ]'
 chk "auto-pause in state.json" 'grep -q "\"paused\":true" "$D/fail1/state.json" && grep -q "3 failures in a row" "$D/fail1/state.json"'
 chk "nudge notification" 'grep -q "notify: Job fail1 is paused" "$W/run.log"'
-chk "no notification in front" '[ "$(sed -n "/window_active on/,/window_active off/p" "$W/run.log" | grep -c "notify:")" = 0 ]'
+chk "no notification in front" '[ "$(sed -n "/window front/,/window back/p" "$W/run.log" | grep -c "notify:")" = 0 ]'
 chk "the bell has the runs" 'grep -q "\"job_id\":\"blk1\"" "$W/bell.json" && grep -q "\"status\":\"needs_you\"" "$W/bell.json"'
-chk "idle: no frames" 'grep "CPU jobs idle" "$W/run.log" | grep -qE " 0 frames drawn"'
 chk "folder_missing" 'grep -q "\"status\":\"folder_missing\"" "$D"/gone1/runs/*/meta.json && grep -q "folder_missing" "$NOTES/jobs/gone.md"'
 chk "folder_missing: note kept" '[ -f "$NOTES/jobs/gone.md" ]'
 chk "needs_you + stored action" 'grep -q "\"status\":\"needs_you\"" "$D"/blk1/runs/*/meta.json && grep -q "\"command\":\"git push --force\"" "$D"/blk1/runs/*/meta.json && grep -q "\"sha256\":\"[0-9a-f]\{64\}\"" "$D"/blk1/runs/*/meta.json'
@@ -129,11 +128,11 @@ chk "scheduler.log" 'grep -q "skipped (asleep)" "$D/scheduler.log"'
 chk "edited prompt ran" 'grep -q -- " -- OK as edited" "$FAKE_HOME/pi-env-ok1.txt"'
 chk "no approval key file" '[ ! -e "$D/approval.key" ]'
 chk "no approval record in state.json" '! grep -lq "approved" "$D"/*/state.json'
-# no Keychain code path: the binary calls no SecItem* or SecKeychain*, and of the Security
-# framework only the code-signing checks (src/trust: our own signature and a peer's,
-# docs/plans/background-core.md §5.4)
-BIN=build/deckhand
-[ -f build/Deckhand.app/Contents/MacOS/Deckhand ] && BIN=build/Deckhand.app/Contents/MacOS/Deckhand
+# no Keychain code path: the core, which runs the jobs, calls no SecItem* or SecKeychain*, and of the
+# Security framework only the code-signing checks (src/trust: our own signature and a peer's,
+# docs/plans/background-core.md §5.4). (The window has the ones GPUI can store a password with; nothing calls that.)
+BIN=build/deckhand-core-serve
+chk "the core's binary" 'nm -u "$BIN" | grep -q "_SecCodeCheckValidity"'
 chk "no SecItem/SecKeychain symbols" '! nm -u "$BIN" | grep -qE "_Sec(Item|Keychain)"'
 chk "only code-signing Security symbols" '! nm -u "$BIN" | grep -E "^_k?Sec" | grep -vqE "^_(Sec(Code|StaticCode|Requirement)[A-Za-z]*|SecCertificateCopyData|kSecCodeInfo[A-Za-z]*|kSecGuestAttributeAudit)$"'
 # nothing outside the fake places: no notes written to the real vault

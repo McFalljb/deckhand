@@ -36,7 +36,7 @@ PERMISSION_LEVEL_DESCRIPTIONS := [Permission_Level]string {
 	.Free     = "Default behavior: interactive Atlas auto-runs reversible library/workspace edits (recorded in the ledger for 1-click Undo) and permanent deletions (skill_purge, adoption_purge, subagent_profile_purge, service_delete) without confirmation — permanent deletions cannot be undone. Unlimited daily memory writes, direct active skills, and undo breakers off (live peer concurrency caps remain 16 per owner / 32 global).",
 }
 
-PERMISSION_TRUST_ROOT_NOTE :: "Even in Free mode, Deckhand never lets agents change permissions, add SSH machines/browsers/accounts, weaken sandbox flags, approve Lua mods, or self-update."
+PERMISSION_TRUST_ROOT_NOTE :: "Even in Free mode, Deckhand never lets agents change permissions, add SSH machines/browsers/accounts, weaken sandbox flags, approve mods, or self-update."
 
 Set_Permission_Level :: struct {
 	level: Permission_Level `cmd:"names=permission_level"`,

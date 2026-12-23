@@ -10,7 +10,6 @@ Viewer_Runtime :: struct {
 	search: Ui_Search,
 	changes: Changes_View,
 	undo: Files_Undo_Stack,
-	copies: Web_Copies,
 	explorer_hash: u64,
 	explorer_page: int,
 	preview: struct {
@@ -105,7 +104,6 @@ viewport_drop :: proc(key: u64) {
 	web_changes_clear(&v.rt.changes)
 	files_undo_clear(&v.rt.undo, "")
 	delete(v.rt.undo.ops)
-	ui_web_copies_clear(&v.rt.copies)
 	free(v.rt)
 }
 

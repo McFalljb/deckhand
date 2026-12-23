@@ -153,6 +153,7 @@ one_line_json :: proc(s: string) -> string {
 
 USAGE :: `usage: deckhand COMMAND [ARGS]   (run inside a Deckhand Claude tab; deckhand --skill for the manual)
   diagnostics  (local window performance and issues; works offline)
+  shot [--attach] [OUT.png]  (a picture of the GPUI window; works offline)
   tabs | open URL | navigate TAB URL | back|forward|reload|stop TAB
   read TAB [--mode text|outline|html] [--selector S] [--max N]
   screenshot TAB [--rect X,Y,W,H]
@@ -175,7 +176,7 @@ USAGE :: `usage: deckhand COMMAND [ARGS]   (run inside a Deckhand Claude tab; de
   state
   api list | api describe CMD | api call CMD [JSON | --stdin | key=value...]
   peer list|send|ask|wait|reply|cancel|pending|read [ARGS...]
-  do FILE.lua [--cap CAP ...] [--timeout SECONDS] [--max-mem-mb N] [--max-instructions N] [--] [ARGS...]`
+  do FILE.js [--cap CAP ...] [--timeout SECONDS] [--max-mem-mb N] [--max-instructions N] [--] [ARGS...]`
 
 // A selector, or x and y (CSS px from the viewport's top-left); need: one is required.
 target :: proc(w: ^JW, selector: string, has_sel: bool, f: ^Flags, need: bool) -> string {

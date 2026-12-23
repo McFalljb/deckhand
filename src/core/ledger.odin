@@ -2,7 +2,7 @@ package core
 
 // Shared provenance & content-hash ledger.
 //
-// Used by both Lua mods and the Atlas learning loop.
+// Used by both mods and the Atlas learning loop.
 // Stored at <data_dir>/ledger.json as plain 0600 atomic JSON (O_CREAT|O_EXCL|O_NOFOLLOW temp
 // file + fsync + rename), matching workspace.json.
 //
@@ -556,7 +556,8 @@ ledger_hash_dir :: proc(
 		if visited^ > LEDGER_TREE_MAX_ENTRIES do return false, "too many entries in directory"
 		append(&names, strings.clone(name, da))
 	}
-	for name in replacements {
+	for path in replacements { // "worker/main.js": its folder here, the file in that folder
+		name, _, _ := strings.partition(path, "/")
 		if slice.contains(names[:], name) do continue
 		visited^ += 1
 		if visited^ > LEDGER_TREE_MAX_ENTRIES do return false, "too many entries in directory"
@@ -580,10 +581,23 @@ ledger_hash_dir :: proc(
 			continue
 		}
 		cname := strings.clone_to_cstring(name, da)
+		inside := make(map[string]string, 0, da) // the replacements under this folder
+		for path, body in replacements {
+			first, _, rest := strings.partition(path, "/")
+			if first == name && rest != "" do inside[rest] = body
+		}
 
 		cfd := posix.openat(dir_fd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 		if cfd < 0 {
 			err := posix.errno()
+			if len(inside) > 0 && (dir_fd < 0 || err == .ENOENT) { // a folder the install makes (0700)
+				hdr := [2]u8{'d', 'x'}
+				hash.update(ctx, hdr[:])
+				ledger_hash_u64_le(ctx, u64(len(child_rel)))
+				hash.update(ctx, transmute([]u8)child_rel)
+				if ok, why = ledger_hash_dir(-1, child_full, child_rel, depth + 1, ctx, cred, visited, total_bytes, inside); !ok do return
+				continue
+			}
 			if err == .ELOOP do return false, "symlink refused"
 			return false, fmt.tprintf("cannot open entry: %s", posix.strerror(err))
 		}
@@ -596,6 +610,10 @@ ledger_hash_dir :: proc(
 			posix.close(cfd)
 			return false, "credential or secret path refused"
 		}
+		if len(inside) > 0 && !posix.S_ISDIR(cst.st_mode) {
+			posix.close(cfd)
+			return false, fmt.tprintf("%s is not a folder", name)
+		}
 		exec_byte: u8 = (.IXUSR in cst.st_mode) ? 'x' : '-'
 
 		if posix.S_ISDIR(cst.st_mode) {
@@ -603,7 +621,7 @@ ledger_hash_dir :: proc(
 			hash.update(ctx, hdr[:])
 			ledger_hash_u64_le(ctx, u64(len(child_rel)))
 			hash.update(ctx, transmute([]u8)child_rel)
-			if wok, wwhy := ledger_hash_dir(cfd, child_full, child_rel, depth + 1, ctx, cred, visited, total_bytes); !wok {
+			if wok, wwhy := ledger_hash_dir(cfd, child_full, child_rel, depth + 1, ctx, cred, visited, total_bytes, inside); !wok {
 				return false, wwhy
 			}
 		} else if posix.S_ISREG(cst.st_mode) {

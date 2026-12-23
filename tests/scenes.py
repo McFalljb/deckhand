@@ -7,7 +7,7 @@ Which scenes (tests/scenes.txt lists them, with their areas, tags and typical ti
   --required        the required ones (what CI runs on main)
   --pr-smoke        the quick non-CEF subset of required scenes (what CI runs on native PRs)
   --changed [BASE]  the scenes whose areas hold a file changed since BASE (default: main's merge
-                    base), committed or not, plus the smoke scenes. An @core file (main.odin,
+                    base), committed or not, plus the smoke scenes. An @core file (state.odin,
                     commands.odin...) adds the required scenes and the scenes whose area names
                     its changed lines mention (browser_..., claude_...); a large @core change
                     (over CORE_MAX_LINES lines) or an @all file (the build, the script engine,
@@ -15,12 +15,8 @@ Which scenes (tests/scenes.txt lists them, with their areas, tags and typical ti
   --area PATH       the scenes whose areas cover PATH (a file, or a folder prefix such as src/native)
   --shard I/N       of those, shard I of N (balanced by the typical times)
   --ci              leave out the scenes tagged noci
-  --separate-core   run them with the core as another process (DECKHAND_SEPARATE_CORE=1, the
-                    background core: docs/plans/background-core.md M4; the app's default too),
-                    leaving out the scenes tagged inproc
-  --in-process      run them with the core in the window's process (DECKHAND_SEPARATE_CORE=0:
-                    the old path, still a setting). Unless --in-process, the cores and holders a
-                    scene leaves running are killed after it (core_sweep)
+
+The cores and holders a scene leaves running are killed after it (core_sweep).
 
 It builds once (./build.sh and ./build.sh fake-app; skipped when both are newer than every file
 they are built from; --build to build anyway, --no-build to skip: each scene still refuses a stale
@@ -55,7 +51,7 @@ DATA = os.path.join(ROOT, "tests", "scenes.txt")
 LOGS = os.path.join(ROOT, "build", "scenes")
 TIMES = os.path.join(ROOT, "build", "scene-times.json")
 LOCKS = ("test-data", "test-trash")
-TAGS = {"smoke", "pr-smoke", "cef", "alone", "noci", "idle", "inproc"} | set(LOCKS)
+TAGS = {"smoke", "pr-smoke", "cef", "alone", "noci", "idle"} | set(LOCKS)
 TIERS = ("required", "full", "manual", "paid")
 GHA = os.environ.get("GITHUB_ACTIONS") == "true"
 IDLE_JOBS = 2  # idle scenes at a time, beside the -j others
@@ -129,7 +125,7 @@ def changed_files(base):
 CASE_RE = re.compile(r"^\s*case\s+([^:]+):")
 PROC_RE = re.compile(r"^\s*(\w+)\s*::\s*(?:proc|struct|enum|union)\b")
 # Overly generic single-word stems that appear across unrelated core edits (e.g. `file_path`,
-# `frame`, `title`, `pane` in main.odin/ui.odin); scenes using these files are still selected
+# `frame`, `title`, `pane` in the window's files); scenes using these files are still selected
 # directly whenever those files change, just not via incidental mentions in @core diffs.
 GENERIC_STEMS = frozenset({
     "file", "home", "frame", "frames", "change", "pane", "title", "action",
@@ -359,7 +355,7 @@ def select(a, scenes, special):
                 s.why = "smoke"
             if s.why:
                 out.append(s)
-        unmapped = [f for f in files if f.startswith(("src/", "tests/scripts/", "integrations/", "tools/"))
+        unmapped = [f for f in files if f.startswith(("src/", "window/", "examples/", "tests/scripts/", "integrations/", "tools/"))
                     and not any(s.covers(f) or any(g.startswith(f.rstrip("/") + "/") for g in s.areas) for s in scenes)
                     and not any(fnmatch.fnmatchcase(f, g) for g in special.get("@all", []) + special.get("@core", []) + special.get("@unit", []))]
         print(f"scenes: {label}: {len(files)} files", file=sys.stderr)
@@ -372,11 +368,6 @@ def select(a, scenes, special):
             s.why = "pr-smoke" if a.pr_smoke else s.tier
     if a.ci:
         out = [s for s in out if "noci" not in s.tags]
-    if a.separate_core:  # what they test is the core in the window's process
-        left = [s.name for s in out if "inproc" in s.tags]
-        if left:
-            print(f"scenes: --separate-core leaves out {' '.join(left)} (tagged inproc)", file=sys.stderr)
-        out = [s for s in out if "inproc" not in s.tags]
     paid = [s.name for s in out if s.tier == "paid"]
     if paid:
         sys.exit(f"scenes: {', '.join(paid)} start a real pi on paid models: never from this runner "
@@ -396,7 +387,7 @@ def select(a, scenes, special):
 
 def check_map(scenes, special):
     tracked = git("ls-files").split()
-    src = [f for f in tracked if f.startswith(("src/", "integrations/", "tools/", "tests/scripts/"))
+    src = [f for f in tracked if f.startswith(("src/", "window/", "examples/", "integrations/", "tools/", "tests/scripts/"))
            and not f.endswith((".md",))]
     globs = special.get("@all", []) + special.get("@core", []) + special.get("@unit", [])
     bad = 0
@@ -508,18 +499,16 @@ def kill_tree(p, fh):
 # tests/scripts/fresh-build.sh checks most of it too): the build is skipped when every file here is
 # older than the output and the list of files is the one the last build saw (a deleted or renamed
 # file changes it: build/<output>.inputs)
-APP_INPUTS = ["src", "tools/deckhand-cli", "integrations/claude-code", "integrations/pi/extensions",
+APP_INPUTS = ["src", "window/Cargo.toml", "window/Cargo.lock", "window/rust-toolchain.toml", "window/src", "window/crates",
+              "window/vendor", "window/defaults", "tools/deckhand-cli", "tools/deckhand-mod-host", "integrations/claude-code", "integrations/pi/extensions",
               "integrations/pi/lib", "integrations/pi/skills", "integrations/pi/prompts", "integrations/pi/rules",
               "integrations/pi/extensions.json",
               "integrations/pi/package.json", "integrations/pi/README.md", "build.sh", "scripts/bundle-app.sh", "scripts/sign.sh",
               "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/cache-archive.sh",
-              "scripts/build-sqlite.sh", "scripts/build-zstd.sh", "scripts/build-tree-sitter.sh", "scripts/build-web.sh", "scripts/entitlements",
+              "scripts/build-sqlite.sh", "scripts/build-quickjs.sh", "scripts/build-zstd.sh", "scripts/build-tree-sitter.sh", "scripts/build-web.sh", "scripts/entitlements",
               "assets", "vendor", "web/src", "web/tools", "web/build.mjs", "web/index.html", "web/package.json",
-              "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown",
-              "ui", "tools/deckhand-ui-host"]
+              "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown"]
 FAKE_APP_INPUTS = ["tests/fake-app", "src/native/frames_macos.m", "scripts/check-minos.sh", "build.sh"]
-# built into vendor/sokol-odin by build.sh itself: not inputs
-GENERATED = ("_metal_release.a",)
 
 
 def input_files(inputs):
@@ -533,7 +522,7 @@ def input_files(inputs):
         for d, dirs, fs in os.walk(path):
             dirs[:] = [x for x in dirs if x != ".git"]
             out += [os.path.relpath(os.path.join(d, f), ROOT) for f in fs
-                    if not f.endswith("_test.odin") and not f.endswith(GENERATED) and f != ".DS_Store"]
+                    if not f.endswith("_test.odin") and f != ".DS_Store"]
     return sorted(out)
 
 
@@ -580,7 +569,7 @@ def mem_need(s):
 
 
 def last_step(name):
-    """The script line the scene was on (DECKHAND_SCRIPT_STEP: src/autotest.odin), or ""."""
+    """The script line the scene was on (DECKHAND_SCRIPT_STEP: window/src/autotest.rs), or ""."""
     try:
         with open(os.path.join(LOGS, name + ".step"), errors="replace") as fh:
             return fh.read().strip()
@@ -590,11 +579,9 @@ def last_step(name):
 
 class Runner:
     def __init__(self, scenes, jobs, cef_jobs, retries, timeout, mem_budget=0, fail_fast=True, last=None, budget=0.0,
-                 core_env="", fresh_checked=False):
+                 fresh_checked=False):
         self.pending = list(scenes)
-        self.core_env = core_env  # DECKHAND_SEPARATE_CORE per attempt ("": the app's default, separate)
         self.fresh_checked = fresh_checked  # runner already checked/built build/deckhand once
-        self.separate = core_env != "0"  # core_sweep after each attempt
         self.budget, self.t0 = budget, time.monotonic()  # seconds for the whole run (0: none)
         self.jobs, self.cef_jobs, self.retries, self.timeout = jobs, cef_jobs, retries, timeout
         self.fail_fast, self.last = fail_fast, last or {}
@@ -652,10 +639,7 @@ class Runner:
                 env.pop("DECKHAND_FRESH_CHECKED", None)
             if rt_dir:
                 env["DECKHAND_RUNTIME_DIR"] = rt_dir
-            if self.core_env:
-                env.update(DECKHAND_SEPARATE_CORE=self.core_env)
-            if self.separate:
-                core_sweep(s)  # an earlier attempt's
+            core_sweep(s)  # an earlier attempt's
             # Dispatch and setup (especially core_sweep) can exhaust the budget.
             if self.remaining() <= 0:
                 return None, 0
@@ -690,7 +674,7 @@ class Runner:
                         if p.returncode is None:
                             self.unconfirmed.add(s.name)
                         secs = time.monotonic() - t0
-                        if self.separate and core_sweep(s, rt_dir):
+                        if core_sweep(s, rt_dir):
                             fh.write("\n# scenes.py: killed the background cores and holders it left running\n")
                 if rc is None:
                     rc = 124
@@ -816,8 +800,6 @@ def main():
     ap.add_argument("--area", metavar="PATH", action="append", help="repeatable")
     ap.add_argument("--shard", metavar="I/N")
     ap.add_argument("--ci", action="store_true", help="leave out noci scenes")
-    ap.add_argument("--separate-core", action="store_true", help="the core as another process (DECKHAND_SEPARATE_CORE=1)")
-    ap.add_argument("--in-process", action="store_true", help="the core in the window's process (DECKHAND_SEPARATE_CORE=0)")
     ap.add_argument("-j", type=int, default=int(os.environ.get("SCENE_JOBS", "0")) or None,
                     help="scenes at a time, idle ones not counted (default: 8 with 10+ CPUs, 4 with 8+, "
                     "else 2; SCENE_JOBS)")
@@ -843,8 +825,6 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--check-map", action="store_true")
     a = ap.parse_args()
-    if a.separate_core and a.in_process:
-        ap.error("--separate-core or --in-process, not both")
     os.chdir(ROOT)
     scenes, special = load()
     if a.check_map:
@@ -895,16 +875,15 @@ def main():
           f"{a.mem_gb:g} GB), load {load0:.1f}", flush=True)
     t0 = time.monotonic()
     r = Runner(chosen, jobs, a.cef_jobs, a.retries, a.timeout, int(a.mem_gb * 2**30), not a.no_fail_fast, last,
-               a.max_minutes * 60, "1" if a.separate_core else "0" if a.in_process else "",
-               fresh_checked=not a.no_build)
+               a.max_minutes * 60, fresh_checked=not a.no_build)
     r.run()
     wall = time.monotonic() - t0
-    if not a.in_process and core_sweep():
+    if core_sweep():
         print("scenes: killed background cores or holders still running after the run")
 
     times = dict(last)
     for name, res in r.results.items():
-        if res["result"] == "pass" and not a.separate_core and not a.in_process:  # the default's
+        if res["result"] == "pass":
             times[name] = round(res["times"][0], 1)
     try:
         json.dump(times, open(TIMES, "w"), indent=0, sort_keys=True)

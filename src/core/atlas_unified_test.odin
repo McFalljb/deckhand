@@ -223,6 +223,26 @@ atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, s1)
 	testing.expect(t, !state.home_open)
 
+	// Back is to the project's files too, if those were in front; from its session, to that
+	for tab in ([]Left_Tab{.Files, .Sessions}) {
+		testing.expect(t, run_command(Set_Left_Tab{tab = tab}, AU_UI).ok)
+		testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+		testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
+		testing.expect(t, run_command(Set_Home{open = false}, AU_UI).ok)
+		testing.expect_value(t, state.current_session, s1)
+		testing.expect_value(t, state.layout.left_tab, tab)
+	}
+
+	// A session that Atlas started meanwhile is the one Back names: it shows its agent, not an empty IDE
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Files}, AU_UI).ok)
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	s2 := run_command(New_Chat{project_id = pid}, {kind = .Control, tab_id = home_tab().id}).created_id
+	testing.expect(t, s2 != 0 && s2 != s1)
+	testing.expect(t, run_command(Set_Home{open = false}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, s2)
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
+	testing.expect(t, run_command(Focus_Session{session = s1}, AU_UI).ok)
+
 	// Leaving either Atlas route for a global page keeps its named Back target.
 	for tab in ([]Left_Tab{.Docks, .Inventory, .All_Jobs}) {
 		for live in ([]bool{false, true}) {

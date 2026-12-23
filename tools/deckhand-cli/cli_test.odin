@@ -3,6 +3,7 @@ package deckhand_cli
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -415,6 +416,61 @@ show_output :: proc(t: ^testing.T) {
 	o = wire_call(t, {"show", "x"}, `{"type":"show_file","path":"x"}`,
 		`{"ok":false,"error":"no such file: /p/x","data":{"code":"no_such_file"}}`, 1)
 	testing.expect_value(t, get_text(o, "code"), "no_such_file")
+}
+
+@(test)
+shot_runs_the_gpui_window_and_no_other_app :: proc(t: ^testing.T) {
+	dir, made := test_dir(t)
+	if !made do return
+	root, _ := real_path(dir)
+	touch :: proc(root, path: string, executable := true) -> string {
+		at := fmt.aprintf("%s/%s", root, path)
+		os.make_directory_all(filepath.dir(at))
+		_ = os.write_entire_file(at, []u8{'x'})
+		if executable do posix.chmod(strings.clone_to_cstring(at), {.IRUSR, .IWUSR, .IXUSR})
+		return at
+	}
+	// a checkout: the release build, else the debug one, and only what can run
+	cli := touch(root, "co/build/deckhand-cli")
+	testing.expect_value(t, window_bin(cli), "")
+	touch(root, "co/window/target/release/deckhand", false)
+	debug := touch(root, "co/window/target/debug/deckhand")
+	same :: proc(t: ^testing.T, got, want: string, loc := #caller_location) {
+		path, _ := real_path(got)
+		testing.expect_value(t, path, want, loc)
+	}
+	same(t, window_bin(cli), debug)
+	release := touch(root, "co/window/target/release/deckhand")
+	same(t, window_bin(cli), release)
+	// what is only named as the app's is no app's: above the checkout, beside the CLI, in a folder
+	// called MacOS or Contents, in an app without its Info.plist
+	touch(root, "far/MacOS/deckhand-window")
+	odd := touch(root, "far/a/b/co/build/deckhand-cli")
+	testing.expect_value(t, window_bin(odd), "")
+	built := touch(root, "far/a/b/co/window/target/debug/deckhand")
+	same(t, window_bin(odd), built)
+	touch(root, "co/build/deckhand-window")
+	same(t, window_bin(cli), release)
+	for exe in ([]string{"far/MacOS/deckhand-cli", "Contents/MacOS/deckhand-cli", "Half.app/Contents/MacOS/deckhand-cli", "Half.app/MacOS/deckhand-cli", "far/Helpers/Deckhand Core.app/Contents/MacOS/deckhand"}) {
+		loose := touch(root, exe)
+		touch(root, fmt.aprintf("%s/deckhand-window", filepath.dir(exe)))
+		if strings.has_prefix(exe, "far/Helpers") {
+			// a real app, but in no other one
+			touch(root, "far/Helpers/Deckhand Core.app/Contents/Info.plist", false)
+			os.remove(fmt.aprintf("%s/%s/deckhand-window", root, filepath.dir(exe)))
+		}
+		testing.expectf(t, window_bin(loose) == "", "%s: %s", exe, window_bin(loose))
+	}
+	// the app: its deckhand-window, else Deckhand itself, and never the CLI by another name
+	touch(root, "Deckhand.app/Contents/Info.plist", false)
+	touch(root, "Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/Info.plist", false)
+	inner := touch(root, "Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand")
+	outer := touch(root, "Deckhand.app/Contents/MacOS/deckhand-cli")
+	for exe in ([]string{inner, outer}) do testing.expect_value(t, window_bin(exe), "")
+	deckhand := touch(root, "Deckhand.app/Contents/MacOS/Deckhand")
+	for exe in ([]string{inner, outer}) do same(t, window_bin(exe), deckhand)
+	window := touch(root, "Deckhand.app/Contents/MacOS/deckhand-window")
+	for exe in ([]string{inner, outer}) do same(t, window_bin(exe), window)
 }
 
 @(test)
@@ -1469,13 +1525,18 @@ mod_proposal_files :: proc(t: ^testing.T) {
 	dir, made := test_dir(t)
 	if !made do return
 	manifest := fmt.aprintf("%s/mod.toml", dir)
-	lua := fmt.aprintf("%s/init.lua", dir)
 	_ = os.write_entire_file(manifest, transmute([]u8)string(`name = "a"`))
-	_ = os.write_entire_file(lua, transmute([]u8)string("return {}\n"))
-	refused(t, {"mod", "propose", "a", "--manifest", manifest})
-	refused(t, {"mod", "propose", "a", "--lua", lua})
-	wire_call(t, {"mod", "propose", "a", "--lua", lua, "--manifest", manifest, "--why", "é"},
-		`{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\"","init_lua":"return {}\n","why":"é"}`)
+	worker := fmt.aprintf("%s/main.js", dir)
+	empty := fmt.aprintf("%s/empty.js", dir)
+	_ = os.write_entire_file(worker, transmute([]u8)string("deck.log(1)\n"))
+	_ = os.write_entire_file(empty, nil)
+	refused(t, {"mod", "propose", "a", "--worker", worker})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker"})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker", empty})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--lua", worker})
+	wire_call(t, {"mod", "propose", "a", "--manifest", manifest}, `{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\""}`)
+	wire_call(t, {"mod", "propose", "a", "--worker", worker, "--manifest", manifest, "--why", "é"},
+		`{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\"","worker_js":"deck.log(1)\n","why":"é"}`)
 }
 
 @(test)
@@ -1484,11 +1545,12 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	if !made do return
 
 	// Valid script using deck.call, deck.args, deck.log -> exit 0, pure JSON stdout, logs on stderr
-	script1 := fmt.tprintf("%s/ok.lua", dir)
+	script1 := fmt.tprintf("%s/ok.js", dir)
 	_ = os.write_entire_file(script1, transmute([]u8)string(`
-		deck.log("starting", deck.args[1], #deck.args)
-		local r = deck.call("get_state")
-		return {arg1 = deck.args[1], arg2 = deck.args[2], ver = r.data.version}
+		deck.log("starting", deck.args[0], deck.args.length)
+		console.log("console")
+		const r = await deck.call({type: "get_state"})
+		return {arg1: deck.args[0], arg2: deck.args[1], ver: r.data.version}
 	`))
 	f: Fake
 	f.replies["get_state"] = `{"ok":true,"data":{"version":7}}`
@@ -1500,26 +1562,40 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	out := strings.trim_space(strings.to_string(c.out))
 	testing.expect_value(t, out, `{"ok":true,"result":{"arg1":"alpha","arg2":"--beta","ver":7}}`)
 	err_out := strings.to_string(c.err)
-	testing.expect(t, strings.contains(err_out, "starting\talpha\t2\n"), err_out)
+	testing.expect_value(t, err_out, "starting\talpha\t2\nconsole\n")
 
-	// Runtime error, bytecode and invalid UTF-8 must each produce valid JSON, not a usage error.
+	f.replies["refused_here"] = `{"ok":false,"error":"not for you"}`
+	// An error, a passed limit, a refused command and a source that is not text each give valid JSON
+	// and exit 1, not a usage error.
 	for tc in ([][2]string{
-		{`error("boom from lua")`, "boom from lua"},
-		{"\x1bLua\x54\x00\x19\x93\r\n\x1a\n", "bytecode"},
-		{`return "\255"`, "UTF-8"},
+		{"\nthrow new Error('boom from js')", "boom from js\n    at <anonymous> ("},
+		{"throw ''", "(empty exception)"},
+		{"return (", "SyntaxError"},
+		{"\xff\xfe\x00\x01", "SyntaxError"},
+		{"while (true) {}", "instruction budget exceeded"},
+		{"const a = []; for (;;) a.push(new Array(1000).fill(1))", "memory limit exceeded"},
+		{"await deck.call({type: 'refused_here'})", "refused_here: not for you"},
+		{"await deck.exec('id')", "only in a mod"},
+		{"await import('os')", "os"},
+		{"return eval('1')", "code generation from strings is disabled"},
+		{"return () => 1", "no JSON form"},
 	}) {
-		script := fmt.aprintf("%s/error.lua", dir)
+		script := fmt.aprintf("%s/error.js", dir)
 		_ = os.write_entire_file(script, transmute([]u8)tc[0])
 		ctx := test_ctx(t, &f)
-		testing.expect_value(t, run(&ctx, {"do", script}), 1)
+		testing.expect_value(t, run(&ctx, {"do", script, "--timeout", "60", "--max-instructions", "2000000"}), 1)
 		o := out_obj(&ctx)
 		testing.expectf(t, is_false(o, "ok") && strings.contains(get_text(o, "error"), tc[1]), "%s: %s", tc[1], strings.to_string(ctx.out))
 	}
-	link := fmt.aprintf("%s/link.lua", dir)
+	link := fmt.aprintf("%s/link.js", dir)
 	testing.expect(t, posix.symlink(strings.clone_to_cstring(script1), strings.clone_to_cstring(link)) == .OK)
 	refused(t, {"do", link})
 	refused(t, {"do"})
-	refused(t, {"do", fmt.aprintf("%s/missing.lua", dir)})
+	refused(t, {"do", fmt.aprintf("%s/missing.js", dir)})
+	lua := fmt.aprintf("%s/old.lua", dir)
+	_ = os.write_entire_file(lua, transmute([]u8)string("return 1"))
+	o := refused(t, {"do", lua})
+	testing.expect(t, strings.contains(get_text(o, "error"), "JavaScript"))
 	refused(t, {"do", script1, "--bogus"})
 	for tc in ([][2]string{{"--cap", "not_a_cap"}, {"--timeout", "0"}, {"--max-mem-mb", "257"}, {"--max-instructions", "999"}}) {
 		refused(t, {"do", script1, tc[0]})

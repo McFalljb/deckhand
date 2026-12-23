@@ -1,0 +1,139 @@
+//! `deckhand`: the Rust + GPUI window (docs/plans/gpui-frontend-rewrite.md, W0-C).
+//!
+//! Entrypoints parsed via [`deckhand_core_client::args`]:
+//! - `deckhand --ctl [--wait MS] JSON...`: control-socket client ([`deckhand_core_client::ctl`]).
+//! - `deckhand check`: reads the window's UI files, the bundled and the user's, and says what is wrong.
+//! - `deckhand shot [--attach | --panel NAME] [--theme T] [--mode dark|light] [--size WxH] [OUT.png]`: GPU offscreen screenshot via GPUI `render_to_image` (no screen-recording permission required); never takes a running window's link unless `--attach` says so.
+//! - `deckhand [--fresh] [--claude] [DIR]`: native GPUI window attached to `deckhand-core-serve`.
+
+mod app;
+#[cfg(feature = "test-hooks")]
+mod autotest;
+mod closed_tabs;
+mod editor_file;
+mod git;
+mod host;
+mod inspect;
+mod look;
+mod menubar;
+#[cfg(all(test, target_os = "macos"))]
+mod metal_tests;
+mod os;
+#[cfg(all(test, unix))]
+#[path = "../crates/tests/program.rs"]
+mod program;
+mod protected;
+mod recent_tabs;
+mod rename;
+mod replace;
+#[cfg(all(feature = "test-hooks", unix))]
+mod script_host;
+mod surfaces;
+mod term_find;
+mod travel;
+mod watch;
+
+use deckhand_core_client::args::{self, Invocation};
+
+/// Compile-time gate matching `DECKHAND_TEST_HOOKS` in the Odin core (`--no-default-features`
+/// compiles test hooks out in release builds).
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
+
+/// macOS starts an app with 256 files at most: terminals, watchers, sockets and pages need more. The
+/// soft limit goes up to the hard one, 65536 at most, else to OPEN_MAX, which macOS always takes.
+#[cfg(unix)]
+fn raise_fd_limit() {
+    const WANTED: [libc::rlim_t; 2] = [65_536, 10_240];
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes the struct, setrlimit reads it.
+    let raised = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } == 0
+        && WANTED.map(|most| most.min(limit.rlim_max)).into_iter().any(|cur| {
+            // SAFETY: as above.
+            cur <= limit.rlim_cur || unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: cur, ..limit }) } == 0
+        });
+    if !raised {
+        eprintln!("Deckhand: cannot raise the open-file limit: {}", std::io::Error::last_os_error());
+    }
+}
+
+fn main() {
+    #[cfg(unix)]
+    raise_fd_limit();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(invocation) = args::parse(&raw_args, TEST_HOOKS) else {
+        eprintln!("{}", args::usage(TEST_HOOKS));
+        std::process::exit(2);
+    };
+
+    match invocation {
+        Invocation::Ctl(ctl_args) => {
+            #[cfg(unix)]
+            {
+                std::process::exit(deckhand_core_client::ctl::ctl_process_main(&ctl_args, TEST_HOOKS));
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = ctl_args;
+                eprintln!("deckhand --ctl is not supported on this platform yet");
+                std::process::exit(1);
+            }
+        }
+        Invocation::Check => {
+            std::process::exit(app::run_check());
+        }
+        Invocation::Shot(shot) => {
+            let gui = startup_login_env();
+            std::process::exit(app::run_shot(&shot, gui));
+        }
+        Invocation::App(app_args) => {
+            let gui = startup_login_env();
+            app::run_window(app_args, gui);
+        }
+    }
+}
+
+/// Applies the login shell's environment for GUI launches BEFORE any threads spawn.
+fn startup_login_env() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: Called on the main thread before GPUI or any worker threads are spawned.
+        let login = unsafe { deckhand_core_client::login_env_startup(TEST_HOOKS) };
+        login.gui
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn the_open_file_limit_goes_up_and_never_down() {
+        let limit = || {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: getrlimit writes the struct.
+            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) }, 0);
+            limit
+        };
+        let before = limit();
+        super::raise_fd_limit();
+        let raised = limit();
+        assert!(raised.rlim_cur >= before.rlim_cur.max(before.rlim_max.min(10_240)), "{} of {}", raised.rlim_cur, raised.rlim_max);
+        assert_eq!(raised.rlim_max, before.rlim_max);
+        super::raise_fd_limit();
+        assert_eq!(limit().rlim_cur, raised.rlim_cur, "again: as it is");
+    }
+
+    // The scene driver plays through the bridge, which only Unix has: so no other build may name it, or
+    // what the app keeps for it. (No Windows toolchain is here to say so.)
+    #[test]
+    fn the_script_host_is_built_on_unix_alone() {
+        let (main, app) = (include_str!("main.rs"), include_str!("app.rs"));
+        assert!(main.contains("#[cfg(all(feature = \"test-hooks\", unix))]\nmod script_host;"));
+        let (app, _) = app.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
+        let hooks = app.lines().filter(|line| line.trim().starts_with("#[cfg(") && line.contains("test-hooks"));
+        assert!(hooks.clone().count() > 0 && hooks.clone().all(|line| line.contains("unix")), "{:?}", hooks.collect::<Vec<_>>());
+    }
+}

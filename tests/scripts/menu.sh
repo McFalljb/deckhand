@@ -19,6 +19,7 @@ mkdir -p "$PROJ" "$W/data" "$FAKE_HOME/.pi/agent/sessions/--proj--" "$FAKE_HOME/
 printf '{"type":"session","version":3,"id":"mmmm-1","cwd":"%s"}\n' "$PROJ" \
   > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_mmmm-1.jsonl"
 printf 'hello\n' > "$PROJ/a.txt"
+git -C "$PROJ" init -q # (else its changes are this whole checkout's)
 # Claude Code "installed" (a stand-in, never run) and every Claude tab runs an echo instead: never a
 # real claude, whatever this machine has on PATH (⌥⌘T, New session's picker)
 . tests/scripts/claude-stub.sh

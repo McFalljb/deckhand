@@ -610,9 +610,9 @@ class UnitRunnerTimeout(unittest.TestCase):
             "light_many_a": [f"a{i}" for i in range(15)], "light_many_b": [f"b{i}" for i in range(15)],
         }
         saved = unit.WEIGHTS
-        unit.WEIGHTS = {"holder_client_test": 9.0, "changes_test": 11.5, "socket_test": 3.4, "codex_test": 4.7, "timing": 3.0, "core/timing": 2.0}
+        unit.WEIGHTS = {"holder_client_test": 9.0, "changes_test": 11.5, "socket_test": 3.4, "codex_test": 4.7, "cli/timing": 3.0, "core/timing": 2.0}
         try:
-            tw = unit.timing_group_weight(3, keys=["timing"])
+            tw = unit.timing_group_weight(3, keys=["cli/timing"])
             self.assertEqual(tw, 9.0)
             self.assertEqual(unit.timing_group_weight(3), 15.0)
             for n_shards in (2, 3, 4):
@@ -654,14 +654,14 @@ class UnitRunnerTimeout(unittest.TestCase):
 
         out = os.path.join(self.tmp, "weights.json")
         with open(out, "w") as fh:
-            json.dump({"a_test": 9.0, "gone_test": 4.0, "timing": 2.0, "timing-1": 1.5}, fh)
+            json.dump({"a_test": 9.0, "gone_test": 4.0, "cli/timing": 2.0, "timing-1": 1.5}, fh)
         runs = []
         for i, times in enumerate(({"a_test": 1.04, "b_test.1": 2.0}, {"b_test.1": 3.0, "core/timing": 1.0})):
             runs.append(os.path.join(self.tmp, f"times{i}.json"))
             with open(runs[-1], "w") as fh:
                 json.dump(times, fh)
         merged = unit.merge_weights(out, runs, known={"a_test", "b_test.1"})
-        self.assertEqual(merged, {"a_test": 1.0, "b_test.1": 3.0, "timing": 2.0, "core/timing": 1.0})
+        self.assertEqual(merged, {"a_test": 1.0, "b_test.1": 3.0, "cli/timing": 2.0, "core/timing": 1.0})
         self.assertEqual(unit.load_weights(out), merged)  # what was written is what --shard reads
         self.assertEqual(unit.load_weights(os.path.join(self.tmp, "missing.json")), {})
 

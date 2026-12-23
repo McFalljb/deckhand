@@ -61,7 +61,6 @@ sign_core_app() { # CORE_DIR [SIGN_FN]
   _sc_core=$1 _sc_fn=${2:-sign_code}
   [ -f "$_sc_core/Contents/MacOS/deckhand" ] && "$_sc_fn" --identifier dev.deckhand.cli "$_sc_core/Contents/MacOS/deckhand"
   [ -f "$_sc_core/Contents/MacOS/deckhand-mod-host" ] && "$_sc_fn" --identifier dev.deckhand.mod-host "$_sc_core/Contents/MacOS/deckhand-mod-host"
-  [ -f "$_sc_core/Contents/MacOS/deckhand-ui-host" ] && "$_sc_fn" --identifier dev.deckhand.ui-host "$_sc_core/Contents/MacOS/deckhand-ui-host"
   [ -f "$_sc_core/Contents/MacOS/deckhand-core-serve" ] && "$_sc_fn" --identifier dev.deckhand.core "$_sc_core/Contents/MacOS/deckhand-core-serve"
   "$_sc_fn" "$_sc_core"
 }

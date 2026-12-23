@@ -58,7 +58,7 @@ export interface SubagentLaunchMeta {
 	skills?: string[] | string | boolean;
 }
 export interface StatusStepInfo {
-	workflowKey?: string; runId?: string; agent?: string; sessionName?: string;
+	workflowKey?: string; runId?: string; agent?: string; label?: string; sessionName?: string;
 	model?: string; thinking?: string; output?: string | boolean; skills?: string[] | string | boolean;
 	contextLimit?: number; tokens?: StatusTokens;
 	costUsd?: number; worktreePath?: string; cwd?: string; branch?: string;
@@ -159,6 +159,7 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 				workflowKey: optStr(sr.workflowKey),
 				runId: optStr(sr.runId),
 				agent: optStr(sr.agent),
+				label: optStr(sr.label),
 				sessionName: optStr(sr.sessionName),
 				model: (isObj(sr.resolvedModel) ? optStr(sr.resolvedModel.model) : undefined) ?? optStr(sr.model),
 				thinking: optStr(sr.thinking),
@@ -289,7 +290,7 @@ function parseLatestSessionUsage(text: string): SessionUsage | undefined {
 	return totalCost > 0 ? { ...latest, costUsd: totalCost } : latest;
 }
 
-/** Bounded, mtime+size-cached reader for `<asyncRoot>/<runId>/status.json` (listed runs only, <=256 KiB, no symlinks). */
+/** Bounded, mtime+size-cached reader for `<asyncRoot>/<runId>/status.json` (listed runs and the runs of their steps, <=256 KiB, no symlinks). */
 export class SubagentStatusCache {
 	readonly root: string;
 	readonly sessionsDir: string;
@@ -469,41 +470,71 @@ export class SubagentStatusCache {
 		return { ...info, ...(steps ? { steps } : {}), ...(tail ? { outputTail: tail } : {}) };
 	}
 
+	/** What a run's status.json says; undefined without one that can be read. */
+	private readStatus(runId: string, live: Set<string>): StatusInfo | undefined {
+		if (!safeSegment(runId)) return undefined;
+		live.add(runId);
+		const dir = path.join(this.root, runId);
+		if (path.dirname(dir) !== this.root || path.basename(dir) !== runId) return undefined;
+		const fp = path.join(dir, "status.json");
+		let st: fs.Stats;
+		try {
+			// a link in the place of the run's folder could lead anywhere
+			if (!fs.lstatSync(dir).isDirectory()) { this.entries.delete(runId); return undefined; }
+			st = fs.lstatSync(fp);
+		} catch { this.entries.delete(runId); return undefined; }
+		if (!st.isFile() || st.size <= 0 || st.size > STATUS_MAX_BYTES) { this.entries.delete(runId); return undefined; }
+		const prev = this.entries.get(runId);
+		if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) return prev.data;
+		let parsed: StatusInfo | undefined;
+		let fd: number | undefined;
+		try {
+			this.onRead?.();
+			fd = fs.openSync(fp, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+			const fst = fs.fstatSync(fd);
+			if (fst.isFile() && fst.size > 0 && fst.size <= STATUS_MAX_BYTES) {
+				const buf = Buffer.allocUnsafe(fst.size);
+				const n = fs.readSync(fd, buf, 0, fst.size, 0);
+				parsed = parseStatusJson(JSON.parse(buf.subarray(0, n).toString("utf8")));
+			}
+		} catch { parsed = undefined; } finally {
+			if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+		}
+		this.entries.set(runId, { mtimeMs: st.mtimeMs, size: st.size, data: parsed });
+		return parsed;
+	}
+
+	/**
+	 * A workflow's steps are runs of their own: its status.json names them, and theirs alone say the model
+	 * and the context. A step whose run has several agents has no one context, and stays as it is.
+	 */
+	private withChildRuns(runId: string, info: StatusInfo, live: Set<string>, liveSessions: Set<string>): StatusInfo {
+		const steps = info.steps?.map((step) => {
+			const run = step.runId && step.runId !== runId ? this.readStatus(step.runId, live) : undefined;
+			if (!run || (run.steps?.length ?? 0) > 1) return step;
+			const child = this.withSessionOccupancy(run, liveSessions); // only its own file may name its session
+			const own = child.steps?.[0];
+			return {
+				...step,
+				model: step.model ?? own?.model,
+				thinking: step.thinking ?? own?.thinking ?? child.thinking,
+				skills: step.skills ?? own?.skills ?? child.skills,
+				contextLimit: own?.contextLimit ?? child.contextLimit ?? step.contextLimit,
+				tokens: own?.tokens ?? child.totalTokens ?? step.tokens,
+				costUsd: step.costUsd ?? own?.costUsd ?? child.costUsd,
+			};
+		});
+		return steps ? { ...info, steps } : info;
+	}
+
 	sync(runIds: Iterable<string>): Map<string, StatusInfo> {
 		const live = new Set<string>();
 		const liveSessions = new Set<string>();
 		const liveOutputs = new Set<string>();
 		const out = new Map<string, StatusInfo>();
 		for (const rawId of runIds) {
-			if (typeof rawId !== "string" || !safeSegment(rawId)) continue;
-			live.add(rawId);
-			const dir = path.join(this.root, rawId);
-			if (path.dirname(dir) !== this.root || path.basename(dir) !== rawId) continue;
-			const fp = path.join(dir, "status.json");
-			let st: fs.Stats;
-			try { st = fs.lstatSync(fp); } catch { this.entries.delete(rawId); continue; }
-			if (!st.isFile() || st.size <= 0 || st.size > STATUS_MAX_BYTES) { this.entries.delete(rawId); continue; }
-			const prev = this.entries.get(rawId);
-			if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
-				if (prev.data) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(prev.data, liveSessions), liveOutputs));
-				continue;
-			}
-			let parsed: StatusInfo | undefined;
-			let fd: number | undefined;
-			try {
-				this.onRead?.();
-				fd = fs.openSync(fp, "r");
-				const fst = fs.fstatSync(fd);
-				if (fst.isFile() && fst.size > 0 && fst.size <= STATUS_MAX_BYTES) {
-					const buf = Buffer.allocUnsafe(fst.size);
-					const n = fs.readSync(fd, buf, 0, fst.size, 0);
-					parsed = parseStatusJson(JSON.parse(buf.subarray(0, n).toString("utf8")));
-				}
-			} catch { parsed = undefined; } finally {
-				if (fd !== undefined) try { fs.closeSync(fd); } catch {}
-			}
-			this.entries.set(rawId, { mtimeMs: st.mtimeMs, size: st.size, data: parsed });
-			if (parsed) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(parsed, liveSessions), liveOutputs));
+			const info = typeof rawId === "string" ? this.readStatus(rawId, live) : undefined;
+			if (info) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(this.withChildRuns(rawId, info, live, liveSessions), liveSessions), liveOutputs));
 		}
 		for (const id of this.entries.keys()) if (!live.has(id)) this.entries.delete(id);
 		for (const sf of this.sessionEntries.keys()) if (!liveSessions.has(sf)) this.sessionEntries.delete(sf);
@@ -1157,7 +1188,9 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 		} else {
 			const ch = stepKids[0];
 			const info = matchStepInfo(status, ch, true);
-			const title = one(ch?.agent ?? info?.agent ?? ch?.label ?? r.label) || "subagent";
+			const agent = one(ch?.agent ?? info?.agent ?? ch?.label ?? r.label) || "subagent";
+			const label = one(info?.label);
+			const title = label && label !== agent ? `${agent} · ${label}` : agent;
 			const card = buildCard(r, ch, info, undefined, 0, title, false, d, now);
 			const flatCards = [card, ...(card.nestedCards ?? [])];
 			totalCards += flatCards.length;

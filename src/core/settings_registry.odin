@@ -141,7 +141,7 @@ Setting :: struct {
 SETTINGS := [?]Setting {
 	// ---- General & Appearance (this window, at once + Deckhand card) ----
 	{id = "appearance", section = .Appearance, label = "Appearance", hint = "System follows macOS", keywords = "light dark system mode", kind = .Choice, choices = {{"appearance_system", "System"}, {"appearance_light", "Light"}, {"appearance_dark", "Dark"}}, command = "set_appearance"},
-	{id = "look", section = .Appearance, label = "Look", hint = "The window, terminals and editor follow the look", keywords = "theme study 06 graphite warm ghostty colour color", kind = .Choice, choices = {{"look_study06", "Study 06"}, {"look_graphite", "Graphite"}, {"look_warm", "Warm"}, {"look_ghostty", "Ghostty"}}, command = "set_theme"},
+	{id = "look", section = .Appearance, label = "Look", hint = "The window, terminals and editor follow the look", keywords = "theme study 06 graphite warm ghostty standard deckhand signature colour color", kind = .Choice, choices = {{"look_study06", "Study 06"}, {"look_graphite", "Graphite"}, {"look_warm", "Warm"}, {"look_ghostty", "Ghostty"}, {"look_standard", "Standard"}, {"look_deckhand", "Deckhand Signature"}}, command = "set_theme"},
 	{id = "text_size", section = .Appearance, label = "Text size", hint = "Sidebar, tabs, menus and panels", keywords = "font small medium default large chrome", kind = .Choice, choices = {{"text_small", "Small"}, {"text_medium", "Medium"}, {"text_default", "Default"}, {"text_large", "Large"}}, command = "set_text_size"},
 	{id = "term_text", section = .Appearance, label = "Terminal and editor text", hint = "Also ⌘+, ⌘− and ⌘0", keywords = "font size zoom points pt bigger smaller actual", kind = .Stepper, also = {"text_smaller", "text_bigger", "text_reset"}, command = "set_terminal_text_size"},
 	{id = "reduce_motion", section = .Appearance, label = "Reduce motion", keywords = "animation fade slide", kind = .Switch, action = "reduce_motion", command = "set_reduce_motion"},
@@ -207,8 +207,8 @@ SETTINGS := [?]Setting {
 	{id = "job_limits", section = .Jobs, card = "Limits & safety stops", label = "Global job limits", hint = "Cost, timeout, turns, daily/weekly/monthly spend, concurrency and loop/stall/fail stops", keywords = "jobs limits cost timeout turns spend day week month concurrency loop stall fail", kind = .Button, command = "set_job_limits"},
 	{id = "jobs", section = .Jobs, card = "Execution", label = "Show jobs", hint = "Atlas's scheduled jobs, their runs and limits", keywords = "jobs schedule limits pause cost", kind = .Button, action = "show_jobs", command = "set_left_tab"},
 	// ---- Extensions & Mods ----
-	{id = "mods_enabled", section = .Mods, card = "Lua mods", label = "Lua mods enabled", hint = "Run approved Lua extensions in Deckhand's sandboxed mod host", keywords = "mods lua extensions enabled", kind = .Switch, command = "set_mods_enabled"},
-	{id = "mod_allow_hide_rows", section = .Mods, card = "Lua mods", label = "Mods may hide rows", hint = "Allow approved mods to hide non-urgent sidebar and file rows", keywords = "mods hide rows sidebar files", kind = .Switch, command = "set_mod_allow_hide_rows"},
+	{id = "mods_enabled", section = .Mods, card = "Mods", label = "Mods enabled", hint = "Run approved extensions in Deckhand's sandboxed mod host", keywords = "mods lua extensions enabled", kind = .Switch, command = "set_mods_enabled"},
+	{id = "mod_allow_hide_rows", section = .Mods, card = "Mods", label = "Mods may hide rows", hint = "Allow approved mods to hide non-urgent sidebar and file rows", keywords = "mods hide rows sidebar files", kind = .Switch, command = "set_mod_allow_hide_rows"},
 	// ---- Machines & Web Access ----
 	{id = "remote_machines", section = .Machines, label = "Machines over SSH", hint = "Off: no link to any machine; your list is kept", keywords = "machines remote ssh links", kind = .Switch, action = "remote_machines", command = "set_remote_machines", row = MACHINE_SSH_ROW},
 	{id = "machines", section = .Machines, label = "Your machines", hint = "Connect, log in, update, rename or remove", keywords = "machine remote ssh connect log in login update install rename remove take back", kind = .List, command = "machine_connect", row = MACHINE_ROW},
@@ -289,12 +289,6 @@ setting_label :: proc(s: ^Setting) -> string {
 		return out
 	}
 	return s.label
-}
-
-// The label shown by id (setting_label; "" = no such setting).
-setting_title :: proc(id: string) -> string {
-	s := setting_by_id(id)
-	return s != nil ? setting_label(s) : ""
 }
 
 // "Only you, at this Mac": its command is this Mac's user's only (who .User_Here: refused to

@@ -22,6 +22,7 @@ Fake_Window :: struct {
 	parked: int,
 	holds_quit: bool, // what it answers job_sheet_holds_quit
 	flood: int, // commands it sends before a reply (past the per-pump cap)
+	within: Command, // one it runs before its next reply, once
 }
 
 fw: Fake_Window
@@ -50,6 +51,10 @@ fw_on_frames :: proc() {
 			append(&fw.ops, r.op)
 			fw.last = r
 			if id == "" do continue
+			if cmd := fw.within; cmd != nil {
+				fw.within = nil
+				fw_send(window_msg_command(cmd, "", now = true))
+			}
 			for i in 0 ..< fw.flood do fw_send(window_msg_command(Set_Files_Filter{text = fmt.tprintf("f%d", i)}, ""))
 			rep := Window_Reply{ok = r.op != .Job_Sheet_Holds_Quit || fw.holds_quit, count = 41, cols = 100, rows = 30, cell = {8, 16}, changed = true, result = {ok = true, data = `{"sheet":"open"}`}}
 			fw_send(window_msg_reply(id, &rep))

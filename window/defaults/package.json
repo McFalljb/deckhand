@@ -1,0 +1,11 @@
+{
+  "name": "deckhand-window-defaults",
+  "private": true,
+  "description": "The window's own panels, themes, layout and keys (AGENTS.md). Nothing here is built or installed: the window reads the files as they are",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "bunx --package typescript@5.9.3 tsc -p tsconfig.json",
+    "test": "bun test"
+  }
+}

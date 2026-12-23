@@ -251,14 +251,6 @@ app_boxes_in :: proc(tab_id: u64, line: string) {
 	sync.atomic_store(&boxes_dirty, true)
 }
 
-app_boxes_forget :: proc(tab_id: u64) {
-	sync.lock(&boxes_mu)
-	old, had := boxes[tab_id]
-	if had do delete_key(&boxes, tab_id)
-	sync.unlock(&boxes_mu)
-	if had do app_boxes_free(old)
-}
-
 // How many boxes the app sent last (state, tests).
 app_box_count :: proc(tab_id: u64) -> int {
 	sync.lock(&boxes_mu)

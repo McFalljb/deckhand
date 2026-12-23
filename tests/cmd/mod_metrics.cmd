@@ -11,16 +11,16 @@ files -data/ledger* -data/memory* -data/harness-* -data/mods/*
 # -- claim, metric, baseline_metric: sanitized; too long or negative refused (user mods: the
 # breaker below counts agent changes only)
 as ui
-> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nclaim = \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nbaseline_metric = -1\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\nclaim = \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\nbaseline_metric = 0\ncapabilities = [\"display\", \"send_text\"]\n", "init_lua": "return 1"}
+> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nclaim = \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nbaseline_metric = -1\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\nclaim = \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\nbaseline_metric = 0\ncapabilities = [\"display\", \"send_text\"]\n", "worker_js": "1"}
 
 # -- use: mod.action and a mod's command count; registering an action and reporting ok do not.
 # current_metric: the metric's count in commands.log
 fixture file data/commands.log "{\"type\":\"open_session\"}\n{\"type\":\"open_session\"}\n{\"type\":\"open_session\"}\n"
 as ui
-> {"type": "mod_propose", "id": "focus_helper", "manifest_toml": "id = \"focus_helper\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"user\"\nclaim = \"Cuts wait time\\tin half\"\nmetric = \"commands.open_session\"\nbaseline_metric = 12.5\ncapabilities = [\"display\", \"read_state\"]\n", "init_lua": "return 1", "why": "test metrics"}
+> {"type": "mod_propose", "id": "focus_helper", "manifest_toml": "id = \"focus_helper\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"user\"\nclaim = \"Cuts wait time\\tin half\"\nmetric = \"commands.open_session\"\nbaseline_metric = 12.5\ncapabilities = [\"display\", \"read_state\"]\n", "worker_js": "1", "why": "test metrics"}
 as ui
 > {"type":"mod.action","mod_id":"focus_helper","action_id":"run"}
 reply ok
@@ -49,11 +49,11 @@ set mods stop
 # (20%) holds; a 2nd (40%) pauses mods with a notice; a resume sets the watermark, so the old
 # history does not trip it again
 as control
-> {"type": "mod_propose", "id": "cb_mod_0", "manifest_toml": "id = \"cb_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "cb_mod_1", "manifest_toml": "id = \"cb_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "cb_mod_2", "manifest_toml": "id = \"cb_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "cb_mod_3", "manifest_toml": "id = \"cb_mod_3\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "cb_mod_4", "manifest_toml": "id = \"cb_mod_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+> {"type": "mod_propose", "id": "cb_mod_0", "manifest_toml": "id = \"cb_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "cb_mod_1", "manifest_toml": "id = \"cb_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "cb_mod_2", "manifest_toml": "id = \"cb_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "cb_mod_3", "manifest_toml": "id = \"cb_mod_3\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "cb_mod_4", "manifest_toml": "id = \"cb_mod_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
 as ui
 > {"type":"set_permission_level","level":"strict"}
 > {"type":"mod_revert","id":"cb_mod_0"}

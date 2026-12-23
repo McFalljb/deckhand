@@ -1,0 +1,42 @@
+[package]
+name = "deckhand-browser"
+description = "Off-screen CEF browser panes (feature cef; a clean stub without it)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["cef", "test-hooks"]
+# Build the CEF shim in, if this is macOS on arm64 and the pinned CEF is unpacked (build.rs).
+cef = []
+# The shim's development knobs and the test pages (deckhand-test://); never in a release.
+test-hooks = []
+
+[dependencies]
+async-channel = "2"
+deckhand-kit.workspace = true
+deckhand-surfaces.workspace = true
+deckhand-wire.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-fast-apple.workspace = true
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "libc", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
+
+[build-dependencies]
+cc = "1"

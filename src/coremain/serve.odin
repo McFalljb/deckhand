@@ -268,8 +268,7 @@ serve_platform :: proc() -> bool {
 	return true
 }
 
-// Builds the pollfd set for serve_loop: wake pipe, window link, ui-host pipes
-// (before machine links so a full machine set cannot crowd out the ui-host), then machines.
+// Builds the pollfd set for serve_loop: wake pipe, window link, then machines.
 serve_poll_build :: proc(pfd: []posix.pollfd, wake_r: posix.FD) -> int {
 	pfd[0] = {fd = wake_r, events = {.IN}}
 	n := 1
@@ -277,14 +276,13 @@ serve_poll_build :: proc(pfd: []posix.pollfd, wake_r: posix.FD) -> int {
 		pfd[1] = {fd = fd, events = out ? {.IN, .OUT} : {.IN}}
 		n = 2
 	}
-	n += core.ui_supervisor_poll_fds(pfd[n:])
 	n += core.machines_poll_fds(pfd[n:])
 	return n
 }
 
 @(private = "file")
 serve_loop :: proc() {
-	pfd: [4 + 32]posix.pollfd // wake pipe, window link, ui-host pipes, machines' links (machines_poll_fds)
+	pfd: [2 + 32]posix.pollfd // wake pipe, window link, machines' links (machines_poll_fds)
 	for !loop.quit {
 		// how long to sleep: until the timer, or not at all while the last tick left output to parse
 		timeout := -1
@@ -315,8 +313,6 @@ serve_loop :: proc() {
 		core.reload_tick() // hot reload: pi's (its RELOAD_POLL stamps: the window's watcher is not ours)
 		core.claude_reload_tick() // and Claude Code's
 		core.fs_model_tick() // its file models' scans: git status, worktrees, the Changes tabs (fs_model.odin)
-		core.window_link_io()
-		core.ui_supervisor_after_link_io()
 		core.window_link_io()
 		loop_again = core.output_backlog() && terms_bytes_in() != before
 		if core.core_idle_due(&loop.idle_since, core.core_idle_facts(), time.tick_now()) {

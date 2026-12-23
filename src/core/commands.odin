@@ -937,7 +937,7 @@ Command :: union {
 	Proposal_List,
 	Proposal_Approve,
 	Proposal_Dismiss,
-	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
+	// Supervised mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
 	Mod_List,
 	Mod_Check,
 	Mod_Reload,
@@ -1060,6 +1060,10 @@ Command :: union {
 	Peer_Approve,
 	Peer_Drop,
 	Peer_Set_Mute,
+	// What one window or browser looks at (view_stream.odin)
+	Changes_Select,
+	Explorer_Page,
+	Search_Project,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1419,6 +1423,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 			mid, _, ok := mod_command_parse_type(mc.cmd_type)
 			if !ok || mid != caller.mod_id do return false
 		}
+		if re, is_re := cmd.(Mod_Report_Error); is_re && (re.has_mod_id || re.mod_id != "") && re.mod_id != caller.mod_id do return false
 	}
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
@@ -1426,7 +1431,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	if peer_agent_rpc_type(spec.type) do return peer_caller_may(caller)
 	#partial switch _ in cmd {
-	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer:
+	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer, Changes_Select, Explorer_Page, Search_Project:
 		return caller.kind == .UI && !caller_from_hub(caller)
 	case Open_Workspace, Forget_Workspace:
 		return fs_user_here(caller)
@@ -1880,7 +1885,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// an install or update runs on the setup sheet: modal until it ends, for every caller (its terminal and ⌃C stay reachable)
 		if harness_run_holds_sheet() && c.widget != "setup" do return fail("an install is running on the setup sheet: wait for it, or ⌃C in its terminal"), false
 		if c.widget == state.focus_widget do return {ok = true}, false
-		if c.widget == "setup" do window_setup_sheet(.Begin) // the first-run sheet starts at step 1 (ui_setup.odin)
+		if c.widget == "setup" do setup_begin() // the first-run sheet (folders.odin)
 		state.focus_widget = strings.clone(c.widget)
 		if c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_open = true // its field must show
 		if c.widget == "jobs:new" do state.layout.left_tab = .Jobs
@@ -2855,6 +2860,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return files_apply(cmd, caller)
 	case List_Worktrees, Files_Set_Root, Worktree_Cleanup, Worktree_Cleanup_Done, Worktrees_Done:
 		return worktrees_apply(cmd, caller, request_id)
+	case Changes_Select, Explorer_Page, Search_Project:
+		return viewer_apply(cmd, caller), false // what this viewer looks at: never saved, no version (view_stream.odin)
 	case Changes_Open, Changes_List, Changes_Stage, Changes_Unstage, Changes_Stage_Hunk, Changes_Discard, Changes_Commit, Changes_Scan_Done, Changes_Diff_Done, Changes_Op_Done:
 		return changes_apply(cmd, caller, request_id)
 	case Markdown_Open, Markdown_Set_View, Markdown_Scroll, Markdown_Follow:
@@ -3314,10 +3321,6 @@ bucket_b_confirm_gate :: proc(cmd: Command, caller: Caller) -> (r: Result, proce
 
 pending_confirmation_remove :: proc(i: int) {
 	p := state.pending_confirmations[i]
-	if p.id != confirmation_consumed && p.id in ui_sup.web_cleanup {
-		delete_key(&ui_sup.web_cleanup, p.id)
-		link_web_result("worktree_cleanup", fail("Cancelled"), 0, followed = true)
-	}
 	if p.caller.mod_id != "" do delete(p.caller.mod_id, runtime.heap_allocator())
 	if p.key != "" do delete(p.key, runtime.heap_allocator())
 	ordered_remove(&state.pending_confirmations, i)
@@ -3371,7 +3374,7 @@ quit_services_note :: proc() -> string {
 }
 
 // s as one line for the chrome: control characters (C0, DEL, C1) become
-// spaces (Clay breaks lines at \n even without wrapping) and bidi
+// spaces (views break lines at \n even without wrapping) and bidi
 // embeddings, overrides and isolates (U+202A–202E, U+2066–2069) are dropped,
 // as are invisible characters (format controls, zero-width marks, BOM, tag
 // characters, soft hyphen, Hangul fillers, variation selectors: rune_hidden),
@@ -3687,6 +3690,7 @@ home_leave :: proc(caller: Caller) -> bool {
 	state.last_non_home_session = 0
 	if prev != 0 && prev != state.home && find_session(prev) != nil {
 		focus_session(prev, caller)
+		if state.home_over_ide == prev do reveal_tab_set(cur(), true, caller)
 	} else {
 		state.current_session = 0
 		sync_home_open()
@@ -3869,6 +3873,7 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	}
 	if state.home != 0 && id == state.home && prev != state.home {
 		state.last_non_home_session = prev
+		state.home_over_ide = state.layout.left_tab == .Files ? prev : 0
 	}
 	if prev == state.home && id != state.home {
 		if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
@@ -4036,7 +4041,7 @@ start_pi_tab_again :: proc(s: ^Open_Session, tab: ^Tab) -> bool {
 // project's dir in pi's store). Temp-allocated; "" = not found.
 find_session_file :: proc(p: Project, pi_session_id: string, session_dir := "") -> string {
 	dir := session_dir != "" ? session_dir : p.dir
-	if session_dir == "" && p.id == state.selected_project do for s in state.sessions do if s.id == pi_session_id do return s.path
+	if session_dir == "" && p.id == state.selected_project do for s in state.sessions do if s.id == pi_session_id do return strings.clone(s.path, context.temp_allocator) // (the list may go while the window is waited for)
 	if dir == "" do dir = pi_store_dir(p.cwd)
 	files, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return ""

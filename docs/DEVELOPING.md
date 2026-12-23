@@ -18,11 +18,14 @@ Users start with the [README](../README.md) and the [user guide](GUIDE.md); the 
 
 ## Requirements
 
-macOS 14 or later on Apple silicon (arm64), [Odin](https://odin-lang.org/) `dev-2026-09`, and
-`clang` from the Xcode command line tools. Intel Macs can build Deckhand, but without browser
+macOS 14 or later on Apple silicon (arm64), [Odin](https://odin-lang.org/) `dev-2026-09`, Rust
+1.98.1 (`window/rust-toolchain.toml`: rustup picks it up, else `build.sh` takes it from
+[devbox](https://www.jetify.com/devbox), `devbox.json`), and `clang` from the Xcode command line
+tools (all of Xcode is not needed: the window compiles its Metal shaders at run time). Intel Macs can build Deckhand, but without browser
 tabs: CEF is wired up for arm64 only. Node 22.18 or later runs the pi integration's tests
 (`./build.sh test` skips them without `node`) and builds the browser client
-([below](#the-browser-client)). The test runners need `python3`; macOS's 3.9 will do, except for
+([below](#the-browser-client)). [Bun](https://bun.sh) runs the tests and the typecheck of the
+window's panels (devbox has it too). The test runners need `python3`; macOS's 3.9 will do, except for
 the `codex` scene, whose fake Codex reads TOML (`tomllib`, Python 3.11 or later: the scene takes
 the first `python3` on `PATH` that has it, else Homebrew's). To run what you build you need at least one coding
 agent on your login shell's `PATH`: [pi](https://pi.dev) 1.4.0 or newer (Atlas and jobs need pi),
@@ -44,8 +47,8 @@ cd deckhand
 build/deckhand [DIR]  # optional DIR: open a new pi chat there on start
 ```
 
-In a clone made without `--recursive`, run `git submodule update --init` (`build.sh` does this
-itself when sokol-odin is missing).
+The only submodule, `vendor/ghostty`, is needed to [rebuild libghostty-vt](#rebuilding-libghostty-vt)
+and for nothing else.
 
 `./build.sh` fetches the pinned [CEF](https://bitbucket.org/chromiumembedded/cef) build
 (`vendor/cef/VERSION`) with `scripts/fetch-cef.sh`, checks its checksum, keeps it in
@@ -55,11 +58,9 @@ wrapper that runs the bundle's binary directly, so arguments, the environment an
 through (`build/pi-desk` is the same wrapper under the old name). `DECKHAND_NO_CEF=1 ./build.sh`
 builds without browser tabs and without the download.
 
-On its first run `build.sh` also compiles the sokol C libraries, Clay (from the pinned
-`vendor/clay/clay.h` into `build/clay-odin/`, next to a copy of the submodule's Odin bindings), the
-CoreText text backend and stb_truetype. `src/` imports `build/clay-odin`, so `odin test src` and
-the editor's Odin tooling need one `./build.sh` first. (The submodule's prebuilt macOS `clay.a`
-targets macOS 15, so it is not used.) The core's C libraries are compiled from `vendor/` into
+The window is a Cargo workspace, `window/`; `build.sh` runs `cargo build` there (`--release`, or a
+debug build for `./build.sh debug`) and copies the binary into the bundle. A release build leaves
+out the `test-hooks` feature. The core's C libraries are compiled from `vendor/` into
 `build/`: zstd's decoder (it reads Codex's compressed rollouts) by `scripts/build-zstd.sh` from
 `vendor/zstd/zstddeclib.c` (zstd's own single-file decoder, generated from a release:
 `vendor/zstd/VERSION`) into `build/zstd/libzstddec.a`, which `src/zstd` links; and SQLite (to read
@@ -68,24 +69,24 @@ Antigravity's conversation list, read only) by `scripts/build-sqlite.sh` from th
 links (never the system's libsqlite3; its only way to open a file is read only and immutable).
 `scripts/build-tree-sitter.sh` builds `build/ts.a` from `vendor/tree-sitter/` on macOS and Linux.
 `build.sh` and `tests/unit.py` run these scripts, and so must anything that runs `odin build` or `odin
-test` on `src/core`, `src/coremain` or `src` by hand (`odin check` does not need them).
+test` on `src/core` or `src/coremain` by hand (`odin check` does not need them).
 
-Odin has no incremental builds, so every `./build.sh` compiles everything again. The compiles
+Odin has no incremental builds, so every `./build.sh` compiles the core again (Cargo rebuilds only
+what changed in the window). The compiles
 don't depend on one another, so `build.sh` runs them at once in a job pool: the window, the core
 (holder and `deckhand-core-serve`), the CLI, the mod host, and the minimum-macOS probe. Each job's
 log is `build/jobs/NAME.log`, and a failed job's log is printed. Each binary is built beside its
 place (`build/.NAME.new`, the window's `build/.deckhand-app.new`), and the whole set is renamed in
 only once every job has passed, the minimum-macOS check included. A failed build leaves the last
 good set, never a new core beside an old window, and a running holder keeps its file (a rename,
-never a rewrite in place). Ctrl-C stops every job's whole process tree. A release build (`-o:speed`, one LLVM
-module per package, which runs on one core) takes about as long as the window's own compile, ~1.5–2
-min on an M3 Pro; the last line prints each job's seconds. Debug and test builds also pass
+never a rewrite in place). Ctrl-C stops every job's whole process tree. A release build compiles
+the core with `-o:speed`, one LLVM module per package, which runs on one core; the last line prints each job's seconds. Debug and test builds also pass
 `ODIN_MODULE_PER_FILE` (`-internal-module-per-file`, an undocumented Odin flag: one LLVM module per
-file, so LLVM uses every core); `./build.sh debug` takes ~20–25 s. Release builds never use that
+file, so LLVM uses every core). Release builds never use that
 flag. It was verified on Odin dev-2026-09; check it again whenever `ODIN_VERSION` is bumped.
 
 The minimum macOS is 14.0 (`MACOS_MIN` in `build.sh`). `scripts/check-minos.sh` checks it twice:
-on every native library Odin links, and after bundling on every Mach-O in `Deckhand.app`, CEF
+on every native library the core links, and after bundling on every Mach-O in `Deckhand.app`, CEF
 included. Anything newer fails the build. Deckhand has not yet run on a real macOS 14 machine.
 
 ### The rename
@@ -123,7 +124,7 @@ id and the old signature format, so the rename takes two releases:
     window, and that window's core adopts them. Nothing is asked.
   - A manual upgrade (a DMG, Homebrew, a reinstall) over a pre-flip core that is still running
     finds that core on `core.sock`, refusing. The window then offers a one-time **Restart
-    Background Core** (`core_offer_restart` in `src/main.odin`), but only when the refusal is the
+    Background Core**, but only when the refusal is the
     identifier one (`core_refused_identity`), `core_peer_check` passed that process (this user,
     `dev.deckhand.core`'s code) and it is the one process holding `core.lock`, a `Deckhand
     Core.app`'s `deckhand-core-serve` (`lock_holder_restartable_core`, `src/core/lock_holder.odin`).
@@ -140,8 +141,7 @@ id and the old signature format, so the rename takes two releases:
   `core.sock`, `core/<v>/` and kept tabs' `DECKHAND_SOCKET` resolve through the link), and an
   older build reads through it. `data_dir_pick` takes the link as the new folder, and
   `core_collect` keeps a `core/<v>/` that a process started before the move names by the old
-  path. What the move did (or why it failed) is in `core.log`, and in `window.log` too (the
-  window moves it before that log opens: `data_dir_migrate_note`). Linux is
+  path. What the move did (or why it failed) is in `core.log`. Linux is
   unchanged. macOS asks once more for notifications and privacy grants (the DR's identifier
   changed, same certificate). Deckhand 0.1.6 and older can't take the flip: they update to 0.2.0
   first, or are reinstalled by hand. `dev.pi-desk.app` leaves `WINDOW_IDS` (with a `HOLDER_REV`
@@ -339,8 +339,9 @@ changed) and `npm run build`. The core embeds `web/dist/` at compile time
 build goes on and the core embeds a placeholder page (or a stale `web/dist/` already there).
 A release build (`DECKHAND_RELEASE=1 ./build.sh`, `scripts/pack-linux.sh`) sets
 `DECKHAND_WEB_REQUIRED=1` and fails without it. The page's colours come from the native tokens:
-`web/tools/theme.mjs` writes `web/src/theme.gen.css` and `theme.gen.ts` (committed) from
-`src/theme.odin` and `src/core/term_palette.odin`; run `npm run build` after changing a look.
+`web/tools/theme.mjs` writes `web/src/theme.gen.css` and `theme.gen.ts` (committed) from the
+window's theme files, `window/defaults/themes/`; run `npm run build` after changing a look, and
+`python3 tools/theme-sync.py`, which copies the terminals' colours into the core.
 
 ## Rebuilding libghostty-vt
 
@@ -354,7 +355,9 @@ The script builds static libraries for macOS arm64 and x86_64, Linux x86_64 and 
 Windows x86_64 (gnu), then repacks each one: it strips debug info (12–22 MB down to about 3 MB),
 cuts member names to basenames, and makes Zig's bundled compiler_rt weak so it links next to the
 Odin runtime. It uses LLVM's objcopy and ar, found next to `clang`. COFF symbols can't be weakened,
-so the Windows library keeps strong compiler_rt symbols; Windows linking is untested.
+so the Windows library keeps strong compiler_rt symbols. Microsoft's linker refuses it (LNK1143):
+CI links the window there with `rust-lld`, debug builds only (a release build also needs
+`/OPT:NOICF`).
 
 ## Pinned versions
 
@@ -362,11 +365,14 @@ so the Windows library keeps strong compiler_rt symbols; Windows linking is unte
 |---|---|
 | Ghostty (libghostty-vt) | `v1.4.0`, commit `83fb95624b0439ee660c2679b43b38c8b63769cd` (`vendor/libghostty-vt/VERSION`) |
 | Zig (to build libghostty-vt only) | 0.17.0 (Ghostty 1.4.0 needs exactly 0.17.x) |
-| sokol-odin | `cdef8e58162cd657c453e65cb087b9cb5888adb9` (2026-10-29) |
-| Clay | `e6cc36941ab2af5d81107617039d6f527a1c660b` (2026-05-20) |
+| Rust | 1.98.1 (`window/rust-toolchain.toml`, `devbox.json`) |
+| gpui-kit, gpui-component, gpui-shell | 1.1.0 (`window/Cargo.toml`, locked in `window/Cargo.lock`); gpui-shell with our changes in `window/crates/deckhand-shell/vendor/` |
+| gpui-fast | 0.1.24; three of its crates and `gpui-pre-macros` with our changes in `window/vendor/` (each marked `// DECKHAND:`) |
+| QuickJS-JIT (the window's panels) | 0.15.0 (`window/Cargo.toml`) |
+| QuickJS-NG (`deckhand do`, mods' workers) | 0.18.0, with our patch (`vendor/quickjs-ng/VERSION`) |
 | Odin | dev-2026-09 |
 | CEF | `vendor/cef/VERSION` |
-| Browser client (`web/`): esbuild, TypeScript, Preact, xterm.js | `web/package.json`, locked in `web/package-lock.json`; Node 22.18+ |
+| Browser client (`web/`): Vite, TypeScript, Preact, Zustand, Tailwind CSS, xterm.js | `web/package.json`, locked in `web/package-lock.json`; Node 22.18+ |
 | tree-sitter + 13 grammars | lib `v0.27.1`; grammars at pinned tags in `vendor/tree-sitter/` (`VERSIONS`; refresh with `scripts/vendor-tree-sitter.sh`) |
 
 libghostty-vt's C ABI is not stable yet, and `src/ghostty/ghostty.odin` is hand-written for
@@ -420,7 +426,8 @@ What `release.sh` does:
   instead of per package, which saves about a minute. It **changes the shipped code** (no inlining
   across files within a package), so it is never the default.
 - **Checks** with `scripts/check-release-build.sh` that the window, `deckhand-cli`, and Core.app's
-  `deckhand-core`, `deckhand-core-serve` and `deckhand` hold the real update key and no test hook.
+  `deckhand-core`, `deckhand-core-serve`, `deckhand` and `deckhand-mod-host` hold no test hook, and that
+  the core holds the real update key.
 - **Signs** every `Info.plist`'s version, then the code ([Code signing](#code-signing)), and
   verifies the app and the nested Core.app on its own (`--deep --strict`, identifier
   `dev.deckhand.core`).
@@ -468,7 +475,8 @@ revision changed, the holder then re-execs itself in place. What users see is in
 a genuine binary must not be steerable by its environment). Every test and development knob goes
 through `hook_env()` in `src/core/test_hooks.odin`, whose `HOOK_ENV` table names them (test mode,
 `DECKHAND_DATA_DIR`, `DECKHAND_RUNTIME_DIR`, the pi and Claude stand-ins, the updater's fixtures,
-`DECKHAND_SEPARATE_CORE`…). `-define:DECKHAND_TEST_HOOKS=false` compiles the table out, so a release
+`DECKHAND_SEPARATE_CORE`…). The window's go through `window/crates/deckhand-core-client/src/env.rs`
+and need Cargo's `test-hooks` feature. `-define:DECKHAND_TEST_HOOKS=false` compiles the table out, so a release
 uses the fixed data and runtime dirs, never enters test mode, and has no `--print-token`.
 `scripts/check-env-reads.py` (in `./build.sh test` and `check-release-build.sh`) fails on any
 environment read that is not a known literal name, so a new knob can't skip `hook_env()`.
@@ -589,12 +597,12 @@ signer's Mac**, never in GitHub, and `release.sh` signs only the bundle it has j
 
 ## Contributing
 
-Every user-visible change updates [GUIDE.md](GUIDE.md) in the same branch. `src/docs_test.odin`
-(in `./build.sh test`) checks part of this: every action in `src/actions.odin` (label and
-shortcut) and every menu item must appear in GUIDE.md, and every command in
+Every user-visible change updates [GUIDE.md](GUIDE.md) in the same branch.
+`scripts/check-docs-coverage.py` (in `./build.sh test`) checks part of this: every action in
+`window/crates/deckhand-kit/src/actions.rs` (label and shortcut) and every menu item of
+`window/src/menubar.rs` must appear in GUIDE.md, and every command in
 `src/core/command_table.odin` that the user or agents may send (`who = .User` or `.Anyone`) must
-appear in GUIDE.md or [PROTOCOL.md](PROTOCOL.md). To run only that check (after one `./build.sh`):
-`python3 tests/unit.py --only docs_cover_actions_and_commands`.
+appear in GUIDE.md or [PROTOCOL.md](PROTOCOL.md).
 
 GUIDE.md is built into the binary and copied to `<data dir>/atlas/GUIDE.md` for Atlas
 (`src/core/agent.odin`). If you change Atlas's starter prompt (`ATLAS_PROMPT_STARTER`), add the
@@ -613,18 +621,27 @@ for a window/core change.
 
 ## Architecture
 
-Deckhand is written in **Odin** with **Clay** for layout, **sokol** for the window and the GPU,
-**libghostty-vt** for terminal emulation and **CEF** for browser tabs. The app targets macOS; the
-core and the session holder also build for Linux, as another machine's headless core
-([Building the Linux core](#building-the-linux-core)). The platform pieces (the PTY, fonts,
-launchd and systemd, signatures and peer checks) sit behind small files so Windows can follow. The design of the process split is
-[docs/plans/background-core.md](plans/background-core.md); this section is how it is built.
+The **core** is written in **Odin**. The **window** is **Rust** on **GPUI**
+([gpui-kit](https://github.com/longbridge/gpui-kit)), and its panels are JavaScript, run by
+QuickJS-JIT inside it. **libghostty-vt** emulates the terminals, on both sides, and **CEF** draws
+browser tabs. The app targets macOS; the core and the session holder also build for Linux, as
+another machine's headless core ([Building the Linux core](#building-the-linux-core)), and CI
+builds the window's crates on Linux and Windows too (nightly), though Deckhand ships no window there.
+On Windows the window refuses, in words, what it cannot do safely there yet: listing, searching and
+replacing in files, comparing with HEAD, blame, a file's history and its diff in a commit, staging by
+lines, undoing a file operation (what went to the Trash comes back), and changing the editor's
+settings.
+The platform pieces of the core (the PTY, launchd and systemd, signatures and peer checks) sit
+behind small files. The design of the process split is
+[docs/plans/background-core.md](plans/background-core.md), the window's is
+[docs/plans/gpui-frontend-rewrite.md](plans/gpui-frontend-rewrite.md); this section is how it is
+built.
 
 ### Processes
 
 ```
-Deckhand.app            the window: drawing, input, CEF, app tabs, editor buffers,
-  (src/*.odin)          a ghostty-vt copy per shown terminal, a replica of State
+Deckhand.app            the window: drawing, input, panels, CEF, app tabs, the editor,
+  (window/)             a ghostty-vt copy per shown terminal, a copy of the core's views
       │ core.sock: framed wire (src/corewire), both sides check each other's signature
 Deckhand Core.app       the core: State, commands, the control socket, persistence, pi, Claude,
   deckhand-core-serve   jobs, Atlas, updates, a ghostty-vt per terminal
@@ -633,29 +650,23 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
       │   deckhand-core hold    the session holder: PTYs, every session process as its child,
       │   (src/holder)          output tails and offsets; re-execs itself to upgrade
       └─ --config-fd + core.sock (.Mod tokens)
-          deckhand-mod-host     supervised Lua 5.4.7 mod host (tools/deckhand-mod-host): one
-                                shared host for display-only mods, dedicated hosts for elevated caps
-      └─ --config-fd + pipes, while a browser subscribes to the UI tree (ui.subscribe)
-          deckhand-ui-host      the headless Lua UI host (tools/deckhand-ui-host, src/uilua): composes
-                                the bundled ui/ package from deck.view projections (core/ui_view.odin);
-                                stopped 60 s after the last subscriber (core/ui_supervisor.odin)
+          deckhand-mod-host     supervised mod host (tools/deckhand-mod-host, src/js_sandbox): runs
+                                mods' worker/main.js in QuickJS-NG, one shared host for display-only
+                                mods, dedicated hosts for elevated caps
 ```
 
 - **The window** is a client. It dials `core.sock` in the runtime dir; when nothing answers it
   launches a core through launchd (a `gui/<uid>` job whose own process is the core, so it never
-  descends from the window and the login's end stops it) and waits up to 15 s. The core streams `state.full`, then `state.delta`s; the window
-  decodes them straight into `core.state`, its replica, so the core's read-only helpers work
-  unchanged (`core.replica_process`; runtime a window needs but State lacks goes in
-  `State.live` and `Tab.live`, `src/core/core_live.odin`). Its commands go to the core and wait
-  at most 250 ms for a result. If the connection ends, the window dials again and relaunches a
-  core if needed. A failed attempt (the core dropped the new link, sent no state, a hello or peer
-  check failed) is retried after a backoff (250 ms, doubling to 4 s; `client_core_tick`); the
+  descends from the window and the login's end stops it) and waits up to 15 s. The core streams its
+  views, `view.full`, then `view.delta`s ([PROTOCOL.md](PROTOCOL.md), "View stream"); the window
+  keeps them (`window/crates/deckhand-wire/src/view_store.rs`) and its panels draw from them. Its
+  commands go to the core, which decides what they may do. If the connection ends, the window dials
+  again and relaunches a core if needed. A failed attempt (the core dropped the new link, sent no
+  state, a hello or peer check failed) is retried after a backoff (250 ms, doubling to 4 s); the
   window gives up only when no core answered within a dial's 15 s, the outage passed 15 s, or
   `RECONNECTS_MAX` (6) attempts in a minute were spent. Only a core that said `window.request
-  quit` first ends the window at once. The window writes `run/window.log` (`src/window_log.odin`:
-  `core.Log_File`, stamped, `redact_secrets`, rotated at 1 MB into `.1`), because the app's stderr
-  is `/dev/null`; it raises its soft `RLIMIT_NOFILE` at start (`src/fd_limit.odin`), as the holder
-  does. See `src/client_core.odin` and [PROTOCOL.md](PROTOCOL.md) §5a.
+  quit` first ends the window at once. See `window/crates/deckhand-core-client` and
+  [PROTOCOL.md](PROTOCOL.md) §5a.
 - **A core or holder from an ended login** (#202, `src/core/login_session.odin`). A process keeps
   the macOS audit session (the login) it started in, and one that outlives a logout keeps running
   in the dead login: its Mach bootstrap lookups fail (`141: Reentrancy avoided`), so what it
@@ -682,11 +693,9 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
 - **The holder** owns the PTYs, so sessions survive the core and the window. It relaunches a core
   that crashes (backoff 1–30 s, giving up after 6 failures in a row). Its own code is in
   [The session holder](#the-session-holder).
-- **In-process mode** is the opt-out (Settings › Sessions & chats › *Run sessions in a background
-  core* off, or
-  `DECKHAND_SEPARATE_CORE=0` in test and development builds): the window runs the core in its own
-  process over the in-memory transport (`src/core/window_link.odin`), with the same messages.
-- **Quitting** goes through one table, `quit_route` in `src/main.odin`: ⌘Q, the Dock's Quit and
+- **The core is always its own process.** Older versions could run it inside the window (Settings ›
+  *Run sessions in a background core* off); a workspace saved so loads as a separate core.
+- **Quitting:** ⌘Q, the Dock's Quit and
   closing the window close only the window; *Quit Deckhand and Stop All Sessions…* stops the core
   and the holder; logout ends everything: the core and the holder are each a launchd job's own
   process in `gui/<uid>` (`LimitLoadToSessionType` Aqua), so launchd sends them SIGTERM when the
@@ -725,11 +734,11 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
   two updates on; their hooks then do nothing until the tab restarts. `Deckhand.app` keeps `MacOS/deckhand-cli` and `Resources/pi`/`claude-code`,
   because older tabs run them by path.
 
-**What links what.** `src/core` (package `core`) imports no window code: no sokol, Clay, CEF or
-Obj-C shims. The holder imports only `holderwire`, `trust` and `jsonguard`; `src/coremain` may
-import only `core` and `holder` and has its own Obj-C shim. `scripts/check-core-boundary.sh` (in
-`./build.sh test` and CI) enforces this. The window (`src/`, package `main`) names the core's
-declarations as `core.X`.
+**What links what.** The window and the core share no code, only the wire (`src/corewire`,
+`window/crates/deckhand-wire`), which golden vectors pin on both sides (`tests/framed-wire/v1/`).
+The holder imports only `holderwire`, `trust` and `jsonguard`; `src/coremain` may import only `core`
+and `holder` and has its own Obj-C shim. `scripts/check-core-boundary.sh` (in `./build.sh test` and
+CI) enforces this.
 
 ### The session holder
 
@@ -750,12 +759,10 @@ for rev N. The re-exec tests use `build/deckhand-core-hooks`, built with test ho
 
 ### Source map
 
-Paths are relative to `src/`. `src/core/<file>_core.odin` holds the types the core needs from a
-window file `src/<file>.odin`.
+Paths are relative to `src/`. `src/core/<file>_core.odin` holds the types the core has of something
+the window draws.
 
 ```
-main.odin           sokol app: init, frame, event; the quit routes; picks separate or in-process
-client.odin, client_core.odin   the window as a client: dial, hello, replica, reconnect, handover at attach
 coremain/           deckhand-core-serve: serve (the poll loop), __detach, check, install, launch
 holder/             the session holder (above); holderwire/ its wire
 corewire/           the window/core framed wire, the socket and in-memory transports (golden vectors in tests/framed-wire/v1/)
@@ -763,14 +770,12 @@ trust/              who may talk to whom: own signature, peer DR checks by audit
 updatesig/          the update manifest and its Ed25519 signature
 jsonguard/          the check in front of every parse of input Deckhand does not control
 core/state.odin     State: the one plain, serialisable app state (ids, no pointers)
-state_view.odin     the window's `state: ^core.State` (the replica, or the core's own in process)
 core/commands.odin  the Command union and run_command: the only code that changes State
 core/command_table.odin  every command: args, who may send it, confirm class, long-running
 core/command_schema.odin  command JSON schemas and examples (`list_commands`, `describe`)
 core/state_wire.odin, state_read.odin  the state stream and its decoder; the window/core baseline is in schema/
 core/window_link.odin  the window's door: commands as `ui`, state.subscribe, window.command
 core/window_hooks.odin, window_requests.odin  what the core asks of the window (window.request) and the window's facts
-core/tabhost_route.odin, tabhost_link.odin  browser, app, Markdown and editor tabs: records in the core, views in the window
 core/core_loop.odin core_tick: inbox, terminals, persistence, jobs, Claude
 core/core_live.odin runtime a separate window shows that is not State
 core/core_handover.odin, core_versions.odin  handing a core over; installed cores, current and previous
@@ -782,8 +787,7 @@ core/socket.odin    control socket: hello and tokens, subscriptions, pi-tab brid
 core/ctl.odin       `deckhand --ctl`: a tiny socket client for scripts and tests
 core/json_*.odin    JSON (PROTOCOL.md); a command's follows its struct's `cmd` tags (command_codec.odin)
 core/term.odin      one terminal, the core's side: PTY (or the holder's), libghostty-vt, size
-core/term_stream.odin, term_view_stream.odin  a terminal's bytes streamed to the window's copy
-term_view.odin      the window's side of a terminal: drawing, selection, input encoding
+core/term_stream.odin  a terminal's bytes streamed to the window's copy
 core/snapshot.odin  terminal snapshots (GHOSTSNP, the VT fallback) and the screen hash
 core/pty*.odin      the PTY: forkpty (macOS, Linux); ConPTY later
 core/persist.odin   workspace.json (PERSISTENCE.md)
@@ -791,36 +795,26 @@ core/login_env.odin the login shell's environment (Launch environment, below)
 core/sessions.odin, titles.odin  pi's sessions and their titles
 core/claude*.odin   Claude Code tabs (CLAUDE-TABS.md); ../tools/deckhand-cli/ the CLI its plugin runs
 core/codex.odin     Codex tabs: command line, per-run hooks and MCP server, version rule (CODEX.md)
-core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin, ../ui/deckhand/components/usage.lua  quota and usage per account/provider plus the Usage overlay (Parent vs Subagents & By Role breakdown): Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
+core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin  quota and usage per account/provider: Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
 core/harness*.odin  which coding agents are installed; the checklist's install and update; harness_overlay.odin: user/mod rule overlays with unconditional guards (HARNESSES.md §6a)
 core/pi_integration.odin  the bundled pi integration (HARNESSES.md)
 core/subagent_frontmatter.odin, core/subagent_profiles.odin, core/subagent_export.odin  unified YAML frontmatter parser/serializer/linter, Codex .toml parser, built-in & custom global/project subagent CRUD, 7 templates, 5-harness discovery/shadowing/reversible adoption, and non-mutating content-addressed 5-harness export
 core/panel_action.odin  structured right-sidebar panel rows (context progress bars, cost, indent rails, collapsible workflow/nested trees, inline prompt bar) and local-user panel.action dispatch (pi bridge + Claude/Antigravity transcript open)
-core/agent.odin, ../ui/deckhand/components/atlas.lua  Atlas and its page (ATLAS.md)
+core/agent.odin   Atlas and its page (ATLAS.md)
 core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial and mod controls
 core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v12) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
 core/skills.odin, core/pending_proposals.odin, core/rejections.odin  shared skills, Inbox customization approvals and remembered dismissals (ATLAS.md §6a)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
 core/mod_open.odin  a mod's card: mod.toml's icon and open, the Mods page's details (set_page_detail) and a card's click (mod_open)
 core/services.odin, core/services_run.odin  services (P3, docs/plans/mods-and-services.md §4): service.toml's parser and approval hash, the state machine (svc_step, svc_check), and the runner: spawn through the session holder, the claim, the group stop and cleanup, health, logs, services.json, the service_* commands
-ui_mod_prompt.odin  interactive mod prompts (a protected host overlay over the Lua tree)
-lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
-../tools/deckhand-mod-host/  supervised Lua mod host child process
-lua_sandbox/ui_vm.odin, uilua/  the Lua UI runtime: the UI VM profile (pure select/render), the component host (slots, replace/wrap, ui.state, inspect), resilient loading (uilua.host_load: a broken user or mod file left out), safe mode, the package reader
-core/ui_view.odin, core/ui_supervisor.odin  deck.view projections (redacted), the headless UI host's supervisor
-../tools/deckhand-ui-host/  the headless Lua UI host child process
-ui_host_bridge.odin  the window's UI: its own uilua.Host over the window's deck.view (bundled ui/, the user's <data>/ui files, approved mods' ui/), the tree laid out by ui_tree.odin, input routed by provider trust; Edit UI's native actions and the conflict pins (<data>/ui/winners.json)
-../ui/              the bundled Lua UI package (api.lua, deckhand/root.lua, components, themes)
-../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
-core/jobs*.odin, ../ui/deckhand/components/jobs.lua  jobs
+../examples/mods/   example mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
+core/jobs*.odin   jobs
 core/update*.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
-core/notify.odin, ../ui/deckhand/components/notifications.lua  the bell
-core/sidebar.odin, ../ui/deckhand/components/sidebar.lua  the left column (the Projects tree and the Attention view)
+core/notify.odin   the bell
+core/sidebar.odin   the left column (the Projects tree and the Attention view)
 core/needing_you.odin  what needs you, in order, on every machine: next needing you, the Attention view, the fleet pill, the Dock badge
 core/mark_read.odin  mark all read
-../ui/deckhand/components/fleet.lua  the fleet overlay
-closed_tabs.odin    Reopen closed tab (the window's memory only)
 core/machines.odin  other machines over SSH: the registry, the link, statuses (PROTOCOL.md §5a)
 core/machine_mirror.odin, machine_route.odin  their sessions, jobs and bells here; commands run there
 core/machine_install.odin, machine_page.odin  install and update a machine's core; a machine's web page in a local tab
@@ -828,72 +822,79 @@ core/window_sock.odin  the window's and the hub's door on core.sock (sshd check,
 core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (the sidebar, the Deck, its push notifications)
 coremain/web_cli.odin  `deckhand-core-serve web …`
 coremain/svc_run.odin  `deckhand-core-serve svc-run`: a service's program as the holder runs it (log on stdout/stderr, the run lock and a kept PTY slave fd inherited, then execv)
-../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, Bars.tsx)
-core/handoff.odin, ../ui/deckhand/components/handoff.lua  new session on another machine
+../web/             the browser client (TypeScript; The browser client, above)
+core/handoff.odin   new session on another machine
 core/pi_handoff.odin  Continue this conversation on <machine>: pi only, this Mac outward (#115)
 coremain/connect.odin  `deckhand-core-serve connect`: the far end of a machine's ssh link
 core/systemd_unit.odin, launch_linux.odin, proc_linux.odin  the Linux core: its systemd unit, launching, /proc
 core/lock_holder.odin  who holds a lock file when a second core is refused
 core/files.odin, fs_model.odin  the core's file operations (Settings' file rows)
-core/changes.odin, diff_view.odin  changes and their diff tabs
+core/changes.odin  changes and their diff tabs
 core/settings_files.odin  Settings' files and rows: agents' settings files by an allowlist
 core/settings_registry.odin  every setting: its section, card, label, action and command
-../ui/deckhand/components/settings.lua  Settings (⌘,): sections, search, cards
-../ui/deckhand/components/mods.lua, mod_detail.lua  the Mods page: every mod as a card, and one mod's details
 syntax/             shared Tree-sitter queries, tokens and document symbols (build/ts.a).
                     Borrowed UTF-8 snapshots or piece-table reads + incremental edits: native
                     keeps zero-copy parsing, and a headless core needs no attached window.
                     Imports neither core nor window; the Document Service owns access and revisions.
-editor*.odin, core/editor*_core.odin  editor tabs
-markdown*.odin      the Markdown parser and preview
-browser*.odin, core/browser*.odin  browser tabs (BROWSER.md); app_tab.odin, frames.odin app tabs (ENGINE-BRIDGE.md)
-core/panes*.odin, pane_geometry.odin  split panes (placed by the Lua tree)
-pane_chrome.odin    the bars inside a surface: browser, terminal find, editor toolbar, breadcrumbs and outline, the app-tab bar
-actions.odin        user-facing actions (label, shortcut, command): the palette, buttons, menus
-menubar.odin, ui.odin  the menu bar; the Clay lifecycle, primitives and the host's protected overlays
-ui_tree.odin, ui_overlay.odin  the Lua tree laid out natively; the protected overlays' placement
-../ui/deckhand/root.lua  the window's whole UI: the navigator, the work column, Atlas, the overlays (palette, New Session, fleet, usage, notifications, Edit UI)
-theme.odin, font.odin, text_*.odin, icons.odin, logos.odin  looks, text, icons
-native/             Obj-C and C shims: platform, CEF, frames, editor (FSEvents without WatchRoot: editor_watch.odin stats each root; Trash)
-platform*.odin, win_os.odin  what the window asks of the OS
+core/tabhost_route.odin  browser, app, Markdown and editor tabs: records in the core, views in the window
+core/ui_view*.odin, ui_palette.odin, ui_control_plane.odin  the views (deck.view's selectors), redacted for each caller
+core/view_stream.odin, viewport.odin  each client's stream of those views, and what each device looks at
+core/panes*.odin    split panes
+core/editor*_core.odin, doc_*.odin  documents, as piece tables the window and browsers edit through
+core/term_palette.odin  the terminals' colours (written by ../tools/theme-sync.py from the themes)
 ghostty/            Odin bindings for libghostty-vt
-autotest.odin       DECKHAND_SCRIPT test mode
-*_test.odin         unit tests (TESTING.md)
+js_sandbox/         the QuickJS-NG sandbox (../vendor/quickjs-ng) of `deckhand do` and mods' workers
+../tools/deckhand-mod-host/  the supervised mod host child process
+native/             the CEF shim and page scripts, and the frame rings' Mach service: compiled by the window's crates
+core/*_test.odin    unit tests (TESTING.md)
+```
+
+The window, relative to `window/`:
+
+```
+src/main.rs, app.rs    the entry points (`--ctl`, `check`, `shot`, the window) and the window itself
+src/host.rs            what panels get from the window: the core's link, the actions, the native views
+src/surfaces.rs        each tab's native view, in the place a panel leaves for it
+src/protected.rs       approvals, confirmations, mod reviews, the quit notice, origin labels: above every script
+src/menubar.rs         the menu bar, from the same actions as the palette
+src/autotest.rs, script_host.rs  DECKHAND_SCRIPT test mode (Cargo's test-hooks feature)
+crates/deckhand-wire/         the framed wire, its messages, the views' copy, trust checks, the file watcher
+crates/deckhand-core-client/  finding, launching, installing and handing over a core; reconnecting; `--ctl`
+crates/ghostty-sys/, deckhand-terminal/  libghostty-vt from Rust, and the terminal on it
+crates/deckhand-editor/       the editor, diffs, Markdown and images over the core's documents
+crates/deckhand-surfaces/     IOSurface frame rings shown without a copy
+crates/deckhand-app-tab/, deckhand-browser/  app tabs (ENGINE-BRIDGE.md) and browser tabs (BROWSER.md)
+crates/deckhand-kit/          the design system: themes, controls, page and dialog shells, the actions
+crates/deckhand-shell/        the panels' runtime: JavaScript contexts, layouts, keys, hot reload
+defaults/                     the shipped panels, themes, layout and shortcuts (the programmable UI, below)
+vendor/                       GPUI crates with small changes of ours
 ```
 
 ### The programmable UI
 
-Since W14 every screen in the window and in a browser is composed in Lua: there are no Odin screen
-builders or Preact screens left. The design is
-[programmable-ide/W01-ARCHITECTURE.md](programmable-ide/W01-ARCHITECTURE.md); the API mods and
-users write against is [UI-API.md](UI-API.md). One package of components renders one semantic tree;
-the window lays it out natively and a browser draws the same tree.
+What users and mods can change is in [UI-API.md](UI-API.md). How it is built:
 
 ```
-ui/ (api.lua, deckhand/root.lua, components/*.lua, themes/*.lua)   the bundled package
-  + <data dir>/ui/ (the user's overrides and components) + approved mods' ui/
-      │ composed by src/uilua over src/lua_sandbox/ui_vm.odin (select/render pure, intents only act)
-      ▼ a uiir.Tree (src/uiir): nodes, keys, actions; ui.full / ui.patch on the wire
-  window: ui_host_bridge.odin  ── ui_tree.odin lays it out in Clay ── surface_registry.odin
-  browser: core/ui_supervisor.odin ── deckhand-ui-host ── ui.full/ui.patch ── web/src/uitree/
+window/defaults/ (shipped)  +  <data dir>/ui/ (the user's)  +  approved mods' ui/ (bytes from the core)
+      │ deckhand-shell: one QuickJS-JIT runtime for each of the three, and one per mod
+      ▼ views over gpui-kit and deckhand-kit, drawn by GPUI
+  window/src/surfaces.rs    terminals, editors and pages, in the places the panels leave
+  window/src/protected.rs   approvals and confirmations, above it all
 ```
 
 | Where | What |
 |---|---|
-| `ui/` | the bundled Lua package: `api.lua` (the `ui.*` constructors), `deckhand/root.lua` (the shell: navigator, work column, Inspector, Atlas, the overlays), `deckhand/components/` (The Bridge, the session list, Sessions · IDE · Jobs · Tools, the Inspector with Crew, Atlas's Control Center with Ship's Log, Settings, Dry Dock, Edit UI, …) and `deckhand/themes/` (Study 06, Graphite, Warm, Ghostty; each dark and light) |
-| `src/uiir/` | the shared UI IR: the node tree (`ir.odin`), `uiir_check` (`validate.odin`), `diff`/`apply` (`diff.odin`) and the `ui.full`/`ui.patch` codec (`codec.odin`). Pure: the core links it (`scripts/check-core-boundary.sh`) |
-| `src/lua_sandbox/ui_vm.odin` | the UI profile of the Lua sandbox: a persistent VM whose modules register in `.Load`, whose `select` and `render` are pure (side effects raise) and whose intents may act; `render`'s node table is walked straight into a `uiir.Tree_Builder` |
-| `src/uilua/` | the component host: slots, `extend`/`replace`/`wrap`, `ui.state`, selector invalidation, transactional reload with rollback and safe mode (`reload.odin`), resilient loading (`host_load`: a broken user or mod file left out with its file and line), the package reader (`package_load.odin`), themes (`theme.odin`), inspection for Edit UI (`inspect.odin`) and the headless line protocol (`headless.odin`) |
-| `src/ui_host_bridge.odin` | the window's own `uilua.Host` over `deck.view` projections of its replica (`core/ui_view.odin`); routes activations by provider trust (bundled, user, mod); Edit UI's native actions and the conflict pins (`<data dir>/ui/winners.json`) |
-| `src/ui_tree.odin` | the native walker: a `uiir.Tree` laid out as Clay elements keyed by node id; the hand's state (a field's draft, caret, IME, scroll, split ratios, focus) stays here; protected natives (approval, origin label, attention, recovery) are drawn by the host only |
-| `src/surface_registry.odin` | the Surface & Layer Registry: per frame, where each surface (terminal, editor, browser, app, Markdown, diff) draws, which layer paints what, what a point hits and the focus order; `surface_registry_check` runs its invariants every frame in test builds |
-| `src/core/ui_view.odin`, `src/core/ui_supervisor.odin` | the `deck.view` projections (redacted, per client) and the supervisor of the headless host |
-| `tools/deckhand-ui-host/` | the headless UI host: the core's child while a browser subscribes to the UI tree, stopped 60 s after the last one; JSON lines in (`view.full`/`view.delta`, `ui.subscribe`/`ui.event`/`ui.ack`), one `ui.full`/`ui.patch` per client profile (`desktop`, `compact`) out. It never reads a source from disk: the core sends the bytes |
-| `web/src/uitree/` | the browser's renderer of the same tree: `Host.tsx` (the page once paired, with `HandoffBanner`), `handoff.ts` (`HandoffGuard`), `Renderer.tsx` and `tokens.ts` (the same semantics as `ui_tree.odin`), `store.ts` (`ui.full`/`ui.patch` applied, acks), `Surfaces.tsx` and `WebEditor.tsx` (terminals and core-owned documents) |
+| `window/defaults/` | Deckhand's own panels (`panels/<name>/main.js`), themes, `layouts/main.json`, `keys.json`, the store (`lib/`, in the shape of Zustand's) and the generated types (`types/*.d.ts`). `scripts/bundle-app.sh` copies it to `Contents/Resources/window/defaults`; a development build reads the checkout's |
+| `window/crates/deckhand-shell/` | reads and watches those files (`files.rs`), keeps the last good version of each and writes `<name>.error` for a bad one, runs each provider's scripts under its own limits (`provider.rs`) with the host functions its trust allows (`trust.rs`), and lays the slots out (`layout.rs`) |
+| `window/crates/deckhand-kit/` | `deckhand-ui`, the controls and shells panels are made of; `theme.rs` reads the themes; `actions.rs` has every action once, for the palette, the menus and the shortcuts |
+| `src/core/ui_view.odin`, `src/core/view_stream.odin` | the views panels draw from, redacted per caller, sent as `view.full` and `view.delta` |
+| `web/src/` | the browser client: its own Preact components over the same views (`net/`, `store/`, `views/`) and the same theme files |
 
-The window builds `build/deckhand-ui-host` beside the mod host (`build.sh`'s `build_ui_host`; the
-bundle ships it in `Deckhand Core.app/Contents/MacOS/`, the Linux tarball beside
-`deckhand-mod-host`). How each part is tested: [TESTING.md](TESTING.md#the-programmable-ui).
+After a change to what panels can call, regenerate the types:
+`DECKHAND_WRITE_TYPES=1 cargo test --manifest-path window/Cargo.toml -p deckhand-shell dts`.
+`scripts/check-ui-kit.mjs` keeps raw colours and home-made controls out of the shipped panels. How
+each part is tested: [TESTING.md](TESTING.md#the-programmable-ui). The documents in
+[programmable-ide/](programmable-ide/) are design records of the interface before Deckhand 2.0.
 
 ### Data flow per terminal
 
@@ -922,7 +923,7 @@ confirmation (`auto`) per command class.
 
 Runtime resources such as PTYs and terminals live outside `State`, in `terms`, keyed by tab id.
 Raw keystrokes for the focused terminal go straight to its stream; agents use `send_text`. State
-and command code never calls sokol; what it needs from the window goes as `window.request`.
+and command code never draws; what it needs from the window goes as `window.request`.
 
 ### The control socket
 
@@ -937,7 +938,7 @@ same socket with a framed hello.
 
 For local scripts, `build/deckhand --print-token script DIR` prints one
 `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` line, then `build/deckhand --ctl '{"type":"get_state"}'`
-talks to the running core (PROTOCOL.md §9). With a separate core, `--ctl` launches one if none
+talks to the running core (PROTOCOL.md §9). `--ctl` launches a core if none
 answers. Release builds have no `--print-token`; there **Copy a control token** (Settings › Deckhand, or
 the palette) puts the same line on the clipboard.
 
@@ -952,17 +953,17 @@ picks. Both go through `$SHELL -l -c`.
 
 `Tab_Kind` is a union (`Pi_Tab`, `Shell_Tab`, `Editor_Tab`, `Markdown_Tab`, browser and app tabs…).
 Each open session has its agent's tab at index 0 plus any others. Sessions you switch away from
-keep running. A Markdown tab is a read-only editor plus a preview laid out by `markdown_view.odin`
-from Deckhand's own parser. See [BROWSER.md](BROWSER.md) and [TAB-PROTOCOL.md](TAB-PROTOCOL.md).
+keep running. A Markdown tab is a read-only editor plus a preview
+(`window/crates/deckhand-editor/src/markdown_view.rs`). See [BROWSER.md](BROWSER.md) and [TAB-PROTOCOL.md](TAB-PROTOCOL.md).
 
 ### Terminals
 
 The child gets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=Deckhand`, and the
 identity variables of whatever terminal launched Deckhand are removed.
 
-Printable keys travel as text from the CHAR event, right for any keyboard layout. Ctrl, Alt and
-special keys are encoded from KEY_DOWN. Option acts as Alt, so Option+letter sends ESC+letter. The
-macOS line-editing keys are Ghostty's defaults (`mac_key_text` in `term_view.odin`): ⌘⌫ sends
+Printable keys travel as the text the keyboard layout gives. Ctrl, Alt and special keys are encoded
+from the key press (`window/crates/deckhand-terminal/src/keys.rs`). Option acts as Alt, so Option+letter sends ESC+letter. The
+macOS line-editing keys are Ghostty's defaults: ⌘⌫ sends
 Ctrl-U, ⌘← Ctrl-A, ⌘→ Ctrl-E, ⌥← ESC b, ⌥→ ESC f; ⌥⌦ (ESC d) is Deckhand's own. ⌘K stays the
 palette.
 
@@ -972,14 +973,15 @@ triple-click a line, Shift+click extends, ⌘C copies.
 
 ## Looks
 
-`set_theme {"name": "graphite" | "warm" | "ghostty" | "study06"}` switches the look live, and
-`set_reduce_motion {"on": true}` turns off fades and the running pulse. Every size, colour and
-timing the chrome uses is a token in `src/theme.odin`, so `ui.odin` has no raw numbers or colours.
-A look also sets the terminals' default colours through libghostty-vt, so pi's TUI blends with the
-chrome; `ghostty` is Ghostty 1.4.0's defaults. Motion redraws only while something moves.
+`set_theme {"name": "deckhand" | "standard" | "warm" | "ghostty"}` switches the look live, and
+`set_reduce_motion {"on": true}` turns off fades and the running pulse. Every colour the chrome uses
+is in a theme file (`window/defaults/themes/`), and every size and space a token of `deckhand-kit`,
+so panels have no raw numbers or colours. A look also sets the terminals' default colours
+(`src/core/term_palette.odin`, written from the same files), so pi's TUI blends with the chrome.
+Motion redraws only while something moves.
 
 Each look has a dark and a light variant. `set_appearance {"mode": "system" | "light" | "dark"}`
-picks one; `system` follows macOS live through KVO on `NSApp.effectiveAppearance`.
+picks one; `system` follows macOS live.
 
 When the terminals' default colours change, a program that enabled mode 2031 gets
 `CSI ? 997 ; 1|2 n`, and `CSI ? 996 n` is answered. pi enables 2031 when its theme follows the
@@ -995,17 +997,15 @@ itself works.
 > `text-pi.sh`, `LOOKS_PI=real looks.sh`). Every other scene uses a fake HOME and a fake pi, never
 > touches your data and needs no network.
 
-Scenes run `build/deckhand` as it is; `./build.sh scenes` builds it first when needed. Like the
-app, scenes run with a separate core by default; `DECKHAND_SEPARATE_CORE=0` or `1` overrides the
-saved setting for one run (test and development builds only).
+Scenes run `build/deckhand` as it is; `./build.sh scenes` builds it first when needed.
 
 ### How test mode works
 
 `DECKHAND_SCRIPT=file build/deckhand DIR` plays a script of synthetic events through the normal
-event handler; the script commands are listed at the top of `src/autotest.odin`. Scripts submit
+event handler; the script commands are in `window/src/autotest.rs`. Scripts submit
 commands (`command {"type":"close_tab","tab_id":$tab}`) and check results with
 `assert_state PATH VALUE` and `assert_result PATH VALUE`. The app exits with status 1 if an assert
-failed. While a script runs, real keyboard and mouse input is ignored. With a separate core, every
+failed. While a script runs, real keyboard and mouse input is ignored. Every
 state read first waits until the core ran what the window sent, and a script line's core half
 (`jobs_clock`, `detach_window`) goes to the core as `script.core`.
 
@@ -1113,11 +1113,6 @@ Unit tests: `src/core/login_env_test.odin` (fake shells, never yours).
 `tests/scripts/run.sh SCRIPT` runs one script against a fake HOME and a fake pi; the other scenes
 have their own shell scripts in `tests/scripts/`, each with a header saying what it checks.
 [TESTING.md](TESTING.md#scenes) lists them by tier; `tests/scenes.txt` is the list the runner reads.
-
-The window's layout invariants (`surface_registry_check`, `src/surface_registry.odin`) hold on every
-frame the Lua tree lays out: the live window checks them each frame in test builds, and the tree's
-proofs (`src/ui_proof_test.odin`, `src/ui_tree_test.odin`, in `./build.sh test`) fail on any frame
-that breaks them.
 
 To see the project tree your own session store would give, without running the app (paths only,
 from the newest session header of each folder):

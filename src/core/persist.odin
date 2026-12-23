@@ -953,7 +953,10 @@ workspace_restore :: proc(text: string) -> string {
 			}
 		}
 		if ks, kok := st["keep_sessions"].(json.Boolean); kok do run(Set_Keep_Sessions{on = bool(ks)})
-		if sc, sok := st["separate_core"].(json.Boolean); sok do state.settings.separate_core = bool(sc)
+		// Deckhand 2.0 has no in-process core (docs/plans/gpui-frontend-rewrite.md): a saved opt-out
+		// (separate_core false, from before) loads as the separate core, silently; the next save then
+		// leaves the key out (the default). The key and set_separate_core stay on the wire meanwhile.
+		if _, sok := st["separate_core"].(json.Boolean); sok do state.settings.separate_core = true
 		if rm, rok := st["remote_machines"].(json.Boolean); rok do state.settings.remote_machines = bool(rm)
 		if mr, mok := st["machines_reachable"].(json.Boolean); mok do state.settings.machines_reachable = bool(mr)
 		if wa, wok := st["web_access"].(json.Boolean); wok do state.settings.web_access = bool(wa)

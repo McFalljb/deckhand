@@ -1,0 +1,503 @@
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -73,7 +73,7 @@
+ #define GROUP_NAME_SCOPE_MAX 255
+ /* must be large enough to have a negligible runtime cost and small
+    enough to call the interrupt callback often. */
+-#define INTERRUPT_COUNTER_INIT 10000
++#define INTERRUPT_COUNTER_INIT 100 /* DECKHAND: was 10000 (a backreference step can be long) */
+ 
+ /* unicode code points */
+ #define CP_LS   0x2028
+--- a/libunicode.c
++++ b/libunicode.c
+@@ -973,7 +973,30 @@
+     }
+ }
+ 
+-static void sort_cc(int *buf, int len)
++/* DECKHAND: a long run of combining marks is sorted by counting (stable, linear): the insertion
++   sort below is quadratic and never polls for interrupts. -1 if out of memory. */
++static int sort_cc_long(int *buf, int len, void *opaque, DynBufReallocFunc *realloc_func)
++{
++    int pos[256] = { 0 }, i, n, sum = 0;
++    int *tmp = realloc_func(opaque, NULL, len * sizeof(int));
++
++    if (!tmp)
++        return -1;
++    for(i = 0; i < len; i++)
++        pos[unicode_get_cc(buf[i])]++;
++    for(i = 0; i < 256; i++) {
++        n = pos[i];
++        pos[i] = sum;
++        sum += n;
++    }
++    for(i = 0; i < len; i++)
++        tmp[pos[unicode_get_cc(buf[i])]++] = buf[i];
++    memcpy(buf, tmp, len * sizeof(int));
++    realloc_func(opaque, tmp, 0);
++    return 0;
++}
++
++static int sort_cc(int *buf, int len, void *opaque, DynBufReallocFunc *realloc_func)
+ {
+     int i, j, k, cc, cc1, start, ch1;
+ 
+@@ -982,6 +1005,15 @@
+         if (cc != 0) {
+             start = i;
+             j = i + 1;
++            while (j < len && unicode_get_cc(buf[j]) != 0)
++                j++;
++            if (j - start > 64) {
++                if (sort_cc_long(buf + start, j - start, opaque, realloc_func))
++                    return -1;
++                i = j;
++                continue;
++            }
++            j = i + 1;
+             while (j < len) {
+                 ch1 = buf[j];
+                 cc1 = unicode_get_cc(ch1);
+@@ -1000,6 +1032,7 @@
+             i = j;
+         }
+     }
++    return 0;
+ }
+ 
+ static void to_nfd_rec(DynBuf *dbuf,
+@@ -1087,7 +1120,10 @@
+     buf = (int *)dbuf->buf;
+     buf_len = dbuf->size / sizeof(int);
+ 
+-    sort_cc(buf, buf_len);
++    if (sort_cc(buf, buf_len, opaque, realloc_func)) {
++        dbuf_free(dbuf);
++        goto fail;
++    }
+ 
+     if (buf_len <= 1 || (n_type & 1) != 0) {
+         /* NFD / NFKD */
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -414,6 +414,8 @@
+     JSSharedArrayBufferFunctions sab_funcs;
+ 
+     bool can_block; /* true if Atomics.wait can block */
++    JSOutOfMemoryHandler *oom_handler; /* DECKHAND: JS_SetOutOfMemoryHandler */
++    void *oom_opaque;
+     uint32_t dump_flags : 24;
+ 
+     /* Shape hash table */
+@@ -521,7 +523,9 @@
+ /* Must match the size of short_big_int in JSValueUnion */
+ #define JS_LIMB_BITS 32
+ #define JS_SHORT_BIG_INT_BITS JS_LIMB_BITS
+-#define JS_BIGINT_MAX_SIZE ((1024 * 1024) / JS_LIMB_BITS) /* in limbs */
++/* DECKHAND: was 1024 * 1024 bits; multiply, divide and toString are quadratic and never poll
++   for interrupts (4 s for one toString at that size) */
++#define JS_BIGINT_MAX_SIZE ((64 * 1024) / JS_LIMB_BITS) /* in limbs */
+ #define JS_SHORT_BIG_INT_MIN INT32_MIN
+ #define JS_SHORT_BIG_INT_MAX INT32_MAX
+ 
+@@ -555,7 +559,8 @@
+ 
+ /* must be large enough to have a negligible runtime cost and small
+    enough to call the interrupt callback often. */
+-#define JS_INTERRUPT_COUNTER_INIT 10000
++/* DECKHAND: was 10000: one step may be a native operation linear in the heap (string compare) */
++#define JS_INTERRUPT_COUNTER_INIT 100
+ 
+ struct JSContext {
+     JSGCObjectHeader header; /* must come first */
+@@ -1696,6 +1701,13 @@
+         JS_RunGC(rt);
+         rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
+             (rt->malloc_state.malloc_size >> 1);
++        /* DECKHAND: collect again before the memory limit, never only past it: garbage cycles
++           must not make a small live heap run out of memory */
++        if (rt->malloc_state.malloc_limit > rt->malloc_state.malloc_size) {
++            size_t room = (rt->malloc_state.malloc_limit - rt->malloc_state.malloc_size) >> 1;
++            if (rt->malloc_gc_threshold > rt->malloc_state.malloc_size + room)
++                rt->malloc_gc_threshold = rt->malloc_state.malloc_size + room;
++        }
+     }
+ }
+ 
+@@ -1977,6 +1989,22 @@
+     }
+ }
+ 
++/* DECKHAND: with a handler set, a failed allocation never returns: the handler jumps out of the
++   engine and the whole runtime is thrown away. The recovery paths below it are not memory safe
++   (resolve_labels patches jumps through a buffer that did not grow). */
++void JS_SetOutOfMemoryHandler(JSRuntime *rt, JSOutOfMemoryHandler *cb, void *opaque)
++{
++    rt->oom_handler = cb;
++    rt->oom_opaque = opaque;
++}
++
++static no_inline void *js_alloc_failed(JSRuntime *rt)
++{
++    if (rt->oom_handler)
++        rt->oom_handler(rt->oom_opaque);
++    return NULL;
++}
++
+ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
+ {
+     void *ptr;
+@@ -1987,16 +2015,16 @@
+ 
+     if (size > 0)
+         if (unlikely(count != (count * size) / size))
+-            return NULL;
++            return js_alloc_failed(rt);
+ 
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+     if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1))
+-        return NULL;
++        return js_alloc_failed(rt);
+ 
+     ptr = js_arena_calloc(rt, count, size);
+     if (!ptr)
+-        return NULL;
++        return js_alloc_failed(rt);
+ 
+     s->malloc_count++;
+     s->malloc_size += js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
+@@ -2015,11 +2043,11 @@
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+     if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
+-        return NULL;
++        return js_alloc_failed(rt);
+ 
+     ptr = js_arena_malloc(rt, size);
+     if (!ptr)
+-        return NULL;
++        return js_alloc_failed(rt);
+ 
+     s->malloc_count++;
+     s->malloc_size += js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
+@@ -2062,11 +2090,11 @@
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+     if (s->malloc_size + size - old_size > s->malloc_limit - 1)
+-        return NULL;
++        return js_alloc_failed(rt);
+ 
+     ptr = js_arena_realloc(rt, ptr, size);
+     if (!ptr)
+-        return NULL;
++        return js_alloc_failed(rt);
+ 
+     s->malloc_size += js_arena_usable_size(rt, ptr) - old_size;
+     return ptr;
+@@ -8193,7 +8221,7 @@
+                             int line_num, int col_num, int backtrace_flags)
+ {
+     JSStackFrame *sf, *sf_start;
+-    JSValue stack, prepare, saved_exception, error_obj;
++    JSValue stack, prepare, saved_exception, error_obj, limit;
+     DynBuf dbuf;
+     const char *func_name_str;
+     const char *str1;
+@@ -8218,7 +8246,10 @@
+     // Extract stack trace limit.
+     // Ignore error since it sets d to NAN anyway.
+     // coverity[check_return]
+-    JS_ToFloat64(ctx, &d, ctx->error_stack_trace_limit);
++    /* DECKHAND: held here: its valueOf may set Error.stackTraceLimit, which frees it */
++    limit = js_dup(ctx->error_stack_trace_limit);
++    JS_ToFloat64(ctx, &d, limit);
++    JS_FreeValue(ctx, limit);
+     if (isnan(d) || d < 0.0)
+         stack_trace_limit = 0;
+     else if (d > INT32_MAX)
+@@ -8676,6 +8707,13 @@
+     } else {
+         return 0;
+     }
++}
++
++/* DECKHAND: js_poll_interrupts for a step that costs about `len` characters */
++static inline __exception int js_poll_interrupts_len(JSContext *ctx, uint32_t len)
++{
++    ctx->interrupt_counter -= (int)(len >> 10);
++    return js_poll_interrupts(ctx);
+ }
+ 
+ /* return -1 (exception) or true/false */
+@@ -10091,6 +10129,11 @@
+     JSAtom prop;
+     int present;
+ 
++    /* DECKHAND: built-ins loop over this up to an object's claimed length (2^53 - 1) */
++    if (js_poll_interrupts(ctx)) {
++        *pval = JS_EXCEPTION;
++        return -1;
++    }
+     if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+                (uint64_t)idx <= INT32_MAX)) {
+         /* fast path for array and typed array access */
+@@ -10121,6 +10164,8 @@
+     JSAtom prop;
+     JSValue val;
+ 
++    if (js_poll_interrupts(ctx)) /* DECKHAND: see JS_TryGetPropertyInt64 */
++        return JS_EXCEPTION;
+     if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+                (uint64_t)idx <= INT32_MAX)) {
+         /* fast path for array and typed array access */
+@@ -10997,6 +11042,10 @@
+     JSAtom prop;
+     int res;
+ 
++    if (js_poll_interrupts(ctx)) { /* DECKHAND: see JS_TryGetPropertyInt64 */
++        JS_FreeValue(ctx, val);
++        return -1;
++    }
+     if ((uint64_t)idx <= INT32_MAX) {
+         /* fast path for fast arrays */
+         return JS_SetPropertyValue(ctx, this_obj, js_int32(idx), val,
+@@ -11960,6 +12009,8 @@
+     JSAtom prop;
+     int res;
+ 
++    if (js_poll_interrupts(ctx)) /* DECKHAND: see JS_TryGetPropertyInt64 */
++        return -1;
+     if ((uint64_t)idx <= JS_ATOM_MAX_INT) {
+         /* fast path for fast arrays */
+         return JS_DeleteProperty(ctx, obj, __JS_AtomFromUInt32(idx), flags);
+@@ -17014,6 +17065,11 @@
+             JSCFunctionType func;
+             JSValueConst args[1];
+ 
++            /* DECKHAND: this path skips JS_Call and its poll (iterator helpers loop over it) */
++            if (js_poll_interrupts(ctx)) {
++                *pdone = false;
++                return JS_EXCEPTION;
++            }
+             /* in case the function expects one argument */
+             if (argc == 0) {
+                 args[0] = JS_UNDEFINED;
+@@ -17880,6 +17936,9 @@
+     if (js_check_stack_overflow(rt, sizeof(arg_buf[0]) * arg_count))
+         return JS_ThrowStackOverflow(ctx);
+ 
++    /* DECKHAND: a built-in may be linear in the heap (toUpperCase): poll every few of them */
++    ctx->interrupt_counter -= 10;
++
+     prev_sf = rt->current_stack_frame;
+     sf->prev_frame = prev_sf;
+     rt->current_stack_frame = sf;
+@@ -23110,6 +23169,15 @@
+         JS_ThrowStackOverflow(s->ctx);
+         return -1;
+     }
++    /* DECKHAND: a token may cost a scan of every variable declared so far */
++    if (js_poll_interrupts(s->ctx))
++        return -1;
++    /* DECKHAND: out of memory while emitting: stop here, before a later patch of the code emitted
++       so far (js_parse_class) writes through a NULL buffer */
++    if (s->cur_func && dbuf_error(&s->cur_func->byte_code)) {
++        JS_ThrowOutOfMemory(s->ctx);
++        return -1;
++    }
+ 
+     free_token(s, &s->token);
+ 
+@@ -24161,8 +24229,10 @@
+     JSFunctionDef *fd = s->cur_func;
+ 
+     if (js_resize_array(s->ctx, (void *)&fd->cpool, sizeof(fd->cpool[0]),
+-                        &fd->cpool_size, fd->cpool_count + 1))
++                        &fd->cpool_size, fd->cpool_count + 1)) {
++        dbuf_set_error(&fd->byte_code); /* DECKHAND: not every caller checks for -1 */
+         return -1;
++    }
+     fd->cpool[fd->cpool_count++] = val;
+     return fd->cpool_count - 1;
+ }
+@@ -35229,6 +35299,9 @@
+     line_num = 0; /* avoid warning */
+     col_num = 0;
+     for (pos = 0; pos < bc_len; pos = pos_next) {
++        /* DECKHAND: resolving one name scans the variables of every enclosing scope */
++        if (js_poll_interrupts(ctx))
++            goto fail;
+         op = bc_buf[pos];
+         len = opcode_info[op].size;
+         pos_next = pos + len;
+@@ -37066,6 +37139,12 @@
+     if (fd->module) {
+         if (add_module_variables(ctx, fd))
+             goto fail;
++    }
++
++    /* DECKHAND: out of memory while parsing: its code and constant pool are not complete */
++    if (dbuf_error(&fd->byte_code)) {
++        JS_ThrowOutOfMemory(ctx);
++        goto fail;
+     }
+ 
+     /* first create all the child functions */
+@@ -43004,27 +43083,8 @@
+ {
+     if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
+         return JS_ThrowTypeErrorNotAnObject(ctx);
++    JS_FreeValue(ctx, ctx->error_stack_trace_limit); /* DECKHAND: it leaked */
+     ctx->error_stack_trace_limit = js_dup(value);
+-    return JS_UNDEFINED;
+-}
+-
+-static JSValue js_error_get_prepareStackTrace(JSContext *ctx, JSValueConst this_val)
+-{
+-    JSValue val;
+-
+-    val = JS_ToObject(ctx, this_val);
+-    if (JS_IsException(val))
+-        return val;
+-    JS_FreeValue(ctx, val);
+-    return js_dup(ctx->error_prepare_stack);
+-}
+-
+-static JSValue js_error_set_prepareStackTrace(JSContext *ctx, JSValueConst this_val, JSValueConst value)
+-{
+-    if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
+-        return JS_ThrowTypeErrorNotAnObject(ctx);
+-    JS_FreeValue(ctx, ctx->error_prepare_stack);
+-    ctx->error_prepare_stack = js_dup(value);
+     return JS_UNDEFINED;
+ }
+ 
+@@ -43042,7 +43102,8 @@
+     JS_CFUNC_DEF("isError", 1, js_error_isError ),
+     JS_CFUNC_DEF("captureStackTrace", 2, js_error_capture_stack_trace),
+     JS_CGETSET_DEF("stackTraceLimit", js_error_get_stackTraceLimit, js_error_set_stackTraceLimit ),
+-    JS_CGETSET_DEF("prepareStackTrace", js_error_get_prepareStackTrace, js_error_set_prepareStackTrace ),
++    /* DECKHAND: no prepareStackTrace: its CallSites hand a script every function on the stack, the
++       embedder's private ones included */
+ };
+ 
+ /* AggregateError */
+@@ -43892,6 +43953,8 @@
+         }
+         if (js_get_fast_array(ctx, obj, &arrp, &count)) {
+             for (; n < count; n++) {
++                if (js_poll_interrupts(ctx)) /* DECKHAND: poll */
++                    goto exception;
+                 if (js_strict_eq2(ctx, argv[0], arrp[n],
+                                   JS_EQ_SAME_VALUE_ZERO)) {
+                     goto done;
+@@ -43941,6 +44004,8 @@
+         }
+         if (js_get_fast_array(ctx, obj, &arrp, &count)) {
+             for (; n < count; n++) {
++                if (js_poll_interrupts(ctx)) /* DECKHAND: poll */
++                    goto exception;
+                 if (js_strict_eq2(ctx, argv[0], arrp[n], JS_EQ_STRICT)) {
+                     goto done;
+                 }
+@@ -43992,6 +44057,8 @@
+         }
+         if (js_get_fast_array(ctx, obj, &arrp, &count) && count == len) {
+             for (; n >= 0; n--) {
++                if (js_poll_interrupts(ctx)) /* DECKHAND: poll */
++                    goto exception;
+                 if (js_strict_eq2(ctx, argv[0], arrp[n],
+                                   JS_EQ_STRICT)) {
+                     goto done;
+@@ -44804,6 +44871,9 @@
+                 goto exception;
+             bp->str = JS_VALUE_GET_STRING(str);
+         }
++        /* DECKHAND: no user function here, so nothing else polls */
++        if (js_poll_interrupts_len(ctx, min_int(ap->str->len, bp->str->len)))
++            goto exception;
+         cmp = js_string_compare(ap->str, bp->str);
+     }
+     if (cmp != 0)
+@@ -47348,7 +47418,8 @@
+     return -1;
+ }
+ 
+-static int string_indexof(JSString *p1, JSString *p2, int from)
++/* DECKHAND: polls for interrupts (the search is quadratic): -2 when interrupted (it threw) */
++static int string_indexof(JSContext *ctx, JSString *p1, JSString *p2, int from)
+ {
+     /* assuming 0 <= from <= p1->len */
+     int c, i, j, len1 = p1->len, len2 = p2->len;
+@@ -47358,6 +47429,8 @@
+         j = string_indexof_char(p1, c, i);
+         if (j < 0 || j + len2 > len1)
+             break;
++        if (js_poll_interrupts_len(ctx, len2))
++            return -2;
+         if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
+             return j;
+     }
+@@ -47498,6 +47571,8 @@
+     ret = -1;
+     if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
++            if (js_poll_interrupts_len(ctx, v_len)) /* DECKHAND: poll */
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = i;
+                 break;
+@@ -47564,6 +47639,8 @@
+     }
+     if (start >= 0 && start <= stop) {
+         for (i = start;; i++) {
++            if (js_poll_interrupts_len(ctx, v_len)) /* DECKHAND: poll */
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = 1;
+                 break;
+@@ -47833,7 +47910,9 @@
+             else
+                 pos = endOfLastMatch + 1;
+         } else {
+-            pos = string_indexof(sp, searchp, endOfLastMatch);
++            pos = string_indexof(ctx, sp, searchp, endOfLastMatch);
++            if (pos == -2)
++                goto exception;
+         }
+         if (pos < 0) {
+             if (is_first) {
+@@ -47944,7 +48023,9 @@
+     }
+     q = p;
+     for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
+-        e = string_indexof(sp, rp, q);
++        e = string_indexof(ctx, sp, rp, q);
++        if (e == -2)
++            goto exception;
+         if (e < 0)
+             break;
+         T = js_sub_string(ctx, sp, p, e);
+@@ -63692,7 +63773,7 @@
+     JS_CFUNC_DEF("isNative", 0, js_callsite_isnative),
+     JS_CFUNC_DEF("isConstructor", 0, js_callsite_isconstructor),
+     JS_CFUNC_MAGIC_DEF("getFileName", 0, js_callsite_getfield, offsetof(JSCallSiteData, filename)),
+-    JS_CFUNC_MAGIC_DEF("getFunction", 0, js_callsite_getfield, offsetof(JSCallSiteData, func)),
++    /* DECKHAND: no getFunction: see js_error_funcs */
+     JS_CFUNC_MAGIC_DEF("getFunctionName", 0, js_callsite_getfield, offsetof(JSCallSiteData, func_name)),
+     JS_CFUNC_MAGIC_DEF("getColumnNumber", 0, js_callsite_getnumber, offsetof(JSCallSiteData, col_num)),
+     JS_CFUNC_MAGIC_DEF("getLineNumber", 0, js_callsite_getnumber, offsetof(JSCallSiteData, line_num)),
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -513,6 +513,9 @@
+ JS_EXTERN void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
+ /* use 0 to disable memory limit */
+ JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
++/* DECKHAND: called when an allocation fails or passes the limit; it must not return (longjmp) */
++typedef void JSOutOfMemoryHandler(void *opaque);
++JS_EXTERN void JS_SetOutOfMemoryHandler(JSRuntime *rt, JSOutOfMemoryHandler *cb, void *opaque);
+ JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
+ JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
+ JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);

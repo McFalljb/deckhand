@@ -13,47 +13,47 @@
 #      0.1.2's signature does not match its zip: refused with a clear message, nothing
 #      installed.
 #   3. update-3.txt: the new version's second start removes the old bundle.
-#   4. update-4.txt (in process unless the run forces a separate core: the first update after the
-#      core/window split): a rollback over the flip (0.1.3 is a pre-flip dev.pi-desk.app bundle,
+#   4. update-4.txt: a rollback over the flip (0.1.3 is a pre-flip dev.pi-desk.app bundle,
 #      signed v2, as the releases before the flip were), keep_sessions on, a pi tab and two counting shells in the session holder;
 #      Update to 0.1.3 and Restart to update: nothing asked, the quit hands the terminals over
 #      with a successor secret (GOODBYE{handover, successor}), and the relaunch helper
 #      (deckhand-core relaunch, --no-open in test mode) waits on successor.sock.
 #   4b. update-4b.txt: another copy of Deckhand meanwhile: refused (REFUSED{secret}), no second holder.
-#   5. update-5.txt: the "new app" (this test binary as 0.1.3; with a separate core, its window)
+#   5. update-5.txt: the "new app" (the same test build as 0.1.3)
 #      takes the secret from the helper (its core says the HELLO with it),
 #      is welcomed as the named successor and adopts all three: screen hashes equal to the
 #      handover's and to a reference terminal fed every byte, the same pids, counters going on.
-# The app runs as its own test build (-define:DECKHAND_UPDATE_TEST=true, without the browser):
-# a release build has neither the test key nor the fixture variables compiled in.
-# Usage: tests/scripts/update.sh   (needs ./build.sh's libraries; builds build/update-sign)
+# The core runs the updates, the window shows them: the core and holder are their own test builds
+# (-define:DECKHAND_UPDATE_TEST=true: a release build has neither the test key nor the fixture variables
+# compiled in); the window is ./build.sh's, without the browser (DECKHAND_NO_CEF=1).
+# Usage: tests/scripts/update.sh   (needs ./build.sh; builds build/update-sign)
 set -eu
 umask 022 # the fixtures' modes as on CI, whatever the user's umask (as fresh-build.sh)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
+. tests/scripts/fresh-build.sh
 W="$ROOT/build/update"
 rm -rf "$W" build/shots/update
 mkdir -p "$W" build/shots/update
 odin build tools/update-sign -out:build/update-sign
 scripts/build-tree-sitter.sh
 scripts/build-zstd.sh # the zstd decoder the core links (src/zstd)
+scripts/build-sqlite.sh # SQLite, which the core links too (src/sqlite)
 BIN="$W/deckhand-update-test"
-odin build src -out:"$BIN" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 &
+# the window itself, not build/deckhand's wrapper around the bundle: bundle-app.sh writes that script
+# after the bundle, while a DECKHAND_NO_CEF=1 build puts the binary there and leaves an older bundle
+WINDOW=build/deckhand
+if [ "$(head -c 2 "$WINDOW")" = '#!' ]; then WINDOW=build/Deckhand.app/Contents/MacOS/Deckhand; fi
+[ -x "$WINDOW" ] || { echo "update scene: no window at $WINDOW: ./build.sh first"; exit 1; }
+cp "$WINDOW" "$BIN"
+export DECKHAND_NO_CEF=1 # the copy has no CEF framework beside it
 # the session holder and the relaunch helper (holder_bin_find: next to the app's binary)
-odin build src/holder -out:"$W/deckhand-core" -minimum-os-version:14.0 &
-wait
-[ -x "$BIN" ] && [ -x "$W/deckhand-core" ] || { echo "update scene: the build failed"; exit 1; }
-# the bundled Lua UI beside the binary, as a tarball has it (ui_host_ui_dir_in: <dir>/ui; a build
-# folder that is not the repository's build/ finds no other)
-cp -R ui "$W/ui"
+odin build src/holder -out:"$W/deckhand-core" -minimum-os-version:14.0 || { echo "update scene: the holder's build failed"; exit 1; }
 codesign -f -s - -i dev.deckhand.core "$W/deckhand-core" 2>/dev/null
-# with a separate core (DECKHAND_SEPARATE_CORE=1): the core with the same test define, beside the
-# holder (core_serve_bin_find); the core runs the updates, the window shows them
-if [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ]; then
-  odin build src/coremain -out:"$W/deckhand-core-serve" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 || { echo "update scene: the core's build failed"; exit 1; }
-  codesign -f -s - -i dev.deckhand.core "$W/deckhand-core-serve" 2>/dev/null
-  codesign -f -s - -i dev.deckhand.app "$BIN" 2>/dev/null # the window's identifier: the core checks it (trust.WINDOW_IDS)
-fi
+# the core, beside the holder (core_serve_bin_find)
+odin build src/coremain -out:"$W/deckhand-core-serve" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 || { echo "update scene: the core's build failed"; exit 1; }
+codesign -f -s - -i dev.deckhand.core "$W/deckhand-core-serve" 2>/dev/null
+codesign -f -s - -i dev.deckhand.app "$BIN" 2>/dev/null # the window's identifier: the core checks it (trust.WINDOW_IDS)
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/dkup.XXXXXX") # the holder's socket path must fit in sun_path
 holders() { pgrep -f "deckhand-core hold --run $RUN" || true; }
 helpers() { pgrep -f "deckhand-core relaunch --pid .* --run $RUN" || true; }
@@ -119,13 +119,16 @@ mkrelease 0.1.1 # the flip's: dev.deckhand.app, signed v3
 [ "$(head -1 "$W/rel/download/v0.1.1/deckhand-0.1.1-macos-arm64.zip.sig")" = "deckhand-update-sig v3" ] ||
   { echo "update scene: update-sign did not sign the app's zip v3 by default"; exit 1; }
 
-run() { # SCRIPT VERSION LOG [DIR: what `deckhand DIR` starts in; default the project] ($RUN_ENV: K=V words)
-  env ${RUN_ENV:-} HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT="$1" DECKHAND_SCRIPT_FAIL_FAST=1 DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
+run() { # SCRIPT VERSION LOG [DIR: what `deckhand DIR` starts in; default the project]
+  env HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT="$1" DECKHAND_SCRIPT_FAIL_FAST=1 DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
     DECKHAND_UPDATE_URL="file://$W/rel/latest.json" DECKHAND_UPDATE_DOWNLOAD="file://$W/rel/download/" \
     DECKHAND_UPDATE_VERSION="$2" DECKHAND_UPDATE_APP="$W/install/Deckhand.app" \
     DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' "$BIN" ${4-"$PROJ"} > "$3" 2>&1 || true
-  # a separate core prints what it did (the relaunch, the handover) in its own log: read with the run's
-  if [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ] && [ -f "$RUN/core.log" ]; then grep -v '^export DECKHAND_SOCKET=' "$RUN/core.log" >> "$3" || true; : > "$RUN/core.log"; fi # (not its control token)
+  # the core prints what it did (the relaunch, the handover) in its own log: read with the run's, once
+  # the core is through with it too (it ends a moment after its window)
+  i=0
+  while [ $i -lt 100 ] && pgrep -f "deckhand-core-serve serve --run $RUN" >/dev/null; do i=$((i + 1)); sleep 0.1; done
+  if [ -f "$RUN/core.log" ]; then grep -v '^export DECKHAND_SOCKET=' "$RUN/core.log" >> "$3" || true; : > "$RUN/core.log"; fi # (not its control token)
 }
 fail=0
 check_log() { # LOG
@@ -170,12 +173,7 @@ check_log "$W/run3.log"
 # 0.1.3 a rollback over the flip: a pre-flip release (dev.pi-desk.app, signed v2) that this
 # dev.deckhand.app build still takes (UPDATE_BUNDLE_ID_PREV)
 GOOD=1 ID=dev.pi-desk.app SIGFMT=v2 mkrelease 0.1.3 # (GOOD=0 above outlives its call in sh)
-# run 4's app is in process unless the run asks for a separate core (scenes.py --separate-core):
-# by default the first update after the flip, from an in-process build to a separate core's
-# window, which takes the successor secret for its core (client_core_launch)
-RUN_ENV="DECKHAND_SEPARATE_CORE=${DECKHAND_SEPARATE_CORE:-0}"
 run tests/scripts/update-4.txt 0.1.1 "$W/run4.log" ""
-RUN_ENV=
 check_log4() { # like check_log, but the run ends by the update's quit (no "done:")
   grep -E "ASSERT FAILED|TIMEOUT|no element|unknown command|session holder|update relaunch" "$1" || true
   if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$1"; then fail=1; fi
@@ -193,11 +191,10 @@ id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$W/install/Deckhand
 # 4b: another copy (another executable, its own data dir) in the minute the holder waits
 mkdir -p "$W/other" "$W/data-other"
 cp "$BIN" "$W/other/deckhand-update-test"
-cp -R ui "$W/other/ui"
-[ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ] && cp "$W/deckhand-core-serve" "$W/deckhand-core" "$W/other/" # its own core, beside it
+cp "$W/deckhand-core-serve" "$W/deckhand-core" "$W/other/" # its own core, beside it
 HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/update-4b.txt DECKHAND_SCRIPT_FAIL_FAST=1 DECKHAND_DATA_DIR="$W/data-other" DECKHAND_RUNTIME_DIR="$RUN" \
   "$W/other/deckhand-update-test" > "$W/run4b.log" 2>&1 || true
-if [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ] && [ -f "$RUN/core.log" ]; then grep -v "^export DECKHAND_SOCKET=" "$RUN/core.log" >> "$W/run4b.log" || true; : > "$RUN/core.log"; fi
+if [ -f "$RUN/core.log" ]; then grep -v "^export DECKHAND_SOCKET=" "$RUN/core.log" >> "$W/run4b.log" || true; : > "$RUN/core.log"; fi
 check_log "$W/run4b.log"
 grep -q "refused: secret" "$W/run4b.log" || { echo "run 4b: another Deckhand was not refused by the waiting holder"; fail=1; }
 [ "$(holders | wc -l | tr -d ' ')" = 1 ] || { echo "run 4b: not exactly one session holder: $(holders)"; fail=1; }

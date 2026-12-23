@@ -23,7 +23,6 @@ import jg "../jsonguard"
 import "../parsers"
 import "../transcript"
 import "../holderwire"
-import "../uiir"
 
 when ODIN_OS == .Darwin {
 	foreign import libc "system:System"
@@ -43,8 +42,8 @@ import "../holderwire"
 import "../trust"
 ODIN
 # the pure packages beside the core: their own imports are checked too (holderwire may use
-# jsonguard, uiir too, ghostty its vendored library, zstd the decoder build-zstd.sh builds)
-mkdir -p "$T/src/fsio" "$T/src/ghostty" "$T/src/zstd" "$T/src/jsonguard" "$T/src/parsers" "$T/src/transcript" "$T/src/trust" "$T/src/corewire" "$T/src/updatesig" "$T/src/holderwire" "$T/src/uiir"
+# jsonguard, ghostty its vendored library, zstd the decoder build-zstd.sh builds)
+mkdir -p "$T/src/fsio" "$T/src/ghostty" "$T/src/zstd" "$T/src/jsonguard" "$T/src/parsers" "$T/src/transcript" "$T/src/trust" "$T/src/corewire" "$T/src/updatesig" "$T/src/holderwire"
 cat > "$T/src/transcript/clean.odin" <<'ODIN'
 package transcript
 
@@ -66,11 +65,8 @@ for p in fsio jsonguard parsers trust corewire updatesig; do
   printf 'package %s\n\nimport "core:fmt"\nforeign import libc "system:System"\n' $p > "$T/src/$p/clean.odin"
 done
 printf 'package holderwire\n\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/holderwire/clean.odin"
-printf 'package uiir\n\nimport "base:runtime"\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/uiir/clean.odin"
 mkdir -p "$T/src/syntax"
 printf 'package syntax\n\nforeign import tslib "../../build/ts.a"\n' > "$T/src/syntax/clean.odin"
-mkdir -p "$T/src/uilua"
-printf 'package uilua\n\nimport "core:fmt"\nimport "../uiir"\nimport jg "../jsonguard"\nimport lua "../lua_sandbox"\n' > "$T/src/uilua/clean.odin"
 "$CHECK" "$T" >/dev/null || { echo "check-core-boundary-test: a clean tree failed"; "$CHECK" "$T"; exit 1; }
 
 fails=0 planted=0
@@ -88,9 +84,9 @@ plant syntax "the core" 'import "../core"'
 plant syntax "the window" 'import "../"'
 plant syntax "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
 plant core "a direct Tree-sitter link" 'foreign import tslib "../../build/ts.a"'
-plant core "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
-plant core "Clay" 'import clay "../../build/clay-odin"'
+plant core "a package outside src/" 'import w "../../window/bindings"'
 plant core "the window package" 'import "../"'
+plant core "the JavaScript sandbox" 'import js "../js_sandbox"'
 plant core "Foundation" 'import NS "core:sys/darwin/Foundation"'
 plant core "a vendor: package" 'import stbi "vendor:stb/image"'
 plant core "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
@@ -104,7 +100,7 @@ plant holder "transcript" 'import "../transcript"'
 plant holder "fsio" 'import "../fsio"'
 plant holder "ghostty" 'import gh "../ghostty"'
 plant holder "zstd" 'import "../zstd"'
-plant core "a window import with a quoted core: path after it" 'import sapp "../../vendor/sokol-odin/sokol/app" // not "core:fmt"'
+plant core "a window import with a quoted core: path after it" 'import w "../../window/bindings" // not "core:fmt"'
 plant core "intrinsics.objc_* under an alias" 'import intr "base:intrinsics"
 x :: proc() { _ = intr.objc_find_class("NSApp") }'
 plant core "an @(objc_*) attribute across lines" '@(
@@ -118,9 +114,9 @@ plant core "a dh_ shim link_name" 'foreign libc {
 	@(link_name = "dh_frames_begin")
 	frames_begin :: proc() ---
 }'
-for p in fsio ghostty zstd jsonguard parsers transcript trust corewire updatesig holderwire uiir; do
+for p in fsio ghostty zstd jsonguard parsers transcript trust corewire updatesig holderwire; do
   plant $p "Foundation" 'import NS "core:sys/darwin/Foundation"'
-  plant $p "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
+  plant $p "a package outside src/" 'import w "../../window/bindings"'
   plant $p "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
   plant $p "intrinsics.objc_*" 'x :: proc() { _ = intrinsics.objc_find_class("NSApp") }'
 done
@@ -134,16 +130,6 @@ plant zstd "another library in build/" 'foreign import other "../../build/zstd/o
 plant zstd "an import" 'import "../jsonguard"'
 plant jsonguard "holderwire" 'import "../holderwire"'
 plant parsers "an import" 'import "../jsonguard"'
-plant uiir "the core" 'import "../core"'
-plant uiir "lua_sandbox" 'import "../lua_sandbox"'
-plant uiir "the window package" 'import "../"'
-plant holder "uiir" 'import "../uiir"'
-plant core "lua_sandbox" 'import lua "../lua_sandbox"'
-plant core "uilua" 'import "../uilua"'
-plant uilua "the core" 'import "../core"'
-plant uilua "the window package" 'import "../"'
-plant uilua "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
-plant uilua "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
-plant holder "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
+plant holder "a package outside src/" 'import w "../../window/bindings"'
 if [ $fails != 0 ]; then exit 1; fi
 echo "check-core-boundary-test: ok ($planted planted imports refused)"

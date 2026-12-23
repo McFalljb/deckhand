@@ -867,7 +867,7 @@ state_wire_dry_docks_paths_window_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.dry_docks[0].resources[0].source_path, SECRET + "/api")
 }
 
-// The control_plane section (the core's control plane, ui_supervisor.odin) goes to a window in
+// The control_plane section (the core's control plane, ui_control_plane.odin) goes to a window in
 // another process only: never on a hub's stream or a browser's, which get no path or account folder
 // of it (theirs are the supervisor's views), and not to a window in process (it reads the core's own).
 @(test)

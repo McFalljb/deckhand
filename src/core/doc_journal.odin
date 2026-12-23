@@ -28,7 +28,7 @@ package core
 // At start the journals are listed in State.docs_recoverable (doc_journal_scan): Restore when the
 // file on disk is still the journal's base; when it changed (diverged: checked again at restore,
 // on the disk and on the live document's base), restoring opens the document dirty with a
-// conflict, so saving needs an explicit Overwrite: the original is never written by recovery. A recovered mod override (a ui/ Lua file) opens dirty and is not loaded
+// conflict, so saving needs an explicit Overwrite: the original is never written by recovery. A recovered mod override (a ui/ script) opens dirty and is not loaded
 // until the user saves it.
 
 import "core:encoding/json"
@@ -61,7 +61,7 @@ Doc_Recoverable :: struct {
 	bytes:        i64, // the recovered text's size
 	diverged:     bool, // the file on disk is not the journal's base any more: Compare, never written
 	missing:      bool, // the file is gone
-	mod_override: bool, // a mod's ui/ Lua file: opens dirty, not loaded until saved
+	mod_override: bool, // a mod's ui/ script: opens dirty, not loaded until saved
 }
 
 @(private = "file")
@@ -133,10 +133,10 @@ doc_recovery_class :: proc(path: string, size: int, readonly: bool) -> Doc_Recov
 	return .Eligible
 }
 
-// A mod's UI override (a Lua file under a ui/ folder).
+// A mod's UI override (a JavaScript file under a ui/ folder).
 @(private = "file")
 journal_mod_override :: proc(path: string) -> bool {
-	return strings.has_suffix(path, ".lua") && strings.contains(path, "/ui/")
+	return strings.has_suffix(path, ".js") && strings.contains(path, "/ui/")
 }
 
 // ---- writing ----

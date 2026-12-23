@@ -44,45 +44,6 @@ Files_Reveal :: struct {
 Set_Files_Filter :: struct {
 	text: string `cmd:"opt"`,
 }
-// Only bundled typing is debounced. Scripts and explicit commands remain synchronous.
-Files_Filter_Timer :: struct {
-	text: string,
-	at: time.Tick,
-	submit_root, session: u64, // Enter is scoped to this checkout and session
-}
-
-files_filter_delay :: proc(timer: ^Files_Filter_Timer, text := "", submit_root := "") {
-	// A browser blur may repeat the last Change after Enter.
-	if text != "" && timer.submit_root != 0 && timer.text == text && submit_root == "" do return
-	delete(timer.text, runtime.heap_allocator())
-	timer^ = {text = strings.clone(text, runtime.heap_allocator()), at = time.tick_now()}
-	if submit_root != "" do timer.submit_root, timer.session = ui_view_hash(submit_root), state.current_session
-}
-
-files_filter_take :: proc(timer: ^Files_Filter_Timer) -> (Set_Files_Filter, bool) {
-	if timer.submit_root != 0 || timer.text == "" || time.tick_since(timer.at) < 100 * time.Millisecond do return {}, false
-	text := strings.clone(timer.text, context.temp_allocator)
-	files_filter_delay(timer)
-	return {text}, state.layout.left_tab == .Files
-}
-
-// Consume Enter once, only against a completed, current ranking. An edit,
-// a checkout switch, leaving IDE or detaching the host cancels the request.
-files_filter_first :: proc(timer: ^Files_Filter_Timer, root: string, web := false) -> string {
-	if timer.submit_root == 0 do return ""
-	if state.layout.left_tab != .Files || state.current_session != timer.session || ui_view_hash(root) != timer.submit_root {
-		files_filter_delay(timer)
-		return ""
-	}
-	q := web ? &viewer.files.filter : &files_ui.filter
-	if !q.done || q.root != root || q.query != timer.text || q.query != state.files.filter || q.revision != fs_model.files[root].revision do return ""
-	files_filter_delay(timer)
-	for row in files_rows(root, web) {
-		if row.kind != .File || row.more != 0 || row.error != "" || web && !row.web_safe do continue
-		return row.path
-	}
-	return ""
-}
 
 // Gitignored rows leave the tree (hide) or show again, dimmed (the default). Saved.
 Set_Files_Hide_Ignored :: struct {
@@ -428,7 +389,6 @@ files_listing_done :: proc() {
 	files_listing = nil
 	files_cache_gen += 1
 	window_state_changed()
-	ui_sup.sent_version = ~state.version
 }
 
 // True while root is being listed on a worker thread with no prior entries to show yet.
@@ -516,22 +476,6 @@ files_path_changed :: proc(path: string) {
 	}
 }
 
-// A watcher may miss a change while the tree is offscreen. Check only the
-// directories of the last expanded tree, never individual files or a new root.
-files_poll_dirs :: proc(root: string) -> bool {
-	if !files_ui.built || root == "" || root != files_ui.root || state.files.filter != "" do return false
-	changed := false
-	for path, d in files_cache {
-		if d.stale do continue
-		if _, stamp := path_stat(path); stamp != d.stamp {
-			d.stale, d.loading = true, false
-			files_cache_gen += 1
-			changed = true
-		}
-	}
-	return changed
-}
-
 // Drops every cached listing (Refresh).
 files_refresh :: proc() {
 	for k, d in files_cache {
@@ -617,9 +561,6 @@ files_ui: Files_View
 
 // The Files tab's tree.
 tree_view :: proc() -> ^Files_View {return viewport_live == 0 ? &files_ui : &viewer.files}
-
-// The rows of the Files tab's tree.
-tree_rows :: proc() -> []Files_Row {return files_rows(files_root(), web = viewport_live != 0)}
 
 // Moves the Files tab's selection to path (and scrolls it into view at the next layout).
 files_select :: proc(path: string) {files_select_in(tree_view(), path)}
@@ -1232,17 +1173,6 @@ files_visible :: proc(n: int, scroll, view_h, row_h: f32) -> (first, last: int, 
 	first = clamp(int(clamped / row_h), 0, n)
 	last = clamp(int((clamped + view_h) / row_h) + 1, first, n)
 	return
-}
-
-// The preview tabs with unsaved edits: the window keeps them (editor_keep_edited_previews:
-// editing makes a preview an ordinary tab, as a double-click does). Main thread, every frame: cheap.
-files_edited_previews :: proc() -> []u64 {
-	out := make([dynamic]u64, context.temp_allocator)
-	for s in state.open_sessions do for tab in s.tabs {
-		et, is := tab.kind.(Editor_Tab)
-		if dirty, _ := window_tab_dirty(tab.id); is && et.preview && dirty do append(&out, tab.id)
-	}
-	return out[:]
 }
 
 // Lists a folder again when next needed (an error row's Retry).

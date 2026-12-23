@@ -35,7 +35,11 @@ Theme_Id :: enum {
 	Graphite,
 	Warm,
 	Ghostty,
-	Study06, // the Lua window's default look (ui/deckhand/themes/study06.lua); last: grow-only wire names
+	Study06, // the default look (window/defaults/themes/study06.json)
+	// Deckhand 2.0's looks (docs/plans/gpui-frontend-rewrite.md, W2-A): until their own palettes
+	// land, each mirrors an existing one (theme_placeholders_fill). Last: grow-only wire names.
+	Standard,
+	Deckhand,
 }
 
 // Light or dark, independent of the look: `system` follows the OS

@@ -11,7 +11,7 @@ package core
 //
 // Behavioral & locking contracts:
 // - Zero discovery I/O on .Sessions, .Files, .Jobs, or Atlas: discovery runs ONLY when a view
-//   showing native discovery is open (ui_supervisor_wants_discovery()), on focus-project switch
+//   showing native discovery is open (ui_cp_wants_discovery()), on focus-project switch
 //   while such a view is open, on Rescan, and after adoption/remove/archive/prompt-create
 //   mutations that alter native files.
 // - No 2-second polling timer: publishing a new immutable snapshot calls
@@ -2255,7 +2255,7 @@ discovery_invalidate :: proc(retrigger := false, workspace := "", keep_warm := f
 // Returns nil when closed (zero watch_roots_check stat I/O on .Sessions).
 // Retains active watch coverage during an in-flight refresh while open so watches do not flap.
 discovery_watch_dirs :: proc(allocator := context.temp_allocator) -> []string {
-	if !ui_supervisor_wants_discovery() {
+	if !ui_cp_wants_discovery() {
 		discovery_note_closed()
 		return nil
 	}
@@ -2282,7 +2282,7 @@ discovery_watch_dirs :: proc(allocator := context.temp_allocator) -> []string {
 // FSE_ROOT_CHANGED) and watch-install reconciliation (FSE_WATCH_INSTALLED while open).
 discovery_note_fs_changed :: proc(paths: []string, flags: []u32 = nil) {
 	if len(paths) == 0 do return
-	wants := ui_supervisor_wants_discovery()
+	wants := ui_cp_wants_discovery()
 
 	sync.lock(&disc.mu)
 	have_state := disc.global != nil || len(disc.workspaces) > 0 || disc.running || disc.pending != nil
@@ -2327,7 +2327,7 @@ discovery_note_fs_changed :: proc(paths: []string, flags: []u32 = nil) {
 // Retriggers discovery on Rescan and native-file mutations; otherwise only invalidates
 // (and retriggers ONLY when a discovery view is currently open — never on .Sessions!).
 discovery_note_command :: proc(cmd: Command) {
-	wants := ui_supervisor_wants_discovery()
+	wants := ui_cp_wants_discovery()
 	#partial switch _ in cmd {
 	case Rescan, Rescan_Done,
 	     Instructions_Adopt,

@@ -266,11 +266,6 @@ copilot_missing :: proc(caller: Caller) -> (r: Result, missing: bool) {
 	return fail(COPILOT_MISSING), true
 }
 
-copilot_label :: proc(label: string) -> string {
-	if copilot_installed() do return label
-	return strings.concatenate({label, COPILOT_MISSING_NOTE}, context.temp_allocator)
-}
-
 // ---- text Deckhand types into Copilot's composer ----
 
 // Why text cannot go into Copilot's composer as a message ("" = it can): refuses control

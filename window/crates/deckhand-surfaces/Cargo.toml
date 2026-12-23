@@ -1,0 +1,25 @@
+[package]
+name = "deckhand-surfaces"
+description = "Zero-copy IOSurface frame rings shown through gpui::surface()."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-fast-apple.workspace = true
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "libc", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLTexture", "MTLResource", "MTLAllocation", "objc2-io-surface"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+image.workspace = true
+
+[build-dependencies]
+cc = "1"

@@ -60,7 +60,7 @@ uv_view_files :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: 
 		root := uv_files_root(s)
 		if uv_project_listable(root) do uv_explorer(b, root, cp.explorer_page)
 	}
-	uv_ide(b, s, cp, paths, scope.web && !scope.hub && s == &state)
+	uv_ide(b, s, scope, cp, paths, scope.web && !scope.hub && s == &state)
 	strings.write_byte(b, '}')
 }
 
@@ -427,7 +427,7 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State, preview := false) {
 }
 
 @(private = "file")
-uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, browser: bool) {
+uv_ide :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane, paths, browser: bool) {
 	strings.write_string(b, `,"outline_symbols":[`)
 	if paths || browser do for x, i in cp.outline {
 		if i > 0 do strings.write_byte(b, ',')
@@ -443,6 +443,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 			search = viewer.search.hits[:]
 		}
 	}
+	if scope.mod do search = nil // what the user searched for, never a mod's
 	for x, i in search {
 		if i > 0 do strings.write_byte(b, ',')
 		path := x.path
@@ -519,6 +520,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 		view = nil
 		if r != nil && viewer.changes.root == r.root && viewer.changes.tab_id == selected do view = &viewer.changes
 	}
+	if scope.mod do view = nil // nor the change they selected and its diff
 	show := r != nil && (paths || browser && selected != 0)
 	if show {
 		if paths do uv_s(b, `,"root":`, r.root)
@@ -544,9 +546,10 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 			uv_b(b, `,"selected":`, true)
 			uv_b(b, `,"diff_loading":`, view.diff_loading)
 			uv_b(b, `,"showing_staged":`, changes_view_showing_staged(view, &f))
-			if browser && !view.diff_loading && view.diff_gen != 0 && !f.binary {
+			// the viewer's own diff: a browser's, or the window's view stream's
+			if view == &viewer.changes && !view.diff_loading && view.diff_gen != 0 && !f.binary {
 				uv_u(b, `,"diff_gen":`, view.diff_gen)
-				uv_s(b, `,"diff":`, view.diff)
+				uv_s(b, `,"diff":`, view.diff) // at most VIEW_DIFF_MAX (web_diff_done)
 				uv_s(b, `,"diff_notice":`, view.notice)
 			}
 		}

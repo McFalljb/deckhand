@@ -9,9 +9,11 @@ waitstate 10000 update.available true
 assert_state update.current 0.1.1
 assert_state update.latest 0.1.2
 wait 300
-clicknode deckhand.update_bar/update/download
+clicknode update_download
 waitstate 30000 update.phase failed
 assert_state update.message its signature is not valid
+eventually
+assert_drawn its signature is not valid
 shot update/bad-signature
 assert_state update.can_install true
 # Restart to update has nothing to install

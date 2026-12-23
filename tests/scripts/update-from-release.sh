@@ -10,7 +10,8 @@
 #      (deckhand-core-serve) built side by side, as its Deckhand.app holds them (holder_bin_find,
 #      core_serve_bin_find): the window starts that core, and the core runs the update (the window
 #      shows it), so the core is the binary built with the test define. 0.2.0 and later only: 0.1.6
-#      and older were one process (no src/coremain) and are not supported any more;
+#      and older were one process (no src/coremain) and are not supported any more. The window is
+#      the tag's own: Odin (src/main.odin) or Rust (window/, whose panels and themes come along);
 #   2. a release JSON and download folder (file://) offering VERSION with the new zip itself, its
 #      .sha256, and a .sig over the zip and its bundle's CDHash signed with that tag's THROWAWAY
 #      test key (the real .sig is checked by release.sh with build/update-sign verify: the same
@@ -67,12 +68,17 @@ PREV_COMMIT=$(git rev-parse -q --verify "refs/tags/$PREV^{commit}") || { echo "u
 PREV_V=${PREV#v}
 [ "$PREV_V" != "$VERSION" ] || { echo "update-from-release: $VERSION is already the current release" >&2; exit 1; }
 git cat-file -e "$PREV_COMMIT:src/coremain" 2>/dev/null || { echo "update-from-release: $PREV has no separate core (0.1.6 and older): not supported" >&2; exit 1; }
+# which window the tag ships, so how to build it (prev_build_in); a tree with both shipped Odin's
+if git cat-file -e "$PREV_COMMIT:src/main.odin" 2>/dev/null; then PREV_WINDOW=odin
+elif git cat-file -e "$PREV_COMMIT:window/Cargo.toml" 2>/dev/null; then PREV_WINDOW=rust
+else echo "update-from-release: $PREV has neither src/main.odin nor window/Cargo.toml: no window this knows to build" >&2; exit 1; fi
 
 # --- the cache key: the toolchain and this script (its build recipes) -------------------------
 ODIN_V=$(odin version)
 FP=$({ printf '%s\n' "$ODIN_V"; odin root; clang --version; xcrun --sdk macosx --show-sdk-build-version; uname -sm; cat "$0"; } | shasum -a 256 | cut -c1-16)
 PREV_CACHE="$HOME/Library/Caches/deckhand/update-from-release/$PREV-${ODIN_V##* }-$FP"
 PREV_FILES="deckhand deckhand-core deckhand-core-serve update-sign test.key"
+[ $PREV_WINDOW = odin ] || PREV_FILES="$PREV_FILES window-defaults.tar"
 
 # DIR FILE...: DIR holds each FILE with the exact sha256 listing recorded in DIR/SHA256SUMS
 # (fresh shasum compared byte-for-byte via trailing sentinel so extra/missing newlines fail too,
@@ -123,15 +129,26 @@ prev_build() (
   rm -rf "$PREV_CACHE"
   mv "$_new" "$PREV_CACHE"
 )
-# in the tag's worktree: its native libraries, then its window, holder and core with
+# in the tag's worktree: its window, holder and core, the core (an Odin window too) with
 # DECKHAND_UPDATE_TEST=true (as its tests/scripts/update.sh builds them), its signer and test key.
-# The quick way: its submodules, the vendor scripts its build.sh runs (scripts/build-*.sh: the
-# vendor cache), its build.sh's own native-library rules, then the four compiles at once (test
-# binaries, one LLVM module per file). Anything failing there: the full way, as before (its
-# DECKHAND_NO_CEF=1 ./build.sh debug, then each compile in turn).
+# A Rust window: its DECKHAND_NO_CEF=1 ./build.sh debug (cargo, the native libraries), then the
+# test compiles. An Odin one, the quick way: its submodules, the vendor scripts its build.sh runs
+# (scripts/build-*.sh: the vendor cache), its build.sh's own native-library rules, then the four
+# compiles at once (test binaries, one LLVM module per file). Anything failing there: the full way,
+# as before (its DECKHAND_NO_CEF=1 ./build.sh debug, then each compile in turn).
 prev_build_in() { # OUT SCRATCH
   export MACOSX_DEPLOYMENT_TARGET=14.0
-  if ! prev_build_quick "$1" "$2"; then
+  _id=dev.pi-desk.app
+  if [ $PREV_WINDOW = rust ]; then
+    _id=dev.deckhand.app
+    # the window finds its panels in its bundle, else in its source tree, which goes: kept beside it
+    DECKHAND_NO_CEF=1 DECKHAND_SIGN_IDENTITY=- ./build.sh debug &&
+      cp build/deckhand "$1/deckhand" &&
+      tar -cf "$1/window-defaults.tar" window/defaults &&
+      odin build src/holder -out:"$1/deckhand-core" -minimum-os-version:14.0 &&
+      odin build src/coremain -out:"$1/deckhand-core-serve" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 &&
+      odin build tools/update-sign -out:"$1/update-sign" || return 1
+  elif ! prev_build_quick "$1" "$2"; then
     echo "update-from-release: the quick build failed (above): the full one"
     DECKHAND_NO_CEF=1 DECKHAND_SIGN_IDENTITY=- ./build.sh debug &&
       odin build src -out:"$1/deckhand" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 &&
@@ -143,7 +160,7 @@ prev_build_in() { # OUT SCRATCH
   # the identifiers the window and the core check in each other (trust.WINDOW_IDS, the core's)
   codesign -f -s - -i dev.deckhand.core "$1/deckhand-core" &&
     codesign -f -s - -i dev.deckhand.core "$1/deckhand-core-serve" &&
-    codesign -f -s - -i dev.pi-desk.app "$1/deckhand" &&
+    codesign -f -s - -i "$_id" "$1/deckhand" &&
     cp tests/update/test-key.txt "$1/test.key" && chmod 600 "$1/test.key"
 }
 # the core's Obj-C shim (its build.sh's build_core makes it; fake-app does not)
@@ -203,6 +220,8 @@ echo "update-from-release: $PREV's updater installs $VERSION ($ZIP)"
 mkdir -p "$B" "$W/keys"
 chmod 700 "$W/keys"
 for f in deckhand deckhand-core deckhand-core-serve; do cp -c "$PREV_CACHE/$f" "$B/$f"; done
+# a Rust window's panels and themes, where its bundle has them (window/src/host.rs, defaults_dir)
+if [ $PREV_WINDOW = rust ]; then mkdir "$W/Resources" && tar -xf "$PREV_CACHE/window-defaults.tar" -C "$W/Resources"; fi
 cp -c "$PREV_CACHE/update-sign" "$W/update-sign"
 cp "$PREV_CACHE/test.key" "$W/keys/test.key"
 chmod 600 "$W/keys/test.key"
@@ -268,7 +287,7 @@ codesign --verify --deep --strict "$I" || { echo "update-from-release: the insta
 [ -d "$I/Contents/Frameworks/Chromium Embedded Framework.framework" ] || { echo "update-from-release: no CEF in the installed bundle"; fail=1; }
 CORE="$I/Contents/Helpers/Deckhand Core.app"
 [ -x "$CORE/Contents/MacOS/deckhand-core" ] || { echo "update-from-release: no session holder (Deckhand Core.app) in the installed bundle"; fail=1; }
-scripts/check-release-build.sh "$I/Contents/MacOS/Deckhand" "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand" || fail=1
+scripts/check-release-build.sh --window "$I/Contents/MacOS/Deckhand" "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand" || fail=1
 # the flip (5. above)
 id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$I/Contents/Info.plist" 2>/dev/null || true)
 [ "$id" = dev.deckhand.app ] || { echo "update-from-release: the installed bundle id is '$id', not dev.deckhand.app"; fail=1; }
@@ -282,7 +301,7 @@ fi
 scripts/build-web.sh >/dev/null
 scripts/build-zstd.sh >/dev/null
 scripts/build-sqlite.sh >/dev/null
-scripts/build-lua.sh >/dev/null
+scripts/build-quickjs.sh >/dev/null
 scripts/build-tree-sitter.sh >/dev/null
 if [ ! -f "$ROOT/build/dh_coremain.a" ] || [ "$ROOT/src/coremain/core_macos.m" -nt "$ROOT/build/dh_coremain.a" ]; then
   clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 "$ROOT/src/coremain/core_macos.m" -o "$W/dh_coremain.o"

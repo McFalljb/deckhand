@@ -1875,34 +1875,3 @@ holder_supervise_me :: proc() {
 	if !core_separate do return
 	if exe := executable_path(); exe != "" do holder_send(.Supervise, 0, hw.Supervise{op = "core", path = exe})
 }
-
-// The window's question to the holder while its core never comes up (P6): op "status" or
-// "use_previous". Any holder socket of ours in run whose code is the holder's; ok false: none answered.
-holder_supervise_ask :: proc(run, op: string) -> (st: hw.Supervise_Status, ok: bool) {
-	for path in holder_socks(run) {
-		fd, cok := sock_connect(path)
-		if !cok do continue
-		defer sock_close(fd)
-		peer, tok := trust.peer_read_token(fd)
-		if trust.peer_allowed(.Adhoc, trust.own_uid(), peer) != .Allow || holder_peer_code_ok(tok) != "" do continue
-		out := make([dynamic]u8, context.temp_allocator)
-		hw.encode(&out, .Supervise, 0, hw.Supervise{op = op})
-		if !sock_write_all(fd, out[:]) do continue
-		rx: hw.Stream
-		defer hw.stream_destroy(&rx)
-		buf: [4096]u8
-		deadline := time.tick_add(time.tick_now(), 2 * time.Second)
-		for {
-			if f, err := hw.stream_next(&rx); err == .None {
-				if f.kind == u8(hw.Kind.Supervise_Status) && hw.decode(f, .Supervise_Status, &st, context.temp_allocator) == .None do return st, true
-				break
-			}
-			left := time.tick_diff(time.tick_now(), deadline)
-			if left <= 0 || !sock_wait_readable(fd, max(int(time.duration_milliseconds(left)), 1)) do break
-			n := sock_read(fd, buf[:])
-			if n <= 0 || trust.peer_still(peer, trust.peer_read(fd)) != .Allow do break
-			hw.stream_feed(&rx, buf[:n])
-		}
-	}
-	return {}, false
-}

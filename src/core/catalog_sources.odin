@@ -14,10 +14,10 @@ import "core:sys/posix"
 
 // The definitions Deckhand finds rather than the catalog holds (temp), one source per kind the
 // shared skills do not cover: the bundled Crew subagent roles, Deckhand's optional pi extensions
-// (their on/off is Settings' switch: the definition's default), installed Lua mods, the default
+// (their on/off is Settings' switch: the definition's default), installed mods, the default
 // Claude Code account's user MCP servers (Claude manages them: informational) and the shared
 // AGENTS.md, plus native pi and Claude prompt files.
-// The ids are a contract with the Tool Library (ui/deckhand/components/tools.lua): no catalog
+// The ids are a contract with the Tool Library: no catalog
 // default toggle for "mcp:claude:<name>" (Claude Code manages it), and "extension:<name>" is
 // switched with set_pi_extension{name} (its real on/off), never a catalog global.
 catalog_native_defs :: proc(only_workspace := "", global_only := false, use_discovery_cache := false, only_prompt_harness := "") -> []Tool_Def {

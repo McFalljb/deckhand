@@ -78,15 +78,10 @@ ui_command {"type":"machine_add","name":"m2","target":"","via":"$W/via.sh"}
 waitstate 60000 machines.0.job done
 waitstate 30000 machines.0.status online
 waitstate 120000 machines.0.update button
-key comma cmd
-clicknode rail/section:machines
+clicknode "Machines*"
 eventually
-assert_node machine:1/head/update Update
-assert_drawn Update
-hovernode machine:1/head/update
-eventually
-assert_tip Install this Mac's version there; its sessions keep running
-clicknode machine:1/head/update
+assert_node machines-act-1 Update
+clicknode machines-act-1
 waitstate 120000 machines.0.job done
 waitstate 30000 machines.0.status online
 quit_window

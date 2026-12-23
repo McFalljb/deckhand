@@ -1,31 +1,16 @@
 # Install agy… refused (agy_install.odin; tests/scripts/harness-setup.sh, run 5): the same fixture
 # release, but no stand-in for the signature: the real codesign refuses the fixture (it is not
-# Google's), nothing is put at the fake ~/.local/bin/agy, the reason shows on the row and in a toast,
-# and Install agy… is offered again.
-wait 1500
+# Google's), nothing is put at the fake ~/.local/bin/agy, a toast says why, and Install agy… is
+# offered again. From the Set up Deckhand sheet.
+eventually 15000
 assert_state focus.id setup
-key escape
-eventually
-assert_state focus.kind terminal
-key comma cmd
-eventually
-assert_state focus.id settings
-assert_focused nav/header/search
-type antigravity checklist
-eventually
-clicknode jump:agy_status
-eventually
-assert_node control:agy_status/state Not installed
-assert_node control:agy_status/install Install agy…
-clicknode control:agy_status/install
+clicknode setup-install-agy
 eventually
 assert_state pending_confirmations.# 1
-clickid confirm_yes
+clicknode protected-choice-1
 eventually 30000
-assert_toast agy was not installed: agy is not signed with Google's Developer ID (EQHXZ8M8AV): nothing was installed
-wait 500
+assert_drawn agy was not installed: agy is not signed with Google's Developer ID (EQHXZ8M8AV): nothing was installed
 shot harness-setup/agy-refused-dark
-eventually
-assert_node item:agy/detail Failed: agy is not signed with Google's Developer ID (EQHXZ8M8AV): nothing was installed
-assert_node control:agy_status/install Install agy…
+assert_state pending_confirmations.# 0
+assert_node setup-install-agy Install agy…
 quit

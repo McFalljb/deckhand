@@ -433,12 +433,6 @@ agy_missing :: proc(caller: Caller) -> (r: Result, missing: bool) {
 	return fail(AGY_MISSING), true
 }
 
-// A menu or palette label, with the note while agy is not installed (temp).
-agy_label :: proc(label: string) -> string {
-	if agy_installed() do return label
-	return strings.concatenate({label, AGY_MISSING_NOTE}, context.temp_allocator)
-}
-
 // ---- status ----
 
 // How long agy's start-up `blocked:kind=auth` waits before it shows (agy_status_hold); a variable

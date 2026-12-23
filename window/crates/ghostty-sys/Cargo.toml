@@ -1,0 +1,10 @@
+[package]
+name = "ghostty-sys"
+description = "Bindings to vendor/libghostty-vt: the raw C ABI (raw) and an owning, leak-free Rust layer over it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -47,21 +47,21 @@ mod_metrics_startup_over_cap_preserves_approval :: proc(t: ^testing.T) {
 	for i in 0 ..< MOD_MAX_ACTIVE_AGENT_MODS {
 		id := fmt.tprintf("cap_m_%03d", i)
 		toml := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", id)
-		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, worker_js = "1"}, {kind = .Control}).ok)
 	}
 	// Under Balanced, a 129th active agent mod is refused by the cap.
 	extra_id := fmt.tprintf("cap_m_%03d", MOD_MAX_ACTIVE_AGENT_MODS)
 	extra_toml := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", extra_id)
-	r_over := run_command(Mod_Propose{id = extra_id, manifest_toml = extra_toml, init_lua = "return 1"}, {kind = .Control})
+	r_over := run_command(Mod_Propose{id = extra_id, manifest_toml = extra_toml, worker_js = "1"}, {kind = .Control})
 	testing.expect(t, !r_over.ok && strings.contains(r_over.error, "128"), r_over.error)
 
 	// Manually write a 129th approved mod on disk and add its approved_hash to mod-state.json.
-	extra_lua := "return 1"
+	extra_js := "1"
 	extra_dir := fmt.tprintf("%s/mods/%s", dir2, extra_id)
-	_ = os.make_directory_all(extra_dir, {.Read_User, .Write_User, .Execute_User})
+	_ = os.make_directory_all(fmt.tprintf("%s/worker", extra_dir), {.Read_User, .Write_User, .Execute_User})
 	_ = os.write_entire_file(fmt.tprintf("%s/mod.toml", extra_dir), transmute([]u8)extra_toml)
-	_ = os.write_entire_file(fmt.tprintf("%s/init.lua", extra_dir), transmute([]u8)extra_lua)
-	extra_hash := mod_snapshot_hash(extra_toml, extra_lua, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/worker/main.js", extra_dir), transmute([]u8)extra_js)
+	extra_hash := mod_snapshot_hash(extra_toml, extra_js)
 
 	sp := mod_state_path(context.temp_allocator)
 	raw_st, rerr := os.read_entire_file(sp, context.temp_allocator)
@@ -86,7 +86,7 @@ mod_metrics_startup_over_cap_preserves_approval :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, {kind = .UI}).ok)
 	free_id := fmt.tprintf("cap_m_%03d", MOD_MAX_ACTIVE_AGENT_MODS + 1)
 	free_toml := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", free_id)
-	r_free := run_command(Mod_Propose{id = free_id, manifest_toml = free_toml, init_lua = "return 1"}, {kind = .Control})
+	r_free := run_command(Mod_Propose{id = free_id, manifest_toml = free_toml, worker_js = "1"}, {kind = .Control})
 	testing.expectf(t, r_free.ok, "Free lifts active agent mod cap: %s", r_free.error)
 	testing.expect_value(t, mod_active_agent_count(), MOD_MAX_ACTIVE_AGENT_MODS + 1)
 	testing.expect_value(t, mod_host_state_check(), "")
@@ -128,7 +128,7 @@ mod_metrics_leave_free_reconciles_over_cap :: proc(t: ^testing.T) {
 		for i in 0 ..< 4 {
 			id := fmt.tprintf("lf_%d_%02d", idx, i)
 			toml := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", id)
-			r := run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, {kind = .Control})
+			r := run_command(Mod_Propose{id = id, manifest_toml = toml, worker_js = "1"}, {kind = .Control})
 			testing.expectf(t, r.ok, "%s propose %s: %s", tc.name, id, r.error)
 		}
 		testing.expect_value(t, mod_active_agent_count(), 4)

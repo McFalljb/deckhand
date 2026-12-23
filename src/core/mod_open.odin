@@ -1,13 +1,13 @@
 package core
 
-// The Mods page's cards (docs/plans/mods-and-services.md §3, ui/deckhand/components/mods.lua):
+// The Mods page's cards (docs/plans/mods-and-services.md §3):
 // mod.toml's `icon` and `open`, checked when the manifest is parsed (mod_manifest_parse) and so
 // inside the hash the user approves; which mod's details are open (set_page_detail: view state,
 // State.page_detail); and a card's click (mod_open). The click is the user's and the effect the
 // mod's: the target is read from the version the user approved, never from the request or from a
 // pending or drifted version, and a mod can never click itself (mod_open is the user's and in
 // MOD_DENIED_COMMANDS). A browser tab a card opened carries "Opened by mod <name>" for its whole
-// life (Browser_Tab.opened_by_mod), drawn by Deckhand, never by a Lua file.
+// life (Browser_Tab.opened_by_mod), drawn by Deckhand, never by a mod's file.
 
 import "core:fmt"
 import "core:strings"

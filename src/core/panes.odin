@@ -129,7 +129,7 @@ Pane :: struct {
 	active: u64, // the tab it shows (always one of its tabs)
 	rect:   [4]f32, // its content's last laid-out rect, pid(p, "pane_body") (framebuffer px: x, y, w, h; not the inner "terminal" element a Changes tab's list narrows); {} = not laid out
 	frame:  [4]f32, // the whole pane's: its strip, its tab's bars and the content (pointer routing)
-	slot:   int, // its place among the session's leaves, left to right, top to bottom (Clay ids, scripts)
+	slot:   int, // its place among the session's leaves, left to right, top to bottom (pane ids, scripts)
 }
 
 // Right: children side by side (a vertical divider); Down: stacked.
@@ -280,12 +280,6 @@ pane_shown :: proc(p: ^Pane) -> ^Tab {return pane_tab(cur(), p)}
 pane_term :: proc(p: ^Pane) -> ^Term {
 	if t := pane_shown(p); t != nil do return term_of(t.id)
 	return nil
-}
-pane_changes :: proc(p: ^Pane) -> ^Changes_View {
-	t := pane_shown(p)
-	if t == nil do return nil
-	if _, is := t.kind.(Changes_Tab); !is do return nil
-	return changes_view(t.id)
 }
 
 // The ids in strip order (p nil or implicit: every tab of the visible set). Temp-allocated.
@@ -895,13 +889,6 @@ pane_split_share :: proc(s: ^Pane_Tree, n: int, ratio, total, scale: f32) -> f32
 	return la / total
 }
 
-// Pane p has the keyboard: its session's focused pane (or the implicit one). A field in another
-// pane's bars shows as static text; a click there focuses that pane first (ui_panes.odin).
-pane_keys :: proc(p: ^Pane) -> bool {
-	fp := focused_pane()
-	return p != nil && fp != nil && p.id == fp.id
-}
-
 // The terminals the current session's panes show (drawn this frame). Temp-allocated.
 terms_on_screen :: proc() -> []^Term {
 	out := make([dynamic]^Term, context.temp_allocator)
@@ -1001,4 +988,3 @@ tree_shape_check :: proc(s: ^Pane_Tree) -> string {
 	return ""
 }
 }
-

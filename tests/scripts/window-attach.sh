@@ -45,10 +45,15 @@ wait_for() { # FILE TEXT SECONDS
   for _ in $(seq $(($3 * 10))); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
   echo "no \"$2\" in $1 within $3 s"; tail -20 "$1" 2>/dev/null; exit 1
 }
+attached() { sed -n 's/^deckhand: connected core_version=.* peer_pid=//p' "$W/run2.log" | sort -u | wc -l; } # to how many cores so far
+wait_attached() { # N: run 2's window reaches its Nth core
+  for _ in $(seq 200); do [ "$(attached)" -ge "$1" ] && return 0; sleep 0.1; done
+  echo "no reconnect after the core was stopped ($(attached) cores, want $1)"; tail -20 "$W/run2.log"; exit 1
+}
 failed() { grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command|core refused" "$W/run$1.log"; }
 
 start 1
-wait_for "$W/run1.log" "core: attached to pid" 20
+wait_for "$W/run1.log" "deckhand: connected core_version=.* peer_pid=[1-9]" 20
 CORE=$(cores)
 wait_for "$ROOT/build/window-attach-1.txt" "turn-tick" 20
 ! failed 1 || { echo "run 1 failed"; tail -20 "$W/run1.log"; exit 1; }
@@ -57,15 +62,14 @@ sleep 1
 [ "$(cores)" = "$CORE" ] || { echo "the core did not run on after the window was killed ($CORE -> $(cores))"; exit 1; }
 
 start 2
-wait_for "$W/run2.log" "core: attached to pid $CORE" 20
+wait_for "$W/run2.log" "deckhand: connected core_version=.* peer_pid=$CORE\$" 20
 wait_for "$ROOT/build/window-attach-2.txt" "turn-tick" 20
 kill -9 "$CORE"
-wait_for "$W/run2.log" "core: reattached to pid" 20
+wait_attached 2
 wait_for "$ROOT/build/window-attach-3.txt" "turn-tick" 30
 MID=$(cores)
 kill -TERM "$MID" # a plain stop: its handover and save hold core.lock while the window dials
-for _ in $(seq 200); do [ "$(grep -c "core: reattached to pid" "$W/run2.log")" -ge 2 ] && break; sleep 0.1; done
-[ "$(grep -c "core: reattached to pid" "$W/run2.log")" -ge 2 ] || { echo "no reconnect after the core's SIGTERM"; tail -20 "$W/run2.log"; exit 1; }
+wait_attached 3
 wait "$APP" || true; APP=
 if failed 2 || ! grep -q "done:" "$W/run2.log"; then echo "run 2 failed (log: $W/run2.log)"; tail -20 "$W/run2.log"; exit 1; fi
 NEW=$(cores)

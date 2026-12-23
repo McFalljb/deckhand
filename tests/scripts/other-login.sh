@@ -50,7 +50,7 @@ failed() { grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command|core refus
 gone() { ! kill -0 "$1" 2>/dev/null; }
 
 start 1 111
-wait_for "$W/run1.log" "core: attached to pid" 20
+wait_for "$W/run1.log" "deckhand: connected core_version=.* peer_pid=[1-9]" 20
 CORE=$(cores)
 wait_for "$ROOT/build/other-login-1.txt" "turn-tick" 20
 HOLDER=$(holders)
@@ -62,7 +62,7 @@ sleep 1
 
 start 2 222
 wait_for "$W/run2.log" "core: replacing pid $CORE from another login" 20
-wait_for "$W/run2.log" "core: attached to pid" 40
+wait_for "$W/run2.log" "deckhand: connected core_version=.* peer_pid=[1-9]" 40
 wait_for "$W/run2.log" "toast:.*Replaced Deckhand's core from an earlier login" 20
 wait_for "$RUN/core.log" "holder: replaced one from another login (pid $HOLDER" 20
 wait_for "$W/run2.log" "toast:.*session holder was from an earlier login" 20

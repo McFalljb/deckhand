@@ -6,11 +6,11 @@ package core
 // left, and later refuses it.
 //
 // frame_io_scope marks this thread while the frame path runs (ui_window_view, the window's call;
-// ui_supervisor_cp, the core tick's). Every filesystem call those gathers can reach passes its
+// ui_cp_now, the core tick's). Every filesystem call those gathers can reach passes its
 // path through fio (fio_c for a C string), which returns it unchanged. In a scope it counts the
 // call by its site (#caller_location) and logs a new site once per thread.
 //
-// Inside a strict frame_io_scope (strict = true: ui_window_view, ui_supervisor_cp, and the
+// Inside a strict frame_io_scope (strict = true: ui_window_view, ui_cp_now, and the
 // window bridge's files_only path when frame_io_strict or fsnap_on is enabled) every counted disk
 // call is a failure: a unit test fails (an error logged), a scene fails (autotest:
 // frame_io_failures). Nothing is allowed — independent of whether fsnap_reading is active. The

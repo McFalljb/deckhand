@@ -1,4 +1,4 @@
-# Links in a terminal tab (term_links.odin): ⌘ held underlines the link under
+# Links in a terminal tab (window/crates/deckhand-terminal): ⌘ held underlines the link under
 # the pointer and shows its target; ⌘-click opens it in the default browser
 # (mailto: the mail app), ⇧⌘-click in a browser tab of the session, in front;
 # right-click: Open link, Open in browser tab, Copy link. An OSC 8
@@ -18,32 +18,40 @@ assert_link -
 mousecell hover 4 0 cmd
 assert_link https://example.com/osc8
 wait 100
+eventually
 assert_drawn https://example.com/osc8
 shot term-links/hover
 mousecell hover 4 0
 assert_link -
+eventually
 assert_not_drawn https://example.com/osc8
 # ⌘-click: the default browser
 mousecell click 4 0 cmd
+eventually
 assert_opened https://example.com/osc8
 # a URL in text: the bracket and the period are not part of it
 mousecell hover 10 1 cmd
 assert_link https://example.com/plain?q=1
 mousecell click 10 1 cmd
+eventually
 assert_opened https://example.com/plain?q=1
 # mailto: the mail app
 mousecell click 8 3 cmd
+eventually
 assert_opened mailto:a@example.invalid
 # a URL soft-wrapped onto the next row, clicked on its second row
 mousecell click 3 5 cmd
+eventually
 assert_opened https://example.com/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 # javascript: from OSC 8 is never a link (nothing opens)
 mousecell hover 2 2 cmd
 assert_link -
 mousecell click 2 2 cmd
+eventually
 assert_opened https://example.com/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 # a plain click on a link selects, nothing opens
 mousecell click 4 0
+eventually
 assert_opened https://example.com/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
 # right-click on a link: its menu (the URL, Open link, Open in browser tab, Copy link);
 # Open link: the default browser
@@ -54,27 +62,38 @@ assert_drawn Open in browser tab
 assert_drawn Copy link
 assert_not_drawn Open in default browser
 shot term-links/menu
-clickid menurow 2
+clicknode "Open link"
+eventually
 assert_opened https://example.com/osc8
-# ⌘ let go while a field has the keyboard: the link is no longer underlined
-ui_command {"type":"set_focus","widget":"sidebar_filter"}
+# the keyboard is in a field (⌘F's): ⌘ held with the pointer at rest shows the link all the same, and ⌘ let
+# go hides it
+mousecell hover 4 0
+key f cmd
+hovernode term-find-case
 mousecell hover 4 0 cmd
+eventually
 assert_link https://example.com/osc8
 key lcmd
 assert_link -
+eventually
 assert_not_drawn https://example.com/osc8
-ui_command {"type":"set_focus","widget":""}
+key escape
 # ⌘ held over a link while a sheet covers the terminal: no tip, no link
 mousecell hover 4 0 cmd
 assert_link https://example.com/osc8
 ui_command {"type":"set_focus","widget":"shortcuts"}
-wait 200
+eventually
+assert_drawn Keyboard shortcuts
+mousecell hover 4 0 cmd
 assert_link -
+eventually
 assert_not_drawn https://example.com/osc8
-ui_command {"type":"set_focus","widget":""}
+key escape
+eventually
+assert_not_drawn Keyboard shortcuts
 mousecell hover 4 0
-# a program that tracks the mouse: ⌃-click on a link is the right-click menu,
-# ⌃-click elsewhere and ⌃⌘-click on a link go to the program (cat -v shows them)
+# a program that tracks the mouse: ⌃-click on a link is the right-click menu, ⌃-click elsewhere and
+# ⌃⌘-click on a link go to the program, as the right clicks GPUI makes of them (cat -v shows them)
 command {"type":"send_text","tab_id":$tab,"text":"clear; printf '\\033[?1000h\\033[?1006h'; cat ~/links.txt; echo TRACK''-ON; stty raw -echo; cat -v\n"}
 waitfor TRACK-ON 5000
 wait 300
@@ -85,10 +104,12 @@ key escape
 wait 200
 mousecell click 20 2 ctrl
 mousecell click 4 0 cmd ctrl
-waitfor ^[[<16;5;1M 3000
-assert_screen ^[[<16;21;3M
+waitfor ^[[<2;5;1M 3000
+assert_screen ^[[<2;21;3M
+eventually
 assert_opened https://example.com/osc8
-# ⇧⌘-click an http link: a browser tab of this session, in front
+# ⇧⌘-click an http link: a browser tab of this session, in front (term-links.sh: a build without a
+# browser opens the default one)
 mousecell click 10 1 cmd shift
 eventually
 assert_state open_sessions.0.tabs.2.kind browser

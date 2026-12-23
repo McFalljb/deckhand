@@ -262,8 +262,8 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_setting_value(b, s, &r, cp, paths)
 		strings.write_byte(b, '}')
 	}
-	// the looks: the Lua package's (ui/deckhand/themes) and the compiled ones they mirror
-	LOOKS :: [?][3]string{{"study06", "Study 06", "look_study06"}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}}
+	// the looks: window/defaults/themes/*.json
+	LOOKS :: [?][3]string{{"study06", "Study 06", "look_study06"}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}, {"standard", "Standard", "look_standard"}, {"deckhand", "Deckhand Signature", "look_deckhand"}}
 	strings.write_string(b, `],"looks":[`)
 	for l, i in LOOKS {
 		if i > 0 do strings.write_byte(b, ',')
@@ -295,10 +295,13 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_s(b, `{"id":`, h.id)
 		uv_s(b, `,"name":`, h.name)
 		uv_b(b, `,"installed":`, h.installed)
+		uv_b(b, `,"pending":`, h.pending)
 		uv_s(b, `,"state":`, h.state)
 		uv_s(b, `,"version":`, h.version)
 		uv_b(b, `,"signed_out":`, h.signed_out)
 		uv_b(b, `,"update_available":`, h.state == "too_old")
+		if paths && h.update_command != "" do uv_s(b, `,"update_command":`, h.update_command) // (it names a file of this Mac's)
+		if paths && h.update_note != "" do uv_s(b, `,"update_note":`, h.update_note)
 		uv_u(b, `,"flag_count":`, u64(h.flag_count))
 		uv_s(b, `,"instruction_mode":`, h.instruction_mode)
 		if cp.catalog_error == "" {

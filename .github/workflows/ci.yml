@@ -11,6 +11,8 @@ on:
     paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md"]
   pull_request:
   workflow_dispatch:
+  schedule: # nightly on main: the window on Linux and Windows too
+    - cron: "43 6 * * *"
 
 permissions:
   contents: read
@@ -21,7 +23,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # the nightly run on its own: it and a push to main never stop each other
+  group: ci-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: true
 
 env:
@@ -31,6 +34,8 @@ env:
   ODIN_SHA256: 3e6cbc1f247d8d14fe02c3151272d0a5b8d6d77acb7219f5b62914e4d95d97f7
   # and of odin-linux-amd64-dev-2026-09.tar.gz (the linux job)
   ODIN_SHA256_LINUX: 167c3e1d7056419dad2e04bb3bd98715b7ff286d4c125f3c5a5ee337c6254283
+  # window/defaults' tests (devbox.json's bun)
+  BUN_VERSION: 1.4.2
   HOMEBREW_NO_AUTO_UPDATE: "1"
 
 jobs:
@@ -39,6 +44,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       native: ${{ steps.changed.outputs.native }}
+      window: ${{ steps.changed.outputs.window }}
       web: ${{ steps.changed.outputs.web }}
       pi: ${{ steps.changed.outputs.pi }}
       cef: ${{ steps.changed.outputs.cef }}
@@ -104,6 +110,75 @@ jobs:
       - name: Tests stop only the processes they started (no unscoped pkill or killall)
         run: python3 -I scripts/check-scoped-kills.py && sh tests/check-scoped-kills-test.sh
 
+  # The bundled panels (window/defaults: their tests, types and design-system lint) and the text checks
+  # over the window's sources: every action, menu item, key and command documented; none lost. Quick,
+  # no Rust build.
+  window-defaults:
+    needs: paths
+    if: needs.paths.outputs.window == 'true' || needs.paths.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: "22.18" }
+      - name: Bun
+        run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
+      - name: Panels, themes, keys and layout (bun test, tsc)
+        run: cd window/defaults && bun test && bun run typecheck
+      - name: Panels are built from the design system
+        run: node scripts/check-ui-kit.mjs --self-test && node scripts/check-ui-kit.mjs
+      - name: Native screens are built from the design system
+        run: node scripts/check-native-kit.mjs --self-test && node scripts/check-native-kit.mjs
+      - name: Every action, menu item, key and command is documented
+        run: python3 -I scripts/check-docs-coverage.py
+      - name: No action a screen had is lost
+        run: python3 -I scripts/check-ui-parity.py && sh tests/check-ui-parity-test.sh
+      - name: The core's terminal colours are the themes'
+        run: python3 -I tools/theme-sync.py --check
+      - name: Every environment read names a known variable
+        run: python3 -I scripts/check-env-reads.py && sh tests/check-env-reads-test.sh
+
+  # The window (window/, Rust and GPUI). macOS is what ships (scenes build makes the signed app bundle).
+  # Linux and Windows only keep the crates portable: nightly and by hand, no pull request waits for them.
+  # Without CEF (deckhand-browser is its stub): scenes build compiles the browser.
+  window:
+    needs: paths
+    if: needs.paths.outputs.window == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["macos-15","ubuntu-latest","windows-latest"]' || '["macos-15"]') }}
+    name: window (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DECKHAND_NO_CEF: "1"
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      # LLVM's linker, which comes with Rust: Microsoft's refuses compiler_rt.obj in libghostty-vt
+      # (LNK1143, a COMDAT section that no symbol names)
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+    steps:
+      - name: Line ends as they are committed (tests read sources)
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { odin: "${{ runner.os == 'macOS' }}", vendor: "false", cef: "false", rust: "true" }
+      - name: The fake app (deckhand-app-tab's tests drive it)
+        if: runner.os == 'macOS'
+        run: ./build.sh fake-app
+      - name: Build (on macOS scenes build does)
+        if: runner.os != 'macOS'
+        run: cd window && cargo build --locked
+      - name: Test
+        shell: bash # the quotes: a pattern for cargo
+        # not --workspace: that takes in the vendored crates (build.sh's test_window)
+        run: cd window && cargo test --locked --no-fail-fast -p 'deckhand*' -p ghostty-sys
+
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:
     needs: paths
@@ -155,23 +230,19 @@ jobs:
       - name: Z3 SMT proofs, Quint simulation, ITF trace replay and negative controls
         run: cd tests/formal && npm ci --no-audit --no-fund && npm test
 
-  # The macOS unit tests (tests/unit.py), one package's share per job: each compiles its test
-  # binary itself (./build.sh test build PKG: the window's with the UI host; the core's with the mod
-  # and UI hosts and the signed hooks holder), then runs its chunks (--package PKG --shard I/N,
-  # balanced by tests/unit-weights.json; the package's timing tests alone and last on its shard 1).
-  # No artifact hand-off: they start with the other macOS jobs and leave the runners to the scenes.
-  # The window's tests in two jobs on a pull request (5 macOS jobs, then the one scene job on scenes
-  # build's runner), in one on main (4, so two of the 4 scene shards start as soon as the build is
-  # done: the account runs at most 5 macOS jobs). More shards: more rows, each I/N of the same N.
+  # The core's unit tests on macOS (tests/unit.py): the job compiles their binary itself (./build.sh
+  # test build src/core, with the mod host and the signed hooks holder), then runs its chunks
+  # (--shard I/N, balanced by tests/unit-weights.json; the timing tests alone and last on shard 1).
+  # The small packages (src/js_sandbox, tools/deckhand-cli) run in `unit checks`. More shards: more
+  # rows, each I/N of the same N.
   unit:
     runs-on: macos-15 # arm64
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"pkg":"src/core","shard":"1/1","id":"core-1"},{"pkg":"src","shard":"1/2","id":"src-1"},{"pkg":"src","shard":"2/2","id":"src-2"}]'
-          || '[{"pkg":"src/core","shard":"1/1","id":"core-1"},{"pkg":"src","shard":"1/1","id":"src-1"}]') }}
+        include:
+          - { pkg: src/core, shard: 1/1, id: core-1 }
     name: unit (${{ matrix.pkg }} ${{ matrix.shard }})
     env:
       # the tests mostly wait on files and child processes (`unit: CPU` in the summary)
@@ -186,8 +257,8 @@ jobs:
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
-        with: { cef: "false", web: "true", submodules: "true" }
-      - name: The test binary (and the hosts and holder its tests run)
+        with: { cef: "false", web: "true" }
+      - name: The test binary (and the mod host and holder its tests run)
         if: steps.lanes.outputs.native == 'true'
         run: ./build.sh test build ${{ matrix.pkg }}
       - name: Unit tests
@@ -227,15 +298,11 @@ jobs:
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
-        with: { cef: "false", web: "true", submodules: "true" }
-      # src/uiir runs in the wires job, src/uilua (and the headless UI host it runs) in the uilua job
-      - name: The other test and compiler checks (bindings, wires, parsers and holder, targets, link, CLI, Lua UI, guards)
+        with: { cef: "false", web: "true" }
+      - name: The other test and compiler checks (bindings, wires, parsers and holder, targets, link, CLI, JavaScript sandbox, guards)
         if: steps.lanes.outputs.native == 'true'
         run: ./build.sh test checks
 
-  # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
-  # it builds, its wire, trust, parser and portable unit tests pass, and it serves
-  # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
   # it builds, its wire, trust, parser and portable unit tests pass, and it serves
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
@@ -255,27 +322,27 @@ jobs:
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
         with: { cef: "false" }
-      - name: Build the core's test binary and the hosts its tests run
+      - name: Build the core's test binary and the mod host its tests run
         if: steps.lanes.outputs.native == 'true'
         run: |
           mkdir -p build/logs
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
-          # (src/sqlite), Lua 5.4.7 for `deckhand do` (src/lua_sandbox), Tree-sitter
+          # (src/sqlite), QuickJS-NG for the mod host (src/js_sandbox), Tree-sitter
           scripts/build-tree-sitter.sh & ts=$!
-          scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!; scripts/build-lua.sh & l=$!
+          scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!
+          scripts/build-quickjs.sh & q=$!
           # one wait each: under -e only the last command of an && list fails the step
           wait $z
           wait $s
-          wait $l
+          wait $q
           wait $ts
           pids=() names=()
           job() { local name=$1; shift; "$@" > "build/logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }
           # -internal-module-per-file: one LLVM module per file, so the core's test build compiles
           # on every core instead of one (the binary and its tests are the same)
           job core-unit-tests odin build src/core -build-mode:test -out:build/deckhand-core-unit-tests -define:ODIN_TEST_THREADS=1 -define:DECKHAND_UPDATE_TEST=true -internal-module-per-file
-          # the core's UI supervisor tests run the headless UI host, its mod tests the mod host
+          # the core's mod tests run the mod host
           job mod-host odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
-          job ui-host odin build tools/deckhand-ui-host -out:build/deckhand-ui-host -o:none
           fail=0
           for i in "${!pids[@]}"; do
             if wait "${pids[$i]}"; then st=ok; else st=FAILED; fail=1; fi
@@ -429,13 +496,14 @@ jobs:
         run: |
           mkdir -p build/logs
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
-          # (src/sqlite), Lua 5.4.7 for `deckhand do` (src/lua_sandbox), Tree-sitter
+          # (src/sqlite), QuickJS-NG for the mod host (src/js_sandbox), Tree-sitter
           scripts/build-tree-sitter.sh & ts=$!
-          scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!; scripts/build-lua.sh & l=$!
+          scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!
+          scripts/build-quickjs.sh & q=$!
           # one wait each: under -e only the last command of an && list fails the step
           wait $z
           wait $s
-          wait $l
+          wait $q
           wait $ts
           pids=() names=()
           job() { local name=$1; shift; "$@" > "build/logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }
@@ -446,12 +514,6 @@ jobs:
           job holder-hooks odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
           job cli odin build tools/deckhand-cli -out:build/deckhand-cli -o:none
           job mod-host odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
-          # the programmable UI on Linux: the headless UI host builds (the core's UI supervisor tests,
-          # in linux-core, run it), the Lua UI runtime type-checks, the UI IR's tests build
-          job ui-host odin build tools/deckhand-ui-host -out:build/deckhand-ui-host -o:none
-          job check-uilua odin check src/uilua -no-entry-point -target:linux_amd64
-          job check-uiir odin check src/uiir -no-entry-point -target:linux_amd64
-          job uiir-tests odin build src/uiir -build-mode:test -out:build/uiir-tests
           job check-coremain odin check src/coremain -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
           # what `odin test` builds, run serially in the next steps (the holder's tests time under load)
           job fsio-tests odin build src/fsio -build-mode:test -out:build/fsio-tests
@@ -460,7 +522,7 @@ jobs:
           job corewire-tests odin build src/corewire -build-mode:test -out:build/corewire-tests
           job trust-tests odin build src/trust -build-mode:test -out:build/trust-tests
           job parsers-tests odin build src/parsers -build-mode:test -out:build/parsers-tests
-          job lua-sandbox-tests odin build src/lua_sandbox -build-mode:test -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
+          job js-sandbox-tests odin build src/js_sandbox -build-mode:test -out:build/js-sandbox-tests
           job holder-tests odin build src/holder -build-mode:test -out:build/holder-tests
           fail=0
           for i in "${!pids[@]}"; do
@@ -469,17 +531,16 @@ jobs:
             if [ $st = FAILED ]; then echo "::error::${names[$i]} failed"; cat "build/logs/${names[$i]}.log"; fi
           done
           exit $fail
-      - name: File I/O, transcript, wire, UI IR, trust, parser and lua_sandbox tests
+      - name: File I/O, transcript, wire, trust, parser and js_sandbox tests
         if: steps.lanes.outputs.native == 'true'
         run: |
           build/fsio-tests
           build/transcript-tests
           build/holderwire-tests
           build/corewire-tests
-          build/uiir-tests
           build/trust-tests
           build/parsers-tests
-          build/lua-sandbox-tests
+          build/js-sandbox-tests
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
         if: steps.lanes.outputs.native == 'true'
         run: TMPDIR="$RUNNER_TEMP" build/holder-tests
@@ -538,14 +599,13 @@ jobs:
             build/**/*.log
           if-no-files-found: ignore
 
-  # Pushes to main and manual runs: every required scene, with the core in its own process (the
-  # default) and in the window's (--in-process: DECKHAND_SEPARATE_CORE=0, still a setting; nightly
-  # in scenes-full.yml too), in the debug CEF app (-o:speed is verified nightly in scenes-full.yml
-  # and by release.sh). One job builds it; four run the scenes on that build, two per mode. On a
-  # pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
+  # Pushes to main and manual runs: every required scene, in the signed debug CEF app (the optimised
+  # one is verified nightly in scenes-full.yml and by release.sh). One job builds it (the Rust window,
+  # the core, the holder, the CLI and the mod host: ./build.sh); two run the scenes on that build. On
+  # a pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
   scenes-build:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     name: scenes build
     outputs:
       native: ${{ steps.lanes.outputs.native }}
@@ -560,12 +620,10 @@ jobs:
         run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
-        with: { cef: "${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef }}", web: "true", submodules: "true" }
+        with: { cef: "${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef }}", web: "true", rust: "true" }
       - name: Build (debug, with CEF but on a pull request that touches no browser file) and scene stand-in
         if: steps.lanes.outputs.native == 'true'
-        # the unit checks job runs check_link_minos src (build.sh: DECKHAND_SKIP_LINK_MINOS)
         env:
-          DECKHAND_SKIP_LINK_MINOS: "1"
           WITH_CEF: ${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef == 'true' }}
         run: |
           if [ "$WITH_CEF" = true ]; then
@@ -582,7 +640,7 @@ jobs:
           # what the scenes run: the app (signed, the CEF framework in it), its wrapper, the CLI,
           # core and holder beside it, the fake app; not the objects and vendor archives behind them
           tar -cf - --exclude 'build/*.o' --exclude 'build/*.a' --exclude 'build/zstd' --exclude 'build/sqlite' \
-            --exclude 'build/lua' --exclude 'build/clay-odin' --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
+            --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
           ls -l "$RUNNER_TEMP/scenes-build.tar.zst"
       - uses: actions/upload-artifact@v4
         if: steps.lanes.outputs.native == 'true'
@@ -607,17 +665,14 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        # in-process first: its shard 1 (the jobs scene's) is the longest; queued jobs mostly start in order
-        mode: [in-process, separate-core]
         shard: [1, 2]
-    name: scenes (required, ${{ matrix.mode }}, ${{ matrix.shard }}/2)
+    name: scenes (required, ${{ matrix.shard }}/2)
     env:
       SCENE_JOBS: "2"
       SCENE_TIMEOUT_X: "5"
       SCENE_MAX_MINUTES: "10"
-      SCENES: --required --ci --shard ${{ matrix.shard }}/2${{ matrix.mode == 'in-process' && ' --in-process' || '' }}
+      SCENES: --required --ci --shard ${{ matrix.shard }}/2
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -640,7 +695,7 @@ jobs:
         if: always()
         continue-on-error: true
         with:
-          name: scene-times-${{ matrix.mode }}-${{ matrix.shard }}
+          name: scene-times-${{ matrix.shard }}
           path: build/scene-times.json
           retention-days: 30
           if-no-files-found: ignore
@@ -648,7 +703,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scene-output-main-${{ matrix.mode }}-${{ matrix.shard }}
+          name: scene-output-main-${{ matrix.shard }}
           path: |
             build/scenes
             build/shots
@@ -659,7 +714,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, window-defaults, window, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

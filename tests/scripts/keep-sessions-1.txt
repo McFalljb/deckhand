@@ -9,20 +9,34 @@ command {"type":"rescan"}
 command {"type":"open_session","project_id":$project,"pi_session_id":"kkkk-1"}
 assert_result ok true
 waitfor ARGS: 10000
+# The reference replays every byte at the final grid size, not a history of resizes: each shell has the
+# size of its pane before a long line is echoed in it.
 command {"type":"new_shell_tab","session":$session}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t1 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t2 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t3 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t4 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t5 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
-# The reference replays every byte at the final grid size, not a history of resizes.
-# Fit the focused shell before echoing the counter command into it.
-command {"type":"focus_tab","tab_id":$last}
 waitfor $ 10000
 eventually
 assert_pane_cols 0

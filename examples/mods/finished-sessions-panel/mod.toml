@@ -1,10 +1,31 @@
 id = "finished-sessions-panel"
-version = "0.1.0"
+version = "0.2.0"
 api = 1
 name = "Finished Sessions Panel"
-description = "Tracks sessions that finished a turn and publishes a quick-jump buttons panel."
+description = "Lists the sessions that finished a turn or wait for you, each one click away."
 created_by = "user"
 claim = "Makes jumping to recently finished sessions a single click."
 metric = "finished_jumps"
 enabled = true
 capabilities = ["display", "read_state", "focus"]
+
+[[events]]
+match = "turn.finished"
+
+[[events]]
+match = "session.focused"
+
+[[events]]
+match = "session.closed"
+
+[[actions]]
+id = "jump_latest"
+label = "Go to the last finished session"
+description = "Shows the session that finished a turn most recently"
+
+[[panes]]
+id = "sessions"
+title = "Finished sessions"
+kind = "gpui"
+placement = "split"
+entry = "ui/main.js"

@@ -186,8 +186,9 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 		for c in cols do testing.expectf(t, cells[c] == ".", "%s: %s let through (%s)", row, c, why)
 	}
 	refused(t, row, cells, "nobody's, an app's program", "none", "app")
-	if row == "action_item_answer" {
-		testing.expect(t, who == .User && cells["ui"] == "Y" && cells["web"] == "Y", "local and paired users can answer")
+	switch row { // listed for whoever may send it: never a hub
+	case "action_item_answer", "changes_select", "explorer_page", "search_project":
+		testing.expectf(t, who == .User && cells["ui"] == "Y" && cells["web"] == "Y", "%s: local and paired users", row)
 		refused(t, row, cells, "only the local or paired UI", "hub", "lhub", "int")
 		for caller in ([]Caller{{kind = .UI}, {kind = .UI, web = true}, {kind = .UI, hub = true}}) {
 			testing.expect_value(t, caller_may_list(caller, command_spec(row)^), !caller.hub)
@@ -353,6 +354,14 @@ pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
 	@(static) hub_link: Window_Link
 	hub_link = {hub = true}
 	web := web_hello_data("Phone")
+	for type in ([]string{"changes_select", "explorer_page", "search_project"}) {
+		spec := command_spec(type)^
+		testing.expectf(t, strings.contains(web, fmt.tprintf(`"%s"`, type)), "%s: in a browser's hello", type)
+		old := window_link_swap_for_test(&hub_link)
+		by_link := caller_may_list({kind = .UI}, spec)
+		window_link_swap_for_test(old)
+		testing.expectf(t, !by_link, "%s: listed for a hub by the link", type)
+	}
 	for type in ([]string{"pi.session", "pi.status", "memory_note", "memory_timeline", "memory_nap"}) {
 		spec := command_spec(type)^
 		testing.expectf(t, caller_may_list({kind = .UI}, spec) && hello_method({kind = .UI}, spec), "%s: this Mac's ui", type)

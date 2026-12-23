@@ -40,9 +40,23 @@ class MutationObserver {
 		this.cb = cb;
 	}
 	observe(root, opts) {
-		observers.push({ root, opts, mo: this });
+		const same = observers.find((o) => o.root === root && o.mo === this);
+		if (same) same.opts = opts;
+		else observers.push({ root, opts, mo: this });
+	}
+	disconnect() {
+		for (let i = observers.length - 1; i >= 0; i--) if (observers[i].mo === this) observers.splice(i, 1);
 	}
 }
+// a change as the page makes it, told to who watches it: an attribute (attr), or a node come or gone
+const mutated = (el, attr) => {
+	for (const o of [...observers]) {
+		if (attr ? !(o.opts.attributes && o.opts.attributeFilter.includes(attr)) : !o.opts.childList) continue;
+		let inRoot = false;
+		for (let n = el; n; n = n.parentNode || null) if (n === o.root) inRoot = true;
+		if (inRoot) o.mo.cb([{ type: attr ? "attributes" : "childList", attributeName: attr || null, oldValue: null, target: el }]);
+	}
+};
 // a type change as the page makes it: observers of an ancestor root hear it (attributeOldValue)
 const setType = (el, type) => {
 	const old = el.type;
@@ -401,6 +415,166 @@ test("revealed: a visible ex-password (or password-autocomplete) field with text
 	body.append(ac);
 	assert.equal(run({ op: "revealed" }).revealed, 1, "password autocomplete");
 	ac.hidden = true;
+});
+test("a shot's window: a password that showed at any moment of it taints it, hidden again or not", () => {
+	for (const el of walkAll(body, [])) el.hidden = true;
+	run({ op: "init" });
+	const frames = [];
+	g.requestAnimationFrame = (f) => frames.push(f);
+	g.cancelAnimationFrame = () => (frames.length = 0);
+	const frame = () => frames.splice(0).forEach((f) => f());
+	const form = new HTMLElement("form");
+	const pw = new HTMLInputElement({ type: "password" });
+	pw.value = "hunter2";
+	const ac = new HTMLInputElement({ type: "text", autocomplete: "current-password" });
+	ac.hidden = true;
+	const host = new HTMLElement("log-in");
+	const inner = new HTMLInputElement({ type: "password" });
+	inner.value = "hunter3";
+	host.attachShadow().append(inner);
+	form.append(pw, ac, host);
+	body.append(form);
+	run({ op: "check" });
+	const shots = () => observers.filter((o) => o.opts.childList).length; // (the tracker's watch the type only)
+	const idle = shots();
+	assert.equal(idle, 0);
+	const hide = (el, attr, on) => {
+		el.hidden = on;
+		mutated(el, attr);
+	};
+	const flip = (el) => {
+		setType(el, "text");
+		setType(el, "password");
+	};
+	let id = 0;
+	const shot = (between) => {
+		const a = run({ op: "revealed", arm: ++id });
+		assert.deepEqual([a.revealed, a.tainted], [0, false], "nothing shows at first");
+		assert.ok(shots() > idle, "watched");
+		between();
+		const v = run({ op: "revealed", verify: id });
+		assert.equal(v.revealed, 0, "nor at last");
+		assert.ok(v.reveal_epoch >= a.reveal_epoch, "it only grows");
+		assert.equal(v.tainted, v.reveal_epoch > a.reveal_epoch);
+		assert.ok(!JSON.stringify([a, v]).includes("hunter"), "never the value");
+		assert.equal(shots(), idle, "watched no more");
+		assert.equal(frames.length, 0, "nor on any frame");
+		return v.tainted;
+	};
+	assert.equal(shot(() => {}), false, "a quiet page");
+	assert.equal(shot(() => (mutated(form, "class"), mutated(form), frame(), frame())), false, "a busy one");
+	assert.equal(shot(() => flip(pw)), true, "shown and hidden by its type");
+	assert.equal(shot(() => flip(inner)), true, "in a shadow root");
+	assert.equal(shot(() => {}), false, "the next one is clean again");
+	ac.value = "secret";
+	for (const attr of ["hidden", "class", "style"]) assert.equal(shot(() => (hide(ac, attr, false), hide(ac, attr, true))), true, `by its ${attr}`);
+	assert.equal(shot(() => {
+		const late = new HTMLInputElement({ type: "text", autocomplete: "new-password" });
+		late.value = "secret";
+		form.append(late);
+		mutated(form);
+		late.hidden = true;
+		mutated(late, "hidden");
+	}), true, "a field that came meanwhile");
+	assert.equal(shot(() => {
+		ac.hidden = false; // by a style sheet: no mutation tells
+		frame();
+		ac.hidden = true;
+	}), true, "seen by a frame");
+
+	// a shadow root an element here gets later: attaching it is no mutation, and tells nobody
+	const late = (...fields) => {
+		const h = new HTMLElement("late-log-in");
+		form.append(h);
+		return () => h.attachShadow().append(...fields);
+	};
+	const field = (attrs) => Object.assign(new HTMLInputElement(attrs), { value: "hunter4" });
+	for (const framed of [false, true]) {
+		const own = field({ type: "password" });
+		let attach = late(own);
+		assert.equal(shot(() => {
+			attach();
+			if (framed) frame(), frame();
+			setType(own, "text");
+			if (framed) frame();
+			own.hidden = true;
+		}), true, `shown in a new shadow root, framed: ${framed}`);
+	}
+	const deep = field({ type: "text", autocomplete: "current-password" });
+	deep.hidden = true;
+	const nest = new HTMLElement("log-in");
+	nest.attachShadow().append(deep);
+	const outer = late(nest);
+	assert.equal(shot(outer), true, "what one held before it was found, nobody can say");
+	assert.equal(shot(() => (frame(), frame())), false, "known now");
+	assert.equal(shot(() => (hide(deep, "class", false), hide(deep, "class", true))), true, "and watched");
+	// Any late shadow root attached to an already-seen host fails closed, even if a field was
+	// revealed inside it and removed before discovery (or if it is empty when discovered)
+	const ephemeral = new HTMLElement("ephemeral-host");
+	form.append(ephemeral);
+	assert.equal(shot(() => {
+		const sr = ephemeral.attachShadow();
+		const tmp = field({ type: "text", autocomplete: "current-password" });
+		sr.append(tmp);
+		sr.childNodes.length = 0; // painted and removed before scan
+	}), true, "field revealed and removed in a late shadow root before scan");
+	const plain = late(new HTMLElement("p"), new HTMLInputElement({ type: "checkbox" }));
+	assert.equal(shot(() => (plain(), frame())), true, "any late shadow root on a seen host fails closed");
+	assert.equal(shot(() => (frame(), frame())), false, "known now after discovery");
+	assert.equal(shot(() => {
+		const whole = new HTMLElement("log-in");
+		whole.attachShadow().append(field({ type: "password" }));
+		form.append(whole);
+		mutated(form);
+	}), false, "an element that came with its root is heard of at once");
+	// one that came before the second of two shots began is not in the second's window
+	const between = late(field({ type: "password" }));
+	run({ op: "revealed", arm: 91 });
+	between();
+	run({ op: "revealed", arm: 92 });
+	assert.deepEqual([91, 92].map((shotId) => run({ op: "revealed", verify: shotId }).tainted), [true, false]);
+	// one found during an earlier shot is watched cleanly in subsequent shots
+	const inLate = field({ type: "text", autocomplete: "current-password" });
+	inLate.value = "";
+	inLate.hidden = true;
+	const empty = new HTMLElement("p");
+	const attachEmpty = late(empty);
+	assert.equal(shot(() => (attachEmpty(), frame())), true, "initial late attach taints only that shot");
+	assert.equal(shot(() => {
+		inLate.value = "hunter5";
+		inLate.hidden = false;
+		empty.append(inLate);
+		mutated(inLate);
+		hide(inLate, "hidden", true);
+	}), true, "its own later changes are heard");
+
+	// two at a time: one's end is not the other's, and each has its own window
+	run({ op: "revealed", arm: 101 });
+	flip(pw);
+	run({ op: "revealed", arm: 102 });
+	assert.equal(run({ op: "revealed", verify: 101 }).tainted, true);
+	assert.ok(shots() > idle, "the other is still taken");
+	assert.equal(run({ op: "revealed", verify: 102 }).tainted, false);
+	assert.equal(shots(), idle);
+	// nobody watched: it cannot be said that none showed
+	assert.equal(run({ op: "revealed", verify: 103 }).tainted, true);
+	// one that shows at once is not watched for
+	setType(pw, "text");
+	assert.deepEqual([run({ op: "revealed", arm: 104 }).tainted, shots()], [true, idle]);
+	assert.deepEqual(Object.keys(run({ op: "revealed" })), ["revealed"], "as it always was, without either");
+	setType(pw, "password");
+	// a shot that was called off: it ends by itself
+	const later = [];
+	const real = g.setTimeout;
+	g.setTimeout = (f) => later.push(f);
+	run({ op: "revealed", arm: 105 });
+	g.setTimeout = real;
+	assert.ok(shots() > idle);
+	later.forEach((f) => f());
+	assert.equal(shots(), idle);
+	assert.equal(run({ op: "revealed", verify: 105 }).tainted, true);
+	delete g.requestAnimationFrame;
+	delete g.cancelAnimationFrame;
 });
 test("no key guard any more: the op is unknown", () => {
 	assert.equal(run({ op: "guard", on: true }).code, "bad_args");

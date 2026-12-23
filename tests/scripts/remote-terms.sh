@@ -55,10 +55,10 @@ ui_command {"type":"machine_add","name":"m2","target":"","via":"$W/via.sh"}
 waitstate 30000 machines.0.status online
 eventually 20000
 assert_rows machines m2:online:1
-# Machine sessions now live under their own Bridge header.
-clicknode machine:1/group:*/row:*/session:*
+# a machine's sessions are under its own row in the Bridge
+clicknode sessions/"Untitled session*"
 eventually
-assert_node address/project_name proj2
+assert_node project proj2
 key t cmd
 eventually 20000
 assert_rows machines m2:online:2
@@ -82,6 +82,8 @@ waitstate 30000 machines.0.status offline
 waitstate 30000 machines.0.status online
 eventually 20000
 assert_screen OSC-10
+# (what is typed before that terminal is attached again is lost, and nothing here says when it is)
+wait 3000
 type echo BACK-\$((3*3))
 key enter
 waitfor BACK-9 20000

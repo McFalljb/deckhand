@@ -125,7 +125,7 @@ cmd_harness_mods :: proc(t: ^testing.T) {
 	tr: Tr
 	context.allocator = tr_begin(&tr, t)
 	defer tr_stop(&tr)
-	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
+	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","worker_js":"1"}`
 	tr_run(&tr, {"fixture home", "fixture notes", "fixture mods", "as control", PROPOSE})
 	testing.expectf(t, tr.failures == 0 && mod_host.mods["m1"] != nil, "%s", strings.to_string(tr.out))
 	// fixture mods: the host on the notes' data dir, mods on and not paused

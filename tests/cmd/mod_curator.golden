@@ -9,7 +9,7 @@ files -data/ledger* -data/harness-* -data/mods/*/*
 # -- 3 agent mods, each updated: 6 changes with backups; under Strict (>= 5 & > 30%), 2 reverted
 # is 2/6 (33%), not 2/8: paused
 as control
-> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
   [control] {"ok":true,"data":{"id":"dil_mod_0","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_0.approved_hash = "<hash>"
   @ data/mod-state.json mods.dil_mod_0.archived = false
@@ -23,10 +23,10 @@ as control
   @ data/mod-state.json mods.dil_mod_0.total_ms = 0
   @ data/mod-state.json mods.dil_mod_0.use_count = 0
   @ data/mod-state.json v = 1
-> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "2"}
   [control] {"ok":true,"data":{"id":"dil_mod_0","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_0.approved_hash = "<hash>"
-> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
   [control] {"ok":true,"data":{"id":"dil_mod_1","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
   @ data/mod-state.json mods.dil_mod_1.archived = false
@@ -39,10 +39,10 @@ as control
   @ data/mod-state.json mods.dil_mod_1.last_used_ts = 0
   @ data/mod-state.json mods.dil_mod_1.total_ms = 0
   @ data/mod-state.json mods.dil_mod_1.use_count = 0
-> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "2"}
   [control] {"ok":true,"data":{"id":"dil_mod_1","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
-> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
   [control] {"ok":true,"data":{"id":"dil_mod_2","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_2.approved_hash = "<hash>"
   @ data/mod-state.json mods.dil_mod_2.archived = false
@@ -55,7 +55,7 @@ as control
   @ data/mod-state.json mods.dil_mod_2.last_used_ts = 0
   @ data/mod-state.json mods.dil_mod_2.total_ms = 0
   @ data/mod-state.json mods.dil_mod_2.use_count = 0
-> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "2"}
   [control] {"ok":true,"data":{"id":"dil_mod_2","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_2.approved_hash = "<hash>"
 as ui

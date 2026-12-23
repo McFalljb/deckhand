@@ -1,0 +1,26 @@
+# A mod of a manifest alone: a command pane needs no script. Deckhand runs `lazygit` in a terminal, so it
+# has to be installed (https://github.com/jesseduffield/lazygit). It needs exec, as any command pane does.
+id = "lazygit-pane"
+version = "0.1.0"
+api = 1
+name = "Lazygit"
+description = "Opens lazygit in a terminal, from the Mods page or a commit hash."
+created_by = "user"
+claim = "Puts a full git client one click from any session."
+metric = "lazygit_opens"
+enabled = true
+icon = "branch"
+capabilities = ["exec"]
+
+[[panes]]
+id = "lazygit"
+title = "Lazygit"
+kind = "command"
+placement = "tab"
+command = "lazygit"
+
+# a commit hash, short or whole
+[[link_handlers]]
+id = "commit"
+pattern = '\b[0-9a-f]{7,40}\b'
+pane = "lazygit"

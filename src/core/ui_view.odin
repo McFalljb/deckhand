@@ -1,10 +1,8 @@
 package core
 
-// deck.view projections (docs/programmable-ide/W01-ARCHITECTURE.md DR-09, §3.2): what a Lua UI
-// component's select(view) reads, one selector at a time, computed from State by these pure
-// procs for both UI hosts: the window's local VM (over its replica) and the core's headless
-// deckhand-ui-host (ui_supervisor.odin sends them as view.full / view.delta). One set of
-// procs, so both hosts see equal JSON for equal State.
+// deck.view projections (docs/programmable-ide/W01-ARCHITECTURE.md DR-09, §3.2): what a
+// client's panels read, one selector at a time, computed from State by these pure procs and sent
+// as view.full / view.delta (view_stream.odin), so every client sees equal JSON for equal State.
 //
 // Each selector is a whitelist: only the fields named here, never State's encoding, so a field
 // added to State is never projected by accident. Never in a projection (the redaction rules of
@@ -19,8 +17,9 @@ package core
 // scope only (never a browser's or a hub's), lists the project's files (fs_project_files, cached
 // until something under the folder changes).
 //
-// Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
-// the hosts canonicalize the JSON (uiir.canonical_json).
+// Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly. The
+// text is already canonical for a client: one encoder per selector, fields in a fixed order, no
+// spaces, so equal State gives equal bytes and ui_view_hash (fnv1a64 of the text) names it.
 
 import "base:runtime"
 import "core:fmt"
@@ -35,8 +34,9 @@ Ui_View_Scope :: struct {
 	hub:      bool, // another machine's core viewing this one: no paths
 	profile:  string, // "desktop" | "compact"
 	width:    int, // logical points after text scaling
-	platform: string, // "macos" | "linux" | "web"
+	platform: string, // "macos" | "linux" | "windows" | "web"
 	usage_as_of: i64, // window snapshot time for ages and expired windows; not a clock subscription
+	mod:      bool, // a mod's view stream: never the user's selected change, its diff or search hits
 }
 
 Ui_Outline_Symbol :: struct {name, kind: string, line, end_line, depth: int}
@@ -75,7 +75,7 @@ UI_VIEW_SELECTOR_DECLS := [Ui_View_Selector]Ui_View_Selector_Decl {
 		"worktree_branches", "changes",
 	}},
 	.Docs = {"docs", false, {"items", "open", "recoverable"}},
-	.Jobs = {"jobs", false, {"unread", "limit_reached", "other_machines", "items", "remote", "paused", "limits", "runs"}},
+	.Jobs = {"jobs", false, {"unread", "limit_reached", "no_folder", "other_machines", "items", "remote", "paused", "limits", "runs"}},
 	.Atlas = {"atlas", false, {
 		"pending", "memory_indexing", "unread", "open", "status", "notes_warning", "dismissed_log", "name", "session",
 		"tab", "gathered", "safety", "inbox", "undo", "memory", "log", "mods",
@@ -132,6 +132,17 @@ ui_view_selectors_init :: proc "contextless" () {
 uv_selector :: proc(name: string) -> (Ui_View_Selector, bool) {
 	for sel, i in UI_VIEW_SELECTORS do if sel == name do return Ui_View_Selector(i), true
 	return {}, false
+}
+
+// May this caller read the selector? A bundled_only one (the library: session history across
+// every account; queued_answers, the user's drafted replies) never reaches a mod's context (view_stream.odin; the window's mod contexts get
+// the same rule from view.full's bundled_only list); an unknown selector nobody reads. Everything
+// else follows the scope's own redaction (web, hub).
+ui_view_selector_for :: proc(selector: string, caller: Caller) -> bool {
+	if selector == "queued_answers" do return caller.kind != .Mod // the bundled answer component's drafts
+	id, known := uv_selector(selector)
+	if !known do return false
+	return caller.kind != .Mod || !UI_VIEW_SELECTOR_DECLS[id].bundled_only
 }
 
 // One per host. Never retain State strings: a replica can replace them between frames.
@@ -358,6 +369,13 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		return entry.text, entry.hash
 	}
 	return text, ui_view_hash(text)
+}
+
+// Width in logical points after text scaling, as a client's layout class (an older subscription
+// has no size: wide).
+ui_view_width_class :: proc(width: int) -> string {
+	if width <= 0 || width >= 1200 do return "wide"
+	return width >= 960 ? "medium" : "narrow"
 }
 
 ui_view_hash :: proc(text: string) -> u64 {

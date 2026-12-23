@@ -1,0 +1,20 @@
+{
+  "name": "main",
+  "slots": ["sidebar", "work", "inspector", "ide", "overlays", "status_bar", "update_bar", "kit_gallery"],
+  "root": {
+    "column": [
+      { "slot": "update_bar" },
+      {
+        "grow": true,
+        "row": [
+          { "slot": "sidebar", "when": "desk.left_open", "size": { "from": "desk.left_width", "default": 280, "min": 200, "max": 480 }, "collapsed_size": 48 },
+          { "slot": "ide", "when": "ui.ide_open", "size": { "from": "ui.ide_width", "default": 300, "min": 200, "max": 560 } },
+          { "slot": "work", "grow": true, "stack": true },
+          { "slot": "inspector", "when": "ui.inspector_shown", "size": { "from": "desk.right_width", "default": 320, "min": 240, "max": 560 } }
+        ]
+      },
+      { "slot": "status_bar" }
+    ]
+  },
+  "layers": [{ "slot": "kit_gallery", "when": "ui.kit_gallery" }, { "slot": "overlays" }]
+}

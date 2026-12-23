@@ -1,0 +1,28 @@
+[package]
+name = "deckhand-app-tab"
+description = "Game-engine app tabs: child process, Mach frame ring, input forwarding."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel = "2"
+deckhand-core-client.workspace = true
+deckhand-kit.workspace = true
+deckhand-surfaces.workspace = true
+deckhand-wire.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+deckhand-core-client = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-fast-apple.workspace = true

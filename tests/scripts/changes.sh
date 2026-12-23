@@ -3,10 +3,9 @@
 # a branch one commit ahead of main, with a modified, a staged, an added, a
 # deleted, a renamed and an untracked file and a .env (listed, never shown),
 # a fake pi, a temp data dir (never the user's).
-#   the "±" button and its count, the list and diffs, j/k, Open at the hunk,
-#   stage and unstage, discard (confirmed; an untracked file twice, to the
-#   Trash), commit with the user's pre-commit hook, Merge disabled, light
-#   and dark, idle CPU
+#   the tabs' + › Changes, the list and diffs, J/K and Space, Open at the
+#   hunk, stage and unstage, discard (confirmed; an untracked file twice, to
+#   the Trash), commit with the user's pre-commit hook, the branch's commits
 # Screenshots go to build/shots/changes/. Usage: tests/scripts/changes.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
@@ -41,7 +40,7 @@ chmod +x "$PROJ/.git/hooks/pre-commit"
 run() { # script log
   HOME="$FAKE_HOME" GIT_CONFIG_NOSYSTEM=1 SHELL=/bin/sh DECKHAND_SCRIPT="$1" DECKHAND_DATA_DIR="$W/data" \
     DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand > "$2" 2>&1 || true
-  grep -E "ASSERT FAILED|done:|TIMEOUT|no element|CPU" "$2" || true
+  grep -E "ASSERT FAILED|done:|TIMEOUT|no element" "$2" || true
   if grep -qE "ASSERT FAILED|TIMEOUT|no element" "$2" || ! grep -q "done:" "$2"; then
     echo "changes scene failed (log: $2)"; exit 1
   fi

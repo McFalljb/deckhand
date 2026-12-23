@@ -94,7 +94,7 @@ The fixes, each with tests that fail before it (not pushed or merged at the time
 - **Security, `feat/pi-w15-sec`:** `20c415b7`, then review fixes `5227fb56`. `DocClient` keeps a
   lost or in-flight batch as unsure and settles it by `mine_rev`; a proposal for an approved mod
   keeps the approved `ui/` (a dropped `ui/` file stays drift), and undo after a `ui/` change is a
-  conflict; the untrusted UI VM's `string` pattern caps ([UI-API.md](../UI-API.md#where-components-live));
+  conflict; the untrusted UI VM's `string` pattern caps (UI-API.md, since rewritten);
   redo joins one group and a full stack evicts one. Tests: `cd web && npm run check` **182/182**;
   `odin test src/lua_sandbox` **19/19**; the new core tests in `delegation_test` and
   `doc_service_test` (83/83 delegation, doc and mod tests).

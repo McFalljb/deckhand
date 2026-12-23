@@ -1,0 +1,140 @@
+# The Rust + GPUI window (docs/plans/gpui-frontend-rewrite.md). Every member crate is declared
+# here up front, so the parallel lanes of Waves 1–2 only ever edit their own crate's Cargo.toml.
+[workspace]
+resolver = "3"
+members = [
+  "crates/deckhand-wire",
+  "crates/deckhand-core-client",
+  "crates/ghostty-sys",
+  "crates/deckhand-terminal",
+  "crates/deckhand-editor",
+  "crates/deckhand-surfaces",
+  "crates/deckhand-app-tab",
+  "crates/deckhand-browser",
+  "crates/deckhand-kit",
+  "crates/deckhand-shell",
+  "crates/deckhand-find",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# Locked GPUI backend (W0-C gate): longbridge/gpui-kit v1.1.0 on gpui-fast v0.1.24.
+# `runtime_shaders` compiles Metal shaders at runtime so Xcode Command Line Tools suffice
+# (no full Xcode Metal compiler required).
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "driver"] }
+gpui-fast = "0.1.24"
+gpui-fast-platform = { version = "0.1.24", default-features = false, features = ["runtime_shaders", "font-kit", "wayland", "x11", "multithreaded"] }
+gpui-fast-apple = { version = "0.1.24", default-features = false, features = ["runtime_shaders", "font-kit"] }
+gpui-shell = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "components", "quickjs"] }
+gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
+gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
+quickjs-jit = "=0.15.0"
+
+# the workspace's own crates
+deckhand-wire = { path = "crates/deckhand-wire" }
+deckhand-core-client = { path = "crates/deckhand-core-client" }
+ghostty-sys = { path = "crates/ghostty-sys" }
+deckhand-terminal = { path = "crates/deckhand-terminal" }
+deckhand-editor = { path = "crates/deckhand-editor" }
+deckhand-surfaces = { path = "crates/deckhand-surfaces" }
+deckhand-app-tab = { path = "crates/deckhand-app-tab" }
+deckhand-browser = { path = "crates/deckhand-browser", default-features = false }
+deckhand-kit = { path = "crates/deckhand-kit" }
+deckhand-shell = { path = "crates/deckhand-shell" }
+deckhand-find = { path = "crates/deckhand-find" }
+
+# shared third-party crates
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+libc = "0.2"
+sha1_smol = "1"
+tempfile = "3"
+
+# Minimal pinned patches (every change marked `// DECKHAND:`):
+# - gpui-fast-apple: zero-copy BGRA8 CVPixelBuffer surface pipeline + MTLDevice/MTLCommandQueue/post-commit hook.
+# - gpui-fast-macos: menu bar: disabled items stay disabled, set_menus frees the actions it replaces,
+#   and "enter" is a key equivalent. Notifications: an action that takes text, and threads.
+# - gpui-fast & gpui-pre-macros: Rust 1.98.1 compat (drop once devbox pins rustc >= 1.99); gpui-fast's
+#   HeadlessAppContext can also simulate a visibility change and a display's refresh rate (tests), and
+#   its SystemNotification has the text field and the thread that gpui-fast-macos shows.
+[patch.crates-io]
+gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
+gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
+gpui-fast = { path = "vendor/gpui-fast" }
+gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
+
+# The window binary itself (`deckhand`): W0-C boots GPUI against live deckhand-core-serve here.
+[package]
+name = "deckhand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "deckhand"
+path = "src/main.rs"
+
+[features]
+default = ["test-hooks", "cef"]
+test-hooks = ["deckhand-browser/test-hooks"]
+# Chromium for browser tabs (deckhand-browser/build.rs says when a build goes without it)
+cef = ["deckhand-browser/cef"]
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2.5"
+deckhand-wire.workspace = true
+deckhand-core-client.workspace = true
+deckhand-app-tab.workspace = true
+deckhand-browser.workspace = true
+deckhand-editor.workspace = true
+deckhand-find.workspace = true
+deckhand-kit.workspace = true
+deckhand-shell.workspace = true
+deckhand-surfaces.workspace = true
+deckhand-terminal.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar = "2.7" # deckhand-editor's
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-fast-apple.workspace = true
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAppearance", "NSApplication", "NSDockTile", "NSGraphics", "NSPasteboard", "NSResponder", "NSSound", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSString", "NSURL"] }
+
+[dev-dependencies]
+deckhand-core-client = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+block2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "libc", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "block2", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice"] }
+
+# Apple's compact unwind table names a place in __eh_frame in 24 bits, and in a debug build nearly every
+# function has one. Past 16 MB the linker cuts it off without a word, and a backtrace crashes the test
+# program. Dependencies that are optimized a little have far fewer functions.
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+debug = 1

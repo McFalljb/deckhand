@@ -307,7 +307,7 @@ test("stale-while-reconnecting and single-view lock across automatic reconnect",
     });
     checkInvariants(link, statuses);
     assert.equal(link.up, true);
-    assert.equal(link.store.session(7)?.title, "alpha");
+    assert.equal(link.store.sections.get("sessions").open_sessions[0]?.title, "alpha");
 
     // Drop -> store stays ready & populated (stale), never wiped across redial + hello.
     ws1.onclose!({ code: 1006 });
@@ -315,7 +315,7 @@ test("stale-while-reconnecting and single-view lock across automatic reconnect",
     assert.equal(statuses.at(-1).kind, "reconnecting");
     assert.equal(link.store.ready, true);
     assert.equal(link.store.stale, true);
-    assert.equal(link.store.session(7)?.title, "alpha");
+    assert.equal(link.store.sections.get("sessions").open_sessions[0]?.title, "alpha");
 
     fireTimer(activeTimers().find((t) => t.ms === 100 || t.ms === 1000)!);
     const ws2 = latestWs();
@@ -324,7 +324,7 @@ test("stale-while-reconnecting and single-view lock across automatic reconnect",
     deliver(ws2, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
     assert.equal(link.store.ready, true);
     assert.equal(link.store.stale, true);
-    assert.equal(link.store.session(7)?.title, "alpha");
+    assert.equal(link.store.sections.get("sessions").open_sessions[0]?.title, "alpha");
     assert.equal(link.up, false);
 
     // Stray state.delta before new state.full is ignored.
@@ -333,7 +333,7 @@ test("stale-while-reconnecting and single-view lock across automatic reconnect",
       version: 2,
       sections: { sessions: { open_sessions: [{ id: 7, title: "wrong-delta", active_tab: 11 }], current_session: 7 } },
     });
-    assert.equal(link.store.session(7)?.title, "alpha");
+    assert.equal(link.store.sections.get("sessions").open_sessions[0]?.title, "alpha");
 
     // Fresh state.full reconciles in-place and clears stale.
     deliver(ws2, {
@@ -343,7 +343,7 @@ test("stale-while-reconnecting and single-view lock across automatic reconnect",
     });
     checkInvariants(link, statuses);
     assert.equal(statuses.at(-1).kind, "up");
-    assert.equal(link.store.session(7)?.title, "beta");
+    assert.equal(link.store.sections.get("sessions").open_sessions[0]?.title, "beta");
 
     // Disconnect + automatic reconnect displaced by Mac window triggers displaced cleanly.
     ws2.onclose!({ code: 1006 });

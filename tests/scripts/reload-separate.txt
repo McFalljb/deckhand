@@ -17,7 +17,7 @@ eventually 8000
 assert_state reload.pi_version 1.5.0
 command {"type":"focus_tab","tab_id":$pitab}
 wait 500
-clicknode pi_update/bar/restart
+clicknode pi_update-now
 eventually 8000
 assert_state open_sessions.0.tabs.0.reload.version 1.5.0
 assert_state open_sessions.0.tabs.0.reload.note restarted on pi 1.5.0

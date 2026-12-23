@@ -1058,7 +1058,7 @@ atlas_reloadable :: proc() -> u64 {
 	return ht != nil && ht.status == .Running && ht.agent != .Unknown ? ht.id : 0
 }
 
-// Save_File saved path (editor_commands.odin): a file pi reads at start?
+// Doc_Save saved path (doc_service.odin; the window's save_file comes to that too): a file pi reads at start?
 // Then the hot-reload bar shows at once (reload.odin), for the pi tabs that
 // read it: Atlas's prompt only Atlas, a project's file that project's.
 settings_after_save :: proc(tab_id: u64, path: string) {
@@ -1384,14 +1384,3 @@ sf_look :: proc(record_only: bool) -> bool {
 	}
 	return changed
 }
-
-// The palette's direct entries: a listed file by label in a group, opened in SESSION (0: the
-// current one, and none without one).
-settings_file_action :: proc(group, label: string, session: u64 = 0) -> (Command, bool) {
-	if session == 0 && cur() == nil do return nil, false
-	for r in settings_file_rows() {
-		if r.label == label && r.group == group && r.exists && r.kind == .File do return Open_File{path = r.path, session = session}, true
-	}
-	return nil, false
-}
-

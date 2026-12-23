@@ -9,7 +9,7 @@ on:
   push:
     tags: ["v*"]
   # a pull request that changes how the tarball is made, or what goes into the Linux core/CLI/mod-host,
-  # builds one (version 0.0.0); macOS UI-only and test-only PRs skip this job.
+  # builds one (version 0.0.0); window-only and test-only PRs skip this job.
   pull_request:
     paths:
       - "src/core/**"
@@ -26,9 +26,8 @@ on:
       - "src/zstd/**"
       - "src/syntax/**"
       - "src/sqlite/**"
-      - "src/lua_sandbox/**"
+      - "src/js_sandbox/**"
       - "src/updatesig/**"
-      - "src/theme.odin"
       - "tools/deckhand-cli/**"
       - "tools/deckhand-mod-host/**"
       - "web/**"
@@ -39,13 +38,13 @@ on:
       - "vendor/zstd/**"
       - "vendor/tree-sitter/**"
       - "vendor/sqlite/**"
-      - "vendor/lua/**"
+      - "vendor/quickjs-ng/**"
       - "vendor/libghostty-vt/x86_64-linux-gnu/**"
       - "scripts/pack-linux.sh"
       - "scripts/build-zstd.sh"
       - "scripts/build-tree-sitter.sh"
       - "scripts/build-sqlite.sh"
-      - "scripts/build-lua.sh"
+      - "scripts/build-quickjs.sh"
       - "scripts/build-web.sh"
       - "scripts/cache-archive.sh"
       - "scripts/check-release-build.sh"

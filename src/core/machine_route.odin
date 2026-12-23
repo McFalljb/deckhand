@@ -127,7 +127,8 @@ Term_Relay :: struct {
 	remote:    u32, // its channel on the link (0: not attached there)
 	asking:    bool, // term.attach sent, no term.attached yet
 	history:   int,
-	in_flight: int, // DATA sent the window has not credited
+	in_flight: int, // DATA from remote the window has not credited
+	stale:     int, // the same from the remotes before it: sent before all of in_flight, never credited there
 	snaps:     int, // snapshots since snaps_at
 	snaps_at:  time.Tick,
 	retry_at:  time.Tick, // ended there for misbehaving: attached again then ({}: not waiting)
@@ -719,6 +720,8 @@ machine_term_attach :: proc(id: string, tab_id: u64, history: int) {
 // Attaches r on its machine's link (when up).
 @(private = "file")
 relay_attach :: proc(r: ^Term_Relay) {
+	// what the last remote sent may still be on its way to the window: its credit is not the next one's
+	r.stale += r.in_flight
 	r.remote, r.asking, r.in_flight = 0, false, 0
 	if !machine_link_up(r.machine) do return
 	// its snapshots as the VT replay: the window's parser takes them as it takes their DATA, and the
@@ -753,6 +756,30 @@ machine_term_resize :: proc(tab_id: u64, cols, rows: u64, cell_w, cell_h: f32) {
 	machine_link_send_text(no, fmt.tprintf(`{{"v":%d,"type":"term.resize","tab_id":%d,"cols":%d,"rows":%d,"cell_w":%v,"cell_h":%v}}`, PROTOCOL_VERSION, id_local(tab_id), cols, rows, cell_w, cell_h))
 }
 
+// n DATA bytes of r's remote are no longer in flight: it may send as many more.
+@(private = "file")
+relay_credit :: proc(r: ^Term_Relay, n: int) {
+	assert(n >= 0 && n <= r.in_flight && r.stale >= 0, "a relay credits more than its remote sent")
+	if n == 0 do return
+	r.in_flight -= n
+	if r.remote == 0 do return
+	credit: [4]u8
+	endian.put_u32(credit[:], .Little, u32(n))
+	machine_link_send_frame(r.machine, r.remote, .Credit, credit[:])
+}
+
+// n DATA bytes on a relay's channel a snapshot replaced before the window got them
+// (term_stream_undelivered): the last ones sent, so the current remote's first, then stale ones.
+// False: not a relay's.
+machine_term_undelivered :: proc(channel: u32, n: int) -> bool {
+	r, _ := relay_of(channel)
+	if r == nil do return false
+	own := min(n, r.in_flight)
+	r.stale = max(r.stale - (n - own), 0)
+	relay_credit(r, own)
+	return true
+}
+
 // The window's frame on a relay's channel: there. False: not a relay's.
 machine_term_from_window :: proc(f: cw.Frame) -> bool {
 	r, _ := relay_of(f.channel)
@@ -760,10 +787,12 @@ machine_term_from_window :: proc(f: cw.Frame) -> bool {
 	#partial switch cw.Kind(f.kind) {
 	case .Credit:
 		if len(f.payload) >= 4 {
+			// the window takes DATA in the order it was sent: stale bytes first
 			n, _ := endian.get_u32(f.payload[:4], .Little)
-			r.in_flight = max(r.in_flight - int(n), 0)
+			old := min(int(n), r.stale)
+			r.stale -= old
+			relay_credit(r, min(int(n) - old, r.in_flight))
 		}
-		if r.remote != 0 do machine_link_send_frame(r.machine, r.remote, .Credit, f.payload)
 	case .Data, .Focus:
 		if r.remote != 0 do machine_link_send_frame(r.machine, r.remote, cw.Kind(f.kind), f.payload)
 	}
@@ -785,8 +814,11 @@ machine_term_frame :: proc(no: u64, f: cw.Frame) {
 			relay_restart(r, "more output than the window took")
 			return
 		}
-		r.in_flight += len(f.payload)
-		window_link_send_frame(r.channel, .Data, f.payload)
+		r.in_flight += len(f.payload) // before: in process its CREDIT comes back while it is sent
+		if window_link_send_frame(r.channel, .Data, f.payload) != .None {
+			r.in_flight -= len(f.payload) // it never went: nobody credits it
+			relay_restart(r, "the window's link did not take its output")
+		}
 	case .Snapshot:
 		// only the VT replay we asked for: never a GHOSTSNP (libghostty's decoder, no MAC from
 		// another machine) or anything else

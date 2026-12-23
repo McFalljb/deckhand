@@ -4,7 +4,7 @@ What Deckhand saves so the next start restores the workspace: projects, open ses
 layout, focus and settings. The core owns all of it: in its own process
 (`deckhand-core-serve`) by default, else inside the window's
 ([How Deckhand runs](GUIDE.md#how-deckhand-runs)). Code: `src/core/persist.odin`; tests:
-`src/persist_test.odin`, `tests/scripts/restore.sh`.
+`src/core/persist_test.odin`, `tests/scripts/restore.sh`.
 
 ## Identities
 
@@ -258,7 +258,7 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   tokens, socket tokens, pi status and blockers, panel contents, the command log, text-field
   contents, terminal scrollback, a zoomed pane (`zoom_pane`), which tabs were seen
   (`set_unread`, `mark_all_read`), the bell's entries, and the window's list of closed tabs for
-  **Reopen Closed Tab** (⇧⌘T: in the window's memory only, `src/closed_tabs.odin`).
+  **Reopen Closed Tab** (⇧⌘T: in the window's memory only, `window/src/app.rs`).
 
 ## Kept sessions
 
@@ -347,10 +347,10 @@ not know; `tests/persist/tokens-released.json` pins its format):
   program's output, appended (`O_APPEND`), turned over by copy and truncate at 10 MiB (`.1` gets
   the last 10 MiB).
 
-## Atlas and Lua mod files in the data directory
+## Atlas and mod files in the data directory
 
 Files used by memory and customizations ([ATLAS.md §6a](ATLAS.md#6a-memory-and-customizations))
-and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
+and the supervised mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
 
 - `<data dir>/ledger.json` (`0600` atomic JSON; a corrupt file moves aside to
   `ledger.json.bad-<unix>`) and `<data dir>/ledger-backups/` (`.bak` snapshots for one-click undo;
@@ -371,7 +371,7 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
 - `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`: symlink-safe mirror of active
   shared skills (`src/core/skills.odin`).
 - `<data dir>/mod-state.json` (mod registry, approvals, blame counts, metrics) and
-  `<data dir>/mods/<mod_id>/` (`mod.toml` and `init.lua`; `src/core/mod_host.odin`).
+  `<data dir>/mods/<mod_id>/` (`mod.toml`, `worker/main.js` and `ui/`; `src/core/mod_host.odin`).
 - `<data dir>/harness-overlays.json` (`0600` atomic JSON store of user and mod harness-rule
   overlays; `src/core/harness_overlay.odin`).
 - `<data dir>/grants.json` (`0600` atomic JSON, never through a symlink, at most 16 MiB) and

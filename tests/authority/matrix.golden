@@ -403,7 +403,7 @@ mod_approve                                  user_here     Y  .   .   .   .     
 mod_disable                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod_revert                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod_register_action                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
-mod_report_error                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_report_error                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display+read_state+focus+send_text+run_process+file_write+network+harness_overlay+exec
 mod_ui_prompt                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 mod_ui_prompt_reply                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 restart_without_mods                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -501,6 +501,9 @@ peer_read                                    own_session   .  .   .   Y   .     
 peer_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 peer_drop                                    user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 peer_set_mute                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+changes_select                               user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
+explorer_page                                user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
+search_project                               user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: projects linked false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

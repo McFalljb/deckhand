@@ -119,6 +119,25 @@ for name in $NAMES; do
       xattr -p com.apple.quarantine "$f" >/dev/null 2>&1 || { echo "$name: FAILED: $f has no com.apple.quarantine"; fail=1; }
     done
   fi
+  # the window drew the page: its swatch (a share of the window, on any screen) is red, then green
+  if [ $name = browser ] && grep -q "done:" "$W/$name.log"; then
+    swatch() { # PICTURE: its colour's name
+      sips -s format bmp "build/shots/browser/$1.png" --out "$W/$1.bmp" >/dev/null 2>&1 || true
+      python3 -I - "$W/$1.bmp" <<'EOF'
+import struct, sys
+bmp = open(sys.argv[1], "rb").read()
+start, (width, height), depth = struct.unpack_from("<I", bmp, 10)[0], struct.unpack_from("<ii", bmp, 18), struct.unpack_from("<H", bmp, 28)[0] // 8
+x, y = int(width * 0.424), int(abs(height) * 0.2176)
+row = y if height < 0 else height - 1 - y
+blue, green, red = bmp[start + row * ((width * depth + 3) // 4 * 4) + x * depth:][:3]
+print("red" if red > 180 and green < 90 else "green" if green > 150 and red < 120 else f"{red},{green},{blue}")
+EOF
+    }
+    before="$(swatch before-1) $(swatch before-2) $(swatch before-3)" after=$(swatch after)
+    echo "browser: the swatch is $before, then $after"
+    case " $before " in *" red "*) ;; *) echo "$name: FAILED: the page was never drawn before the click"; fail=1 ;; esac
+    [ "$after" = green ] || { echo "$name: FAILED: the page after the click was not drawn"; fail=1; }
+  fi
   # the ring scenes took the paint path they were run for
   case $name in
     browser-ring) want="paint path OnAcceleratedPaint" ;;

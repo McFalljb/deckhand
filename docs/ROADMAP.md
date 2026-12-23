@@ -72,8 +72,8 @@ agent's own TUI, and everything around it is native UI.
 └──────────────┴───────────────────────────────┴────────────────┘
 ```
 
-- **Stack:** Odin + [Clay](https://github.com/nicbarker/clay) (layout) +
-  [sokol](https://github.com/floooh/sokol-odin) (window, input, Metal) + Ghostty's
+- **Stack:** the core in Odin; the window in Rust on GPUI
+  ([gpui-kit](https://github.com/longbridge/gpui-kit)), its panels in JavaScript; Ghostty's
   **libghostty-vt** (terminal emulation, drawn by us). CEF for browser tabs. Versions are pinned
   in [DEVELOPING.md](DEVELOPING.md#pinned-versions).
 - **Three processes.** The **window** (`Deckhand.app`) draws, takes input, and hosts browser and

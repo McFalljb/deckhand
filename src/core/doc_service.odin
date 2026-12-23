@@ -790,6 +790,7 @@ save_ready :: proc(tmp: string, ours: Save_File) -> bool {return save_is(tmp, ou
 // Where a save stands when another program can act (tests: doc_save_step_hook).
 Doc_Save_Step :: enum u8 {
 	Looked, // what is there is what the document stands on; nothing written yet
+	Syncing, // ours is written beside it, and goes to the disk
 	Written,
 	Again, // looked again, right before the swap or rename
 	Swapped, // ours is in place, what was there is beside it
@@ -844,7 +845,7 @@ save_commit :: proc(tmp, target: string, was, ours: Save_File, missing: bool) ->
 	if save_holds(tmp, mine, swapped = true) {
 		// permissions another program narrowed while ours was there are for the file that is back
 		if back := save_look(target); mine.st.mode != ours.st.mode && back.kind == .File && !back.link {
-			posix.chmod(ctarget, transmute(posix.mode_t)posix._mode_t(back.st.mode & mine.st.mode))
+			posix.fchmodat(posix.AT_FDCWD, ctarget, transmute(posix.mode_t)posix._mode_t(back.st.mode & mine.st.mode), {.SYMLINK_NOFOLLOW})
 		}
 		return false, false
 	}
@@ -917,10 +918,11 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 			c = c[n:]
 		}
 	}
-	wrote = wrote && posix.fsync(fd) == .OK
 	wrote = wrote && posix.fchmod(fd, transmute(posix.mode_t)posix._mode_t(mode)) == .OK // the file's permissions (the umask may narrow a new one)
 	sb: posix.stat_t
-	wrote = posix.fstat(fd, &sb) == .OK && wrote
+	wrote = posix.fstat(fd, &sb) == .OK && wrote // before the sync, which takes long: what is written into it since shows
+	save_step(.Syncing)
+	wrote = wrote && posix.fsync(fd) == .OK
 	defer posix.close(fd)
 	st := stamp_of_stat(&sb)
 	ours := Save_File{kind = .File, st = st, ctim = sb.st_ctim, hash = doc_hash_buffer(&d.buf)}
@@ -931,7 +933,7 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 		if wrote {
 			// what is there may be another text under the stamp of the base: it is read, now and when Save is
 			// pressed again
-			d.base.mtime_ns = 0
+			d.base.size = -1
 			now, err = save_refusal(d, overwrite_disk)
 			if err == "" && !now.missing && now.hash == d.base.hash do d.base = now
 		}

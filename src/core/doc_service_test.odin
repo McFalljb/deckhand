@@ -622,7 +622,7 @@ race_act :: proc(act: Other_Act, n: int) {
 		same := strings.repeat(n == 1 ? "1" : "2", len(was), context.temp_allocator)
 		for x, i in r.live do if x == was {unordered_remove(&r.live, i); break}
 		_ = os.write_entire_file(r.path, transmute([]u8)same)
-		times := [2]posix.timespec{sb.st_atim, sb.st_mtim}
+		times := [2]posix.timespec{sb.st_atim, r.at[n - 1] == .Written ? {} : sb.st_mtim} // (or to the epoch: a time like any other)
 		posix.utimensat(posix.AT_FDCWD, cpath, &times, {})
 		append(&r.live, same)
 		return

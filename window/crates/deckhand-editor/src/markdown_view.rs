@@ -398,9 +398,7 @@ mod tests {
     fn thousands_of_the_same_heading_have_ids_at_once() {
         const N: usize = 20_000;
         let text = "# Same\n".repeat(N) + "# Same 5\n# Same-20000\n# Same\n# Same 5\n";
-        let start = std::time::Instant::now();
-        let found = headings(&text);
-        let took = start.elapsed();
+        let (found, took) = crate::timed(|| headings(&text));
         let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!((ids[0], ids[1], ids[N - 1]), ("same", "same-1", "same-19999"));
         assert_eq!(ids[N..], ["same-5-1", "same-20000", "same-20001", "same-5-2"]);

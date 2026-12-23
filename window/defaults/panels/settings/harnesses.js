@@ -287,7 +287,7 @@ function projects(v, h) {
           : button(`${id}-reset`, "Reset", (cx) => v.do(cx, { type: "set_project_harness", project_id: project.project_id, harness: h.id, field: "all" }), quiet),
       );
     }),
-    spot(`${h.id}-projects`, row(`${h.id}-projects-all`, own.length > 0 ? "Another project" : "None yet", "", first && button(`${h.id}-projects-open`, "Project settings…", (cx) => v.pickProject(first.id, cx), quiet))),
+    spot(`${h.id}-projects`, row(`${h.id}-projects-all`, own.length > 0 ? "Another project" : "None yet", "", beside(first && button(`${h.id}-projects-open`, "Project settings…", (cx) => v.pickProject(first.id, cx), quiet)))),
   );
 }
 
@@ -313,7 +313,7 @@ export function steps(harness, h) {
   const here = h.installed === true;
   return [
     { id: "install", done: here, text: here ? facts("Installed", h.version) : "Install it", command: here ? "" : command },
-    { id: "version", done: here && !h.update_available, text: h.update_available ? "Update it: this version is too old for Deckhand" : "A version Deckhand works with", command: h.update_available ? command : "" },
+    { id: "version", done: here && !h.update_available, text: h.update_available ? facts("Update it: this version is too old for Deckhand", h.update_note) : "A version Deckhand works with", command: h.update_available ? (h.update_command ?? (h.update_note ? "" : command)) : "" },
     { id: "sign-in", done: here && !h.signed_out, text: here && !h.signed_out ? "Nothing says it is signed out" : after, command: "" },
   ];
 }

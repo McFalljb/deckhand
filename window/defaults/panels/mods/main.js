@@ -32,6 +32,8 @@ export default class Mods extends View {
     this.asked = null; // what the question is about
 
     this.chosen = "";
+    /** The order of the list since one of it was used: none moves under the pointer. @type {string[] | null} */
+    this.order = null;
     this.busy = new Set(); // what was sent and is not answered
     this.stale = false; // what the core does not send by itself is to be read
     this.entering = true; // the page has not taken the keyboard since it opened
@@ -69,7 +71,15 @@ export default class Mods extends View {
   }
 
   mods() {
-    return modsOf(this.listed.value?.items, this.live.value);
+    const mods = modsOf(this.listed.value?.items, this.live.value);
+    const at = ({ id }) => (this.order?.includes(id) ? this.order.indexOf(id) : mods.length);
+    return this.order ? mods.sort((a, b) => at(a) - at(b)) : mods;
+  }
+
+  /** One is used, the first one when none was chosen: it stays where it is, and on screen. */
+  hold(id = this.chosen || this.shownMods()[0]?.id) {
+    this.chosen = id ?? "";
+    this.order ??= this.mods().map((mod) => mod.id);
   }
 
   shownMods() {
@@ -114,7 +124,7 @@ export default class Mods extends View {
   left() {
     this.visit++;
     this.reading++;
-    Object.assign(this, { adds: null, problem: "", asked: null, stale: false, entering: true });
+    Object.assign(this, { adds: null, problem: "", asked: null, order: null, stale: false, entering: true });
     if (this.question.is_open()) this.question.dismiss();
   }
 
@@ -148,6 +158,7 @@ export default class Mods extends View {
    */
   act(key, request, done) {
     if (this.busy.has(key)) return;
+    this.hold();
     this.busy.add(key);
     this.cx.notify();
     const { visit } = this;
@@ -166,6 +177,7 @@ export default class Mods extends View {
    * @param {{ mod: any, title: string, message: string, verb: string, request: any }} asked
    */
   ask(asked) {
+    this.hold(asked.mod.id);
     this.asked = asked;
     this.question.open();
     this.cx.notify();
@@ -311,7 +323,7 @@ export default class Mods extends View {
       .label(`${nameOf(mod)}, ${word}`)
       .selected(selected)
       .on_click((_, cx) => {
-        this.chosen = mod.id;
+        this.hold(mod.id);
         cx.notify();
       })
       .child(Icon.new("layout-dashboard").ink("secondary"))

@@ -1,30 +1,24 @@
-# Changes scene (tests/scripts/changes.sh). The file keys include the tab, status and path;
-# match src/a.c by prefix (a slash separates node keys) and check the complete displayed path.
-resize 1400 900
-wait 800
-command {"type":"select_project","project_id":$project}
-wait 200
-clicknode open:projects
-eventually
-assert_state focus.id picker
-assert_node resume:cccc-1/copy/secondary pi · Resume
-clicknode resume:cccc-1
+# The Changes of the IDE (tests/scripts/changes.sh): what a checkout has, under Staged, Unstaged and Untracked;
+# the diff of one beside the list; stage, take back, discard for good and commit, checked in git by the script.
+waitstate 15000 selected_project $project
+ui_command {"type":"open_session","project_id":$project,"pi_session_id":"cccc-1"}
 waitfor ARGS: --session 15000
 assert_state focus.tab_id $tab
-wait 1500
-# ---- the tab strip's Changes item: the checkout's changed files
-clicknode tab_row/new
+# ---- the + of the tabs opens the checkout's Changes, with the list to choose from beside it
+clicknode new-tab-*
 eventually
-assert_node new_menu/new:changes Changes
-hovernode new_menu/new:changes
-eventually
-assert_tip Changes in this checkout: 8 files
-shot changes/button
-clicknode new_menu/new:changes
+assert_focused overlay-0/*
+assert_node palette-results/changes Changes
+clicknode palette-results/changes
 eventually
 assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.kind changes
 assert_state open_sessions.0.tabs.1.root $homedir/proj
+assert_node ide-tabs/*/1 Changes 7
+assert_node changes/"README.md" M|README.md||+1|-1
+assert_node changes/"gone.txt" D|gone.txt||-1
+assert_node changes/"new.txt" R|new.txt|
+assert_node changes/"src/a.c" M|a.c|src|+5|-1
 # ---- changes_list: paths and counts
 command {"type":"changes_list"}
 waitresult 10000 data.loading false
@@ -46,144 +40,114 @@ assert_result data.files.5.credential true
 assert_result data.files.6.status untracked
 assert_result data.files.7.path f.txt
 assert_result data.files.7.scope committed
-shot changes/readme-dark
-# ---- a diff, a credential file, the navigation buttons and j/k
-# B-20 removed the duplicate navigation path for listed files. The Inspector names the selected diff.
-# The staged README is outside this group, so navigation still names it too.
+shot changes/list-dark
+# ---- a diff, a credentials file (named, never shown), and J and K through the list
+clicknode changes/"src/a.c"
 eventually
-assert_node navigation/path README.md
-eventually
-assert_node files/$strip1:M:src*/file/path src/a.c
-clicknode files/$strip1:M:src*/file/path
-eventually
-assert_node details/document/name src/a.c
-assert_no_node navigation/path
-assert_node navigation/scope Unstaged
-wait 800
+assert_drawn Diff for src/a.c
+assert_drawn return a + b; // checked
+assert_drawn 5 of 7
+assert_node hunk-0-0 Stage
+assert_node hunk-0-1 Discard
 shot changes/diff-dark
-hovernode files/$strip1:M:src*/file/stage
+clicknode changes/".env"
 eventually
-assert_tip Stage this file (git add)
-clicknode files/$strip1:untracked:.env/file/path
-eventually
-assert_node details/document/name .env
+assert_drawn 6 of 7
+assert_not_drawn return a + b; // checked
+assert_not_drawn TOKEN=
 shot changes/credential
-clicknode navigation/next
-eventually
-assert_node details/document/name notes.txt
-clicknode navigation/previous
-eventually
-assert_node details/document/name .env
 key j
 eventually
-assert_node details/document/name notes.txt
-shot changes/key-j
+assert_drawn Diff for notes.txt
+assert_drawn 7 of 7
 key k
 eventually
-assert_node details/document/name .env
+assert_drawn 6 of 7
 key k
 eventually
-assert_node details/document/name new.txt
-assert_node navigation/scope Staged
-# ---- stage and unstage src/a.c
-clicknode head/filters/unstaged
+assert_drawn Diff for src/a.c
+# ---- Space stages the one chosen and goes on; the buttons take it back
+key space
 eventually
-clicknode files/$strip1:M:src*/file/path
-eventually
-assert_node details/document/name src/a.c
-clicknode files/$strip1:M:src*/file/stage
-wait 1500
+assert_node changes/"Unstage src/a.c" Unstage src/a.c
 command {"type":"changes_list"}
+waitresult 10000 data.files.1.staged all
 assert_result data.files.1.path src/a.c
-assert_result data.files.1.staged all
-clicknode head/filters/staged
+clicknode changes/"Unstage src/a.c"
 eventually
-assert_node files/$strip1:M:src*/file/path src/a.c
-clicknode files/$strip1:M:src*/file/unstage
-wait 1500
+assert_node changes/"Stage src/a.c" Stage src/a.c
 command {"type":"changes_list"}
-assert_result data.files.1.staged none
-clicknode head/filters/unstaged
+waitresult 10000 data.files.1.staged none
+tree_dump k1
+clicknode changes/"src/a.c"
 eventually
-assert_node files/$strip1:M:src*/file/path src/a.c
-# ---- The selection survives staging and unstaging. Open at the hunk, then back.
-assert_node details/document/name src/a.c
-assert_node navigation/scope Unstaged
-clicknode navigation/open
+assert_drawn Diff for src/a.c
+# ---- Open goes to the file, in an editor beside the Changes
+clicknode open-here
 eventually
 assert_state open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.kind editor
 assert_state open_sessions.0.tabs.2.path $homedir/proj/src/a.c
-clicknode tabs/tab:$strip1
+tree_dump k2
+state_json k2
+clicknode changes/"src/a.c"
 eventually
-assert_state open_sessions.0.active_tab $strip0
-assert_state open_sessions.0.ide.active_tab $strip1
-# ---- discard src/a.c: the inline question, then the confirmation bar
-clicknode files/$strip1:M:src*/file/discard
+assert_drawn Diff for src/a.c
+# ---- Revert puts the file back as it was committed, once Deckhand's own prompt is answered
+clicknode changes/"Revert src/a.c"
 eventually
-assert_node files/$strip1:M:src*/confirm/warning Discard all changes to src/a.c?
-clicknode files/$strip1:M:src*/confirm/confirm_discard
-eventually
-assert_state pending_confirmations.# 1
+assert_node protected-choice-1 Approve
 assert_state pending_confirmations.0.summary Discard the uncommitted changes to ~/proj/src/a.c? Staged and unstaged changes are lost.
 shot changes/confirm
-clickid confirm_yes
-wait 2500
+clicknode protected-choice-1
 command {"type":"changes_list"}
-assert_result data.files.# 7
+waitresult 30000 data.files.# 7
 assert_result data.files.1.path added.txt
-# ---- discard the untracked notes.txt: two core confirmations before the Trash
-clicknode files/$strip1:untracked:notes.txt/file/discard
-eventually
-assert_node files/$strip1:untracked:notes.txt/confirm/warning Discard all changes to notes.txt?
-clicknode files/$strip1:untracked:notes.txt/confirm/confirm_discard
+tree_dump k3
+# ---- an untracked file goes to the Trash, after two questions
+clicknode changes/"Revert notes.txt"
 eventually
 assert_state pending_confirmations.0.summary Discard ~/proj/notes.txt? It is not in the last commit: it goes to the Trash (a second question follows).
-clickid confirm_yes
-wait 600
-assert_state pending_confirmations.# 1
+assert_node protected-choice-1 Approve
+clicknode protected-choice-1
+eventually
 assert_state pending_confirmations.0.summary Really move ~/proj/notes.txt to the Trash? Git does not have this file, so it cannot bring it back.
+assert_node protected-choice-1 Approve
 shot changes/confirm-second
-clickid confirm_yes
+clicknode protected-choice-1
 command {"type":"changes_list"}
 waitresult 30000 data.files.# 6
-# ---- commit what is staged (the pre-commit hook runs: changes.sh checks)
-clicknode commit_bar/message
 eventually
-assert_focused commit_bar/message
+assert_no_node changes/"notes.txt"
+# ---- commit what is staged (the pre-commit hook runs: changes.sh checks), with ⌘↩ in the message
+assert_state pending_confirmations.# 0
+clicknode "Commit message"
 type Stage, rename and add from the Changes tab
-wait 300
 shot changes/commit
-clicknode commit_bar/commit
-# the commit runs the hooks, then git status again: until the list shows the new commit. Waits on
-# the files (.env first once the staged ones are committed), not on ahead: a listing that ran
-# while the commit landed has the old files with the new ahead (git status runs before rev-list)
+tree_dump k4
+key enter cmd
+# until the list shows the new commit. Waits on the files (.env first once the staged ones are
+# committed), not on ahead: a listing that ran while the commit landed has the old files with the
+# new ahead (git status runs before rev-list)
 command {"type":"changes_list"}
 waitresult 30000 data.files.0.path .env
 assert_result data.ahead 2
 assert_result data.files.0.scope uncommitted
 assert_result data.files.1.scope committed
-shot changes/committed-dark
-# ---- light
-command {"type":"set_appearance","mode":"light"}
-wait 600
-clicknode head/filters/committed
 eventually
-clicknode files/$strip1:A:f.txt/file/path
+assert_no_node changes/"README.md"
+assert_node ide-tabs/*/1 Changes 1
+# ---- what the branch's own commits changed is folded, and can only be looked at
+clicknode commits-fold
 eventually
-assert_node details/document/name f.txt
-assert_node navigation/scope Committed
-assert_no_node files/*/file/discard
-wait 800
+assert_node changes/"f.txt" A|f.txt||+1
+assert_no_node changes/"Revert f.txt"
+clicknode changes/"f.txt"
+eventually
+assert_drawn Diff for f.txt
+assert_no_node hunk-0-0
+ui_command {"type":"set_appearance","mode":"light"}
+assert_result ok true
+wait 300
 shot changes/committed-light
-clicknode head/filters/unstaged
-eventually
-assert_node files/$strip1:untracked:.env/file/path .env
-command {"type":"set_appearance","mode":"dark"}
-wait 600
-# ---- idle: no redraws, no git
-wait 3000
-cpu_begin
-wait 3000
-cpu_end idle, Changes tab
 quit

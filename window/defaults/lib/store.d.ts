@@ -175,6 +175,8 @@ export interface SettingsSlice {
 export interface JobsSlice {
   readonly unread?: number;
   readonly limit_reached?: boolean;
+  /** No job can be kept: there is neither a main folder nor one of the jobs' own. */
+  readonly no_folder?: boolean;
   readonly other_machines?: number;
   readonly items?: readonly Row[];
   readonly remote?: readonly Row[];

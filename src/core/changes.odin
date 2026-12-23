@@ -182,6 +182,7 @@ Changes_Repo :: struct {
 	started:        time.Tick,
 	asked:          time.Tick,
 	runs:           int, // scans started (tests)
+	count:          int, // distinct changed paths, as the last scan had them (changes_count)
 }
 
 changes_repos: [dynamic]^Changes_Repo
@@ -591,6 +592,7 @@ changes_scan_done :: proc(c: Changes_Scan_Done) {
 		if a, b := change_status_rank(x.status), change_status_rank(y.status); a != b do return a < b
 		return x.path < y.path
 	})
+	r.count = changes_count(r)
 	for _, v in changes_views do if v.root == r.root do changes_view_follow(v, r)
 	// Invalidate parked selections, but start a fresh read only for the visible one.
 	for _, slot in viewports do if slot.rt.changes.root == r.root do slot.rt.changes.diff_gen = 0
@@ -650,7 +652,7 @@ change_status_of_wire :: proc(s: string) -> u8 {
 	return 0
 }
 
-// Distinct changed paths (the button's count).
+// Distinct changed paths (the + menu's count).
 changes_count :: proc(r: ^Changes_Repo) -> int {
 	if r == nil do return 0
 	n := 0

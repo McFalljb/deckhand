@@ -204,6 +204,8 @@ browser gets no dock roots, sources or mount paths.
   `to_project_id` of zero likewise marks a non-interactive count. Pass an online remote
   project's opaque `launch_revision` unchanged to `new_chat` or `new_claude_session`.
   The core rechecks the run and folder before forwarding, even if the picker hasn't redrawn.
+- `jobs.no_folder` is true while no job can be kept: neither a main folder nor one of the jobs' own.
+  A released core may leave it out.
 - `jobs.remote[]` contains read-only mirrors, separate from `jobs.items`: `machine`, `id`,
   `name`, `owner_kind`, `owner`, `schedule`, `running`, `enabled`, `paused`, `last_status`,
   `last_headline` and `needs_you`. IDs are machine-local. Never use them in local job actions.
@@ -232,6 +234,9 @@ browser gets no dock roots, sources or mount paths.
   `{project_id, target_project_id, linked}` to set the mutual link.
 - `settings.harnesses[].pending` is true while the login shell is still being asked where that
   harness is: `installed` is true meanwhile, and settles once `pending` is false.
+- `settings.harnesses[].update_command` and `update_note` are there while `update_available`, on the
+  Mac only: how the copy that was found is updated (`nix profile upgrade pi`), and why Deckhand cannot
+  tell or run it. Without a command there is none to offer: an installer would add a second copy.
 - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
   `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
   `tools.instructions.plans[].mode` is the same override. `tools.catalog` includes

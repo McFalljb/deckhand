@@ -308,6 +308,8 @@ enum After {
     Answered { text: String, working: bool },
     /// about the session holder from another build
     Holder,
+    /// what is shown already ([`optimistic_open`]): refused, it is closed again
+    Opened([&'static str; 2]),
 }
 
 /// What an action does in this window now.
@@ -1044,8 +1046,8 @@ impl DeckhandApp {
                 let to = json!({ "type": "focus_session", "session": about.session, "reopen": !needs });
                 [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": about.session }))].into_iter().flatten().collect()
             }
-            None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "jobs" })],
-            None if about.kind == "atlas" => vec![], // (a page of the window's, below)
+            None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "all_jobs" })], // (it may be another project's)
+            None if about.kind == "atlas" => vec![],                                                   // (a page of the window's, below)
             None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
             None => return,
         };
@@ -1545,7 +1547,8 @@ impl DeckhandApp {
             Does::Command(command) => match script.as_ref().and_then(|_| host::refusal(&command)) {
                 Some(why) => self.toast(Tone::Danger, why, cx),
                 None => {
-                    if let Some((flag, pending)) = optimistic_open(&command) {
+                    let opened = optimistic_open(&command);
+                    if let Some((flag, pending)) = opened {
                         let partial = serde_json::Map::from_iter([(flag.into(), true.into()), (pending.into(), true.into())]);
                         self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
                     }
@@ -1553,7 +1556,8 @@ impl DeckhandApp {
                     if self.asks_first(&origin, &command, cx) {
                         return;
                     }
-                    let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
+                    let after = opened.map_or(After::Nothing, |(flag, pending)| After::Opened([flag, pending]));
+                    let id = self.command_of(origin.clone(), &command, after, cx);
                     self.note_close(id.as_deref(), &origin, &command, cx);
                     self.note_start(id.as_deref(), &origin, &command);
                 }
@@ -2060,6 +2064,10 @@ impl DeckhandApp {
             After::Nothing | After::Type { .. } => return,
             After::Answered { text, .. } => return self.reply_failed(text.clone(), NO_CORE, cx),
             After::Holder => self.holder_answered = 0,
+            After::Opened(flags) => {
+                let closed = flags.map(|flag| (flag.to_owned(), Value::Null)).into_iter().collect();
+                return self.shell.update(cx, |shell, cx| shell.set_ui(closed, cx));
+            }
             After::GivenUp => return self.draft_counts(cx),
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
@@ -5037,7 +5045,7 @@ mod link_tests {
             ("3|70|waiting|1|0||", vec![to(3, true), read(3)]), // that tab is closed
             ("3|9|waiting|1|0||", vec![to(3, true), read(3)]),  // another session's
             ("4|0|waiting|1|0||", vec![to(4, false), tab(9), read(4)]),
-            ("0|0|job|1|0||", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
+            ("0|0|job|1|0||", vec![json!({ "type": "set_left_tab", "tab": "all_jobs" })]), // (whatever project is on screen)
             ("5|0|waiting|1|0||", vec![]),
             ("99|7|waiting|1|0||", vec![]), // closed: said, below
             ("0|0|info|1|0||", vec![]),
@@ -7508,6 +7516,21 @@ mod link_tests {
         }
     }
 
+    // It is shown before the core answers. While an agent is installed in Setup the core refuses it, and it goes.
+    #[test]
+    fn what_the_core_refuses_to_open_is_closed_again() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        desk.settle();
+        let key = gpui_kit::Keystroke::parse("cmd-,").unwrap();
+        desk.cx.update_window(desk.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        assert_eq!(desk.ui("settings_open"), json!(true));
+        let sent = desk.link.sent();
+        let id = &sent.iter().find(|m| m["command"] == json!({"type": "set_focus", "widget": "settings"})).unwrap()["id"];
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "result", "id": id, "request_id": 9, "result": {"ok": false, "error": "an install is running"}}).to_string()]);
+        desk.settle();
+        assert_eq!([desk.ui("settings_open"), desk.ui("settings_pending")], [Value::Null, Value::Null]);
+    }
+
     // The inspector goes with a page and comes back after it, and what the user set stays.
     #[test]
     fn a_page_hides_the_inspector_and_covers_the_tabs() {
@@ -8338,6 +8361,39 @@ mod link_tests {
                 }
             });
             assert_eq!(over, Some(status), "{step}");
+        }
+    }
+
+    // Nothing goes on, nothing is drawn: 0 % CPU. What draws the window on a timer is found. (All of it here:
+    // a test's GPUI draws a changed view at once, and the frames of its app do not count that one.)
+    #[test]
+    fn an_idle_window_draws_nothing() {
+        for (every, status) in [(None, 0), (Some(1500), 1)] {
+            let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+            desk.settle();
+            if let Some(ms) = every {
+                let handle = desk.handle;
+                desk.cx.update(|cx| {
+                    cx.spawn(async move |cx| {
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
+                            handle.update(cx, |_, window, _| window.refresh()).unwrap();
+                        }
+                    })
+                    .detach()
+                });
+            }
+            let mut driver = crate::autotest::Driver::new("scene.txt", "idle 2000\nquit_window\n");
+            let (handle, view, queue) = (desk.handle, desk.view.downgrade(), BridgeQueue::new());
+            let over = (0..2000).find_map(|_| match desk.cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view, &queue, "/data", cx)) {
+                crate::autotest::Next::Quit { status, .. } => Some(status),
+                _ => {
+                    desk.cx.advance_clock(Duration::from_millis(16));
+                    desk.cx.run_until_parked();
+                    None
+                }
+            });
+            assert_eq!(over, Some(status), "drawn every {every:?} ms");
         }
     }
 

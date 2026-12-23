@@ -479,6 +479,21 @@ describe("Jobs", () => {
     }
   });
 
+  test("a project's Jobs start with its own, All jobs with everyone's, and what is chosen stays", async () => {
+    await open(Jobs);
+    const at = (left_tab: string, more = {}) => (slice("navigation", { focus_widget: "", left_tab, ...more }), panel.scope.value());
+    expect([at("jobs"), at("sessions"), at("all_jobs")]).toEqual(["project", "project", "all"]);
+    panel.scope.set_value("atlas");
+    expect([at("sessions"), at("all_jobs"), at("jobs", { focus_widget: "jobs", focus_target: "new" })]).toEqual(["atlas", "atlas", "atlas"]);
+    at("sessions");
+    slice("status", { session_project: 0 });
+    expect(at("jobs")).toBe("atlas"); // there is no project
+    // the session on screen is a chat's, or of another machine, whose jobs are not among the project's: none is hidden for that
+    const from = (session_project: number) => (at("sessions"), slice("status", { session_project }), at("jobs"));
+    slice("workspaces", { items: [...VIEWS().workspaces.items, { id: 3, group: "chats", machine: 0 }] });
+    expect([from(1), from(7), from(3), at("all_jobs")]).toEqual(["project", "all", "chats", "all"]);
+  });
+
   test("the header: what is unread, paused, over a limit and elsewhere", async () => {
     await jobs();
     expect(texts()).toEqual(expect.arrayContaining(["2 unread", "Schedules on", "Spending limit reached", "1 on other machines"]));
@@ -1691,16 +1706,24 @@ describe("Jobs", () => {
     expect(sameIdTwice()).toEqual([]);
   });
 
-  test("with no main folder there is no place for a job: the page goes to the setup", async () => {
-    const home = (value?: string) => ({ jobs: {}, settings: { items: [{ id: "main_folder", ...(value !== undefined && { value }) }] } });
-    for (const known of [home(), home("/Users/me/Deckhand")]) {
-      await jobs({}, known);
-      expect(texts()).toContain("No jobs yet");
+  test("with no folder for jobs there is no place for one: the page goes to the setup, and offers none", async () => {
+    // Jobs can have a folder of its own, and then needs no main one
+    const main = (value?: string) => ({ items: [{ id: "main_folder", ...(value !== undefined && { value }) }] });
+    await jobs({}, { jobs: { no_folder: false }, settings: main("") });
+    expect(texts()).toContain("No jobs yet");
+    const has = (id: string) => draw().some((one) => one.args[0] === id);
+    expect(has("jobs-new")).toBe(true);
+    // a released core does not say: then by the main folder, as far as that is known
+    for (const [value, shown] of [[undefined, true], ["/Users/me/Deckhand", true], ["", false]] as const) {
+      await jobs({}, { jobs: {}, settings: main(value) });
+      expect([value, has("jobs-new"), texts().includes("No jobs yet")]).toEqual([value, shown, shown]);
     }
-    await jobs({}, home(""));
+    await jobs({}, { jobs: { no_folder: true } });
     expect(texts()).not.toContain("No jobs yet");
+    expect(has("jobs-new")).toBe(false);
     await press("jobs-setup");
-    expect(take()).toEqual([{ type: "setup_sheet", open: true }]);
+    panel.create(cx); // from the palette
+    expect([take(), panel.form.overlay.is_open()]).toEqual([[{ type: "setup_sheet", open: true }, { type: "setup_sheet", open: true }], false]);
   });
 });
 

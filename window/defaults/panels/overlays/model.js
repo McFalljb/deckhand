@@ -286,13 +286,14 @@ const SIGN_IN = { pi: "Sign in with /login in a pi tab.", claude: "Sign in with 
 
 /**
  * What an agent still needs, and what does it: a command to copy, or the core's own install. Nothing for one
- * that is ready or still looked for.
+ * that is ready or still looked for. One that is too old is updated the way it was installed, where the core says
+ * how (`update_command`, `update_note`): another way makes a second copy. A released core may say neither.
  * @returns {{ text: string, command?: string, installs?: boolean } | null}
  */
-export function needOf({ id, installed: here, pending, state, signed_out }) {
+export function needOf({ id, installed: here, pending, state, signed_out, update_command: command, update_note: note }) {
   if (pending) return null;
   if (!here) return id === "agy" ? { text: "Downloaded from Google and checked. You are asked first.", installs: true } : { text: "Run this in a terminal.", command: INSTALL[id] };
-  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: "This version is too old for Deckhand.", command: INSTALL[id] };
+  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: `This version is too old for Deckhand.${note ? ` ${note}.` : ""}`, command: command ?? (note ? undefined : INSTALL[id]) };
   return signed_out ? { text: SIGN_IN[id] ?? "Sign in in its first tab." } : null;
 }
 

@@ -349,6 +349,21 @@ describe("the list", () => {
     expect(all(status).filter((one) => one.component === "Badge").map((one) => one.args[0])).toEqual(["1 running", "2 pending", "1 disabled", "1 quarantined"]);
   });
 
+  test("what needs you comes first, by name, and what was used stays where it is until the page closes", async () => {
+    const needing = (...ids: string[]) => ({ atlas: { mods: { enabled: true, items: ITEMS.map((one) => ({ ...one, needs_you: ids.includes(one.id) })) } } });
+    await open(needing("up", "new", "zold"));
+    const first = ["New Thing", "Updated", "Bad One", "Git Tools", "Off One", "Old One"]; // an archived one waits for nothing
+    expect(rows()).toEqual(first);
+    press("mod-review"); // of the first one, which nobody chose
+    change(needing("up", "off"));
+    expect([rows(), named("Row").filter((one) => last(one, "selected")).map((one) => last(one, "label"))]).toEqual([first, ["New Thing, Pending approval"]]);
+    change({ ui: { mods_open: false } });
+    await settle();
+    change({ ui: { mods_open: true } });
+    await settle();
+    expect(rows()).toEqual(["Off One", "Updated", "Bad One", "Git Tools", "New Thing", "Old One"]);
+  });
+
   test("each filter leaves its own, and every mod is under one of them", async () => {
     await open();
     const under = (filter: string) => (view.filter.set_value(filter), rows());

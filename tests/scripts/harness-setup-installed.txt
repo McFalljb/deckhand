@@ -1,59 +1,37 @@
-# Setup checklist (tests/scripts/harness-setup.sh, run 1): all five recommended packages
-# found alongside pi, Claude Code and both bundled integrations; no shell action for agy.
-wait 1500
+# Set up Deckhand (tests/scripts/harness-setup.sh, run 1): pi and Claude Code are found with their versions
+# and nothing is offered for them; Codex and Copilot have their command. Then Settings' Harnesses.
+eventually 15000
 assert_state focus.id setup
-assert_focused deckhand.setup/folder
-assert_node harness:pi/header/state 1.5.0
-assert_node harness:claude/header/state 2.1.300
-assert_node harness:codex/header/state Not installed
-assert_node harness:agy/header/state Not installed
-assert_node harness:copilot/header/state Not installed
-clicknode expand:pi
-eventually
-assert_node item:pi/detail 1.5.0 · official installer
-assert_no_node item:*/preview
-assert_no_node run:*
-assert_node item:pi-integration/detail Built in
-assert_node item:pi-subagents/detail 0.84.0
-assert_node item:rpiv-todo/detail 2.15.0
-assert_node item:pi-ask-user/detail 0.17.0
-assert_node item:pi-web-access/detail 0.47.0
-assert_node item:rpiv-btw/detail 2.15.0
-assert_node item:antigravity/detail Not installed: install agy 1.5.25+ from https://antigravity.google/docs/getting-started
+assert_drawn Installed 1.5.0
+assert_drawn Installed 2.1.300
+assert_no_node setup-copy-pi
+assert_no_node setup-copy-claude
+assert_node setup-copy-codex Copy install command
+assert_drawn npm install -g @openai/codex@latest
+assert_node setup-copy-copilot Copy install command
+assert_node setup-install-agy Install agy…
+# the recommended packages, all of them found beside pi, and the integrations of this build
+assert_state focus.agents.0.state ok
+assert_state focus.agents.1.state built_in
+assert_state focus.agents.2.version 0.84.0
+assert_state focus.agents.6.version 2.15.0
 shot harness-setup/installed-dark
-ui_command {"type":"set_appearance","mode":"light"}
-wait 200
-assert_node item:pi/detail 1.5.0 · official installer
-shot harness-setup/installed-light
-ui_command {"type":"set_appearance","mode":"dark"}
-wait 200
-clicknode expand:pi
-clicknode expand:claude
+key escape
 eventually
-assert_node item:claude/detail 2.1.300 · official installer
-assert_no_node item:*/preview
-assert_no_node run:*
-assert_node item:claude-plugin/detail Built in
-clicknode expand:claude
-clicknode expand:codex
-eventually
-assert_node command:codex npm install -g @openai/codex@latest
-clicknode expand:codex
-clicknode expand:agy
-eventually
-assert_node item:agy/detail Not installed: install agy 1.5.25+ from https://antigravity.google/docs/getting-started
-assert_no_node item:agy/preview
-assert_no_node item:agy/install
-# The folder and checklist now share one sheet. Skip, then check Settings' summary.
-clicknode deckhand.setup/buttons/skip
-eventually
+assert_no_node overlay-0/*
 assert_state focus.kind terminal
+# ---- Settings: with no project there is yet
 key comma cmd
 eventually
-assert_state focus.id settings
-clicknode rail/section:harnesses
+assert_focused settings/*
+clicknode list/"Harnesses"
 eventually
-assert_node sub:pi/copy/state Installed 1.5.0
-assert_node sub:claude/copy/state Installed 2.1.300
+assert_drawn Version 1.5.0
+assert_node settings-harnesses-*/"pi, Installed" pi|Installed
+assert_node settings-harnesses-*/"Codex, Not installed" Codex|Not installed
+assert_no_node pi-step-install-copy
+clicknode settings-harnesses-*/"Claude Code, Installed"
+eventually
+assert_drawn Version 2.1.300
 shot harness-setup/settings-installed-dark
 quit

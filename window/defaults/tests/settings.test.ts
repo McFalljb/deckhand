@@ -29,6 +29,7 @@ type Call = { name: string; args: any[] };
 type Drawn = { component: string; args: any[]; calls: Call[] };
 
 function element(component: string, args: any[]): any {
+  if (component === "SettingRow" && !args[2]?.drawn) throw new Error(`SettingRow ${args[0]} was given ${args[2]} for its control`); // as the real one
   const drawn: Drawn = { component, args, calls: [] };
   const self: any = new Proxy({}, {
     get: (_, name) =>
@@ -245,7 +246,7 @@ const settings = {
   choices: { sound: ["none", "tink"], models: [{ id: "a/model", thinking: true }] },
   harnesses: [
     harness("pi", { flag_count: 2, projects: [inProject(1, "One", { model: "a/model", model_source: "project" }), inProject(2, "Two", { model: "b/model", model_source: "global", thinking: "high", thinking_source: "global" })] }),
-    harness("claude", { update_available: true, state: "too_old", chosen: "claude", projects: [inProject(1, "One", { account: "Work", account_source: "project" }), inProject(2, "Two", { account: "claude", account_source: "last_used" })] }), harness("codex", { signed_out: true, projects: [inProject(1, "One")] }), harness("agy", { installed: false, state: "missing", version: "" }), harness("copilot", { pending: true }),
+    harness("claude", { update_available: true, state: "too_old", update_command: "claude update", chosen: "claude", projects: [inProject(1, "One", { account: "Work", account_source: "project" }), inProject(2, "Two", { account: "claude", account_source: "last_used" })] }), harness("codex", { signed_out: true, projects: [inProject(1, "One")] }), harness("agy", { installed: false, state: "missing", version: "" }), harness("copilot", { pending: true }),
   ],
   claude_accounts: accounts("claude"), codex_accounts: accounts("codex"), agy_accounts: accounts("agy"),
   harness_overlays: [{ id: "o1", harness: "pi", scope: "mod", row_id: "pi-subagents", status: "pending", content: { min_version: "1.0.0", install_cmd: "pi install x", update_cmd: "" } }, { id: "o2", harness: "claude", scope: "user", row_id: "claude", status: "active", content: { min_version: "2.0.0" } }],
@@ -872,6 +873,16 @@ describe("the pages", () => {
     const icons = new Set(drawn.flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0]))));
     expect(icons.size).toBeGreaterThan(20);
     expect([...icons].filter((icon) => !ICONS.has(icon))).toEqual([]);
+  });
+
+  test("every page draws where nothing is yet: no project, no session, no agent but those looked for", async () => {
+    await start({ ...CORE, workspaces: { selected: 0, items: [], recent_folders: [] }, sessions: { ...CORE.sessions, open: [], current: 0 } });
+    await open();
+    for (const [name, show] of SCENES) {
+      show();
+      await settle();
+      expect([name, draw().length > 0]).toEqual([name, true]);
+    }
   });
 
   test("ids are said once, and a state is drawn in one place, on every page and in every form", async () => {
@@ -2482,6 +2493,21 @@ describe("the setup checklist", () => {
     expect(sent).toEqual([{ type: "rescan" }, { type: "set_focus", widget: "setup" }, { type: "get_state" }]);
   });
 
+  test("shows how the copy that is there is updated, as the core has it, and never a way to a second one", async () => {
+    const old = { state: "too_old", update_available: true };
+    const nix = { update_command: "nix profile upgrade pi", update_note: "Installed with nix: update it there" };
+    const rows = [harness("pi", { ...old, ...nix }), harness("claude", { ...old, update_note: "Installed with mise: update it with that package manager" })];
+    await setup({ settings: { ...settings, harnesses: rows } }, [{ id: "pi", action: "update", command: nix.update_command, runnable: false }, { id: "claude", action: "update", runnable: false }]);
+    expect(buttons().filter((id) => /-(copy|run)-/.test(id))).toEqual(["setup-copy-pi"]);
+    for (const row of rows) expect(named("Text", `This version is too old for Deckhand. ${row.update_note}.`)).toHaveLength(1);
+    await press("setup-copy-pi");
+    expect(copied).toEqual([nix.update_command]);
+    // a released core says neither: as it was, by the plan it has, else by the maker's way
+    await setup({ settings: { ...settings, harnesses: [harness("pi", old), harness("claude", old)] } }, [{ id: "pi", action: "update", command: "npm install -g pi", runnable: true }]);
+    expect(named("Text", "This version is too old for Deckhand.")).toHaveLength(2);
+    expect([named("Text", "npm install -g pi").length, buttons().includes("setup-run-pi"), named("Text").some((one) => String(one.args[0]).endsWith("https://claude.ai/install.sh | bash"))]).toEqual([1, true, true]);
+  });
+
   const AGENTS = [{ id: "claude", action: "update", command: "claude update", runnable: true }, { id: "codex", action: "none" }];
   const installing = (status: string, more: any = {}) => ({ term_id: 88, item: "claude", status, code: 0, ...more });
 
@@ -2904,6 +2930,10 @@ describe("what is worked out", () => {
     expect([of({}), of({ pending: true, installed: false }), of({ installed: false, state: "missing" }), of({ state: "too_old" }), of({ signed_out: true }), of({ state: "error" })]).toEqual(["Installed", "Checking…", "Not installed", "Update needed", "Signed out", "Not loaded"]);
     const done = (more: any) => steps("claude", harness("claude", more)).map((step: any) => step.done);
     expect([done({}), done({ installed: false }), done({ signed_out: true }), done({ update_available: true })]).toEqual([[true, true, true], [false, false, false], [true, true, false], [true, false, true]]);
+    const update = (more: any) => steps("pi", harness("pi", { update_available: true, ...more }))[1];
+    expect(update({ update_command: "nix profile upgrade pi", update_note: "Installed with nix: update it there" })).toMatchObject({ command: "nix profile upgrade pi", text: "Update it: this version is too old for Deckhand · Installed with nix: update it there" });
+    // a released core says neither: as it was
+    expect(update({})).toEqual({ id: "version", done: false, text: "Update it: this version is too old for Deckhand", command: steps("pi", harness("pi", { installed: false }))[0].command });
   });
 
   test("a limit is a number the core takes", () => {

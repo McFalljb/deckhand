@@ -16,8 +16,13 @@ export class Menus {
   /** @param {() => Item[]} items */
   show(items) {
     this.items = items;
-    this.palette.set_items(items().map(({ id, label, section, detail, disabled }) => ({ id, label, section, ...(detail && { detail }), ...(disabled && { disabled }) })));
+    this.offer();
     this.palette.open();
+  }
+
+  /** Has the menu say what is so by now. */
+  offer() {
+    this.palette.set_items(this.items().map(({ id, label, section, detail, disabled }) => ({ id, label, section, ...(detail && { detail }), ...(disabled && { disabled }) })));
   }
 
   render() {

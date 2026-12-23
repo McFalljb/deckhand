@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { Area, Badge, Button, Divider, DropArea, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
-import { ModSlot, Surface, run, setUi, store, toast, watch } from "deckhand";
+import { ModSlot, Surface, command, run, setUi, store, toast, watch } from "deckhand";
 import { pathsToType } from "../../lib/paths.js";
 import { shallow } from "../../lib/store.js";
 import { bar, waitsOf } from "../atlas/bar.js";
@@ -28,6 +28,7 @@ const DIVIDER = 5;
 /** Of files that are dropped on a pane together. */
 const OPENED_MAX = 20;
 
+const changesOf = (s) => s.files?.changes?.count ?? 0;
 const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(one, b[i]));
 
 export default class Work extends View {
@@ -45,7 +46,6 @@ export default class Work extends View {
     this.ideOpen = watch((s) => s.ui.ide_open === true);
     this.modes = watch(modesOf, shallow);
     this.machine = watch(machineOf, shallow);
-    this.changes = watch((s) => s.files?.changes?.count ?? 0);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen
     this.atlas = watch((s) => (s.desk.home_open ? { name: s.atlas.name, waits: waitsOf(s) } : null), shallow); // while it is on screen
     this.ideCommit = watch((s) => /** @type {any} */ (s.ui.ide_commit) ?? null); // what a commit did to a file (ide/history.js)
@@ -71,6 +71,7 @@ export default class Work extends View {
     if (asked.value) this.askComments({ tab_id: asked.value }); // since before the panel was there
 
     this.menus = new Menus();
+    follow(changesOf, () => this.menus.palette.is_open() && this.menus.offer()); // counted since the + was pressed
     this.adding = new NewTab();
     /**
      * The mod's pane in front, `{ mod, pane, over }`. The core knows of no such tab: it is over the tab
@@ -475,7 +476,7 @@ export default class Work extends View {
   // ---- a pane's strip ----
 
   newTabs(session, pane, focused) {
-    return this.adding.items({ session, pane, focused, ide: this.ide.value, changes: this.changes.value, chat: this.place.value.chat });
+    return this.adding.items({ session, pane, focused, ide: this.ide.value, changes: changesOf(store.getState()), chat: this.place.value.chat });
   }
 
   /**
@@ -507,7 +508,10 @@ export default class Work extends View {
             ...mods.map((one) => this.modTab(pane, one, one === front, focused)),
           ]),
       )
-      .when(!session.home, (row) => row.child(small("new-tab", "plus", "New tab").on_click(() => this.menus.show(() => this.newTabs(session, pane, focused)))))
+      .when(!session.home, (row) => row.child(small("new-tab", "plus", "New tab").on_click(() => {
+        if (!session.machine) void command({ type: "changes_list" }); // counts them anew; its number comes in the store
+        this.menus.show(() => this.newTabs(session, pane, focused));
+      })))
       .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show(() => this.paneActions(pane.id))));
     return [strip, Divider.new()];
   }

@@ -57,7 +57,11 @@ inbox_submit :: proc(cmd: Command, caller: Caller, reply: ^Reply = nil, menu := 
 // Runs everything queued, in order. Main thread only. The window's frames are read first
 // (window_link.odin: its queued commands join the queue), and its state delta goes at the end.
 inbox_drain :: proc() {
-	if inbox_depth == 0 do window_link_drain_starts() // nothing of an outer drain is on the stack
+	if inbox_depth == 0 {
+		// nothing of an outer drain is on the stack
+		former_scans_free()
+		window_link_drain_starts()
+	}
 	inbox_depth += 1
 	defer inbox_depth -= 1
 	heap := runtime.heap_allocator()

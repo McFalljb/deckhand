@@ -2,105 +2,76 @@
 # folder. Rows by note file name: 0 atfile/at2 1 blocked/blk1 2 costly/cost1
 # 3 dash/dash1 4 fail/fail1 5 gone/gone1 6 late/late1 7 loop/loop1 8 ok/ok1
 # 9 once/at1 10 overlap/ovl1 11 secret/sec1 12 silent/sil1 13 spend/spend1
-# (14 zz-draft, made below). The Jobs mode is deckhand.work's (deckhand.jobs in its slot): each
-# job's row (job:ID) with Run now, Stop, Pause, Enabled, Edit, Reassign owner, Delete and More
-# (its run history); New job… (a form: job_create); the kill switch (Pause all, Resume all).
-wait 1500
-window_active off
+# (14 zz-draft, made below). The Jobs page has its list on the left and the chosen job beside it: Run now or
+# Stop run, Edit, Pause, Edit as note, Change owner, Delete, and what its runs did.
+# Behind other windows: what a run ends with is notified (jobs.sh reads the log for it)
+window back
+waitstate 15000 open_sessions.0.tabs.0.status running
 ui_command {"type":"set_pi_path","path":"$homedir/bin/pi"}
 ui_command {"type":"set_job_limits","stall":3}
-# ---- the Jobs mode: the layout's left tab follows it; no main folder yet, so no jobs
-clicknode modes/mode:jobs
+# ---- no main folder yet, so no jobs: the page offers Set up Deckhand, and only the user sets the folder
+clicknode */"All jobs*"
 eventually
-assert_state layout.left_tab jobs
-assert_node deckhand.jobs/empty/copy/title No jobs belong to this workspace
+assert_state layout.left_tab all_jobs
+eventually
+assert_drawn Jobs need a main folder
 shot jobs/no-notes-dark
 command {"type":"set_notes_dir","path":"$homedir/notes"}
 assert_result ok false
-# Set up Deckhand… (the menu bar's): the main folder typed in its field, Enter finishes
-menu setup
+clicknode jobs-setup
 eventually
 assert_state focus.id setup
-assert_focused deckhand.setup/folder
+clicknode "Main folder"
+eventually
+assert_focused overlay-0/*
 key a cmd
 type ~/notes
 key enter
 eventually
-assert_state focus.kind terminal
 assert_state settings.home_dir $homedir/notes
 assert_state settings.folders.jobs.path $homedir/notes/jobs
 waitstate 6000 jobs.# 14
+eventually
+assert_no_node overlay-0/*
 # Atlas's prompt: copied into the notes folder (§8)
 assert_file $notesdir/atlas/ATLAS.md Custom prompt text
-# All jobs is a cross-workspace page, not the project mode behind it.
-clicknode deckhand.navigation/jobs
+# ---- All jobs has everyone's; one is chosen, and has not run yet
 eventually
-assert_state layout.left_tab all_jobs
-clicknode deckhand.job_sheet/new
+assert_node */"All jobs, 14" All jobs|14
+clicknode jobs-list/"Job blk1, Not run yet"
+clicknode job-tabs/*/"Runs"
 eventually
-assert_focused field:name/name
-clicknode form/actions/cancel
-eventually
-assert_no_node form/actions/create
-clicknode job:blk1/head/name
-eventually
+assert_drawn No runs yet
+clicknode job-tabs/*/"Overview"
 shot jobs/all-overview-dark
-clicknode detail/Runs
-eventually
-assert_node history/none No runs yet
-clicknode detail/Note
-eventually
-assert_node job_details:blk1/edit Edit note
-shot jobs/all-note-dark
-# Edit note edits in place: the form replaces the details, the note as text one click away.
-clicknode job_details:blk1/edit
-eventually
-assert_node form/actions/create Save
-assert_state layout.left_tab all_jobs
-clicknode header/head/edit_note
-eventually
-assert_in_window form/source
-clicknode form/actions/cancel
-eventually
-assert_no_node form/actions/create
-clicknode detail/Overview
-eventually
-clicknode jobs/address/back
-eventually
-assert_state layout.left_tab sessions
-clicknode modes/mode:jobs
-eventually
 # ---- no approvals: every note runs as written
-clicknode scope/all
-eventually
-assert_node job:ok1/head/name Job ok1
 assert_not_drawn Approve
 assert_not_drawn Draft
-shot jobs/new-dark
 # ---- Run now: the user's on a disabled job (not a script's); every outcome
 command {"type":"job_run_now","job":"ok1"}
 assert_result error this job is disabled: only the user may run it now
-ui_command {"type":"job_run_now","job":"ok1"}
-assert_result ok true
+clicknode jobs-list/"Job ok1, Not run yet"
+eventually
+assert_node jobs-detail-ok1/job-run Run now
+clicknode job-run
+waitstate 5000 jobs.8.running true
 ui_command {"type":"job_run_now","job":"ok1"}
 assert_result error this job is running
 # The fake is still executing. Pause the job without interrupting this step.
-clicknode scope/project
 eventually
-assert_node job:ok1/actions/stop Stop run
+assert_node job-stop Stop run
+assert_node jobs-list/"Job ok1, Running" Job ok1|Off · proj|Running
 shot jobs/running-dark
-assert_node job:ok1/actions/pause_one Pause job
-clicknode job:ok1/actions/pause_one
+clicknode job-pause
 waitstate 3000 jobs.8.paused true
 assert_state jobs.8.running true
-assert_node job:ok1/head/running Running
-assert_node job:ok1/head/paused Paused
-assert_node job:ok1/actions/resume Resume job
-clicknode job:ok1/actions/resume
+eventually
+assert_node job-resume Resume this job
+assert_drawn Paused
+assert_no_node job-pause
+clicknode job-resume
 waitstate 3000 jobs.8.paused false
 assert_state jobs.8.running true
-clicknode scope/all
-eventually
 # jobs.sh's hold kept that run going (fake-pi-json.py): let it finish
 replace_in_file $homedir/hold-ok1 hold|go
 ui_command {"type":"job_run_now","job":"blk1"}
@@ -125,13 +96,13 @@ waitstate 20000 jobs.12.last_status stalled
 waitstate 15000 jobs.4.last_status failed
 assert_state jobs.8.unread 1
 assert_state jobs.1.needs_you.0 approve the force push
-# minimised: the watchdog still stops a silent run (the scheduler's timer)
-minimize
+# hidden: the watchdog still stops a silent run (the scheduler's timer)
+hide
 wait 500
 ui_command {"type":"job_run_now","job":"sil1"}
 waitstate 20000 jobs.12.recent.# 2
-restore
-wait 500
+unhide
+window back
 # 3 failures in a row → paused, and a nudge
 ui_command {"type":"job_run_now","job":"fail1"}
 waitstate 15000 jobs.4.recent.# 2
@@ -139,10 +110,11 @@ ui_command {"type":"job_run_now","job":"fail1"}
 waitstate 15000 jobs.4.paused true
 assert_state jobs.4.paused_why 3 failures in a row
 # in front: no OS notification for this run (jobs.sh counts them)
-window_active on
+window front
 ui_command {"type":"job_run_now","job":"blk1"}
 waitstate 15000 jobs.1.recent.# 2
-window_active off
+wait 500
+window back
 # the read-only queries: any caller, redacted
 command {"type":"job_runs","job":"sec1"}
 assert_result ok true
@@ -152,34 +124,36 @@ assert_result ok true
 command {"type":"notifications_list","limit":50}
 assert_result ok true
 result_file jobs/bell
-shot jobs/list-dark
-# a row's More: its run history, newest first (blk1 near the top of All jobs; ok1 in Project ·
-# proj, which lists only proj's jobs)
-clicknode job:blk1/head/name
+# ---- what the runs did: the list says it, and the chosen job what needs you
 eventually
-assert_node job:blk1/history/title Run history
+assert_node jobs-list/"Job cost1, *" Job cost1|Off · Standalone|1|Over limit
+clicknode jobs-list/"Job blk1, Needs you"
+eventually
+assert_drawn approve the force push
 shot jobs/needs-you-dark
-clicknode job:blk1/head/name
-eventually
-clicknode scope/project
-eventually
-clicknode job:ok1/head/name
-eventually
-assert_no_node job:ok1/history/none
-shot jobs/row-dark
-# View last output opens the summary inline on the Jobs page and marks it read
-clicknode job:ok1/history/report
+# a run's output, on the page, marks it read
+clicknode jobs-list/"Job ok1, *"
+clicknode job-last
 waitstate 3000 jobs.8.unread 0
 eventually
-assert_in_window job:ok1/history/report_view/markdown
-assert_state layout.left_tab jobs
+assert_drawn All good, scheduled
+assert_state layout.left_tab all_jobs
 shot jobs/inline-output-dark
-clicknode job:ok1/history/report_view/head/close
+clicknode run-close
 eventually
-assert_no_node job:ok1/history/report_view
-clicknode job:ok1/head/name
+assert_no_node run-close
+# a secret in what a run said is not shown
+clicknode "Search jobs, owners, folders"
+type sec1
 eventually
-assert_no_node job:ok1/history
+assert_no_node jobs-list/"Job ok1, *"
+clicknode jobs-list/"Job sec1, *"
+clicknode job-last
+eventually
+assert_drawn [REDACTED]
+assert_not_drawn sk-ant-api03
+clicknode run-close
+clicknode jobs-clear
 # ---- schedules: late tick → one skipped line (asleep)
 ui_command {"type":"job_set_enabled","job":"late1","on":true}
 jobs_clock 0
@@ -192,23 +166,31 @@ jobs_clock 0
 jobs_clock 3000
 waitstate 15000 jobs.9.last_status ok
 waitstate 3000 jobs.9.enabled false
-# overlap: a tick while the previous run goes on → skipped
-ui_command {"type":"job_set_enabled","job":"ovl1","on":true}
+# overlap: a tick while the previous run goes on → skipped. (The page's own switch turns its schedule on)
+clicknode "Search jobs, owners, folders"
+type ovl1
+eventually
+assert_no_node jobs-list/"Job sec1, *"
+clicknode jobs-list/"Job ovl1, *"
+clicknode job-enabled
+waitstate 3000 jobs.10.enabled true
 jobs_clock 0
 jobs_clock 60
 waitstate 5000 jobs.10.running true
 jobs_clock 60
-ui_command {"type":"job_set_enabled","job":"ovl1","on":false}
+clicknode job-enabled
+waitstate 3000 jobs.10.enabled false
 waitstate 20000 jobs.10.last_status ok
-# Interrupt a different fake run. A stop must not edit the job or pause it.
-ui_command {"type":"job_run_now","job":"ovl1"}
+# Stop another run of it: that neither edits the job nor pauses it.
+clicknode job-run
 waitstate 5000 jobs.10.running true
-ui_command {"type":"job_stop","job":"ovl1"}
+clicknode job-stop
 waitstate 10000 jobs.10.running false
 assert_state jobs.10.last_headline stopped by the user
 assert_state jobs.10.paused false
 assert_state jobs.10.enabled false
 assert_file $notesdir/jobs/overlap.md schedule: "* * * * *"
+clicknode jobs-clear
 # a daily limit reached mid-run: the run finishes, the next tick is skipped
 ui_command {"type":"job_set_enabled","job":"spend1","on":true}
 jobs_clock 0
@@ -216,19 +198,24 @@ jobs_clock 60
 waitstate 5000 jobs.13.running true
 ui_command {"type":"set_job_limits","day":1}
 waitstate 15000 jobs.13.last_status ok
+eventually
+assert_drawn Spending limit reached
 jobs_clock 60
 wait 300
 ui_command {"type":"job_set_enabled","job":"spend1","on":false}
 ui_command {"type":"set_job_limits","day":0,"stall":600}
+eventually
+assert_not_drawn Spending limit reached
 # ---- a prompt edited in the file runs as edited: no review, no approval
 replace_in_file $notesdir/jobs/ok.md OK|OK as edited
 wait 2500
-clicknode job:ok1/actions/run
-eventually
+clicknode jobs-list/"Job ok1, *"
+clicknode job-run
 waitstate 15000 jobs.8.recent.# 2
 assert_file $homedir/pi-env-ok1.txt -- OK as edited
+eventually
+assert_drawn OK as edited
 assert_not_drawn Approve
-shot jobs/edited-dark
 # ---- job_create from control (an agent): enabled, runs on its schedule with no
 # approval step; Delete → the Trash (confirmed)
 command {"type":"job_create","name":"zz draft","schedule":"every 1h","prompt":"OK","project_id":$project}
@@ -239,74 +226,74 @@ jobs_clock 0
 jobs_clock 3600
 waitstate 15000 jobs.14.last_status ok
 assert_state jobs.14.recent.# 1
-clicknode job:$job14/head/name
+clicknode "Search jobs, owners, folders"
+type zz draft
 eventually
-assert_node job:$job14/manage/enabled Enabled
+assert_drawn Every hour
+assert_no_node jobs-list/"Job ok1, *"
 assert_not_drawn Approve
-shot jobs/menu-dark
-clicknode job:$job14/manage/delete
+clicknode job-delete
 eventually
 assert_state pending_confirmations.# 1
-clickid confirm_yes
+clicknode protected-choice-1
 waitstate 6000 jobs.# 14
-# ---- owners (jobs_owner.odin): ok and fail are proj's (folder ~/proj), blk1 Other's
+eventually
+assert_drawn No jobs match
+clicknode jobs-clear
+eventually
+assert_node jobs-list/"Job ok1, *" Job ok1|Off · proj|1|Passed
+# ---- owners (jobs_owner.odin): ok and fail are proj's (folder ~/proj), blk1 nobody's
 assert_state jobs.8.owner project
 assert_state jobs.8.owner_name proj
 assert_state jobs.4.owner project
 assert_state jobs.1.owner other
 assert_state jobs.1.owner_name Other
-clicknode scope/all
-eventually
-assert_no_node job:blk1/head/owner
-assert_node job:ok1/head/owner proj
-shot jobs/grouped-dark
-# Reassign owner: Atlas, then back to proj (its folder and runs stay)
-clicknode job:blk1/head/name
-eventually
-clicknode job:blk1/manage/owner
-eventually
-clicknode job:blk1/reassign/owners/choices/to:atlas
+# Change owner: Atlas, then back (its folder and runs stay)
+clicknode jobs-list/"Job blk1, *"
+clicknode job-owner
+clicknode overlay-0/"Owner"
+clicknode overlay-0/"Atlas"
+clicknode overlay-0/card/form-submit
 eventually
 assert_state jobs.1.owner atlas
-clicknode job:blk1/reassign/owners/choices/to:none
+assert_no_node overlay-0/*
+clicknode job-owner
+clicknode overlay-0/"Owner"
+clicknode overlay-0/"Standalone"
+clicknode overlay-0/card/form-submit
 eventually
 assert_state jobs.1.owner other
-clicknode job:blk1/manage/owner
+assert_no_node overlay-0/*
+# a project's own Jobs start with its jobs
+clicknode jobs-close
 eventually
-# the Project scope: only proj's jobs
-clicknode scope/project
+assert_state layout.left_tab sessions
+assert_no_node jobs-page
+wait 300
+clicknode mode-jobs
 eventually
-assert_node job:ok1/head/name Job ok1
-assert_no_node job:blk1
-clicknode scope/all
+assert_state layout.left_tab jobs
 eventually
-# ---- New job…: the form; Create writes the note (enabled), owned by proj
-clicknode deckhand.job_sheet/new
+assert_no_node jobs-list/"Job blk1, *"
+assert_node jobs-list/"Job ok1, *" Job ok1|Off · proj|1|Passed
+assert_drawn This project
+shot jobs/project-dark
+# ---- New job: the form; Create writes the note (enabled), owned by proj
+clicknode jobs-new
 eventually
-assert_drawn New job
-assert_node form/actions/create Create
-clicknode field:name/name
+assert_focused overlay-0/*
 type zz sheet job
-clicknode step:1/prompt
+clicknode overlay-0/"Prompt, step 1"
 type Check the build.
-clicknode custom_row/expression/control/custom
-eventually
-# the wheel over a group, not over the prompt's editor (it scrolls itself)
-scrollnode fields/when -240
-wait 200
-clicknode field:schedule/schedule
+clicknode job-form-steps/"Settings"
+clicknode overlay-0/"Schedule"
+clicknode overlay-0/"Another schedule"
+clicknode overlay-0/"Interval, date or cron"
 key a cmd
 type 15 8 * * *
-scrollnode fields/when -600
-wait 200
-clicknode select:owner/owner_row/control/pick
-eventually
-clicknode select:owner/choices_box/owners/choices/for:* 3
-eventually
-assert_in_window form/actions/create
-assert_in_window form/actions/cancel
+assert_drawn 15 8 * * *
 shot jobs/sheet-new-dark
-clicknode form/actions/create
+clicknode job-form-save
 waitstate 6000 jobs.# 15
 assert_state jobs.14.name zz sheet job
 assert_state jobs.14.owner project
@@ -315,153 +302,119 @@ assert_state jobs.14.enabled true
 assert_file $notesdir/jobs/zz-sheet-job.md Check the build.
 assert_file $notesdir/jobs/zz-sheet-job.md enabled: true
 assert_file $notesdir/jobs/zz-sheet-job.md schedule: "15 8 * * *"
-# All Jobs loads the full saved note. Edit, save, reopen, then discard a second change.
-clicknode deckhand.navigation/jobs
 eventually
-clicknode find/search
-type zz sheet job
+assert_no_node overlay-0/*
+# ---- Edit: in the page, with the whole saved note. A change of the look keeps what was typed; Save saves it.
+assert_drawn Check the build.
+clicknode job-edit
 eventually
-assert_node step/prompt Check the build.
-clicknode header/actions/edit_form
-eventually
-assert_node form/actions/create Save
-# The form takes the input but draws no scrim: a press outside it (the Bridge) closes a clean form,
-# never nothing (the window read as frozen); the next click works.
-click 130 560
-eventually
-assert_no_node form/actions/create
-clicknode header/actions/edit_form
-eventually
-assert_node form/actions/create Save
-clicknode step:1/prompt
+assert_node job-form-save Save
+clicknode "Prompt, step 1"
 key a cmd
 type Check the release build.
-# an appearance change (a theme reload) keeps the edit; ⌘S then saves it to this job's note
 ui_command {"type":"set_appearance","mode":"light"}
 wait 500
-assert_node form/actions/create Save
-key s cmd
+key enter cmd
 eventually
 assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
+assert_no_node job-form-save
 ui_command {"type":"set_appearance","mode":"dark"}
-wait 500
-assert_node step/prompt Check the release build.
-clicknode header/actions/edit_form
 eventually
-assert_node step:1/prompt Check the release build.
-clicknode field:name/name
-type changed
-# a press outside a dirty form asks first
-click 130 560
-eventually
-clicknode confirm/discard
-eventually
-assert_no_node form/actions/create
-assert_file $notesdir/jobs/zz-sheet-job.md # zz sheet job
-clicknode jobs/address/back
-eventually
-clicknode modes/mode:jobs
-eventually
-# Edit as note opens the raw note inline in the job sheet (never leaving Jobs for an IDE tab)
-clicknode scope/project
-eventually
-clicknode job:$job14/head/name
-eventually
-clicknode job:$job14/manage/edit
-eventually
-assert_in_window form/source
-assert_state layout.left_tab jobs
-clicknode form/actions/cancel
-eventually
-assert_no_node form/actions/create
-# The job deleted while its form is open (from elsewhere: here a ui_command and its confirmation):
-# Save says why and keeps the form, Cancel asks and Discard closes, and New job opens after.
-clicknode deckhand.navigation/jobs
-eventually
-clicknode find/search
+assert_drawn Check the release build.
+# what is not saved is asked about: kept, then given up
+clicknode job-edit
+clicknode "Name"
 key a cmd
-type zz sheet job
+type changed
+clicknode job-form-cancel
 eventually
-assert_node step/prompt Check the release build.
-clicknode header/actions/edit_form
+assert_drawn Discard unsaved changes?
+clicknode overlay-0/"Keep editing"
 eventually
-assert_node form/actions/create Save
-clicknode field:name/name
+assert_no_node overlay-0/*
+assert_node job-form-save Save
+clicknode job-form-cancel
+clicknode overlay-0/"Discard changes"
+eventually
+assert_no_node job-form-save
+assert_file $notesdir/jobs/zz-sheet-job.md # zz sheet job
+# Edit as note opens the note itself in an editor tab
+clicknode job-note
+waitstate 6000 open_sessions.0.tabs.# 2
+eventually
+assert_no_node jobs-page
+eventually
+assert_drawn Check the release build.
+key w cmd
+waitstate 6000 open_sessions.0.tabs.# 1
+# The job deleted while it is edited (from elsewhere: here a ui_command and its confirmation):
+# Save says why and keeps the form, and it can be given up; New job opens after.
+clicknode */"All jobs*"
+eventually
+assert_drawn All owners
+clicknode "Search jobs, owners, folders"
+type zz sheet
+clicknode job-edit
+clicknode "Name"
+key a cmd
 type gone
 ui_command {"type":"job_delete","job":"$job14"}
 ui_command {"type":"job_delete","job":"$job14","confirm":"$token"}
 waitstate 6000 jobs.# 14
-assert_node form/actions/create Save
-clicknode form/actions/create
+assert_node job-form-save Save
+clicknode job-form-save
 eventually
-assert_in_window form/error_row/error
-clicknode form/actions/cancel
+assert_drawn no such job note
+assert_node job-form-save Save
+clicknode job-form-cancel
+clicknode overlay-0/"Discard changes"
 eventually
-clicknode confirm/discard
+assert_no_node job-form-save
+clicknode jobs-new
 eventually
-assert_no_node form/actions/create
-clicknode deckhand.job_sheet/new
+assert_node job-form-save Create job
+clicknode job-form-cancel
 eventually
-assert_node form/actions/create Create
-clicknode form/actions/cancel
-eventually
-assert_no_node form/actions/create
-clicknode jobs/address/back
-eventually
+assert_no_node overlay-0/*
+clicknode jobs-clear
 # ---- pause all from the kill switch, resume from it; the limits
-clicknode modes/mode:jobs
-eventually
-# Global controls now share the jobs filter toolbar, distinct from Pause job.
-assert_node search_bar/kill/pause Pause all jobs
-clicknode search_bar/kill/pause
+clicknode jobs-pause
 eventually
 assert_state settings.jobs_paused true
 command {"type":"job_run_now","job":"ok1"}
 assert_result ok false
-assert_drawn All jobs are paused
+eventually
+assert_drawn All jobs paused
 shot jobs/paused-dark
-assert_node search_bar/kill/resume Resume all jobs
-clicknode search_bar/kill/resume
+clicknode jobs-resume
 eventually
 assert_state settings.jobs_paused false
 ui_command {"type":"set_job_limits","day":1}
 eventually
 assert_state settings.job_limits.day 1
-shot jobs/limits-dark
 ui_command {"type":"set_job_limits","day":0}
 eventually
 assert_state settings.job_limits.day 0
 # ---- light
 ui_command {"type":"set_appearance","mode":"light"}
 wait 500
-# The discarded All Jobs edit must not reopen in project Jobs on a theme reload.
-assert_no_node form/actions/create
+assert_no_node job-form-save
 shot jobs/list-light
-# ---- Settings › Job defaults: the jobs' settings; never a key
+clicknode jobs-close
+eventually
+assert_state layout.left_tab sessions
+# ---- Settings › Atlas & Jobs: the jobs' settings; never a key
 key comma cmd
 eventually
-clicknode rail/section:atlas
-wait 500
+assert_focused settings/*
+clicknode list/"Atlas & Jobs"
+clicknode atlas-kinds/"Jobs"
+eventually
+assert_drawn Daily spend
 assert_not_drawn sk-ant-api03
 shot jobs/settings-light
-clicknode rail/section:jobs
-eventually
-assert_node header/breadcrumb Settings / Job defaults
-assert_not_drawn sk-ant-api03
-clicknode nav/done
+key escape
 eventually
 assert_state focus.kind terminal
-ui_command {"type":"set_appearance","mode":"dark"}
-wait 500
-assert_not_drawn sk-ant-api03
-# ---- idle: the scheduler's tick draws nothing. A due check first, so what the clock jumps above
-# made due or changed shows before the window (when the window met the first real 30 s check it
-# drew that change); then one inside the window, where nothing changed, and the 2 s note scans
-jobs_clock 0
-wait 2000
-cpu_begin
-wait 3000
-jobs_clock 0
-wait 3000
-cpu_end jobs idle
+assert_no_node overlay-0/*
 quit

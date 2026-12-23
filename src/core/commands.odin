@@ -4039,7 +4039,7 @@ start_pi_tab_again :: proc(s: ^Open_Session, tab: ^Tab) -> bool {
 // project's dir in pi's store). Temp-allocated; "" = not found.
 find_session_file :: proc(p: Project, pi_session_id: string, session_dir := "") -> string {
 	dir := session_dir != "" ? session_dir : p.dir
-	if session_dir == "" && p.id == state.selected_project do for s in state.sessions do if s.id == pi_session_id do return s.path
+	if session_dir == "" && p.id == state.selected_project do for s in state.sessions do if s.id == pi_session_id do return strings.clone(s.path, context.temp_allocator) // (the list may go while the window is waited for)
 	if dir == "" do dir = pi_store_dir(p.cwd)
 	files, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return ""

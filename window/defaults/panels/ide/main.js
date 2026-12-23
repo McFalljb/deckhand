@@ -127,6 +127,19 @@ export default class Ide extends View {
       const by = Number(String(pressed).split(" ")[1]);
       Promise.resolve().then(() => this.search.step(by));
     });
+    // A Changes tab with nothing chosen in it says to choose a file, and those are here: they are shown when
+    // one comes in front, whoever opened it, once it was read. What the user goes to then stays.
+    let [front, came, reads, beside] = [store.getState().files?.changes?.selected ?? 0, false, false, store.getState().ui.ide_tab];
+    watch(({ files, ui }) => {
+      const { selected = 0, loading, files: changed = [] } = files?.changes ?? {};
+      // (the Explorer comes by itself, with the drawer)
+      if (ui.ide_tab !== beside && ["history", "search"].includes(String((beside = ui.ide_tab)))) came = false;
+      if (selected !== front) [front, came, reads] = [selected, selected !== 0, false];
+      reads ||= loading === true;
+      if (!came || ui.ide_open !== true || loading || (changed.length === 0 && !reads)) return;
+      came = false;
+      if (changed.length > 0 && ui.ide_tab !== "changes" && !changed.some((file) => file.selected)) Promise.resolve().then(() => setUi({ ide_tab: "changes" }));
+    });
     // `undo_replace` works from anywhere too, and what it did is looked at here
     let replaced = store.getState().ui.ide_replaced;
     watch(({ ui }) => {

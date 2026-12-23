@@ -75,7 +75,7 @@ UI_VIEW_SELECTOR_DECLS := [Ui_View_Selector]Ui_View_Selector_Decl {
 		"worktree_branches", "changes",
 	}},
 	.Docs = {"docs", false, {"items", "open", "recoverable"}},
-	.Jobs = {"jobs", false, {"unread", "limit_reached", "other_machines", "items", "remote", "paused", "limits", "runs"}},
+	.Jobs = {"jobs", false, {"unread", "limit_reached", "no_folder", "other_machines", "items", "remote", "paused", "limits", "runs"}},
 	.Atlas = {"atlas", false, {
 		"pending", "memory_indexing", "unread", "open", "status", "notes_warning", "dismissed_log", "name", "session",
 		"tab", "gathered", "safety", "inbox", "undo", "memory", "log", "mods",

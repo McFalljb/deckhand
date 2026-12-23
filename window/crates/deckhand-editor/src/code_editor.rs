@@ -20,7 +20,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
+use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::diff_view::DiffView;
 use crate::doc_store::{Comparison, Document, Recover};
@@ -104,6 +104,8 @@ pub struct CodeEditorView {
     made: usize,
     /// The mark whose popover is open.
     peek: Option<usize>,
+    /// A button of the popover is held down.
+    pressed: bool,
     /// A change is being staged: what git has is not read again yet.
     staging: bool,
     gutter: GutterDecorationCollection,
@@ -188,6 +190,7 @@ impl CodeEditorView {
             marked: Rope::new(),
             made: 0,
             peek: None,
+            pressed: false,
             staging: false,
             gutter,
             ruler,
@@ -293,6 +296,11 @@ impl CodeEditorView {
 
     pub fn marks(&self) -> &[GitMark] {
         &self.marks
+    }
+
+    /// Why the last command did nothing, as the row over the text says it.
+    pub fn note(&self) -> Option<&SharedString> {
+        self.note.as_ref()
     }
 
     // ---- between the component and the document ----
@@ -851,7 +859,13 @@ impl Render for CodeEditorView {
             let sync = self.doc.read(cx).sync();
             (sync.readonly() || !sync.is_open(), sync.refused().map(|why| SharedString::from(why.to_owned())))
         };
-        let root = v_flex().size_full().bg(cx.theme().background).key_context(&*format!("{CODE_CONTEXT} {FILE_CONTEXT}"));
+        let root = v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .key_context(&*format!("{CODE_CONTEXT} {FILE_CONTEXT}"))
+            .capture_any_mouse_up(cx.listener(|this, _, _, _| this.pressed = false))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.pressed = false))
+            .capture_key_up(cx.listener(|this, _, _, _| this.pressed = false));
         if let Some(why) = refused {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(why);
         }

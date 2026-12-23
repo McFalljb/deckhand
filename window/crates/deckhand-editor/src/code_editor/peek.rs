@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deckhand_kit::code::same_text;
-use deckhand_kit::{Button, ControlSize, IconButton, IconName, KitThemeExt as _};
+use deckhand_kit::{ControlSize, IconButton, IconName, KitThemeExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{GutterColumn, GutterDecoration, InputHitArea, OverviewRulerDecoration, OverviewRulerLane, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, Context, Focusable as _, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString, Window, anchored, deferred, div, point, px};
+use gpui_kit::{Anchor, AnyElement, Context, Focusable as _, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Window, anchored, deferred, div, point, px};
 
 use super::{CodeEditorView, EditorEvent};
 use crate::git_marks::{self, GitBase, GitMark, GitMarkKind, git_marks};
@@ -24,6 +24,7 @@ const LINES_SEEN: usize = 12;
 /// The mark of removed lines reaches so far above and below where they were (GUTTER_BOUNDARY_MARK_HEIGHT in
 /// gpui-base).
 const REMOVED_HALF: Pixels = px(4.); // kit-lint-allow: no-raw-size (where the editor draws it)
+const NO_GIT: &str = "Git has no earlier text of this file";
 
 impl CodeEditorView {
     /// The file as git has it; None: no marks (it is in no repository, is new, or is no text there). After a
@@ -44,12 +45,22 @@ impl CodeEditorView {
     }
 
     pub(super) fn marks_later(&mut self, cx: &mut Context<Self>) {
+        self.end_press("The text has changed since: look at the change again", cx);
         self.close_peek(cx);
         self.marks_now(MARKS_DELAY, cx);
     }
 
+    /// The marks a held button is of are no more: it does nothing when it is let go, and this is why.
+    fn end_press(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.pressed) {
+            self.note = Some(why.into());
+            cx.notify();
+        }
+    }
+
     fn marks_now(&mut self, after: Duration, cx: &mut Context<Self>) {
         let Some(base) = self.git.clone() else {
+            self.end_press(NO_GIT, cx);
             (self.marks_task, self.base, self.peek) = (None, None, None);
             if !self.marks.is_empty() {
                 self.marks.clear();
@@ -72,6 +83,7 @@ impl CodeEditorView {
                 });
                 (this.marks, this.marked, this.base) = (marks, of, Some(git));
                 this.made += 1;
+                this.end_press(git_marks::STAGED_SINCE, cx);
                 this.show_marks(cx);
                 cx.notify();
             });
@@ -107,9 +119,11 @@ impl CodeEditorView {
     /// The change that is meant at line `row`: what is not staged is on top of what is. `edge`: a press is not
     /// on all of the line, but at the top of that one, where lines were removed, or on none's.
     fn mark_at(&self, row: usize, edge: Option<Option<usize>>) -> Option<usize> {
-        let on = |m: &GitMark| edge.is_none_or(|edge| m.lines.contains(&row) || m.lines.is_empty() && edge == Some(m.lines.start));
-        let at = self.marks.iter().enumerate().filter(|(_, m)| m.is_at(row));
-        at.min_by_key(|(_, m)| (!on(m), m.staged)).map(|(ix, _)| ix)
+        let on = |at: &Range<usize>| edge.is_none_or(|edge| at.contains(&row) || at.is_empty() && edge == Some(at.start));
+        // (one that removed lines is at both it was between)
+        let at = |at: &Range<usize>| at.contains(&row) || at.is_empty() && (row == at.start || row + 1 == at.start);
+        let marks = self.marks.iter().enumerate().map(|(ix, m)| (ix, m, m.drawn(&self.marked)));
+        marks.filter(|(_, m, drawn)| at(drawn) || at(&m.lines)).min_by_key(|(_, m, drawn)| (!on(drawn), m.staged)).map(|(ix, ..)| ix)
     }
 
     /// The marks are of what git has, and no change is being staged.
@@ -132,7 +146,7 @@ impl CodeEditorView {
     pub fn step_change(&mut self, back: bool, cx: &mut Context<Self>) {
         let n = self.marks.len();
         if n == 0 {
-            self.note = Some(if self.has_git() { "No changes since the last commit" } else { "Git has no earlier text of this file" }.into());
+            self.note = Some(if self.has_git() { "No changes since the last commit" } else { NO_GIT }.into());
             return cx.notify();
         }
         let row = self.cursor(cx).0 - 1;
@@ -149,6 +163,7 @@ impl CodeEditorView {
     }
 
     pub(super) fn close_peek(&mut self, cx: &mut Context<Self>) -> bool {
+        self.pressed = false;
         let open = self.peek.take().is_some();
         if open {
             cx.notify();
@@ -247,23 +262,27 @@ impl CodeEditorView {
         let staged = mark.staged;
         let changed_since = staged && self.marks.iter().any(|m| !m.staged && m.index.start < mark.index.end && mark.index.start < m.index.end);
         let made = self.made;
-        let tool = |id: &'static str, icon: IconName, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
-            IconButton::new(id, icon, label).size(ControlSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
+        let tool = |id: &'static str, icon: IconName, label: &'static str, off: bool, act: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
+            let button = IconButton::new(id, icon, label).size(ControlSize::Sm).disabled(off).on_click(cx.listener(move |this, _, window, cx| {
                 if (this.made, this.peek) != (made, Some(ix)) {
-                    return; // (others came since it was drawn)
+                    return; // (others came since it was drawn: `end_press` said so)
                 }
                 window.focus(&this.focus_handle(cx), cx);
                 act(this, window, cx);
-            }))
+            }));
+            div()
+                .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, _| this.pressed = !off && event.button == MouseButton::Left))
+                .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, _| {
+                    let key = &event.keystroke;
+                    this.pressed = !off && !key.modifiers.modified() && matches!(&*key.key, "enter" | "space");
+                }))
+                .child(button)
         };
         let back = if staged { "Unstage it first to put the old lines back" } else { "Put the old lines back" };
-        let revert = tool("peek-revert", IconName::Undo2, back, |this, window, cx| this.revert_change(window, cx), cx).disabled(staged || self.doc.read(cx).sync().readonly());
-        let stage: Button = if staged {
-            tool("peek-stage", IconName::Minus, "Unstage this change", |this, _, cx| this.stage_change(cx), cx)
-        } else {
-            tool("peek-stage", IconName::Plus, "Stage this change", |this, _, cx| this.stage_change(cx), cx)
-        }
-        .disabled(!self.may_stage());
+        let revert = tool("peek-revert", IconName::Undo2, back, staged || self.doc.read(cx).sync().readonly(), |this, window, cx| this.revert_change(window, cx), cx);
+        let (icon, label) = if staged { (IconName::Minus, "Unstage this change") } else { (IconName::Plus, "Stage this change") };
+        // (one that is held stays, to say why not when it is let go)
+        let stage = tool("peek-stage", icon, label, !self.may_stage() && !self.pressed, |this, _, cx| this.stage_change(cx), cx);
         // (a press that began on other marks finds no button of its own)
         let head = div()
             .id(SharedString::from(format!("change-{made}-{ix}")))
@@ -284,10 +303,11 @@ impl CodeEditorView {
             .child(revert)
             .when(base.index.is_some(), |row| row.child(stage))
             .when(n > 1, |row| {
-                row.child(tool("peek-previous", IconName::ChevronUp, "Previous change", |this, _, cx| this.step_change(true, cx), cx)).child(tool(
+                row.child(tool("peek-previous", IconName::ChevronUp, "Previous change", false, |this, _, cx| this.step_change(true, cx), cx)).child(tool(
                     "peek-next",
                     IconName::ChevronDown,
                     "Next change",
+                    false,
                     |this, _, cx| this.step_change(false, cx),
                     cx,
                 ))
@@ -296,6 +316,7 @@ impl CodeEditorView {
                 "peek-close",
                 IconName::Close,
                 "Close",
+                false,
                 |this, _, cx| {
                     this.close_peek(cx);
                 },

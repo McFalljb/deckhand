@@ -538,6 +538,7 @@ name = "deckhand-files"
 version = "0.1.0"
 dependencies = [
  "jiff 1.1.1",
+ "libc",
  "process-wrap",
  "proptest",
  "rusqlite",
@@ -570,6 +571,7 @@ dependencies = [
 name = "deckhand-holder-wire"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "proptest",
  "serde",
  "serde_json",
@@ -681,8 +683,12 @@ dependencies = [
 name = "deckhand-trust"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "libc",
+ "rustix",
  "sha1_smol",
+ "tempfile",
+ "trybuild",
 ]
 
 [[package]]

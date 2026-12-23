@@ -15,3 +15,15 @@ libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sha1_smol.workspace = true
+
+# all its live tests are for unix: Windows builds this crate for the window alone
+[target.'cfg(unix)'.dev-dependencies]
+deckhand-os.workspace = true
+rustix.workspace = true
+tempfile.workspace = true
+trybuild.workspace = true
+
+# what tests/scripts/sign-dr.sh signs and runs
+[[example]]
+name = "sign-dr-check"
+path = "../../tests/sign-dr/main.rs"

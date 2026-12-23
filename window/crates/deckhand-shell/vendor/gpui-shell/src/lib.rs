@@ -85,7 +85,7 @@ pub use drag_paths::{DraggedPaths, DraggedPathsPreview}; // DECKHAND: the previe
 pub(crate) mod engine;
 pub(crate) mod entities;
 pub(crate) mod error;
-pub mod host;
+// DECKHAND: `mod host`, the command line that runs and packs applications, is not vendored.
 pub mod host_modules;
 pub(crate) mod materialize;
 pub mod metrics;

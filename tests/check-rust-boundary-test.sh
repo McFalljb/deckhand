@@ -101,7 +101,7 @@ appkit: deckhand-cli leads to it
 host: deckhand-fake-app leads to it
 gpui: Cargo.lock has gpui-fast@99.0.0
 engines: Cargo.lock has quickjs-jit@99.0.0
-engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-runtime quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys
+engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys
 pre_exec: in the sources, but not listed: 1 crates/deckhand-serve/src/pty/mod.rs
 pre_exec: in the sources, but not listed: 1 window/src/os.rs
 pre_exec: in the sources, but not listed: 2 window/crates/deckhand-core-client/src/launch.rs

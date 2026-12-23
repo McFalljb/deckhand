@@ -19,13 +19,17 @@ zstd = ["dep:zstd"]
 [dependencies]
 jiff.workspace = true
 process-wrap.workspace = true
-rusqlite = { workspace = true, optional = true }
+rusqlite = { workspace = true, features = ["limits"], optional = true }
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 toml_edit.workspace = true
 zstd = { workspace = true, optional = true }
+
+# F_BARRIERFSYNC, which rustix doesn't have
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

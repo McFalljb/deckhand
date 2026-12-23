@@ -3,6 +3,7 @@
 whatever fails is said (./build.sh test runs it). Run with python3 -B."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,9 @@ import window
 KIT = window.WINDOW / "crates/deckhand-kit"
 # (prints what $FAKE/build has and exits as $FAKE/code says; for the doc tests it says how it was called)
 CARGO = '#!/bin/sh\ncase "$*" in *--doc*) echo "doc tests of $*"; exit 0 ;; esac\ncat "$FAKE/build"\nexit "$(cat "$FAKE/code")"\n'
+
+# (a pull request whose changed files are $CHANGED's; no merge commit: ci-lanes.sh takes $BASE)
+GIT = '#!/bin/sh\ncase "$*" in *HEAD^2*) exit 1 ;; diff*) exec cat "$CHANGED" ;; rev-parse*) exit 0 ;; esac\nexit 9\n'
 
 
 class Window(unittest.TestCase):
@@ -45,8 +49,63 @@ class Window(unittest.TestCase):
         members = {path.parent.name for path in window.WINDOW.glob("crates/*/Cargo.toml")}
         self.assertEqual(set(parts), members | {"deckhand"})
         ci = (window.WINDOW.parent / ".github/workflows/ci.yml").read_text()
-        for part in ["1/2", "2/2"]:
-            self.assertEqual(ci.count(f'{{"os":"macos-15","part":"{part}"}}'), 2, "nightly and in pull requests")
+        for part, times in [("1/2", 3), ("2/2", 2)]:
+            self.assertEqual(ci.count(f'{{"os":"macos-15","part":"{part}"}}'), times, "nightly, all, and without the second part")
+
+    @classmethod
+    def setUpClass(cls):
+        # (one for all: macOS scans each new program before its first run, up to seconds on a busy Mac)
+        cls.fake = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.fake.cleanup)
+        git = Path(cls.fake.name, "git")
+        git.write_text(GIT)
+        git.chmod(0o755)
+
+    def lanes(self, *changed):
+        """What ci-lanes.sh says of a pull request that changes these files."""
+        with tempfile.TemporaryDirectory() as made:
+            Path(made, "changed").write_text("".join(path + "\0" for path in changed))
+            env = {**os.environ, "PATH": f"{self.fake.name}:{os.environ['PATH']}", "CHANGED": f"{made}/changed", "BASE": "base", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_TEMP": made, "GITHUB_OUTPUT": f"{made}/out"}
+            subprocess.run([window.WINDOW.parent / ".github/scripts/ci-lanes.sh"], env=env, check=True, capture_output=True)
+            return dict(line.split("=") for line in Path(made, "out").read_text().split())
+
+    def test_the_second_part_is_left_out_only_when_nothing_it_uses_changed(self):
+        for alone in ["window/src/app.rs", "window/defaults/panels/ide/main.js", "window/defaults/keys.json", "window/crates/deckhand-shell/src/shell.rs", "tests/scripts/menu.txt"]:
+            said = self.lanes(alone)
+            self.assertEqual((said["window"], said["crates"]), ("true", "false"), alone)
+        self.assertEqual(self.lanes("docs/TESTING.md")["window"], "false")
+        for both in ["window/Cargo.lock", "window/crates/tests/program.rs", "window/crates/deckhand-shell/vendor/a.rs", ".github/workflows/ci.yml", "window/crates/deckhand-new/src/lib.rs"]:
+            self.assertEqual(self.lanes("window/src/app.rs", both)["crates"], "true", both)
+        # and no crate of it needs one of the first part, or reads a file that would leave it out
+        top, read = window.WINDOW.parent, set()
+        for name in window.crates("2/2"):
+            folder = window.WINDOW / "crates" / name
+            read.add(folder / "Cargo.toml")
+            self.assertIsNone(re.search(rf"(?m)^({'|'.join(window.FIRST)})\s*[.=]", (folder / "Cargo.toml").read_text()), name)
+            for source in folder.rglob("*.rs"):
+                text = source.read_text()
+                read |= {(base / path).resolve() for path in re.findall(r'"((?:\.\./)+[\w./-]+)"', text) for base in (source.parent, folder)}
+                read |= {top / path for path in re.findall(r'repo_file\("([^"]+)"', text)}
+        files = {str(path.relative_to(top)) for path in read if path.is_file() and top in path.parents and top / "build" not in path.parents}
+        self.assertGreater(len(files), 20)
+        files.remove("docs/GUIDE.md")  # (its headings: scripts/check-docs-coverage.py looks too, whatever changed)
+        for path in sorted(files):
+            self.assertEqual(self.lanes(path)["crates"], "true", f"a crate of the second part reads {path}: ci-lanes.sh")
+
+    def test_the_cores_jobs_are_left_out_only_when_the_window_alone_changed(self):
+        for alone in ["window/src/app.rs", "window/Cargo.lock", "window/defaults/themes/warm.json"]:
+            said = self.lanes(alone)
+            self.assertEqual((said["native"], said["core"]), ("true", "false"), alone)
+        for both in ["src/core/jobs.odin", "tests/unit.py", "schema/a.json", ".github/workflows/ci.yml", "build.sh", "docs/PROTOCOL.md"]:
+            self.assertEqual(self.lanes("window/src/app.rs", both)["core"], "true", both)
+        # and nothing of the core, the holder, the CLI or their tests names a file of the window's
+        top = window.WINDOW.parent
+        sources = [path for folder in ("src", "tools") for path in (top / folder).rglob("*.odin")]
+        self.assertGreater(len(sources), 300)
+        for path in sources:
+            for line in path.read_text().splitlines():
+                named = re.search(r'"(?:[^"]*/)?window/(?:src|crates|defaults|vendor)\b', line.split("//")[0])
+                self.assertIsNone(named, f"{path.relative_to(top)} reads the window's files: ci-lanes.sh must start the core's jobs for them")
 
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})

@@ -133,6 +133,10 @@ eventually
 assert_drawn Project name
 type Never this
 clicknode overlay-0/"Cancel"
+# (what was typed is asked about first)
+eventually
+assert_drawn Discard changes?
+clicknode discard-confirm
 eventually
 assert_no_node overlay-0/*
 assert_node sessions/"Alpha One*" Alpha One|1

@@ -14,6 +14,16 @@ export const LIST_KEYS = [
   ["The menu of a row", "shift-f10"],
 ];
 
+/** Those of the list of changes; the diff of the one that is shown has the last, and `EDITOR_KEYS`' next and previous change. */
+export const CHANGE_KEYS = [
+  ["Next file", "j", "down"],
+  ["Previous file", "k", "up"],
+  ["Stage or unstage", "space"],
+  ["Show it again", "enter"],
+  ["Commit what is staged", "cmd-enter"],
+  ["In the diff: open the file there", "o"],
+];
+
 /** @type {[string, [import("deckhand").ActionId, string, string][]][]} */
 export const SHORTCUTS = [
   [

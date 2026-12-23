@@ -5512,7 +5512,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Sessions |  | the Session work area |
 | Attention view | ⌥⌘. | group open sessions across machines by what needs you, or return to All ([The Attention view](#what-needs-you-everywhere)) |
 | Deck view | ⇧⌘\ | the centre as a grid of cards, one per open session on every machine, or back to the session ([The Deck view](#what-needs-you-everywhere)) |
-| Files, Settings | ⇧⌘E (Files) | Files: the work column's IDE mode, the Files tab (⇧⌘E again: back to Sessions); Settings: the Settings dialog (⌘, is Deckhand › Settings…) |
+| Files, Settings | ⇧⌘E (Files) | Files: the IDE's Explorer, with the keyboard in its list; Settings: the Settings dialog (⌘, is Deckhand › Settings…) |
 | Jobs |  | the project's Jobs mode |
 | Fleet |  | every agent and subagent running, across sessions and machines |
 | Show changes |  | the Changes tab of the session's checkout |
@@ -5589,7 +5589,9 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘L, ⌃G | Go to line… (⌘L in a browser tab: its address field) |
 | ⌘P, ⇧⌘O | Open file…, Go to symbol… |
 | ⌃−, ⌃⇧− | Go back, go forward |
-| ⌘/ | Editor: toggle comment |
+| ⌥F5, ⌥⇧F5 | Next, previous change (F7, ⇧F7 too), in an editor or a diff |
+| F4, ⇧F4 | Next, previous search result, anywhere but in a terminal or an app tab |
+| ⌘/ | Editor: toggle comment (the shortcuts elsewhere) |
 | ⌘D | Editor: select next occurrence (splits panes elsewhere) |
 | ⇧⌘L | Editor: select all occurrences |
 | ⌥⌘↑, ⌥⌘↓ | Editor: add cursor above, below (switches sessions elsewhere) |
@@ -5612,9 +5614,23 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ↑ ↓ | Move between rows |
 | → ← | Open, close a folder |
 | Home, End | The first, the last row |
-| Enter, Space | Open the file |
-| F2 | Files: rename and file actions for the selected tree row |
-| ⌘⌫ | Files: confirm moving the selected tree row to Trash |
+| Space, Enter | Look at the file, open it to stay |
+| ⌘↩ | Open it to the side |
+| ⌘N | New file here (**New…** elsewhere) |
+| F2, ⌘D | Rename, duplicate (⌘D splits the pane elsewhere) |
+| ⌘⌫ | Move to the Trash |
+| ⌥⌘C, ⌥⇧⌘C | Copy path, relative path |
+| ⌘Z, ⇧⌘Z | Undo, redo what was done to files |
+| Esc | Give the keyboard back to the tab |
+
+**Changes**
+
+| Shortcut | Action |
+|---|---|
+| J K, ↓ ↑ | The next, the previous file, and its diff |
+| Space | Stage or unstage it |
+| ⌘↩ | Commit what is staged |
+| O | In the diff: open the file there |
 
 **Atlas's Chat tab**: ⌃L opens pi's model selector.
 
@@ -5773,7 +5789,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Previous change | ⌥⇧F5 or ⇧F7 there | |
 | Revert change at cursor |  | puts the last commit's lines back |
 | Stage or unstage change at cursor |  | |
-| Files | ⇧⌘E | the Files tab |
+| Files | ⇧⌘E | the IDE's Explorer, with the keyboard in its list |
 | Sessions and projects |  | return to Session mode |
 | Project tools, Project settings |  | the current project’s tools, or its session defaults and files |
 | Tool library |  | View → Tool library shows every tool, and where each is on |

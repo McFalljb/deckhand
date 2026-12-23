@@ -592,7 +592,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "markdown_edit" => Some(json!({ "type": "markdown_open", "tab": of_kind("markdown")? })),
         "user_guide" => session.map(|_| json!({ "type": "markdown_open", "guide": true })),
 
-        "show_sessions" | "show_files" | "show_jobs" => Some(json!({ "type": "set_left_tab", "tab": id.trim_start_matches("show_") })),
+        "show_sessions" | "show_jobs" => Some(json!({ "type": "set_left_tab", "tab": id.trim_start_matches("show_") })),
         "show_mods" | "atlas_tab_mods" => Some(json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })),
         "atlas_tab_jobs" => Some(json!({ "type": "set_left_tab", "tab": "all_jobs", "keep_layout": true })),
         "toggle_left" => Some(json!({ "type": "set_layout", "left_open": !on(status, "left_open") })),
@@ -884,7 +884,7 @@ mod tests {
         // the prompt's own button, and what app.rs does itself
         assert_eq!(
             never,
-            ["cancel_pending", "browser_find", "quit", "show_tools", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
+            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
             "an action that names a command, and never gets one"
         );
     }

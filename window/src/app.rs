@@ -774,6 +774,8 @@ impl DeckhandApp {
             "edit_ui" => return Some(Does::Gallery),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
+            // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
+            "show_files" => return Some(Does::Explorer("focus")),
             "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
             "files_collapse_all" | "files_refresh" => return now.project_root().is_some().then_some(Does::Explorer(if id == "files_refresh" { "refresh" } else { "collapse" })),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
@@ -3399,6 +3401,11 @@ mod link_tests {
         // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
         assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
         assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
+        // the project's files take the keyboard each time, whether the drawer is open or not
+        for n in 1..=2 {
+            assert_eq!(desk.press("shift-cmd-e"), [] as [Value; 0]);
+            assert_eq!((desk.ui("ide_open"), desk.ui("explorer_ask")), (json!(true), json!({"what": "focus", "n": n})));
+        }
         // the file on screen is shown in the Explorer
         assert_eq!(desk.enabled(&["files_reveal_active"]), [false], "a terminal is no file");
         desk.tabs(json!([[7, "editor_tab", {"path": FILE}]]));

@@ -689,6 +689,7 @@ class Tree:
             g["seen"] = " ".join(s for s in g["seen"].split() if s in prints)
         real.groups = [g for g in real.groups if g["seen"]]
         real.items = items
+        real.frozen = False
         first(real, "kept", ids_from="command:").update(progress="done", test="parity:stage_one_hunk")
         lost = first(real, "kept")
         lost.update(status="lost")

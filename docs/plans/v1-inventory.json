@@ -1,6 +1,6 @@
 {
  "source_commit": "f01ccf0c2586cfcc2977156f16f2421a417ec439",
- "frozen": false,
+ "frozen": true,
  "items": [
   {"id": "acp_method:authenticate", "kind": "acp_method", "where": "integrations/pi/lib/agy.ts:178", "text": "authenticate"},
   {"id": "acp_method:initialize", "kind": "acp_method", "where": "integrations/pi/lib/agy-mcp.ts:1516, integrations/pi/lib/agy.ts:164", "text": "initialize"},

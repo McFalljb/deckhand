@@ -1253,6 +1253,26 @@ describe("the notices", () => {
       putTab(70, { comment_list: [{ id: 6, text: "Rename it", file: "a.ts", line: 3, resolved: false }, { id: 8, text: "hidden", resolved: false, redacted: true }] });
     });
 
+    test("a click on a page's marker goes to its tab and opens that comment", async () => {
+      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 } });
+      await settle();
+      expect(took()).toEqual([{ type: "focus_tab", tab_id: 70 }]);
+      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Rename it"]);
+      // the same again leaves what is typed; anything else of `ui` asks for nothing
+      work.notices.text.set_value("Rename it to site");
+      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 }, ide_open: true });
+      await settle();
+      expect(took()).toEqual([]);
+      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 2 } });
+      await settle();
+      expect([took().length, work.notices.text.value()]).toEqual([1, "Rename it to site"]);
+      // one whose words are not all here is not opened
+      await press("comment-cancel");
+      setUi({ comment_ask: { tab_id: 70, comment_id: 8, n: 3 } });
+      await settle();
+      expect(has("comment-save")).toBe(false);
+    });
+
     test("are listed when asked for, sent now, and deleted", async () => {
       expect([says("2 comments not sent yet"), has("comment-delete-5")]).toEqual([true, false]);
       await press("comments-send");

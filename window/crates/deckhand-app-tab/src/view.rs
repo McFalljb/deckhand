@@ -4,18 +4,20 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_kit::{Button, KitThemeExt as _};
+use deckhand_kit::{Button, Input, KitThemeExt as _, Tone};
 use deckhand_surfaces::{FrameRing, Polled, SurfaceLayout, SurfaceSlot, frame_service};
-use deckhand_wire::commands::AppSocketOp;
+use deckhand_wire::commands::{AppSocketOp, CommentSource, WindowCommand};
 use deckhand_wire::facts::{AppView, TabFacts};
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Subscription, Task, Window, canvas, div, fill, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Subscription, Task, Window, canvas, div, fill, px, relative,
 };
 use serde_json::{Value, json};
 
@@ -49,6 +51,8 @@ const RESTARTS_MAX: usize = 3;
 const SHOTS_IN_FLIGHT: usize = 4;
 /// Lines of an exited program's output over its last frame.
 const TAIL_LINES: usize = 10;
+/// What a comment's picture shows around its box (logical px; COMMENT_CROP_MARGIN, src/core/comments.odin).
+const CROP_MARGIN: f32 = 24.0;
 
 /// Where the app has the keyboard. The shell's own shortcuts work there; Tab does not move the focus.
 pub(crate) const KEY_CONTEXT: &str = "AppTab";
@@ -80,8 +84,6 @@ impl AppStatus {
 pub enum AppTabEvent {
     /// The bar's Log button: show this file.
     OpenLog(PathBuf),
-    /// A click on one of the app's boxes while inspecting: comment on it.
-    BoxPicked(AppBox),
     /// A command of the bar's was refused.
     Failed(String),
 }
@@ -130,6 +132,17 @@ struct Held {
     inside: bool,
     /// ...and the app was told so (`enter`), and not since that it left
     entered: bool,
+}
+
+/// A comment on one of the app's boxes, until the core has it.
+struct Draft {
+    on: AppBox,
+    /// the box in the frame that was clicked: BGRA rows, and their size
+    picture: Option<(Arc<Vec<u8>>, (u32, u32))>,
+    field: Entity<InputState>,
+    _enter: Subscription,
+    /// the comment_add on its way
+    sent: Option<String>,
 }
 
 pub struct AppTabView {
@@ -182,6 +195,7 @@ pub struct AppTabView {
     inspect: bool,
     boxes: Vec<AppBox>,
     hover: Option<usize>,
+    draft: Option<Draft>,
 
     timer: Option<(Instant, Task<()>)>,
 }
@@ -250,6 +264,7 @@ impl AppTabView {
             inspect: false,
             boxes: Vec::new(),
             hover: None,
+            draft: None,
             timer: None,
         }
     }
@@ -293,6 +308,11 @@ impl AppTabView {
     /// The box under the pointer, while inspecting.
     pub fn hovered_box(&self) -> Option<&AppBox> {
         self.boxes.get(self.hover?)
+    }
+
+    /// The box a comment is being written on.
+    pub fn commenting_on(&self) -> Option<&AppBox> {
+        self.draft.as_ref().map(|draft| &draft.on)
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -370,7 +390,15 @@ impl AppTabView {
             } else {
                 self.not_started(&format!("no token from Deckhand's background core: {}", result.error), cx);
             }
+        } else if result.ok && self.draft.as_ref().is_some_and(|draft| draft.sent.as_deref() == Some(id)) {
+            self.draft = None;
+            cx.notify();
         } else if !result.ok && result.needs_confirmation.is_none() {
+            // (what was typed is still there, to be sent again)
+            if let Some(draft) = self.draft.as_mut().filter(|draft| draft.sent.as_deref() == Some(id)) {
+                draft.sent = None;
+                cx.notify();
+            }
             cx.emit(AppTabEvent::Failed(result.error.clone()));
         }
     }
@@ -782,6 +810,10 @@ impl AppTabView {
     /// Another link: its core has none of the tab's facts.
     pub(crate) fn link_up(&mut self, cx: &mut Context<Self>) {
         self.facts = None;
+        if let Some(draft) = &mut self.draft {
+            draft.sent = None; // nobody answers what the other link was asked
+            cx.notify();
+        }
         self.turn(cx);
     }
 
@@ -915,6 +947,94 @@ impl AppTabView {
         }
     }
 
+    // ---- a comment on a box ----
+
+    /// The box and the frame as they are at the click: the app goes on while the user writes.
+    fn comment_on(&mut self, on: AppBox, window: &mut Window, cx: &mut Context<Self>) {
+        let [x, y, w, h] = on.rect;
+        let around = [x - CROP_MARGIN, y - CROP_MARGIN, w + 2.0 * CROP_MARGIN, h + 2.0 * CROP_MARGIN];
+        let picture = self.slot.as_ref().and_then(|slot| {
+            let ring = slot.ring();
+            let frame = ring.newest()?;
+            let crop = wire::crop(Some(around), frame.scale, frame.width, frame.height)?;
+            Some((Arc::new(ring.read(crop)?), (crop[2], crop[3])))
+        });
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("What should the agent know about it?"));
+        let _enter = cx.subscribe_in(&field, window, |tab, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                tab.add_comment(window, cx);
+            }
+        });
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.draft = Some(Draft { on, picture, field, _enter, sent: None });
+        cx.notify();
+    }
+
+    /// Has the core keep it for the session's agent. The draft stays until the core has it.
+    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id();
+        let Some(draft) = self.draft.as_mut().filter(|draft| draft.sent.is_none()) else { return };
+        let text = draft.field.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        draft.sent = Some(id.clone());
+        let (tab_id, what, picture) = (self.launch.tab_id, draft.on.what(), draft.picture.clone());
+        let (data, n) = (self.shared.options.borrow().data_dir.clone(), self.shared.crops.get() + 1);
+        self.shared.crops.set(n);
+        let written = cx.background_spawn(async move {
+            let (pixels, size) = picture?;
+            shot::write_crop(&data, n, pixels.to_vec(), size).inspect_err(|e| eprintln!("[app] a comment's picture could not be written: {e}")).ok()
+        });
+        let shared = self.shared.clone();
+        cx.spawn(async move |_, _| {
+            let crop = written.await.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+            let command = WindowCommand::CommentAdd { source: CommentSource::App, tab_id, what, text, crop, file: String::new(), line: 0, end_line: 0, hunk: String::new() };
+            shared.send(out::window_command(&id, &command, true));
+        })
+        .detach();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Where the comment is written, over the bottom of the frame: the bar is at its top.
+    fn comment_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let draft = self.draft.as_ref()?;
+        let kit = cx.kit();
+        let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
+        Some(
+            div()
+                .id("app-comment")
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .px(px(spacing.md))
+                .py(px(spacing.xs))
+                .gap(px(spacing.sm))
+                .bg(palette.bg.elevated.hsla())
+                .border_t_1()
+                .border_color(palette.border.default.hsla())
+                .text_size(px(typography.md))
+                .text_color(palette.text.primary.hsla())
+                .on_action(cx.listener(|tab, _: &Escape, window, cx| tab.drop_comment(window, cx)))
+                .child(div().flex_none().size(px(spacing.sm)).rounded_full().bg(Tone::Accent.colors(cx).0.hsla()))
+                .child(div().flex_none().max_w(relative(0.3)).truncate().child(format!("Comment on {}:", draft.on.label)))
+                .child(div().flex_1().min_w_0().child(Input::new(&draft.field).accessibility_label("Comment")))
+                .child(Button::new("app-comment-cancel").label("Cancel").on_click(cx.listener(|tab, _, window, cx| tab.drop_comment(window, cx))))
+                .child(Button::new("app-comment-add").label("Add").primary().disabled(draft.sent.is_some()).on_click(cx.listener(|tab, _, window, cx| tab.add_comment(window, cx)))),
+        )
+    }
+
     // ---- input ----
 
     fn input(&mut self, event: Value) {
@@ -1029,13 +1149,17 @@ impl AppTabView {
 
     /// A press over the frame (no move need have come before it).
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspect && self.draft.is_some() {
+            return window.prevent_default(); // the one being written first: it keeps the keyboard
+        }
         window.focus(&self.focus, cx);
         self.point(e.position);
         self.held.inside = true;
         if self.inspect && self.held.buttons.is_empty() {
             self.update_hover(cx);
             if let Some(picked) = self.hovered_box().filter(|_| e.button == MouseButton::Left).cloned() {
-                cx.emit(AppTabEvent::BoxPicked(picked));
+                self.comment_on(picked, window, cx);
+                window.prevent_default(); // (else the pane takes the keyboard from its field)
             }
             return;
         }
@@ -1326,7 +1450,8 @@ impl Render for AppTabView {
                 .children(self.overlay(cx))
                 .children(mouse)
                 .children(self.last_words(cx))
-                .children(self.bar(cx)),
+                .children(self.bar(cx))
+                .children(self.comment_bar(cx)),
         )
     }
 }

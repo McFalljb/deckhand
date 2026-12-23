@@ -914,7 +914,6 @@ pub enum SurfacesEvent {
     /// A comment's marker on a page was clicked: it is edited in its session's list.
     EditComment {
         tab_id: u64,
-        #[allow(dead_code)] // for the list that edits them
         comment_id: u64,
     },
     /// The user wants to see a commit, that wrote a line of the file at `path`.
@@ -2796,7 +2795,6 @@ impl Surfaces {
                     this.command(json!({ "type": "show_file", "path": path, "session": this.state.session_of(tab_id) }));
                 }
                 AppTabEvent::Failed(why) => cx.emit(SurfacesEvent::Toast(why.clone())),
-                AppTabEvent::BoxPicked(_) => {} // a comment on it is the shell's to make
             })
         });
         Some(view)

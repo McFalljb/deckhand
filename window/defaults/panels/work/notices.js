@@ -3,10 +3,10 @@
 // what is wrong with the tab in front. Nothing while there is nothing.
 
 import { Button, IconButton, Row, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
-import { run, toast, watch } from "deckhand";
+import { run, store, toast, watch } from "deckhand";
 import { HARNESSES, bytesText, isAgent, isAway, machineOf } from "./model.js";
 import { shallow } from "../../lib/store.js";
-import { send } from "./send.js";
+import { follow, send } from "./send.js";
 
 /** @typedef {import("deckhand").Command} Command */
 
@@ -25,8 +25,8 @@ const RESUMES = "Each tab resumes its conversation. Background work stops.";
 const NONE = Object.freeze([]);
 
 export class Notices {
-  /** In the view's `init`: what it watches ends with the view. */
-  constructor() {
+  /** In the view's `init`: what it watches ends with the view. @param {any} cx one that is good across an `await` */
+  constructor(cx) {
     this.reloads = RELOADS.map(([key]) => watch((s) => s.tabs?.[key] ?? null));
     this.pending = watch((s) => s.tabs?.pending_comments ?? 0);
     this.ofSession = watch((s) => s.tabs?.session_comments ?? NONE);
@@ -42,6 +42,8 @@ export class Notices {
     this.editGen = 0; // which opening of the field this is
     this.text = TextAreaState.new("Comment");
     this.text.on("change", (_, cx) => cx.notify());
+    // a comment's marker on a page was clicked: `n` counts (`ui` is another object after every change)
+    follow((s) => s.ui.comment_ask?.n, (n) => n && cx.spawn((cx) => this.asked(cx)));
     /** The warning of each tab that was dismissed here. The core has no command for it a panel may send, so it is back after a reload. */
     this.dismissed = new Map();
   }
@@ -242,6 +244,18 @@ export class Notices {
       // its paths were shortened for this viewer: saved, it would lose them
       .when(!redacted, (row) => row.child(IconButton.new(`comment-edit-${id}`, "pencil", "Edit comment").size("sm").variant("ghost").on_click((_, cx) => this.edit(cx, id, text))))
       .child(IconButton.new(`comment-delete-${id}`, "delete", "Delete comment").size("sm").variant("ghost").on_click(() => void send({ type: "comment_delete", comment_id: id })));
+  }
+
+  /** Opens the comment whose marker was clicked, once its tab is in front. */
+  async asked(cx) {
+    const { tab_id, comment_id } = /** @type {any} */ (store.getState().ui.comment_ask);
+    if (!(await send({ type: "focus_tab", tab_id })).ok) return;
+    const tab = store.getState().tabs?.items?.find((one) => one.id === tab_id);
+    const comment = tab?.comment_list?.find((one) => one.id === comment_id);
+    if (!comment || comment.redacted) return;
+    this.listing = true;
+    if (this.editing !== comment_id) this.edit(cx, comment_id, comment.text); // (what is typed for it already stays)
+    else this.text.focus();
   }
 
   edit(cx, id, text = "") {

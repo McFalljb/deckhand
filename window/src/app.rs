@@ -335,6 +335,8 @@ pub struct DeckhandApp {
     search_steps: u64,
     /// how often something was asked of git in the IDE panel
     git_asks: u64,
+    /// how often a comment's marker on a page was clicked
+    comment_asks: u64,
     /// where the file is whose commits are asked for
     placing: Option<Task<()>>,
     /// their `type`, and when each was sent, until the core's first answer
@@ -535,6 +537,7 @@ impl DeckhandApp {
                 files_gen: 0,
                 explorer_asks: 0,
                 git_asks: 0,
+                comment_asks: 0,
                 placing: None,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
@@ -597,8 +600,11 @@ impl DeckhandApp {
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
-            // it is edited in the session's list, which the focus on its tab brings up
-            SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
+            // it is edited in the session's list (work/notices.js), which goes to its tab first
+            SurfacesEvent::EditComment { tab_id, comment_id } => {
+                this.comment_asks += 1;
+                this.set_ui("comment_ask", json!({ "tab_id": tab_id, "comment_id": comment_id, "n": this.comment_asks }), cx);
+            }
         })
         .detach();
         let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));

@@ -91,6 +91,8 @@ struct Desk {
     calls: u64,
     answers: HashMap<String, Value>,
     done: HashMap<u64, Value>,
+    /// each comment_add, and its message's id
+    comments: Vec<(String, Value)>,
     /// every status the core was told, in order
     reported: Vec<(String, i64)>,
     pids: Vec<i32>,
@@ -160,6 +162,7 @@ impl Desk {
             calls: 0,
             answers: HashMap::new(),
             done: HashMap::new(),
+            comments: Vec::new(),
             reported: Vec::new(),
             pids: Vec::new(),
             dir,
@@ -249,6 +252,7 @@ impl Desk {
             "window.tab_facts" => {
                 self.keys.insert(m["tab_id"].as_u64().unwrap(), m["facts"]["frames_key"].as_str().unwrap().into());
             }
+            "window.command" if m["command"]["comment_add"].is_object() => self.comments.push((m["id"].as_str().unwrap().into(), m["command"]["comment_add"].clone())),
             "window.command" => {
                 let socket = &m["command"]["app_socket"];
                 match socket["op"].as_str().unwrap() {
@@ -388,6 +392,12 @@ impl Desk {
             self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
             self.pump();
         }
+    }
+
+    fn press(&mut self, key: Keystroke) {
+        self.shot();
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        self.pump();
     }
 
     /// A click on what is drawn at a place in the window.
@@ -711,15 +721,43 @@ fn inspecting_draws_the_apps_boxes() {
         PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }),
         PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
     ]);
-    assert!(matches!(&desk.events.take()[..], [AppTabEvent::BoxPicked(b)] if b.label == "coin"));
+    let commenting = |desk: &mut Desk| desk.read(|v| v.commenting_on().map(|b| b.label.clone()));
+    assert_eq!(commenting(&mut desk).as_deref(), Some("coin"));
+    desk.press(key("escape", None));
+    assert_eq!(commenting(&mut desk), None);
     let position = point(px(110.0), px(70.0));
     desk.dispatch([PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() })]);
     assert_eq!(desk.read(|v| v.hovered_box().map(|b| b.label.clone())).as_deref(), Some("square"));
     let hovered = desk.shot();
     assert!(!near(&hovered, 120, 80, SQUARE), "the hovered box is tinted");
     assert_ne!(hovered.get_pixel(104, 50), plain.get_pixel(104, 50), "its label above it");
+    // the comment has the box and its picture as they were at the click, and no key of it is the app's
     desk.click(position);
-    assert!(matches!(&desk.events.borrow()[..], [AppTabEvent::BoxPicked(b)] if b.id == "e:1:1" && b.rect == [100.0, 60.0, 40.0, 40.0]));
+    desk.fix_square(300, 60);
+    desk.press(key("enter", None));
+    assert!(desk.comments.is_empty(), "nothing was typed");
+    desk.press(key("a", Some("a bit larger")));
+    desk.press(key("enter", None));
+    desk.until("the comment", |desk| desk.comments.len() == 1);
+    let (id, comment) = desk.comments.pop().unwrap();
+    assert_eq!((&comment["source"], &comment["tab_id"], &comment["text"]), (&json!("app"), &json!(TAB), &json!("a bit larger")));
+    assert_eq!(comment["what"], json!("box \"square\" (\"e:1:1\") at 100,60 40×40"));
+    let crop = PathBuf::from(comment["crop"].as_str().unwrap());
+    assert_eq!(crop.parent().unwrap(), desk.dir.path().join("data/comments"), "where the core takes it from (comments_crop_ok)");
+    assert!(crop.file_name().unwrap().to_str().unwrap().starts_with("c-"));
+    let picture = image::open(&crop).unwrap().to_rgba8();
+    assert_eq!(picture.dimensions(), (88, 88), "24 px around it");
+    assert_px(&picture, 44, 44, SQUARE, "the square, where it was");
+    // refused, it is still there to be sent again; taken, it is gone
+    desk.message(json!({"v":1,"type":"result","id":id,"result":{"ok":false,"error":"too many comments"}}));
+    assert!(matches!(&desk.events.take()[..], [AppTabEvent::Failed(why)] if why == "too many comments"));
+    assert_eq!(commenting(&mut desk).as_deref(), Some("square"));
+    desk.shot();
+    desk.click(point(px(400.0 - 30.0), px(300.0 - 20.0)));
+    desk.until("the comment again", |desk| desk.comments.len() == 1);
+    let id = desk.comments.pop().unwrap().0;
+    desk.message(json!({"v":1,"type":"result","id":id,"result":{"ok":true,"created_id":4}}));
+    assert_eq!(commenting(&mut desk), None);
     // another place: the boxes follow
     desk.fix_square(200, 60);
     let img = desk.shot();

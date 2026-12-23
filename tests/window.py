@@ -209,6 +209,7 @@ def main():
             pool.shutdown(cancel_futures=True)
             return 1
         built = time.monotonic() - start
+        window_cargo.tidy()
         # (of the same crates, a program alone too: with others the dependencies have other features, and are
         # built anew. Cargo refuses only when none of them can have doc tests)
         documented = [name for name in names if wanted[name] is None and (WINDOW / "crates" / name / "src/lib.rs").is_file()]

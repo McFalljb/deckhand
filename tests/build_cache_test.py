@@ -2,6 +2,7 @@
 """Tests for what a build leaves out (scripts/odin_build.py, window_cargo.py, made.py): whatever a
 program is made of builds it again when it changes. With a compiler and a target folder that are
 stand-ins, but for one check against the real Odin's own list. Run with python3 -B."""
+import fcntl
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+OLD_BUILD = 1577836800
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import odin_build
@@ -221,6 +223,29 @@ class Kept(unittest.TestCase):
         self.assertEqual(len(list(self.kept.glob("*/kinds"))), window_cargo.KEPT)
         self.assertEqual([p for p in self.kept.iterdir() if p.name.startswith(".new")], [])
         self.assertTrue((self.kept / window_cargo.key(one)).is_dir(), "the last one is there")
+
+
+class Tidy(unittest.TestCase):
+    """The object files each build of ours leaves beside the program (window_cargo.tidy)."""
+
+    def test_only_the_newest_build_of_each_crate_stays(self):
+        with tempfile.TemporaryDirectory() as made:
+            deps = Path(made, "window/target/debug/deps")
+            self.assertEqual(window_cargo.tidy(Path(made)), 0)
+            deps.mkdir(parents=True)
+            one, two = "deckhand-0123456789abcdef", "deckhand_kit-0123456789abcdef"
+            stay = [f"{one}.aaa.new.rcgu.o", f"{one}.bbb.new.rcgu.o", f"{two}.aaa.old.rcgu.o", one, f"{one}.d", f"lib{two}.rlib",
+                    "gpui-0123456789abcdef.gpui.0123456789abcdef-cgu.0.rcgu.o", "gpui-0123456789abcdef.gpui.0123456789abcdef-cgu.1.rcgu.o"]
+            # (what a build did not change it writes anew all the same: a part of the older one alone goes too)
+            go = [f"{one}.aaa.old.rcgu.o", f"{one}.ccc.old.rcgu.o", f"{one}.aaa.older.rcgu.o"]
+            for name in stay + go:
+                (deps / name).touch()
+                os.utime(deps / name, (OLD_BUILD, OLD_BUILD) if ".old" in name else None)
+            with open(deps.parent / ".cargo-lock", "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(window_cargo.tidy(Path(made)), 0, "somebody builds")
+            self.assertEqual(window_cargo.tidy(Path(made)), len(go))
+            self.assertEqual(sorted(os.listdir(deps)), sorted(stay))
 
 
 class Made(unittest.TestCase):

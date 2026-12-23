@@ -43,6 +43,8 @@ FILES = ["window/Cargo.lock", "window/Cargo.toml", "window/rust-toolchain.toml",
 # compiles the grammars and names no folder of the checkout
 OURS = re.compile(r"(lib)?(deckhand|ghostty[_-]sys)([_-]|\b)")
 GRAMMARS = ("deckhand-editor-", "deckhand-find-")
+# an object file of an incremental build: its crate, the part of it, and the build
+OBJECT = re.compile(r"(.+-[0-9a-f]{16})\.[0-9a-z]+\.([0-9a-z]+)\.rcgu\.o")
 
 
 def toolchain(command, args, root=ROOT):
@@ -151,6 +153,31 @@ def restore(root=ROOT, kept=None):
     return True
 
 
+def tidy(root=ROOT):
+    """After cargo succeeded: removes the object files of builds that newer ones replaced. How many.
+    On a Mac rustc leaves those of each build of a crate next to the program (its backtraces' line numbers
+    are in them), several hundred at a time, and never removes them. macOS reads through a program's folder
+    as it starts and rustc through this one: with tens of thousands in it, both take twice as long."""
+    deps, sets = root / "window/target/debug/deps", {}
+    if not deps.is_dir():
+        return 0
+    with open(root / "window/target/debug/.cargo-lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # (cargo's own: nobody builds here meanwhile)
+        except OSError:
+            return 0
+        for name in os.listdir(deps):
+            if found := OBJECT.fullmatch(name):
+                sets.setdefault(found[1], {}).setdefault(found[2], []).append(name)
+        old = 0
+        for builds in sets.values():
+            newest = max(builds, key=lambda build: max((deps / name).stat().st_mtime_ns for name in builds[build])) if len(builds) > 1 else None
+            for name in (name for build, names in builds.items() if newest and build != newest for name in names):
+                (deps / name).unlink()
+                old += 1
+    return old
+
+
 def ours(path):
     """Whether this file or folder of target/debug/{deps,build,.fingerprint} is of a crate of ours and not kept."""
     if not OURS.match(path.name):
@@ -227,14 +254,17 @@ def main():
     if not args:
         sys.exit(__doc__)
     argv, env = toolchain(args[0], args[1:])
-    if not kind or "--release" in args:
+    if "--release" in args:
         os.chdir(ROOT / "window")
         os.execvpe(argv[0], argv, env)
-    restore()
-    before = look()
+    if kind:
+        restore()
+        before = look()
     code = subprocess.run(argv, cwd=ROOT / "window", env=env).returncode
     if code == 0:
-        keep(kind, before)
+        tidy()
+        if kind:
+            keep(kind, before)
     return code
 
 

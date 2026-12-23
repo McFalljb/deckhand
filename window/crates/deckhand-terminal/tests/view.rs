@@ -1137,11 +1137,11 @@ fn scrolling_output_stays_within_a_frame() {
     let mut d = Desk::new(120, 40, start.as_bytes());
     let mut next = 1000; // never a line twice, in any round
     let mut round = |lines: usize, frames: usize| {
-        let prepared = d.with(|v, _, _| v.stats().prepared);
         let (mut times, mut clock) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
         for f in 0..frames + 20 {
             let bytes: String = (next..next + lines).map(line).collect();
             next += lines;
+            let shaped = d.with(|v, _, _| v.stats().prepared);
             let view = d.view.clone();
             let took =
                 d.cx.update_window(d.window.into(), |_, window, cx| {
@@ -1152,13 +1152,23 @@ fn scrolling_output_stays_within_a_frame() {
                 })
                 .unwrap();
             d.cx.run_until_parked();
+            // what the terminal left for the next frame, as it does when this one took long (on a busy machine):
+            // drawn before there is more, or lines go by that nobody sees
+            let read = |d: &Desk| d.sent.borrow().iter().filter(|o| o.kind == Kind::Credit).map(|o| u32::from_le_bytes(o.payload[..].try_into().unwrap())).sum::<u32>();
+            while read(&d) < bytes.len() as u32 {
+                let before = read(&d);
+                d.with(|_, _, cx| cx.notify()); // (the next frame's)
+                d.draw();
+                assert!(read(&d) > before, "a frame reads some of it");
+            }
+            d.sent.borrow_mut().clear();
+            let shaped = d.with(|v, _, _| v.stats().prepared) - shaped;
+            assert!(shaped >= lines as u64, "every new line is shaped: {shaped}");
             if f >= 20 {
                 times.push(took.0); // the first frames fill the caches
                 clock.push(took.1);
             }
         }
-        let prepared = d.with(|v, _, _| v.stats().prepared) - prepared;
-        assert!(prepared >= (lines * (frames + 20)) as u64, "every new line was shaped: {prepared}");
         let p99 = |v: &mut Vec<Duration>| {
             v.sort();
             v[v.len() * 99 / 100]

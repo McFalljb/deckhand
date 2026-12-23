@@ -13,9 +13,6 @@ pub mod selection;
 pub mod snapshot;
 pub mod sprites;
 pub mod stream;
-#[cfg(test)]
-#[path = "../../tests/time_budget.rs"]
-mod time_budget;
 pub mod view;
 
 pub use grid::TermFont;

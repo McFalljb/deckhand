@@ -24,7 +24,7 @@ use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
-use deckhand_wire::commands::WindowCommand;
+use deckhand_wire::commands::{Harness, WindowCommand};
 use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
@@ -343,6 +343,8 @@ pub struct DeckhandApp {
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
     closing_cmds: HashMap<String, u64>,
+    /// the sessions the user starts, by the command's message id: with which agent
+    starting: HashMap<String, Harness>,
     /// the commands the core still works on: their message ids by its own numbers
     running: HashMap<u64, String>,
     launch: Launch,
@@ -513,6 +515,7 @@ impl DeckhandApp {
                 search_steps: 0,
                 sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
+                starting: HashMap::new(),
                 running: HashMap::new(),
                 launch,
                 link,
@@ -767,6 +770,19 @@ impl DeckhandApp {
         }
     }
 
+    /// The user starts a session, if this is that: its agent is the next one's default, once it is there.
+    pub fn note_start(&mut self, id: Option<&str>, by: &deckhand_shell::Origin, command: &Value) {
+        let harness = match command["type"].as_str() {
+            Some("new_chat") => Some(Harness::Pi),
+            // (none said: Claude Code)
+            Some("new_claude_session") => Harness::from_wire_name(command["harness"].as_str().unwrap_or("claude")),
+            _ => return,
+        };
+        if let (Some(id), Some(harness), false) = (id, harness, matches!(by, deckhand_shell::Origin::Mod(_))) {
+            self.starting.insert(id.into(), harness);
+        }
+    }
+
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         match command {
             MenuCommand::Run(action) => self.run_action(action, None, cx),
@@ -890,6 +906,7 @@ impl DeckhandApp {
                     let origin = script.unwrap_or(deckhand_shell::Origin::Bundled);
                     let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
                     self.note_close(id.as_deref(), &origin, &command, cx);
+                    self.note_start(id.as_deref(), &origin, &command);
                 }
             },
             Does::Replace => {
@@ -1404,6 +1421,7 @@ impl DeckhandApp {
         }
         self.sent.clear();
         self.closing_cmds.clear();
+        self.starting.clear();
         self.running.clear();
         // whose the prompts said they are stays so: no result says it any more
         for parked in std::mem::take(&mut self.parked) {
@@ -1661,6 +1679,10 @@ impl DeckhandApp {
             && let Some(surfaces) = &self.surfaces
         {
             surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        }
+        // (another machine has an agent of its own used last)
+        if let Some(harness) = self.starting.remove(id).filter(|_| result.ok && result.machine.is_empty()) {
+            self.link.send(&out::window_command("", &WindowCommand::SetLastHarness { harness }, true));
         }
         self.note_asker(id, result, cx);
         if let Some(request) = host::script_request(id) {
@@ -4627,6 +4649,38 @@ mod link_tests {
             assert_eq!(now(&mut cx, 0, "sessions", "/p"), (true, false), "after {page}");
         }
         assert!(commands(&link.sent()).iter().all(|c| c["type"] != "set_layout"));
+    }
+
+    // The rule of the window before this one: a session that started, by the user, on this Mac.
+    #[test]
+    fn the_agent_of_the_last_session_the_user_started_is_the_next_ones_default() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut told = |origin: Of, command: Value, results: &[Value]| {
+            link.sent();
+            cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+            let mut said = Vec::new();
+            for result in results {
+                hear(&mut cx, &view, &[&json!({ "type": "result", "id": id, "result": result }).to_string()]);
+                said.extend(link.sent().into_iter().filter(|m| m["type"] == "window.command").map(|m| m["command"].clone()));
+            }
+            said
+        };
+        let (new, ok) = (|more: Value| json!({ "type": "new_claude_session", "project_id": 3, "harness": more }), [json!({ "ok": true, "created_id": 7 })]);
+        let last = |harness: &str| vec![json!({ "set_last_harness": { "harness": harness } })];
+        assert_eq!(told(Of::Bundled, new("codex".into()), &ok), last("codex"));
+        assert_eq!(told(Of::UserOverride, json!({ "type": "new_claude_session", "project_id": 3 }), &ok), last("claude"));
+        assert_eq!(told(Of::Bundled, json!({ "type": "new_chat", "project_id": 3 }), &ok), last("pi"));
+        let none = Vec::<Value>::new();
+        assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": false, "error": "no" })]), none, "it did not start");
+        assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": true, "machine": "studio" })]), none, "on another machine");
+        assert_eq!(told(Of::Bundled, new("of a newer core".into()), &ok), none);
+        for other in [json!({ "type": "new_claude_tab", "session": 7, "harness": "codex" }), json!({ "type": "claude_resume", "claude_session_id": "a" }), json!({ "type": "worktree_session", "project_id": 3 })] {
+            assert_eq!(told(Of::Bundled, other.clone(), &ok), none, "{other}");
+        }
     }
 
     // Until the core's first answer; one that takes its time has its result later.

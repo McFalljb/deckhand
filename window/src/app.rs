@@ -3556,7 +3556,7 @@ mod link_tests {
             let (queue, weak) = (queue.clone(), weak.clone());
             cx.spawn(async move |cx| follow_bridge(queue, weak, cx).await).detach();
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60); // (one turn took 7 s on a busy machine)
         while cx.read_entity(&view, |v, _| v.snapshot.fulls) == 0 {
             assert!(Instant::now() < deadline, "the view never got the core's state");
             cx.run_until_parked();

@@ -1,12 +1,21 @@
 /**
  * What v1's level and dials become, and what the presets set (docs/plans/rust-core-rewrite.md §3.13). The model is
- * `Settings` of `crates/deckhand-protocol/src/authority/v1.rs`, and every combination of the four is an example.
+ * `Settings` of `crates/deckhand-protocol/src/authority/v1.rs`, and every combination of the four is an example, each
+ * with some table of confirmations.
  */
 
 import { load, prover } from './prover.mjs';
 
-/** The acts that a level or dial decides. The others follow v1's table of confirmations. */
-const DIALLED = ['write_note', 'write_skill', 'customise', 'message_agent'];
+/** The acts that a level or dial decides. */
+const DIALLED = ['write_note', 'curate_notes', 'write_skill', 'customise', 'message_agent'];
+/** The others follow v1's table of confirmations, each its own class. */
+const CONFIRMED = {
+  close_tab: 'tab_close', restart_agent: 'session_restart', change_settings: 'settings_write', quit: 'app_quit', delete: 'delete', write_files: 'fs_write', open_link: 'open_link',
+  write_library: 'library_write',
+};
+const ACTS = [...DIALLED, ...Object.keys(CONFIRMED)];
+/** v1's callers, by what they are now. Only Atlas and jobs could change notes, as a change of the library. */
+const CALLERS = { atlas: 'control', tab_agent: 'panel', script: 'script' };
 const DIALS = ['level', 'mods', 'memory', 'skills'];
 
 export async function safetyDial(table = load('safety_dial')) {
@@ -18,8 +27,11 @@ export async function safetyDial(table = load('safety_dial')) {
   const [strict, free] = [on('level', 'strict'), on('level', 'free')];
 
   const now = (set, off = '') => (off === 'strictest' ? set.level : DIALS.map((dial) => set[dial]).reduce(p.min));
-  const decided = (set, off) => ({
+  const confirms = (mode) => If(mode.eq(on('mode', 'ask')), ask, allow);
+  const decided = (set, caller, off) => ({
+    ...Object.fromEntries(Object.entries(CONFIRMED).map(([act, kind]) => [act, confirms(set.confirm[caller][kind])])),
     write_note: If(set.memory.eq(strict), deny, allow),
+    curate_notes: If(set.memory.eq(strict), deny, caller === 'atlas' ? confirms(set.confirm.atlas.library_write) : allow),
     write_skill: If(set.skills.eq(strict), deny, allow),
     customise: If(set.skills.eq(free), allow, ask),
     message_agent: If(now(set, off).eq(strict), ask, allow),
@@ -28,18 +40,33 @@ export async function safetyDial(table = load('safety_dial')) {
   if (table.examples.length !== table.scales.level.length ** DIALS.length) throw new Error('safety-dial: not every combination is an example');
   await p.agrees('the model decides as the program does', table.examples.flatMap((example) => {
     const set = Object.fromEntries(DIALS.map((dial) => [dial, Int.val(on('level', example[dial]))]));
-    return [[now(set), on('level', example.now)], ...['atlas', 'tab_agent'].flatMap((who) => DIALLED.map((act) => [decided(set)[act], on('decision', example[who][act])]))];
+    set.confirm = Object.fromEntries(Object.entries(CALLERS).map(([who, before]) => [who, Object.fromEntries(Object.entries(example.confirm[before]).map(([kind, mode]) => [kind, Int.val(on('mode', mode))]))]));
+    return [[now(set), on('level', example.now)], ...Object.keys(CALLERS).flatMap((who) => {
+      if (Object.keys(example[who]).length !== ACTS.length) throw new Error('safety-dial: there is an act that no proof knows');
+      return ACTS.map((act) => [decided(set, who)[act], on('decision', example[who][act])]);
+    })];
   }));
 
   const settings = (name) => {
     const all = DIALS.map((dial) => [dial, some('level', `${name}_${dial}`)]);
-    return { ...Object.fromEntries(all.map(([dial, [it]]) => [dial, it])), there: And(...all.map(([, [, bounds]]) => bounds)) };
+    const modes = Object.keys(CALLERS).flatMap((who) => Object.values(CONFIRMED).map((kind) => [who, kind, some('mode', `${name}_${who}_${kind}`)]));
+    const confirm = Object.fromEntries(Object.keys(CALLERS).map((who) => [who, Object.fromEntries(modes.filter(([of]) => of === who).map(([, kind, [mode]]) => [kind, mode]))]));
+    return { ...Object.fromEntries(all.map(([dial, [it]]) => [dial, it])), confirm, there: And(...all.map(([, [, bounds]]) => bounds), ...modes.map(([, , [, bounds]]) => bounds)) };
   };
   const [stricter, looser] = [settings('stricter'), settings('looser')];
   const world = And(stricter.there, looser.there);
-  const below = (...dials) => And(...dials.map((dial) => stricter[dial].le(looser[dial])));
-  const more = (off) => Or(now(stricter, off).gt(now(looser, off)), ...DIALLED.map((act) => decided(stricter, off)[act].gt(decided(looser, off)[act])));
-  await p.never('a stricter dial never allows more', world, below(...DIALS), more());
+  const kinds = Object.keys(CALLERS).flatMap((who) => Object.values(CONFIRMED).map((kind) => [who, kind]));
+  const asksAsOften = (but) => And(...kinds.filter(([, kind]) => kind !== but).map(([who, kind]) => stricter.confirm[who][kind].le(looser.confirm[who][kind])));
+  const below = (...dials) => And(asksAsOften(), ...dials.map((dial) => stricter[dial].le(looser[dial])));
+  const more = (off) => Or(now(stricter, off).gt(now(looser, off)), ...Object.keys(CALLERS).flatMap((who) => ACTS.map((act) => decided(stricter, who, off)[act].gt(decided(looser, who, off)[act]))));
+  await p.never('a stricter dial or confirmation never allows more', world, below(...DIALS), more());
+  for (const kind of Object.values(CONFIRMED)) {
+    await p.caught(`a stricter confirmation never allows more, if that of ${kind} were looser`, world, asksAsOften(kind), ...DIALS.map((dial) => stricter[dial].le(looser[dial])), more());
+  }
+  const same = (act) => Or(...Object.keys(CALLERS).map((who) => Not(decided(stricter, who)[act].eq(decided(looser, who)[act]))));
+  for (const [act, kind] of Object.entries(CONFIRMED)) {
+    await p.never(`only the confirmation of ${kind} decides about ${act}`, world, ...Object.keys(CALLERS).map((who) => stricter.confirm[who][kind].eq(looser.confirm[who][kind])), same(act));
+  }
   for (const dial of DIALS) {
     await p.caught(`a stricter dial never allows more, if ${dial} were looser`, world, below(...DIALS.filter((other) => other !== dial)), more());
   }

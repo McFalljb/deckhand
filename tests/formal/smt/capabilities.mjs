@@ -1,7 +1,7 @@
 /**
  * Whatever an agent starts gets at most what the agent has: on every axis, wherever the child works and whatever was
- * asked for it (docs/plans/rust-core-rewrite.md §3.13). The model is `AgentRights::child` of
- * `crates/deckhand-protocol/src/policy.rs`, held to it by examples.
+ * asked for it (docs/plans/rust-core-rewrite.md §3.13). So does an agent that acts on another machine. The model is
+ * `AgentRights::child` and `AgentRights::visiting` of `crates/deckhand-protocol/src/policy.rs`, held to them by examples.
  */
 
 import { load, prover } from './prover.mjs';
@@ -31,27 +31,36 @@ export async function capabilities(table = load('caps')) {
       const narrowed = { ...made };
       for (const axis of LEAST) narrowed[axis] = If(asked.given, p.min(made[axis], asked[axis]), made[axis]);
       narrowed.confinement = If(asked.given, p.max(made.confinement, asked.confinement), made.confinement);
-      for (const flag of ['shell', 'opens_tabs']) narrowed[flag] = And(made[flag], Implies(asked.given, asked[flag]));
+      narrowed.shell = And(made.shell, Implies(asked.given, asked.shell));
       Object.assign(made, narrowed);
     }
     return { ...made, may: off === 'place' ? Bool.val(true) : reach.may };
+  }
+  /** What an agent may do on another machine with these settings. */
+  function visitor(home, there, off = '') {
+    const { may, to } = carried(p, on, home.reach, Int.val(on('reach', 'paired_machines')), off);
+    const made = { ...home };
+    for (const axis of LEAST) made[axis] = off === axis ? there[axis] : p.min(axis === 'reach' ? to : home[axis], there[axis]);
+    return { ...made, may };
   }
   const within = (a, b) => And(...LEAST.map((axis) => a[axis].le(b[axis])), a.confinement.ge(b.confinement), Implies(a.shell, b.shell), Implies(a.opens_tabs, b.opens_tabs), Implies(b.role.eq(job), a.role.eq(job)));
 
   // ----------------------------------------------------------------------------------------- the model is the program
   const read = (json) => {
     if (json === null) return null;
-    const words = Object.fromEntries(['role', 'level', 'control', 'reach', 'confinement'].map((scale) => [scale, Int.val(on(scale, json[scale]))]));
+    const words = Object.fromEntries(['role', 'level', 'control', 'reach', 'confinement'].filter((scale) => scale in json).map((scale) => [scale, Int.val(on(scale, json[scale]))]));
     const decisions = [...json.one, ...json.other].map((word, i) => [DECISIONS[i], Int.val(on('decision', word))]);
-    return { ...words, ...Object.fromEntries(decisions), shell: Bool.val(json.shell), opens_tabs: Bool.val(json.opens_tabs), given: Bool.val(true) };
+    return { ...words, ...Object.fromEntries(decisions), shell: Bool.val(json.shell), opens_tabs: Bool.val(json.opens_tabs ?? true), given: Bool.val(true) };
   };
-  await p.agrees('the model makes the child that the program makes', table.examples.map((example) => {
-    const made = child(read(example.parent), read(example.there), read(example.asked), { place: Int.val(on('reach', example.place)), beside: Bool.val(example.beside) });
-    if (example.child === null) return [made.may, false];
-    const found = read(example.child);
+  const alike = (made, json) => {
+    if (json === null) return [made.may, false];
+    const found = read(json);
     const same = ['role', 'confinement', ...LEAST].map((axis) => made[axis].eq(found[axis]));
     return [And(made.may, ...same, made.shell.eq(found.shell), made.opens_tabs.eq(found.opens_tabs)), true];
-  }));
+  };
+  await p.agrees('the model makes the child that the program makes', table.examples.map((example) => alike(
+    child(read(example.parent), read(example.there), read(example.asked), { place: Int.val(on('reach', example.place)), beside: Bool.val(example.beside) }), example.child)));
+  await p.agrees('the model makes the visitor that the program makes', table.examples.map((example) => alike(visitor(read(example.parent), read(example.there)), example.visitor)));
 
   // -------------------------------------------------------------------------- for all rights, settings and requests
   function rights(name) {
@@ -84,6 +93,19 @@ export async function capabilities(table = load('caps')) {
   const again = starting('again');
   const two = child(one, thereToo, askedToo, again);
   await p.never('nor does a child of a child, and so on', world, thereToo.there, askedToo.there, again.there, one.may, two.may, Not(within(two, parent)));
+
+  const visits = (off) => visitor(parent, there, off);
+  await p.never('on another machine an agent has at most what it has at home', world, visits().may, Not(within(visits(), parent)));
+  await p.never('and at most what that machine gives', world, visits().may, Or(...LEAST.map((axis) => visits()[axis].gt(there[axis]))));
+  // (Not its reach: only who has the widest gets there at all. That one is about going on from there, below.)
+  for (const axis of LEAST.filter((it) => it !== 'reach')) {
+    await p.caught(`on another machine an agent has at most what it has at home, if its ${axis} came from there alone`, world, visits(axis).may, Not(within(visits(axis), parent)));
+  }
+  const onward = (off) => And(visits(off).may, visits(off).reach.eq(on('reach', 'paired_machines')));
+  await p.never('it goes no farther from there', world, onward());
+  await p.caught('it goes no farther from there, if pairings were handed on', world, onward('pairings'));
+  await p.caught('it goes no farther from there, if its reach came from there alone', world, onward('reach'));
+
   await p.sometimes('a child can have all that its parent has, in its own tab but for opening more', world, one.may, within(one, parent), ...LEAST.map((axis) => one[axis].eq(parent[axis])), parent.shell, one.shell, parent.level.eq(on('level', 'free')));
 
   return p.done;

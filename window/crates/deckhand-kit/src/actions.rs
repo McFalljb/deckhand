@@ -323,6 +323,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("search_project", "Search in project…", C::Files, "shift-cmd-f", "set_focus", "The Files tab"),
     a("search_next", "Next search result", C::Files, "f4", "", "The Files tab"),
     a("search_prev", "Previous search result", C::Files, "shift-f4", "", "The Files tab"),
+    a("replace_project", "Replace in project…", C::Files, "shift-cmd-h", "", "The Files tab"),
+    a("undo_replace", "Undo replace in project", C::Files, "", "", "The Files tab"),
     a("user_guide", "Deckhand user guide", C::View, "", "markdown_open", "The window"),
     a("save_file", "Save", C::Editor, "cmd-s", "doc_save", "Editor tabs"),
     a("save_all", "Save all", C::Editor, "alt-cmd-s", "doc_save", "Editor tabs"),

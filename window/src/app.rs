@@ -18,6 +18,12 @@ use deckhand_core_client::args::{AppArgs, ShotArgs};
 use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
+use deckhand_core_client::login::{CORE_OTHER_LOGIN_STOP_WAIT, CORE_OTHER_LOGIN_TOAST, login_stop_pid};
+#[cfg(unix)]
+use deckhand_core_client::paths::{CORE_PREVIOUS, core_serve_of, core_use_previous_set, data_dir, runtime_dir};
+#[cfg(unix)]
+use deckhand_core_client::supervise::{SuperviseStatus, holder_supervise_ask};
+#[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
@@ -40,7 +46,7 @@ use crate::host::{self, Host, Now, Places, ProjectFiles, UserFiles};
 use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
-use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::protected::{Answer, Choice, Confirmation, CoreQuestion, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
@@ -164,6 +170,8 @@ pub struct CoreInfo {
     pub generation: i64,
     pub peer_pid: i32,
     pub core_id: String,
+    /// it is here instead of one from an earlier login
+    pub replaced_other_login: bool,
 }
 
 impl ConnectionState {
@@ -316,6 +324,8 @@ enum Does {
     /// the tools of the project on screen, a page of Settings
     ProjectTools,
     InspectUi,
+    /// back to the background core from before the last update: the user is asked first
+    PreviousCore,
     /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
     Explorer(&'static str),
     /// the file of the user's that this action is for opens, once the disk said where it is
@@ -388,9 +398,15 @@ pub struct DeckhandApp {
     /// the core process last connected to (hello's `core`), and its pid
     core_id: String,
     core_pid: i32,
+    /// begins another link, once the last one is over
+    #[cfg(unix)]
+    dials: Option<Dials>,
     #[cfg(all(feature = "test-hooks", unix))]
     pub script: crate::script_host::Script,
 }
+
+#[cfg(unix)]
+type Dials = Rc<dyn Fn(DialHow, &mut App)>;
 
 /// What this window does of what the core asks (window.request). Everything else has
 /// deckhand_wire's answer, a window's that did nothing: a quit is never held.
@@ -543,6 +559,8 @@ impl DeckhandApp {
                 machine: Machine::new(true),
                 core_id: String::new(),
                 core_pid: 0,
+                #[cfg(unix)]
+                dials: None,
                 #[cfg(all(feature = "test-hooks", unix))]
                 script: Default::default(),
             }
@@ -796,6 +814,7 @@ impl DeckhandApp {
             "edit_ui" => return Some(Does::Gallery),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
+            "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
             "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
@@ -981,6 +1000,7 @@ impl DeckhandApp {
                 let partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_tab".into(), "tree".into()), ("explorer_ask".into(), ask)]);
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
+            Does::PreviousCore => self.offer_previous(cx),
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
                 let atlas = self.surfaces.as_ref().map(|s| s.read(cx).atlas_folder().clone()).unwrap_or_default();
@@ -1003,6 +1023,15 @@ impl DeckhandApp {
                 });
             }
         }
+    }
+
+    /// Asks whether to go back to the core from before the last update, if one is installed.
+    fn offer_previous(&mut self, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        let there = self.data_dir.as_deref().is_some_and(|data| core_serve_of(data, CORE_PREVIOUS).is_some());
+        #[cfg(not(unix))]
+        let there = false;
+        if there { self.ask_about_core(CoreQuestion::GoBack, cx) } else { self.toast(Tone::Info, "No earlier background core is installed", cx) }
     }
 
     /// What is selected in the editor on screen, to look for in the project; no mod hears of it.
@@ -1249,6 +1278,10 @@ impl DeckhandApp {
                 }
                 After::Nothing
             }
+            Prompt::Core(question) => {
+                self.answered_of_core(question, answer.choice(), cx);
+                After::Nothing
+            }
         };
         let command = match (&after, answer.choice()) {
             (After::Confirmed(id), Choice::Approve) => match confirmed_command(&self.parked, *id) {
@@ -1263,6 +1296,29 @@ impl DeckhandApp {
         if let Some(command) = command {
             self.command(&command, after, cx);
         }
+    }
+
+    fn answered_of_core(&mut self, question: &CoreQuestion, choice: Choice, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        if choice == Choice::Approve {
+            match *question {
+                CoreQuestion::KeepsStopping { .. } => self.dial_again(DialHow::Previous, cx),
+                CoreQuestion::Newer => self.dial_again(DialHow::HandOver, cx),
+                CoreQuestion::Renamed { pid, start } => self.dial_again(DialHow::Restart { pid, start }, cx),
+                CoreQuestion::GoBack => {} // the core's to do
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (choice, cx);
+    }
+
+    /// Dials once more, because the user said so: this window never does by itself once it gave up.
+    #[cfg(unix)]
+    fn dial_again(&mut self, how: DialHow, cx: &mut Context<Self>) {
+        let over = matches!(self.connection, ConnectionState::Disconnected(_));
+        let Some(dials) = self.dials.clone().filter(|_| over) else { return };
+        self.set_connection(ConnectionState::Connecting("Connecting to Deckhand's background core…".into()), cx);
+        cx.defer(move |cx| dials(how, cx));
     }
 
     fn tell_inspect(&self, ticket: u64, made: Option<u64>, cx: &mut Context<Self>) {
@@ -1354,6 +1410,9 @@ impl DeckhandApp {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
         self.set_transport(Some(transport));
+        if info.replaced_other_login {
+            self.toast(Tone::Info, CORE_OTHER_LOGIN_TOAST, cx);
+        }
         self.set_connection(ConnectionState::Connected(info), cx);
         self.link.set_facts(|f| f.frames_device = metal_device_registry_id());
         self.tell_appearance();
@@ -1463,7 +1522,12 @@ impl DeckhandApp {
             BridgeEvent::Frames(frames) => self.on_frames(frames, cx),
             BridgeEvent::Reconnecting(why) => self.on_reconnecting(why, cx),
             BridgeEvent::Disconnected(why) => self.on_disconnected(why, cx),
+            BridgeEvent::Ask(question) => self.ask_about_core(question, cx),
         }
+    }
+
+    fn ask_about_core(&self, question: CoreQuestion, cx: &mut Context<Self>) {
+        self.in_window(cx, |this, window, cx| drop(this.layer.update(cx, |layer, cx| layer.open(Prompt::Core(question), window, cx))));
     }
 
     fn on_frames(&mut self, frames: Vec<OwnedFrame>, cx: &mut Context<Self>) {
@@ -1880,9 +1944,9 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         };
 
         #[cfg(unix)]
-        let queue = BridgeQueue::new();
+        let links = Links::default();
         #[cfg(unix)]
-        quit_with_last_window(queue.clone(), cx);
+        quit_with_last_window(links.clone(), cx);
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
             app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
@@ -1900,13 +1964,10 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
             #[cfg(unix)]
             {
                 #[cfg(all(feature = "test-hooks", unix))]
-                cx.update(|cx| crate::script_host::start(&Env::process(TEST_HOOKS), window, app.clone(), queue.clone(), cx));
+                cx.update(|cx| crate::script_host::start(&Env::process(TEST_HOOKS), window, app.clone(), links.clone(), cx));
                 #[cfg(not(all(feature = "test-hooks", unix)))]
                 let _ = window;
-                if let Err(err) = spawn_core_bridge(queue.clone(), CoreDial { gui }) {
-                    queue.push(BridgeEvent::Disconnected(format!("cannot start the core link: {err}")));
-                }
-                follow_bridge(queue, app, cx).await;
+                cx.update(|cx| start_links(links, app, move |how| CoreDial { gui, first: how }, cx));
             }
             #[cfg(not(unix))]
             let _ = (window, app, gui);
@@ -1936,13 +1997,36 @@ fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The queue of the window's link, or of the last one it had.
+#[cfg(unix)]
+pub type Links = Rc<RefCell<Arc<BridgeQueue>>>;
+
+/// Begins the window's link, and each one after it that the user asks for (`DeckhandApp::dial_again`).
+/// `dialer`: how one is dialled.
+#[cfg(unix)]
+fn start_links<D: CoreDialer + Send + 'static>(links: Links, app: WeakEntity<DeckhandApp>, dialer: impl Fn(DialHow) -> D + 'static, cx: &mut App) {
+    let of = app.clone();
+    let dials: Dials = Rc::new(move |how, cx| {
+        let queue = BridgeQueue::new();
+        links.replace(queue.clone()).close();
+        if let Err(err) = spawn_core_bridge(queue.clone(), dialer(how)) {
+            queue.push(BridgeEvent::Disconnected(format!("cannot start the core link: {err}")));
+            queue.finish();
+        }
+        let app = of.clone();
+        cx.spawn(async move |cx| follow_bridge(queue, app, cx).await).detach();
+    });
+    let _ = app.update(cx, |app, _| app.dials = Some(dials.clone()));
+    dials(DialHow::Initial, cx);
+}
+
 /// Closing the last window ends the core link at once, then the app: on macOS GPUI would keep the
 /// process, and with it the core's one window link, with nothing on screen.
 #[cfg(unix)]
-fn quit_with_last_window(queue: Arc<BridgeQueue>, cx: &mut App) {
+fn quit_with_last_window(links: Links, cx: &mut App) {
     cx.on_window_closed(move |cx, _| {
         if cx.windows().is_empty() {
-            queue.close();
+            links.borrow().close();
             cx.quit();
         }
     })
@@ -2165,7 +2249,7 @@ fn attach_shot(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, dialled:
 
 #[cfg(unix)]
 fn core_info(link: &Link) -> CoreInfo {
-    CoreInfo { version: link.hello.version.clone(), generation: link.hello.generation, peer_pid: link.peer.pid, core_id: link.hello.core.clone() }
+    CoreInfo { version: link.hello.version.clone(), generation: link.hello.generation, peer_pid: link.peer.pid, core_id: link.hello.core.clone(), replaced_other_login: link.replaced_other_login }
 }
 
 /// Which dial this is (client_core.odin's client_core_connect, client_core_reconnect).
@@ -2176,18 +2260,71 @@ enum DialHow {
     Initial,
     /// never a handover: the core that answers is the supervisor's or a successor's
     Reconnect,
+    /// as the first, and the core of a newer generation is handed over too
+    HandOver,
+    /// ...once the earlier version's core that refused this window is stopped
+    Restart { pid: i32, start: i64 },
+    /// ...with the core from before the last update, from now on
+    Previous,
+}
+
+/// The user's folders and this app's environment, for a dial.
+#[cfg(unix)]
+struct CoreHome {
+    env: Env,
+    data: PathBuf,
+    run: PathBuf,
+}
+
+#[cfg(unix)]
+impl CoreHome {
+    fn of_this_user() -> Result<Self, String> {
+        let env = Env::process(TEST_HOOKS);
+        let data = data_dir(&env).ok_or("cannot resolve Deckhand data directory")?;
+        let run = runtime_dir(&env, &data)?;
+        Ok(Self { env, data, run })
+    }
+
+    /// What the user said yes to, before the dial.
+    fn prepare(&self, how: DialHow) -> Result<(), String> {
+        match how {
+            DialHow::Restart { pid, start } if !login_stop_pid(pid, start, CORE_OTHER_LOGIN_STOP_WAIT) => {
+                Err(format!("The earlier background core (pid {pid}) could not be stopped. Quit it in Activity Monitor (deckhand-core-serve), then open Deckhand again"))
+            }
+            DialHow::Previous => {
+                core_use_previous_set(&self.data)?;
+                // (no answer: the dial launches it itself)
+                holder_supervise_ask(&self.run, "use_previous");
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What the user can do about a dial that failed for good, if anything (main.odin's init_separate).
+/// `ask`: the session holder's supervisor, about its core.
+#[cfg(unix)]
+fn way_back(e: &DialError, ask: impl FnOnce() -> Option<SuperviseStatus>) -> Option<CoreQuestion> {
+    if e.newer_generation {
+        return Some(CoreQuestion::Newer);
+    }
+    if let Some((pid, start)) = e.refused_identity {
+        return Some(CoreQuestion::Renamed { pid, start });
+    }
+    ask().filter(|st| st.previous && !st.core).map(|st| CoreQuestion::KeepsStopping { crashes: st.crashes })
 }
 
 #[cfg(unix)]
 fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, DialError> {
     use deckhand_core_client::client::{self, CORE_HANDOVER_WAIT, Dial, handover_to};
     use deckhand_core_client::launch::{LaunchSpec, client_core_launch, core_install};
-    use deckhand_core_client::paths::{core_serve_bin_find, core_use_previous_serve, data_dir, runtime_dir};
+    use deckhand_core_client::paths::{core_serve_bin_find, core_use_previous_serve};
 
-    let failed = |why: String| DialError { why, timed_out: false, refused_identity_pid: None, other_login: None };
-    let env = Env::process(TEST_HOOKS);
-    let data = data_dir(&env).ok_or_else(|| failed("cannot resolve Deckhand data directory".to_string()))?;
-    let run = runtime_dir(&env, &data).map_err(failed)?;
+    let failed = |why: String| DialError { why, ..Default::default() };
+    let home = CoreHome::of_this_user().map_err(failed)?;
+    home.prepare(how).map_err(failed)?;
+    let CoreHome { env, data, run } = home;
     let exe = std::env::current_exe().unwrap_or_default();
     let bundled = core_serve_bin_find(&exe);
     let spec = LaunchSpec { gui, ..Default::default() };
@@ -2204,10 +2341,15 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
 
     let use_previous = core_use_previous_serve(&data).is_some();
     let self_hook = env.hook(Hook::CoreHandover) == "self";
-    let mut ask = |_msg: &str| false;
+    let newer = std::cell::Cell::new(false);
+    let mut ask = |_msg: &str| {
+        newer.set(how != DialHow::HandOver);
+        !newer.get()
+    };
     let mut install = |bin: &Path| core_install(bin, &data, &env);
 
     client::connect(&mut dial, |link| handover_to(link.skew, use_previous, bundled.as_deref(), self_hook, &mut ask, &mut install), CORE_HANDOVER_WAIT)
+        .map_err(|e| DialError { newer_generation: newer.get(), ..e })
 }
 
 #[cfg(unix)]
@@ -2216,6 +2358,8 @@ pub enum BridgeEvent {
     Frames(Vec<OwnedFrame>),
     Reconnecting(String),
     Disconnected(String),
+    /// after a Disconnected: what the user can do about it
+    Ask(CoreQuestion),
 }
 
 #[cfg(unix)]
@@ -2387,6 +2531,14 @@ impl Future for BridgeNext {
 #[cfg(unix)]
 trait CoreDialer {
     fn dial(&mut self, how: DialHow) -> Result<Link, DialError>;
+    /// The dial this link begins with.
+    fn first(&self) -> DialHow {
+        DialHow::Initial
+    }
+    /// What the user can do about this failure, now that nothing is dialled any more.
+    fn way_back(&mut self, _: &DialError) -> Option<CoreQuestion> {
+        None
+    }
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -2399,12 +2551,21 @@ trait CoreDialer {
 #[cfg(unix)]
 struct CoreDial {
     gui: bool,
+    first: DialHow,
 }
 
 #[cfg(unix)]
 impl CoreDialer for CoreDial {
     fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
         dial_core(how, CORE_START_WAIT, self.gui)
+    }
+
+    fn first(&self) -> DialHow {
+        self.first
+    }
+
+    fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
+        way_back(e, || holder_supervise_ask(&CoreHome::of_this_user().ok()?.run, "status"))
     }
 }
 
@@ -2417,20 +2578,18 @@ fn spawn_core_bridge(tx: Arc<BridgeQueue>, mut dialer: impl CoreDialer + Send + 
 }
 
 /// The link's life (client_core.odin): one attach, then a reconnect whenever the link is lost,
-/// until the policy gives up, the core says quit, another viewer takes it, or the window goes.
+/// until the policy gives up (and what the user can do about it is asked), the core says quit, another viewer takes it, or the window goes.
 #[cfg(unix)]
 fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
-    let mut lost = match attach(tx, dialer, DialHow::Initial) {
+    let first = dialer.first();
+    let mut lost = match attach(tx, dialer, first) {
         Attach::Up(transport) => match pump(tx, &transport, None) {
             Pumped::Lost(why) => why,
             Pumped::State | Pumped::Stopped => return,
         },
         Attach::NoState(why) => why,
         // no core to begin with (15 s and its launches are in the dial), or one this window can't use
-        Attach::NotDialled(e) => {
-            tx.push(BridgeEvent::Disconnected(e.why));
-            return;
-        }
+        Attach::NotDialled(e) => return give_up(tx, dialer, e),
         Attach::Stopped => return,
     };
     // one for every outage: a link that comes up and drops again spends the same minute's budget
@@ -2447,9 +2606,19 @@ fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
     }
 }
 
+#[cfg(unix)]
+fn give_up(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, e: DialError) {
+    if tx.push(BridgeEvent::Disconnected(e.why.clone()))
+        && let Some(question) = dialer.way_back(&e)
+    {
+        tx.push(BridgeEvent::Ask(question));
+    }
+}
+
 /// client_core_tick until the link is up again. None: given up (and said), or stopped.
 #[cfg(unix)]
 fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconnect) -> Option<Arc<Transport>> {
+    let mut last = DialError::default();
     while !tx.is_closed() {
         let mut up = None;
         let mut stopped = false;
@@ -2462,8 +2631,14 @@ fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconne
                 stopped = true;
                 Ok(())
             }
-            Attach::NoState(why) => Err((why, false)),
-            Attach::NotDialled(e) => Err((e.why, e.timed_out)),
+            Attach::NoState(why) => {
+                last = DialError::default();
+                Err((why, false))
+            }
+            Attach::NotDialled(e) => {
+                last = e;
+                Err((last.why.clone(), last.timed_out))
+            }
         });
         if stopped {
             return None;
@@ -2471,7 +2646,7 @@ fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconne
         match turn {
             Turn::Reconnected { .. } => return up,
             Turn::GaveUp(why) => {
-                tx.push(BridgeEvent::Disconnected(why));
+                give_up(tx, dialer, DialError { why, ..last });
                 return None;
             }
             Turn::Retry { why, .. } => {
@@ -2765,7 +2940,7 @@ mod link_tests {
 
     fn link_over(sock: UnixStream) -> Link {
         let transport = Transport::open(Box::new(sock), Options::default()).unwrap();
-        Link { transport, hello: HelloReply::default(), skew: Skew::Ok, peer: Peer::default() }
+        Link { transport, hello: HelloReply::default(), skew: Skew::Ok, peer: Peer::default(), replaced_other_login: false }
     }
 
     /// A link whose core sent these messages already, and the core's end.
@@ -2780,7 +2955,7 @@ mod link_tests {
     }
 
     fn dial_error(why: &str, timed_out: bool) -> DialError {
-        DialError { why: why.into(), timed_out, refused_identity_pid: None, other_login: None }
+        DialError { why: why.into(), timed_out, ..Default::default() }
     }
 
     /// Dials by script (the call's number, from 0) on a clock that only `pause` moves.
@@ -2790,11 +2965,13 @@ mod link_tests {
         paused: Duration,
         /// each dial, and the clock's ms at it
         dials: Vec<(DialHow, u64)>,
+        /// what the session holder's supervisor says of its core
+        supervisor: Option<SuperviseStatus>,
     }
 
     impl<F: FnMut(usize) -> Result<Link, DialError>> ScriptedDialer<F> {
         fn new(script: F) -> Self {
-            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new() }
+            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new(), supervisor: None }
         }
     }
 
@@ -2803,6 +2980,9 @@ mod link_tests {
             self.dials.push((how, self.paused.as_millis() as u64));
             assert!(self.dials.len() <= 20, "dialled without end: {:?}", self.dials);
             (self.script)(self.dials.len() - 1)
+        }
+        fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
+            way_back(e, || self.supervisor.clone())
         }
         fn now(&self) -> Instant {
             self.started + self.paused
@@ -2834,6 +3014,7 @@ mod link_tests {
             BridgeEvent::Frames(_) => "frames".into(),
             BridgeEvent::Reconnecting(_) => "reconnecting".into(),
             BridgeEvent::Disconnected(why) => format!("disconnected: {why}"),
+            BridgeEvent::Ask(question) => format!("asks: {question:?}"),
         })
         .collect()
     }
@@ -2885,6 +3066,169 @@ mod link_tests {
         answered.join().unwrap().unwrap();
         let heard = std::iter::from_fn(|| queue.try_next()).any(|event| matches!(event, BridgeEvent::Frames(frames) if frames.iter().any(|f| f.payload.starts_with(br#"{"type":"result""#))));
         assert!(heard);
+    }
+
+    // What can be done about a core that does not come up is asked once, after the window said that there is none.
+    #[test]
+    fn a_dial_that_fails_for_good_asks_what_can_be_done() {
+        let status = |core, previous| Some(SuperviseStatus { core, crashes: 6, gave_up: true, previous });
+        let newer = DialError { newer_generation: true, ..dial_error("no", false) };
+        let refused = DialError { refused_identity: Some((9, 8)), ..dial_error("no", false) };
+        for (error, supervisor, asks) in [
+            (dial_error("no", true), status(false, true), Some(CoreQuestion::KeepsStopping { crashes: 6 })),
+            (dial_error("no", true), status(false, false), None), // no earlier core to go to
+            (dial_error("no", true), status(true, true), None),   // it runs: this window has another trouble
+            (dial_error("no", true), None, None),
+            (newer, None, Some(CoreQuestion::Newer)),
+            (refused, status(false, true), Some(CoreQuestion::Renamed { pid: 9, start: 8 })),
+        ] {
+            let mut want = vec!["disconnected: no".to_string()];
+            want.extend(asks.map(|question| format!("asks: {question:?}")));
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), ..ScriptedDialer::new(|_| Err(error.clone())) };
+            assert_eq!(bridge_events(&mut dialer), want, "to begin with");
+            let mut dialer = ScriptedDialer { supervisor, ..ScriptedDialer::new(|n| if n == 0 { says_and_drops(&[VIEW_FULL]) } else { Err(error.clone()) }) };
+            let events = bridge_events(&mut dialer);
+            assert_eq!(events.iter().filter(|e| e.starts_with("asks")).count(), want.len() - 1, "a core that was there: {events:?}");
+            assert!(events.ends_with(&want[1..]), "{events:?}");
+        }
+    }
+
+    /// A window whose dials all fail, or end, as `script` says, and how each was dialled.
+    struct Dialling {
+        cx: HeadlessAppContext,
+        handle: AnyWindowHandle,
+        view: Entity<DeckhandApp>,
+        dialled: Arc<Mutex<Vec<DialHow>>>,
+    }
+
+    impl Dialling {
+        fn new(script: fn() -> Result<Link, DialError>) -> Self {
+            struct Dialer(DialHow, fn() -> Result<Link, DialError>, Arc<Mutex<Vec<DialHow>>>);
+            impl CoreDialer for Dialer {
+                fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
+                    self.2.lock().unwrap().push(how);
+                    (self.1)()
+                }
+                fn first(&self) -> DialHow {
+                    self.0
+                }
+                fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
+                    way_back(e, || Some(SuperviseStatus { previous: true, ..Default::default() }))
+                }
+            }
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let dialled = Arc::<Mutex<Vec<DialHow>>>::default();
+            let (all, app) = (dialled.clone(), view.downgrade());
+            cx.update(|cx| start_links(Links::default(), app, move |how| Dialer(how, script, all.clone()), cx));
+            Self { cx, handle, view, dialled }
+        }
+
+        /// Once the link has ended for the n-th time: how each was dialled.
+        fn ended(&mut self, n: usize) -> Vec<DialHow> {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let over = |v: &DeckhandApp| matches!(v.connection, ConnectionState::Disconnected(_));
+            while self.dialled.lock().unwrap().len() < n || !self.cx.read_entity(&self.view, |v, _| over(v)) {
+                assert!(Instant::now() < deadline, "{:?}", self.dialled.lock().unwrap());
+                self.cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            draw(&mut self.cx, self.handle);
+            self.dialled.lock().unwrap().clone()
+        }
+    }
+
+    // It is dialled another way only because the user said so in Deckhand's own prompt.
+    #[test]
+    fn only_a_yes_dials_another_way() {
+        let refused = || Err(DialError { refused_identity: Some((9, 8)), ..dial_error("no", false) });
+        let newer = || Err(DialError { newer_generation: true, ..dial_error("no", false) });
+        let rows: [(fn() -> _, CoreQuestion, DialHow); 3] = [
+            (refused, CoreQuestion::Renamed { pid: 0, start: 0 }, DialHow::Restart { pid: 9, start: 8 }),
+            (newer, CoreQuestion::Newer, DialHow::HandOver),
+            (|| Err(dial_error("no", true)), CoreQuestion::KeepsStopping { crashes: 0 }, DialHow::Previous),
+        ];
+        for (script, question, how) in rows {
+            let key = Some(Prompt::Core(question).key());
+            for yes in [false, true] {
+                let mut d = Dialling::new(script);
+                assert_eq!(d.ended(1), [DialHow::Initial]);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while prompt(&d.cx, &d.view).is_none() && Instant::now() < deadline {
+                    d.ended(1); // (the question comes after the end)
+                }
+                assert_eq!(prompt(&d.cx, &d.view), key);
+                answer(&mut d.cx, d.handle, &d.view, if yes { Choice::Approve } else { Choice::Cancel });
+                if yes {
+                    assert_eq!(d.ended(2), [DialHow::Initial, how]);
+                } else {
+                    d.cx.run_until_parked();
+                    assert_eq!((d.ended(1).len(), prompt(&d.cx, &d.view)), (1, None));
+                }
+            }
+        }
+    }
+
+    /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.
+    fn core_versions(data: &Path, count: usize) {
+        use deckhand_core_client::paths::{CORE_CURRENT, core_serve_rel, core_versions_dir};
+        let versions = core_versions_dir(data);
+        for (link, key) in [(CORE_CURRENT, "two"), (CORE_PREVIOUS, "one")].into_iter().take(count) {
+            let serve = versions.join(key).join(core_serve_rel());
+            std::fs::create_dir_all(serve.parent().unwrap()).unwrap();
+            std::fs::write(serve, "").unwrap();
+            std::os::unix::fs::symlink(key, versions.join(link)).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_core_before_the_last_update_is_used_by_a_yes() {
+        let handover = json!({ "type": "core_handover", "to": "previous" });
+        for (versions, choice, want) in [(2, Choice::Approve, vec![handover]), (2, Choice::Cancel, vec![]), (1, Choice::Approve, vec![])] {
+            let data = tempfile::tempdir().unwrap();
+            core_versions(data.path(), versions);
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let link = AppLink::connect(&mut cx, &view);
+            link.sent();
+            cx.update(|cx| {
+                view.update(cx, |v, cx| {
+                    v.data_dir = Some(data.path().to_owned());
+                    v.run_action(deckhand_kit::action("use_previous_core").unwrap(), None, cx);
+                })
+            });
+            draw(&mut cx, handle);
+            assert_eq!(prompt(&cx, &view), (versions == 2).then(|| Prompt::Core(CoreQuestion::GoBack).key()));
+            assert!(commands(&link.sent()).is_empty(), "nothing before the answer");
+            if versions == 2 {
+                answer(&mut cx, handle, &view, choice);
+            }
+            assert_eq!(commands(&link.sent()), want);
+        }
+
+        // with no core to ask, the dial does it: the choice is on disk, and stays
+        let data = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        let home = CoreHome { env: Env::fixed(false, &[]), data: data.path().to_owned(), run: data.path().join("run") };
+        let holds = || deckhand_core_client::paths::core_use_previous_serve(data.path()).is_some();
+        core_versions(data.path(), 1);
+        assert!(home.prepare(DialHow::Previous).is_err() && !holds(), "there is none");
+        std::fs::remove_dir_all(deckhand_core_client::paths::core_versions_dir(data.path())).unwrap();
+        core_versions(data.path(), 2);
+        for how in [DialHow::Initial, DialHow::Reconnect, DialHow::HandOver] {
+            home.prepare(how).unwrap();
+            assert!(!holds(), "{how:?}");
+        }
+        home.prepare(DialHow::Previous).unwrap();
+        assert!(holds());
+    }
+
+    #[test]
+    fn a_core_in_place_of_one_from_an_earlier_login_is_said() {
+        for replaced in [false, true] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let _link = AppLink::connect_to(CoreInfo { replaced_other_login: replaced, ..Default::default() }, &mut cx, &view);
+            draw(&mut cx, handle);
+            let toasts = cx.update_window(handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap();
+            assert_eq!(toasts, usize::from(replaced));
+        }
     }
 
     // Another viewer took the core, or it went for good: the socket and its threads go with the last
@@ -3724,7 +4068,7 @@ mod link_tests {
         let bridge = spawn_core_bridge(queue.clone(), ScriptedDialer::new(move |_| Ok(only.take().expect("one dial")))).unwrap();
         let weak = view.downgrade();
         cx.update(|cx| {
-            quit_with_last_window(queue.clone(), cx);
+            quit_with_last_window(Rc::new(RefCell::new(queue.clone())), cx);
             let (queue, weak) = (queue.clone(), weak.clone());
             cx.spawn(async move |cx| follow_bridge(queue, weak, cx).await).detach();
         });
@@ -4171,6 +4515,7 @@ mod link_tests {
             json!({"type": "browser_popup", "tab_id": 9, "open": true}),
             json!({"type": "browser_download", "download_id": 4, "op": "allow"}),
             json!({"type": "holder_replace", "stop": true}),
+            json!({"type": "core_handover", "to": "previous"}),
         ];
         let init = format!(
             "cx.spawn(async () => {{ for (const one of {}) {{ const said = await deckhand.command(one); await deckhand.command({{ type: 'heard', said }}); }} }});",

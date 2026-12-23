@@ -150,6 +150,7 @@ export const COMMANDS = {
     ["kit_gallery", "Kit gallery", "Every component a panel can use", ""],
     ["rescan", "Rescan sessions", "", ""],
     ["restart_without_mods", "Restart without mods", "", ""],
+    ["use_previous_core", "Use previous core", "The background core from before the last update", ""],
   ],
 };
 

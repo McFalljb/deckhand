@@ -309,7 +309,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("markdown_preview", "Markdown preview", C::Editor, "shift-cmd-v", "markdown_view", "Markdown tabs"),
     a("inspect_ui", "Inspect UI", C::App, "alt-cmd-u", "", "Inspect UI"),
     a("app_inspect", "Inspect app boxes", C::App, "", "app_inspect", "Inspect UI"),
-    a("use_previous_core", "Use previous core", C::App, "", "", "How Deckhand runs"),
+    a("use_previous_core", "Use previous core", C::App, "", "core_handover", "How Deckhand runs"),
     a("restart_session_holder", "Restart session holder", C::App, "", "", "How Deckhand runs"),
     a("detach_window", "Detach window", C::App, "", "", "How Deckhand runs"),
     a("attach_window", "Attach window", C::App, "", "", "How Deckhand runs"),

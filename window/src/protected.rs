@@ -272,12 +272,26 @@ pub struct QuitNotice {
     pub sessions_run_on: bool,
 }
 
+/// What Deckhand asks about its own background core.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum CoreQuestion {
+    /// The core stopped this often in a row, and the one from before the last update is there.
+    KeepsStopping { crashes: i64 },
+    /// The user wants that one back, though this one runs.
+    GoBack,
+    /// The core that runs is of a newer generation than this app.
+    Newer,
+    /// The core of an earlier version does not accept this app by its new identifier.
+    Renamed { pid: i32, start: i64 },
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Prompt {
     Confirmation(Confirmation),
     ModReview(ModReview),
     ModPrompt(ModPrompt),
     Quit(QuitNotice),
+    Core(CoreQuestion),
 }
 
 /// What makes two prompts the same question.
@@ -287,6 +301,7 @@ pub enum PromptKey {
     ModReview(String),
     ModPrompt(u64),
     Quit,
+    Core(std::mem::Discriminant<CoreQuestion>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -309,6 +324,7 @@ impl Prompt {
             Self::ModReview(m) => PromptKey::ModReview(m.id.clone()),
             Self::ModPrompt(p) => PromptKey::ModPrompt(p.request_id),
             Self::Quit(_) => PromptKey::Quit,
+            Self::Core(q) => PromptKey::Core(std::mem::discriminant(q)),
         }
     }
 
@@ -320,6 +336,9 @@ impl Prompt {
             Self::ModPrompt(p) => format!("[mod:{}] {}", short(&p.mod_id), short(&p.prompt)),
             Self::Quit(q) if q.loses_work() => "Close with unsaved changes?".into(),
             Self::Quit(_) => "Close Deckhand's window?".into(),
+            Self::Core(CoreQuestion::KeepsStopping { .. } | CoreQuestion::GoBack) => "Use the previous background core?".into(),
+            Self::Core(CoreQuestion::Newer) => "Use this older app's background core?".into(),
+            Self::Core(CoreQuestion::Renamed { .. }) => "Restart Deckhand's background core?".into(),
         }
     }
 
@@ -328,7 +347,7 @@ impl Prompt {
             Self::Confirmation(c) => c.origin.clone(),
             Self::ModReview(m) => Origin::Mod(m.id.clone()),
             Self::ModPrompt(p) => Origin::Mod(p.mod_id.clone()),
-            Self::Quit(_) => Origin::Bundled,
+            Self::Quit(_) | Self::Core(_) => Origin::Bundled,
         }
     }
 
@@ -367,6 +386,11 @@ impl Prompt {
                 choices.push((Choice::Approve, if q.loses_work() { "Discard Changes and Close" } else { "Close Window" }));
                 choices
             }
+            Self::Core(q) => match q {
+                CoreQuestion::KeepsStopping { .. } | CoreQuestion::GoBack => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Use Previous Core")],
+                CoreQuestion::Newer => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Use This App's Core")],
+                CoreQuestion::Renamed { .. } => vec![(Choice::Cancel, "Not Now"), (Choice::Approve, "Restart Background Core")],
+            },
         }
     }
 
@@ -459,7 +483,8 @@ impl Answer {
     }
 
     /// The core command that carries it out. `None` where the host acts itself: an approved
-    /// confirmation (it re-sends the parked command with its token), a window that closes or stays,
+    /// confirmation (it re-sends the parked command with its token), a window that closes or stays, a
+    /// core there is no link to,
     /// and a rejected update of a mod whose approved version goes on running.
     pub fn command(&self) -> Option<Value> {
         match (&self.prompt, self.choice) {
@@ -477,6 +502,7 @@ impl Answer {
                 Some(reply)
             }
             (Prompt::Quit(_), Choice::StopAll) => Some(json!({"type": "quit", "stop_sessions": true})),
+            (Prompt::Core(CoreQuestion::GoBack), Choice::Approve) => Some(json!({"type": "core_handover", "to": "previous"})),
             _ => None,
         }
     }
@@ -1212,7 +1238,9 @@ impl Render for ProtectedOverlay {
         let buttons = prompt.choices().into_iter().enumerate().map(|(i, (choice, label))| {
             let (selected, hovered, pressed) =
                 (if asked.is_some() { choice == Choice::Approve } else { i == layer_state.selected }, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
-            let danger = choice != Choice::Cancel && asked.is_none();
+            // (the sessions run on, whichever core has them)
+            let keeps_all = matches!(prompt, Prompt::Core(_));
+            let danger = choice != Choice::Cancel && asked.is_none() && !keeps_all;
             let s = &palette.status;
             let (rest, over, down, ink) = if danger {
                 (s.danger_solid, s.danger_solid_hover, s.danger_solid_active, s.on_danger)
@@ -1466,6 +1494,10 @@ fn on_prepaint(f: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) 
     canvas(f, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
 
+fn count(n: i64, of: &str) -> String {
+    format!("{n} {of}{}", if n == 1 { "" } else { "s" })
+}
+
 fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoElement + use<> {
     let secondary = palette.text.secondary.hsla();
     let fact = |name: &'static str, value: String| div().flex().gap(px(8.)).child(div().flex_none().w(px(84.)).text_color(secondary).child(name)).child(div().flex_1().min_w_0().child(value));
@@ -1506,6 +1538,21 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
             .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line_path(f)))))
             .when(q.job_draft, |el| el.child("The job you are editing is not saved. Closing now loses it."))
             .when(q.sessions_run_on, |el| el.child("Your sessions keep running: Deckhand's background core keeps your sessions and jobs going after the window closes.")),
+        Prompt::Core(q) => match q {
+            CoreQuestion::KeepsStopping { crashes } => column
+                .child(format!(
+                    "Deckhand's background core keeps stopping{}. Your sessions are still running.",
+                    if *crashes > 0 { format!(" ({} in a row)", count(*crashes, "time")) } else { String::new() }
+                ))
+                .child("The core from before the last update can take them over. It stays that way until you install another version."),
+            CoreQuestion::GoBack => column
+                .child("Your sessions go to the core from before the last update and keep running. Running jobs get two minutes to end, then they stop.")
+                .child("It stays that way until you install another version."),
+            CoreQuestion::Newer => column.child("Deckhand's background core is newer than this app. Update Deckhand, or hand your sessions to this older app's core: they keep running."),
+            CoreQuestion::Renamed { .. } => column
+                .child("Deckhand's app identifier changed in this version, and the background core of the earlier version does not accept this window.")
+                .child("It stops cleanly: sessions in the session holder keep running, running jobs stop. This version's core then starts and picks them up."),
+        },
     }
 }
 

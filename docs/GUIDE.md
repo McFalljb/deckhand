@@ -614,8 +614,11 @@ moment." It is not kept for later; ⌘S still saves an open file. The window giv
 core answers for 15 seconds (a sleep of the Mac doesn't count) or six tries in a minute fail: then it
 says "Deckhand lost its background core", with the reason, how the connection ended, and where
 its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
-comes up), the window offers **Use Previous Core** (the one from before the last update) . The palette's **Use previous core** does the first at any time;
-that choice holds until you install another version.
+comes up), the window offers **Use Previous Core** (the one from before the last update). The palette's
+**Use previous core** does the same at any time, after it asked you; that choice holds until you
+install another version. A running core that is newer than the app you opened, or one from before
+Deckhand's app identifier changed, is only replaced after you say so in the window's question; your
+sessions in the session holder keep running.
 
 **Settings that change this** (in Settings › Sessions & files and the palette; only you can change
 them):

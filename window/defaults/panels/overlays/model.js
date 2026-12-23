@@ -305,5 +305,6 @@ export function launch(state, project, harness, address) {
  */
 export const canName = (harness, session) => (harness === "pi" ? session.pi_rename === true : Boolean(session.pi_session_id) && (harness !== "copilot" || session.transcript !== undefined));
 
-/** Nothing to work on yet: the core has spoken and has no project. The Chats folder is always listed. */
-export const isFirstRun = ({ rev, workspaces, ui }) => rev !== null && Array.isArray(workspaces.items) && workspaces.items.every((one) => one.group === "chats") && !ui.welcome_dismissed;
+/** Nothing to work on yet: the core has spoken, and has no project and no open session but Atlas's. The Chats folder is always listed. */
+export const isFirstRun = ({ rev, workspaces, sessions, ui }) =>
+  rev !== null && Array.isArray(workspaces.items) && workspaces.items.every((one) => one.group === "chats") && !sessions.open?.some((one) => !one.home) && !ui.welcome_dismissed;

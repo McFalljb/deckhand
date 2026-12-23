@@ -2807,12 +2807,14 @@ describe("the overlays", () => {
   describe("the welcome", () => {
     const EMPTY = { ...VIEWS, ...NOTHING, desk: { left_tab: "sessions" }, workspaces: { items: [], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/work/gone", missing: true }] } };
 
-    test("shows only when the core has spoken, there is no project, and it was not dismissed", async () => {
+    test("shows only when the core has spoken, there is no project and no session, and it was not dismissed", async () => {
       const cases: [string, any, any, string[]][] = [
         ["no word yet", null, {}, []],
         ["no project", EMPTY, {}, ["welcome"]],
         ["the Chats folder alone", { ...EMPTY, workspaces: { items: [{ id: 3, group: "chats", machine: 0 }] } }, {}, ["welcome"]],
         ["dismissed", EMPTY, { welcome_dismissed: true }, []],
+        ["a chat is open", { ...EMPTY, sessions: { open: [{ id: 3, project: 3 }] } }, {}, []],
+        ["Atlas alone is open", { ...EMPTY, sessions: { open: [{ id: 4, home: true }] } }, {}, ["welcome"]],
         ["a project", VIEWS, {}, []],
       ];
       for (const [name, views, fields, shown] of cases) {

@@ -114,7 +114,7 @@ export default class Overlays extends View {
     // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the
     // drawer while Files is active returns to sessions.
     if (!ide && left === "files" && was.ide) send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    else if (!ide && left === "files" && was.left !== "files") this.show("show_files");
+    else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files); // (the keyboard is the file's that was opened)
 
     for (const [name, state] of Object.entries(this.layers)) {
       if (this.shown[name] && !state.is_open()) this.closed(name); // by Escape, or a click beside it

@@ -16,8 +16,8 @@ export const outermost = (paths) => {
   return [...all].filter((path) => path && !isIn(path));
 };
 
-/** macOS takes `A.txt` and `a.txt` for one name. */
-const sameName = (name) => name.normalize("NFC").toLowerCase();
+/** macOS takes `A.txt` and `a.txt` for one name, and an é for one however it is written. */
+export const sameName = (name) => name.normalize("NFC").toLowerCase();
 
 /**
  * Where each of `paths` goes in `folder`, and which of their names are taken there or by one before it.

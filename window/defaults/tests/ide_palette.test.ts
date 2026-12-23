@@ -863,7 +863,7 @@ class Disk {
     this.files.set(path, { id: this.next++, text: dir ? "" : text, dir });
   }
   under = (path: string) => [...this.files].filter(([one]) => one === path || one.startsWith(`${path}/`));
-  has = (path: string) => [...this.files.keys()].some((one) => one.toLowerCase() === path.toLowerCase());
+  has = (path: string) => [...this.files.keys()].some((one) => one.normalize("NFC").toLowerCase() === path.normalize("NFC").toLowerCase());
   names = (folder: string) => [...this.files].filter(([path]) => folderOf(path) === folder).map(([path, { dir }]) => ({ name: path.split("/").pop()!, kind: dir ? "dir" : "file" }));
   stamp = (path: string) => {
     const file = this.files.get(path);
@@ -1299,6 +1299,17 @@ describe("the explorer's files", () => {
       await drop([`${REPO}/src`], "src/deep");
       await drop(["/deckhand-tab/71/zsh"], "src");
       expect([changes(), toasts]).toEqual([[], [["src cannot go into itself", "warning"]]]);
+    });
+
+    test("a name is taken however its letters are written, and one of two alike is no old file to replace", async () => {
+      await open(["docs/", "docs/cafe\u0301.txt"]);
+      const both = async (paths: string[], answer: string) => (await drop(paths, "docs"), press(answer), settle());
+      await both(["/Users/me/caf\u00e9.txt"], "clash-replace");
+      expect(changes()).toEqual([{ type: "delete_path", path: `${REPO}/docs/cafe\u0301.txt`, undoable: true }, { type: "fs_copy", from: "/Users/me/caf\u00e9.txt", to: `${REPO}/docs/caf\u00e9.txt` }]);
+      sent.length = 0;
+      await both(["/a/x.txt", "/b/x.txt"], "clash-replace");
+      expect(changes()).toEqual([{ type: "fs_copy", from: "/a/x.txt", to: `${REPO}/docs/x.txt` }, { type: "fs_copy", from: "/b/x.txt", to: `${REPO}/docs/x.txt`, unique: true }]);
+      expect([disk.has(`${REPO}/docs/x copy.txt`), toasts]).toEqual([true, []]);
     });
 
     test("paths are typed so that no shell reads more in them", () => {

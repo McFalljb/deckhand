@@ -75,7 +75,7 @@ declare module "deckhand" {
    *
    * What each answers is in `window/src/look.rs`.
    */
-  export function look(request: { readonly type: "search" | "files" | "symbols"; readonly [argument: string]: unknown }): Looking;
+  export function look(request: { readonly type: "search" | "files" | "symbols" | "git_state" | "git_branches" | "git_name" | "git_log" | "git_commit"; readonly [argument: string]: unknown }): Looking;
   /**
    * Replaces what a search with `replace` found, or stops that: it writes to the user's files. Only for the
    * panels Deckhand ships, in the handler of a click, a key or a submit, and before its first `await`.
@@ -88,6 +88,13 @@ declare module "deckhand" {
     /** Nobody waits for it any more. */
     stop(): void;
   }
+
+  /**
+   * Has git do something in a checkout: switch, fetch, pull, push. Only when the user asks for it: in the
+   * handler of a click, a key or a submit, before its first `await`; and only for the panels Deckhand ships.
+   * What there is to do, and what it says on its way, is in `window/src/git/act.rs`.
+   */
+  export function git(request: { readonly do: string; readonly root: string; readonly [argument: string]: unknown }): Looking;
 
   /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
   export interface PerfStats {

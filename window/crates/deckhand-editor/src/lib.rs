@@ -2,6 +2,7 @@
 //! (docs/plans/gpui-frontend-rewrite.md, W1-B). [`doc_sync`] has the protocol, [`doc_store`] the
 //! window's open documents; the views draw them.
 
+pub mod blame;
 pub mod code_editor;
 pub mod diff_view;
 pub mod doc_store;

@@ -101,8 +101,8 @@ declare module "deckhand-ui" {
    * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in. `with` is to be there instead of that part, which is struck out. A row that `acts` has the list's buttons (`set_buttons`: `key` does the same to the selected row, `off` is one for the rows that are left out); `off` leaves it out, `set_off` too, of a heading all that is in it. `remove` takes a row away, or a heading with all that is in it.
    */
   export interface RowListState { readonly __gpuiComponentState: unique symbol;
-    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean }[]): void;
-    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean }[]): void;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean; trail?: string }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean; trail?: string }[]): void;
     selected(): string | null;
     select(id: string | null): void;
     step(by: number, headings?: boolean): string | null;

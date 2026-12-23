@@ -74,9 +74,12 @@ pub trait HostApi: SurfaceHost {
     fn look(&self, request: Value, found: Finds, cx: &mut App);
     /// Replaces what a look found, or stops that. It writes to the user's files: only for their own press.
     fn replace(&self, request: Value, told: Finds, cx: &mut App);
+    /// Has git do what the user pressed, off the window's thread, and sends how far it is and how it ended to
+    /// `found`. It goes on when nobody waits any more.
+    fn git(&self, request: Value, found: Finds, cx: &mut App);
 }
 
-/// Where [`HostApi::look`] sends what it finds, and [`HostApi::replace`] how far it is.
+/// Where [`HostApi::look`] sends what it finds, [`HostApi::replace`] how far it is, and [`HostApi::git`] what it did.
 pub type Finds = async_channel::Sender<String>;
 
 /// Hears of the folder the user chose; `None`: they closed the chooser without one.

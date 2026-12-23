@@ -619,7 +619,7 @@ and `release.sh --run-tests` run `--timing-only --perf-strict` as a report.
 
 The window's budgets go through `window/crates/tests/time_budget.rs`: the same rule, output and
 `DECKHAND_PERF_STRICT=1`, on the processor time of the test's own thread. They are the terminal's frames,
-the editor's diffs, headings and SVGs, and what a mod may cost before it is stopped.
+the headings and SVGs of the editor, and what a mod may cost before it is stopped.
 
 Waits on fake processes are deadlines, not budgets: generous (20 s; in the window's tests a minute), and
 no slower when they pass. What a wait must not reach is longer still (`sleep 300`), so that a wait that

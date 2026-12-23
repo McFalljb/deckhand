@@ -5770,8 +5770,8 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Action | Shortcut | What it does |
 |---|---|---|
 | New… | ⌘N | Choose what to start |
-| New chat |  | a new chat in the Chats folder |
-| New session | ⇧⌘N | opens New session with the project highlighted |
+| New chat |  | a new chat in the Chats folder, with the agent you used last |
+| New session | ⇧⌘N | opens New session with the project highlighted; from the palette, one on another machine starts pi there |
 | Chats folder… |  | pick the folder chats run in |
 | Chats folder: back to the default |  | undo the above |
 | New shell tab | ⌘T | a shell in the session's folder |

@@ -5,7 +5,6 @@ export const OPENS = {
   open_file: { quick_open: true },
   open_folder: { folder_open: true },
   new_menu: { new_menu_open: true },
-  new_session: { new_menu_open: true },
   show_files: { ide_open: true, ide_tab: "explorer" },
   ide_changes: { ide_open: true, ide_tab: "changes" },
   search_project: { ide_open: true, ide_tab: "search" },
@@ -310,7 +309,7 @@ const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, s
 const NAMES = { pi: "pi", claude: "Claude Code", codex: "Codex", copilot: "Copilot", agy: "Antigravity" };
 
 export const projectsOf = (workspaces) => (workspaces.items ?? []).filter((one) => one.machine === 0 && !one.missing && !one.hidden);
-const nameOf = (project) => project?.display || project?.name || project?.label || "";
+export const nameOf = (project) => project?.display || project?.name || project?.label || "";
 
 /** The open sessions, the last shown first; not Atlas's own. */
 export function sessionItems({ sessions, workspaces }) {

@@ -3122,6 +3122,39 @@ describe("the overlays", () => {
     expect(items.filter((item: any) => item.section === "Open sessions").map((item: any) => [item.label, item.detail])).toEqual([["Fix the handshake", "deckhand · Codex"]]);
   });
 
+  describe("⌘K starts and stops as the buttons do", () => {
+    const CHATS = { id: 4, label: "Chats", machine: 0, group: "chats", cwd: "/me/Chats" };
+    const FAR = { ...PROJECT, id: 6, display: "far", machine: 8, launch_revision: "r" };
+    const run = async (id: string, views: any = {}) => {
+      sent.length = ran.length = 0;
+      await open({ palette_open: true }, { ...VIEWS, workspaces: { ...VIEWS.workspaces, items: [PROJECT, CHATS, FAR] }, ...views });
+      await choose("palette_open", id);
+    };
+    const on = (selected: number) => ({ workspaces: { selected, items: [PROJECT, CHATS, FAR], machines: [{ no: 8, name: "box" }] } });
+
+    test("a new chat is outside the projects, with the last agent", async () => {
+      await run("new_chat");
+      expect([sent, opened()]).toEqual([[{ type: "new_claude_session", project_id: 4 }], []]);
+      await run("new_chat", { workspaces: { selected: 1, items: [PROJECT] } });
+      expect([sent, toasts]).toEqual([[], [["The Chats folder is not available", "danger"]]]);
+    });
+
+    test("a new session is on the selected project, on its own machine", async () => {
+      await run("new_session", on(1));
+      expect([sent, opened(), view.project.value()]).toEqual([[], ["new_menu_open"], "1"]);
+      await run("new_session", on(6));
+      expect([sent, opened()]).toEqual([[{ type: "new_chat", project_id: 6, launch_revision: "r" }], []]);
+    });
+
+    test("the form says it when the selected project is not one of its own; a new chat's is on Chats", async () => {
+      const says = () => named("Text").some((one) => String(one.args[0]).includes("“far” is on another machine"));
+      for (const [focus_target, selected, project, said] of [["new_session", 6, "1", true], ["new_session", 1, "1", false], ["new_chat", 6, "4", false]] as const) {
+        await open({}, { ...VIEWS, ...on(selected), navigation: { focus_widget: "picker", focus_target } });
+        expect([focus_target, opened(), view.project.value(), says()]).toEqual([focus_target, ["new_menu_open"], project, said]);
+      }
+    });
+  });
+
   describe("Go to file", () => {
     const tabs = { items: [{ id: 41, kind: "editor", title: "lib.rs", set: "ide", session: 7 }, { id: 42, kind: "markdown", title: "a.md", set: "ide", session: 7 }, { id: 70, kind: "pi", title: "pi", session: 7 }] };
     const start = (active_tab = 41, ui: any = {}) => open({ quick_open: true, ...ui }, { ...VIEWS, tabs, desk: { ...VIEWS.desk, active_tab } });

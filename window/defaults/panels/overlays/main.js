@@ -9,9 +9,10 @@ import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
 import { Prompt } from "../sidebar/dialogs.js";
+import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
-import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
 import { switcher, switcherOf } from "./recent.js";
 import { agents, mainFolder } from "./setup.js";
 
@@ -111,6 +112,7 @@ export default class Overlays extends View {
     this.prompt = TextAreaState.new("What should the agent do?");
     this.address = InputState.new("localhost:3000");
     for (const state of [this.folder, this.title, this.prompt, this.address]) state.on("change", (_, cx) => this.edited(cx));
+    this.elsewhere = ""; // why the form is not on the project that is selected
     this.sending = false;
     /** The sessions that started and are still to be told their name, and pi its prompt: `{ session, harness, title, prompt }`. */
     this.starting = [];
@@ -189,7 +191,11 @@ export default class Overlays extends View {
     this.offered[name] = items;
     if (name !== "new_menu_open") return state.set_items(items);
     // the form opens on the project the sidebar is on; what is picked in it stays while it is open
-    const chosen = opening ? String(store.getState().workspaces.selected) : this.project.value();
+    const { workspaces, navigation } = store.getState();
+    const [on, chats] = [workspaces.items?.find((one) => one.id === workspaces.selected), workspaces.items?.find((one) => one.group === "chats" && !one.machine)];
+    const chat = navigation.focus_target === "new_chat";
+    if (opening) this.elsewhere = !chat && on?.machine ? `“${nameOf(on)}” is on another machine, and this starts on this Mac. The + beside it in the Bridge starts a session there.` : "";
+    const chosen = opening ? String(chat && chats ? chats.id : workspaces.selected) : this.project.value();
     this.project.set_options(items);
     const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
     if (value) this.project.set_value(value);
@@ -221,6 +227,8 @@ export default class Overlays extends View {
     if (at_once) run(id);
     await this.closed(name);
     if (go) return void (await go());
+    if (id === "new_chat") return newChat();
+    if (id === "new_session") return newSession();
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
     const to = machine?.command ?? jump(id);
@@ -375,6 +383,7 @@ export default class Overlays extends View {
       })
       .child(field("Project", Select.new(this.project).label("Project").placeholder("No project yet").on_change((_, cx) => cx.notify()), add))
       .child(field("Start with", Stack.new().spacing("xxs").children(HARNESSES.map((one) => this.harnessRow(one)))))
+      .when(this.elsewhere !== "", (form) => form.child(hint(this.elsewhere, "warning")))
       .when(!request, (form) => form.child(hint(why, "warning")))
       .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))
       .when(canTell(harness), (form) => form.child(field("Title", Input.new(this.title).label("Title"))).child(field("Prompt", TextArea.new(this.prompt).label("Prompt").height(72), hint("Sent when the agent is ready. Optional."))));

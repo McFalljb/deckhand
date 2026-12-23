@@ -163,9 +163,9 @@ const DECKHAND = {
   },
 };
 
-const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { starts }] = await load(
+const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
-  "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js",
+  "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
 );
 
 // ---- looking at a panel ----
@@ -1370,6 +1370,17 @@ describe("the pages at the bottom", () => {
     // another machine says what it has itself, and starts no Copilot; the folder is the one that was listed
     change((v) => (v.workspaces.machines = [{ no: 8, harnesses: { pi: true, claude: false, codex: true, agy: false } }]));
     expect(agents({ id: 6, machine: 8, launch_revision: "r" })).toEqual([["pi", { type: "new_chat", project_id: 6, launch_revision: "r" }], ["codex", { type: "new_claude_session", project_id: 6, launch_revision: "r", harness: "codex" }]]);
+  });
+
+  test("a new session in a project of another machine starts there, from its button, its menu and New…", async () => {
+    const far = { id: 6, name: "far", cwd: "/far", machine: 8, launch_revision: "r" };
+    change((v) => ((v.workspaces.items = [...v.workspaces.items, far]), (v.workspaces.selected = 6)));
+    for (const start of [() => startIn(far), newSession]) {
+      sent = [];
+      await start();
+      await settled();
+      expect([sent, store.getState().ui.new_menu_open]).toEqual([[{ type: "new_chat", project_id: 6, launch_revision: "r" }], undefined]);
+    }
   });
 
   test("Projects and Chats open over the window, and the sessions stay listed", () => {

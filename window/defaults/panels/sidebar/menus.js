@@ -4,7 +4,7 @@
 import { setUi, store, toast } from "deckhand";
 import { HARNESSES, defaultHarness, isTab, launch } from "../overlays/model.js";
 import { messageTo, sessionRefusal } from "../modals/agents.js";
-import { browse, send, startIn } from "./act.js";
+import { browse, placement, send, startIn } from "./act.js";
 import { FILTERS, NO_FILTER, SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
 
 /**
@@ -45,9 +45,6 @@ export const markUnread = (s, unread) =>
 /** The Chats folder, where a chat outside of the projects is. */
 const chatsFolder = () => (store.getState().workspaces.items ?? []).find((one) => one.group === "chats" && !one.machine && !one.missing);
 
-/** What binds a session on another machine to its folder as it is listed now. */
-export const placement = ({ id, launch_revision }) => ({ project_id: id, ...(launch_revision && { launch_revision }) });
-
 /**
  * The agents that can start in a project, or in the Chats folder: the id, the name, the icon and the command of
  * each. On another machine those it does not say it lacks; a core starts no Copilot there.
@@ -81,10 +78,18 @@ export function newChat() {
   else toast(folder ? "No agent is installed for a chat" : "The Chats folder is not available", "danger");
 }
 
+/** Starts a session on the project that is selected: with the form, or on the project's own machine. */
+export function newSession() {
+  const { items, selected } = store.getState().workspaces;
+  const project = (items ?? []).find((one) => one.id === selected);
+  if (project?.machine) return startIn(project);
+  setUi({ new_menu_open: true });
+}
+
 /** What is new. A chat starts with the agent that was used last, or with the one that is chosen. */
 export const newMenu = (view, { may }) => [
   ...under("New", [
-    ["session", "New session…", () => setUi({ new_menu_open: true }), { shortcut: "shift-cmd-n" }],
+    ["session", "New session…", () => void newSession(), { shortcut: "shift-cmd-n" }],
     ["chat", "New chat", newChat, { detail: "Outside your projects", off: !may("new_chat") || !chatsFolder() }],
     ["dock", "New Dry Dock", () => setUi({ dry_dock_open: true }), { detail: "Folders from several places" }],
     ["project", "Add project…", (cx) => view.addProject(cx), { off: !may("add_project") }],

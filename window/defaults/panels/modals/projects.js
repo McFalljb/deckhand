@@ -4,9 +4,9 @@
 import { Badge, Button, Icon, IconButton, InputState, OverlayState, SegmentedControl, Stack, StatusPill } from "deckhand-ui";
 import { store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { browse, inner, lookAt, send, startIn } from "../sidebar/act.js";
+import { browse, inner, lookAt, placement, send, startIn } from "../sidebar/act.js";
 import { Prompt } from "../sidebar/dialogs.js";
-import { hideRow, newProject, pin, placement, renameProject, starts } from "../sidebar/menus.js";
+import { hideRow, newProject, pin, renameProject, starts } from "../sidebar/menus.js";
 import { ago, branchOf, gitNotes, harness, placesOf, projectRows, savedId, savedSessions } from "../sidebar/model.js";
 import { body, buttons, detail, empty, frame, group, header, inside, more, railNote, railRow, railTitle, row, split, toolbar } from "./chrome.js";
 import { focusOn, note, sessionRow, words } from "./parts.js";

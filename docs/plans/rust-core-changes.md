@@ -14,3 +14,12 @@ None.
 |---|---|---|---|
 | 2026-12-23 | The early history of `feat/rust-core` is one commit on top of `v0.32.0` | It held local paths, and the repository is public | git |
 | 2026-12-23 | Speed is compared with a kept v1 build, run beside v2 on the same machine at the same time, not only with numbers written down once | Numbers from a shared, busy Mac can't be compared weeks later | D7, W6-B |
+| 2026-12-23 | Whether Deckhand may look for updates by itself (`checks` in `update.json`) is imported | The plan imported nothing from that file, so a user who had turned it off would find it on again | §4.3, W5-A |
+| 2026-12-23 | The window's `editor.json` is used in place, like `ui/` | It is new in 0.32.0 and had no line. The user edits it and may keep it elsewhere through a link | §4.2, W5-B |
+| 2026-12-23 | Every other file of the data folder that had no line has one: used in place, made again, left as a record, or gone with v1 | 47 rows of the parity list had no line in the plan to point at | §4.2, §4.3 |
+| 2026-12-23 | A data folder still called `pi-desk` is found by v1's own rule | A user who comes straight from 0.25.0 or older still has it there | §4.1, W5-A |
+| 2026-12-23 | Process groups that a mod's `exec` left behind (`mod-execs`) are stopped with v1 | No step of the switch knew of them | §4.3, W5-A |
+| 2026-12-23 | v2 keeps the rules of v1's new save: swap, look at what came out, put another program's file back, and never write over it when Save is pressed again | 0.32.0 has them (#709); a plain atomic rename would lose the other program's version | W1-C, W3-A |
+| 2026-12-23 | #634: v1 has fixed its cause. v2 must still show the time, no key twice in any reply, and that a broken line ends a call at once | 0.32.0 (#709) | §6, W2-C, W4-A |
+| 2026-12-23 | The window's own copy of the credential rules has to pass the shared cases too | `deckhand-find` reads and replaces files without the core, and doesn't run `tests/credential-paths/cases.json` today | W5-B |
+| 2026-12-23 | Checks that read Odin source and are still wanted are ported before Odin goes: guide coverage, actions against commands, environment reads, no test hook in a release | "Remove the guards" would have dropped them | W6-C, W6-D |

@@ -26,6 +26,7 @@ fn child(n: u64, kind: Kind) -> Child {
         adopted: false,
         released: false,
         input: Input { state, accepted: 0, written: 0 },
+        closing: false,
         queued: vec![],
         output_base: 0,
         output: vec![],
@@ -50,7 +51,7 @@ fn owners(children: &[Child]) -> Vec<Owner> {
     let of = |c: &Child| match (c.kind, c.released, &c.process) {
         (Kind::Terminal, false, Process::Running | Process::Ended { .. }) => vec![Owner::Terminal(c.key)],
         (Kind::Stdio, false, Process::Running | Process::Ended { .. }) => {
-            let input = matches!(c.input.state, InputState::Open | InputState::Closing).then_some(Owner::Input(c.key));
+            let input = (c.input.state == InputState::Open).then_some(Owner::Input(c.key));
             [Owner::Output(c.key), Owner::Errors(c.key)].into_iter().chain(input).collect()
         }
         _ => vec![],
@@ -60,7 +61,7 @@ fn owners(children: &[Child]) -> Vec<Owner> {
 fn everything() -> (State, Vec<Owner>) {
     let mut children = vec![child(1, Kind::Terminal), child(2, Kind::Service), child(3, Kind::Stdio), child(4, Kind::Stdio), child(5, Kind::Stdio), child(6, Kind::Stdio)];
     (children[0].output_base, children[0].output) = (1 << 40, b"the screen".to_vec());
-    children[2].input = Input { state: InputState::Closing, accepted: 10, written: 7 };
+    (children[2].input, children[2].closing) = (Input { state: InputState::Open, accepted: 10, written: 7 }, true);
     children[2].queued = b"abc".to_vec();
     (children[2].errors_base, children[2].errors) = (4, b"warning".to_vec());
     children[3].process = Process::Ended { code: None, signal: Some(9), out_end: 12 };
@@ -112,7 +113,8 @@ fn a_malformed_state_is_refused_whole() {
     for (from, to) in [
         (r#"{"instance""#, r#"{"new":1,"instance""#),
         (r#""adopted":false"#, r#""adopted":false,"confinement":{"network":"none"}"#),
-        (r#""state":"closing""#, r#""state":"closing","read":2"#),
+        (r#""state":"open""#, r#""state":"open","read":2"#),
+        (r#""state":"open""#, r#""state":"closing""#),
         (r#""kind":"stdio""#, r#""kind":"sandbox_helper""#),
         (r#""queued":3"#, r#""queued":18446744073709551615"#),
         (r#""queued":3"#, r#""queued":4"#),
@@ -141,7 +143,7 @@ fn a_malformed_state_is_refused_whole() {
 #[test]
 fn what_cannot_be_is_refused_by_both_ends() {
     type Spoil = fn(&mut State);
-    let rows: [(&str, Spoil); 20] = [
+    let rows: [(&str, Spoil); 22] = [
         ("a child still starting", |s| s.children[0].process = Process::Starting),
         ("running without a process", |s| s.children[0].program = None),
         ("failed, and yet with a process", |s| s.children[4].program = Some(Program { pid: 9, born: 1 })),
@@ -153,6 +155,8 @@ fn what_cannot_be_is_refused_by_both_ends() {
         ("a released child that has ended", |s| s.children[5].process = ENDED),
         ("more written than accepted", |s| s.children[2].input.written = 11),
         ("input lost", |s| s.children[2].queued.clear()),
+        ("a terminal whose input is to end", |s| s.children[0].closing = true),
+        ("an end that is asked for, and came", |s| s.children[4].closing = true),
         ("closed with input left", |s| s.children[2].input.state = InputState::Closed),
         ("an end before the output's", |s| s.children[3].process = Process::Ended { code: None, signal: None, out_end: 8 }),
         ("an offset that overflows", |s| s.children[0].output_base = u64::MAX),
@@ -215,7 +219,7 @@ fn any_child(n: u64) -> impl Strategy<Value = Child> {
             2 => c.queued = queued,
             _ => {
                 c.queued = queued;
-                c.input.state = InputState::Closing;
+                c.closing = kind == Kind::Stdio;
             }
         }
         c.output = output;

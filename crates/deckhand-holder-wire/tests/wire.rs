@@ -49,7 +49,7 @@ fn record() -> impl Strategy<Value = ChildRecord> {
         (prop::sample::select(vec![Step::Prepare, Step::Log, Step::Lock, Step::Folder, Step::Program, Step::Time]), any::<i32>()).prop_map(|(step, errno)| Process::Failed { step, errno }),
         (number.clone(), number, offset()).prop_map(|(code, signal, out_end)| Process::Ended { code, signal, out_end }),
     ];
-    let state = prop::sample::select(vec![InputState::Open, InputState::Closing, InputState::Closed, InputState::Broken]);
+    let state = prop::sample::select(vec![InputState::Open, InputState::Closed, InputState::Broken]);
     let program = prop::option::of((any::<i32>(), any::<u64>()).prop_map(|(pid, born)| Program { pid, born }));
     (text(), process, program, (state, offset(), offset()), offset(), any::<u64>(), prop::option::of(size()), any::<bool>()).prop_map(
         |(label, process, program, input, output_base, age_ms, size, adopted)| {

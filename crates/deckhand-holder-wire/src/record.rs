@@ -83,9 +83,8 @@ pub struct Input {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputState {
+    /// Also when its end was asked for and the rest is still being written: the core knows what it asked.
     Open,
-    /// `CLOSE_INPUT` was asked for; the rest is still being written.
-    Closing,
     /// All that was accepted is written, and the end too.
     Closed,
     /// The child reads no more; it may live on. A service never has any input.

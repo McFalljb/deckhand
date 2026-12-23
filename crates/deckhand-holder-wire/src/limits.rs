@@ -67,7 +67,7 @@ pub const STATE_MAX: usize = 4 << 30;
 
 /// A link that hasn't said `HELLO` by then is closed.
 pub const HELLO_WAIT: Duration = Duration::from_secs(5);
-/// How much, and how long, `HELLO` still reads from the link it ends. A dead core left no more than a socket
+/// How much, and how long, `HELLO` still reads from the older link that was attached. Others are closed unread. A dead core left no more than a socket
 /// holds, far less than this. What is cut off was never accepted, so the next core sends it again.
 pub const DRAIN_BYTES_MAX: usize = 4 << 20;
 pub const DRAIN_WAIT: Duration = Duration::from_secs(1);
@@ -76,10 +76,12 @@ pub const WELCOME_WAIT: Duration = Duration::from_secs(10);
 pub const LIST_WAIT: Duration = Duration::from_secs(10);
 /// The holder's limit for trying the new program before it replaces itself.
 pub const DRY_RUN_WAIT: Duration = Duration::from_secs(5);
+/// Before that, how long it goes on sending what is queued for the core.
+pub const FLUSH_WAIT: Duration = Duration::from_secs(3);
 /// How long a core that asked for an upgrade waits, before it attaches again.
-pub const UPGRADE_WAIT: Duration = Duration::from_secs(6);
-const _: () = assert!(UPGRADE_WAIT.as_secs() > DRY_RUN_WAIT.as_secs());
-const _: () = assert!(WELCOME_WAIT.as_secs() > DRAIN_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
+pub const UPGRADE_WAIT: Duration = Duration::from_secs(10);
+const _: () = assert!(UPGRADE_WAIT.as_secs() > FLUSH_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
+const _: () = assert!(WELCOME_WAIT.as_secs() > DRAIN_WAIT.as_secs() + FLUSH_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
 /// The core says `PING` this often. A core that is silent for `SILENCE_MAX` is dropped, as if it had died.
 pub const PING_EVERY: Duration = Duration::from_secs(5);
 pub const SILENCE_MAX: Duration = Duration::from_secs(30);

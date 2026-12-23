@@ -66,6 +66,8 @@ pub struct Child {
     /// Killed, and only waiting to be reaped.
     pub released: bool,
     pub input: Input,
+    /// `CLOSE_INPUT` came: the input ends when `queued` is written.
+    pub closing: bool,
     /// Accepted and not written.
     pub queued: Vec<u8>,
     pub output_base: u64,
@@ -124,6 +126,7 @@ struct ChildHead {
     adopted: bool,
     released: bool,
     input: Input,
+    closing: bool,
     queued: usize,
     output_base: u64,
     output: usize,
@@ -250,6 +253,7 @@ impl Child {
             adopted: self.adopted,
             released: self.released,
             input: self.input,
+            closing: self.closing,
             queued: self.queued.len(),
             output_base: self.output_base,
             output: self.output.len(),
@@ -289,11 +293,11 @@ impl Child {
         }
         let left = input.accepted.checked_sub(input.written).ok_or(Refused("more input written than accepted"))?;
         let right = match input.state {
-            InputState::Open | InputState::Closing => runs && writes && left == self.queued.len() as u64,
+            InputState::Open => runs && writes && left == self.queued.len() as u64,
             InputState::Closed => left == 0 && self.queued.is_empty(),
             InputState::Broken => self.queued.is_empty(),
         };
-        if !right || (*kind == Kind::Stdio && writes != matches!(input.state, InputState::Open | InputState::Closing)) {
+        if !right || (*kind == Kind::Stdio && writes != (input.state == InputState::Open)) || (self.closing && (*kind, input.state) != (Kind::Stdio, InputState::Open)) {
             return Err(Refused("input that doesn't add up"));
         }
         let silent = self.output.is_empty() && self.errors.is_empty() && self.queued.is_empty();
@@ -322,6 +326,7 @@ impl ChildHead {
             adopted: self.adopted,
             released: self.released,
             input: self.input,
+            closing: self.closing,
             queued: bytes(self.queued)?,
             output_base: self.output_base,
             output: bytes(self.output)?,

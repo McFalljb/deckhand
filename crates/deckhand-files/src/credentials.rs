@@ -1,0 +1,360 @@
+//! Which files hold a sign-in or another secret. Such a file is never listed, read or opened: it is refused
+//! before a byte of it is read ([`crate::read::open`]).
+//!
+//! There is one copy of these rules, for the core and the window. They go by name and by the file's identity
+//! (a hard link has another name), never by its permissions: under a umask of 077 every file is private.
+//! Names match in any case, as they do on a Mac's disk.
+//!
+//! An agent's own folder shows only what the user writes there. The other way round, a new file of an
+//! agent's would be readable until somebody lists it.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::Metadata,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+/// Pi's sign-ins at the top of its folder, besides `cursor-sdk*.json` and `intercom/`.
+const PI_SIGN_INS: [&str; 4] = ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"];
+/// Sign-in files that are one wherever they are.
+const SIGN_INS: [&str; 5] = [".credentials.json", ".claude.json", "acp_token.json", "oauth_creds.json", "google_accounts.json"];
+const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
+/// In the data folder: the key and the browsers of Web Push.
+const WEB_PUSH: [&str; 2] = ["web_push_vapid.json", "web_push_subscriptions.json"];
+/// Copilot's folders with nothing but secrets.
+const COPILOT_SECRETS: [&str; 2] = ["mcp-oauth-config", "mcp-secrets"];
+
+const SECRET_FOLDERS: [&str; 16] =
+    ["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"];
+const SECRET_DOTFILES: [&str; 9] = [".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto"];
+/// In a data file a name with *token* means one. In code or a document it is about them.
+const DATA_EXTENSIONS: [&str; 11] = ["", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"];
+const KEY_EXTENSIONS: [&str; 8] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".keychain", ".keychain-db"];
+const SSH_KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+/// Under the home folder.
+const SECRET_PLACES: [&str; 7] = [".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".config/gh/hosts.yml", "library/keychains"];
+/// How many folders' marks are remembered. Past it they are looked at each time.
+const MARKS_KEPT: usize = 16_384;
+
+/// Whose folder it is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Agent {
+    Pi,
+    Claude,
+    Codex,
+    Antigravity,
+    Copilot,
+}
+
+impl Agent {
+    /// Whether the user's own words are at `rel` (in lower case) in its folder.
+    fn shows(self, rel: &str) -> bool {
+        let (first, rest) = rel.split_once('/').unwrap_or((rel, ""));
+        let (files, folders): (&[&str], &[&str]) = match self {
+            Self::Pi => return !pi_hides(rel),
+            Self::Claude => (&["settings.json", "settings.local.json", "claude.md", "keybindings.json"], &["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"]),
+            Self::Codex => (&["config.toml", "agents.md", "agents.override.md", "hooks.json"], &["prompts", "skills", "rules", "hooks"]),
+            Self::Copilot => (&["settings.json", "copilot-instructions.md", "lsp-config.json"], &["instructions", "skills", "agents"]),
+            Self::Antigravity => {
+                return matches!(rel, "gemini.md" | "agents.md" | "config/skills.json") || rel.starts_with("config/skills/") || rel.starts_with("antigravity-cli/skills/");
+            }
+        };
+        folders.contains(&first) || (rest.is_empty() && files.contains(&first))
+    }
+
+    /// The sign-in files in its folder.
+    fn sign_ins(self) -> &'static [&'static str] {
+        match self {
+            Self::Pi => &PI_SIGN_INS,
+            Self::Claude => &[".credentials.json", ".claude.json"],
+            Self::Codex => &["auth.json"],
+            Self::Antigravity => &[ANTIGRAVITY_SIGN_IN],
+            Self::Copilot => &["config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"],
+        }
+    }
+
+    /// Whether `dir` holds its files.
+    fn marks(self, dir: &Path) -> bool {
+        let has = |names: &[&str]| names.iter().any(|name| dir.join(name).is_file());
+        match self {
+            Self::Codex => has(&["auth.json"]) || dir.join("sessions").is_dir(),
+            Self::Antigravity => has(&[
+                ANTIGRAVITY_SIGN_IN,
+                "antigravity-acp/installation_id",
+                "antigravity-cli/installation_id",
+                "antigravity/installation_id", // the Antigravity editor's
+            ]),
+            _ => has(self.sign_ins()),
+        }
+    }
+}
+
+/// An account's folder that the user added.
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub agent: Agent,
+    pub dir: PathBuf,
+    /// Taken off the list again. It is still guarded while it holds the agent's files.
+    pub removed: bool,
+}
+
+/// Where the user's and the agents' folders are, as the environment and the settings have them.
+#[derive(Clone, Default, Debug)]
+pub struct Places {
+    /// `HOME`
+    pub home: Option<PathBuf>,
+    /// `PI_CODING_AGENT_DIR`
+    pub pi: Option<PathBuf>,
+    /// `CLAUDE_CONFIG_DIR`
+    pub claude: Option<PathBuf>,
+    /// `CODEX_HOME`
+    pub codex: Option<PathBuf>,
+    /// `COPILOT_HOME`
+    pub copilot: Option<PathBuf>,
+    /// `XDG_CONFIG_HOME`
+    pub config: Option<PathBuf>,
+    /// Deckhand's data folder.
+    pub data: PathBuf,
+    pub accounts: Vec<Account>,
+}
+
+/// A folder as the rules compare it: in lower case, without a slash at its end.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Home {
+    dir: String,
+    agent: Agent,
+}
+
+/// The rules for one user, as the disk was when they were made. Make them again when an account changes, and
+/// for each longer piece of work: what is in a folder is looked at once.
+pub struct Credentials {
+    /// The home folder, as it is said and as it is.
+    user: Vec<String>,
+    homes: Vec<Home>,
+    /// Refused whole, with what is in them.
+    secrets: Vec<String>,
+    /// The sign-in files' device and inode.
+    ids: HashSet<(u64, u64)>,
+    marks: Mutex<HashMap<PathBuf, Arc<[Agent]>>>,
+}
+
+impl Credentials {
+    pub fn new(places: &Places) -> Self {
+        let home = places.home.clone().unwrap_or_default();
+        let said = |dir: &Option<PathBuf>| {
+            let dir = dir.as_deref()?;
+            Some(dir.strip_prefix("~").map_or_else(|_| dir.into(), |rest| home.join(rest))).filter(|dir: &PathBuf| dir.is_absolute())
+        };
+        let mut dirs = vec![(said(&places.pi).unwrap_or_else(|| home.join(".pi/agent")), Agent::Pi)];
+        for (place, usual, agent) in [(&places.claude, ".claude", Agent::Claude), (&places.codex, ".codex", Agent::Codex), (&places.copilot, ".copilot", Agent::Copilot)] {
+            dirs.extend(said(place).map(|dir| (dir, agent)));
+            dirs.push((home.join(usual), agent));
+        }
+        dirs.extend(said(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
+        let kept = places.accounts.iter().filter(|account| !account.removed || account.agent.marks(&account.dir));
+        dirs.extend(kept.map(|account| (account.dir.clone(), account.agent)));
+
+        let config = said(&places.config).unwrap_or_else(|| home.join(".config"));
+        let profiles = places.data.join("antigravity/profiles");
+        for (parent, start, agent) in [
+            (&home, ".claude", Agent::Claude),
+            (&config, "claude", Agent::Claude),
+            (&home, ".gemini", Agent::Antigravity),
+            (&config, "gemini", Agent::Antigravity),
+            (&profiles, "", Agent::Antigravity),
+        ] {
+            dirs.extend(entries(parent, start).filter(|dir| agent.marks(dir)).map(|dir| (dir, agent)));
+        }
+        dirs.retain(|(dir, _)| dir.is_absolute());
+
+        let mut sign_ins: Vec<PathBuf> = dirs.iter().flat_map(|(dir, agent)| agent.sign_ins().iter().map(|name| dir.join(name))).collect();
+        sign_ins.push(home.join(".claude.json"));
+        sign_ins.extend(WEB_PUSH.map(|name| places.data.join(name)));
+        sign_ins.retain(|file| file.is_absolute());
+        // (all of these are refused by name, under a home folder that is too high to guard whole too)
+        let hidden: Vec<PathBuf> = sign_ins.iter().cloned().chain([profiles]).chain(copilot_secrets(&dirs)).collect();
+        for (dir, _) in dirs.iter().filter(|(_, agent)| *agent == Agent::Pi) {
+            sign_ins.extend(entries(dir, "cursor-sdk").filter(|file| file.extension().is_some_and(|end| end == "json")));
+            sign_ins.extend(entries(&dir.join("intercom"), ""));
+        }
+
+        let user = both(&home);
+        let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent }));
+        // one that is the home folder, or above it, would hide everything. Pi's rules hide only secrets there
+        let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
+        let ids = sign_ins.iter().filter_map(|file| file.metadata().ok()).filter(Metadata::is_file).map(|file| (file.dev(), file.ino()));
+        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids: ids.collect(), user, marks: Mutex::default() }
+    }
+
+    /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
+    /// that isn't absolute is.
+    pub fn is_credential(&self, path: &Path) -> bool {
+        let path = clean(path);
+        if !path.is_absolute() {
+            return true;
+        }
+        let whole = lower(&path);
+        let name = whole.rsplit('/').next().unwrap_or_default();
+        if SIGN_INS.contains(&name) || name.starts_with(".claude.json.") || whole.ends_with("/.codex/auth.json") {
+            return true;
+        }
+        self.secrets.iter().any(|secret| is_in_or_at(&whole, secret))
+            || self.homes.iter().any(|home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel)))
+            || self.is_in_marked_folder(&path, &whole)
+    }
+
+    /// Whether an open file is a sign-in under any name.
+    pub fn is_sign_in(&self, dev: u64, ino: u64) -> bool {
+        self.ids.contains(&(dev, ino))
+    }
+
+    /// Whether the file at `path` is refused: by this name, by the one a link leads to, or as another name of
+    /// a sign-in. To read it, use [`crate::read::open`], which asks the open file.
+    pub fn refuses(&self, path: &Path) -> bool {
+        self.is_credential(path) || path.canonicalize().is_ok_and(|real| self.is_credential(&real)) || path.metadata().is_ok_and(|file| self.is_sign_in(file.dev(), file.ino()))
+    }
+
+    /// Whether `path` is a key, a keychain or in a folder of secrets under the home folder. For what shows a
+    /// file outside its project, or remembers its text. A project's `.env` isn't one.
+    pub fn is_secret_place(&self, path: &Path) -> bool {
+        let whole = lower(&clean(path));
+        let name = whole.rsplit('/').next().unwrap_or_default();
+        name == ".envrc"
+            || SECRET_DOTFILES.contains(&name)
+            || is_key(name)
+            || whole.contains("/library/keychains/")
+            || self.user.iter().filter_map(|home| under(&whole, home)).any(|rel| SECRET_PLACES.iter().any(|place| is_in_or_at(rel, place)))
+    }
+
+    /// An account that nobody listed is told by its files: a copy of an agent's folder in a backup.
+    fn is_in_marked_folder(&self, path: &Path, whole: &str) -> bool {
+        for dir in path.ancestors().skip(1) {
+            let at = lower(dir);
+            if is_at_or_above(&at, &self.user) {
+                return false;
+            }
+            // `~/.claude.json` is in a home folder, and that is no account
+            if !is_a_home(dir) && self.marks(dir).iter().any(|agent| under(whole, &at).is_some_and(|rel| !agent.shows(rel))) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn marks(&self, dir: &Path) -> Arc<[Agent]> {
+        // (a panic elsewhere can't leave the map half written)
+        let kept = || self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = kept().get(dir) {
+            return known.clone();
+        }
+        // not Codex's: its `auth.json` is a common name, and would hide a project that has one
+        let found: Arc<[Agent]> = [Agent::Claude, Agent::Antigravity].into_iter().filter(|agent| agent.marks(dir)).collect();
+        let mut kept = kept();
+        if kept.len() < MARKS_KEPT {
+            kept.insert(dir.into(), found.clone());
+        }
+        found
+    }
+}
+
+/// Whether a file's name alone says that it holds a secret, whatever its extension. For what copies or searches
+/// a project's files.
+pub fn is_secret_name(name: &str) -> bool {
+    let name = &*name.to_lowercase();
+    name.starts_with(".env")
+        || name.contains("secret")
+        || name.contains("credential")
+        || name == "auth.json"
+        || SECRET_DOTFILES.contains(&name)
+        || SIGN_INS.contains(&name)
+        || name.starts_with(".claude.json.")
+        || is_key(name)
+}
+
+/// Whether a file of this name may not be in a package that Deckhand hands on, such as a skill. Narrower than
+/// [`is_secret_name`]: a document may be about secrets.
+pub fn is_secret_in_package(name: &str) -> bool {
+    let name = &*name.to_lowercase();
+    looks_secret(name) || name.ends_with(".kdbx") || name == "credentials.json" || PI_SIGN_INS.contains(&name) || SIGN_INS.contains(&name)
+}
+
+/// Whether a folder of this name is for secrets. `.git` is one: its config may hold a token.
+pub fn is_secret_folder(name: &str) -> bool {
+    SECRET_FOLDERS.contains(&&*name.to_lowercase())
+}
+
+/// `name` in lower case: a credential file of some tool, a key, or a data file that is named for one.
+fn looks_secret(name: &str) -> bool {
+    let extension = name.rfind('.').filter(|at| *at > 0).map_or("", |at| &name[at..]);
+    name == ".env"
+        || name.starts_with(".env.")
+        || name.starts_with("id_")
+        || SECRET_DOTFILES.contains(&name)
+        || [".key", ".pem", ".p12"].contains(&extension)
+        || (DATA_EXTENSIONS.contains(&extension) && ["token", "secret", "credential"].iter().any(|word| name.contains(word)))
+}
+
+fn is_key(name: &str) -> bool {
+    SSH_KEYS.iter().any(|key| name.starts_with(key)) || KEY_EXTENSIONS.iter().any(|end| name.ends_with(end))
+}
+
+fn pi_hides(rel: &str) -> bool {
+    let (folders, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let at_top = folders.is_empty() && (PI_SIGN_INS.contains(&name) || (name.starts_with("cursor-sdk") && name.ends_with(".json")));
+    at_top || is_in_or_at(rel, "intercom") || folders.split('/').any(|part| SECRET_FOLDERS.contains(&part)) || looks_secret(name)
+}
+
+fn copilot_secrets(dirs: &[(PathBuf, Agent)]) -> impl Iterator<Item = PathBuf> {
+    dirs.iter().filter(|(_, agent)| *agent == Agent::Copilot).flat_map(|(dir, _)| COPILOT_SECRETS.map(|name| dir.join(name)))
+}
+
+fn entries(folder: &Path, start: &str) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter(move |entry| entry.file_name().to_string_lossy().starts_with(start)).map(|entry| entry.path())
+}
+
+/// `path` without `.` and `..`, by its text alone.
+fn clean(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if out.is_absolute() => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+fn lower(path: &Path) -> String {
+    path.to_string_lossy().trim_end_matches('/').to_lowercase()
+}
+
+/// A path as it is written and as it is.
+fn both(path: &Path) -> Vec<String> {
+    let mut both: Vec<String> = [Some(clean(path)), path.canonicalize().ok()].iter().flatten().map(|path| lower(path)).collect();
+    both.retain(|path| !path.is_empty());
+    both.dedup();
+    both
+}
+
+fn under<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    path.strip_prefix(dir)?.strip_prefix('/').filter(|rest| !rest.is_empty())
+}
+
+fn is_in_or_at(path: &str, place: &str) -> bool {
+    path == place || under(path, place).is_some()
+}
+
+fn is_at_or_above(dir: &str, homes: &[String]) -> bool {
+    dir.is_empty() || homes.iter().any(|home| is_in_or_at(home, dir))
+}
+
+/// Whether `dir` is some user's home folder.
+fn is_a_home(dir: &Path) -> bool {
+    matches!(dir.parent().and_then(Path::to_str), Some("/Users" | "/home")) || matches!(dir.to_str(), Some("/root" | "/var/root"))
+}

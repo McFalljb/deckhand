@@ -1,0 +1,257 @@
+//! Which files are refused, and that they are before a byte is read.
+
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
+
+use deckhand_files::{
+    credentials::{Account, Agent, Credentials, Places, is_secret_folder, is_secret_in_package, is_secret_name},
+    read::{Links, Of, Over, ReadError, open},
+};
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    data: PathBuf,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (home, data) = (root.join("home"), root.join("data"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    World { _dir: dir, home, data }
+}
+
+impl World {
+    fn places(&self) -> Places {
+        Places { home: Some(self.home.clone()), data: self.data.clone(), ..Places::default() }
+    }
+
+    fn write(&self, name: &str) -> PathBuf {
+        let path = name.strip_prefix("@data/").map_or_else(|| self.home.join(name.strip_prefix("~/").unwrap_or(name)), |rest| self.data.join("antigravity").join(rest));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "the text").unwrap();
+        path
+    }
+}
+
+fn refused(path: &Path, credentials: &Credentials) -> bool {
+    match open(path, Links::Follow, Of::Anyone(credentials)) {
+        Err(ReadError::Credential) => true,
+        Ok(mut file) => {
+            assert_eq!(file.read(100, Over::Refuse).unwrap().bytes, b"the text");
+            false
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+#[test]
+fn every_recorded_path_gets_its_verdict() {
+    let cases: serde_json::Value = serde_json::from_str(include_str!("../../../tests/credential-paths/cases.json")).unwrap();
+    let world = world();
+    for file in cases["files"].as_array().unwrap() {
+        world.write(file.as_str().unwrap());
+    }
+    let credentials = Credentials::new(&world.places());
+    let mut verdicts = [0, 0];
+    for case in cases["cases"].as_array().unwrap() {
+        let (name, want) = (case["path"].as_str().unwrap(), case["credential"].as_bool().unwrap());
+        let path = name.strip_prefix("@data/").map_or_else(|| world.home.join(&name[2..]), |rest| world.data.join("antigravity").join(rest));
+        assert_eq!(credentials.is_credential(&path), want, "{name}");
+        // twice: what was remembered of its folders says the same
+        assert_eq!(credentials.refuses(&path), want, "{name}");
+        verdicts[usize::from(want)] += 1;
+    }
+    assert_eq!(verdicts, [18, 33], "harmless, credentials");
+
+    // and the same of the files themselves, one at a time: making one can make its folder an agent's
+    for case in cases["cases"].as_array().unwrap() {
+        let (name, want) = (case["path"].as_str().unwrap(), case["credential"].as_bool().unwrap());
+        let path = world.write(name);
+        assert_eq!(refused(&path, &credentials), want, "{name}");
+    }
+}
+
+#[test]
+fn each_agents_folder_shows_only_what_the_user_writes_there() {
+    let world = world();
+    world.write("misc/claude-backup/.credentials.json");
+    world.write(".gemini/config/skills/nested/antigravity-acp/installation_id");
+    let credentials = Credentials::new(&world.places());
+    for (name, want) in [
+        (".pi/agent/cursor-sdk-1.json", true),
+        (".pi/agent/intercom/state.json", true),
+        (".copilot/settings.json", false),
+        (".copilot/copilot-instructions.md", false),
+        (".copilot/lsp-config.json", false),
+        (".copilot/skills/a/SKILL.md", false),
+        (".copilot/config.json", true),
+        (".copilot/providers.json", true),
+        (".copilot/mcp-config.json", true),
+        (".copilot/permissions-config.json", true),
+        (".copilot/session-store.db", true),
+        (".copilot/session-state/id/events.jsonl", true),
+        (".COPILOT/MCP-CONFIG.JSON", true),
+        (".claude/settings.local.json", false),
+        (".claude/projects/p/s.jsonl", true),
+        (".codex/hooks.json", false),
+        (".codex/version.json", true),
+        ("misc/claude-backup/settings.local.json", false),
+        ("misc/claude-backup/CLAUDE.md", false),
+        ("misc/claude-backup/projects/p/s.jsonl", true),
+        ("misc/claude-backup/unknown.json", true),
+        (".gemini/GEMINI.md", false),
+        (".gemini/config/skills/nested/antigravity-acp/settings.json", true),
+        ("proj/README.md", false),
+        // the dots of a path don't lead around the rules
+        ("proj/../.codex/auth.json", true),
+        (".claude/skills/../history.jsonl", true),
+    ] {
+        assert_eq!(credentials.is_credential(&world.home.join(name)), want, "{name}");
+    }
+    for name in ["web_push_vapid.json", "web_push_subscriptions.json", "WEB_PUSH_VAPID.JSON", "antigravity/profiles/work/GEMINI.md"] {
+        assert!(credentials.is_credential(&world.data.join(name)), "{name}");
+    }
+    assert!(!credentials.is_credential(&world.data.join("state.json")));
+    assert!(credentials.is_credential(Path::new("a/relative.txt")) && credentials.is_credential(Path::new("")));
+}
+
+#[test]
+fn a_sign_in_is_refused_under_any_name() {
+    let world = world();
+    let names = [
+        ".pi/agent/auth.json",
+        ".pi/agent/cursor-sdk-2.json",
+        ".pi/agent/intercom/anything",
+        ".claude.json",
+        ".claude/.credentials.json",
+        ".claude-work/.claude.json",
+        ".config/claude-home/.credentials.json",
+        ".codex/auth.json",
+        "codex-elsewhere/auth.json",
+        "codex-by-hand/auth.json",
+        ".gemini-work/antigravity-acp/acp_token.json",
+        ".copilot/config.json",
+        ".copilot/session-store.db",
+        "../data/web_push_vapid.json",
+        "../data/antigravity/profiles/work/antigravity-acp/acp_token.json",
+    ];
+    let harmless = [".pi/agent/settings.json", ".codex/config.toml", ".claude/settings.json"];
+    fs::create_dir_all(world.home.join("proj")).unwrap();
+    for (n, name) in names.iter().chain(&harmless).enumerate() {
+        let file = world.write(name);
+        fs::hard_link(&file, world.home.join(format!("proj/hard-{n}.txt"))).unwrap();
+        symlink(&file, world.home.join(format!("proj/link-{n}.txt"))).unwrap();
+    }
+    let by_hand = Account { agent: Agent::Codex, dir: world.home.join("codex-by-hand"), removed: false };
+    let credentials = Credentials::new(&Places { codex: Some("~/codex-elsewhere".into()), accounts: vec![by_hand], ..world.places() });
+    for (n, name) in names.iter().chain(&harmless).enumerate() {
+        for kind in ["hard", "link"] {
+            let path = world.home.join(format!("proj/{kind}-{n}.txt"));
+            let want = n < names.len();
+            assert_eq!(credentials.refuses(&path), want, "{kind} {name}");
+            assert_eq!(refused(&path, &credentials), want, "{kind} {name}");
+        }
+    }
+    assert!(!credentials.refuses(&world.home.join("proj/gone.txt")));
+}
+
+#[test]
+fn a_file_swapped_for_a_link_to_a_sign_in_is_refused_by_what_was_opened() {
+    let world = world();
+    let secret = world.write(".codex/sessions/s.jsonl");
+    let credentials = Credentials::new(&world.places());
+    let path = world.write("proj/notes.txt");
+    assert!(!refused(&path, &credentials));
+    fs::remove_file(&path).unwrap();
+    symlink(secret, &path).unwrap();
+    assert!(!credentials.is_credential(&path) && refused(&path, &credentials));
+}
+
+#[test]
+fn an_accounts_folder_that_is_the_home_folder_hides_its_secrets_and_nothing_else() {
+    let world = world();
+    let home = Some(world.home.clone());
+    let credentials = Credentials::new(&Places { copilot: home.clone(), codex: home.clone(), claude: home, ..world.places() });
+    for (name, want) in [("mcp-config.json", true), ("mcp-oauth-config/t.json", true), ("MCP-SECRETS/k.json", true), ("auth.json", true), ("proj/README.md", false), ("proj/auth.json", false)] {
+        assert_eq!(credentials.is_credential(&world.home.join(name)), want, "{name}");
+    }
+}
+
+#[test]
+fn a_removed_account_is_guarded_while_it_holds_the_agents_files() {
+    let world = world();
+    world.write("held/sessions/s.jsonl");
+    world.write("given-back/notes.md");
+    let account = |name: &str| Account { agent: Agent::Codex, dir: world.home.join(name), removed: true };
+    let credentials = Credentials::new(&Places { accounts: vec![account("held"), account("given-back")], ..world.places() });
+    assert!(credentials.is_credential(&world.home.join("held/history.jsonl")));
+    assert!(!credentials.is_credential(&world.home.join("given-back/notes.md")));
+}
+
+#[test]
+fn a_home_folder_behind_a_link_is_guarded_by_both_names() {
+    let world = world();
+    let link = world.home.with_file_name("link");
+    symlink(&world.home, &link).unwrap();
+    world.write(".codex/history.jsonl");
+    world.write(".ssh/config");
+    let credentials = Credentials::new(&Places { home: Some(link.clone()), ..world.places() });
+    for home in [&link, &world.home] {
+        assert!(credentials.is_credential(&home.join(".codex/history.jsonl")));
+        assert!(credentials.is_secret_place(&home.join(".ssh/config")));
+    }
+}
+
+#[test]
+fn keys_and_the_home_folders_secrets_are_told_by_their_place_and_name() {
+    let world = world();
+    let credentials = Credentials::new(&world.places());
+    for (name, want) in [
+        ("proj/main.rs", false),
+        ("proj/.env", false),
+        (".docker/other.json", false),
+        (".config/gh/config.yml", false),
+        ("proj/.envrc", true),
+        ("proj/.NETRC", true),
+        ("proj/id_rsa", true),
+        ("proj/ID_ED25519", true),
+        ("proj/tls.KEY", true),
+        ("proj/app.keystore", true),
+        ("proj/login.keychain-db", true),
+        (".ssh", true),
+        (".ssh/config", true),
+        (".aws/credentials", true),
+        (".gnupg/secring.gpg", true),
+        (".kube/config", true),
+        (".docker/config.json", true),
+        (".config/gh/hosts.yml", true),
+        ("Library/Keychains/login.db", true),
+    ] {
+        assert_eq!(credentials.is_secret_place(&world.home.join(name)), want, "{name}");
+    }
+    assert!(credentials.is_secret_place(Path::new("/Users/alice/Library/Keychains/login.db")));
+}
+
+#[test]
+fn names_alone_tell_a_secret_in_a_project_and_in_a_package() {
+    for name in [".env", ".env.prod", "my_secret.md", "id_rsa", "id_ed25519", "cert.pem", "trust.jks", ".npmrc", ".git-credentials", "auth.json", ".claude.json"] {
+        assert!(is_secret_name(name), "{name}");
+    }
+    for name in ["main.rs", "README.md", "settings.json"] {
+        assert!(!is_secret_name(name), "{name}");
+    }
+    for name in ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json", ".claude.json", "acp_token.json", "vault.kdbx", ".env.local", "key.pem", "api-token.json"] {
+        assert!(is_secret_in_package(name), "{name}");
+    }
+    for name in ["SKILL.md", "tokens.md", "token.ts", "settings.json"] {
+        assert!(!is_secret_in_package(name), "{name}");
+    }
+    assert!(is_secret_folder(".ssh") && is_secret_folder("Secrets") && is_secret_folder(".git"));
+    assert!(!is_secret_folder("src") && !is_secret_folder("scripts"));
+}

@@ -660,14 +660,19 @@ impl ThemeRegistry {
         &self.themes
     }
 
-    /// A look by its wire name. The looks that Standard and Deckhand replaced still resolve, for
-    /// saved preferences.
-    pub fn get(&self, name: &str) -> Option<&Arc<DeckhandTheme>> {
-        let name = match name {
+    /// The name a look goes by now: Standard and Deckhand took the place of two, which saved
+    /// preferences and the core still have.
+    pub fn current_name(name: &str) -> &str {
+        match name {
             "graphite" => "standard",
             "study06" => "deckhand",
             name => name,
-        };
+        }
+    }
+
+    /// A look by its wire name, a former one too.
+    pub fn get(&self, name: &str) -> Option<&Arc<DeckhandTheme>> {
+        let name = Self::current_name(name);
         self.themes.iter().find(|theme| theme.name == name)
     }
 

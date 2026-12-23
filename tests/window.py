@@ -172,8 +172,8 @@ def main():
     parser.add_argument("--changed", nargs="?", const="", metavar="BASE")
     parser.add_argument("--only", metavar="TEXT", help="the tests with TEXT in their name")
     parser.add_argument("--list", action="store_true", help="say which crates, and run nothing")
-    # (a Mac to work on has the cores for more than CI's two)
-    parser.add_argument("--programs", type=int, default=2 if os.environ.get("CI") else max(2, (os.cpu_count() or 4) // 3), help="how many run side by side")
+    # (more of them gain nothing on 12 cores, and tests that wait for macOS to say what changed on disk fail)
+    parser.add_argument("--programs", type=int, default=2, help="how many run side by side")
     parser.add_argument("crates", nargs="*")
     args = parser.parse_args()
     if args.changed is not None:

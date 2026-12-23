@@ -711,9 +711,9 @@ impl DocSync {
             self.events.push(SyncEvent::Conflict);
             return;
         }
-        // (what was taken out and typed again is no edit)
-        let typed: Vec<Op> = typed.iter().filter(|o| over.slice(o.at..o.end()) != *o.ins).cloned().collect();
-        let (typed, back) = ops::cross(&typed, &back, true);
+        let (mut typed, back) = ops::cross(typed, &back, true);
+        // (what was taken out and typed again is no edit, where the reloaded text has it)
+        typed.retain(|o| self.conf.slice(o.at..o.end()) != *o.ins);
         self.text.apply(&back);
         self.deliver(&back, None, false);
         self.release(typed);

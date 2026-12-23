@@ -39,7 +39,7 @@ uv_view_agents :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp:
 uv_view_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
 	uv_u(b, `{"unread":`, u64(max(s.jobs_unread, 0)))
 	uv_b(b, `,"limit_reached":`, s.jobs_limit_reached)
-	if folder_path(s.settings, .Jobs) == "" do uv_b(b, `,"no_folder":`, true) // no job can be kept
+	uv_b(b, `,"no_folder":`, folder_path(s.settings, .Jobs) == "") // no job can be kept (said either way: a core before it says nothing)
 	uv_u(b, `,"other_machines":`, u64(len(s.machine_jobs)))
 	strings.write_string(b, `,"items":[`)
 	for &j, i in s.jobs {

@@ -49,8 +49,11 @@ export default class Jobs extends View {
     this.workspaces = watch(shown((s) => s.workspaces));
     this.sessions = watch(shown((s) => s.sessions.open));
 
+    this.mainless = watch(shown((s) => s.settings.items?.find((one) => one.id === "main_folder")?.value === ""));
+
     this.search = InputState.new("Search jobs, owners, folders");
     this.search.on("change", (_, cx) => cx.notify());
+    this.given = ""; // the scope it opened with, which the user may have changed
     this.scope = SelectState.new(SCOPES.map(([id]) => id), SCOPES.map(([, label]) => label), "all");
     this.activity = 0;
     this.folded = new Set();
@@ -158,10 +161,13 @@ export default class Jobs extends View {
       session: state.sessions.current ?? 0,
     };
     this.was = now;
-    // the project's own Jobs start with its jobs, All jobs with everyone's (a new job asked for says neither)
-    if (left !== was?.left && widget !== "jobs") {
-      if (left === "jobs" && state.status.session_project) this.scope.set_value("project");
-      else if (left === "all_jobs" && this.scope.value() === "project") this.scope.set_value("all");
+    // the project's own Jobs start with its jobs, All jobs with everyone's (a new job asked for says neither). The
+    // chats' are not a project's, and what another machine has is not known here.
+    if (left !== was?.left && widget !== "jobs" && LEFT.includes(left)) {
+      const here = left === "jobs" && state.workspaces.items?.find((one) => one.id === state.status.session_project && !one.machine);
+      const own = here ? (here.group === "chats" ? "chats" : "project") : "";
+      if (own || this.scope.value() === this.given) this.scope.set_value(own || "all");
+      this.given = own;
     }
     // Atlas, Mods, another left tab, or a session was asked for after this page was: this one is not to come back over it
     const away =
@@ -312,8 +318,13 @@ export default class Jobs extends View {
     cx.notify();
   }
 
+  /** Whether no job can be kept. A released core does not say it: then by the main folder. */
+  homeless() {
+    return this.jobs.value?.no_folder ?? this.mainless.value;
+  }
+
   create(cx) {
-    if (this.jobs.value?.no_folder) return ask(cx, { type: "setup_sheet", open: true }); // it could not be kept
+    if (this.homeless()) return ask(cx, { type: "setup_sheet", open: true }); // it could not be kept
     this.leave(cx, () => this.begin());
   }
 
@@ -417,7 +428,7 @@ export default class Jobs extends View {
                     ? Button.new("jobs-resume").label("Resume all").icon("play").on_click((_, cx) => ask(cx, { type: "jobs_resume" }))
                     : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })),
                 )
-                .when(!jobs.no_folder, (el) => el.action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx))))
+                .when(!this.homeless(), (el) => el.action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx))))
           )
             .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click((_, cx) => this.leave(cx, () => this.close())))
             .child(this.form.editing ? this.editor(this.form.editing) : all.length === 0 ? this.first() : this.list()),
@@ -450,7 +461,7 @@ export default class Jobs extends View {
         div()
           .h(200)
           .child(
-            this.jobs.value?.no_folder
+            this.homeless()
               ? EmptyState.new("Jobs need a main folder")
                   .icon("folder")
                   .description("Each job is a note in it. Set up Deckhand to choose the folder.")

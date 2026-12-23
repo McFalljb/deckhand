@@ -539,6 +539,18 @@ describe("the projects", () => {
     expect([last(top(), "submit_disabled"), pressable(button("projects-new")), pressable(button("projects-start-pi")), button("projects-ide")]).toEqual([true, false, false, undefined]);
   });
 
+  test("on a machine without an agent a session opens too: it is the way to a shell there", async () => {
+    for (const does of [submit, () => press("projects-new")]) {
+      await opened("projects");
+      change((v) => (v.workspaces.machines[0].harnesses = { pi: false, claude: false, codex: false }));
+      panel.pages.projects.chosen = 6;
+      expect([last(top(), "submit_disabled"), pressable(button("projects-new")), button("projects-start-pi")]).toEqual([false, true, undefined]);
+      does();
+      await settled();
+      expect(sent.splice(0).at(-1)).toEqual({ type: "new_chat", project_id: 6, launch_revision: "rev-1" });
+    }
+  });
+
   test("pin, rename, remove, forget, and to add one: it stays open for each", async () => {
     press("projects-pin-1");
     press("projects-pin-2");

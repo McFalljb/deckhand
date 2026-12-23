@@ -3951,9 +3951,10 @@ mod link_tests {
         link.sent();
         for op in WindowOp::ALL.iter().filter(|op| !matches!(op, WindowOp::Quit | WindowOp::ViewedFrom)) {
             hear(&mut cx, &view, &[&json!({"type": "window.request", "id": "q1", "request": {"op": op.wire_name(), "text": "https://example.test"}}).to_string()]);
-            let sent = link.sent();
+            // (what a request opens may have a question of its own for the core: Setup does)
+            let sent: Vec<Value> = link.sent().into_iter().filter(|m| m["type"] == "window.reply").collect();
             assert_eq!(sent.len(), 1, "{}: one reply: {sent:?}", op.wire_name());
-            assert_eq!((&sent[0]["type"], &sent[0]["id"]), (&json!("window.reply"), &json!("q1")));
+            assert_eq!(sent[0]["id"], "q1");
             let does = *op == WindowOp::OpenUrl || cfg!(target_os = "macos") && *op == WindowOp::ClipboardSecret;
             assert_eq!(sent[0]["reply"]["ok"], does, "{}", op.wire_name());
         }

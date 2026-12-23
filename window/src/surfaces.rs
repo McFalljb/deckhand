@@ -283,6 +283,7 @@ struct LiveSection {
 #[serde(default)]
 struct CoreLiveRow {
     watch: BTreeSet<PathBuf>,
+    harness: InstallRun,
 }
 
 #[derive(Default, Deserialize)]
@@ -328,18 +329,6 @@ struct FoldersRow {
 struct DocsSection {
     docs: Vec<DocRow>,
     docs_recoverable: Vec<Recoverable>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct LiveSection {
-    live: CoreLiveRow,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct CoreLiveRow {
-    harness: InstallRun,
 }
 
 /// The install or update of an agent that Setup shows. Its terminal is no tab's.
@@ -1247,6 +1236,8 @@ impl Surfaces {
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
         self.link_handlers.clear();
         for one in list(&bundle["mods"]) {
+        // (the next core's State has it, if it still runs: Setup does not wait for that)
+        self.set_install(InstallRun::default(), cx);
             let (Some(mod_id), panes) = (one["id"].as_str(), list(&one["contributes"]["panes"])) else { continue };
             for handler in list(&one["contributes"]["link_handlers"]) {
                 let text = |key: &str| handler[key].as_str().filter(|text| !text.is_empty());
@@ -1833,10 +1824,6 @@ impl Surfaces {
                     let Some(ProjectsSection { projects, selected_project }) = read(name, section) else { continue };
                     self.state.project = projects.into_iter().find(|p| p.id == selected_project && p.machine == 0).map(|p| p.cwd);
                 }
-                "live" => {
-                    let Some(LiveSection { live }) = read(name, section) else { continue };
-                    self.state.config = live.watch;
-                }
                 "settings" => {
                     let Some(SettingsSection { mut settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
@@ -1845,16 +1832,10 @@ impl Surfaces {
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
                 "live" => {
-                    let Some(LiveSection { live: CoreLiveRow { harness } }) = read(name, section) else { continue };
+                    let Some(LiveSection { live: CoreLiveRow { watch, harness } }) = read(name, section) else { continue };
+                    self.state.config = watch;
                     // (none is said in words of its own)
-                    let harness = if harness.term_id == 0 { InstallRun::default() } else { harness };
-                    if harness.term_id != self.install.term_id {
-                        self.terminals.remove(&self.install.term_id);
-                    }
-                    if harness != self.install {
-                        self.install = harness.clone();
-                        cx.emit(SurfacesEvent::Install(harness));
-                    }
+                    self.set_install(if harness.term_id == 0 { InstallRun::default() } else { harness }, cx);
                 }
                 "docs" => {
                     let Some(rows) = read::<DocsSection>(name, section) else { continue };
@@ -1895,6 +1876,16 @@ impl Surfaces {
 
     /// The tabs are State's: new ones are there to be shown, gone ones close.
     fn sync_tabs(&mut self, programs: &HashMap<u64, (bool, i64, u64)>, cx: &mut Context<Self>) {
+    fn set_install(&mut self, run: InstallRun, cx: &mut Context<Self>) {
+        if run.term_id != self.install.term_id {
+            self.terminals.remove(&self.install.term_id);
+        }
+        if run != self.install {
+            self.install = run.clone();
+            cx.emit(SurfacesEvent::Install(run));
+        }
+    }
+
         let now: BTreeSet<u64> = self.state.all().map(|(_, t)| t.id).collect();
         for tab_id in std::mem::replace(&mut self.listed, now.clone()).difference(&now) {
             self.drop_tab(*tab_id, false, cx); // nobody was asked: the core keeps unsaved text
@@ -3896,6 +3887,13 @@ pub mod tests {
             {"id": 9, "kind": {"changes_tab": {"root": "/p"}}}, {"id": 11, "kind": {"markdown_tab": {"path": "/p/a.md"}}},
             {"id": 12, "kind": {"browser_tab": {"url": "https://a.test"}}, "title": "A", "pane": 2},
             {"id": 13, "kind": {"app_tab": {"argv": ["/bin/false"], "cwd": "/p", "app_status": "exited", "exit_code": 1}}},
+        // without a core nobody waits for one, and the next says whether it still runs
+        assert_eq!(hear(&mut desk, 7, run("running", 0)).len(), 1);
+        desk.lost();
+        assert_eq!(told.take(), [Value::Null]);
+        assert!(!mounts(&mut desk));
+        desk.up(true);
+        assert_eq!(hear(&mut desk, 8, run("running", 0))[0]["status"], "running");
             {"id": 14, "kind": {"atlas_view_tab": {"view": "jobs"}}}, {"id": 15, "kind": null}, {"id": 16, "kind": {"tab_of_a_newer_core": {}}}
         ]);
         desk.state(tabs.clone());

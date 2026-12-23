@@ -30,7 +30,7 @@ const SINCE: Record<string, string[]> = {
 };
 
 /** The window's own (provider.rs), which are no commands of the core's. */
-const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"] };
+const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"], harness_install: ["item", "command"] };
 
 function assertCommand({ type, ...args }: any) {
   if (OWN[type]) return expect(Object.keys(args)).toEqual(OWN[type]);
@@ -3383,18 +3383,11 @@ describe("the overlays", () => {
         setUi({ welcome_open: true });
         await settle();
         expect(opened()).toEqual(["welcome"]);
-        press("welcome-dismiss");
+        view.layers.welcome.close();
         await settle();
         expect([opened(), ui(), told()]).toEqual([[], {}, [{ type: "setup_sheet", open: false }]]);
         show({ navigation: { focus_widget: "" } });
       }
-    });
-
-    test("the gallery is a way out of it", async () => {
-      await open({ welcome_open: true }, EMPTY);
-      press("welcome-gallery");
-      await settle();
-      expect([opened(), ui(), sent.at(-1)]).toEqual([[], { kit_gallery: true }, { type: "setup_sheet", open: false }]);
     });
 
     test("a recent folder or a typed one becomes a project", async () => {

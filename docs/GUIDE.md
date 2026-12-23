@@ -241,7 +241,7 @@ icon. Every part of it is optional.
   to ask. One agent is enough; Settings › **Harnesses** has their accounts. The exact command is
   under an agent that is missing or too old. **Install** or **Update** runs it in a terminal below
   the agent: answer it there, or press **Control-C** to stop it. Setup stays open until the command
-  exits, and **Close output** takes the terminal away. The button with two sheets copies the command
+  exits (Esc goes to the terminal), and **Close output** takes the terminal away. The button with two sheets copies the command
   without running it; some package managers only offer that (**Copy update command**).
   **Check again** looks for the agents anew. **Install agy…** downloads Antigravity from Google,
   after asking you.
@@ -252,7 +252,7 @@ icon. Every part of it is optional.
 - **Project folder**: the folder you work in. **Add project** keeps it in the sidebar; **Open
   folder** only looks at its files. **Recent folders** has the ones you opened before.
 
-**Dismiss** (or Esc) closes it for good: it opens by itself no more. Reopen it any time from
+**Cancel** (or Esc) closes it for good: it opens by itself no more. Reopen it any time from
 Settings › Appearance (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up
 Deckhand…).
 

@@ -4,7 +4,7 @@
 
 import { Button, Icon, IconButton, Input, Row, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { div } from "gpui-kit";
-import { Surface, command, toast } from "deckhand";
+import { Surface, toast } from "deckhand";
 import { browseButton } from "../modals/folder.js";
 import { iconOf, installed, needOf } from "./model.js";
 
@@ -14,15 +14,9 @@ const small = (text) => Text.new(text).size("sm").ink("muted").wrap();
 /** As high as the terminal of an install: a dozen lines. */
 const TERMINAL = 220;
 
-/**
- * Has the core install or update an agent, or closes what that said. It runs nothing but its own command for
- * this agent: another one is refused. The core itself says why, so nothing is said of it here.
- */
-const install = (asked) => void command(/** @type {any} */ ({ type: "harness_install", ...asked }));
-
 /** The terminal of the install, or of the last one until it is closed. */
-function running({ term_id, status, code }) {
-  const said = { running: "Running. Answer it here, or press Control-C to stop it.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
+function running(view, { term_id, status, code }) {
+  const said = { running: "Running. Setup stays open until it ends: answer it here, or press Control-C to stop it.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
   return Stack.new()
     .spacing("xs")
     .child(div().h(TERMINAL).w_full().child(Surface.new(`install-${term_id}`, { kind: "terminal", tab: term_id })))
@@ -30,7 +24,7 @@ function running({ term_id, status, code }) {
       Row.new()
         .spacing("sm")
         .child(Text.new(said).size("sm").ink(status === "failed" ? "danger" : "secondary").wrap().flex_1().min_w_0())
-        .child(Button.new("setup-run-close").label("Close output").size("sm").variant("ghost").disabled(status === "running").on_click(() => install({ item: "", dismiss: true }))),
+        .child(Button.new("setup-run-close").label("Close output").size("sm").variant("ghost").disabled(status === "running").on_click(() => void view.install({ item: "", dismiss: true }))),
     );
 }
 
@@ -68,11 +62,11 @@ function agent(view, one) {
             .size("sm")
             .loading(mine && run.status === "running")
             .disabled(run.status === "running")
-            .on_click(() => install({ item: id, command: plan.command })),
+            .on_click(() => void view.install({ item: id, command: plan.command })),
         ),
     )
     .when(Boolean(need?.command) && !runs, (it) => it.child(Button.new(`setup-copy-${id}`).label(update ? "Copy update command" : "Copy install command").size("sm").on_click(copy)));
-  return mine && run.term_id ? Stack.new().spacing("xs").child(row).child(running(run)) : row;
+  return mine && run.term_id ? Stack.new().spacing("xs").child(row).child(running(view, run)) : row;
 }
 
 export function agents(view) {

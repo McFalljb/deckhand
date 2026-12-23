@@ -3207,7 +3207,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   touch no file) except `memory_read`, which reads a note directly. Without a notes root or
   a connection, none of these tools is available. The shared files live under
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, unbounded `recall/<kind>.md`
-  Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`,
+  Recall tier, `ARCHIVE.md` and `FORGOTTEN.md` (both left out of the search index),
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
   with deterministic no-model linting via `skill_lint`, local-user verification via `skill_verify`
   (preview-confirmed execution: default `run_checks: false` runs zero subprocesses, validates
@@ -3259,7 +3259,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
   write scans, `FORGOTTEN.md` and `locked`-entry guards, a permission-level daily agent write cap (50/day Strict, 200/day Balanced, unlimited Free),
-  cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions, mapping
+  cross-harness frozen `memory_loaded` snapshots (with up to 5 titled, scoped recent sessions, mapping
   linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and no-model
   guaranteed-delivery & narrowed recall (`memory_recall`, strictly `<= 600` chars with verified

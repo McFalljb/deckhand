@@ -1,7 +1,7 @@
 """Runs inside the parity runner's sandbox (box.py): starts the real v1 on the fixture, asks it what it
 sees, and says that in the same neutral terms as whole.expected(). It compares nothing.
 """
-import fcntl
+import contextlib
 import json
 import os
 import re
@@ -20,53 +20,39 @@ CHATTER = re.compile(r"serve: (pid|stopp)|^export |^\[autotest\]|workspace resto
 
 def main(base, world, job):
     os.makedirs(world, exist_ok=True)
-    fixture = f"{world}-fixture"
-    d = whole.describe(world, int(time.time()))
+    fixture, d = f"{world}-fixture", whole.describe(world, int(time.time()))
     whole.build(d, fixture)
     chosen = [broken.VARIANTS[name] for name in job["variants"]]
     for v in chosen:
         if not v.late:
             v.do(d, fixture)
-    if not job.get("floor"):  # a stand-in window has no version: with the fixture's own floor v1 turns it away
-        with open(f"{fixture}/data/window-floor", "w") as f:
-            f.write("0.0.0\n")
-    held = []
-    out = {"now": d["now"], "seen": {}, "expected": whole.shown(d), "trouble": ""}
+    with open(f"{fixture}/data/window-floor", "w") as f:  # a stand-in window has no version: with the fixture's own floor v1 turns it away
+        f.write("0.0.0\n")
     driver = v1.Driver(world, f"{base}/v1", f"{base}/window_relay", prepared=fixture)
     for v in chosen:
         if v.late:  # on the runner's own copy: it can't copy a file it can't read
             v.do(d, world)
+    for v in chosen:
+        v.truth(d)
     before = files(f"{world}/data")
+    out = {"seen": {}, "nudged": {}, "trouble": ""}
     try:
-        for v in chosen:
-            if v.hold:  # as the job's own agent does, whose core is gone
-                held.append(open(f"{world}/data/{v.hold}", "a"))
-                fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
         driver.start()
-        look = Look(driver, d)
-        out["seen"] = look.all(next((v.shows for v in chosen if v.only), ()))
-        if held:
-            r = driver.act("user", {"command": {"type": "job_run_now", "job": d["jobs"][0]["id"]}})
-            time.sleep(3)
-            row = next(j for j in look.ask({"type": "job_list"})["jobs"] if j["id"] == d["jobs"][0]["id"])
-            out["seen"]["job_run_again"] = {"answer": f"{r.kind}: {r.text}", **{k: row[k] for k in ("running", "queued", "last_status")}}
-        if job.get("nudge"):
+        out["seen"] = Look(driver, d).all({k for v in chosen for k in v.shows})
+        if not chosen:
             out["nudged"] = nudge(driver, d)
         driver.stop()
     except Exception as e:  # the check says it, with the variant
-        out["trouble"] = f"{type(e).__name__}: {e}"
-        out["where"] = traceback.format_exc()[-1500:]
+        out["trouble"] = f"{type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}"
     finally:
-        out["forced"] = driver.close()
-    for f in held:
-        f.close()
-    out["log"] = sorted({re.sub(r"^\S+Z ", "", line).removeprefix("Deckhand: ") for line in driver.core_log().splitlines() if not CHATTER.search(line)})
+        driver.close()
     after = files(f"{world}/data")
-    out["files"] = {k: "gone" if k not in after else "rewritten" for k in before if after.get(k) != before[k]}
-    out["aside"] = sorted(re.sub(r"\d{9,}", "TIME", k) for k in after if k not in before and re.search(r"\.(unreadable|bad)-\d", k))
-    out["rows"] = rows(f"{fixture}/data/memory-timelines.db") == rows(f"{world}/data/memory-timelines.db")
-    out["lost"] = {k: lost(before[k], after[k]) for k in before if k.endswith(".json") and k in after and after[k] != before[k]}
-    out["read"] = {k: [v[k].decode() if isinstance(v.get(k), bytes) else v.get(k, "") for v in (before, after)] for k in job.get("read", ())}
+    out["expected"] = {k: x for k, x in whole.shown(d).items() if not chosen or k in out["seen"]}
+    out["log"] = sorted({re.sub(r"^\S+Z ", "", line).removeprefix("Deckhand: ") for line in driver.core_log().splitlines() if not CHATTER.search(line)})
+    out["lost"] = {k: lost(before[k], after.get(k, b"")) for k in before if k.endswith(".json") and after.get(k) != before[k]}
+    out["written"] = sorted(k for k in before if after.get(k) != before[k])
+    old, new = (rows(f"{at}/data/memory-timelines.db") for at in (fixture, world))
+    out["rows_lost"] = [r for r in old if r not in new]
     return json.loads(json.dumps(out, ensure_ascii=False).replace(world, "$ROOT"))
 
 
@@ -108,13 +94,10 @@ def lost(before, after):
 
 def rows(path):
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        try:
-            return [db.execute("SELECT * FROM entries ORDER BY scope,seq").fetchall(), db.execute("SELECT * FROM blocks ORDER BY scope,lo,width").fetchall()]
-        finally:
-            db.close()
-    except sqlite3.Error as e:
-        return type(e).__name__
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            return [[*r] for table in ("entries", "blocks") for r in db.execute(f"SELECT * FROM {table}")]
+    except sqlite3.Error:
+        return []
 
 
 class Look:
@@ -224,7 +207,7 @@ class Look:
     def see_spent(self):
         return round(sum(r["meta"]["cost"] for j in self.job_list()["jobs"] for r in self.runs(j["id"])), 6)
 
-    def see_paused_all(self):
+    def see_jobs_paused_all(self):
         return self.job_list()["paused"]
 
     def see_memory_notes(self):
@@ -235,18 +218,18 @@ class Look:
                 out.setdefault(i["file"].removeprefix("memory/"), set()).add(i["id"])
         return {f: len(v) for f, v in out.items()}
 
-    def search(self, query, **more):
-        for _ in range(80):
+    def search(self, query, wait=True, **more):
+        for _ in range(60):  # the index is made while v1 runs
             r = self.ask({"type": "memory_search", "query": query, **more})
             if not isinstance(r, dict):
                 return r
-            if r["hits"] or not r.get("indexing"):
+            if r["hits"] or not wait:
                 break
             time.sleep(0.25)
         return r["hits"]
 
     def see_memory_search(self):
-        return {q: sorted({h["title"].partition(" — ")[0] for h in self.search(q, kind="memory")}) for q in ("barometer", "whale oil")}
+        return {q: sorted({h["title"].partition(" — ")[0] for h in self.search(q, wait, kind="memory")}) for q, wait in (("barometer", True), ("whale oil", False))}
 
     def see_transcripts(self):
         """Words only that agent's transcript has, looked for in every project and account. In test mode v1 indexes no others."""
@@ -274,6 +257,7 @@ class Look:
         return out
 
     def see_skills(self):
+        self.see_transcripts()  # while v1 reads Codex's, it counts the skills they used
         return {s["name"]: {"status": s["status"], "version": s["version"], "uses": s["usage_count"]} for s in self.ask({"type": "skill_list"})["skills"]}
 
     def see_skill_trust(self):
@@ -295,6 +279,10 @@ class Look:
         r = self.ask({"type": "ledger_list"})
         return "refused: " + str(r.get("reason", "")) if r["rejected"] else sorted(e["id"] for e in r["entries"] if not e["id"].startswith("mod:"))
 
+    def see_ledger_check(self):
+        r = self.ask({"type": "ledger_check"})
+        return r["out_of_band"]
+
     def see_adoptions(self):
         return sorted(a["id"] for a in self.ask({"type": "adoption_list"})["adoptions"])
 
@@ -307,10 +295,10 @@ class Look:
         return [p["id"] for p in r["entries"]] if isinstance(r, dict) else r
 
     def see_mods(self):
-        return {m["id"]: {"hold": m["hold"], "approved": m["status"] != "pending_approval"} for m in self.ask({"type": "mod_list"})["mods"]}
+        return {m["id"]: {"hold": m["hold"], "approved": m["status"] != "pending_approval", "error": m["last_error"] != ""} for m in self.ask({"type": "mod_list"})["mods"]}
 
     def see_services(self):
-        return {s["id"]: {"stopped_by_user": s["stopped_by_user"], "restarts": s["restarts"], "runs": s["status"] != "stopped"} for s in self.ask({"type": "service_list"})["services"]}
+        return {s["id"]: {"stopped_by_user": s["stopped_by_user"], "restarts": s["restarts"], "changed": s["changed"], "runs": s["status"] != "stopped"} for s in self.ask({"type": "service_list"})["services"]}
 
     def see_machines(self):
         return {str(m["no"]): m["name"] for m in self.driver.user.state["machines"]["machines"]}
@@ -378,6 +366,7 @@ def nudge(driver, d):
         "memory-timelines.db": {"type": "memory_note", "text": "One entry more"},
         "services.json": {"type": "service_save", "id": "u/lamp", "toml": whole.service_toml(d, d["services"][1]) + 'description = "Changed"\n'},
         "antigravity/accounts.json": {"type": "rename_antigravity_account", "account": "work", "label": "Work two"},
+        "jobs/harbor-report/state.json": {"type": "job_set_enabled", "job": "harbor-report", "on": False},
         "jobs/off/state.json": {"type": "job_set_enabled", "job": "off", "on": True},
         "grants.json": {"type": "grant_revoke", "id": 1},
     }

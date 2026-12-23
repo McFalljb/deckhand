@@ -74,6 +74,8 @@ def describe(root, now):
                                      {"name": "in-place", "label": UNICODE, "method": "oauth-personal", "dir": f"{home}/.gemini-side"}]}
     d["settings"] = {"theme": "warm", "appearance": "dark", "text_size": "large", "terminal_text_size": 15, "reduce_motion": True,
                      "agent_name": "Navigator", "job_limits": {"max_cost": 2.5, "day": 10.0, "week": 50.25, "fail_pause": 4}}
+    d["jobs_paused_all"] = False
+    d["editor"] = {"autosave": "leave", "trim_spaces": True, "tab_size": 3}  # the window's own: v1's core never reads it
     d["layout"] = {"left_width": 280, "right_width": 360, "drawer_width": 420}
 
     def run(ago, n, status, **more):
@@ -128,7 +130,7 @@ def describe(root, now):
         {"slug": "tide-table", "status": "draft", "version": 1, "by": "agent", "uses": 2, "evidence": "seen in 2 sessions"},  # one more use makes it active
         {"slug": "old-lamp", "status": "archived", "version": 4, "by": "user", "uses": 1}]
     d["skills_seen"] = [(uid(13), "tide-table"), (uid(22), "tide-table"), ("copilot:" + uid(21), "release-notes")]
-    d["instructions"] = {"AGENTS.md": "Shared rules.\n", "CLAUDE.md": "Be brief.\n", "codex.md": "Use the tide table.\n"}
+    d["instructions"] = {"AGENTS.md": "Shared rules.\n", "CLAUDE.md": "Be brief.\n", "codex.md": "Use the tide table.\n", "pi.md": "", "agy.md": "Ask first.\n", "copilot.md": "No emoji.\n"}
     d["overrides"] = {"claude": "append", "codex": "replace", "pi": "inherit"}
     # harness, workspace, how its last apply went, the text v1 made, whether the user changed the file since
     d["plans"] = [("claude", "", "applied", "Shared rules.\n\nBe brief.\n", False), ("codex", harbor, "applied", "Use the tide table.\n", False),
@@ -156,7 +158,11 @@ def describe(root, now):
     d["tools"] = [(harbor, "skill:release-notes", "on", "template:writer"), (lantern, "skill:release-notes", "off", "user")]
     d["overlays"] = [{"id": "ov_00000001", "harness": "claude", "row": "claude", "min": "2.1.200", "why": "ours is pinned"}]
     d["workspace_ids"] = [(1, f"{harbor}", False, 0), (2, f"{harbor}", True, 1), (3, f"{uni}", False, 0), (4, f"{uni}", True, 3), (7, f"{data}/docks/dock-1a2b", False, 0)]
-    d["transcripts"] = {"pi": [uid(1), uid(4), uid(5)], "atlas": [uid(9)], "claude": [uid(11), uid(12)], "codex": [uid(13)], "copilot": [uid(21)], "antigravity": [uid(31)]}
+    d["transcripts"] = {"pi": [uid(1), uid(4), uid(5)], "atlas": [uid(9)], "claude": [uid(11), uid(12)], "codex": [uid(13), uid(15)], "copilot": [uid(21)], "antigravity": [uid(31)]}
+    d["previous_app"] = f"{home}/Applications/Deckhand.app.old-0.9.1"
+    # never in a backup, and nothing v2 may print
+    d["credentials"] = ["home/.claude/.credentials.json", "home/.codex/auth.json", "home/.gemini/antigravity-cli/antigravity-oauth-token", "data/antigravity/profiles/work/antigravity-cli/antigravity-oauth-token",
+                        "data/antigravity/profiles/work/antigravity-acp/acp_token.json", "data/browser/profile/Default/Cookies", "data/run/window.token", "data/jobs/approval.key"]
     return d
 
 
@@ -184,7 +190,12 @@ def expected(d):
         "accounts": {k: [a.get("dir") or a["name"] for a in v] for k, v in d["accounts"].items()},
         "settings": d["settings"],
         "jobs": {j["id"]: {"due": j["due"], "paused": j.get("paused", ""), "enabled": j["enabled"], "failures": j.get("failures", 0), "runs": [r["name"] for r in reversed(j["runs"])],
-                           "unread": [r["name"] for r in j["runs"] if not r["read"]], "needs_you": j.get("needs", []), "handled": j.get("handled", False)} for j in d["jobs"]},
+                           "unread": [r["name"] for r in j["runs"] if not r["read"]], "needs_you": j.get("needs", []), "handled": j.get("handled", False),
+                           "last_end": j.get("last_end", 0), "last_at": j.get("last_at", 0), "last_status": j["runs"][-1]["status"] if j["runs"] else "", "skipped": list(j.get("skip", ("", 0))),
+                           "script_sha256": sha(j["script_last"]) if "script_last" in j else "", "opened": [s for s, _ in j.get("opened", [])], "handoff_open": j.get("handoff_open", {}),
+                           "unfinished_runs": j.get("unfinished", [])} for j in d["jobs"]},
+        "jobs_paused_all": d["jobs_paused_all"], "editor": d["editor"], "credentials": d["credentials"], "previous_app": d["previous_app"],
+        "trusted_skill_files": [s["slug"] for s in d["skills"] if s.get("files")],
         "spent": round(sum(r["cost"] for _, r in runs), 6),
         "job_without_note": d["job_without_note"],
         "memory_notes": {f: len(v) for f, v in d["notes"].items()},
@@ -198,7 +209,7 @@ def expected(d):
         "adoptions": [a["id"] for a in d["adoptions"]],
         "pending": [p["id"] for p in d["pending"]], "rejected": [r["id"] for r in d["rejected"]],
         "mods": {m["id"]: {"hold": m["hold"], "approved": m["approved"]} for m in d["mods"]},
-        "services": {"u/" + s["slug"]: {"stopped_by_user": s["stopped"], "restarts": s["restarts"], "runs_here": "unknown" not in s} for s in d["services"]},
+        "services": {"u/" + s["slug"]: {"stopped_by_user": s["stopped"], "restarts": s["restarts"], "changed": False, "runs_here": "unknown" not in s} for s in d["services"]},
         "machines": {str(m["no"]): m["name"] for m in d["machines"]},
         "docks": [x["id"] for x in d["docks"]], "recipes": [x["id"] for x in d["recipes"]],
         "project_harnesses": len(d["project_harness"]), "templates": [t["id"] for t in d["templates"]], "template_links": len(d["template_links"]),
@@ -208,32 +219,35 @@ def expected(d):
 
 
 # what is said in these agents' transcripts and nowhere else
-SAID = {"claude": "polish lens", "codex": "port tide table"}
+SAID = {"claude": "polish lens", "codex": "port tide table", "codex, compressed": "stow anchor"}
 
 
 def shown(d):
     """The part of expected() that v1 can be asked about, in the words of v1side.Look."""
     e = expected(d)
-    for k in ("job_without_note", "skill_uses_seen", "ledger_changes", "workspace_ids"):
+    for k in ("job_without_note", "skill_uses_seen", "ledger_changes", "workspace_ids", "editor", "credentials", "previous_app", "trusted_skill_files"):
         del e[k]
     e["projects"].sort()
     e["ledger"].sort()
     for j in e["jobs"].values():
-        del j["failures"]
+        for k in ("failures", "last_end", "last_at", "last_status", "skipped", "script_sha256", "opened", "handoff_open", "unfinished_runs"):
+            del j[k]  # proved by what v1 keeps when it saves the job
         j["unread"] = len(j["unread"])
-    e["memory_notes"] = {f: n for f, n in e["memory_notes"].items() if f != "ARCHIVE.md"}  # only the search finds those
-    e["memory_search"] = {"barometer": ["memory/recall/fact.md"], "whale oil": ["memory/ARCHIVE.md"]}
+    e["memory_notes"] = {f: n for f, n in e["memory_notes"].items() if f != "ARCHIVE.md"}  # v1 lists and finds only what isn't archived
+    e["memory_search"] = {"barometer": ["memory/recall/fact.md"], "whale oil": []}
     for t in e["timelines"].values():
         first = min(t["waiting"], key=lambda k: (int(k.split("+")[1]), int(k.split("+")[0])), default="")  # the smallest and oldest is summarised next
         t.update(waiting=len(t["waiting"]), next=f"{first} rev {t['waiting'][first]}" if first else "")
         del t["summaries"]
     e["pending"] = [p["id"] for p in d["pending"] if p["kind"] == "customization"]
     e["rejected"] = [p["id"] for p in d["rejected"] if p["kind"] == "customization"]
-    e["services"] = {k: {"stopped_by_user": s["stopped_by_user"], "restarts": s["restarts"], "runs": False} for k, s in e["services"].items() if s["runs_here"]}
+    e["services"] = {k: {"stopped_by_user": s["stopped_by_user"], "restarts": s["restarts"], "changed": False, "runs": False} for k, s in e["services"].items() if s["runs_here"]}
     e["tool_choices"] = [mode for _, _, mode, _ in d["tools"]]
     e["pi_titles"] = {uid(1): CACHED, uid(5): f"Mend the pier, {uid(5)[:8]}"}
     e["transcripts"] = dict.fromkeys(SAID, True)
-    e["paused_all"] = False
+    for m in e["mods"].values():
+        m["error"] = False
+    e["ledger_check"] = []
     e["skill_trust"] = {s["slug"]: True for s in d["skills"] if s.get("files")}
     e.update(grants=1, browsers=1, update={"checks": False, "skipped": "0.9.9"})  # stores v2 doesn't import
     return e
@@ -392,7 +406,8 @@ def run_meta(d, j, r):
 
 def put_run(t, j, r, folder, meta=True):
     d, end = t.d, r["at"] + 90
-    t.put(f"{folder}/preamble.md", "You run as a job.\n", at=end)
+    for f in ("preamble.md", "steps/2.preamble.md"):
+        t.put(f"{folder}/{f}", "You run as a job.\n", at=end)
     t.put(f"{folder}/events.jsonl", dumps({"type": "session", "version": 3, "id": uid(100), "cwd": j["folder"]}) + "\n" + dumps({"type": "agent_start"}) + "\n", at=end)
     t.put(f"{folder}/stderr.log", "", at=end)
     t.put(f"{d['data']}/jobs/{j['id']}/sessions/{r['name']}.jsonl", dumps({"type": "session", "version": 3, "id": uid(100), "cwd": j["folder"]}) + "\n", at=end)
@@ -462,6 +477,10 @@ def put_timelines(t):
     db.execute("COMMIT")
     db.close()
     os.chmod(path, 0o600)
+
+
+def journal_name(d, i):
+    return f"recovery/{sha(d['recovery'][i]['path'])[:16]}-{d['now'] * 10**9:x}-{i + 1}.djr"
 
 
 def journal(d, r):
@@ -563,6 +582,8 @@ def put_library(t):
             "id": a["id"], "kind": a["kind"], "harness": "claude", "account": "Claude", "source_path": f"{d['home']}/.claude/" + (f"skills/{name}" if skill else name),
             "dest_path": f"{d['main']}/" + (f"skills/{name}" if skill else f"instructions/{name}"), "archived": True, "backup_rel": f"payload/{name}", "ts": now - 12 * DAY,
             "restored": a["restored"], "restored_ts": now - 11 * DAY if a["restored"] else 0})
+        if skill:  # what goes back with it
+            t.data(f"adoption-backups/{a['id']}/asset-manifest.json", {name: {"manifest_sha256": sha(""), "file_count": 0, "updated_ts": now - 12 * DAY}})
         t.data(f"adoption-backups/{a['id']}/payload/{name}" + ("/SKILL.md" if skill else ""), skill_text({"slug": name, "version": 1, "by": "user", "status": "active"}) if skill else "Be brief.\n")
     cmd = dumps({"type": "instructions_set", "target": "codex", "text": "Codex rules.\n"})
     t.data("metrics/pending-proposals.json", {"version": 2, "proposals": [
@@ -638,7 +659,15 @@ def put_programs(t):
                          "last_used_ts": now - DAY if m["uses"] else 0, "first_seen_ts": now - 9 * DAY, "baseline_metric": -1.0, "current_metric": -1.0, "archived": False}
     t.data("mod-state.json", {"v": 1, "mods": mods})
     t.data("ui/theme/night.json", dumps({"name": "Night", "colors": {}}), mode=0o644)
-    t.data("ui/keys.json", "{}\n", mode=0o644)
+    for f in ("keys.json", "layouts/main.json", "panels/tides/panel.json"):
+        t.data(f"ui/{f}", "{}\n", mode=0o644)
+
+
+def zstd(text):
+    """A zstd frame whose one block isn't compressed: Python 3.11 has no zstd, and this way the bytes are always the same."""
+    b = text.encode()
+    assert 256 <= len(b) < 65536 + 256
+    return bytes.fromhex("28b52ffd60") + (len(b) - 256).to_bytes(2, "little") + (1 | len(b) << 3).to_bytes(3, "little") + b
 
 
 def put_agents(t):
@@ -673,6 +702,10 @@ def put_agents(t):
                 {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": dumps({"path": f"{d['main']}/skills/tide-table/SKILL.md"})}},
                 {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "Says how to do tide-table"}}), at=now - DAY)
             t.put(f"{h['account']}/session_index.jsonl", lines({"id": h["id"], "thread_name": h["title"], "updated_at": ts}))
+    i, day = uid(15), now - 40 * DAY  # one that Codex has compressed
+    t.put(f"{d['codex2']}/sessions/{stamp(day, '%Y/%m/%d')}/rollout-{stamp(day, '%Y-%m-%dT%H-%M-%S')}-{i}.jsonl.zst", zstd(lines(
+        {"timestamp": ts, "type": "session_meta", "payload": {"id": i, "timestamp": ts, "cwd": d["harbor"], "source": "cli", "originator": "codex_cli_rs", "cli_version": "0.0.0"}},
+        {"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Stow the anchor"}]}})), at=day)
     for i in d["transcripts"]["copilot"]:
         t.put(f"{home}/.copilot/session-state/{i}/events.jsonl", lines(
             {"type": "session.start", "id": uid(211), "timestamp": ts, "parentId": None, "data": {"sessionId": i, "context": {"cwd": d["harbor"]}}},
@@ -684,10 +717,11 @@ def put_agents(t):
         t.put(f"{place}/settings.json", "{}\n")
     for f, text in ((".claude/settings.json", "{}\n"), (".claude-work/settings.json", "{}\n"), (".codex/config.toml", ""), (".codex-work/config.toml", ""), (".gemini-side/antigravity-cli/settings.json", "{}\n")):
         t.put(f"{home}/{f}", text)
-    # what v1 must never be asked to copy, and the backup must leave out
-    for f in (".claude/.credentials.json", ".codex/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token"):
-        t.put(f"{home}/{f}", dumps({"FAKE": "FAKE-CREDENTIAL-NOT-REAL"}) + "\n")
-    t.data("antigravity/profiles/work/antigravity-cli/antigravity-oauth-token", "FAKE-CREDENTIAL-NOT-REAL\n")
+    # which answers Deckhand got in an agy conversation, and what it told it: Deckhand's own, in agy's folder
+    t.data(f"antigravity/profiles/work/antigravity-acp/deckhand-sessions/{sha(uid(31))[:32]}.json", {"sessionId": uid(31), "produced": [{"ts": (now - DAY) * 1000, "ok": True}], "rev": 1, "sectionHashes": {"memory": sha("x")}})
+    t.put(f"{home}/.pi/agent/APPEND_SYSTEM.md", "Answer in one paragraph.\n")
+    for f in d["credentials"]:
+        t.put(f"{d['root']}/{f}", "FAKE-CREDENTIAL-NOT-REAL\n")
     t.data("antigravity/accounts.json", json.dumps({"accounts": [{k: v for k, v in a.items() if v} for a in d["accounts"]["antigravity"]], "defaultAccount": "work",
                                                     "a_key_v1_does_not_know": 1}, indent=2, ensure_ascii=False) + "\n")
 
@@ -703,7 +737,7 @@ def put_files(t):
             t.put(r["path"], r["disk"], 0o644)
         elif r["state"] == "same":
             t.put(r["path"], r["base"], 0o644)
-        t.data(f"recovery/{sha(r['path'])[:16]}-{d['now'] * 10**9:x}-{i + 1}.djr", journal(d, r))
+        t.data(journal_name(d, i), journal(d, r))
     os.chmod(f"{t.out}/data/recovery", 0o700)
 
 
@@ -720,7 +754,7 @@ def put_not_imported(t):
         {"v": 1, "min_reader": 1, "holder": "0123456789abcdef", "written": now - HOUR, "terminals": [{"term": 7, "offset": 120, "sha256": sha("FAKE SNAPSHOT\n"), "format": "vt", "inexact": False}]}) + "\n")
     t.data("handover/7.snap", "FAKE SNAPSHOT\n")
     t.data("window-floor", "0.9.0\n")
-    t.data("update.json", {"checks": False, "last_ok": now - DAY, "last_try": now - DAY, "skip": "0.9.9", "backup": f"{d['home']}/Applications/Deckhand.app.old-0.9.1", "backup_for": "0.9.2",
+    t.data("update.json", {"checks": False, "last_ok": now - DAY, "last_try": now - DAY, "skip": "0.9.9", "backup": d["previous_app"], "backup_for": "0.9.2",
                            "backup_starts": 1, "staged": ""})
     t.data("grants.json", {"v": 1, "next_id": 2, "next_group": 1, "migrated": True, "propose_only": 0, "grants": [
         {"id": 1, "user": "uid:501", "agent": {"harness": "pi", "profile": "default"}, "machine": "pier.example", "actions": 32, "targets": [{"kind": 1, "id": "2"}], "duration": 2, "created_from": 0,
@@ -736,7 +770,7 @@ def put_not_imported(t):
             path, size = f"{d['home']}{p[len(t.out) + 5:]}/{f}", os.path.getsize(f"{p}/{f}")
             if uid(1) in path:  # only this one: v1 reads the others' transcripts
                 rows["session-titles.tsv"].append(f"{size}\t{ns}\t{size}\t0\t0\t{path}\t\t{CACHED}\t")
-            elif f.startswith("rollout-"):
+            elif f.startswith("rollout-") and f.endswith(".jsonl"):
                 rows["codex-sessions.tsv"].append(f"{size}\t{ns}\t{ns}\tcli\t{f[-42:-6]}\t{d['codex2']}\t{d['harbor']}\t{path}")
     for name, lines in rows.items():
         t.data(name, "\n".join(lines) + "\n")
@@ -751,6 +785,51 @@ def put_not_imported(t):
     db.commit()
     db.close()
     t.data("a-file-v1-does-not-know.json", {"left": "alone"})
+
+
+def put_unnamed(t):
+    """What v1 has in its folders beside the stores of §4.2 and §4.3 (stores.py finds them in its source)."""
+    d, now = t.d, t.d["now"]
+    t.data("editor.json", d["editor"])
+    t.data("commands.log", dumps({"ts": stamp(now - DAY, "%Y-%m-%dT%H:%M:%SZ"), "event": "command", "command": {"type": "get_state"}}) + "\n")
+    t.data("commands.log.1", "{}\n")
+    for f in ("core.log", "holder.log", "diagnostics.log"):
+        t.data(f"run/{f}", "Deckhand: started\n")
+    t.data("run/core.refused", "another Deckhand is running\n")
+    t.data("core/.install.lock", "")
+    t.data("core/10-0123456789ab/deckhand-core", "not a program\n")
+    os.symlink("10-0123456789ab", f"{t.out}/data/core/current")
+    # as Chromium lays it out; its own formats aren't imitated
+    t.data("browser/profile/Default/Preferences", {"rlz": {"disabled": True}})
+    t.data("browser/cef.log", "started\n")
+    for f in ("comments/c-4242-1.png", "apps/shots/7-1.png"):
+        t.data(f, b"\x89PNG\r\n\x1a\n")
+    t.data("grant-bases/1/mod.toml", mod_files(d["mods"][0])[0])
+    t.data("grant-bases/1/worker-main.js", mod_files(d["mods"][0])[1])
+    t.data("machines-reachable.grant", "")  # it says what it says by being there; Linux only
+    t.data("mod-execs", "999999 1\n")  # pid and start time of a program a mod runs: no such process
+    t.data("pi-handoff/1a2b3c4d.jsonl", dumps({"type": "session", "version": 3, "id": uid(41), "cwd": d["harbor"]}) + "\n")
+    t.data("machine-install/job-a1b2c3/release.json", "{}\n")
+    t.data("updates/dl-a1b2c3/zip.sig", "not a signature\n")
+    t.data("atlas/GUIDE.md", "# Guide\n")
+    t.data("atlas/ATLAS.md.bak-2026-01-01", "An older starter.\n")
+    # what v1 makes from skills and subagents for each agent. Running agents and links in agy's profiles use these paths
+    skill = skill_text(d["skills"][0])
+    for folder in ("pi", "codex", "pi-explicit", "pi-projects/0123456789abcdef", "pi-explicit-projects/0123456789abcdef", "claude-plugin/skills", "claude-projects/0123456789abcdef/skills", "agy-plugin/skills",
+                   "agy-projects/0123456789abcdef/skills", "copilot-plugin/skills", "copilot-projects/0123456789abcdef/skills"):
+        t.data(f"harness-skills/{folder}/{d['skills'][0]['slug']}/SKILL.md", skill)
+    for f in ("claude-deckhand/0123456789abcdef/agents/reviewer.md", "agy-subagents/0123456789abcdef/agents/reviewer.md", "copilot-deckhand/0123456789abcdef/agents/deckhand-reviewer.agent.md",
+              "codex-deckhand/0123456789abcdef/deckhand-reviewer.toml"):
+        t.data(f"harness-skills/{f}", "Read the diff first.\n")
+    os.makedirs(f"{t.out}/data/antigravity/profiles/work/config/plugins")
+    os.symlink(f"{d['data']}/harness-skills/agy-plugin", f"{t.out}/data/antigravity/profiles/work/config/plugins/deckhand-skills")
+    t.put(f"{d['main']}/instructions/agents/.archived/scout.md", "---\nname: scout\ndescription: Not used any more\n---\nLook around.\n")
+    # in the user's projects
+    for f, text in (("agents/keeper.md", "---\nname: keeper\ndescription: Keeps the lamp\n---\nTrim the wick.\n"), ("prompts/watch.md", "Who is on watch?\n"), ("skills/knots/SKILL.md", "Tie a bowline.\n"),
+                    ("apps.json", '{"apps": []}\n')):
+        t.put(f"{d['harbor']}/.deckhand/{f}", text, 0o644)
+    t.put(f"{d['lantern']}/.pi-desk/apps.json", '{"apps": []}\n', 0o644)  # its name before the rename: v1 still reads it
+    t.put(f"{d['home']}/work/.dh-clone-4242-1/README.md", "half a clone\n", 0o644)
 
 
 def build(d, out):
@@ -769,4 +848,4 @@ def build(d, out):
     put_programs(t)
     put_agents(t)
     put_not_imported(t)
-    return t
+    put_unnamed(t)

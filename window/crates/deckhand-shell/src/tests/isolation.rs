@@ -315,6 +315,21 @@ fn a_mod_has_no_code_editor() {
     assert_eq!(said, ["got undefined", "got undefined", "got function"]);
 }
 
+/// What a panel puts back into a field, such as a draft, goes on at its end.
+#[test]
+fn text_that_is_put_back_goes_on_at_its_end() {
+    for (state, field) in [("InputState", "ui.Input.new(this.t)"), ("TextAreaState", "ui.TextArea.new(this.t).height(60)")] {
+        let init = format!("this.t = ui.{state}.new('', ''); this.n = watch((s) => s.jobs.unread); this.t.set_value('a draft \u{e9}!');");
+        let mut rig = with_pane(&main(&init, &format!("div().size_full().child({field}).child(text(`${{this.n.value}}<${{this.t.value()}}>`))")));
+        assert_eq!(rig.problems(), json!({}), "{state}");
+        rig.key("tab");
+        rig.key("backspace");
+        rig.delta(2, json!({ "jobs": { "unread": 2 } }));
+        let tree = rig.pane("tidy", "main");
+        assert!(tree.contains("<a draft \u{e9}>"), "{state}: {tree}");
+    }
+}
+
 /// The menu of a field is the system's own on some platforms, in no picture of the window. But the press
 /// that opens it moves the cursor first, and one that opens nothing does not.
 #[test]

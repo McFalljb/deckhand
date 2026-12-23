@@ -361,7 +361,12 @@ fn text_area(for_mods: bool) -> StateDescriptor {
             reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
             StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
                 let value = string(arg(args, 0), "the value")?;
-                state.update(cx, |state, cx| state.set_value(value, window, cx));
+                state.update(cx, |state, cx| {
+                    state.set_value(value, window, cx);
+                    // as a field of one line does it: one goes on where the text ends
+                    let end = state.value().len();
+                    state.set_selected_range(end..end, cx);
+                });
                 NOTHING
             }),
         ]

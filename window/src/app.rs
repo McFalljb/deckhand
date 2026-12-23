@@ -375,6 +375,8 @@ pub struct DeckhandApp {
     mod_prompt: Option<ModPrompt>,
     replied: u64,
     system_light: bool,
+    /// it came to the front, and the user has not seen yet what is there
+    arriving: bool,
     /// the Dock's badge, the window's title and its frame's look now
     badge: usize,
     title: String,
@@ -622,6 +624,7 @@ impl DeckhandApp {
                 mod_prompt: None,
                 replied: 0,
                 system_light: is_light(cx),
+                arriving: false,
                 badge: 0,
                 title: String::new(),
                 worn: Appearance::System,
@@ -824,6 +827,7 @@ impl DeckhandApp {
         if prompting {
             self.inspect.update(cx, |inspect, cx| inspect.interrupt(cx));
         }
+        self.see(cx);
         self.update_menus(cx);
     }
 
@@ -1627,13 +1631,15 @@ impl DeckhandApp {
         }
         self.lay_out(&mut facts, cx);
         facts.usage_visible = !facts.hidden && self.shell.read(cx).usage_open();
-        let was_active = self.link.facts().active;
+        let in_front = |f: &WindowFacts| f.active && !f.hidden;
+        let (was, now) = (in_front(&self.link.facts()), in_front(&facts));
         self.link.set_facts(|f| *f = facts);
-        if !was_active && self.link.facts().active {
-            self.see(cx);
-        }
         if let Some(places) = &self.places {
             places.set_window_visible(visible, cx);
+        }
+        if was != now {
+            self.arriving = now;
+            self.see(cx);
         }
         self.follow_focus(window, cx);
     }
@@ -1674,19 +1680,24 @@ impl DeckhandApp {
         surfaces.update(cx, |s, cx| s.window_request(request, cx))
     }
 
-    /// The window came to the front: what is on screen is read, as when the user goes there.
-    fn see(&self, cx: &App) {
-        let Some(places) = &self.places else { return };
+    /// The window came to the front: what is on screen is read, as when the user goes there. What a page or a
+    /// dialog is over, once that is gone.
+    fn see(&mut self, cx: &App) {
+        let (Some(places), Some(surfaces)) = (&self.places, &self.surfaces) else { return };
+        if !self.arriving || surfaces.read(cx).is_covered() {
+            return;
+        }
+        self.arriving = false;
         let views = self.shell.read(cx).views();
         let (Some(tabs), Some(notices)) = (views.get("tabs"), views.get("notifications")) else { return };
         let send = |command| self.link.send(&out::window_command("", &command, true));
         // (an agent's notifications are read where it is: in its session's main tab)
         let session = views.get("sessions").and_then(|s| s.value["current"].as_u64()).unwrap_or(0);
-        if session != 0 && notices.value["unread"].as_u64() > Some(0) && tabs.value["main_tab"].as_u64().is_some_and(|tab| places.shows(tab)) {
+        if session != 0 && notices.value["unread"].as_u64() > Some(0) && tabs.value["main_tab"].as_u64().is_some_and(|tab| places.has(tab)) {
             send(WindowCommand::NotificationsMarkRead { id: 0, session, all: false });
         }
         for tab in tabs.value["items"].as_array().into_iter().flatten().filter(|tab| tab["unseen"] == true) {
-            if let Some(tab_id) = tab["id"].as_u64().filter(|id| places.shows(*id)) {
+            if let Some(tab_id) = tab["id"].as_u64().filter(|id| places.has(*id)) {
                 send(WindowCommand::SetUnread { tab_id, pi_session_id: String::new(), unread: false });
             }
         }
@@ -4394,6 +4405,25 @@ mod link_tests {
         desk.views(views);
         front(&mut desk, false);
         assert_eq!(front(&mut desk, true), [unread(8)]);
+
+        // what is under the Usage, or in a window that is not on screen, is read once the user sees it
+        let usage = |desk: &mut Desk, open: bool| {
+            desk.views(json!({"navigation": {"left_tab": "sessions", "focus_widget": if open { "usage" } else { "" }, "focus_target": ""}}));
+            desk.internal()
+        };
+        usage(&mut desk, true);
+        front(&mut desk, false);
+        assert!(front(&mut desk, true).is_empty());
+        assert_eq!(usage(&mut desk, false), [unread(8)]);
+        assert!(usage(&mut desk, true).is_empty() && usage(&mut desk, false).is_empty(), "once: what the user marks unread stays so");
+        let show = |desk: &mut Desk, visibility: WindowVisibility| {
+            desk.cx.simulate_window_visibility_change(desk.handle, visibility);
+            desk.internal()
+        };
+        front(&mut desk, false);
+        show(&mut desk, WindowVisibility::Hidden);
+        assert!(front(&mut desk, true).is_empty());
+        assert_eq!(show(&mut desk, WindowVisibility::Visible), [unread(8)]);
     }
 
     #[test]

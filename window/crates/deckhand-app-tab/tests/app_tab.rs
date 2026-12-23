@@ -771,13 +771,11 @@ fn inspecting_draws_the_apps_boxes() {
     let before = pictures(&desk);
     desk.click(point(px(320.0), px(80.0)));
     desk.press(key("c", Some("never mind")));
-    desk.cx
-        .update_window(desk.window, |_, window, cx| {
-            for key in ["enter", "escape"] {
-                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-            }
-        })
-        .unwrap();
+    desk.shot();
+    for key in ["enter", "escape"] {
+        // (each is an update of its own, and what runs beside the window gets no turn between them)
+        desk.cx.update_window(desk.window, |_, window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)).unwrap();
+    }
     assert_eq!(commenting(&mut desk), None);
     let until = Instant::now() + Duration::from_millis(500);
     while Instant::now() < until {

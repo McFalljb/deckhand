@@ -3111,6 +3111,9 @@ pub type Links = Rc<RefCell<Arc<BridgeQueue>>>;
 fn start_links<D: CoreDialer + Send + 'static>(links: Links, app: WeakEntity<DeckhandApp>, dialer: impl Fn(DialHow) -> D + 'static, cx: &mut App) {
     let of = app.clone();
     let dials: Dials = Rc::new(move |how, cx| {
+        if of.upgrade().is_none() {
+            return; // the window went meanwhile
+        }
         let queue = BridgeQueue::new();
         links.replace(queue.clone()).close();
         if let Err(err) = spawn_core_bridge(queue.clone(), dialer(how)) {
@@ -4459,6 +4462,17 @@ mod link_tests {
     }
 
     #[test]
+
+        // the window closes on the way there: nothing is started behind it
+        let Dialling { mut cx, handle, view, dialled } = lost;
+        let (dials, app) = (cx.read_entity(&view, |v, _| v.dials.clone().unwrap()), view.downgrade());
+        drop(view);
+        cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert!(app.upgrade().is_none());
+        cx.update(|cx| dials(DialHow::Initial, cx));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(dialled.lock().unwrap().len(), 2);
     fn the_core_before_the_last_update_is_used_by_a_yes() {
         let handover = json!({ "type": "core_handover", "to": "previous" });
         for (choice, want) in [(Choice::Approve, vec![handover]), (Choice::Cancel, vec![])] {

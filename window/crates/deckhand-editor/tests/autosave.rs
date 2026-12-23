@@ -384,18 +384,79 @@ fn the_users_save_waits_for_the_projects_word_but_not_long() {
 }
 
 #[test]
+fn a_refused_one_takes_back_only_what_it_was_for() {
+    let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+    p.types("x");
+    p.desk.settle();
+    p.desk.wait(PAUSE);
+    p.types("y"); // it is out already
+    p.desk.core.refuse_save = Some("the settings are not complete");
+    p.desk.settle();
+    p.desk.core.refuse_save = None;
+    p.after(PAUSE);
+    assert_eq!(p.disk(), "xya\n");
+    // with nothing typed since, it is not asked again
+    p.desk.core.refuse_save = Some("the settings are not complete");
+    p.types("z");
+    p.after(PAUSE);
+    p.desk.core.refuse_save = None;
+    p.after(PAUSE * 5);
+    assert_eq!((p.disk(), p.saves()), ("xya\n", 0));
+}
+
+/// The rules are being read again: the ones before are nothing to save by.
+#[test]
+fn no_save_goes_by_rules_that_may_be_old() {
+    let saved_by = |answers: &dyn Fn(&mut Document, u64, u64, &mut gpui_kit::Context<Document>)| {
+        let mut p = page("a  \n", |s| s.trim_spaces = true);
+        p.types("x");
+        p.desk.settle();
+        let asked = p.desk.cx.update(|cx| p.doc.update(cx, |d, _| (d.ask_rules(), d.ask_rules())));
+        p.press("cmd-s");
+        p.desk.settle();
+        assert_eq!(p.disk(), "a  \n", "not known yet");
+        p.desk.cx.update(|cx| p.doc.update(cx, |d, cx| answers(d, asked.0, asked.1, cx)));
+        p.desk.settle();
+        p.disk().to_owned()
+    };
+    let trim = |on| FileRules { trim_spaces: Some(on), ..Default::default() };
+    assert_eq!(saved_by(&|d, _, last, cx| d.set_rules(last, trim(false), cx)), "xa  \n");
+    assert_eq!(saved_by(&|d, _, last, cx| d.set_rules(last, FileRules::default(), cx)), "xa\n", "the same as before");
+    assert_eq!(saved_by(&|d, first, _, cx| d.set_rules(first, trim(true), cx)), "a  \n", "only the last counts");
+    // none comes: each save waits its time, and goes as it is
+    let mut p = page("a  \n", |s| s.trim_spaces = true);
+    p.desk.cx.update(|cx| p.doc.update(cx, |d, _| d.ask_rules()));
+    for saved in ["xa  \n", "xxa  \n"] {
+        p.types("x");
+        p.press("cmd-s");
+        p.after(RULES_WAIT);
+        assert_eq!(p.disk(), saved);
+    }
+    // and one by itself waits for them
+    let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+    let asked = p.desk.cx.update(|cx| p.doc.update(cx, |d, _| d.ask_rules()));
+    p.types("x");
+    p.after(PAUSE * 2);
+    assert_eq!(p.disk(), "a\n");
+    p.desk.cx.update(|cx| p.doc.update(cx, |d, cx| d.set_rules(asked, FileRules::default(), cx)));
+    p.after(PAUSE);
+    assert_eq!(p.disk(), "xa\n");
+}
+
+#[test]
 fn a_late_answer_takes_no_newer_ones_place() {
     let mut p = page("a\n", |_| {});
     let of = |size| FileRules { tab_size: Some(size), ..Default::default() };
     let now = p.desk.cx.update(|cx| {
         p.doc.update(cx, |d, cx| {
-            let (first, second) = (d.ask_rules(), d.ask_rules());
-            d.set_rules(second, of(2), cx);
-            d.set_rules(first, of(8), cx);
-            d.rules().unwrap().tab_size
+            let (first, second, third) = (d.ask_rules(), d.ask_rules(), d.ask_rules());
+            [(first, 8), (third, 2), (second, 6)].map(|(asked, size)| {
+                d.set_rules(asked, of(size), cx);
+                d.rules().unwrap().tab_size
+            })
         })
     });
-    assert_eq!(now, Some(2));
+    assert_eq!(now, [None, Some(2), Some(2)], "only the one asked for last");
 }
 
 #[test]

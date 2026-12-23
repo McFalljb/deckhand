@@ -95,8 +95,8 @@ struct Autosaving {
     due: bool,
     /// It is due when this is over.
     wait: Option<Task<()>>,
-    /// The number of the last one asked for.
-    op: Option<u64>,
+    /// The number of the last one asked for, and the `changes` that it was for.
+    last: Option<(u64, u64)>,
 }
 
 impl EventEmitter<SyncEvent> for Document {}
@@ -179,16 +179,20 @@ impl Document {
         self.rules.as_ref()
     }
 
+    /// They, unless they are being read again: what goes by then is not known.
+    fn known_rules(&self) -> Option<FileRules> {
+        self.rules.filter(|_| self.rules_asked.0 == self.rules_asked.1)
+    }
+
     /// The number to give [`Self::set_rules`] with what is read of them from now on.
     pub fn ask_rules(&mut self) -> u64 {
         self.rules_asked.0 += 1;
         self.rules_asked.0
     }
 
-    /// What goes for the file, as it was read when it was asked for the `asked`th time. A late answer never
-    /// takes the place of a newer one.
+    /// What goes for the file, as it was read when it was asked for the `asked`th time: only the last counts.
     pub fn set_rules(&mut self, asked: u64, mut rules: FileRules, cx: &mut Context<Self>) {
-        if asked <= self.rules_asked.1 {
+        if asked != self.rules_asked.0 {
             return;
         }
         self.rules_asked.1 = asked;
@@ -200,10 +204,10 @@ impl Document {
                     d.tell_saves(cx);
                 });
             }
-            self.tell_saves(cx);
-            self.follow_autosave(cx);
             cx.notify();
         }
+        self.tell_saves(cx);
+        self.follow_autosave(cx);
     }
 
     /// Those of another of its names: what holds the window back by one of them does.
@@ -215,7 +219,7 @@ impl Document {
 
     /// What the user's save does to the text first; None: that is not known yet.
     fn tidy(&self, cx: &App) -> Option<Tidy> {
-        let rules = self.rules?;
+        let rules = self.known_rules()?;
         let (settings, sync) = (EditorSettings::of(cx), self.sync());
         if rules.secret || sync.secret() == Some(true) {
             return Some(Tidy::default());
@@ -236,7 +240,10 @@ impl Document {
             let wait = cx.background_executor().timer(RULES_WAIT);
             self.rules_wait = Some(cx.spawn(async move |this, cx| {
                 wait.await;
-                let _ = this.update(cx, |this, cx| this.act(cx, |s| s.tidy_saves(Tidy::default())));
+                let _ = this.update(cx, |this, cx| {
+                    this.rules_wait = None; // (a later save waits anew)
+                    this.act(cx, |s| s.tidy_saves(Tidy::default()));
+                });
             }));
         }
     }
@@ -302,7 +309,7 @@ impl Document {
     /// is sent, and so does one that has to go again.
     fn may_autosave(&self, cx: &App) -> bool {
         let sync = self.sync();
-        let allowed = sync.secret() == Some(false) && self.rules.is_some_and(|rules| !(rules.secret || rules.by_hand));
+        let allowed = sync.secret() == Some(false) && self.known_rules().is_some_and(|rules| !(rules.secret || rules.by_hand));
         let waits = self.deciding || self.recoverable.is_some() || self.composing(cx);
         self.autosave.owed && EditorSettings::of(cx).autosave != Autosave::Off && allowed && !waits && sync.may_autosave()
     }
@@ -312,7 +319,9 @@ impl Document {
         self.autosave.wait = None;
         self.autosave.due = self.may_autosave(cx);
         if self.autosave.due && self.sync().idle() {
-            self.autosave.op = self.sync.borrow_mut().autosave();
+            let mut sync = self.sync.borrow_mut();
+            self.autosave.last = sync.autosave().map(|op| (op, sync.changes()));
+            drop(sync);
             self.pump(cx);
         } else if !self.autosave.due && self.composing(cx) {
             self.autosave_later(cx); // (nobody says when that is over)
@@ -396,8 +405,10 @@ impl Document {
             })
         });
         for event in sync.take_events() {
-            if matches!(&event, SyncEvent::OpOver { op, end: OpEnd::Failed(_) } if self.autosave.op == Some(*op)) {
-                self.autosave.owed = false; // (until the text is another)
+            if let (SyncEvent::OpOver { op, end: OpEnd::Failed(_) }, Some((last, changes))) = (&event, self.autosave.last)
+                && *op == last
+            {
+                self.autosave.owed &= sync.changes() != changes; // (until the text is another)
             }
             cx.emit(event);
         }

@@ -136,6 +136,8 @@ pub struct Core {
     pub patches: Vec<DocPatch>,
     pub edits: usize,
     pub refusals: usize,
+    /// It saves nothing, and says this.
+    pub refuse_save: Option<&'static str>,
 }
 
 fn fail(why: &str) -> CommandResult {
@@ -169,6 +171,7 @@ impl Core {
             patches: Vec::new(),
             edits: 0,
             refusals: 0,
+            refuse_save: None,
         }
     }
 
@@ -368,6 +371,9 @@ impl Core {
             DocUndo { .. } => rev(self.undo(WINDOW, false)),
             DocRedo { .. } => rev(self.undo(WINDOW, true)),
             DocSave { rev, overwrite_disk, .. } => {
+                if let Some(why) = self.refuse_save {
+                    return fail(why);
+                }
                 if *rev != self.rev {
                     return fail(&format!("rev {rev} is not the document's ({})", self.rev));
                 }

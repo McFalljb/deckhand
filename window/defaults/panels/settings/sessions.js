@@ -102,7 +102,7 @@ export const sessions = (v) => [
   group(
     "Set up and repair",
     "",
-    row("setup", "Setup checklist", "Coding agents, main folder, chats.", button("setup-open", "Set up…", (cx) => v.do(cx, { type: "setup_sheet", open: true }, () => v.leave()))),
+    row("setup", "Set up Deckhand", "Coding agents, main folder, chats.", button("setup-open", "Set up…", (cx) => v.do(cx, { type: "setup_sheet", open: true }, () => v.leave()))),
     wide(
       note("When something looks out of date. A busy tab is left alone until it is idle."),
       line(

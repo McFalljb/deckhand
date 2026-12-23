@@ -1746,6 +1746,9 @@ impl DeckhandApp {
     /// none, and there is nothing to confirm.
     fn link_lost(&mut self, cx: &mut Context<Self>) {
         self.set_transport(None);
+        if std::mem::take(&mut self.badge) != 0 {
+            self.machine.badge(0);
+        }
         self.approved = 0; // (another core counts from the start)
         self.draft_counts(cx);
         // an answer about a mod that the core may never have read is asked for again
@@ -2111,7 +2114,9 @@ fn is_light(cx: &App) -> bool {
 /// src/core/sidebar.odin): what a machine showed last that is not connected does not wait now. None while
 /// the user wants no badge.
 fn needing_you(sessions: &Value, workspaces: &Value, settings: &Value) -> usize {
-    let rows = |of: &Value| of.as_array().cloned().unwrap_or_default();
+    fn rows(of: &Value) -> &[Value] {
+        of.as_array().map_or(&[], Vec::as_slice)
+    }
     if rows(&settings["items"]).iter().any(|one| one["id"] == "bell_dock" && one["value"] == false) {
         return 0;
     }
@@ -4478,6 +4483,12 @@ mod link_tests {
         desk.views(json!({ "settings": on(true) }));
         desk.views(json!({ "sessions": {"current": 1, "open": []} }));
         assert_eq!(badges(&mut desk), ["badge 4", "badge 0"]);
+        // without its core the window does not know of any
+        desk.views(json!({ "sessions": sessions }));
+        for told in [vec!["badge 4", "badge 0"], vec![]] {
+            desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            assert_eq!(badges(&mut desk), told);
+        }
     }
 
     #[test]

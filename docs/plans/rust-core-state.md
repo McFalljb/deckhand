@@ -19,6 +19,8 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Baseline
 - **v1 is the tag `v0.32.0`** (`f01ccf0c2`), the first stable release with the GPUI window. The v1 source is a detached worktree of it.
+- **The last v1 that users have is `v0.32.1`** (`15a044e68`, already in this branch). It ships a newer Chromium and no other change in its sources, so the
+  baseline and the test updater stay at `v0.32.0`; its published files are kept too. W6-C's test from the last v1 release uses 0.32.1.
 - Kept outside the repository, because nothing can make them after W6-D: the v1 programs with test hooks (`-o:none` for the parity
   runner and `-o:speed` for speed comparisons), the last-v1 updater for tests, and the published release files, all with SHA-256.
 - `close_session_confirms_and_forgets` failed by chance in the release's CI. Cause: v1 takes a shell that is still starting for a busy one. The

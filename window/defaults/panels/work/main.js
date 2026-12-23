@@ -307,14 +307,15 @@ export default class Work extends View {
   /**
    * Files that were dropped on a pane, of the Explorer or of the Finder, by what it shows (`pane_drop_action`,
    * src/core/files_drops.odin): a terminal gets their quoted paths, an agent has them typed in its prompt and
-   * never sent, and any other has them opened in it.
+   * never sent, and any other has them opened in it. The Finder's are typed whole: an agent takes an image by
+   * its path.
    */
-  async droppedFiles(session, pane, paths) {
+  async droppedFiles(session, pane, paths, finder) {
     const tab = pane?.tabs.find((one) => one.id === pane.active);
     if (tab && surfaceKindOf(tab) === "terminal") {
       if (tab.status === "exited") return toast("Its program is not running", "warning");
       const agent = isAgent(tab);
-      const text = pathsToType(paths, { agent, cwd: session.cwd });
+      const text = pathsToType(paths, { agent, cwd: finder ? "" : session.cwd });
       if (!text) return toast("A name has a character that cannot be typed", "warning");
       return void (await send({ type: "send_text", tab_id: tab.id, text, ...(agent && { generated: true }) }));
     }
@@ -326,8 +327,8 @@ export default class Work extends View {
   takesFiles(session, pane, split, content) {
     if (session.machine) return content;
     return DropArea.new(`drop-${pane?.id ?? "none"}`)
-      .on_drop((paths) => {
-        if (!droppedOf(paths)) void this.droppedFiles(session, pane, paths);
+      .on_drop((paths, finder) => {
+        if (!droppedOf(paths)) void this.droppedFiles(session, pane, paths, finder);
         else if (split) this.dropped(paths, (one) => one.pane !== pane.id && { type: "move_tab", tab_id: one.id, pane: pane.id });
       })
       .child(content);

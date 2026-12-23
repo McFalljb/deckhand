@@ -747,6 +747,10 @@ describe("what can be done with a tab", () => {
     expect(await drop(1)).toEqual([{ type: "send_text", tab_id: 70, text: "'/work/a b.rs' '/work/c.rs' " }]);
     putTab(70, { kind: "claude" });
     expect(await drop(1)).toEqual([{ type: "send_text", tab_id: 70, text: "'/work/a b.rs' '/work/c.rs' ", generated: true }]);
+    // the Finder's (`copy` is true): whole, also in the agent's folder, as Claude and pi take an image by its path
+    const own = `${SESSION.cwd}/shot.png`;
+    const dropped = async (outside: boolean) => (last(named("DropArea", "drop-1")[0], "on_drop")([own], outside, cx), await settle(), took()[0].text);
+    expect([await dropped(true), await dropped(false)]).toEqual([`'${own}' `, "shot.png "]);
     putTab(70, { status: "exited" });
     expect(await drop(1)).toEqual([]);
     putTab(72, { kind: "editor", title: "x.rs" });

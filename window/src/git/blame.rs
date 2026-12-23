@@ -21,7 +21,7 @@ pub fn blame(path: &Path, text: &str, stop: &dyn Fn() -> bool) -> Option<Blame> 
     }
     let (folder, name) = place(path)?;
     // (git would run the filter on the text)
-    if is_secret_name(Path::new(&name)) || filter(&folder, &name).is_some() {
+    if is_secret_name(Path::new(&name)) || !matches!(filter(&folder, &name), Ok(None)) {
         return None;
     }
     let mut at = OsString::from("./");

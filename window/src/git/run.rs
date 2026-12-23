@@ -2,7 +2,7 @@
 //! prints is capped; it ends at a timeout, or when nobody waits for it any more, with all it started.
 //!
 //! There are two ways. A look ([`Git::looks`]) runs as the core's do (`GIT_FLAGS`, src/core/changes_run.odin):
-//! without optional locks, the repository's hooks or its file-system monitor, and it fetches nothing. What the
+//! with names that are no patterns, without optional locks, the repository's hooks or its file-system monitor, and it fetches nothing. What the
 //! user asks for ([`Git::acts`]) is their own command, so it runs as the core runs their commit: with their
 //! hooks. It never asks for anything: git's own helpers and the ssh agent have the keys, or it fails.
 
@@ -100,7 +100,7 @@ impl<'a> Git<'a> {
 
     /// Reads, or writes the index alone.
     pub fn looks(folder: &Path) -> Self {
-        let mut this = Self::new(folder, &["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"]);
+        let mut this = Self::new(folder, &["--no-optional-locks", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"]);
         // (a clone that has not everything fetches what is asked of it: only the user reaches the network)
         this.git.env("GIT_NO_LAZY_FETCH", "1");
         this

@@ -2745,7 +2745,7 @@ declare module "deckhand-ui" {
    */
   export type DropAreaElement = Omit<NativeElement, "on_drop" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
-     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: ⌥ was held.
+     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
      */
     on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): DropAreaElement;
     /**
@@ -2814,7 +2814,7 @@ declare module "deckhand-ui" {
      */
     on_menu(handler: (x: number, y: number, cx: Context) => void): TreeListElement;
     /**
-     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: ⌥ was held.
+     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
      */
     on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): TreeListElement;
     /**
@@ -2919,7 +2919,7 @@ declare module "deckhand-ui" {
      */
     on_menu(handler: (x: number, y: number, cx: Context) => void): TreeRowElement;
     /**
-     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: ⌥ was held.
+     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
      */
     on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): TreeRowElement;
     /**

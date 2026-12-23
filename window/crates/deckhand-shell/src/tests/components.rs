@@ -252,7 +252,7 @@ fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
     let position = point(px(300.), px(row(6.)));
     let finder = [FileDropEvent::Entered { position, paths: ExternalPaths(["/d/pic.png".into()].into_iter().collect()) }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }];
     rig.events(finder.map(PlatformInput::FileDrop));
-    said(&mut rig, "/d/pic.png on 6 false");
+    said(&mut rig, "/d/pic.png on 6 true");
     // what is under a place to drop on is pressed as ever
     rig.press(30., 770.);
     said(&mut rig, "pressed");

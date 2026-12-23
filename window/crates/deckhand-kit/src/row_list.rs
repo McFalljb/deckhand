@@ -139,7 +139,7 @@ impl RowList {
     }
 
     /// Selects the row after the selected one, or before it, around the ends; headings only with
-    /// `headings`. Which it is now.
+    /// `headings`. Which it is now; None: there is no such row, or all are folded away.
     pub fn step(&mut self, forward: bool, headings: bool, cx: &mut Context<Self>) -> Option<SharedString> {
         let count = self.shown.len();
         let mut at = self.place();
@@ -157,11 +157,12 @@ impl RowList {
             at = Some(next);
             let row = &self.rows[self.shown[next]];
             if headings || !row.heading {
-                self.select(Some(row.id.clone()), cx);
-                break;
+                let id = row.id.clone();
+                self.select(Some(id.clone()), cx);
+                return Some(id);
             }
         }
-        self.selected.clone()
+        None
     }
 
     /// Folds a heading's rows away, or shows them again.

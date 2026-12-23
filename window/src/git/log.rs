@@ -57,7 +57,7 @@ pub fn log(folder: &Path, asked: &Asked, stop: &dyn Fn() -> bool) -> Result<(Vec
         let (skip, most) = (format!("--skip={skip}"), format!("--max-count={most}"));
         // (a file's names are told apart by what git says of each commit, and its path is no pattern)
         let format = if asked.path.is_some() && !text.is_empty() { WITH_BODY } else { FORMAT };
-        let mut args = vec!["--literal-pathspecs", "log", "-z", "--no-color", "--no-ext-diff", "--no-textconv", "--decorate=short", format, &skip, &most];
+        let mut args = vec!["log", "-z", "--no-color", "--no-ext-diff", "--no-textconv", "--decorate=short", format, &skip, &most];
         args.extend(filter);
         if asked.path.is_some() {
             args.extend(["--follow", "--name-status"]);
@@ -178,7 +178,7 @@ fn before(root: &Path, hash: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&said).trim().to_owned())
 }
 
-const DIFF: [&str; 7] = ["--literal-pathspecs", "diff-tree", "-r", "-M", "--no-color", "--no-ext-diff", "--no-textconv"];
+const DIFF: [&str; 6] = ["diff-tree", "-r", "-M", "--no-color", "--no-ext-diff", "--no-textconv"];
 
 pub fn commit(folder: &Path, hash: &str) -> Result<Whole, String> {
     let root = top(folder)?;

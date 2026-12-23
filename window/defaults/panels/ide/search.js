@@ -150,7 +150,12 @@ export class Search {
   step(by) {
     if (this.hits.size === 0 || this.stale) return setUi({ ide_open: true, ide_tab: "search", ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 });
     if (this.folded) this.fold(false);
-    this.open(this.list.step(by), false);
+    let next = this.list.step(by);
+    if (!next) {
+      this.fold(false); // each file's were folded by themselves
+      next = this.list.step(by);
+    }
+    this.open(next, false);
   }
 
   fold(folded) {

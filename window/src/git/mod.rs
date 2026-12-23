@@ -15,9 +15,11 @@ pub mod run;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use deckhand_find::is_secret_name;
 use run::{Failed, Git};
+
+use crate::look::guard;
 
 /// More of a file than this is not compared.
 const TEXT_MAX: usize = 16 << 20;
@@ -42,17 +44,18 @@ impl Head {
 /// The file at `path` as HEAD of its checkout has it.
 pub fn head(path: &Path) -> Head {
     // by its name first: nothing of such a file is read
-    if is_secret_name(path) || path.canonicalize().is_ok_and(|real| is_secret_name(&real)) {
-        return Head::none("This file may hold credentials: what is in it is not compared");
+    const SECRET: &str = "This file may hold credentials: what is in it is not compared";
+    let guard = guard();
+    if guard.withholds(path) {
+        return Head::none(SECRET);
     }
     let Some((folder, name)) = place(path) else { return Head::none("The file's folder is gone") };
     let git = |args: &[&OsStr], cap| run(&folder, args, cap);
-    let inside = git(&["rev-parse".as_ref(), "--show-toplevel".as_ref()], 1 << 16);
-    match inside {
-        Ok(_) => {}
+    let top = match git(&["rev-parse".as_ref(), "--show-toplevel".as_ref()], 1 << 16) {
+        Ok(top) => PathBuf::from(String::from_utf8_lossy(&top).trim_end_matches('\n')),
         Err(Failed::Exit(why)) if why.contains("not a git repository") || why.contains("must be run in a work tree") => return Head::none("This file is not in a Git repository"),
         Err(why) => return Head::none(why.to_string()),
-    }
+    };
     let blob = |at: &str| {
         let mut object = std::ffi::OsString::from(at);
         object.push(&name);
@@ -61,6 +64,8 @@ pub fn head(path: &Path) -> Head {
     let (bytes, from) = match blob("HEAD:./") {
         Ok(bytes) => (bytes, None),
         Err(Failed::Exit(_)) => match renamed_from(&folder, &name) {
+            // (what it holds came from there)
+            Some(old) if guard.withholds(&top.join(&old)) => return Head::none(SECRET),
             Some(old) => match git(&["cat-file".as_ref(), "blob".as_ref(), format!("HEAD:{old}").as_ref()], TEXT_MAX) {
                 Ok(bytes) => (bytes, Some(old)),
                 Err(why) => return Head::none(why.to_string()),
@@ -72,8 +77,10 @@ pub fn head(path: &Path) -> Head {
     if bytes.starts_with(b"version https://git-lfs.github.com/spec/") {
         return Head::none("Git LFS keeps this file: HEAD has only a pointer to it");
     }
-    if let Some(filter) = filter(&folder, &name) {
-        return Head::none(format!("The Git filter “{filter}” changes this file as it is committed: HEAD does not have its text"));
+    match filter(&folder, &name) {
+        Ok(None) => {}
+        Ok(Some(filter)) => return Head::none(format!("The Git {filter} changes this file as it is committed: HEAD does not have its text")),
+        Err(why) => return Head::none(format!("Whether a Git filter changes this file cannot be told. {why}")),
     }
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => Head::Text { text, from },
@@ -103,24 +110,55 @@ pub fn moves_head(dir: &Path, at: &Path) -> bool {
     matches!(&*name, "" | "HEAD" | "index" | "packed-refs") || name.starts_with("refs/heads")
 }
 
-/// Makes `now` the file's text in the index, if it is `was` there still.
-pub fn set_index(path: &Path, was: &str, now: &str) -> Result<(), String> {
+/// Has `make` make the file's new text in the index of the one that is there. `head`: its text in HEAD as
+/// the caller knows it. Nothing is changed when that is another by now, when a filter stands between the
+/// file and git, or when the index changes meanwhile: git compares and writes under its own lock.
+pub fn stage(path: &Path, head: &str, make: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+    // one after the other: each is made of what the one before left
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let said = |why: Failed| why.to_string();
+    match self::head(path) {
+        Head::Text { text, .. } if text == head => {}
+        Head::None(why) => return Err(why),
+        _ => return Err("The last commit is another now: look at the change again".into()),
+    }
     let (folder, name) = place(path).ok_or("The file's folder is gone")?;
-    let entries = run(&folder, &["ls-files".as_ref(), "-s".as_ref(), "-z".as_ref(), "--full-name".as_ref(), "--".as_ref(), &name], 1 << 16).map_err(|why| why.to_string())?;
+    let top = text(run(&folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()], 1 << 16).map_err(said)?).unwrap_or_default();
+    let top = Path::new(top.trim_end_matches('\n'));
+    let entries = run(&folder, &["ls-files".as_ref(), "-s".as_ref(), "-z".as_ref(), "--full-name".as_ref(), "--".as_ref(), &name], 1 << 16).map_err(said)?;
     let entries = text(entries).ok_or("Git cannot be told this file's name")?;
     // <mode> <object> <stage>\t<path from the top>\0, one for each side of a conflict
     let Some((entry, file)) = entries.strip_suffix('\0').filter(|all| !all.contains('\0')).and_then(|one| one.split_once('\t')) else {
         return Err("The file is not in Git's index, or is in a conflict".into());
     };
-    if index(path).as_deref() != Some(was) {
-        return Err("What is staged of the file changed meanwhile: try again".into());
+    let (is, own) = (top.join(file), folder.join(&name));
+    let was = match entry.split(' ').collect::<Vec<_>>()[..] {
+        [mode, was, "0"] if mode.starts_with("100") && (is == own || is.canonicalize().is_ok_and(|is| is == own)) => was,
+        _ => return Err("Git's index has something else in this file's place: use Changes for it".into()),
+    };
+    let now = run(&folder, &["cat-file".as_ref(), "blob".as_ref(), was.as_ref()], TEXT_MAX).map_err(said)?;
+    let now = text(now).ok_or("Git's index has a binary file here: there are no lines to stage")?;
+    let new = make(&now)?;
+    if new == now {
+        return Ok(());
     }
-    let mode = entry.split(' ').next().unwrap_or("100644");
-    // (`was` is as it is in the index, and `now` was made of it: no filter has a part in it)
-    let object = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), now, 1 << 16).map_err(|why| why.to_string())?;
-    let entry = format!("{mode},{},{file}", String::from_utf8_lossy(&object).trim());
-    let top = text(run(&folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()], 1 << 16).map_err(|why| why.to_string())?).unwrap_or_default();
-    run(Path::new(top.trim_end_matches('\n')), &["update-index".as_ref(), "--cacheinfo".as_ref(), entry.as_ref()], 1 << 16).map(drop).map_err(|why| why.to_string())
+    // (made of what the index has: no filter has a part in it)
+    let new = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), &new, 1 << 16).map_err(said)?;
+    // A patch between two objects git has, by their full names, needs none of their lines: git looks that
+    // the entry is `was` still, and writes, holding the index's lock. The mode stays.
+    let name = quoted(file);
+    let patch = format!("diff --git \"a/{name}\" \"b/{name}\"\nindex {was}..{}\nBinary files differ\n", String::from_utf8_lossy(&new).trim());
+    give(top, &["apply", "--cached"].map(OsStr::new), &patch, 1 << 16).map(drop).map_err(|why| match why {
+        Failed::Exit(said) if said.contains("does not match") => "What is staged of the file changed meanwhile: try again".into(),
+        Failed::Exit(said) if said.contains("index.lock") => "Another Git command is at work in this checkout: try again".into(),
+        why => why.to_string(),
+    })
+}
+
+/// A path as git writes one between quotes in a patch.
+fn quoted(path: &str) -> String {
+    path.bytes().map(|b| if matches!(b, b' '..=b'~') && !matches!(b, b'"' | b'\\') { char::from(b).to_string() } else { format!("\\{b:03o}") }).collect()
 }
 
 /// Which hunks of a changed file: those that are staged, or those that are not.
@@ -136,7 +174,7 @@ pub enum Half {
 pub fn hunk_now(root: &Path, path: &str, half: Half, start: usize, body: &str) -> Result<String, String> {
     let old = if half == Half::Staged { renamed_from(root, path.as_ref()) } else { None };
     // as `changes_diff_read` has it (src/core/changes.odin), which finds the hunk by this header
-    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
     args.extend((half == Half::Staged).then_some("--cached"));
     args.extend(["--", path]);
     args.extend(old.as_deref());
@@ -188,12 +226,28 @@ fn renamed_from(folder: &Path, name: &OsStr) -> Option<String> {
     None
 }
 
-/// The filter that stands between the file and what is committed of it, if git has one to run.
-fn filter(folder: &Path, name: &OsStr) -> Option<String> {
-    let said = text(run(folder, &["check-attr".as_ref(), "-z".as_ref(), "filter".as_ref(), "--".as_ref(), name], 1 << 16).ok()?)?;
-    let filter = said.split('\0').nth(2).filter(|f| !matches!(*f, "" | "unspecified" | "unset" | "set"))?;
-    let runs = |what: &str| run(folder, &["config".as_ref(), "--get".as_ref(), format!("filter.{filter}.{what}").as_ref()], 1 << 16).is_ok();
-    (runs("clean") || runs("process")).then(|| filter.to_owned())
+/// What stands between the file and what is committed of it, if git has something to do there.
+fn filter(folder: &Path, name: &OsStr) -> Result<Option<String>, Failed> {
+    let said = run(folder, &["check-attr", "-z", "filter", "ident", "working-tree-encoding", "--"].iter().map(OsStr::new).chain([name]).collect::<Vec<_>>(), 1 << 16)?;
+    let said = String::from_utf8_lossy(&said);
+    // <path>\0<attribute>\0<value>\0 of each
+    for one in said.split_terminator('\0').collect::<Vec<_>>().chunks(3) {
+        match one[1..] {
+            [_, "" | "unspecified" | "unset"] | ["filter" | "working-tree-encoding", "set"] => {}
+            ["filter", name] => {
+                for what in ["clean", "process"] {
+                    match run(folder, &["config".as_ref(), "--get".as_ref(), format!("filter.{name}.{what}").as_ref()], 1 << 16) {
+                        Ok(_) => return Ok(Some(format!("filter “{name}”"))),
+                        Err(Failed::Exit(said)) if said.is_empty() => {} // it has none
+                        Err(why) => return Err(why),
+                    }
+                }
+            }
+            [what, _] => return Ok(Some(format!("attribute “{what}”"))),
+            _ => return Err(Failed::Exit("it did not say what the file's attributes are".into())),
+        }
+    }
+    Ok(None)
 }
 
 fn text(bytes: Vec<u8>) -> Option<String> {
@@ -242,6 +296,14 @@ pub mod tests {
             let out = run::command().arg("-C").arg(self.0.path()).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
+        }
+
+        /// Has the index have `text` for a file, as something else would.
+        pub fn stage(&self, name: &str, text: &str) {
+            let made = self.write(".git/made", text);
+            let object = self.git(&["hash-object", "-w", "--no-filters", made.to_str().unwrap()]);
+            let mode = self.git(&["ls-files", "-s", "--", name]);
+            self.git(&["update-index", "--cacheinfo", mode.split(' ').next().unwrap(), object.trim(), name]);
         }
 
         pub fn commit(&self) {
@@ -308,16 +370,78 @@ pub mod tests {
         repo.commit();
         std::fs::write(&file, "ONE\r\nTWO\n").unwrap();
         assert_eq!(index(&file).as_deref(), Some("one\r\ntwo\n"));
-        set_index(&file, "one\r\ntwo\n", "one\r\nTWO\n").unwrap();
+        stage(&file, "one\r\ntwo\n", |is| Ok(is.replace("two", "TWO"))).unwrap();
         assert_eq!((index(&file).as_deref(), head(&file)), (Some("one\r\nTWO\n"), has("one\r\ntwo\n")));
         assert_eq!(repo.git(&["diff", "--cached", "--numstat"]), "1\t1\tsrc/a b.sh\n", "its mode is as it was");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\r\nTWO\n");
-        // somebody staged more of it since
-        repo.git(&["add", "-A"]);
-        assert!(set_index(&file, "one\r\nTWO\n", "x").unwrap_err().contains("try again"));
+        // somebody stages more of it at that very moment
+        let meanwhile = |is: &str| {
+            repo.git(&["add", "-A"]);
+            Ok(is.replace("one", "x"))
+        };
+        assert!(stage(&file, "one\r\ntwo\n", meanwhile).unwrap_err().contains("try again"));
         assert_eq!(index(&file).as_deref(), Some("ONE\r\nTWO\n"));
-        assert!(set_index(&repo.write("new", ""), "", "x").is_err());
+        // or is at work
+        let lock = repo.write(".git/index.lock", "");
+        assert!(stage(&file, "one\r\ntwo\n", |_| Ok("x".into())).unwrap_err().contains("at work"));
+        std::fs::remove_file(lock).unwrap();
+        // HEAD moved since the change was seen
+        assert!(stage(&file, "one\n", |_| panic!("it is not looked at")).unwrap_err().contains("last commit"));
+        assert_eq!(index(&file).as_deref(), Some("ONE\r\nTWO\n"));
+        assert!(stage(&repo.write("new", ""), "", |_| Ok("x".into())).is_err());
         assert_eq!(index(&repo.path("new")), None);
+    }
+
+    #[test]
+    fn a_file_is_staged_under_its_own_name_whatever_that_is() {
+        let repo = Repo::new();
+        let names = ["target", ":(literal)target", "-x", "*", "wé\"ird\\ \t.txt", "sub/target"];
+        for name in names {
+            repo.write(name, "a\n");
+        }
+        repo.commit();
+        for (n, name) in names.iter().enumerate() {
+            stage(&repo.path(name), "a\n", |_| Ok(format!("{n}\n"))).unwrap();
+            for (m, name) in names.iter().enumerate() {
+                assert_eq!(index(&repo.path(name)).unwrap(), if m <= n { format!("{m}\n") } else { "a\n".into() }, "{name}");
+            }
+        }
+        // a file where git has a folder
+        repo.write("folder/only", "a\n");
+        repo.commit();
+        std::fs::remove_dir_all(repo.path("folder")).unwrap();
+        assert!(stage(&repo.write("folder", "a\n"), "a\n", |_| Ok("x".into())).is_err());
+        assert_eq!(repo.git(&["status", "--porcelain", "folder/only"]), " D folder/only\n");
+    }
+
+    // The whole way, with texts of a few lines that are often alike: what comes into the index is what was
+    // there with the change that was pressed, else it stays; several at once each get their turn.
+    #[test]
+    fn changes_pressed_at_once_all_go_into_the_index_and_nothing_goes_out() {
+        use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
+        let repo = Repo::new();
+        let lines = |change: &[(usize, &str)]| (1..=40).map(|n| change.iter().find(|c| c.0 == n).map_or(format!("line {n}\n"), |c| format!("{}\n", c.1))).collect::<String>();
+        let (was, own) = (lines(&[]), (20, "staged, and put back in the file"));
+        let file = repo.write("a.txt", &was);
+        repo.write("b.txt", "b\n");
+        repo.commit();
+        repo.stage("a.txt", &lines(&[own]));
+        repo.stage("b.txt", "B\n");
+        let changes: Vec<_> = (0..8).map(|n| (n * 5 + 2, ["one", "two", "same", "same", "three", "four", "same", "five"][n])).collect();
+        let text = lines(&changes);
+        // (as the editor saw it before the first press)
+        let base = GitBase { head: was.clone(), index: index(&file) };
+        let marks = git_marks(&base, &text);
+        assert_eq!(marks.len(), 8);
+        std::thread::scope(|all| {
+            for mark in &marks {
+                all.spawn(|| stage(&file, &was, |index| staged(&GitBase { index: Some(index.into()), ..base.clone() }, &text, mark).map_err(Into::into)).unwrap());
+            }
+        });
+        let mut all = changes.clone();
+        all.push(own);
+        assert_eq!(index(&file).unwrap(), lines(&all));
+        assert_eq!(index(&repo.path("b.txt")).as_deref(), Some("B\n"));
     }
 
     #[test]
@@ -338,7 +462,7 @@ pub mod tests {
         let was = find(Half::Unstaged, 28, &last).unwrap();
         assert!(was.starts_with("@@ -27,7 +28,7 @@"), "{was}");
         // the one above it is staged: it has another header, and is the same change
-        set_index(&file, &lines(&[]), &lines(&[top])).unwrap();
+        repo.stage("src/a b.txt", &lines(&[top]));
         assert!(find(Half::Unstaged, 28, &last).unwrap().starts_with("@@ -28,7 +28,7 @@"));
         assert!(find(Half::Staged, 1, &body(1, 3, "+3\n+and more\n")).unwrap().starts_with("@@ -1,6 +1,7 @@"));
         // it is written over: as many lines, at the same place
@@ -385,5 +509,41 @@ pub mod tests {
         repo.git(&["config", "filter.shout.smudge", &format!("touch '{}'; cat", ran.display())]);
         assert!(why(head(&file)).contains("“shout”"));
         assert!(!ran.exists());
+    }
+
+    // It may have come, or be set up, while the editor is open.
+    #[test]
+    fn nothing_is_staged_past_a_filter() {
+        let repo = Repo::new();
+        let file = repo.write("a.txt", "text\n");
+        repo.commit();
+        let tries = || stage(&file, "text\n", |is| Ok(format!("{is}x\n")));
+        repo.write(".gitattributes", "*.txt filter=shout\n");
+        repo.git(&["config", "filter.shout.clean", "cat"]);
+        assert!(tries().unwrap_err().contains("“shout”"));
+        repo.write(".gitattributes", "*.txt ident\n");
+        assert!(tries().unwrap_err().contains("“ident”"));
+        // git cannot say: its settings are broken
+        repo.write(".gitattributes", "*.txt filter=other\n");
+        let config = std::fs::read_to_string(repo.path(".git/config")).unwrap();
+        repo.write(".git/config", format!("{config}[filter \"other\n"));
+        assert!(tries().is_err());
+        repo.write(".git/config", config);
+        assert_eq!(index(&file).as_deref(), Some("text\n"));
+        tries().unwrap();
+        assert_eq!(index(&file).as_deref(), Some("text\nx\n"));
+    }
+
+    #[test]
+    fn a_file_that_was_a_credential_file_is_one_still() {
+        let repo = Repo::new();
+        repo.write("deep/.env", "A=1\nB=2\nC=3\nD=4\n");
+        repo.commit();
+        repo.git(&["mv", "deep/.env", "plain.txt"]);
+        assert!(why(head(&repo.path("plain.txt"))).contains("credentials"));
+        repo.write("plain.txt", "A=1\nB=2\nC=3\n");
+        repo.git(&["add", "-A"]);
+        assert!(why(head(&repo.path("plain.txt"))).contains("credentials"));
+        assert!(stage(&repo.path("plain.txt"), "", |_| panic!("it is not read")).unwrap_err().contains("credentials"));
     }
 }

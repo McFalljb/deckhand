@@ -533,9 +533,15 @@ mod tests {
 
     /// Replaces all but `out`. What undoes it.
     fn replace(plan: &mut Plan, guard: &Guard, out: &HashSet<String>, only: Option<&str>) -> (Vec<Job>, Moved) {
+        let root = plan.root.clone();
+        replace_by(plan, out, only, &mut |job| rewrite(&root, guard, job).unwrap())
+    }
+
+    /// `does` a job, and gives what undoes it.
+    fn replace_by(plan: &mut Plan, out: &HashSet<String>, only: Option<&str>, does: &mut dyn FnMut(&Job) -> Job) -> (Vec<Job>, Moved) {
         let (mut undo, mut moved) = (Vec::new(), Vec::new());
         for job in plan.jobs(out, only) {
-            let back = rewrite(&plan.root, guard, &job).unwrap();
+            let back = does(&job);
             moved.extend(plan.did(&job, &back));
             undo.push(back);
         }
@@ -595,9 +601,16 @@ mod tests {
         #[test]
         fn what_is_shown_is_done_what_is_left_out_stays_and_undo_gives_the_same_bytes(texts in prop::collection::vec(text(), 1..4), query in asked(), chosen in any::<u64>()) {
             let names: Vec<String> = (0..texts.len()).map(|i| format!("d/{i}.txt")).collect();
-            let files: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(texts.iter().map(String::as_str)).collect();
-            let (_dir, root, guard) = project(&files);
+            let made: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(texts.iter().map(String::as_str)).collect();
+            let (_dir, root, guard) = project(&made);
             let before = on_disk(&root);
+            // (what is written is what `Job::run` makes, whatever that is: the tests below have it on disk)
+            let mut files = before.clone();
+            let run = |files: &mut BTreeMap<PathBuf, Vec<u8>>, job: &Job| {
+                let (text, back) = job.run(&files[&job.path]).unwrap();
+                files.insert(job.path.clone(), text);
+                back
+            };
             let (all, _) = found(&root, &guard, &query);
 
             // a replace finds what a search does
@@ -623,24 +636,24 @@ mod tests {
 
             // in one go
             let mut one = plan(&root, &all);
-            let (undo, _) = replace(&mut one, &guard, &HashSet::new(), None);
-            let after = on_disk(&root);
+            let (undo, _) = replace_by(&mut one, &HashSet::new(), None, &mut |job| run(&mut files, job));
+            let after = files.clone();
             for (name, text) in names.iter().zip(&texts) {
                 prop_assert_eq!(String::from_utf8(after[&root.join(name)].clone()).unwrap(), by_line(text, &query));
             }
             prop_assert!(one.jobs(&HashSet::new(), None).is_empty(), "it is all done");
             for back in &undo {
-                rewrite(&root, &guard, back).unwrap();
+                run(&mut files, back);
             }
-            prop_assert_eq!(&on_disk(&root), &before);
+            prop_assert_eq!(&files, &before);
 
             // in two: some are left out, and stay as they are until they are done too
             let name = |file: &Found, hit: &crate::Hit| format!("{}:{}:{}", file.rel, hit.line, hit.column);
             let edits: Vec<(String, String, &Edit)> = all.iter().flat_map(|file| file.hits.iter().filter_map(move |hit| Some((file.rel.clone(), name(file, hit), hit.edit.as_ref()?)))).collect();
             let out: HashSet<String> = edits.iter().enumerate().filter(|(i, _)| chosen >> (i % 64) & 1 == 1).map(|(_, (_, name, _))| name.clone()).collect();
             let mut two = plan(&root, &all);
-            let (first, moved) = replace(&mut two, &guard, &out, None);
-            let half = on_disk(&root);
+            let (first, moved) = replace_by(&mut two, &out, None, &mut |job| run(&mut files, job));
+            let half = files.clone();
             let moved: HashMap<_, _> = moved.into_iter().collect();
             for (rel, name, edit) in edits.iter().filter(|(_, name, _)| out.contains(name)) {
                 let mut at = name.rsplitn(3, ':');
@@ -651,12 +664,12 @@ mod tests {
                 let there: String = line.chars().skip(column - 1).collect();
                 prop_assert!(there.starts_with(&edit.old), "{} is at {} of {:?}", name, column, line);
             }
-            let (second, _) = replace(&mut two, &guard, &HashSet::new(), None);
-            prop_assert_eq!(&on_disk(&root), &after);
+            let (second, _) = replace_by(&mut two, &HashSet::new(), None, &mut |job| run(&mut files, job));
+            prop_assert_eq!(&files, &after);
             for back in second.iter().chain(&first) {
-                rewrite(&root, &guard, back).unwrap();
+                run(&mut files, back);
             }
-            prop_assert_eq!(&on_disk(&root), &before);
+            prop_assert_eq!(&files, &before);
         }
     }
 

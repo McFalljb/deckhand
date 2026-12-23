@@ -532,7 +532,7 @@ impl DeckhandApp {
                 explorer_asks: 0,
                 git_asks: 0,
                 placing: None,
-                user_files: UserFiles::new(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()),
+                user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
                 quit_requested: false,
@@ -4725,6 +4725,13 @@ mod link_tests {
         assert_eq!(shortcut(&cx).as_deref(), Some("cmd-k"));
         assert!(bound(&mut cx, "cmd-k") && !bound(&mut cx, "cmd-y"), "the menus' keys follow");
         cx.read_entity(&view, |v, cx| assert!(!v.gallery_open(cx)));
+    }
+
+    // One that got it wrote over the accounts of the Deckhand that was running.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_is_never_given_this_users_data_folder() {
+        assert!(std::panic::catch_unwind(user_data_dir).is_err());
     }
 
     #[test]

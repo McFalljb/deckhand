@@ -482,14 +482,8 @@ impl UserFiles {
     /// (claude_reload.odin).
     pub fn new(env: &Env, data: PathBuf) -> Self {
         let home = PathBuf::from(env.get("HOME").unwrap_or_default());
-        let pi = env.get("PI_CODING_AGENT_DIR").map(|dir| match dir.strip_prefix('~') {
-            Some("") => home.clone(),
-            Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
-            _ => dir.into(),
-        });
-        let claude = env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-        let or = |dir: Option<PathBuf>, usual: &str| dir.filter(|dir| dir.is_absolute()).unwrap_or_else(|| home.join(usual));
-        Self { pi: or(pi, ".pi/agent"), claude: or(claude, ".claude"), data }
+        let claude = env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute());
+        Self { pi: deckhand_find::pi_dir(&home, env.get("PI_CODING_AGENT_DIR").as_deref()), claude: claude.unwrap_or_else(|| home.join(".claude")), data }
     }
 
     pub fn has(id: &str) -> bool {

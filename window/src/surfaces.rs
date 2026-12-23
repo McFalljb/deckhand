@@ -259,6 +259,12 @@ struct SettingsRow {
     codex_accounts: Vec<AccountRow>,
 }
 
+impl SettingsRow {
+    fn accounts(&mut self) -> look::Accounts {
+        [&mut self.claude_accounts, &mut self.codex_accounts].map(|rows| std::mem::take(rows).into_iter().map(|a| (a.dir, a.removed)).collect())
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct AccountRow {
@@ -1707,11 +1713,10 @@ impl Surfaces {
                     self.state.home_open = v.home_open;
                 }
                 "settings" => {
-                    let Some(SettingsSection { settings }) = read(name, section) else { continue };
+                    let Some(SettingsSection { mut settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
                     self.dim_panes = !settings.dim_panes_off;
-                    let folders = |accounts: Vec<AccountRow>| accounts.into_iter().map(|a| (a.dir, a.removed)).collect();
-                    look::know_accounts(folders(settings.claude_accounts), folders(settings.codex_accounts));
+                    look::know_accounts(settings.accounts());
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
                 "docs" => {
@@ -3453,6 +3458,55 @@ pub mod tests {
     }
 
     // A view that goes while its attach is unanswered can't detach a channel it never heard of.
+    // Everything the core keeps from being read (`credential_snapshot`, src/core/settings_files.odin), told as
+    // the window is told of it: by the environment, by State and by the accounts' file.
+    #[test]
+    fn the_sign_ins_the_core_guards_are_never_shown() {
+        use deckhand_core_client::env::Env;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // (never `paths::data_dir`: that is this user's own, whatever HOME says)
+        let (home, away, data) = (root.join("me"), root.join("away"), root.join("data"));
+        let env = Env::fixed(false, &[("HOME", home.to_str().unwrap()), ("PI_CODING_AGENT_DIR", "~"), ("COPILOT_HOME", home.to_str().unwrap())]);
+        // (under a name that says nothing, a sign-in is known by the file it is)
+        let sign_ins = [
+            home.join("oauth.json"),
+            home.join("mcp-auth.json"),
+            home.join("cursor-sdk-1.json"),
+            home.join("intercom/anything"),
+            home.join("config.json"),
+            home.join("providers.json"),
+            data.join("web_push_vapid.json"),
+            away.join("agy/antigravity-acp/acp_token.json"),
+            away.join("agy-was/antigravity-acp/acp_token.json"),
+            away.join("claude-was/.credentials.json"),
+            away.join("codex-was/auth.json"),
+        ];
+        let hidden = [home.join("mcp-secrets/a"), data.join("antigravity/profiles/new/GEMINI.md"), away.join("codex-had/sessions/a.jsonl"), away.join("agy-had/brain/a.md")];
+        // (a folder that is no account any more and has nothing of one is the user's again)
+        let shown = [home.join("code/config.json"), away.join("agy-back/a.md"), away.join("claude-back/a.md"), away.join("codex-back/a.md")];
+        for (n, file) in sign_ins.iter().chain(&hidden).chain(&shown).chain([&away.join("agy-had/antigravity/installation_id")]).enumerate() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "made up").unwrap();
+            std::fs::hard_link(file, root.join(format!("{n}.txt"))).unwrap();
+        }
+        let removed = |names: &[&str]| names.iter().map(|name| away.join(name)).collect::<Vec<_>>();
+        let list = json!({"accounts": [{"name": "work", "dir": away.join("agy"), "method": "oauth-personal"}], "removedDirs": removed(&["agy-was", "agy-had", "agy-back"])});
+        std::fs::write(data.join("antigravity/accounts.json"), list.to_string()).unwrap();
+        let rows = |names: &[&str]| removed(names).iter().map(|dir| json!({"dir": dir, "removed": true})).collect::<Vec<_>>();
+        let said = json!({"settings": {"claude_accounts": rows(&["claude-was", "claude-back"]), "codex_accounts": rows(&["codex-was", "codex-had", "codex-back"])}});
+        let SettingsSection { mut settings } = serde_json::from_value(said).unwrap();
+        let guard = look::guard_of(&env, data, settings.accounts());
+        let known = |n: usize| guard.withholds(&root.join(format!("{n}.txt")));
+        for (n, file) in sign_ins.iter().enumerate() {
+            assert!(known(n) && guard.hides(file), "{}", file.display());
+        }
+        assert!(sign_ins.iter().all(|file| guard.withholds(file)) && (sign_ins.len()..sign_ins.len() + hidden.len()).all(|n| !known(n)));
+        for (file, hides) in hidden.iter().map(|file| (file, true)).chain(shown.iter().map(|file| (file, false))) {
+            assert_eq!(guard.withholds(file), hides, "{}", file.display());
+        }
+    }
+
     #[test]
     fn an_attach_answered_after_its_view_went_is_detached() {
         let mut desk = Desk::new();

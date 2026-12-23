@@ -2631,7 +2631,7 @@ memory_chunk_claude_transcript :: proc(
 
 // ---- pi JSONL parser ----
 
-// The indexed title of a pi transcript without one (memory_enrich_recent_sessions_from_db skips it).
+// The indexed title of a pi transcript without one (Recent Sessions leaves it out).
 @(private = "package")
 PI_TRANSCRIPT_UNTITLED :: "Pi session"
 

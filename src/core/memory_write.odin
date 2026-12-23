@@ -1802,12 +1802,51 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, sc: Memory_Scop
 	return out
 }
 
+// The newest indexed sessions of one harness in scope for which cond holds; value is its ?2.
+@(private = "file")
+memory_recent_session_rows :: proc(db: ^sq.DB, sc: Memory_Scope, harness, cond, value: string) -> []Memory_Recent_Session {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `
+		SELECT s.session_id, s.project_path, s.canonical_project, s.title,
+		       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts
+		FROM sources s
+		LEFT JOIN session_stats st ON st.source_path = s.path
+		WHERE s.kind = 'transcript' AND s.session_id != '' AND s.harness = ?1 AND `)
+	strings.write_string(&sb, cond)
+	if memory_query_db_schema_ver() >= 10 do strings.write_string(&sb, " AND s.is_subagent = 0")
+	binds := make([dynamic]string, context.temp_allocator)
+	append(&binds, harness, value)
+	memory_write_transcript_scope_where(&sb, &binds, "s", sc)
+	strings.write_string(&sb, " ORDER BY eff_ts DESC, s.session_id ASC LIMIT 32")
+
+	stmt, perr := sq.prepare(db, strings.to_string(sb))
+	if perr != "" || stmt == nil do return nil
+	defer sq.finalize(stmt)
+	for val, i in binds do sq.bind_text(stmt, i + 1, val)
+
+	rows := make([dynamic]Memory_Recent_Session, context.temp_allocator)
+	for sq.step(stmt) == sq.ROW {
+		sid, raw_proj, proj := sq.column_text(stmt, 0), sq.column_text(stmt, 1), sq.column_text(stmt, 2)
+		if proj == "" do proj = scope_canonical_project(raw_proj)
+		if !memory_scope_allows_project(sc, proj) do continue
+		eff_ts := sq.column_int64(stmt, 4)
+		append(&rows, Memory_Recent_Session{
+			id         = sid,
+			session_id = sid,
+			harness    = harness,
+			title      = cut_utf8(memory_sanitize_title(sq.column_text(stmt, 3)), 80),
+			project    = memory_project_label(proj),
+			date       = eff_ts > 0 ? date_from_ns(eff_ts * 1_000_000_000) : "",
+		})
+	}
+	return rows[:]
+}
+
 // Enriches recent_sessions with opaque sess_... handles and closed pi sessions from memory-index.db
 // ONLY when the DB already exists and is at schema >= v7 (create_if_missing = false;
 // never triggers RW schema migration or VACUUM from memory_loaded / claude.session hooks,
 // and stays compatible during v7 -> v8 transition).
-// Never reads or injects episode_summary. Untitled pi rows are left out in SQL, before its LIMIT; untitled
-// rows of other harnesses stay, as they only give a titled in-memory session its handle.
+// Never reads or injects episode_summary.
 @(private = "file")
 memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scope, out: ^[dynamic]Memory_Recent_Session) {
 	db_path := memory_db_path()
@@ -1815,19 +1854,6 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scop
 	db, oerr := memory_query_db_get(db_path, create_if_missing = false, min_schema_version = 7)
 	if oerr != "" || db == nil do return
 
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `
-		SELECT s.path, s.session_id, s.harness, s.project_path, s.canonical_project, s.title,
-		       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts
-		FROM sources s
-		LEFT JOIN session_stats st ON st.source_path = s.path
-		WHERE s.kind = 'transcript' AND s.session_id != '' AND (s.title NOT IN ('', '` + PI_TRANSCRIPT_UNTITLED + `') OR (st.source_path IS NOT NULL AND s.harness != 'pi'))
-	`)
-	if memory_query_db_schema_ver() >= 10 {
-		strings.write_string(&sb, " AND s.is_subagent = 0")
-	}
-
-	binds := make([dynamic]string, context.temp_allocator)
 	sc := scope
 	sc.all_accounts = memory_is_local_user(caller)
 	sc.allow_pi = true
@@ -1838,72 +1864,21 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scop
 		sc.codex_account = memory_tab_account_dir(tab_id, .Codex)
 		sc.copilot_account = memory_tab_account_dir(tab_id, .Copilot)
 	}
-	memory_write_transcript_scope_where(&sb, &binds, "s", sc)
-	strings.write_string(&sb, " ORDER BY eff_ts DESC, s.session_id ASC LIMIT 32")
 
-	stmt, perr := sq.prepare(db, strings.to_string(sb))
-	if perr != "" || stmt == nil do return
-	defer sq.finalize(stmt)
-	for val, i in binds do sq.bind_text(stmt, i + 1, val)
-
-	DB_Row :: struct {
-		base_name:  string,
-		session_id: string,
-		harness:    string,
-		proj_canon: string,
-		title:      string,
-		date:       string,
-	}
-	db_rows := make([dynamic]DB_Row, 0, 16, context.temp_allocator)
-	for sq.step(stmt) == sq.ROW {
-		spath := sq.column_text(stmt, 0)
-		sid := sq.column_text(stmt, 1)
-		harness := sq.column_text(stmt, 2)
-		raw_proj := sq.column_text(stmt, 3)
-		canon_proj := sq.column_text(stmt, 4)
-		eff_proj := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
-		if !memory_scope_allows_project(sc, eff_proj) do continue
-		title := sq.column_text(stmt, 5)
-		eff_ts := sq.column_int64(stmt, 6)
-		date_s := eff_ts > 0 ? date_from_ns(eff_ts * 1_000_000_000) : ""
-		// Copilot transcripts are <COPILOT_HOME>/session-state/<uuid>/events.jsonl: the id is the folder.
-		base_name := harness == "copilot" ? filepath.base(filepath.dir(spath)) : filepath.base(spath)
-		append(&db_rows, DB_Row{
-			base_name  = base_name,
-			session_id = sid,
-			harness    = harness,
-			proj_canon = eff_proj,
-			title      = memory_sanitize_title(title),
-			date       = date_s,
-		})
-	}
-
+	// Attach sess_... handles to the listed sessions, whatever title their row has. A transcript's file name
+	// ends with the session id; Copilot's is <COPILOT_HOME>/session-state/<id>/events.jsonl.
 	seen_sess := make(map[string]bool, 16, context.temp_allocator)
-	// Attach sess_... handles to existing in-memory recent_sessions items without changing their id.
 	for &item in out^ {
-		if item.id == "" do continue
-		for row in db_rows {
-			if row.harness == item.harness && strings.contains(row.base_name, item.id) {
-				item.session_id = row.session_id
-				seen_sess[row.session_id] = true
-				break
-			}
-		}
+		rows := memory_recent_session_rows(db, sc, item.harness, "(instr(s.path, ?2 || '.jsonl') > 0 OR instr(s.path, ?2 || '/events.jsonl') > 0)", item.id)
+		if len(rows) == 0 do continue
+		item.session_id = rows[0].session_id
+		seen_sess[item.session_id] = true
 	}
 
-	// Fill remaining slots (up to MEMORY_RECENT_SESSIONS_MAX) with closed pi sessions from SQLite.
-	for row in db_rows {
+	// Fill remaining slots (up to MEMORY_RECENT_SESSIONS_MAX) with titled closed pi sessions.
+	for row in memory_recent_session_rows(db, sc, "pi", "s.title NOT IN ('', ?2)", PI_TRANSCRIPT_UNTITLED) {
 		if len(out^) >= MEMORY_RECENT_SESSIONS_MAX do break
-		if row.harness != "pi" || row.title == "" || row.session_id == "" || seen_sess[row.session_id] do continue
-		seen_sess[row.session_id] = true
-		append(out, Memory_Recent_Session{
-			id         = row.session_id,
-			session_id = row.session_id,
-			harness    = "pi",
-			title      = cut_utf8(row.title, 80),
-			project    = memory_project_label(row.proj_canon),
-			date       = row.date,
-		})
+		if !seen_sess[row.session_id] do append(out, row)
 	}
 }
 

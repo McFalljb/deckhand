@@ -755,8 +755,9 @@ memory_loaded_recent_sessions_skip_untitled :: proc(t: ^testing.T) {
 		Open_Session{id = 2, cwd = fx.proj_a, agent = .Pi, pi_session_id = "open-titled", title = "Open chat"},
 	)
 
-	// More untitled closed pi sessions than the index query's row limit, all newer than the titled ones.
-	// The history chat's own index row has no title, but still gives its handle.
+	// More untitled pi and more Claude rows than the index query's row limit, all newer than the titled closed
+	// pi sessions. The two listed chats' own rows have no title, but still give their handles; the Claude
+	// rows only have the history chat's id in their folder's name.
 	db, err := memory_open_db(memory_db_path())
 	if !testing.expectf(t, err == "" && db != nil, "open db: %s", err) do return
 	add_row :: proc(t: ^testing.T, db: ^sq.DB, path, harness, session_id, title, proj: string, ts: int) {
@@ -768,18 +769,19 @@ memory_loaded_recent_sessions_skip_untitled :: proc(t: ^testing.T) {
 	}
 	proj := scope_canonical_project(fx.proj_a)
 	for i in 0 ..< 40 do add_row(t, db, fmt.tprintf("/tmp/untitled-%d.jsonl", i), "pi", fmt.tprintf("sess_%016x", i + 1), i % 2 == 0 ? "" : PI_TRANSCRIPT_UNTITLED, proj, 1796000000 + i)
-	add_row(t, db, "/tmp/hist-titled.jsonl", "claude", "sess_aaaaaaaaaaaaaaaa", "", proj, 1796000100)
-	add_row(t, db, "/tmp/closed-1.jsonl", "pi", "sess_bbbbbbbbbbbbbbbb", "Closed chat one", proj, 1795000002)
-	add_row(t, db, "/tmp/closed-2.jsonl", "pi", "sess_cccccccccccccccc", "Closed chat two", proj, 1795000001)
+	for i in 0 ..< 40 do add_row(t, db, fmt.tprintf("/tmp/hist-titled/other-%d.jsonl", i), "claude", fmt.tprintf("sess_c%015x", i + 1), "Other Claude chat", proj, 1796001000 + i)
+	add_row(t, db, "/tmp/2026_open-titled.jsonl", "pi", "sess_d", PI_TRANSCRIPT_UNTITLED, proj, 1795000003)
+	add_row(t, db, "/tmp/hist-titled.jsonl", "claude", "sess_a", "", proj, 1796000100)
+	add_row(t, db, "/tmp/closed-1.jsonl", "pi", "sess_b", "Closed chat one", proj, 1795000002)
+	add_row(t, db, "/tmp/closed-2.jsonl", "pi", "sess_c", "Closed chat two", proj, 1795000001)
 	sq.close(db)
 
 	r := run_command(Memory_Loaded{}, Caller{kind = .UI})
 	o, ok := mw_check_loaded(t, r)
 	if !ok do return
-	titles := make([dynamic]string, context.temp_allocator)
-	for v in o["recent_sessions"].(json.Array) do append(&titles, mw_str(v.(json.Object), "title"))
-	testing.expect_value(t, strings.join(titles[:], "|", context.temp_allocator), "History chat|Open chat|Closed chat one|Closed chat two")
-	testing.expect(t, strings.contains(mw_str(o, "context"), "sess_aaaaaaaaaaaaaaaa"), mw_str(o, "context"))
+	got := make([dynamic]string, context.temp_allocator)
+	for v in o["recent_sessions"].(json.Array) do append(&got, fmt.tprintf("%s %s", mw_str(v.(json.Object), "title"), mw_str(v.(json.Object), "session_id")))
+	testing.expect_value(t, strings.join(got[:], "|", context.temp_allocator), "History chat sess_a|Open chat sess_d|Closed chat one sess_b|Closed chat two sess_c")
 }
 
 @(test)

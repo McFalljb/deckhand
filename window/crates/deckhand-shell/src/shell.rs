@@ -825,6 +825,11 @@ impl Shell {
         &self.overlays
     }
 
+    /// Whether ⌘K's palette is open.
+    pub fn palette_open(&self) -> bool {
+        self.is_on("ui.palette_open")
+    }
+
     /// Whether the layout has `slot` over the whole window now, with a panel in it.
     pub fn slot_covers(&self, slot: &str) -> bool {
         self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
@@ -853,6 +858,35 @@ impl Shell {
     pub fn page_open(&self) -> bool {
         let widget = self.text("navigation.focus_widget");
         self.canvas_page_open() || self.is_on("ui.settings_open") || ["settings", "fleet", "usage"].iter().any(|page| widget.starts_with(page))
+    }
+
+    /// The menu item for what the window shows now, as View › Mode has them: a page, the project's files
+    /// beside the tabs, or the tabs alone. "" for what is none of those (Atlas and Services).
+    pub fn mode(&self) -> &'static str {
+        let (left, widget) = (self.text("navigation.left_tab"), self.text("navigation.focus_widget"));
+        if self.is_on("ui.settings_open") || widget.starts_with("settings") {
+            "settings_tab"
+        } else if let Some((_, item)) = [
+            // what was just asked for, what the core says, and what a button opened: a page that goes takes its
+            // `ui` flag along a moment later
+            (self.is_on("ui.jobs_pending"), "show_jobs"),
+            (self.is_on("ui.mods_pending"), "show_mods"),
+            (["jobs", "all_jobs"].contains(&left.as_str()), "show_jobs"),
+            (left == "mods", "show_mods"),
+            (widget.starts_with("jobs") || self.is_on("ui.jobs_open"), "show_jobs"),
+            (self.is_on("ui.mods_open"), "show_mods"),
+        ]
+        .into_iter()
+        .find(|(shown, _)| *shown)
+        {
+            item
+        } else if self.page_open() {
+            ""
+        } else if self.is_on("ui.ide_open") {
+            "show_files"
+        } else {
+            "show_sessions"
+        }
     }
 
     /// Whether the user wants the inspector, and there is a thing on screen to inspect.

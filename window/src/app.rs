@@ -22,7 +22,7 @@ use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, ThemeRegistry, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
@@ -282,6 +282,8 @@ enum Does {
     /// something of the editor of the file on screen, wherever the keyboard is
     Editor(CodeCommand),
     SaveAll,
+    /// closes what is over the window, as Escape does
+    Dismiss,
     /// the files whose unsaved text the core kept
     Recovered,
     /// something of git in the IDE panel: `ui.ide_git_ask` says what
@@ -799,6 +801,8 @@ impl DeckhandApp {
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
+            // (its key pressed again puts it away)
+            "palette" if self.shell.read(cx).palette_open() => return Some(Does::Dismiss),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
@@ -930,6 +934,10 @@ impl DeckhandApp {
             }
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
+            Does::Dismiss => self.in_window(cx, |this, window, cx| {
+                let overlays = this.shell.read(cx).overlays().clone();
+                overlays.update(cx, |overlays, cx| _ = overlays.escape(window, cx));
+            }),
             Does::Recovered => self.open_recovered(cx),
             Does::Git(what) => self.ask_git(json!({ "what": what }), cx),
             Does::History(path) => self.show_history(path, None, cx),
@@ -1089,6 +1097,7 @@ impl DeckhandApp {
         }
         let (status, settings) = (now.view("status"), now.view("settings"));
         let ids = ACTIONS.iter().map(|action| action.id);
+        let look = ThemeRegistry::current_name(settings["theme"].as_str().unwrap_or_default());
         let checked = |id: &&str| match *id {
             "toggle_left" => status["left_open"] == true,
             "toggle_right" => status["right_open"] == true,
@@ -1100,9 +1109,10 @@ impl DeckhandApp {
             "toggle_blame" | "toggle_blame_all" => self.surfaces.as_ref().is_some_and(|s| s.read(cx).blames() == if *id == "toggle_blame" { Blames::Line } else { Blames::All }),
             "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
             id if now.is_on(id) == Some(true) => true,
-            id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
+            id => id.strip_prefix("look_").is_some_and(|one| one == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
         };
-        let state = MenuState { checked: ids.clone().filter(checked).collect(), disabled: ids.filter(|id| self.does(id, &now, cx).is_none()).collect(), blocked: self.prompting(cx) };
+        let mode = self.shell.read(cx).mode();
+        let state = MenuState { checked: ids.clone().filter(checked).chain([mode]).collect(), disabled: ids.filter(|id| self.does(id, &now, cx).is_none()).collect(), blocked: self.prompting(cx) };
         menubar::update(cx, state);
     }
 
@@ -1575,7 +1585,8 @@ impl DeckhandApp {
         {
             surfaces.update(cx, |s, cx| s.set_changes(&files.value["changes"], cx));
         }
-        if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
+        // (the mode the menus tick is in `navigation`)
+        if full || Now::VIEWS.iter().chain(&["navigation"]).any(|name| changed.contains(*name)) {
             self.update_menus(cx);
             self.inspect.update(cx, |inspect, cx| inspect.views_updated(full, cx));
         }
@@ -4637,6 +4648,57 @@ mod link_tests {
             // Atlas's chat is a tab
             core(&mut cx, "sessions", "atlas", "chat", home);
             assert!(!covered(&mut cx), "{left} {widget}:{target} {home}: it went");
+        }
+    }
+
+    /// The menus tick what the window shows: which page or mode it is in, whoever turned to it, and the
+    /// look that is drawn, which has another name now than the core's default.
+    #[test]
+    fn the_menus_tick_the_mode_and_the_look_on_screen() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let ticked = |desk: &mut Desk| {
+            desk.settle();
+            let of = ["show_sessions", "show_files", "show_jobs", "show_mods", "settings_tab", "look_deckhand", "look_standard", "look_warm"];
+            desk.cx.update(|cx| of.into_iter().filter(|id| menubar::item_state(cx, id).unwrap().1).collect::<Vec<_>>())
+        };
+        let core = |desk: &mut Desk, left: &str, widget: &str, theme: &str| {
+            desk.rev += 1;
+            let views = json!({ "navigation": { "left_tab": left, "focus_widget": widget, "focus_target": "" }, "settings": { "theme": theme } });
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "view.delta", "rev": desk.rev, "views": views }).to_string()]);
+        };
+        for (left, widget, theme, want) in [
+            ("sessions", "", "study06", vec!["show_sessions", "look_deckhand"]),
+            ("jobs", "", "graphite", vec!["show_jobs", "look_standard"]),
+            ("all_jobs", "", "warm", vec!["show_jobs", "look_warm"]),
+            ("mods", "", "warm", vec!["show_mods", "look_warm"]),
+            ("sessions", "settings", "warm", vec!["settings_tab", "look_warm"]),
+            ("services", "", "warm", vec!["look_warm"]),
+        ] {
+            core(&mut desk, left, widget, theme);
+            assert_eq!(ticked(&mut desk), want, "{left} {widget}");
+        }
+        core(&mut desk, "sessions", "", "warm");
+        desk.run("show_files");
+        assert_eq!(ticked(&mut desk), ["show_files", "look_warm"]);
+    }
+
+    /// The palette's key puts it away again, and the core's focus with it.
+    #[test]
+    fn the_palettes_key_opens_and_closes_it() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
+        for _ in 0..2 {
+            assert_eq!(desk.press("cmd-k"), [focus("palette")]);
+            for (widget, asked) in [("palette", vec![focus("")]), ("", vec![])] {
+                desk.rev += 1;
+                let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});
+                hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": views}).to_string()]);
+                desk.settle();
+                assert_eq!(desk.ui("palette_open") == true, widget == "palette");
+                if widget == "palette" {
+                    assert_eq!(desk.press("cmd-k"), asked);
+                }
+            }
         }
     }
 

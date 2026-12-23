@@ -21,17 +21,21 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 0.** In work: the plan's facts against the tag, the parity list against the tag, W0-D, and the leftovers of U1 and U10.
+**Wave 0.** The plan is corrected against the tag. In work: one outside review of it, the reviews of W0-B and W0-D, U10's last run, W0-F.
+Next: W0-A, after #712 is merged in.
 
 ## Lanes
 | Lane | Branch | State |
 |---|---|---|
-| W0-B parity list | in trunk | done at `80d1d947`: 32,100 items, 8,755 rows and 1,027 groups, 9,663 open. To be taken again at the tag, then frozen |
-| W0-E parity runner | in trunk | done: 24 scenarios; self-test with 101 checks and 139 plants. v1 passes to be recorded again at the tag |
+| Plan facts at the tag | merged | done: 27 numbered cites left, all read; every v1 store has a line in §4.2 or §4.3 |
+| W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,070 items, 9,667 rows and 1,086 groups, 10,632 open, no unplanned loss. 1,738 new items took the answer of an existing group: reviewer samples them. In review |
+| W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
+| W0-D fixtures | merged | done: 167 broken variants, 160 judged by v1 itself; corpus of 250 commands. In review |
+| W0-F Chromium | `chore/chromium-update`, from the tag | in work; its own pull request to `main` |
+| W0-A workspace | – | waits for #712 |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| W0-D fixtures | `rust/w0-d` | unfinished, not reviewed |
-| U10 crashes mid-message | `rust/spike-u10` | direction right (bytes with offsets, the core resumes from its own stored offset); its first checker passed a core that never delivers a prompt. Last full run and review missing |
-| U1 size | `rust/spike-u1` | raw numbers, no report |
+| U10 crashes mid-message | `rust/spike-u10` (local) | final run |
+| U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes
 - `tests/parity/v1-passes.json` (W0-E writes, W0-B's check reads): `{"scenarios": {"<name>": {"digest": "<sha256>",
@@ -48,7 +52,6 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 - The parity runner must run from a folder under the home folder: from `/tmp` its isolation proof refuses, rightly.
 
 ## Plan corrections still to make
-- About 30 small stores have no line in §4.2/§4.3 (rows with the note "the plan's store tables have no line for it"). W0-D goes through them.
 - `set_confirm_policy` has the modes `ask`, `trusted` and `auto`; the matrix of §3.13 has Deny, Ask, Allow. W1-A must say what `trusted` becomes.
 - Results of U10 into §3.4 and §9.
-- The new memory design (four commands, one kind of note) into the plan for W3-D and W5-A, before Wave 3.
+- W3-D's second reader: the memory rows that §3.16 changes go from `kept` to `changed by plan`.

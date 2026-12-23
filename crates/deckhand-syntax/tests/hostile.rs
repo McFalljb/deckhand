@@ -15,7 +15,19 @@ const PIECES: &[&str] = &[
     "f\"{", "R\"(", "<<A\n", "a:\n ", "a :", "a.", "a,", "a=", "if a ", "fn a(", "\n", "\r\n", "\r", "a", "é", "🎉", " ", "\t", "1", "-", "=", "a b", "@", ";", "::", "\n---\n", "```a\n```\n",
 ];
 
-const WORST: &[(&str, &str)] = &[("cpp", "\r\n/*"), ("css", "__a "), ("json", "["), ("shell", "`")];
+/// What is repeated, and how the text ends.
+const WORST: &[(&str, &str, &str)] = &[
+    ("cpp", "\r\n/*", ""),
+    ("css", "__a ", ""),
+    ("css", "\né", ""),
+    ("go", "a:\n ", "\n}"),
+    ("ini", "\n", "\n{"),
+    ("json", "[", ""),
+    ("objc", "@", "\n}"),
+    ("rust", "\n---\n", "\n}"),
+    ("shell", "`", ""),
+    ("zig", "\n---\n", ";"),
+];
 
 fn repeated(piece: &str, bytes: usize) -> String {
     piece.repeat(bytes / piece.len())
@@ -37,8 +49,8 @@ fn worked() -> Duration {
 fn a_huge_text_ends_soon_after_its_time_is_up() {
     const BYTES: usize = 512 << 10;
     let time = Duration::from_millis(500);
-    for (name, piece) in WORST {
-        let text = repeated(piece, BYTES);
+    for (name, piece, end) in WORST {
+        let text = repeated(piece, BYTES - end.len()) + end;
         read(language(name), "a").unwrap(); // compiles the query
         let start = worked();
         let result = SYNTAX.read(language(name), &text, &Limits { bytes: BYTES, out_of_time: &|| worked() - start > time, ..ROOM });
@@ -63,13 +75,14 @@ fn what_nests_too_deep_is_refused() {
         assert_eq!(read(&bracket.repeat(10_001)), Err(Refused::TooDeep));
     }
     assert_eq!(read(&"([{}])\n".repeat(10_000)), Ok(()));
-    for operator in ["<", "*", "-", "!", "=", ".", "`"] {
+    for operator in ["<", "*", "-", "!", "=", ".", ":", "@", "`"] {
         assert_eq!(read(&operator.repeat(50_000)), Ok(()), "{operator}");
         assert_eq!(read(&operator.repeat(50_001)), Err(Refused::TooDeep), "{operator}");
     }
-    for end in [";", ",", "\n", ")", "]", "}"] {
+    for end in [";", ",", "a\n", ")", "]", "}"] {
         assert_eq!(read(&format!("{}{end}-", "-".repeat(50_000))), Ok(()), "{end:?}");
     }
+    assert_eq!(read(&"-- -\r\n\t".repeat(16_667)), Err(Refused::TooDeep), "lines of nothing else");
 }
 
 /// A block that nests too deep ends only itself.
@@ -109,6 +122,15 @@ fn the_caller_is_asked_while_colours_are_found() {
         let asked = asked(language(name), &text, usize::MAX);
         assert!(asked > text.len() / 64, "{name}: asked {asked} times for {} bytes", text.len());
     }
+}
+
+/// This text is looked through to its end for each of the first characters, and that ends just before the end of the
+/// text, so Tree-sitter keeps what it was given and doesn't ask for it again.
+#[test]
+fn the_caller_is_asked_during_a_long_look_ahead() {
+    let text = "\r\n".repeat(8 << 10) + ";";
+    let asked = asked(language("odin"), &text, usize::MAX);
+    assert!(asked > text.len() / 2, "asked {asked} times for {} bytes", text.len());
 }
 
 /// Tree-sitter asks for the rest of a character that a piece of the text ends in, and an empty answer, which is how

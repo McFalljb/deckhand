@@ -243,14 +243,17 @@ const MAX_MARKS: usize = 50_000;
 /// Whether more is open at once than a parser copes with, whatever the language.
 fn too_deep(text: &str) -> bool {
     let (mut brackets, mut operators, mut backticks) = (0_usize, 0_usize, 0_usize);
+    let mut operand = false; // on this line: in many languages an expression goes on over the ends of lines without one
     for byte in text.bytes() {
         match byte {
-            b'(' | b'[' | b'{' => brackets += 1,
+            b'(' | b'[' | b'{' => (brackets, operand) = (brackets + 1, true),
             b')' | b']' | b'}' => (brackets, operators) = (brackets.saturating_sub(1), 0),
-            b';' | b',' | b'\n' => operators = 0,
-            b'<' | b'*' | b'-' | b'!' | b'=' | b'.' => operators += 1,
-            b'`' => backticks += 1,
-            _ => {}
+            b';' | b',' => operators = 0,
+            b'\n' => (operators, operand) = (if operand { 0 } else { operators }, false),
+            b'<' | b'*' | b'-' | b'!' | b'=' | b'.' | b':' | b'@' => operators += 1,
+            b' ' | b'\t' | b'\r' => {}
+            b'`' => (backticks, operand) = (backticks + 1, true),
+            _ => operand = true,
         }
         if brackets > MAX_BRACKETS || operators > MAX_MARKS || backticks > MAX_MARKS {
             return true;

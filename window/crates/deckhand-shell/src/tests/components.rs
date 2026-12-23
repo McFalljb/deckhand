@@ -1,8 +1,6 @@
 //! Every control and shell as a script uses it, drawn, and pressed as the platform presses it. How
 //! each looks is the kit's own to test (`deckhand-kit/tests/shells.rs`).
 
-use std::sync::{Mutex, MutexGuard};
-
 use gpui_kit::{ExternalPaths, FileDropEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
 
 use super::*;
@@ -81,17 +79,13 @@ fn dialogs() -> String {
     )
 }
 
-/// One headless renderer at a time.
-static GPU: Mutex<()> = Mutex::new(());
-
 /// A window that is painted, with the system's text, where there is a renderer for it.
-pub(super) fn drawn(main: &str) -> (Rig, MutexGuard<'static, ()>) {
-    let gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
+pub(super) fn drawn(main: &str) -> Rig {
     #[cfg(target_os = "macos")]
     let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
     #[cfg(not(target_os = "macos"))]
     let cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets));
-    (Rig::on(cx, &in_slot("page", "work", main), &[], Watch::Nothing), gpu)
+    Rig::on(cx, &in_slot("page", "work", main), &[], Watch::Nothing)
 }
 
 impl Rig {
@@ -158,7 +152,7 @@ fn every_component_draws_from_a_script() {
         assert!(used.contains(&format!("ui.{}.new(", one.name())), "{} is not drawn here", one.name());
     }
     for (name, body) in [("controls", CONTROLS), ("shells", SHELLS), ("settings", SETTINGS), ("tree", TREE)] {
-        let (mut rig, _gpu) = drawn(&panel(INIT, body));
+        let mut rig = drawn(&panel(INIT, body));
         assert_eq!(rig.problems(), json!({}), "{name}");
         assert!(!rig.tree("page").contains("\nerror: "), "{}", rig.tree("page"));
         rig.picture(name);
@@ -176,7 +170,7 @@ fn an_area_colours_what_is_in_it_and_nothing_else() {
             "ui.Area.new('{area}').flex_1().child(ui.HeaderBar.new().h(100)).child(ui.Row.new().h(100).selected(true).on_click(() => {{}})).child(ui.Button.new('{area}').variant('primary').on_click(() => {{}})).child(ui.Divider.new().accent().h(100))"
         )
     };
-    let (mut rig, _gpu) = drawn(&panel("", &format!("ui.Row.new().size_full().align('start').children([{}, {}, {}])", place("atlas"), place("none"), place("dock"))));
+    let mut rig = drawn(&panel("", &format!("ui.Row.new().size_full().align('start').children([{}, {}, {}])", place("atlas"), place("none"), place("dock"))));
     assert_eq!(rig.problems(), json!({}));
     let image = rig.cx.capture_screenshot(rig.window).unwrap();
     let scale = image.width() / 1200;
@@ -202,7 +196,7 @@ fn an_area_colours_what_is_in_it_and_nothing_else() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_forms_submit_button_runs_its_handler() {
-    let (mut rig, _gpu) = drawn(&dialogs());
+    let mut rig = drawn(&dialogs());
     rig.full(json!({ "jobs": { "open": "modal" } }));
     rig.press(600., 12.);
     rig.press(769., 464.);
@@ -213,7 +207,7 @@ fn a_forms_submit_button_runs_its_handler() {
 #[test]
 fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
     for (open, keys, said) in [("modal", "escape", "said  left"), ("confirm", "escape", "said  kept"), ("palette", "enter", "said palette")] {
-        let (mut rig, _gpu) = drawn(&dialogs());
+        let mut rig = drawn(&dialogs());
         assert_eq!(rig.problems(), json!({}));
         rig.full(json!({ "jobs": { "open": open } }));
         rig.press(600., 12.);
@@ -241,28 +235,28 @@ fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
         rig.events.borrow().iter().filter(|event| **event == ShellEvent::Dropped(paths.to_vec())).count()
     };
     const AREA: &str = "ui.Stack.new().size_full().child(ui.DropArea.new('area').h(100).on_outside((folders, files, cx) => { this.said = `${folders.map((one) => one.slice(-3))} ${files.map((one) => one.slice(-6))}`; cx.notify(); })).child(text(`said ${this.said}.`))";
-    let (mut rig, gpu) = drawn(&panel(INIT, AREA));
+    let mut rig = drawn(&panel(INIT, AREA));
     assert_eq!((drop_at(&mut rig, 50.), drop_at(&mut rig, 400.)), (0, 1));
     let said = "said /in /a.txt.".replace('/', std::path::MAIN_SEPARATOR_STR);
     assert!(rig.tree("page").contains(&format!("{said:?}")), "{}", rig.tree("page"));
-    drop((rig, gpu));
+    drop(rig);
     // one that would take them twice takes nothing, and says why in its place
-    let (mut rig, gpu) = drawn(&panel(INIT, "ui.DropArea.new('area').on_drop(() => {}).on_outside(() => {})"));
+    let mut rig = drawn(&panel(INIT, "ui.DropArea.new('area').on_drop(() => {}).on_outside(() => {})"));
     assert_eq!(drop_at(&mut rig, 50.), 1);
     if cfg!(target_os = "macos") {
         let said = rig.pixels();
-        drop((rig, gpu));
-        let (mut rig, _gpu) = drawn(&panel(INIT, "ui.Stack.new()"));
+        drop(rig);
+        let mut rig = drawn(&panel(INIT, "ui.Stack.new()"));
         assert!(said != rig.pixels(), "the reason is drawn");
     } else {
-        drop((rig, gpu));
+        drop(rig);
     }
     // the inspector and the box of a commit's message take one for nobody
-    let (mut rig, gpu) = drawn(&panel(INIT, "ui.Stack.new().size_full().child(div().h(100).w_full().on_drop(() => {}).child(ui.TextArea.new(this.notes)))"));
+    let mut rig = drawn(&panel(INIT, "ui.Stack.new().size_full().child(div().h(100).w_full().on_drop(() => {}).child(ui.TextArea.new(this.notes)))"));
     assert_eq!((rig.problems(), drop_at(&mut rig, 30.), drop_at(&mut rig, 400.)), (json!({}), 0, 1));
-    drop((rig, gpu));
+    drop(rig);
     for open in ["modal", "sheet", "confirm", "palette"] {
-        let (mut rig, _gpu) = drawn(&dialogs());
+        let mut rig = drawn(&dialogs());
         rig.full(json!({ "jobs": { "open": open } }));
         assert_eq!(drop_at(&mut rig, 700.), 1, "before {open}");
         rig.press(600., 12.);
@@ -272,7 +266,7 @@ fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
 
 #[test]
 fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
-    let (mut rig, _gpu) = drawn(&panel(INIT, TREE));
+    let mut rig = drawn(&panel(INIT, TREE));
     let said = |rig: &mut Rig, what: &str| {
         let tree = rig.tree("page");
         assert!(tree.contains(&format!("said {what}.")), "{what}: {tree}");
@@ -363,7 +357,7 @@ fn a_frameless_modal_has_no_buttons_and_closes_as_any_other() {
     };
     // `frameless()` is on, as any switch; without its frame the fields are all there is to step through
     for (frameless, said) in [(".frameless()", "a xz, b y, left 0"), (".frameless(true)", "a xz, b y, left 0"), (".frameless(false)", "a x, b y, left 0"), ("", "a x, b y, left 0")] {
-        let (mut rig, _gpu) = drawn(&page(frameless));
+        let mut rig = drawn(&page(frameless));
         assert_eq!(rig.problems(), json!({}));
         rig.press(600., 12.);
         for key in ["x", "tab", "y", "tab", "z"] {
@@ -400,7 +394,7 @@ fn a_dialog_draws_what_escape_does_to_it() {
         })
     };
     for dirty in [true, false] {
-        let (mut rig, _gpu) = drawn(&page(dirty));
+        let mut rig = drawn(&page(dirty));
         assert_eq!(rig.problems(), json!({}));
         let empty = rig.pixels();
         rig.press(600., 12.);
@@ -489,11 +483,11 @@ fn a_component_has_the_room_its_place_gives_it() {
     for align in ["start", "center", "end"] {
         let row =
             format!("ui.Stack.new().size_full().child(ui.Row.new().align('{align}').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical().child({MARK})).child(div().w(100).h(20)))");
-        let (mut rig, _gpu) = drawn(&panel("", &row));
+        let mut rig = drawn(&panel("", &row));
         assert_eq!(slot(&mut rig).size.height, px(80.), "{align}");
     }
     if cfg!(target_os = "macos") {
-        let (mut rig, _gpu) =
+        let mut rig =
             drawn(&panel("", "ui.Stack.new().size_full().child(ui.Row.new().align('center').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical()).child(div().w(100).h(20)))"));
         let image = rig.cx.capture_screenshot(rig.window).unwrap();
         let scale = image.width() / 1200;
@@ -503,7 +497,7 @@ fn a_component_has_the_room_its_place_gives_it() {
 
     // nothing here: in the middle of its place
     let action = {
-        let (mut rig, _gpu) = drawn(&panel("", &format!("div().w(600).h(400).child(ui.EmptyState.new('').action(div().w(100).h(10).child({MARK})))")));
+        let mut rig = drawn(&panel("", &format!("div().w(600).h(400).child(ui.EmptyState.new('').action(div().w(100).h(10).child({MARK})))")));
         slot(&mut rig)
     };
     assert_eq!(action.center().x, px(300.));
@@ -516,7 +510,7 @@ fn a_component_has_the_room_its_place_gives_it() {
         let body = format!("ui.Stack.new().spacing('lg').size_full().child(div().h(50)).child({dialog}).child(div().h(50).child({MARK}))");
         let place = |open: bool| {
             let main = panel(&format!("this.modal = ui.OverlayState.new('modal'); this.sheet = ui.OverlayState.new('sheet'); this.confirm = ui.OverlayState.new('modal'); {}", init(open)), &body);
-            let (mut rig, _gpu) = drawn(&main);
+            let mut rig = drawn(&main);
             assert_eq!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len()), usize::from(open));
             slot(&mut rig)
         };
@@ -603,7 +597,7 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
         "ui.Stack.new().size_full().child(ui.CodeEditor.new(this.code).height(200).label('Service')).child(ui.CodeEditor.new(this.plain).toolbar(false).disabled(true)).child(ui.Stack.new().flex_1().min_h_0().child(ui.CodeEditor.new(this.shipped).fill()))
             .child(text(`<${this.code.value()}> ${this.code.soft_wrap()} ${this.plain.soft_wrap()} ${this.shipped.soft_wrap()} heard ${this.heard > 0}`))",
     );
-    let (mut rig, _gpu) = drawn(&page);
+    let mut rig = drawn(&page);
     assert_eq!(rig.problems(), json!({}));
     let shows = |rig: &mut Rig, what: &str| assert!(rig.tree("page").contains(what), "{what}: {}", rig.tree("page"));
     shows(&mut rig, "<a = 1> true false true heard false");
@@ -624,7 +618,6 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_job_is_edited_in_the_place_of_its_details() {
-    let _gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
     let shipped =
         ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/editor.js", "jobs/steps.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js", "modals/chrome.js"].map(|name| {
             let path = format!("panels/{name}");

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use deckhand_kit::{KitThemeExt as _, action};
 
 use super::*;
+use crate::provider::PANELS_LOOP;
 
 fn text(what: &str) -> String {
     panel("", &format!("text({what:?})"))
@@ -454,6 +455,7 @@ fn a_replaced_panel_hears_of_nothing() {
 
 #[test]
 fn a_selector_that_fails_is_its_own_panels_problem() {
+    PANELS_LOOP.set(true);
     for (fails, why) in [("throw new Error('on purpose')", "on purpose"), ("while (true) {}", "was stopped"), ("throw { toString() { throw 1; } }", "cannot be shown")] {
         for user in [true, false] {
             let bad = panel(
@@ -481,10 +483,12 @@ fn a_selector_that_fails_is_its_own_panels_problem() {
             assert!(rig.tree("a").contains("good 3") && rig.tree("c").contains("good 3") && rig.tree("b").contains("bad 1 3"), "{}", rig.tree("b"));
         }
     }
+    PANELS_LOOP.set(false); // (with one test thread the next test has this one)
 }
 
 #[test]
 fn a_view_in_a_panel_fails_as_the_panel() {
+    PANELS_LOOP.set(true);
     let throws = "if (s.jobs.unread === 2) { throw new Error('on purpose'); }";
     let loops = "if (s.jobs.unread === 2) { while (true) {} }";
     for (what, selector, render, why) in [
@@ -525,6 +529,7 @@ fn a_view_in_a_panel_fails_as_the_panel() {
         rig.edit(&[("panels/mine/main.js", &text("mended"))]);
         assert_eq!(rig.user_file("panels/mine.error"), None, "{what}");
     }
+    PANELS_LOOP.set(false); // (with one test thread the next test has this one)
 }
 
 #[test]

@@ -413,3 +413,11 @@ impl Core {
         }
     }
 }
+
+/// `run`s the cases on four threads: one after another they are what all the other tests end before.
+pub fn side_by_side<C: Send, T: Send>(cases: impl IntoIterator<Item = C>, run: impl Fn(C) -> T + Sync) -> Vec<T> {
+    let mut hands = [const { Vec::new() }; 4];
+    cases.into_iter().enumerate().for_each(|(i, case)| hands[i % 4].push(case));
+    let run = &run;
+    std::thread::scope(|s| hands.map(|hand| s.spawn(move || hand.into_iter().map(run).collect::<Vec<_>>())).into_iter().flat_map(|hand| hand.join().unwrap()).collect())
+}

@@ -192,11 +192,19 @@ enum Search {
     AtRandom(Rng),
 }
 
-impl Search {
-    fn all(seed: u64) -> [Self; 3] {
-        [Self::Whole, Self::GivesUp, Self::AtRandom(Rng(!seed))]
+/// `run`s each seed with every way its searches can go, and hears how many of them gave up. After a run in
+/// which none did, one with more steps for them would be the same again, step by step.
+fn each_search(seeds: std::ops::Range<u64>, mut run: impl FnMut(u64, Search) -> usize) {
+    for seed in seeds {
+        for search in [Search::GivesUp, Search::AtRandom(Rng(!seed)), Search::Whole] {
+            if run(seed, search) == 0 {
+                break;
+            }
+        }
     }
+}
 
+impl Search {
     fn steps(&mut self) -> usize {
         match self {
             Self::Whole => ops::DIFF_STEPS,
@@ -424,7 +432,7 @@ fn ends(events: &[SyncEvent]) -> Vec<(u64, OpEnd)> {
 fn any_interleaving_ends_with_the_cores_bytes() {
     let mut ended = [0; 3];
     let (mut total, mut stale, mut refusals, mut lost, mut lost_patches, mut conflicts, mut held) = (Counts::default(), 0, 0, 0, 0, 0, 0);
-    for (seed, search) in (0..3000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+    each_search(0..3000, |seed, search| {
         let mut rng = Rng(seed);
         let text = random_text(&mut rng, 6);
         let mut s = Sim { search, ..Sim::new(&text, 1 + rng.below(2)) };
@@ -499,7 +507,8 @@ fn any_interleaving_ends_with_the_cores_bytes() {
         add(&mut total, s.sync.counts);
         refusals += s.core.refusals;
         lost += s.lost_replies;
-    }
+        s.sync.gave_up_searches.get()
+    });
     // sometimes: every path ran
     assert!(ended.iter().all(|n| *n > 0), "{ended:?}");
     assert!(total.acks > 5000 && total.patches > 5000 && total.snapshots > 3500 && total.retries > 0, "{total:?}");
@@ -512,7 +521,7 @@ fn any_interleaving_ends_with_the_cores_bytes() {
 #[test]
 fn every_insert_lands_exactly_once_over_lost_links() {
     let mut lost = 0;
-    for (seed, search) in (0..1500u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+    each_search(0..1500, |seed, search| {
         let mut rng = Rng(seed ^ 0xABCD);
         let mut s = Sim { search, ..Sim::new("start\r\né", 2) };
         let mut tokens = Vec::new();
@@ -549,7 +558,8 @@ fn every_insert_lands_exactly_once_over_lost_links() {
         }
         assert_eq!(s.held, 0, "seed {seed}");
         lost += s.lost_replies;
-    }
+        s.sync.gave_up_searches.get()
+    });
     assert!(lost > 300, "{lost}");
 }
 
@@ -628,7 +638,7 @@ fn a_save_takes_no_space_that_somebody_put_a_word_behind() {
 #[test]
 fn a_save_never_writes_what_was_tidied_on_another_text() {
     let (mut total, mut lost, mut told) = (Tidied::default(), 0, 0);
-    for (seed, search) in (0..3000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+    each_search(0..3000, |seed, search| {
         let mut rng = Rng(seed ^ 0x71D7);
         let mut s = Sim { search, ..Sim::new("one  \ntwo \n  \nthree", 1) };
         s.words = true;
@@ -674,7 +684,8 @@ fn a_save_never_writes_what_was_tidied_on_another_text() {
         }
         let t = s.tidied;
         total = Tidied { all: total.all + t.all, moved: total.moved + t.moved, back: total.back + t.back, refused: total.refused + t.refused, wrong: false };
-    }
+        s.sync.gave_up_searches.get()
+    });
     let Tidied { all, moved, back, refused, .. } = total;
     assert!(all > 1000 && moved > 100 && back > 100 && refused > 5 && told > 20 && lost > 100, "{all} {moved} {back} {refused} {told} {lost}");
 }
@@ -1185,8 +1196,10 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
     let (from, to) = (Rope::from_str(&ours), Rope::from_str(&theirs));
     let (ops, exact) = ops::changes_within(&from, &to, ops::DIFF_STEPS);
     assert!(!exact && str_apply(&ours, &ops) == theirs);
-    for typed in [false, true] {
+    // (one that gives up after so many steps does after fewer: the longest once is enough)
+    for (typed, steps) in [(false, ops::DIFF_STEPS / 10), (true, ops::DIFF_STEPS)] {
         let mut s = opened(&ours);
+        s.search = Search::After(steps);
         s.sync.take_events();
         s.drop_link();
         let mine = format!("{}{}", &ours[..100_000], &ours[100_001..]);
@@ -1196,6 +1209,7 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
         s.agent(AGENT_HIGH, vec![Op::new(0, ours.len(), theirs.clone())]);
         s.link(true);
         s.steps();
+        assert!(s.sync.gave_up_searches.get() > 0);
         // with nothing unsent there is nothing to ask
         assert_eq!((s.sync.conflict(), s.sync.take_events().contains(&SyncEvent::Conflict)), (typed, typed));
         assert!(s.sync.text() == if typed { mine.as_str() } else { theirs.as_str() });
@@ -1214,7 +1228,7 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
 fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
     let base = "abcdefghijklmnop";
     let (mut both, mut asked, mut coarse) = (0, 0, 0);
-    for (seed, search) in (0..2000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+    each_search(0..2000, |seed, search| {
         let mut rng = Rng(seed);
         let mut batch = |tags: &[&str]| {
             let mut at = 0;
@@ -1243,12 +1257,13 @@ fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
             // not told where each change is: the user was asked, and kept the text here
             assert!(s.core.text == ours && !matches!(s.search, Search::Whole), "seed {seed}");
             asked += 1;
-            continue;
+            return s.sync.gave_up_searches.get();
         }
         assert_eq!(s.core.text, want, "seed {seed}");
         coarse += usize::from(!matches!(s.search, Search::Whole));
         both += usize::from(!gone.is_empty() && want.contains(['X', 'Y', 'W']));
-    }
+        s.sync.gave_up_searches.get()
+    });
     assert!(both > 1000 && asked > 1000 && coarse > 500, "{both} {asked} {coarse}");
 }
 
@@ -1354,6 +1369,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     assert!(!ops::changes_within(&Rope::from_str(&held), &Rope::from_str(&disk), ops::DIFF_STEPS).1);
     // Put held unsaved edits into the restarted-core conflict state
     let mut s = opened("base");
+    s.search = Search::After(ops::DIFF_STEPS / 10); // (it gives up then too)
     s.edit(0, vec![Op::new(0, 4, held.clone())]);
     s.settle();
     s.drop_link();
@@ -1370,6 +1386,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     assert!(s.sync.text() == without_x.as_str());
     s.steps();
     s.check();
+    assert!(s.sync.gave_up_searches.get() > 0);
     // Must stay held (Conflict) rather than silently absorbing the deletion and restoring X
     assert!(s.sync.conflict(), "should stay held when the search gives up");
     assert!(s.sync.take_events().contains(&SyncEvent::Conflict));
@@ -1403,8 +1420,7 @@ fn what_is_typed_before_the_core_has_the_text_is_undone_as_just_that() {
         chars.into_iter().collect::<String>()
     };
     let (mut undone, mut stayed, mut asked) = (0, 0, 0);
-    let seeds = (0..1000u64).flat_map(|seed| Search::all(seed).into_iter().chain(Search::all(seed)).enumerate().map(move |(n, search)| (seed, search, n < 3)));
-    for (seed, search, restarted) in seeds {
+    let mut run = |restarted: bool, seed: u64, search: Search| {
         let mut rng = Rng(seed);
         let some = |rng: &mut Rng| FILE.chars().filter(|_| rng.chance(80)).collect::<String>();
         let (text, disk) = (format!("M{}", some(&mut rng)), some(&mut rng) + "D");
@@ -1456,18 +1472,22 @@ fn what_is_typed_before_the_core_has_the_text_is_undone_as_just_that() {
         if s.sync.conflict() {
             assert!(!restarted && !matches!(s.search, Search::Whole), "seed {seed}");
             asked += 1;
-            continue;
+            return s.sync.gave_up_searches.get();
         }
         if rng.chance(30) {
             assert!(typed.chars().all(|c| s.core.text.matches(c).count() == 1), "seed {seed}: {:?}", s.core.text);
             stayed += 1;
-            continue;
+            return s.sync.gave_up_searches.get();
         }
         // (each step is still its own, but for what a reload moved)
         (0..if restarted { edits } else { 1 }).for_each(|_| s.sync.undo());
         s.settle();
         assert_eq!(sorted(&s.core.text), sorted(&disk), "seed {seed}: {:?}", s.core.text);
         undone += 1;
+        s.sync.gave_up_searches.get()
+    };
+    for restarted in [true, false] {
+        each_search(0..1500, |seed, search| run(restarted, seed, search));
     }
     assert!(undone > 3000 && stayed > 1000 && asked > 20, "{undone} {stayed} {asked}");
     // more was pasted than can be compared: before the reply, or with no core until another one had the file
@@ -1791,7 +1811,7 @@ fn a_file_that_changes_again_leaves_the_text_that_waits() {
 fn text_that_waits_for_the_user_is_the_users_alone() {
     let mut ends = [0; 4];
     let mut moved = 0;
-    for (seed, search) in (0..1000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+    each_search(0..1000, |seed, search| {
         let mut rng = Rng(seed);
         let mut s = moved_on();
         s.search = search;
@@ -1867,7 +1887,8 @@ fn text_that_waits_for_the_user_is_the_users_alone() {
                 }
             }
         }
-    }
+        s.sync.gave_up_searches.get()
+    });
     assert!(moved > 1500 && ends.iter().all(|n| *n > 100), "{moved} {ends:?}");
 }
 

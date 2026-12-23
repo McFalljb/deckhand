@@ -79,7 +79,7 @@ fn nothing_is_noted_until_somebody_inspects_and_then_all_of_each_frame() {
 // Inspecting moves nothing: a panel that is laid out by itself is so still.
 #[test]
 fn the_picture_is_the_same_while_inspecting() {
-    let (mut rig, _gpu) = drawn(&panel("", &format!("div().flex().gap(4).child({PAGE}).child(ui.Card.new().child(ui.Text.new('Card')))")));
+    let mut rig = drawn(&panel("", &format!("div().flex().gap(4).child({PAGE}).child(ui.Card.new().child(ui.Text.new('Card')))")));
     let before = rig.pixels();
     rig.inspect(true);
     assert!(rig.nodes().len() > 5);

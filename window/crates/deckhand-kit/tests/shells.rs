@@ -15,8 +15,8 @@ use std::{
 
 use deckhand_kit::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
     component::input::{EditorState, InputState, TextareaState},
     div, point, px, size,
 };
@@ -452,6 +452,62 @@ fn a_dirty_form_asks_before_escape_closes_it() {
     // The question is a dialog of its own: Tab to "Discard", Enter.
     h.keys("escape tab tab enter");
     assert_eq!(asked(&mut h), (false, false));
+}
+
+/// A form over something that takes keys, as a terminal does.
+struct HeldPage {
+    overlays: Entity<Overlays>,
+    form: OverlayId,
+    held: bool,
+    focus: FocusHandle,
+    keys: Vec<String>,
+}
+
+impl Render for HeldPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = div().h(px(100.)).track_focus(&self.focus).on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| this.keys.push(event.keystroke.key.clone())));
+        div().relative().size_full().child(FormModal::new(&self.overlays, self.form, "Job").height(px(400.)).held(self.held).child(terminal))
+    }
+}
+
+#[test]
+fn a_form_that_is_held_has_no_way_out_and_leaves_escape_to_what_has_the_keyboard() {
+    let mut h = Harness::open(|window, cx| {
+        let overlays = cx.new(Overlays::new);
+        let form = overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        HeldPage { overlays, form, held: true, focus, keys: Vec::new() }
+    });
+    // The window is 1100 by 720, and the form 520 by 400: beside it, its × and its Cancel.
+    let ways_out = [point(px(20.), px(700.)), point(px(790.), px(185.)), point(px(715.), px(535.))];
+    let is_open = |h: &mut Harness<HeldPage>| h.update(|p, _, cx| p.overlays.read(cx).is_open(p.form));
+    let click = |h: &mut Harness<HeldPage>, at: Point<Pixels>| h.mouse(at, at, |_, _, _| {});
+    h.keys("escape a");
+    assert_eq!((is_open(&mut h), h.update(|p, _, _| p.keys.join(" "))), (true, "escape a".into()));
+    for at in ways_out {
+        click(&mut h, at);
+        assert!(is_open(&mut h), "{at:?}");
+    }
+    // let go, each of them leaves it again
+    h.update(|p, _, cx| {
+        p.held = false;
+        cx.notify();
+    });
+    for way in [None, Some(ways_out[0]), Some(ways_out[1]), Some(ways_out[2])] {
+        h.update(|p, window, cx| {
+            p.form = p.overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx));
+            window.focus(&p.focus, cx);
+            cx.notify();
+        });
+        assert!(is_open(&mut h));
+        match way {
+            Some(at) => click(&mut h, at),
+            None => h.keys("escape"),
+        }
+        assert!(!is_open(&mut h), "{way:?}");
+    }
+    assert_eq!(h.update(|p, _, _| p.keys.join(" ")), "escape a", "Escape was the form's");
 }
 
 /// Marks where its parent, which must be `relative`, is drawn.

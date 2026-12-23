@@ -370,6 +370,12 @@ def last_run(j):
 SAID = {"claude": "polish lens", "claude, second account": "oil hinges", "codex": "port tide table", "codex, compressed": "stow anchor"}
 
 
+def without_live(d, history):
+    """The history without what v1 shows from the program itself once it has started a tab beside a session's own: that may be before or after it is asked."""
+    live = [x.get("id") for s in d["sessions"] for _, x, _ in s["tabs"][1:]]
+    return {i: {k: v for k, v in h.items() if i not in live or k not in ("used", "model")} for i, h in history.items()}
+
+
 def shown(d):
     """What v1 shows of that, in the words of v1side.Look."""
     e = expected(d)
@@ -383,8 +389,7 @@ def shown(d):
         if not s["file_panes"] and any(t["kind"] == "editor" for t in s["tabs"]):
             del s["active"]  # it opens the file
     out["atlas"] = {k: e["atlas"][k] for k in ("id", "active", "tabs")}
-    in_tabs = [t.get("id") for s in out["sessions"].values() for t in s["tabs"][1:]]
-    out["history"] = {i: {k: v for k, v in h.items() if i not in in_tabs or k not in ("used", "model")} for i, h in e["history"].items()}  # a tab that runs beside a session's own shows its own
+    out["history"] = without_live(d, e["history"])
     out["settings"] = {k: v for k, v in e["settings"].items() if k not in ("bell",)}
     out["jobs"] = {i: {**{k: j[k] for k in ("due", "paused", "enabled", "needs_you", "handled", "last_run", "last_status", "last_headline", "recent", "runs")}, "unread": sum(not r["read"] for r in j["runs"].values())}
                    for i, j in expected({**d, "jobs": [{**j, "note": None} for j in d["jobs"]]})["jobs"].items()}  # v1 shows Deckhand's own too

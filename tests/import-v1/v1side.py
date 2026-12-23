@@ -204,10 +204,7 @@ class Look:
         for h in both["claude_history"] + both.get("copilot_history", []):
             agent = h.get("harness") or ("codex" if h["codex"] else "claude")
             out[h["id"]] = {"agent": agent, **{k: h[k] for k in ("cwd", "title", "used", "named", "model", "account", "args")}}
-        running = next((t["session_id"] for s in self.driver.user.state["sessions"]["open_sessions"] for t in (x["kind"].get("claude_tab") for x in self.driver.user.state[f"tabs:{s['id']}"]) if t and t["model"]), "")
-        for k in ("used", "model"):
-            out.get(running, {}).pop(k, "")
-        return out
+        return whole.without_live(self.d, out)
 
     def see_accounts(self):
         return {"claude": [a["dir"] for a in self.state["claude_accounts"] if a["source"] == "added"], "codex": [a["dir"] for a in self.state["codex_accounts"] if a["source"] == "added"],

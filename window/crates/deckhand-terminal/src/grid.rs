@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use ghostty_sys::{Cell, Colors, Cursor, Dirty, RenderState, Rgb, Row, Style, StyleColor, Terminal, Underline, Wide};
 use gpui_kit::{
-    App, Bounds, ContentMask, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, LineLayout, Pixels, Point, Rgba, ShapedGlyph, ShapedLine, ShapedRun, SharedString, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, point, px, size,
+    App, Bounds, ContentMask, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, LineLayout, Pixels, Point, Rgba, ShapedGlyph, ShapedLine, ShapedRun, SharedString, Size, TextAlign,
+    TextRun, TextSystem, UnderlineStyle, Window, fill, point, px, size,
 };
 
 use crate::sprites;
@@ -68,8 +68,11 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn of(font: &TermFont, window: &Window) -> Self {
-        let scale = window.scale_factor();
-        let family = deckhand_kit::installed_mono(&font.family, window.text_system());
+        Self::at(font, window.text_system(), window.scale_factor())
+    }
+
+    pub fn at(font: &TermFont, text: &TextSystem, scale: f32) -> Self {
+        let family = deckhand_kit::installed_mono(&font.family, text);
         let face = |weight, style| Font {
             family: family.clone(),
             features: if font.ligatures { FontFeatures::default() } else { FontFeatures::disable_ligatures() },
@@ -79,7 +82,6 @@ impl Metrics {
         };
         let fonts =
             [(FontWeight::NORMAL, FontStyle::Normal), (FontWeight::BOLD, FontStyle::Normal), (FontWeight::NORMAL, FontStyle::Italic), (FontWeight::BOLD, FontStyle::Italic)].map(|(w, s)| face(w, s));
-        let text = window.text_system();
         let id = text.resolve_font(&fonts[0]);
         let round = |v: f32| (v * scale).round() / scale;
         let (ascent, descent) = (f32::from(text.ascent(id, font.size)), f32::from(text.descent(id, font.size)).abs());
@@ -93,6 +95,13 @@ impl Metrics {
         let underline_y = (baseline + round(f32::from(font.size) / 10.0).max(one)).min(cell_h - line);
         let strike_y = baseline - round(f32::from(text.x_height(id, font.size)) / 2.0);
         Self { cell_w: px(cell_w), cell_h: px(cell_h), scale, baseline: px(baseline), line: px(line), underline_y: px(underline_y), strike_y: px(strike_y), fonts, font_size: font.size }
+    }
+
+    /// The columns and rows that a terminal's place has room for, with `padding` all around. None: for none.
+    pub fn fits(&self, room: Size<Pixels>, padding: Pixels) -> Option<(u16, u16)> {
+        let fits = |room: Pixels, cell: Pixels| ((room - padding * 2.0) / cell).floor() as i32;
+        let (cols, rows) = (fits(room.width, self.cell_w), fits(room.height, self.cell_h));
+        (cols >= 2 && rows >= 2).then(|| (cols.min(i32::from(u16::MAX)) as u16, rows.min(i32::from(u16::MAX)) as u16))
     }
 
     /// A light box line's thickness in device pixels.

@@ -208,6 +208,7 @@ impl MarkdownView {
                         let _ = p.reveal_range(current, cx);
                     }
                 });
+                cx.notify(); // (how many there are is told, be it none)
             }
             FindEvent::Step { back } => self.find_step(*back, window, cx),
             FindEvent::Replace { .. } | FindEvent::Within(_) => {}

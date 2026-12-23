@@ -42,7 +42,9 @@ use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_ma
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Subscription, Task, WeakEntity, Window, px};
+use gpui_kit::{
+    AnyView, AnyWindowHandle, App, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Size, Subscription, Task, WeakEntity, Window, px,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -799,6 +801,8 @@ struct Goto {
 struct Base {
     /// where its checkout's HEAD and index are. None: not known yet, or in no repository
     dir: Option<PathBuf>,
+    /// whether HEAD has the file. None: not known, or it cannot be compared
+    tracked: Option<bool>,
     /// they changed while the tab was not on screen
     stale: bool,
     _reading: Task<()>,
@@ -993,6 +997,8 @@ const LINK_MENU_MAX: usize = 56;
 
 pub enum SurfacesEvent {
     Toast(String),
+    /// A tab is somewhere else on screen now, or no longer on it.
+    Placed,
     /// Something in a surface was clicked that stands for this action.
     Run(&'static str),
     /// A comment's marker on a page was clicked: it is edited in its session's list.
@@ -1044,8 +1050,6 @@ pub struct Surfaces {
     /// the find bars that are open, by their terminals' tabs
     finds: HashMap<u64, Entity<TermFind>>,
     closed: ClosedTabs,
-    /// a terminal's cells (device px)
-    cell: [f32; 2],
     files: HashMap<u64, Mounted>,
     diffs: HashMap<u64, Entity<DiffView>>,
     changes: HashMap<u64, ChangesDiff>,
@@ -1150,7 +1154,6 @@ impl Surfaces {
             install: InstallRun::default(),
             finds: HashMap::new(),
             closed: ClosedTabs::default(),
-            cell: [0.0; 2],
             files: HashMap::new(),
             diffs: HashMap::new(),
             changes: HashMap::new(),
@@ -1538,7 +1541,7 @@ impl Surfaces {
         }
     }
 
-    /// editor_state's data (docs/PROTOCOL.md). No `git`: nothing here reads HEAD yet.
+    /// editor_state's data (docs/PROTOCOL.md); `git` once HEAD was read.
     fn editor_state(&self, tab_id: u64, code: &Entity<CodeEditorView>, cx: &App) -> Value {
         const TEXT_MAX: usize = 64 * 1024;
         let (view, editor) = (code.read(cx), code.read(cx).editor().read(cx));
@@ -1575,6 +1578,14 @@ impl Surfaces {
         });
         if let Some(why) = sync.refused() {
             state["refused"] = why.into();
+        }
+        let counts = match self.bases.get(&tab_id).and_then(|of| of.tracked) {
+            Some(true) => view.git_counts(),
+            Some(false) => Some([lines, 0, 0]), // (all of a new file is)
+            None => None,
+        };
+        if let Some([added, modified, removed]) = counts {
+            state["git"] = json!({ "tracked": self.bases[&tab_id].tracked, "added": added, "modified": modified, "removed": removed });
         }
         state
     }
@@ -1737,10 +1748,11 @@ impl Surfaces {
         let Some((doc, _)) = &file.doc else { return };
         let (md, editor) = match &file.view {
             FileView::Editor(_) => (None, true),
-            // (the preview has no find bar)
             FileView::Markdown(view) => {
-                let o = &file.outline;
-                (doc.read(cx).sync().is_open().then(|| MdFacts { line: preview_line(view.read(cx), o, cx), links: o.links.len() as i64, headings: o.headings, matches: -1 }), false)
+                let (view, o) = (view.read(cx), &file.outline);
+                // (find in its source is the editor's own: -1 there, as with no find)
+                let matches = view.finding().map_or(-1, |bar| bar.read(cx).found().len() as i64);
+                (doc.read(cx).sync().is_open().then(|| MdFacts { line: preview_line(view, o, cx), links: o.links.len() as i64, headings: o.headings, matches }), false)
             }
             FileView::Image(_) | FileView::Compare(..) => return,
         };
@@ -1802,15 +1814,29 @@ impl Surfaces {
 
     /// The answer to a window.request that is a surface's to give. None: the owner's.
     pub fn window_request(&self, request: &WindowRequest, cx: &mut App) -> Option<WindowReply> {
-        let terminal = self.terminals.get(&request.tab_id)?;
         match request.op {
-            WindowOp::CopySelection => Some(WindowReply { ok: terminal.update(cx, |t, cx| t.copy(cx)), ..Default::default() }),
-            WindowOp::TermFit => {
-                let (cols, rows) = terminal.read(cx).terminal().map(|t| (t.cols(), t.rows()))?;
-                Some(WindowReply { ok: true, cols, rows, cell: self.cell, ..Default::default() })
-            }
+            WindowOp::CopySelection => Some(WindowReply { ok: self.terminals.get(&request.tab_id)?.update(cx, |t, cx| t.copy(cx)), ..Default::default() }),
             _ => None,
         }
+    }
+
+    /// The grid a tab's terminal starts with: the core asks before its program runs, and so mostly before it says
+    /// that there is such a tab. That one comes to the pane with the focus. `at`: where a tab is drawn; `one`:
+    /// the room for the tab of a session that has no other.
+    pub fn term_fit(&self, tab_id: u64, scale: f32, at: impl Fn(u64) -> Option<Bounds<Pixels>>, one: Option<Size<Pixels>>, cx: &App) -> Option<WindowReply> {
+        let metrics = Metrics::at(&self.terminal.font, cx.text_system(), scale);
+        let pane_of = |tab_id: u64| {
+            let (session, tab) = self.state.all().find(|(_, t)| t.id == tab_id)?;
+            self.state.all().filter(|(s, t)| (s.id, t.pane) == (session.id, tab.pane)).find_map(|(_, t)| at(t.id)).map(|at| at.size)
+        };
+        // (one that is not on screen keeps the size it has)
+        let has = || self.terminals.get(&tab_id)?.read(cx).terminal().map(|t| (t.cols(), t.rows()));
+        let (cols, rows) = match pane_of(tab_id) {
+            None if let Some(has) = has() => has,
+            room => metrics.fits(room.or_else(|| pane_of(self.active_tab())).or(one)?, self.terminal.padding)?,
+        };
+        let cell = [metrics.cell_w, metrics.cell_h].map(|v| f32::from(v) * metrics.scale);
+        Some(WindowReply { ok: true, cols, rows, cell, ..Default::default() })
     }
 
     // ---- State ----
@@ -1978,6 +2004,17 @@ impl Surfaces {
 
     pub fn has_tab(&self, tab_id: u64) -> bool {
         self.listed.contains(&tab_id)
+    }
+
+    /// The panes of the session on screen, each with those of its tabs that `at` has a place for.
+    pub fn pane_places<T>(&self, at: impl Fn(u64) -> Option<T>) -> (u64, BTreeMap<u64, Option<T>>) {
+        let session = if self.state.home_open { self.state.home } else { self.state.current };
+        let mut panes = BTreeMap::new();
+        for (_, tab) in self.state.local().filter(|(s, t)| s.id == session && t.pane != 0) {
+            let place = panes.entry(tab.pane).or_insert(None);
+            *place = place.take().or_else(|| at(tab.id));
+        }
+        (session, panes)
     }
 
     /// Whether the tab is in a pane without the keyboard, and such a pane is to look it.
@@ -2218,6 +2255,19 @@ impl Surfaces {
         self.apps.update(cx, |a, cx| a.set_display(fps, scale, cx));
     }
 
+    /// What the core's requests change here.
+    #[cfg(test)]
+    pub fn traces(&self) -> String {
+        // (by their views: a tab that is let go of while it is on screen is made anew)
+        let terminals = self.terminals.iter().map(|(tab, view)| (tab, Some(view.entity_id())));
+        let files = self.files.iter().map(|(tab, file)| match &file.view {
+            FileView::Editor(view) => (tab, Some(view.entity_id())),
+            FileView::Markdown(view) => (tab, Some(view.entity_id())),
+            FileView::Image(_) | FileView::Compare(..) => (tab, None),
+        });
+        format!("{:?} {:?} {:?}", terminals.chain(files).collect::<BTreeMap<_, _>>(), self.goto.keys().collect::<BTreeSet<_>>(), self.asked_folders)
+    }
+
     #[cfg(test)]
     pub fn app_display(&self, cx: &App) -> (u32, f32) {
         self.apps.read(cx).display()
@@ -2252,8 +2302,6 @@ impl Surfaces {
 
     /// The tab's terminal: its own copy of the core's, attached while the tab is visible.
     pub fn mount_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
-        let metrics = Metrics::of(&self.terminal.font, window);
-        self.cell = [metrics.cell_w, metrics.cell_h].map(|v| f32::from(v) * metrics.scale);
         if let Some(terminal) = self.terminals.get(&tab_id) {
             return terminal.clone();
         }
@@ -2556,30 +2604,31 @@ impl Surfaces {
         let Some(code) = view.code(cx) else { return };
         let (code, path, file) = (code.downgrade(), path.clone(), PathBuf::from(path));
         let read = cx.background_spawn(async move {
-            let base = match git::head(&file) {
-                Head::Text { text, .. } => git::index(&file).ok().map(|index| GitBase { head: text, index }),
-                _ => None, // (nor has a new file any: it would be one long mark)
+            let (tracked, base) = match git::head(&file) {
+                Head::Text { text, .. } => (Some(true), git::index(&file).ok().map(|index| GitBase { head: text, index })),
+                Head::New => (Some(false), None), // (it would be one long mark)
+                Head::None(_) => (None, None),
             };
-            (base, git::dir(&file))
+            (tracked, base, git::dir(&file))
         });
         let _reading = cx.spawn(async move |this, cx| {
-            let (base, dir) = read.await;
+            let (tracked, base, dir) = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_of(tab_id, dir, cx);
+                this.is_of(tab_id, tracked, dir, cx);
                 if !this.staging.contains(&path) {
                     let _ = code.update(cx, |code, cx| code.set_git(base, cx)); // (else it is read again after)
                 }
             });
         });
-        let dir = self.bases.get(&tab_id).and_then(|of| of.dir.clone());
-        self.bases.insert(tab_id, Base { dir, stale: false, _reading });
+        let (dir, tracked) = self.bases.get(&tab_id).map(|of| (of.dir.clone(), of.tracked)).unwrap_or_default();
+        self.bases.insert(tab_id, Base { dir, tracked, stale: false, _reading });
     }
 
-    /// The tab's file is of the checkout whose git folder is `dir`.
-    fn is_of(&mut self, tab_id: u64, dir: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Some(of) = self.bases.get_mut(&tab_id)
-            && std::mem::replace(&mut of.dir, dir.clone()) != dir
-        {
+    /// The tab's file is of the checkout whose git folder is `dir`, and HEAD there has it or not.
+    fn is_of(&mut self, tab_id: u64, tracked: Option<bool>, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(of) = self.bases.get_mut(&tab_id) else { return };
+        of.tracked = tracked;
+        if std::mem::replace(&mut of.dir, dir.clone()) != dir {
             self.watch_git(cx);
         }
     }
@@ -2763,18 +2812,24 @@ impl Surfaces {
         let wait = cx.background_executor().timer(after);
         let read = cx.background_spawn(async move {
             wait.await;
-            let read = match git::head(&file) {
+            let head = git::head(&file);
+            let tracked = match &head {
+                Head::Text { .. } => Some(true),
+                Head::New => Some(false),
+                Head::None(_) => None,
+            };
+            let read = match head {
                 Head::Text { text: head, from } => Ok((changes_between(&head, &text.to_string()), from.map(|from| format!("Renamed from {from}")))),
                 Head::New => Ok((changes_between("", &text.to_string()), Some("A new file: the last commit does not have it".to_owned()))),
                 Head::None(why) => Err(why),
             };
-            (read, git::dir(&file))
+            (read, tracked, git::dir(&file))
         });
-        self.bases.entry(tab_id).or_insert_with(|| Base { dir: None, stale: false, _reading: Task::ready(()) }).stale = false;
+        self.bases.entry(tab_id).or_insert_with(|| Base { dir: None, tracked: None, stale: false, _reading: Task::ready(()) }).stale = false;
         let shown = cx.spawn(async move |this, cx| {
-            let (read, dir) = read.await;
+            let (read, tracked, dir) = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_of(tab_id, dir, cx);
+                this.is_of(tab_id, tracked, dir, cx);
                 let (patch, note) = match read {
                     Ok((patch, note)) if !patch.is_empty() => (Ok(patch), note),
                     Ok((_, note)) => (Err("Nothing has changed since the last commit".to_owned()), note),
@@ -3422,7 +3477,7 @@ pub mod tests {
     use deckhand_wire::Kind;
     use deckhand_wire::doc::DocOp;
     use deckhand_wire::transport::Options;
-    use gpui_kit::{AnyWindowHandle, Bounds, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
+    use gpui_kit::{AnyWindowHandle, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
 
     use super::*;
 
@@ -4408,6 +4463,53 @@ pub mod tests {
         ask(&mut desk, json!({"save_file": {"tab_id": 6}}));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert_eq!(answers(&desk.sent()), [(false, "the tab closed".into())]);
+    }
+
+    #[test]
+    fn an_editors_state_says_how_far_its_text_is_from_head() {
+        let repo = crate::git::tests::Repo::new();
+        let path = |name: &str| repo.path(name).to_string_lossy().into_owned();
+        repo.write("a.rs", "one\ntwo\nthree\nfour\nfive\n");
+        repo.commit();
+        repo.write("a.rs", "1\ntwo\nfive\nsix\nseven\n");
+        repo.stage("a.rs", "1\ntwo\nthree\nfour\nfive\n"); // (what is staged is as far from HEAD)
+        repo.write("new.rs", "one\ntwo\n");
+        let mut desk = Desk::new();
+        let alone = desk.dir.path().canonicalize().unwrap().join("b.rs").to_string_lossy().into_owned();
+        std::fs::write(&alone, "one\n").unwrap();
+        desk.state(json!([shell(1), file(6, &path("a.rs"), "file"), file(7, &path("new.rs"), "file"), file(8, &alone, "file")]));
+        desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
+        let mut git = |tab: u64| {
+            desk.call(json!({"editor_state": {"tab_id": tab}}));
+            desk.cx.advance_clock(Duration::from_millis(300));
+            desk.cx.run_until_parked();
+            desk.call(json!({"editor_state": {"tab_id": tab}}))["result"]["data"]["git"].clone()
+        };
+        assert_eq!(git(6), json!({"tracked": true, "added": 2, "modified": 1, "removed": 2}));
+        assert_eq!(git(7), json!({"tracked": false, "added": 3, "modified": 0, "removed": 0}), "all of its lines");
+        assert_eq!(git(8), Value::Null, "in no repository");
+    }
+
+    #[test]
+    fn the_core_hears_how_much_find_has_found_in_a_preview() {
+        let mut desk = Desk::new();
+        desk.state(json!([markdown(11, "/p/a.md")]));
+        desk.show(11);
+        desk.serve();
+        desk.show(11);
+        let matches = |desk: &mut Desk| {
+            desk.show(11);
+            tab_facts(&desk.serve(), 11).iter().map(|f| f["md"]["matches"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        desk.serve();
+        desk.with(|s, window, cx| s.in_editor(11, CodeCommand::Find, window, cx));
+        assert_eq!(matches(&mut desk), [0]);
+        for (typed, found) in [("e", vec![11]), ("zzz", vec![0])] {
+            desk.with(|_, window, cx| gpui_kit::test::TestWindowExt::input(window, typed, cx));
+            assert_eq!(matches(&mut desk), found, "{typed}");
+        }
+        desk.with(|s, window, cx| s.show_source(11, true, window, cx));
+        assert_eq!(matches(&mut desk).last(), Some(&-1), "find is closed");
     }
 
     #[test]

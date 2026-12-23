@@ -13,7 +13,7 @@ use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeApp
 use deckhand_wire::ViewStore;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -69,6 +69,8 @@ pub enum ShellEvent {
     OriginsChanged,
     /// Files of another program, dropped where nothing takes them.
     Dropped(Vec<PathBuf>),
+    /// [`Shell::work_size`] is another now.
+    WorkResized,
     /// Something in the window's own state is another ([`Shell::ui`]).
     UiChanged,
     /// A script failed. It is contained: this is for the log.
@@ -869,6 +871,11 @@ impl Shell {
         self.canvas_page_open() || self.is_on("ui.settings_open") || ["settings", "fleet", "usage"].iter().any(|page| widget.starts_with(page))
     }
 
+    /// Whether the Usage dialog is open (`askers`, window/defaults/panels/modals/main.js).
+    pub fn usage_open(&self) -> bool {
+        self.is_on("ui.usage_open") || self.text("navigation.focus_widget") == "usage"
+    }
+
     /// Whether the user wants the inspector, and there is a thing on screen to inspect.
     fn inspector_shown(&self) -> bool {
         self.is_on("desk.right_open")
@@ -887,6 +894,26 @@ impl Shell {
     /// `ProtectedHostLayer::set_origin_labels`.
     pub fn origin_labels(&self) -> Vec<(Origin, Bounds<Pixels>)> {
         self.link.marks.borrow().values().cloned().collect()
+    }
+
+    /// The size of the panel the tabs are in, as it was last drawn: what its panes share.
+    pub fn work_size(&self) -> Option<Size<Pixels>> {
+        self.link.work.get()
+    }
+
+    /// The room that is left of [`Self::work_size`] for the tab of a session with no other. Of one that is not
+    /// there yet too: the inspector, or the rail in its place, comes with it.
+    pub fn room_of_one(&self) -> Option<Size<Pixels>> {
+        // (HEADER and STRIP in window/defaults/panels/work/main.js, WIDTH in its rail.js, and a line beside each)
+        const OVER: f32 = 44.0 + 36.0;
+        const RAIL: f32 = 48.0 + 1.0;
+        let beside = match self.is_on("desk.right_open") {
+            false => RAIL,
+            true if self.inspector_shown() => 0.0,
+            true => self.layout.width_of("inspector", &|path| self.look(path)).map_or(0.0, |width| width + 1.0),
+        };
+        let left = |all: Pixels, less: f32| px((f32::from(all) - less).max(0.0));
+        self.work_size().map(|all| Size { width: left(all.width, beside), height: left(all.height, OVER) })
     }
 
     /// What is on screen, for tests and `deckhand shot`'s log.
@@ -1049,6 +1076,17 @@ impl Shell {
         recorder.note(panels.chain(panes), tabs);
     }
 
+    /// `work`, whose size the core has to know: it splits no pane that has no room for two.
+    fn measured(&self, work: AnyElement) -> AnyElement {
+        let link = self.link.clone();
+        let size = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            if link.work.replace(Some(bounds.size)) != Some(bounds.size) {
+                link.tell_in(cx, |_, cx| cx.emit(ShellEvent::WorkResized));
+            }
+        };
+        div().relative().size_full().child(work).child(canvas(size, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
+    }
+
     /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
     fn panel(&self, name: &str, panel: &Panel, fixed: bool, cx: &App) -> AnyElement {
         let drawn = match (&panel.timed, &panel.view) {
@@ -1062,6 +1100,7 @@ impl Shell {
             }
             (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
+        let drawn = if name == "work" { self.measured(drawn) } else { drawn };
         match &panel.origin {
             Origin::Bundled => drawn,
             origin => Marked { link: self.link.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),

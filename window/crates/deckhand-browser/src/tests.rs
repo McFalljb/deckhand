@@ -1109,6 +1109,55 @@ mod window {
         assert_eq!(s.commands().last().unwrap()["step"], "in");
     }
 
+    // The core says who has the keyboard, and it knows of a field only by the window.
+    #[test]
+    fn the_core_hears_which_field_the_user_types_in() {
+        let mut s = Shown::new(false);
+        let said = |s: &mut Shown| -> Vec<(String, String)> {
+            let said = |m: Value| m["command"].as_object().unwrap().iter().map(|(name, of)| (name.clone(), of["widget"].as_str().unwrap_or_default().to_owned())).collect::<Vec<_>>();
+            s.draw();
+            s.d.sent.borrow_mut().extract_if(.., |m| m["type"] == "window.command").flat_map(said).collect()
+        };
+        let one = |command: &str, widget: &str| (command.to_owned(), widget.to_owned());
+        s.click(point(px(300.0), px(200.0)));
+        assert!(said(&mut s).is_empty(), "the page is no field");
+        s.keys("cmd-l");
+        assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        s.keys("e x");
+        assert!(said(&mut s).is_empty(), "once");
+        s.click(point(px(300.0), px(200.0)));
+        assert_eq!(said(&mut s), [one("focus_release", "browser_url")], "the page has it");
+
+        // from one field to another: the last word is of the one that has it
+        s.keys("cmd-f");
+        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "" } }));
+        assert_eq!(said(&mut s).last(), Some(&one("focus_take", "browser_find")));
+        s.keys("cmd-l");
+        assert_eq!(said(&mut s).last(), Some(&one("focus_take", "browser_url")));
+
+        // another link's core has heard nothing, and one whose tab goes is let go of
+        s.d.update(|t, cx| t.link_up(cx));
+        assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        // out of sight, or under a dialog, it has no keyboard; the user comes back to it and types on
+        s.keys("e x");
+        type Goes = fn(&mut BrowserTabs, bool, &mut gpui_kit::Context<BrowserTabs>);
+        let ways: [Goes; 2] = [|t, back, cx| t.set_visible(9, back, cx), |t, back, cx| t.set_covered(!back, cx)];
+        for goes in ways {
+            s.d.update(|t, cx| goes(t, false, cx));
+            assert_eq!(said(&mut s), [one("focus_release", "browser_url")]);
+            s.d.update(|t, cx| t.link_up(cx));
+            assert!(said(&mut s).is_empty(), "nor for another link's core");
+            s.d.update(|t, cx| goes(t, true, cx));
+            assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        }
+        s.keys(". o r g enter");
+        assert_eq!(s.commands().last().unwrap()["url"], "ex.org");
+        s.keys("cmd-l");
+        said(&mut s);
+        s.d.update(|t, cx| t.close(9, cx));
+        assert_eq!(said(&mut s), [one("focus_release", "browser_url")]);
+    }
+
     // The menus open and step the find bar with the keyboard anywhere, and it takes it.
     #[test]
     fn a_menu_finds_in_the_page_without_its_focus() {

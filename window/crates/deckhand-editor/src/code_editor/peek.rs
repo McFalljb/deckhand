@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use deckhand_kit::code::same_text;
 use deckhand_kit::{Button, ControlSize, IconButton, IconName, KitThemeExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{GutterColumn, GutterDecoration, InputHitArea, OverviewRulerDecoration, OverviewRulerLane, RopeExt as _};
@@ -87,7 +88,7 @@ impl CodeEditorView {
 
     /// The marks are of the text that is here: what is done to one is done to the lines the user sees.
     fn marks_hold(&self) -> bool {
-        self.marked == self.shown
+        same_text(&self.marked, &self.shown)
     }
 
     /// The change the popover is on, else the one at the caret.

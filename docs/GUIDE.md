@@ -2639,6 +2639,31 @@ project when no session is open. Use **Session** to go back.
   open the next and the previous result from anywhere, also with the panel closed; in a terminal
   or an app tab those keys go to the program. A search stops at 10,000 matches and says so. With
   the field empty the panel lists your recent searches, until you quit.
+- **Replace** (⇧⌘H, **Replace in project…**, or the button beside the search's switches) adds the
+  field **Replace with** under the search. Each result then shows the old text struck out and the new
+  text after it. With **Regular expression** on, `$1`, `${name}` and `$0` put in what a group or the
+  whole pattern matched (`$$` is a dollar sign). The panel says when a pattern can match nothing, or
+  has no such group.
+  Point at a result or a file to replace only that (⇧Enter in the list) or to leave it out (Space;
+  Space again takes it back in). A file you leave out stays out whole, also when you change the
+  words to put in. **Replace N in M files** does the rest; **Stop** ends it after the file it is
+  at. Only what is shown is replaced. A search you ask for while it runs starts at its end.
+  A file that is open changes in its tab: it is saved if it was saved, and stays unsaved if it was
+  not. ⌘Z there undoes it too. Other files are written on disk, each in one step.
+  A file is left as it is, and named with the reason, when it changed since the search, has a
+  conflict with the disk, is read-only, belongs to another user, has a second name (a hard link),
+  is on a disk that cannot swap two files (such as ExFAT), is not UTF-8 text or would grow over
+  20 MB. If another program saves a file in the moment it is replaced, no text is thrown away: the
+  message names the file beside it that has the other text. Its name starts with
+  `.deckhand-replace-`, and such files are not searched, replaced in or listed in **Go to file**.
+  There are two limits. A program that opened a file before it was replaced, and writes to it only
+  afterwards, writes to the old file, and that text is lost. A file that is open in Deckhand is
+  saved as ⌘S saves it: what another program writes in the very moment of the save can be lost.
+  **Undo** in the message, **Undo replace in project** in the palette and the button beside
+  **Replace** put back the last replace, in every file that is still as it left it; the others are
+  named. Text that was unsaved comes back unsaved, and only while its file is open. This lasts
+  until the next replace, or until you close the window. The old and new texts are kept in memory
+  for it, 64 MB at most: the files after that say so and are not replaced.
 - **Project files**: folders start collapsed and come before files. Click a folder to open or
   close it. Click a file to look at it; the next one takes its place. Double-click it to keep it
   open. Names have Git's colours and letters, and a dot marks a folder with changes in it.
@@ -5526,6 +5551,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Project Search… | ⇧⌘F | find text in project files (the palette: **Search in project…**) |
 | Next search result | F4 | open the next match of the project's search |
 | Previous search result | ⇧F4 | open the one before |
+| Project Replace… | ⇧⌘H | replace text in project files (the palette: **Replace in project…**) |
+| Undo replace in project | | put back what the last one replaced |
 | Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
 | Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | in a browser tab: its address field |
@@ -5807,6 +5834,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
 | Next search result, Previous search result | F4, ⇧F4 | open the next match of the project's search, or the one before |
+| Replace in project… | ⇧⌘H | replace text in project files, with a preview |
 | Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
 | Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | |

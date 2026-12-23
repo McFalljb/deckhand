@@ -36,11 +36,14 @@ pub struct Host {
     /// message ids, whose each is and what it asks.
     asking: RefCell<BTreeMap<String, (Origin, Value)>>,
     look: crate::look::Look,
+    pub replace: crate::replace::Replace,
 }
 
 impl Host {
     pub fn new(link: Rc<CoreLink>) -> Self {
-        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default(), look: crate::look::Look::default() }
+        let look = crate::look::Look::default();
+        let replace = crate::replace::Replace::new(look.plan.clone());
+        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default(), look, replace }
     }
 
     /// `command` went to the core as message `id`, for a script of `origin`.
@@ -197,6 +200,12 @@ impl HostApi for Host {
     fn look(&self, request: Value, found: Finds, cx: &mut App) {
         let places = self.places.borrow().clone();
         self.look.ask(request, found, places.map(|places| places.surfaces.clone()), cx);
+    }
+
+    fn replace(&self, request: Value, told: Finds, cx: &mut App) {
+        let (places, app) = (self.places.borrow().clone(), self.app.borrow().clone());
+        let Some(places) = places else { return };
+        self.replace.ask(request, told, places.surfaces.clone(), move |outcome, cx| drop(app.update(cx, |app, cx| app.replaced(outcome, cx))), cx);
     }
 
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {

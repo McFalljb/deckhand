@@ -79,6 +79,12 @@ declare module "deckhand" {
    * What each answers is in `window/src/look.rs`.
    */
   export function look(request: { readonly type: "search" | "files" | "symbols"; readonly [argument: string]: unknown }): Looking;
+  /**
+   * Replaces what a search with `replace` found, or stops that: it writes to the user's files. Only for the
+   * panels Deckhand ships, in the handler of a click, a key or a submit, and before its first `await`.
+   * What it takes and answers is in `window/src/replace.rs`.
+   */
+  export function replace(request: { readonly plan: number; readonly out: readonly string[]; readonly only?: string } | { readonly stop: true }): Looking;
   export interface Looking {
     /** More of what it found, or `null` when that was all, or it was stopped. One at a time. */
     next(): Promise<any>;
@@ -349,6 +355,8 @@ declare module "deckhand" {
     | "search_project"
     | "search_next"
     | "search_prev"
+    | "replace_project"
+    | "undo_replace"
     | "user_guide"
     | "save_file"
     | "save_all"

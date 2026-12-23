@@ -180,10 +180,14 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "RowList",
             "A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.",
             vec![state("state", "RowListState")],
-            vec![handler("on_open", "(id: string, aside: boolean, cx: Context) => void", "Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.")],
+            vec![
+                handler("on_open", "(id: string, aside: boolean, cx: Context) => void", "Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘."),
+                handler("on_act", "(id: string, button: string, cx: Context) => void", "Runs when a button of a row is pressed, or its key."),
+            ],
             |built| {
                 let slot = built.state::<RowListSlot>(0)?;
                 slot.on_open.replace(built.handler("on_open")?);
+                slot.on_act.replace(built.handler("on_act")?);
                 built.finish(div().size_full().child(slot.list))
             },
         ),

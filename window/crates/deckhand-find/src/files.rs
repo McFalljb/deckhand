@@ -100,6 +100,7 @@ pub(crate) mod tests {
             ("out/b.rs", ""),
             ("src/deep/c.rs", ""),
             ("src/.env", ""),
+            ("src/.deckhand-replace-12-3", ""),
             ("node_modules/d.js", ""),
         ];
         let (_dir, root, guard) = project(&files);

@@ -333,6 +333,8 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("find_next"),
             Run("find_prev"),
             Titled("search_project", "Project Search…"),
+            Titled("replace_project", "Project Replace…"),
+            Run("undo_replace"),
             Run("search_next"),
             Run("search_prev"),
             Titled("browser_find", "Find in page"),

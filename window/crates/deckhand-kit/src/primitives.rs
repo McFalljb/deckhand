@@ -1129,6 +1129,7 @@ impl RenderOnce for HighlightedText {
 /// A passing message in the window's corner. Anything that needs an answer is a dialog instead.
 pub struct Toast {
     note: Notification,
+    goes: bool,
 }
 
 impl Toast {
@@ -1136,15 +1137,44 @@ impl Toast {
         let note = match tone {
             Tone::Success => Notification::success(message),
             Tone::Warning => Notification::warning(message),
-            // An error stays until it is read.
-            Tone::Danger => Notification::error(message).autohide(false),
+            Tone::Danger => Notification::error(message),
             Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message),
         };
-        Self { note }
+        // An error stays until it is read.
+        let goes = tone != Tone::Danger;
+        Self { note: note.autohide(goes), goes }
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.note = self.note.title(title);
+        self
+    }
+
+    /// A button that does something about it, once. It goes by itself as any other of its tone does.
+    pub fn action(mut self, label: impl Into<SharedString>, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        let (label, on_click) = (label.into(), Rc::new(on_click));
+        self.note = self.note.action(move |_, _, cx| {
+            let on_click = on_click.clone();
+            let pressed = cx.listener(move |note: &mut Notification, _: &gpui_kit::ClickEvent, window, cx| {
+                note.dismiss(window, cx);
+                on_click(window, cx);
+            });
+            gpui_kit::component::button::Button::new("toast-action").label(label.clone()).on_click(pressed)
+        });
+        self.note = self.note.autohide(self.goes);
+        self
+    }
+
+    /// It takes the place of the one before with this name.
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.note = self.note.id1::<Self>(name);
+        self
+    }
+
+    /// Whether it goes by itself: an error does not.
+    pub fn goes(mut self, goes: bool) -> Self {
+        self.goes = goes;
+        self.note = self.note.autohide(goes);
         self
     }
 

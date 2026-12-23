@@ -2,6 +2,7 @@
 //! [`DocSink`], and [`DocStore`] has one of them per file, whatever number of views and tabs show it.
 
 use std::cell::{Ref, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -166,6 +167,22 @@ pub enum StoreEvent {
     Recover(Entity<Document>, Recover),
 }
 
+/// A file that is open.
+#[derive(Clone, Debug)]
+pub struct OpenDoc {
+    /// The path it was opened by here, or else the core's: [`DocStore::get`] finds it by that.
+    pub name: String,
+    /// Where the core says it is.
+    real: Option<String>,
+}
+
+impl OpenDoc {
+    /// Where it is. Before the core has said so the disk is asked: not on the window's thread.
+    pub fn place(&self) -> Option<PathBuf> {
+        self.real.as_ref().map(PathBuf::from).or_else(|| deckhand_find::real_path(Path::new(&self.name)))
+    }
+}
+
 pub struct DocStore {
     sink: Rc<dyn DocSink>,
     docs: Vec<Entity<Document>>,
@@ -311,6 +328,26 @@ impl DocStore {
     /// The files with unsaved changes, for window.facts.
     pub fn unsaved(&self) -> &[String] {
         &self.unsaved
+    }
+
+    /// What the core says of a document, once it has.
+    pub fn row(&self, doc: &Entity<Document>, cx: &App) -> Option<&DocRow> {
+        let id = doc.read(cx).sync().live_id();
+        self.rows.iter().find(|r| id != 0 && r.id == id && !r.path.is_empty())
+    }
+
+    /// The file of a document that is here.
+    pub fn file_of(&self, doc: &Entity<Document>, cx: &App) -> OpenDoc {
+        OpenDoc { name: doc.read(cx).sync().path().to_owned(), real: self.row(doc, cx).map(|row| row.path.clone()) }
+    }
+
+    /// Every file that is open, here or only in the core. `None`: there is no link, and nobody knows.
+    pub fn open_files(&self, cx: &App) -> Option<Vec<OpenDoc>> {
+        let mut open: Vec<_> = self.docs.iter().filter(|d| !d.read(cx).sync().closing()).map(|d| self.file_of(d, cx)).collect();
+        let here = |row: &DocRow| open.iter().any(|file| file.real.as_ref() == Some(&row.path));
+        let others: Vec<_> = self.rows.iter().filter(|r| !here(r)).map(|r| OpenDoc { name: r.path.clone(), real: Some(r.path.clone()) }).collect();
+        open.extend(others);
+        (self.online && !self.rows_old).then_some(open)
     }
 
     /// The files with unsaved changes in any window, a browser's or one nobody has open now: by the paths

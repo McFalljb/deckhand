@@ -72,9 +72,11 @@ pub trait HostApi: SurfaceHost {
     /// Looks something up in the files of this Mac, off the window's thread, and sends what it finds as
     /// JSON, at once or bit by bit, until it lets go of `found`. Once that is closed nobody waits any more.
     fn look(&self, request: Value, found: Finds, cx: &mut App);
+    /// Replaces what a look found, or stops that. It writes to the user's files: only for their own press.
+    fn replace(&self, request: Value, told: Finds, cx: &mut App);
 }
 
-/// Where [`HostApi::look`] sends what it finds.
+/// Where [`HostApi::look`] sends what it finds, and [`HostApi::replace`] how far it is.
 pub type Finds = async_channel::Sender<String>;
 
 /// Hears of the folder the user chose; `None`: they closed the chooser without one.

@@ -74,7 +74,7 @@ export default class Ide extends View {
       if (root !== where) [this.choosing, this.chosen, where] = [null, NONE_CHOSEN, root];
       if (s.ui.ide_open === true && !open) times++;
       open = s.ui.ide_open === true;
-      return `${times} ${s.ui.ide_search_focus ?? 0}`;
+      return `${times} ${s.ui.ide_search_focus ?? 0} ${s.ui.ide_replace_focus ?? 0}`;
     });
 
     /** What `changes_list` last said of `this.at`: shown while the core does not stream it. `top`: where its paths start. */
@@ -112,6 +112,14 @@ export default class Ide extends View {
       const by = Number(String(pressed).split(" ")[1]);
       Promise.resolve().then(() => this.search.step(by));
     });
+    // `undo_replace` works from anywhere too, and what it did is looked at here
+    let over = store.getState().ui.ide_replaced;
+    watch(({ ui }) => {
+      if (ui.ide_replaced === over) return;
+      over = ui.ide_replaced;
+      Promise.resolve().then(() => this.search.replaced(over));
+    });
+    this.replacing = store.getState().ui.ide_replace_focus; // `replace_project`, each press counted
 
     this.ask();
     cx.timer.every(ASK_EVERY, () => this.ask());
@@ -498,9 +506,10 @@ export default class Ide extends View {
     // what an answer draws again is then that one.
     this.cx.timer.after(0, () => {
       if (tab === "search" && (seen?.tab !== tab || seen.called !== called)) {
-        const words = store.getState().ui.ide_search_text;
+        const { ide_search_text: words, ide_replace_focus } = store.getState().ui;
         if (words) setUi({ ide_search_text: null });
-        this.search.call(words);
+        this.search.call(words, ide_replace_focus !== this.replacing);
+        this.replacing = ide_replace_focus;
       }
       if (moved) this.search.start();
       const { what } = JSON.parse(wish);

@@ -60,6 +60,8 @@ export const COMMANDS = {
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
     ["search_next", "Next search result", "", "f4"],
     ["search_prev", "Previous search result", "", "shift-f4"],
+    ["replace_project", "Replace in project…", "", "shift-cmd-h"],
+    ["undo_replace", "Undo replace in project", "Puts back what the last one replaced", ""],
     ["files_reveal_active", "Reveal active file in Files", "", ""],
     ["files_collapse_all", "Collapse all folders", "", ""],
     ["files_refresh", "Refresh files", "", ""],

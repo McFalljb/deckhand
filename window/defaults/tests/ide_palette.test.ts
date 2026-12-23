@@ -163,6 +163,18 @@ function rowList(self: any) {
   };
   self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
   self.fold_all = (folded: boolean) => void (self.folded = new Set(folded ? self.rows.filter((one: any) => one.heading).map((one: any) => one.id) : []));
+  self.set_buttons = (buttons: any[]) => void (self.buttons = buttons);
+  const under = (id: string) => {
+    const at = self.rows.findIndex((one: any) => one.id === id);
+    const next = self.rows.findIndex((one: any, i: number) => i > at && one.heading);
+    return self.rows[at]?.heading ? self.rows.slice(at, next < 0 ? undefined : next) : self.rows.slice(at, at + 1);
+  };
+  self.set_off = (id: string, off: boolean) => under(id).forEach((one: any) => one.acts && (one.off = off));
+  self.remove = (id: string) => {
+    const gone = under(id);
+    self.rows = self.rows.filter((one: any) => !gone.includes(one));
+    self.rows = self.rows.filter((one: any, i: number, rows: any[]) => !one.heading || (rows[i + 1] && !rows[i + 1].heading));
+  };
 }
 
 const timers = new Set<() => void>();
@@ -241,14 +253,18 @@ let stamps: (path: string) => any = () => null;
 /** What the panels looked up in the files, and what each is told: `null` is its end. */
 type Look = { request: any; stopped: boolean; say: (said: any) => void };
 let looks: Look[] = [];
-function look(request: any) {
+const look = (request: any) => asked(looks, request);
+function asked(all: Look[], request: any) {
   const [told, heard]: [any[], ((said: any) => void)[]] = [[], []];
   const say = (said: any) => void (heard.shift() ?? ((one: any) => told.push(one)))(said);
   const own: Look = { request, stopped: false, say };
-  looks.push(own);
+  all.push(own);
   return { next: () => new Promise((done) => (own.stopped ? done(null) : told.length > 0 ? done(told.shift()) : heard.push(done))), stop: () => void ((own.stopped = true), heard.splice(0).forEach((one) => one(null))) };
 }
+/** What was asked to be replaced, and what the panel is told of it. */
+let replaces: Look[] = [];
 mock.module("deckhand", () => ({
+  replace: (request: any) => asked(replaces, request),
   copyFiles: (paths: string[]) => void (board = [...paths]),
   copiedFiles: async () => board,
   fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
@@ -370,6 +386,7 @@ beforeEach(() => {
   stamps = () => null;
   keyboard = null;
   looks = [];
+  replaces = [];
 });
 
 describe("the panels' files", () => {
@@ -2065,6 +2082,215 @@ describe("the search", () => {
     await find("other");
     expect(of("changes_list")).toEqual([{ type: "changes_list", path: "/work/other" }]);
   });
+});
+
+describe("replacing what the search found", () => {
+  const hit = (line: number, column: number, at: number[], instead: string | undefined = "pin") => ({ line, column, text: "needle needle", at, ...(instead !== undefined && { with: instead }) });
+  const FOUND = [
+    { path: `${REPO}/a.rs`, rel: "a.rs", count: 3, stays: null, hits: [hit(1, 1, [0, 6]), hit(1, 8, [7, 13]), hit(5, 1, [0, 6])] },
+    { path: `${REPO}/src/b.rs`, rel: "src/b.rs", count: 1, stays: null, hits: [hit(2, 1, [0, 6])] },
+    { path: `${REPO}/old.txt`, rel: "old.txt", count: 1, stays: "not UTF-8", hits: [{ line: 1, column: 1, text: "needle", at: [0, 6] }] },
+  ];
+  const search = () => view.search;
+  const answer = async (plan: number, found: any[] = FOUND, more = false, note = "") => {
+    await typed();
+    looks.at(-1)!.say({ files: found });
+    looks.at(-1)!.say({ done: true, more, note, plan });
+    looks.at(-1)!.say(null);
+    await settle();
+  };
+  const open = async () => {
+    start(Ide, { ide_open: true, ide_tab: "search" });
+    await settle();
+    search().words.set_value("needle");
+    await answer(0, FOUND.map((file) => ({ ...file, stays: undefined, hits: file.hits.map(({ line, column, text, at }: any) => ({ line, column, text, at })) })));
+    press("search-replace");
+    search().with.set_value("pin");
+    await answer(7);
+  };
+  const all = () => last(button("search-replace-all"), "label");
+  const act = (id: string, name: string) => last(named("RowList")[0], "on_act")(id, name, cx);
+  const row = (id: string) => search().list.rows.find((one: any) => one.id === id);
+  const rows = () => search().list.rows.map((one: any) => one.id);
+  const ends = async (end: any) => {
+    replaces.at(-1)!.say({ done: 1, of: 2 });
+    replaces.at(-1)!.say({ over: true, places: 1, files: 1, left: [], moved: {}, ...end });
+    replaces.at(-1)!.say(null);
+    await settle();
+  };
+
+  test("each place shows what would be there, and the one button says how much that is", async () => {
+    await open();
+    expect(looks.at(-1)!.request).toMatchObject({ text: "needle", replace: "pin" });
+    expect([row("a.rs:1:1"), row("old.txt:1:1")]).toMatchObject([{ with: "pin", acts: true }, { label: "needle" }]);
+    expect([row("old.txt:1:1").acts, row("/old.txt").acts, row("/old.txt").detail]).toEqual([undefined, undefined, "Not replaced: not UTF-8"]);
+    expect(all()).toBe("Replace 4 in 2 files");
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 7, out: [] }]);
+  });
+
+  test("a place or a file is left out and taken back in, and stays so while the new words change", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    act("a.rs:1:8", "leave");
+    act("/src/b.rs", "leave");
+    act("old.txt:1:1", "leave");
+    expect([all(), row("a.rs:1:8").off, row("/src/b.rs").off]).toEqual(["Replace 2 in 1 file", true, true]);
+    act("/src/b.rs", "take");
+    expect(all()).toBe("Replace 3 in 2 files");
+    search().with.set_value("pins");
+    expect(last(button("search-replace-all"), "disabled")).toBe(true); // what is shown is for the old words
+    press("search-replace-all");
+    act("a.rs:1:1", "replace");
+    expect(replaces).toEqual([]);
+    await answer(8);
+    expect([all(), row("a.rs:1:8").off]).toEqual(["Replace 3 in 2 files", true]);
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 8, out: ["a.rs:1:8"] }]);
+    await ends({});
+    search().words.set_value("other");
+    await answer(9);
+    expect(all()).toBe("Replace 4 in 2 files"); // another search leaves nothing out
+  });
+
+  test("one place goes from the list, and what is left of its line is looked at again", async () => {
+    await open();
+    act("a.rs:5:1", "replace");
+    expect(replaces[0].request).toEqual({ plan: 7, out: [], only: "a.rs:5:1" });
+    const asked = looks.length;
+    await ends({});
+    expect([looks.length, rows(), all()]).toEqual([asked, ["/a.rs", "a.rs:1:1", "a.rs:1:8", "/src/b.rs", "src/b.rs:2:1", "/old.txt", "old.txt:1:1"], "Replace 3 in 2 files"]);
+    // (one of what is left can be taken back in by itself)
+    act("/a.rs", "leave");
+    act("a.rs:1:1", "take");
+    expect(all()).toBe("Replace 2 in 2 files");
+    act("a.rs:1:8", "take");
+    act("/src/b.rs", "replace");
+    await ends({});
+    expect([looks.length, rows(), all()]).toEqual([asked, ["/a.rs", "a.rs:1:1", "a.rs:1:8", "/old.txt", "old.txt:1:1"], "Replace 2 in 1 file"]);
+    act("a.rs:1:8", "leave");
+    act("a.rs:1:1", "replace");
+    await ends({ moved: { "a.rs:1:8": 5 } });
+    expect(looks.at(-1)!.request).toMatchObject({ again: true, replace: "pin" });
+    await answer(8, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }]);
+    expect(row("a.rs:1:5").off).toBe(true); // it is where it is now
+  });
+
+  test("a file that was left as it is says why, and the undo has the choices of before", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    press("search-replace-all");
+    act("a.rs:1:8", "take"); // not while it runs
+    expect(button("search-undo")).toBeUndefined();
+    press("search-stop");
+    expect(replaces.at(-1)!.request).toEqual({ stop: true });
+    replaces.pop();
+    await ends({ left: [["src/b.rs", "it changed meanwhile"]], moved: { "a.rs:1:8": 5 } });
+    setUi({ ide_replaced: { n: 1, undone: false, can_undo: true } });
+    await answer(8, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }, FOUND[1]]);
+    expect([row("/src/b.rs").detail, row("a.rs:1:5").off]).toEqual(["Not replaced: it changed meanwhile", true]);
+    press("search-undo");
+    expect(ran).toEqual(["undo_replace"]);
+    setUi({ ide_replaced: { n: 2, undone: true, can_undo: false } });
+    await settle();
+    expect(looks.at(-1)!.request.again).toBeUndefined();
+    await answer(9);
+    expect([row("a.rs:1:8").off, all(), row("/src/b.rs").detail, button("search-undo")]).toEqual([true, "Replace 3 in 2 files", "src", undefined]);
+  });
+
+  test("other words while it runs are looked for at its end, and an error is said", async () => {
+    await open();
+    press("search-replace-all");
+    const { length } = looks;
+    search().words.set_value("other");
+    await typed();
+    expect(looks.length).toBe(length);
+    replaces[0].say({ error: "it is gone" });
+    replaces[0].say(null);
+    await settle();
+    expect([toasts, looks.length, looks.at(-1)!.request.text, looks.at(-1)!.request.again]).toEqual([[["it is gone", "danger"]], length + 1, "other", undefined]);
+  });
+
+  test("a search asked for while one place is replaced comes after it, and offers nothing of what was put in", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    act("a.rs:5:1", "replace");
+    const { length } = looks;
+    press("search-again");
+    await settle();
+    expect([looks.length, button("search-replace-all") !== undefined, last(button("search-replace-all"), "disabled")]).toEqual([length, true, true]);
+    await ends({});
+    expect([looks.length, looks.at(-1)!.request.again]).toEqual([length + 1, true]);
+    await answer(8, [{ ...FOUND[0], hits: [hit(1, 1, [0, 6]), hit(1, 8, [7, 13]), { line: 5, column: 1, text: "needle", at: [0, 6] }] }, FOUND[1]]);
+    expect(all()).toBe("Replace 2 in 2 files"); // as the list shows: the one that was done is no part of it
+    press("search-replace-all");
+    expect(replaces.at(-1)!.request).toEqual({ plan: 8, out: ["a.rs:1:8"] });
+    // other words to put in, meanwhile: what is left out is so where it is now
+    search().with.set_value("pins");
+    await typed();
+    await ends({ moved: { "a.rs:1:8": 5 } });
+    expect(looks.at(-1)!.request).toMatchObject({ replace: "pins" });
+    await answer(9, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }]);
+    expect([row("a.rs:1:5").off, all()]).toEqual([true, "Replace"]);
+  });
+
+  test("a file that is left out is so with all that is found in it later", async () => {
+    await open();
+    const nothing = { line: 1, column: 8, text: "needle needle", at: [7, 13] }; // it is there already, in other letters
+    const file = (hits: any[], more: any = {}) => ({ ...FOUND[0], count: 2, hits, ...more });
+    search().with.set_value("Needle");
+    await typed();
+    looks.at(-1)!.say({ files: [file([nothing, hit(2, 1, [0, 6])], { count: 3 })] });
+    await settle();
+    act("/a.rs", "leave");
+    act("a.rs:2:1", "take"); // not before the others are here: they would come in with it
+    looks.at(-1)!.say({ files: [file([hit(5, 1, [0, 6])], { count: 3, rest: true }), FOUND[1]] });
+    looks.at(-1)!.say({ done: true, more: false, note: "", plan: 8 });
+    looks.at(-1)!.say(null);
+    await settle();
+    expect([row("/a.rs").off, row("a.rs:5:1").off, all()]).toEqual([true, true, "Replace 1 in 1 file"]);
+    search().with.set_value("pin");
+    await answer(9, [file([hit(1, 8, [7, 13]), hit(5, 1, [0, 6])]), FOUND[1]]);
+    expect([row("a.rs:1:8").off, all()]).toEqual([true, "Replace 1 in 1 file"]);
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 9, out: ["/a.rs"] }]);
+    await ends({});
+    await answer(10, [file([hit(1, 8, [7, 13]), hit(5, 1, [0, 6])]), FOUND[1]]);
+    // one of it is taken back in: the others stay out
+    act("a.rs:5:1", "take");
+    expect([row("a.rs:1:8").off, all()]).toEqual([true, "Replace 2 in 2 files"]);
+    press("search-replace-all");
+    expect(replaces.at(-1)!.request).toEqual({ plan: 10, out: ["a.rs:1:8"] });
+  });
+
+  test("more than there is room for, and a pattern that may not be meant, are said", async () => {
+    await open();
+    search().with.set_value("$2");
+    await answer(8, FOUND, true, "The pattern has no group 2: nothing is put in for it.");
+    expect([named("Text", "There are more. Only those shown are replaced."), named("Text", "The pattern has no group 2: nothing is put in for it.")].map((one) => one.length)).toEqual([1, 1]);
+  });
+
+  test("⇧⌘H opens the row and has the keyboard in it, once there is something to look for", async () => {
+    start(Ide, { ide_open: false });
+    setUi({ ide_open: true, ide_tab: "search", ide_search_text: null, ide_replace_focus: 1 });
+    await settle();
+    expect([search().on.replace, search().words.focused, search().with.focused ?? 0]).toEqual([true, 1, 0]);
+    setUi({ ide_search_text: "chosen", ide_replace_focus: 2 });
+    await settle();
+    expect([search().words.value(), looks.at(-1)!.request.replace, search().with.focused]).toEqual(["chosen", "", 1]);
+    setUi({ ide_search_focus: 1 });
+    await settle();
+    expect([search().words.focused, search().with.focused]).toEqual([2, 1]);
+  });
+});
+
+test("the palette undoes a replace by the press itself, before anything is waited for", async () => {
+  start(Overlays, { palette_open: true });
+  await settle();
+  last(named("CommandPalette")[0], "on_run")("undo_replace", cx);
+  expect(ran).toEqual(["undo_replace"]);
+  await settle();
+  expect(ran).toEqual(["undo_replace"]);
 });
 
 test("no state is in two places, whichever tab the IDE shows", async () => {

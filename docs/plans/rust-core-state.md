@@ -29,11 +29,11 @@ Next: merge these, run CI on `feat/rust-core`, then Wave 1.
 | Lane | Branch | State |
 |---|---|---|
 | Plan facts at the tag | merged | done: 27 numbered cites left, all read; every v1 store has a line in §4.2 or §4.3 |
-| W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,070 items, 9,667 rows and 1,086 groups, 10,632 open, no unplanned loss. 1,738 new items took the answer of an existing group: 6 of 40 sampled were wrong, 5 of them memory. In its fix round: memory rows after §3.16, helper-made controls, v2 proof |
+| W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,341 items, 9,815 rows and 1,120 groups, 10,806 open; the 129 closed ones are `legacy`, by review alone. No unplanned loss. Fix round done; of 150 inherited answers drawn again 4 were wrong, and everything of their kind was corrected. Each lane's parity reviewer still reads its own rows |
 | W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
 | W0-D fixtures | merged | done: 167 broken variants, 160 judged by v1 itself; corpus of 250 commands. Review: block (10 names wrong, a wildcard that matched everything, narrow examples). In its fix round |
 | W0-F Chromium | `chore/chromium-update`, from the tag | built at `308e20396`: Chromium 156.0.8078.149. Smoke scene and guards pass; the other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B). Reviewed (approve with fixes, all made). **Pull request #713 to `main`, which waits for the user.** CI is green at `6598e05f3`; merged into this branch |
-| W0-A workspace | `rust/w0-a` | in work |
+| W0-A workspace | `rust/w0-a` (pushed) | built: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh`, CI jobs `rust` and `rust-rules`. In review; all of CI runs on its branch |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local) | final run done at `d3b9c960c`: 13,293 runs with 28,596 kills, 0 wrong; every planted fault caught. Known limit: a dead holder **and** a store older than what happened repeats work (42 of 330). **The second review is incomplete:** the reviewer's provider stopped it twice with a false *cybersecurity* flag. What it had reproduced by then (two small faults in the holder, one rule missing, four gaps in the checker) is being fixed. Then a simplifier, then its text goes into §3.4, §4 and W1-B |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
@@ -42,7 +42,8 @@ Next: merge these, run CI on `feat/rust-core`, then Wave 1.
 - `tests/parity/v1-passes.json` (W0-E writes, W0-B's check reads): `{"scenarios": {"<name>": {"digest": "<sha256>",
   "v1_commit": "…", "core_sha256": "…", "at": "<UTC time>"}}}`. `python3 tests/parity/run.py --digest NAME` prints a
   scenario's current digest; a recorded pass with another digest is stale.
-- A row's test is `parity:<name>`, or a v2 test with the v1 cases it re-uses and why the result can't be seen from outside.
+- A row's test is `parity:<name>#<step>`, or a v2 test with the v1 cases it re-uses and why the result can't be seen from outside. `tests/parity/v2-passes.json`
+  (W2-C writes) has the form of `v1-passes.json`, with `v2_commit`.
 
 ## For the user
 - Reviews by Astra of crash, process and security code can be stopped by OpenAI's filter, as happened to U10. W1-B, W2-B, W3-E and W4-G are of that kind. If it

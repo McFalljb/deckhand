@@ -2248,6 +2248,7 @@ impl DeckhandApp {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
         self.set_transport(Some(transport));
+        #[cfg(unix)]
         if info.replaced_other_login {
             self.toast(Tone::Info, CORE_OTHER_LOGIN_TOAST, cx);
         }

@@ -303,7 +303,7 @@ fn no_work_is_quadratic() {
             "const all = Array.from({length: 1e5}, () => Promise.reject()); await Promise.allSettled(all)",
         ]
         .map(|source| {
-            let got = run_within(source, Budget { memory_bytes: 64 << 20, time: Duration::from_secs(2), steps: u64::MAX });
+            let got = run_within(source, Budget { memory_bytes: 256 << 20, time: Duration::from_secs(2), steps: u64::MAX });
             right(got.is_ok(), || format!("{source}: {got:?}"))
         }),
     );

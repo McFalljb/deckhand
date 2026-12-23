@@ -50,7 +50,7 @@ import json, re, sys
 log = open(sys.argv[1]).read()
 fail = []
 tabs = json.load(open(sys.argv[2]))["open_sessions"][0]["tabs"]
-if len(tabs) != 2 or not all(t.get("held") for t in tabs): fail.append(f"want 2 tabs in the session holder: {[(t.get('title'), t.get('held')) for t in tabs]}")
+if len(tabs) != 2 or not all(t.get("holder_term") for t in tabs): fail.append(f"want 2 tabs in the session holder: {[(t.get('title'), t.get('holder_term')) for t in tabs]}")
 # core_loop lines: behind, hidden 1 s, the end of the hidden part, shown again
 loops = [tuple(map(int, m)) for m in re.findall(r"core_loop timer_ticks (\d+) skipped (\d+) frames_called (\d+) frames_drawn (\d+)", log)]
 if len(loops) != 4: fail.append(f"{len(loops)} core_loop lines, want 4")

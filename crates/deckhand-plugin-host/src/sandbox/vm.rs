@@ -626,7 +626,7 @@ impl Vm {
         if state == ffi::PROMISE_FULFILLED { Ok(Some(result)) } else { Err(self.fail_with(&result)) }
     }
 
-    /// Installs prelude.js: the `deck` global, and its driver for [`Vm::drive`]. The budget after it is the script's.
+    /// Installs prelude.js: the `deck` global, and its driver for [`Vm::drive`].
     pub fn install_prelude(&self, mode: &str, args: &[String], events: Option<&[String]>) -> Result<(), Halt> {
         let js = self.js;
         let prelude = self.eval_script(PRELUDE, PRELUDE_NAME)?;
@@ -636,7 +636,6 @@ impl Vm {
         self.add_function(&host, c"log", on_log)?;
         let options = self.parse_json(&json!({ "mode": mode, "args": args, "events": events }).to_string())?;
         self.state.driver.set(self.call(&prelude, [&host, &options])?.into_raw());
-        self.state.steps.set(0);
         Ok(())
     }
 

@@ -1834,6 +1834,20 @@ describe("the explorer's files", () => {
       }
     });
 
+    test("what is put back goes to the Trash again from where it was put", async () => {
+      await open(["README.md"]);
+      await click("README.md");
+      await key("cmd-backspace");
+      // the folder was a link, and leads elsewhere since
+      const { restore_path: restore } = answers;
+      answers.restore_path = (one) => ({ ...restore(one), data: { path: "/real/README.md" } });
+      stamps = (path) => disk.stamp(path.replace("/real", REPO));
+      await key("cmd-z");
+      sent.length = 0;
+      await key("shift-cmd-z");
+      expect(sent.filter((one: any) => one.type === "delete_path")).toEqual([{ type: "delete_path", path: "/real/README.md", undoable: true }]);
+    });
+
     test("a file is not replaced by one that does not come after all", async () => {
       for (const copy of [false, true]) {
         for (const come of [[], ["a.rs"]]) {

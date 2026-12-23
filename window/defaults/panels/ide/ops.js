@@ -255,8 +255,9 @@ export class Ops {
     }
     const there = [];
     for (const item of items) {
-      if (!(await this.send({ type: "restore_path", id: item.id })).ok) break;
-      there.push(await this.stamped({ path: item.path }));
+      const { ok, data } = await this.send({ type: "restore_path", id: item.id });
+      if (!ok) break;
+      there.push(await this.stamped({ path: data?.path ?? item.path })); // (a link on the way may lead elsewhere now)
     }
     return { kind: "there", items: there, left: items.slice(there.length) };
   }

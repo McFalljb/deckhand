@@ -17,6 +17,8 @@ assert_screen LE TOOL OK
 shot login-path/merged
 # Refresh shell environment from the palette: the shell is asked again (probe-2)
 key k cmd
+eventually
+assert_focused input-state
 type Refresh shell environment
 eventually
 assert_drawn Asks your login shell again

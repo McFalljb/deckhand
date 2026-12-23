@@ -70,6 +70,7 @@ export default class Ide extends View {
       // a menu is of one checkout, and so is a name that is being written, while the drawer is open
       if (now !== shown) {
         this.checkouts.leave();
+        this.commits?.stop(); // (the first time there is none yet)
         this.explorer.dropNaming();
       }
       const moved = sessionOn(s) !== session;
@@ -543,19 +544,20 @@ export default class Ide extends View {
     });
   }
 
-  /** What the window's own actions and the editor ask (`ui.ide_git_ask`). */
-  async askedOfGit({ what, root = "", path = "", hash = "" }) {
+  /** What the window's own actions and the editor ask (`ui.ide_git_ask`). `was`: what the file was called in that commit. */
+  async askedOfGit({ what, root = "", path = "", hash = "", was = "" }) {
     const here = this.at.value;
     if (what === "branches" && here.root) return void this.checkouts.open(here.root, here.name);
     if (what !== "history") {
-      if (!this.branch.state) await this.branch.refresh(); // (the drawer just opened)
-      return this.branch.openMenu();
+      await this.branch.known(); // (the drawer may just have opened, on another checkout)
+      if (this.at.value.root === here.root) this.branch.openMenu();
+      return;
     }
     // a file of another checkout: the drawer goes there
-    if (root && root !== (await this.branch.top())) setUi({ ide_root: root });
+    if (root && root !== (await this.branch.known())?.root) setUi({ ide_root: root });
     this.commits.of(path);
     this.commits.words.focus(); // its arrow keys go through the list
-    if (hash) await this.commits.show(hash, path);
+    if (hash) await this.commits.show(hash, was || path);
   }
 
   render() {

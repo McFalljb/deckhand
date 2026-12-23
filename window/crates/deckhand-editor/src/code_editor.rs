@@ -22,7 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
-use crate::blame::{Blame, Blames};
+use crate::blame::{Blame, BlameCommit, Blames};
 use crate::diff_view::DiffView;
 use crate::doc_store::{Comparison, Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
@@ -60,8 +60,8 @@ pub enum EditorEvent {
     Stage { base: Arc<GitBase>, text: Rope, mark: GitMark },
     /// It shows who wrote the lines, and has none of the text as it is now: [`CodeEditorView::set_blame`].
     Blame,
-    /// The user wants to see this commit: its hash.
-    Commit(SharedString),
+    /// The user wants to see this commit.
+    Commit(BlameCommit),
 }
 
 pub struct CodeEditorView {
@@ -110,9 +110,9 @@ pub struct CodeEditorView {
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     marks_task: Option<Task<()>>,
-    /// Who wrote the lines, and the text that is of.
+    /// Who wrote the lines, and the number of the text that is of ([`crate::doc_sync::DocSync::text_id`]).
     blames: Blames,
-    blame: Option<(Rc<Blame>, Rope)>,
+    blame: Option<(Rc<Blame>, u64)>,
     blame_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }

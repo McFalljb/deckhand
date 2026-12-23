@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
 use deckhand_core_client::env::Env;
-use deckhand_editor::blame::{Blame, Blames};
+use deckhand_editor::blame::{Blame, BlameCommit, Blames};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
 use deckhand_editor::doc_store::{Comparison, DocStore, Document, Recover, Recoverable, StoreEvent, is_whole};
@@ -392,19 +392,23 @@ fn is_image(path: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "avif" | "tif" | "tiff")
 }
 
-/// Who wrote the lines of the text in `code`, of the file at `path`, and that text. It ends with the task.
-fn blame_of(path: PathBuf, code: &Entity<CodeEditorView>, cx: &App) -> Task<(Option<Blame>, String)> {
-    let doc = code.read(cx).document().read(cx);
-    let text = doc.sync().is_open().then(|| doc.sync().text().clone());
+/// Who wrote the lines of the text in `code`, of the file at `path`, and that text's number. It ends with the task.
+fn blame_of(path: PathBuf, code: &Entity<CodeEditorView>, cx: &App) -> Task<(Result<Blame, String>, u64)> {
+    let sync = code.read(cx).document().read(cx).sync();
+    let of = sync.text_id();
+    if !sync.is_open() {
+        return Task::ready((Err("The file is still being read".into()), of));
+    }
+    let text = sync.text().clone();
     // (what waits for it holds this, so it goes when nobody does)
     let (held, waits) = async_channel::bounded::<()>(1);
     let read = cx.background_spawn(async move {
-        let text = text.map(|text| text.to_string()).unwrap_or_default();
-        (git::blame::blame(&path, &text, &|| waits.is_closed()), text)
+        let guard = crate::look::guard();
+        git::blame::blame(&path, &text.to_string(), &|path| guard.withholds(path), &|| waits.is_closed())
     });
     cx.foreground_executor().spawn(async move {
         let _held = held;
-        read.await
+        (read.await, of)
     })
 }
 
@@ -910,7 +914,7 @@ pub enum SurfacesEvent {
     /// The user wants to see a commit, that wrote a line of the file at `path`.
     Commit {
         path: PathBuf,
-        hash: String,
+        commit: BlameCommit,
     },
     /// A clicked link is for this pane of a mod (its row in `contributes.panes`).
     OpenModPane {
@@ -962,9 +966,11 @@ pub struct Surfaces {
     /// what git has of the files in the editors
     bases: HashMap<u64, Base>,
     git_watch: Option<GitWatch>,
-    /// where the editors show who wrote the lines, and git's reading of that, by tab: the next takes its place
+    /// where the editors show who wrote the lines, and git's reading of that, by tab, with the number of the text: the next takes its place
     blames: Blames,
-    blaming: HashMap<u64, Task<()>>,
+    blaming: HashMap<u64, (u64, Task<()>)>,
+    /// the search for the commit that wrote a line: the last one asked for
+    finding_commit: Option<Task<()>>,
     /// what a commit did to a file, while a panel shows it over the tabs
     commit: Option<(CommitFile, Entity<DiffView>, Task<()>)>,
     hunks: HunkWishes,
@@ -1043,6 +1049,7 @@ impl Surfaces {
             git_watch: None,
             blames: Blames::Off,
             blaming: HashMap::new(),
+            finding_commit: None,
             commit: None,
             hunks: HunkWishes::default(),
             app_events: HashMap::new(),
@@ -1484,6 +1491,8 @@ impl Surfaces {
             self.compare_with_head(tab_id, TYPING, cx);
         }
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
+        // (it is asked for again once the typing stops)
+        self.blaming.retain(|tab, (of, _)| *tab != tab_id || *of == doc.read(cx).sync().text_id());
         let (open, settled, rev) = {
             let sync = doc.read(cx).sync();
             (sync.is_open() || sync.refused().is_some(), sync.settled(), sync.rev())
@@ -2189,9 +2198,9 @@ impl Surfaces {
                 EditorEvent::Run(action) => cx.emit(SurfacesEvent::Run(action)),
                 EditorEvent::Stage { base, text, mark } => this.stage(tab_id, base.clone(), text.clone(), mark.clone(), cx),
                 EditorEvent::Blame => this.read_blame(tab_id, cx),
-                EditorEvent::Commit(hash) => {
+                EditorEvent::Commit(commit) => {
                     if let Some(path) = this.file_path(tab_id).map(PathBuf::from) {
-                        cx.emit(SurfacesEvent::Commit { path, hash: hash.to_string() });
+                        cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() });
                     }
                 }
             })
@@ -2354,13 +2363,14 @@ impl Surfaces {
     fn read_blame(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
         let Some(code) = view.code(cx) else { return };
+        let of = code.read(cx).document().read(cx).sync().text_id();
         let read = blame_of(PathBuf::from(path), &code, cx);
         let code = code.downgrade();
         let reads = cx.spawn(async move |_, cx| {
-            let (blame, text) = read.await;
-            let _ = code.update(cx, |code, cx| code.set_blame(blame, &text, cx));
+            let (blame, of) = read.await;
+            let _ = code.update(cx, |code, cx| code.set_blame(blame.ok(), of, cx));
         });
-        self.blaming.insert(tab_id, reads);
+        self.blaming.insert(tab_id, (of, reads));
     }
 
     pub fn blames(&self) -> Blames {
@@ -2384,15 +2394,21 @@ impl Surfaces {
         let Some(code) = view.code(cx) else { return };
         let (path, row) = (PathBuf::from(path), code.read(cx).cursor(cx).0 - 1);
         let read = blame_of(path.clone(), &code, cx);
-        cx.spawn(async move |this, cx| {
+        self.finding_commit = Some(cx.spawn(async move |this, cx| {
             let (blame, _) = read.await;
-            let _ = this.update(cx, |_, cx| match (blame.as_ref().and_then(|blame| blame.at(row)), &blame) {
-                (Some(commit), _) => cx.emit(SurfacesEvent::Commit { path, hash: commit.hash.clone() }),
-                (None, Some(_)) => cx.emit(SurfacesEvent::Toast("This line is not committed yet".into())),
-                (None, None) => cx.emit(SurfacesEvent::Toast("Git has no commits of this file".into())),
+            let _ = this.update(cx, |this, cx| {
+                if this.active_tab() != tab_id {
+                    return; // the user went on
+                }
+                match blame {
+                    Ok(blame) => match blame.at(row) {
+                        Some(commit) => cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() }),
+                        None => cx.emit(SurfacesEvent::Toast("This line is not committed yet".into())),
+                    },
+                    Err(why) => cx.emit(SurfacesEvent::Toast(why)),
+                }
             });
-        })
-        .detach();
+        }));
     }
 
     // ---- a commit's diff ----
@@ -2405,12 +2421,15 @@ impl Surfaces {
         let view = self.commit.take().map_or_else(|| cx.new(|cx| DiffView::new("", cx)), |(_, view, _)| view);
         view.update(cx, |v, cx| v.set_message(&of.path, "Reading it…", cx));
         let asked = of.clone();
+        // (another file, or none: git ends)
+        let (held, waits) = async_channel::bounded::<()>(1);
         let read = cx.background_spawn(async move {
             let guard = crate::look::guard();
-            git::log::patch(&asked.root, &asked.commit, &asked.path, asked.from.as_deref(), &|path| guard.hides(path))
+            git::log::patch(&asked.root, &asked.commit, &asked.path, asked.from.as_deref(), &|path| guard.withholds(path), &|| waits.is_closed())
         });
         let (shows, path) = (view.downgrade(), of.path.clone());
         let reads = cx.spawn(async move |_, cx| {
+            let _held = held;
             let read = read.await;
             let _ = shows.update(cx, |v, cx| match read {
                 Ok(patch) => v.set_patch(&patch, cx),
@@ -2859,6 +2878,7 @@ impl Surfaces {
     fn unmount_file(&mut self, tab_id: u64, discard: bool, cx: &mut Context<Self>) {
         self.comparing.remove(&tab_id);
         self.heads.remove(&tab_id);
+        self.blaming.remove(&tab_id);
         if self.bases.remove(&tab_id).is_some_and(|of| of.dir.is_some()) {
             self.watch_git(cx);
         }
@@ -4406,8 +4426,8 @@ pub mod tests {
         let heard = commits.clone();
         desk.cx.update(|cx| {
             cx.subscribe(&desk.surfaces, move |_, event, _| {
-                if let SurfacesEvent::Commit { hash, .. } = event {
-                    heard.borrow_mut().push(hash.clone());
+                if let SurfacesEvent::Commit { commit, .. } = event {
+                    heard.borrow_mut().push(commit.hash.clone());
                 }
             })
             .detach();
@@ -4418,7 +4438,7 @@ pub mod tests {
         let said = |desk: &mut Desk| {
             desk.cx.advance_clock(Duration::from_millis(500));
             desk.cx.run_until_parked();
-            desk.cx.read_entity(&view, |v, _| v.blamed_here().map(|said| said.to_string()))
+            desk.cx.read_entity(&view, |v, cx| v.blamed_here(cx).map(|said| said.to_string()))
         };
         let caret = |desk: &mut Desk, line: usize| desk.with(|_, _, cx| view.update(cx, |v, cx| v.go_to(line, 1, cx)));
         assert_eq!(said(&mut desk), None, "it is off until it is asked for");
@@ -4429,10 +4449,10 @@ pub mod tests {
 
         // the text changes: what was said of another one is gone at once, and comes for this one
         desk.with(|_, window, cx| view.update(cx, |v, cx| v.editor().clone().update(cx, |e, cx| e.insert("x\n", window, cx))));
-        assert_eq!(desk.cx.read_entity(&view, |v, _| v.blamed_here()), None);
+        assert_eq!(desk.cx.read_entity(&view, |v, cx| v.blamed_here(cx)), None);
         assert!(said(&mut desk).unwrap().ends_with(" · a commit"), "the caret is before what was the second line");
-        let late = Blame { commits: vec![deckhand_editor::blame::BlameCommit::default()], lines: vec![Some(0); 9] };
-        desk.with(|_, _, cx| view.update(cx, |v, cx| v.set_blame(Some(late), "another text", cx)));
+        let late = Blame { commits: vec![BlameCommit::default()], lines: vec![Some(0); 9] };
+        desk.with(|_, _, cx| view.update(cx, |v, cx| v.set_blame(Some(late), 0, cx)));
         assert!(said(&mut desk).unwrap().ends_with(" · a commit"), "an answer about another text is let go");
 
         // the commit of the line, whether it shows or not

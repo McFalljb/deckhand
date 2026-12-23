@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use super::super::run::exit;
 use super::super::tests::Repo;
 use super::*;
 
@@ -12,6 +13,18 @@ struct Two {
     theirs: Repo,
     /// The commit that `refs/stash` is at: what the user put away.
     kept: String,
+}
+
+fn root_of(repo: &Repo) -> PathBuf {
+    repo.path("").components().collect()
+}
+
+fn see(root: &Path) -> State {
+    state(root, &|| false).unwrap()
+}
+
+fn all(root: &Path) -> Vec<Branch> {
+    branches(root, &|| false).unwrap()
 }
 
 impl Two {
@@ -34,11 +47,11 @@ impl Two {
     }
 
     fn root(&self) -> PathBuf {
-        self.mine.path("").components().collect()
+        root_of(&self.mine)
     }
 
     fn state(&self) -> State {
-        state(&self.root()).unwrap()
+        see(&self.root())
     }
 
     /// (branch, upstream, ahead, behind, unpushed)
@@ -47,14 +60,48 @@ impl Two {
         (state.branch, state.upstream, state.ahead, state.behind, state.unpushed)
     }
 
+    /// A branch as the user sees it now.
+    fn of(&self, full: &str) -> Named {
+        named(&self.mine, full)
+    }
+
+    fn mine_commits(&self, file: &str, text: &str) {
+        self.mine.write(file, text);
+        self.mine.commit();
+    }
+
     fn they_push(&self, file: &str, text: &str) {
         self.theirs.write(file, text);
         self.theirs.commit();
         self.theirs.git(&["push", "-q", "origin", "HEAD:main"]);
     }
 
+    fn push(&self) -> Result<String, Trouble> {
+        on(|w| push(&self.state(), w))
+    }
+
+    fn fetch(&self) {
+        on(|w| fetch(&self.state(), false, w)).unwrap();
+    }
+
+    fn join(&self, how: How) -> Done {
+        join(&self.state(), how)
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.mine.path(file)).unwrap()
+    }
+
     fn hub(&self, args: &[&str]) -> String {
         self.mine.git(&[&["--git-dir", self.hub.path().to_str().unwrap()], args].concat())
+    }
+
+    /// Another remote, with nothing in it.
+    fn remote(&self, name: &str) -> tempfile::TempDir {
+        let other = tempfile::tempdir().unwrap();
+        self.mine.git(&["init", "-q", "--bare", other.path().to_str().unwrap()]);
+        self.mine.git(&["remote", "add", name, other.path().to_str().unwrap()]);
+        other
     }
 }
 
@@ -66,7 +113,11 @@ impl Drop for Two {
     }
 }
 
-fn on(network: impl FnOnce(&mut Watch) -> Done) -> Done {
+fn named(repo: &Repo, full: &str) -> Named {
+    Named { full: full.into(), commit: repo.git(&["rev-parse", full]).trim().into() }
+}
+
+fn on<T>(network: impl FnOnce(&mut Watch) -> T) -> T {
     network(&mut Watch { stop: &|| false, hears: &mut |_| {} })
 }
 
@@ -74,62 +125,62 @@ fn stands(branch: &str, upstream: Option<&str>, ahead: usize, behind: usize, unp
     (Some(branch.into()), upstream.map(str::to_owned), ahead, behind, unpushed)
 }
 
-fn kind(done: Done) -> &'static str {
+fn kind<T>(done: Result<T, Trouble>) -> &'static str {
     done.err().map_or("done", |trouble| trouble.kind)
+}
+
+#[cfg(unix)]
+fn runs(path: &Path) {
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
 #[test]
 fn commits_go_to_the_other_side_and_come_from_it() {
-    let two = Two::new();
-    let (root, main) = (two.root(), Some("origin/main"));
+    let (two, main) = (Two::new(), Some("origin/main"));
     assert_eq!(two.stands(), stands("main", main, 0, 0, Some(0)));
-    two.mine.write("mine.txt", "1\n");
-    two.mine.commit();
+    two.mine_commits("mine.txt", "1\n");
     assert_eq!(two.stands(), stands("main", main, 1, 0, Some(1)));
-    on(|w| push(&root, None, w)).unwrap();
+    assert_eq!(two.push().unwrap(), "origin/main");
     assert_eq!(two.stands(), stands("main", main, 0, 0, Some(0)));
 
     two.theirs.git(&["pull", "-q"]);
     two.they_push("theirs.txt", "1\n");
     assert_eq!(two.stands(), stands("main", main, 0, 0, Some(0)), "nothing is fetched by itself");
-    on(|w| fetch(&root, w)).unwrap();
+    two.fetch();
     assert_eq!(two.stands(), stands("main", main, 0, 1, Some(0)));
-    join(&root, How::Forward).unwrap();
+    two.join(How::Forward).unwrap();
     assert_eq!((two.stands(), two.mine.path("theirs.txt").exists()), (stands("main", main, 0, 0, Some(0)), true));
 }
 
 #[test]
 fn a_refused_push_changes_nothing_there() {
     let two = Two::new();
-    let root = two.root();
     two.they_push("theirs.txt", "1\n");
     let there = two.hub(&["rev-parse", "main"]);
-    two.mine.write("mine.txt", "1\n");
-    two.mine.commit();
+    two.mine_commits("mine.txt", "1\n");
     // whatever the configuration would have forced
     two.mine.git(&["config", "remote.origin.push", "+refs/heads/*:refs/heads/*"]);
-    let refused = on(|w| push(&root, None, w)).unwrap_err();
+    let refused = two.push().unwrap_err();
     assert_eq!((refused.kind, refused.why.contains("pull first")), ("pull_first", true), "{refused:?}");
-    on(|w| fetch(&root, w)).unwrap();
-    assert_eq!(kind(on(|w| push(&root, None, w))), "pull_first", "and once it is known here");
+    two.fetch();
+    assert_eq!(kind(two.push()), "pull_first", "and once it is known here");
     assert_eq!(two.hub(&["rev-parse", "main"]), there);
 
     // apart: only the user's word joins them
     let head = two.state().head;
-    assert_eq!((kind(join(&root, How::Forward)), two.state().head), ("apart", head));
-    join(&root, How::Merge).unwrap();
+    assert_eq!((kind(two.join(How::Forward)), two.state().head), ("apart", head));
+    two.join(How::Merge).unwrap();
     assert_eq!(two.stands(), stands("main", Some("origin/main"), 2, 0, Some(2)));
-    on(|w| push(&root, None, w)).unwrap();
+    two.push().unwrap();
     // a server that says no says why
     #[cfg(unix)]
     {
         let hook = two.hub.path().join("hooks/pre-receive");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, "#!/bin/sh\necho 'not on a Friday' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        two.mine.write("more.txt", "1\n");
-        two.mine.commit();
-        let refused = on(|w| push(&root, None, w)).unwrap_err();
+        runs(&hook);
+        two.mine_commits("more.txt", "1\n");
+        let refused = two.push().unwrap_err();
         assert_eq!((refused.kind, &*refused.why), ("failed", "not on a Friday"));
     }
 }
@@ -137,62 +188,184 @@ fn a_refused_push_changes_nothing_there() {
 #[test]
 fn a_merge_or_a_rebase_that_stops_can_be_taken_back() {
     let two = Two::new();
-    let root = two.root();
     two.they_push("a.txt", "theirs\n");
-    two.mine.write("a.txt", "mine\n");
-    two.mine.commit();
-    on(|w| fetch(&root, w)).unwrap();
+    two.mine_commits("a.txt", "mine\n");
+    two.fetch();
     let head = two.state().head;
     for (how, what) in [(How::Merge, "merge"), (How::Rebase, "rebase")] {
-        let stopped = join(&root, how).unwrap_err();
-        assert_eq!((stopped.kind, stopped.why.contains("both sides")), ("conflict", true), "{stopped:?}");
-        let state = two.state();
-        assert_eq!((state.doing, state.conflicts, state.branch.as_deref()), (Some(what), 1, Some("main")));
-        assert!(std::fs::read_to_string(two.mine.path("a.txt")).unwrap().contains("<<<<<<<"), "as git leaves it");
-        abort(&root).unwrap();
-        let state = two.state();
-        assert_eq!((state.doing, &state.head, state.conflicts), (None, &head, 0));
-        assert_eq!(std::fs::read_to_string(two.mine.path("a.txt")).unwrap(), "mine\n");
+        // as it is left, and once its conflict is settled
+        for settled in [false, true] {
+            let stopped = two.join(how).unwrap_err();
+            assert_eq!((stopped.kind, stopped.why.contains("both sides")), ("conflict", true), "{stopped:?}");
+            let state = two.state();
+            assert_eq!((state.doing, state.conflicts, state.branch.as_deref()), (Some(what), 1, Some("main")));
+            assert!(two.read("a.txt").contains("<<<<<<<"), "as git leaves it");
+            assert_eq!(kind(two.join(how)), "failed", "one thing after the other");
+            if settled {
+                two.mine.write("a.txt", "both\n");
+                two.mine.git(&["add", "a.txt"]);
+            }
+            abort(&two.state()).unwrap();
+            let state = two.state();
+            assert_eq!((state.doing, &state.head, state.conflicts), (None, &head, 0));
+            assert_eq!(two.read("a.txt"), "mine\n");
+        }
     }
-    assert!(abort(&root).is_err());
-    two.mine.git(&["config", "rebase.autoStash", "true"]);
-    two.mine.write("a.txt", "not committed\n");
-    assert_eq!(kind(join(&root, How::Rebase)), "failed", "nothing is stashed for it, whatever is configured");
-    assert_eq!(std::fs::read_to_string(two.mine.path("a.txt")).unwrap(), "not committed\n");
+    assert!(abort(&two.state()).is_err());
+}
+
+// What a merge or a rebase had nothing to do with stays, or the abort is refused with its name.
+#[test]
+fn an_abort_loses_nothing_else() {
+    for (how, what) in [(How::Merge, "merge"), (How::Rebase, "rebase")] {
+        let two = Two::new();
+        two.mine_commits("kept.txt", "k\n");
+        two.mine_commits("b.txt", "b\n");
+        two.push().unwrap();
+        two.theirs.git(&["pull", "-q"]);
+        two.theirs.git(&["rm", "-q", "b.txt"]);
+        two.they_push("a.txt", "theirs\n");
+        two.mine_commits("a.txt", "mine\n");
+        two.fetch();
+        assert_eq!(kind(two.join(how)), "conflict");
+        let refused = |file: &str, text: &str| {
+            let refused = abort(&two.state()).unwrap_err();
+            assert_eq!((refused.kind, &*refused.files), ("would_lose", &[file.to_owned()][..]), "{what} {file}: {refused:?}");
+            assert_eq!((two.state().doing, &*two.read(file)), (Some(what), text), "{what}: nothing was done");
+        };
+        // a file that comes back by it has something else in its place
+        two.mine.write("b.txt", "work\n");
+        refused("b.txt", "work\n");
+        std::fs::remove_file(two.mine.path("b.txt")).unwrap();
+        // one that is staged is taken back by both
+        two.mine.write("new.txt", "work\n");
+        two.mine.git(&["add", "new.txt"]);
+        refused("new.txt", "work\n");
+        two.mine.git(&["rm", "-q", "--cached", "new.txt"]);
+        // one that is only saved: by a rebase, not by a merge
+        two.mine.write("kept.txt", "work\n");
+        if how == How::Merge {
+            abort(&two.state()).unwrap();
+            assert_eq!(two.read("kept.txt"), "work\n");
+        } else {
+            refused("kept.txt", "work\n");
+            // nor one git was told not to look at
+            two.mine.git(&["update-index", "--assume-unchanged", "kept.txt"]);
+            refused("kept.txt", "work\n");
+        }
+    }
+}
+
+// Git would put them back at the end, in a way that may add to the stash.
+#[test]
+fn an_abort_is_refused_while_git_keeps_changes_for_it() {
+    for (how, what) in [(["merge", "--autostash", "-q"], "merge"), (["rebase", "--autostash", "-q"], "rebase")] {
+        let two = Two::new();
+        two.mine_commits("b.txt", "b\n");
+        two.push().unwrap();
+        two.theirs.git(&["pull", "-q"]);
+        two.they_push("a.txt", "theirs\n");
+        two.mine_commits("a.txt", "mine\n");
+        two.fetch();
+        two.mine.write("b.txt", "work\n");
+        let _ = super::super::run::command().arg("-C").arg(two.root()).args(how).arg("origin/main").output().unwrap();
+        assert_eq!((two.state().doing, &*two.read("b.txt")), (Some(what), "b\n"), "it is put away");
+        let refused = abort(&two.state()).unwrap_err();
+        assert!(refused.why.contains("in a terminal"), "{refused:?}");
+        assert_eq!(two.state().doing, Some(what));
+    }
 }
 
 #[test]
-fn a_branch_is_published_under_its_own_name() {
+fn a_push_goes_where_git_is_told_or_nowhere() {
     let two = Two::new();
-    let root = two.root();
-    create(&root, "feat/é", Some("origin/main"), true).unwrap();
+    create(&two.state(), "feat/é", Some(&two.of("refs/remotes/origin/main")), true).unwrap();
     // it follows main, as a worktree's new branch may: a push does not go there
     assert_eq!(two.stands(), stands("feat/é", Some("origin/main"), 0, 0, None));
-    assert_eq!(two.state().target.as_deref(), Some("origin/feat/é"));
-    two.mine.write("new.txt", "1\n");
-    two.mine.commit();
+    two.mine_commits("new.txt", "1\n");
     let main = two.hub(&["rev-parse", "main"]);
-    on(|w| push(&root, None, w)).unwrap();
+    assert_eq!(two.push().unwrap(), "origin/feat/é");
     assert_eq!(two.stands(), stands("feat/é", Some("origin/feat/é"), 0, 0, Some(0)));
     assert_eq!(two.hub(&["rev-parse", "main"]), main);
     // gone there, and so not known here
     two.hub(&["branch", "-D", "feat/é"]);
     two.mine.git(&["fetch", "-q", "--prune"]);
     assert_eq!(two.stands(), stands("feat/é", None, 0, 0, None));
-    // to another remote, while the one it follows stays
-    let other = tempfile::tempdir().unwrap();
-    two.mine.git(&["init", "-q", "--bare", other.path().to_str().unwrap()]);
-    two.mine.git(&["remote", "add", "fork", other.path().to_str().unwrap()]);
-    switch(&root, "main").unwrap();
-    on(|w| push(&root, Some("fork"), w)).unwrap();
-    assert_eq!((two.state().upstream.as_deref(), two.state().remotes), (Some("origin/main"), vec!["fork".to_owned(), "origin".to_owned()]));
-    assert_eq!(kind(on(|w| push(&root, Some("--mirror"), w))), "failed");
+
+    // who pushes to another remote than they pull from goes on to
+    switch(&two.state(), &two.of("refs/heads/main")).unwrap();
+    let fork = two.remote("fork");
+    two.mine.git(&["config", "remote.pushDefault", "fork"]);
+    assert_eq!(two.push().unwrap(), "fork/main");
+    assert_eq!((two.state().upstream.as_deref(), two.state().target.as_deref(), two.state().unpushed), (Some("origin/main"), Some("fork/main"), Some(0)));
+    // a mapping of the remote's is followed, unless it leads to no branch
+    two.mine.git(&["config", "remote.fork.push", "refs/heads/main:refs/heads/review"]);
+    assert_eq!((two.push().unwrap(), two.state().target.as_deref()), ("fork/review".into(), Some("fork/review")));
+    let there = |name: &str| two.mine.git(&["--git-dir", fork.path().to_str().unwrap(), "for-each-ref", "--format=%(refname)", name]);
+    assert_eq!(there("refs/heads"), "refs/heads/main\nrefs/heads/review\n");
+    let nowhere = |setting: &str, value: &str, says: &str| {
+        let was = two.mine.git(&["config", "--default", "", "--get", setting]);
+        two.mine.git(&["config", setting, value]);
+        let (state, refused) = (two.state(), two.push().unwrap_err());
+        assert!(state.target.is_none() && state.why.as_deref() == Some(&*refused.why) && refused.why.contains(says), "{setting}: {refused:?}");
+        if was.trim().is_empty() { two.mine.git(&["config", "--unset", setting]) } else { two.mine.git(&["config", setting, was.trim()]) };
+    };
+    nowhere("remote.fork.push", "refs/heads/main:refs/for/main", "refs/for/main");
+    nowhere("remote.fork.push", "refs/heads/other:refs/heads/other", "leave this branch out");
+    two.mine.git(&["config", "--unset", "remote.fork.push"]);
+    // a remote that is not there any more is never another, whatever there is
+    nowhere("branch.main.pushRemote", "gone", "gone");
+    nowhere("branch.main.pushRemote", &format!("https://me:{}@example.invalid/x", "hunter2"), "https://example.invalid/x");
+    two.mine.git(&["config", "--unset", "remote.pushDefault"]);
+    nowhere("push.default", "nothing", "push.default");
+    assert_eq!(there("refs"), "refs/heads/main\nrefs/heads/review\n");
+    assert_eq!(two.hub(&["for-each-ref", "--format=%(refname)"]), "refs/heads/main\n");
+}
+
+// The user saw one thing: another is not what they pressed for.
+#[test]
+fn a_press_is_refused_when_what_it_was_about_is_another() {
+    let two = Two::new();
+    let root = two.root();
+    two.mine.git(&["branch", "other"]);
+    let seen = two.state().seen;
+    let now = |fetched: bool| still(&root, &seen, fetched).map(|_| ());
+    assert_eq!(now(false), Ok(()));
+    let moved = |fetched: bool, says: &str| {
+        let refused = now(fetched).unwrap_err();
+        assert!(refused.kind == "moved" && refused.why.contains(says), "{says}: {refused:?}");
+    };
+    two.mine.git(&["switch", "-q", "other"]);
+    moved(false, "is on other now");
+    two.mine.git(&["switch", "-q", "main"]);
+    two.mine.git(&["config", "branch.main.pushRemote", "elsewhere"]);
+    moved(true, "is pushed to");
+    two.mine.git(&["config", "--unset", "branch.main.pushRemote"]);
+    two.mine.git(&["branch", "-q", "--set-upstream-to=other"]);
+    moved(true, "follows");
+    two.mine.git(&["branch", "-q", "--set-upstream-to=origin/main"]);
+    // the other side's commits are others: only a fetch may do that
+    two.they_push("theirs.txt", "1\n");
+    two.mine.git(&["fetch", "-q"]);
+    moved(false, "follows");
+    assert_eq!(now(true), Ok(()));
+    two.mine_commits("mine.txt", "1\n");
+    moved(true, "other commits");
+    assert_eq!(kind(still(&two.theirs.path(""), &seen, false)), "moved", "another checkout");
+
+    // a branch of a list that is somewhere else by now, or gone
+    let other = two.of("refs/heads/other");
+    two.mine.git(&["branch", "-f", "other", "main"]);
+    for refused in [switch(&two.state(), &other), delete(&two.state(), &other), create(&two.state(), "x", Some(&other), false)] {
+        assert_eq!(kind(refused), "moved");
+    }
+    two.mine.git(&["branch", "-D", "other"]);
+    assert_eq!(kind(switch(&two.state(), &other)), "moved");
 }
 
 #[test]
 fn what_is_not_committed_is_never_written_over() {
     let two = Two::new();
-    let root = two.root();
     two.mine.git(&["switch", "-q", "-c", "other"]);
     two.mine.write("a.txt", "other\n");
     two.mine.write("new file", "theirs\n");
@@ -200,23 +373,135 @@ fn what_is_not_committed_is_never_written_over() {
     two.mine.write("local", "tracked there\n");
     two.mine.git(&["add", "-f", "local"]);
     two.mine.commit();
-    switch(&root, "main").unwrap();
-    let main = two.state();
+    two.mine.git(&["switch", "-q", "main"]);
+    let other = two.of("refs/heads/other");
     for (file, text) in [("a.txt", "changed\n"), ("new file", "untracked\n"), ("local", "ignored\n")] {
         two.mine.write(file, text);
         two.mine.write(".git/info/exclude", "local\n");
-        let refused = switch(&root, "other").unwrap_err();
+        let refused = switch(&two.state(), &other).unwrap_err();
         assert_eq!((refused.kind, &refused.files), ("in_the_way", &vec![file.to_owned()]), "{refused:?}");
-        assert_eq!((std::fs::read_to_string(two.mine.path(file)).unwrap(), two.state()), (text.to_owned(), State { root: root.clone(), ..two.state() }));
-        assert_eq!(two.state().branch, main.branch);
+        assert_eq!((two.read(file), two.state().branch.as_deref()), (text.to_owned(), Some("main")));
         if file == "a.txt" {
             two.mine.git(&["checkout", "-q", "a.txt"])
         } else {
             std::fs::remove_file(two.mine.path(file)).map(|()| String::new()).unwrap()
         };
     }
-    switch(&root, "other").unwrap();
+    switch(&two.state(), &other).unwrap();
     assert_eq!(two.state().branch.as_deref(), Some("other"));
+}
+
+// Git keeps no ignored file for these, and says nothing of it.
+#[test]
+fn a_file_in_the_way_of_what_comes_is_never_written_over() {
+    // (what they have, what is here, what is named)
+    let cases = [("local", "local", "local"), ("local/x", "local", "local"), ("local", "local/deep/x", "local/deep/x"), ("Local", "Local", "Local")];
+    for how in [How::Merge, How::Rebase] {
+        for (theirs, here, says) in cases {
+            let two = Two::new();
+            two.they_push(theirs, "theirs\n");
+            two.mine_commits("mine.txt", "1\n");
+            two.fetch();
+            two.mine.write(".git/info/exclude", "local\nLocal\n");
+            two.mine.write(here, "work\n");
+            let head = two.state().head;
+            let refused = two.join(how).unwrap_err();
+            assert_eq!((refused.kind, &*refused.files), ("would_lose", &[says.to_owned()][..]), "{how:?} {theirs}: {refused:?}");
+            assert_eq!((two.read(here), two.state().head, two.state().doing), ("work\n".into(), head, None));
+            // out of the way, it goes on
+            std::fs::remove_file(two.mine.path(here)).unwrap();
+            two.join(how).unwrap();
+            assert_eq!(two.read(theirs), "theirs\n");
+        }
+    }
+    // a rebase makes each commit again: also one whose file is gone since
+    let two = Two::new();
+    two.they_push("theirs.txt", "1\n");
+    two.mine_commits("local", "once\n");
+    two.mine.git(&["rm", "-q", "local"]);
+    two.mine.commit();
+    two.fetch();
+    two.mine.write(".git/info/exclude", "local\n");
+    two.mine.write("local", "work\n");
+    assert_eq!((kind(two.join(How::Rebase)), &*two.read("local")), ("would_lose", "work\n"));
+    two.join(How::Merge).unwrap();
+    assert_eq!(two.read("local"), "work\n", "a merge does not");
+}
+
+// What the user configured is for their terminal: here a press does what it says, and that alone.
+#[test]
+fn the_configuration_does_not_widen_what_is_done() {
+    let two = Two::new();
+    let set = |key: &str, value: &str| two.mine.git(&["config", key, value]);
+    for (key, value) in [
+        ("push.followTags", "true"),
+        ("push.recurseSubmodules", "on-demand"),
+        ("push.autoSetupRemote", "true"),
+        ("rebase.updateRefs", "true"),
+        ("rebase.autoStash", "true"),
+        ("rebase.autoSquash", "true"),
+        ("merge.autoStash", "true"),
+        ("merge.ff", "false"),
+        ("branch.main.mergeOptions", "--squash"),
+        ("fetch.pruneTags", "true"),
+        ("fetch.recurseSubmodules", "true"),
+        ("submodule.recurse", "true"),
+    ] {
+        set(key, value);
+    }
+    two.mine.git(&["tag", "-a", "mine", "-m", "mine"]);
+    two.mine_commits("mine.txt", "1\n");
+    two.push().unwrap();
+    assert_eq!(two.hub(&["tag"]), "", "no tag goes along");
+    two.theirs.git(&["pull", "-q"]);
+    two.they_push("theirs.txt", "1\n");
+    two.fetch();
+    assert_eq!(two.mine.git(&["tag"]), "mine\n", "no tag is taken away");
+    two.join(How::Forward).unwrap();
+    assert_eq!(two.stands(), stands("main", Some("origin/main"), 0, 0, Some(0)), "and it is no merge");
+
+    two.they_push("theirs.txt", "2\n");
+    two.mine_commits("mine.txt", "2\n");
+    two.mine.git(&["branch", "beside"]);
+    two.mine_commits("mine.txt", "3\n");
+    two.fetch();
+    let beside = two.mine.git(&["rev-parse", "beside"]);
+    // nothing is stashed for it
+    two.mine.write("a.txt", "work\n");
+    assert_eq!((kind(two.join(How::Rebase)), &*two.read("a.txt")), ("failed", "work\n"));
+    two.mine.git(&["checkout", "-q", "a.txt"]);
+    two.join(How::Rebase).unwrap();
+    assert_eq!(two.mine.git(&["rev-parse", "beside"]), beside, "another branch stays");
+    two.they_push("theirs.txt", "3\n");
+    two.fetch();
+    two.join(How::Merge).unwrap();
+    assert_eq!(two.mine.git(&["rev-list", "--count", "--merges", "origin/main..main"]), "1\n", "it is a merge, and committed");
+
+    // a fetch that would change branches of this repository, or take from more than one, is not started
+    for (key, value) in [("remote.origin.fetch", "+refs/heads/*:refs/heads/*"), ("remotes.origin", "origin fork")] {
+        two.mine.git(&["config", "--add", key, value]);
+        assert!(on(|w| fetch(&two.state(), false, w)).unwrap_err().why.contains("in a terminal"), "{key}");
+        two.mine.git(&["config", "--unset", key, &value.replace(['+', '*'], ".")]);
+    }
+    two.fetch();
+}
+
+#[test]
+fn a_switch_leaves_the_files_of_a_submodule_alone() {
+    let (two, inner) = (Two::new(), Repo::new());
+    inner.write("x", "1\n");
+    inner.commit();
+    two.mine.git(&["-c", "protocol.file.allow=always", "submodule", "-q", "add", inner.path("").to_str().unwrap(), "sub"]);
+    two.mine.commit();
+    two.mine.git(&["branch", "old"]);
+    let sub = two.mine.path("sub");
+    two.mine.git(&["-C", sub.to_str().unwrap(), "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "more"]);
+    two.mine.commit();
+    let at = || two.mine.git(&["-C", sub.to_str().unwrap(), "rev-parse", "HEAD"]);
+    let was = at();
+    two.mine.git(&["config", "submodule.recurse", "true"]);
+    switch(&two.state(), &two.of("refs/heads/old")).unwrap();
+    assert_eq!(at(), was);
 }
 
 #[test]
@@ -227,53 +512,114 @@ fn branches_are_listed_and_only_a_merged_one_goes() {
     let away = tree.path().canonicalize().unwrap().join("away");
     two.mine.git(&["worktree", "add", "-q", "-b", "away", away.to_str().unwrap()]);
     two.mine.git(&["branch", "merged"]);
-    create(&root, "open", None, false).unwrap();
-    two.mine.write("b.txt", "1\n");
-    two.mine.commit();
-    switch(&root, "main").unwrap();
-    let listed = branches(&root).unwrap();
+    create(&two.state(), "open", None, false).unwrap();
+    two.mine_commits("b.txt", "1\n");
+    switch(&two.state(), &two.of("refs/heads/main")).unwrap();
+    let listed = all(&root);
     let of = |name: &str| listed.iter().find(|one| one.name == name).unwrap();
-    assert_eq!(listed.iter().map(|one| &*one.name).collect::<std::collections::BTreeSet<_>>(), ["main", "away", "merged", "open", "origin/main"].into());
-    assert_eq!((of("main").here, of("main").upstream.as_deref(), of("origin/main").remote), (true, Some("origin/main"), true));
+    assert_eq!(listed.iter().map(|one| &*one.name).collect::<BTreeSet<_>>(), ["main", "away", "merged", "open", "origin/main"].into());
+    assert_eq!((of("main").here, of("main").upstream.as_deref(), of("origin/main").remote.as_deref()), (true, Some("refs/remotes/origin/main"), Some("origin")));
     assert_eq!((of("away").tree.as_deref(), of("open").tree.as_deref()), (away.to_str(), None));
     assert_eq!((of("merged").merged, of("open").merged, &*of("open").subject), (true, false, "a commit"));
-    assert_eq!(kind(switch(&root, "away")), "failed", "it is checked out there");
-    assert!(delete(&root, "open").unwrap_err().why.contains("it stays"));
-    assert!(delete(&root, "away").is_err() && delete(&root, "main").is_err());
-    delete(&root, "merged").unwrap();
-    assert_eq!(branches(&root).unwrap().len(), listed.len() - 1);
+    let press = |name: &str| Named { full: of(name).full.clone(), commit: of(name).commit.clone() };
+    assert_eq!(kind(switch(&two.state(), &press("away"))), "failed", "it is checked out there");
+    assert!(delete(&two.state(), &press("open")).unwrap_err().why.contains("it stays"));
+    // (git itself would take one that is in what it follows)
+    two.mine.git(&["push", "-q", "-u", "origin", "open"]);
+    assert!(delete(&two.state(), &press("open")).unwrap_err().why.contains("Not all of its commits are in main"));
+    assert!(delete(&two.state(), &press("away")).is_err() && delete(&two.state(), &press("main")).is_err());
+    delete(&two.state(), &press("merged")).unwrap();
+    assert!(all(&root).iter().all(|one| one.name != "merged"));
 
-    for (name, fine) in [("ok/é-1", true), ("main", false), ("-D", false), ("--force", false), ("a b", false), ("a..b", false), ("@{-1}", false), ("HEAD", false), ("", false)] {
-        assert_eq!(name_problem(&root, name).is_none(), fine, "{name:?}");
-        assert_eq!(create(&root, name, None, false).is_ok(), fine, "{name:?}");
+    for (name, fine) in [("ok/é-1", true), ("main", false), ("-D", false), ("--force", false), ("a b", false), ("a..b", false), ("@{-1}", false), ("@", false), ("HEAD", false), ("-", false), ("", false)] {
+        assert_eq!(name_problem(&root, name, &|| false).unwrap().is_none(), fine, "{name:?}");
+        assert_eq!(create(&two.state(), name, None, false).is_ok(), fine, "{name:?}");
     }
-    assert_eq!(kind(switch(&root, "--detach")), "failed");
-    assert_eq!(kind(create(&root, "x", Some("--orphan"), false)), "failed");
+}
+
+// What git takes for something else by its short name is known by its whole one, or refused.
+#[test]
+fn a_branch_is_the_one_that_was_chosen() {
+    let two = Two::new();
+    let root = two.root();
+    let hub = two.hub.path().to_str().unwrap().to_owned();
+    two.they_push("theirs.txt", "1\n");
+    two.theirs.git(&["push", "-q", "origin", "HEAD:feature", "HEAD:deep/er"]);
+    two.mine.git(&["config", "remote.team/fork.url", &hub]);
+    two.mine.git(&["config", "remote.team/fork.fetch", "+refs/heads/*:refs/remotes/team/fork/*"]);
+    two.mine.git(&["fetch", "-q", "--all"]);
+    // one of this repository is called as the other side's is
+    two.mine.git(&["branch", "origin/feature", "main"]);
+    let listed = all(&root);
+    let of = |full: &str| listed.iter().find(|one| one.full == full).unwrap();
+    let theirs = of("refs/remotes/origin/feature");
+    assert_eq!((&*theirs.name, &*theirs.own, theirs.remote.as_deref()), ("origin/feature", "feature", Some("origin")));
+    let deep = of("refs/remotes/team/fork/deep/er");
+    assert_eq!((&*deep.own, deep.remote.as_deref()), ("deep/er", Some("team/fork")));
+    create(&two.state(), &theirs.own, Some(&Named { full: theirs.full.clone(), commit: theirs.commit.clone() }), true).unwrap();
+    assert_eq!((two.state().seen.at, two.state().upstream), (Some(theirs.commit.clone()), Some("origin/feature".into())));
+    assert_eq!(two.state().seen.upstream.unwrap().known, "refs/remotes/origin/feature");
+
+    // names that mean something else to `git switch`
+    switch(&two.state(), &two.of("refs/heads/main")).unwrap();
+    for name in ["refs/heads/-", "refs/heads/@", "refs/heads/HEAD"] {
+        two.mine.git(&["update-ref", name, "refs/heads/feature"]);
+        for refused in [switch(&two.state(), &two.of(name)), delete(&two.state(), &two.of(name))] {
+            assert!(refused.unwrap_err().why.contains("use a terminal"), "{name}");
+        }
+        assert_eq!(two.state().branch.as_deref(), Some("main"), "{name}");
+        two.mine.git(&["update-ref", "-d", name]);
+    }
+    assert_eq!(kind(switch(&two.state(), &two.of("refs/remotes/origin/main"))), "failed", "it is none of this repository's");
+    let odd = Named { full: "--detach".into(), commit: String::new() };
+    assert!(switch(&two.state(), &odd).is_err() && create(&two.state(), "x", Some(&odd), false).is_err());
 }
 
 #[test]
 fn a_repository_without_commits_a_branch_or_a_remote() {
     let repo = Repo::new();
-    let root: PathBuf = repo.path("").components().collect();
-    let none = State { root: root.clone(), branch: Some("main".into()), ..State::default() };
-    assert_eq!(state(&root).unwrap(), none);
-    assert!(branches(&root).unwrap().is_empty());
-    assert!(on(|w| fetch(&root, w)).unwrap_err().why.contains("no remote"));
-    create(&root, "first", None, false).unwrap();
-    assert_eq!(state(&root).unwrap().branch.as_deref(), Some("first"));
+    let root = root_of(&repo);
+    let none = State { root: root.clone(), branch: Some("main".into()), seen: Seen { on: Some("refs/heads/main".into()), ..Seen::default() }, ..State::default() };
+    assert_eq!(see(&root), none);
+    assert!(all(&root).is_empty());
+    assert!(on(|w| fetch(&see(&root), false, w)).unwrap_err().why.contains("no remote"));
+    create(&see(&root), "first", None, false).unwrap();
+    assert_eq!(see(&root).branch.as_deref(), Some("first"));
     repo.write("a", "1\n");
     repo.commit();
     repo.git(&["switch", "-q", "--detach"]);
-    let detached = state(&root).unwrap();
-    assert_eq!((detached.branch, detached.head.is_some(), detached.unpushed), (None, true, None));
-    assert!(on(|w| push(&root, None, w)).unwrap_err().why.contains("No branch"));
-    assert!(join(&root, How::Forward).is_err());
-    // it follows a branch of its own repository: there is nothing to fetch
+    let detached = see(&root);
+    assert_eq!((&detached.branch, detached.head.is_some(), detached.unpushed), (&None, true, None));
+    assert!(on(|w| push(&detached, w)).unwrap_err().why.contains("No branch"));
+    assert!(join(&detached, How::Forward).is_err());
+    // it follows a branch of its own repository: there is nothing to fetch, and a push goes nowhere
     repo.git(&["switch", "-q", "-c", "second", "--track", "first"]);
-    on(|w| fetch(&root, w)).unwrap();
-    assert_eq!(state(&root).unwrap().upstream.as_deref(), Some("first"));
+    on(|w| fetch(&see(&root), true, w)).unwrap();
+    assert_eq!((see(&root).upstream.as_deref(), see(&root).target), (Some("first"), None));
     let outside = tempfile::tempdir().unwrap();
-    assert!(state(outside.path()).unwrap_err().contains("not in a Git repository"));
+    assert!(state(outside.path(), &|| false).unwrap_err().contains("not in a Git repository"));
+}
+
+// The window asks this by itself, every few seconds.
+#[test]
+fn to_look_runs_none_of_the_users_programs() {
+    let two = Two::new();
+    two.mine_commits("b.txt", "b\n");
+    two.push().unwrap();
+    two.theirs.git(&["pull", "-q"]);
+    two.they_push("a.txt", "theirs\n");
+    two.mine_commits("a.txt", "mine\n");
+    two.fetch();
+    assert_eq!(kind(two.join(How::Merge)), "conflict");
+    let ran = two.mine.path("ran");
+    two.mine.git(&["config", "filter.net.clean", &format!("touch '{}'; cat", ran.display())]);
+    two.mine.write(".git/info/attributes", "* filter=net\n");
+    two.mine.write("b.txt", "changed\n");
+    assert_eq!(two.state().conflicts, 1);
+    all(&two.root());
+    assert!(!ran.exists());
+    two.mine.git(&["diff", "--name-only"]);
+    assert!(ran.exists(), "(git does run it for another question)");
 }
 
 // The hook goes on for a minute: it ends with the push, and nothing went there.
@@ -281,22 +627,20 @@ fn a_repository_without_commits_a_branch_or_a_remote() {
 #[test]
 fn a_push_that_is_stopped_ends_with_its_hooks() {
     let two = Two::new();
-    let root = two.root();
-    two.mine.write("b.txt", "1\n");
-    two.mine.commit();
+    two.mine_commits("b.txt", "1\n");
     let there = two.hub(&["rev-parse", "main"]);
     let hook = two.mine.write(".git/hooks/pre-push", "#!/bin/sh\necho 'the hook runs' >&2\nsleep 60 &\necho $! > .git/pid\nwait\n");
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    runs(&hook);
     let (heard, since) = (RefCell::new(String::new()), std::time::Instant::now());
     let runs = Cell::new(false);
     let stop = || {
         runs.set(two.mine.path(".git/pid").metadata().is_ok_and(|pid| pid.len() > 0));
         runs.get()
     };
-    let stopped = push(&root, None, &mut Watch { stop: &stop, hears: &mut |said| heard.borrow_mut().push_str(said) });
+    let stopped = push(&two.state(), &mut Watch { stop: &stop, hears: &mut |said| heard.borrow_mut().push_str(said) });
     assert_eq!(kind(stopped), "stopped");
     assert!(runs.get() && since.elapsed() < Duration::from_secs(30) && heard.borrow().contains("the hook runs"));
-    let pid: i32 = std::fs::read_to_string(two.mine.path(".git/pid")).unwrap().trim().parse().unwrap();
+    let pid: i32 = two.read(".git/pid").trim().parse().unwrap();
     // SAFETY: signal 0 only asks whether it is there.
     let gone = || unsafe { libc::kill(pid, 0) } != 0;
     let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -306,30 +650,59 @@ fn a_push_that_is_stopped_ends_with_its_hooks() {
     assert!(gone(), "what the hook started is gone too");
     assert_eq!(two.hub(&["rev-parse", "main"]), there);
     std::fs::remove_file(hook).unwrap();
-    on(|w| push(&root, None, w)).unwrap();
+    two.push().unwrap();
     assert_eq!(two.stands().4, Some(0));
+}
+
+// Not for the length of what it prints: it would be left half way.
+#[test]
+fn what_changes_something_is_not_ended_for_what_it_prints() {
+    let repo = Repo::new();
+    let much = "a line\n".repeat(1 << 20);
+    repo.write("much", &much);
+    repo.commit();
+    let prints = ["cat-file", "blob", "HEAD:much"];
+    assert_eq!(Git::acts(&root_of(&repo), None).does(&prints), Ok(()));
+    assert_eq!(Git::looks(&root_of(&repo)).run(&prints, 1 << 20), Err(Failed::TooBig));
+    assert!(!Failed::TooBig.to_string().contains("file"));
 }
 
 #[test]
 fn no_password_is_ever_said() {
-    let failed = |said: &str| Trouble::from(Failed::Exit(said.into()));
-    let secrets = ["hunter2", "p@ss", "ghp_token"];
-    for said in [
-        "fatal: Authentication failed for 'https://me:hunter2@example.com/x.git/'",
-        "fatal: unable to access 'https://me:p@ss@example.com/x.git/': Could not resolve host: example.com",
-        "remote: see https://ghp_token@example.com/a and http://a:hunter2@b.c",
-        "error: failed to push some refs to 'ssh://me:hunter2@example.com:22/x'",
-    ] {
-        let trouble = failed(said);
-        let told = serde_json::to_string(&trouble).unwrap() + &Failed::Exit(said.into()).to_string();
-        assert!(secrets.iter().all(|secret| !told.contains(secret)) && told.contains("example.com"), "{told}");
+    let failed = |said: &str| Trouble::from(exit(said.as_bytes(), false));
+    // each letter that may stand in the user part, and those that may not and do
+    for c in (0x21..0x7f_u8).map(char::from).chain([' ', 'é', '\t']) {
+        for who in [format!("me:hun{c}ter2"), format!("me:{c}hunter2"), format!("me:hunter2{c}"), format!("hunter2{c}x:"), format!("me:1{c}hunter2")] {
+            for said in [format!("fatal: unable to access 'https://{who}@example.com/x.git/': no"), format!("remote: see ssh://{who}@example.com:22/x"), format!("a https://b.c/d and http://{who}@example.com")] {
+                let told = serde_json::to_string(&failed(&said)).unwrap() + &exit(said.as_bytes(), false).to_string();
+                assert!(!told.contains("hunter2") && told.contains("example.com"), "{said} -> {told}");
+            }
+        }
     }
+    for said in ["no address: a@b.c", "https://example.com:8443/a@b", "see https://example.com. Or a@b.c", "http://localhost:80/@x", "ssh://[::1]:22/a@b"] {
+        assert_eq!(redact(said), said);
+    }
+    // what was cut has no start by which it is known
+    let cut = b"nter2@example.com/x\nfatal: no\n";
+    assert_eq!(exit(cut, true), Failed::Exit("fatal: no".into()));
+    assert_eq!(exit(b"nter2@example.com/x", true), Failed::Exit(String::new()));
     assert_eq!(failed("fatal: could not read Username for 'https://example.com': terminal prompts disabled").kind, "sign_in");
     assert_eq!(failed("git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.").kind, "sign_in");
-    assert_eq!(redact("no address: a@b.c"), "no address: a@b.c");
 
-    assert_eq!(progress("remote: Counting objects: 100% (5/5), done.\rReceiving objects:   7% (1/14)\rReceiving objects:  45% (6/14)\r"), Some(("Receiving objects".into(), 45)));
+    assert_eq!(progress("remote: Counting objects: 100% (5/5), done.\rReceiving objects:   7% (1/14)\rReceiving objects:  45% (6/14)\r"), Some(45));
     assert_eq!(progress("To example.com"), None);
+}
+
+// So much is said that its start is let go: in the middle of an address.
+#[cfg(unix)]
+#[test]
+fn a_password_in_what_is_cut_is_not_said() {
+    let two = Two::new();
+    two.mine_commits("b.txt", "1\n");
+    let hook = two.mine.write(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
+    runs(&hook);
+    let told = serde_json::to_string(&two.push().unwrap_err()).unwrap();
+    assert!(!told.contains("hunter2") && told.contains("https://example.com/5999"), "{told}");
 }
 
 // Nothing git starts for the user may ask anything: there is nobody to answer.
@@ -341,7 +714,7 @@ fn it_asks_nobody_for_a_password() {
     let asked = two.mine.path("asked");
     let program = |name: &str, text: String| {
         let path = two.mine.write(name, text);
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        runs(&path);
         path
     };
     let asks = program("askpass", format!("#!/bin/sh\ntouch '{}'\necho secret\n", asked.display()));
@@ -350,7 +723,7 @@ fn it_asks_nobody_for_a_password() {
     let ssh = program("ssh", "#!/bin/sh\necho \"called with $*\" >&2\nexit 255\n".into());
     two.mine.git(&["config", "core.sshCommand", ssh.to_str().unwrap()]);
     two.mine.git(&["config", "remote.origin.url", "ssh://me@example.invalid/x.git"]);
-    let failed = on(|w| fetch(&root, w)).unwrap_err();
+    let failed = on(|w| fetch(&two.state(), false, w)).unwrap_err();
     assert!(failed.said.contains("BatchMode=yes") && failed.said.contains("example.invalid"), "{failed:?}");
     // git's own question, of a helper that has no answer
     let credential = Git::acts(&root, None).reads("protocol=https\nhost=example.invalid\n\n").run(&["credential", "fill"], 1 << 16);

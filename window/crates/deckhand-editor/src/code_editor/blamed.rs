@@ -3,7 +3,6 @@
 //!
 //! Both are laid out by the text in the same draw, so they stay with their lines while it scrolls.
 
-use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -34,10 +33,11 @@ impl CodeEditorView {
         self.blames
     }
 
-    /// What was asked for by [`EditorEvent::Blame`], of `text`. One that is of another text by now is let go.
-    pub fn set_blame(&mut self, blame: Option<Blame>, text: &str, cx: &mut Context<Self>) {
-        if self.blames != Blames::Off && self.shown == *text {
-            self.blame = blame.map(|blame| (Rc::new(blame), self.shown.clone()));
+    /// What was asked for by [`EditorEvent::Blame`], of the text with the number `of`. One that is of another
+    /// text by now is let go.
+    pub fn set_blame(&mut self, blame: Option<Blame>, of: u64, cx: &mut Context<Self>) {
+        if self.blames != Blames::Off && self.doc.read(cx).sync().text_id() == of {
+            self.blame = blame.map(|blame| (Rc::new(blame), of));
             cx.notify();
         }
     }
@@ -66,13 +66,15 @@ impl CodeEditorView {
     }
 
     /// Of the text that is here.
-    fn blame_now(&self) -> Option<Rc<Blame>> {
-        self.blame.as_ref().filter(|(_, of)| *of == self.shown).map(|(blame, _)| blame.clone())
+    fn blame_now(&self, cx: &App) -> Option<Rc<Blame>> {
+        let doc = self.doc.read(cx).sync();
+        // (while an input method composes here the document may be further on)
+        self.blame.as_ref().filter(|(_, of)| *of == doc.text_id() && !doc.has_remote(self.view)).map(|(blame, _)| blame.clone())
     }
 
     /// What it says of the line the caret is in, while it shows that.
-    pub fn blamed_here(&self) -> Option<SharedString> {
-        let blame = self.blame_now().filter(|_| self.blames == Blames::Line)?;
+    pub fn blamed_here(&self, cx: &App) -> Option<SharedString> {
+        let blame = self.blame_now(cx).filter(|_| self.blames == Blames::Line)?;
         let row = self.at.0.0 - 1;
         blame.lines.get(row)?;
         Some(blame.at(row).map_or_else(|| "Not committed yet".into(), |commit| format!("{} · {} · {}", commit.author, ago(commit.at), commit.subject).into()))
@@ -80,18 +82,23 @@ impl CodeEditorView {
 
     /// Behind the caret's line.
     pub(super) fn blame_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = self.blamed_here()?;
+        let words = self.blamed_here(cx)?;
         let row = self.at.0.0 - 1;
-        let commit = self.blame_now()?.at(row).cloned();
+        let commit = self.blame_now(cx)?.at(row).cloned();
         let end = self.shown.line_end_offset(row);
         let (editor, view) = (self.editor.downgrade(), cx.weak_entity());
-        Some(over(move |_, _, cx| {
+        Some(over(move |bounds, _, cx| {
             let editor = editor.upgrade()?;
             let editor = editor.read(cx);
             let (at, line, seen) = (editor.range_to_bounds(&(end..end))?, editor.line_height()?, editor.text_bounds()?);
             let left = at.right() + px(cx.kit().spacing().xxl);
-            let said = said(("blame-line", row), commit.as_ref(), view, cx).h(line).max_w((seen.right() - left).max(px(0.)));
-            Some(vec![(point(left, at.top()), said.child(div().truncate().child(text)).into_any_element())])
+            // (what of the text is scrolled off to the left is under the line numbers)
+            let text = seen.left() - editor.scroll_offset().x + editor.line_number_width();
+            if left < text || left >= bounds.right() {
+                return None;
+            }
+            let said = said(("blame-line", row), commit.as_ref(), view, cx).h(line).max_w(bounds.right() - left);
+            Some(vec![(point(left, at.top()), said.child(div().truncate().child(words)).into_any_element())])
         }))
     }
 
@@ -104,12 +111,12 @@ impl CodeEditorView {
         let kit = cx.kit();
         let width = px(kit.typography().xs * LETTER * COLUMN); // kit-lint-allow: no-raw-size (so many letters)
         let column = div().relative().flex_none().h_full().w(width).overflow_hidden().border_r_1().border_color(kit.palette().border.subtle.hsla());
-        let rows = self.blame_now().map(|blame| {
+        let rows = self.blame_now(cx).map(|blame| {
             over(move |bounds, _, cx| {
                 let editor = editor.upgrade()?;
                 let editor = editor.read(cx);
                 let (rows, line) = (editor.visible_row_range()?, editor.line_height()?);
-                let seen: Vec<_> = starts(&blame, rows).into_iter().filter_map(|(row, commit)| Some((row, commit, editor.row_bounds(row)?.top()))).collect(); // (none: it is folded)
+                let seen = starts(&blame, rows.filter_map(|row| Some((row, editor.row_bounds(row)?.top())))); // (none: it is folded)
                 let gap = px(cx.kit().spacing().sm);
                 let said = |(row, commit, top): (usize, &BlameCommit, Pixels)| {
                     let row = said(("blame-row", row), Some(commit), view.clone(), cx).h(line).w(width).px(gap).gap(gap);
@@ -123,11 +130,20 @@ impl CodeEditorView {
     }
 }
 
-/// The rows of `rows` where the lines of a commit start, the first of them too.
-fn starts(blame: &Blame, rows: Range<usize>) -> Vec<(usize, &BlameCommit)> {
-    let at = |row: usize| blame.lines.get(row).copied().flatten();
-    let first = rows.start;
-    rows.filter(|row| *row == first || at(*row) != at(row - 1)).filter_map(|row| Some((row, blame.at(row)?))).collect()
+/// Of the rows that are seen, each with its place, those where the lines of a commit start; the first too.
+fn starts<T>(blame: &Blame, rows: impl Iterator<Item = (usize, T)>) -> Vec<(usize, &BlameCommit, T)> {
+    let mut before = None;
+    let mut starts = Vec::new();
+    for (row, place) in rows {
+        let hash = blame.at(row).map(|commit| &commit.hash);
+        if before != Some(hash)
+            && let Some(commit) = blame.at(row)
+        {
+            starts.push((row, commit, place));
+        }
+        before = Some(hash);
+    }
+    starts
 }
 
 /// Words about a commit, dimmed. More of them come up under the mouse, and a click shows the commit.
@@ -136,7 +152,7 @@ fn said(id: impl Into<ElementId>, commit: Option<&BlameCommit>, view: WeakEntity
     let (muted, ink) = (p.text.muted.hsla(), p.text.primary.hsla());
     let words = div().id(id).flex().items_center().whitespace_nowrap().text_size(px(t.xs)).text_color(muted);
     let Some(commit) = commit else { return words };
-    let (hash, short) = (SharedString::from(commit.hash.clone()), commit.hash.get(..8).unwrap_or(&commit.hash));
+    let (own, short) = (commit.clone(), commit.hash.get(..8).unwrap_or(&commit.hash));
     let more = SharedString::from(format!("{}\n{} · {} · {short}\nClick to show the commit", commit.subject, commit.author, ago(commit.at)));
     words
         .cursor_pointer()
@@ -147,7 +163,7 @@ fn said(id: impl Into<ElementId>, commit: Option<&BlameCommit>, view: WeakEntity
         // (it is no press on the text under it)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
-            let _ = view.update(cx, |_, cx| cx.emit(EditorEvent::Commit(hash.clone())));
+            let _ = view.update(cx, |_, cx| cx.emit(EditorEvent::Commit(own.clone())));
         })
 }
 
@@ -185,9 +201,12 @@ mod tests {
     fn the_column_names_a_commit_where_its_lines_start() {
         let commit = |hash: &str| BlameCommit { hash: hash.into(), ..BlameCommit::default() };
         let blame = Blame { commits: vec![commit("a"), commit("b")], lines: vec![Some(0), Some(0), None, Some(0), Some(1), Some(1)] };
-        let named = |rows| starts(&blame, rows).into_iter().map(|(row, commit)| (row, &*commit.hash)).collect::<Vec<_>>();
-        assert_eq!(named(0..9), [(0, "a"), (3, "a"), (4, "b")]);
-        assert_eq!(named(1..2), [(1, "a")], "the first that is seen says whose it is");
-        assert_eq!(named(2..4), [(3, "a")]);
+        let named = |rows: &[usize]| starts(&blame, rows.iter().map(|row| (*row, ()))).into_iter().map(|(row, commit, ())| (row, &*commit.hash)).collect::<Vec<_>>();
+        assert_eq!(named(&[0, 1, 2, 3, 4, 5, 6]), [(0, "a"), (3, "a"), (4, "b")]);
+        assert_eq!(named(&[1]), [(1, "a")], "the first that is seen says whose it is");
+        assert_eq!(named(&[2, 3]), [(3, "a")]);
+        // (the others are folded)
+        assert_eq!(named(&[0, 5]), [(0, "a"), (5, "b")], "what is seen of a commit is named, wherever its lines start");
+        assert_eq!(named(&[0, 3]), [(0, "a")]);
     }
 }

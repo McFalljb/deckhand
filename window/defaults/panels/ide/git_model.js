@@ -4,9 +4,11 @@ import { ago, isWorking } from "../sidebar/model.js";
 import { withinDir } from "./model.js";
 
 /**
- * How a checkout stands, as `look({ type: "git_state" })` has it.
- * @typedef {{ root: string, branch: string | null, head: string | null, upstream: string | null, ahead: number, behind: number, target: string | null, unpushed: number | null, remotes: string[], doing: string | null, conflicts: number }} GitState
- * @typedef {{ name: string, remote: boolean, here: boolean, tree: string | null, upstream: string | null, at: number, subject: string, merged: boolean }} Branch
+ * How a checkout stands, as `look({ type: "git_state" })` has it. `seen` goes back to the window with whatever is
+ * asked about it: when that is not so any more, nothing is done.
+ * @typedef {{ root: string, branch: string | null, head: string | null, upstream: string | null, ahead: number, behind: number, target: string | null, unpushed: number | null, remotes: string[], why: string | null, doing: string | null, conflicts: number, seen: { remote: string | null, upstream: { at: string | null } | null, [part: string]: unknown } }} GitState
+ * `ref` and `upstream` are whole names (`refs/remotes/origin/main`), `own` is the name without the remote.
+ * @typedef {{ name: string, ref: string, commit: string, remote: string | null, own: string, here: boolean, tree: string | null, upstream: string | null, at: number, subject: string, merged: boolean }} Branch
  */
 
 export const counted = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -39,12 +41,12 @@ export const WAYS = {
  * @returns {{ way: keyof typeof WAYS, count: number, tip: string }[]}
  */
 export function waysOf(state, pullFirst = false) {
-  const { branch, head, upstream, ahead, behind, target, unpushed, remotes, doing } = state;
+  const { branch, head, upstream, ahead, behind, target, unpushed, seen, doing } = state;
   if (doing) return []; // first that has to end
   const own = Boolean(branch && head);
   const pull = own && upstream ? [{ way: /** @type {const} */ ("pull"), count: behind, tip: behind > 0 ? `Pull ${counted(behind, "commit")} from ${upstream}` : `Fetch ${upstream}, and take what is new` }] : [];
   const push = !own || !target ? [] : unpushed === null ? [{ way: /** @type {const} */ ("publish"), count: 0, tip: `Push it to ${target}, a new branch there` }] : unpushed > 0 ? [{ way: /** @type {const} */ ("push"), count: unpushed, tip: `Push ${counted(unpushed, "commit")} to ${target}` }] : [];
-  const fetch = remotes.length > 0 ? [{ way: /** @type {const} */ ("fetch"), count: 0, tip: "See what is new, and change nothing here" }] : [];
+  const fetch = seen.remote ? [{ way: /** @type {const} */ ("fetch"), count: 0, tip: `See what is new on ${seen.remote}, and change nothing here` }] : [];
   if (behind > 0 || pullFirst) return [...pull, ...push, ...fetch];
   // (one that follows another branch is published once it has something of its own, or follows none)
   if (push.length > 0) return [...push, ...pull, ...fetch];
@@ -66,14 +68,11 @@ export function branchesOf(/** @type {Branch[]} */ branches) {
   const names = new Set(branches.filter((one) => !one.remote).map((one) => one.name));
   return {
     here: branches.filter((one) => !one.remote && !one.here && !one.tree),
-    there: branches.filter((one) => one.remote && !followed.has(one.name) && !names.has(localName(one.name))),
+    there: branches.filter((one) => one.remote && !followed.has(one.ref) && !names.has(one.own)),
     /** Those that may go. */
     merged: branches.filter((one) => !one.remote && !one.here && !one.tree && one.merged),
   };
 }
-
-/** `origin/feat/x` is `feat/x` here. */
-export const localName = (name) => name.slice(name.indexOf("/") + 1);
 
 /** The agents at work in a checkout, whose files are about to be others. @param {any} state */
 export function agentsIn({ sessions = {}, files = {} }, root) {

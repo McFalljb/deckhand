@@ -2,8 +2,8 @@
 //! prints is capped; it ends at a timeout, or when nobody waits for it any more, with all it started.
 //!
 //! There are two ways. A look ([`Git::looks`]) runs as the core's do (`GIT_FLAGS`, src/core/changes_run.odin):
-//! with names that are no patterns, without optional locks, the repository's hooks or its file-system monitor, and it fetches nothing. What the
-//! user asks for ([`Git::acts`]) is their own command, so it runs as the core runs their commit: with their
+//! with names that are no patterns, without optional locks, the repository's hooks or its file-system monitor,
+//! and it fetches nothing. What the user asks for ([`Git::acts`]) is their own command, so it runs as the core runs their commit: with their
 //! hooks. It never asks for anything: git's own helpers and the ssh agent have the keys, or it fails.
 
 use std::ffi::OsStr;
@@ -19,6 +19,10 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const GRACE: Duration = Duration::from_secs(2);
 /// What git said on its way is kept up to this; the end of it says why it failed.
 const SAID_MAX: usize = 64 << 10;
+/// One record of [`Git::each`] is no longer.
+const RECORD_MAX: usize = 8 << 20;
+/// So many pieces of what git prints wait here for whoever takes them; then git waits.
+const PIECES: usize = 32;
 /// How often it is asked whether anybody waits still.
 const TICK: Duration = Duration::from_millis(50);
 /// Once git ended, what it said is here at once. Something it left running may keep the pipe open (ssh's
@@ -28,7 +32,7 @@ const DRAIN: Duration = Duration::from_millis(100);
 /// Why git gave no answer.
 #[derive(Debug, PartialEq)]
 pub enum Failed {
-    /// What it said as it ended
+    /// What it said as it ended, without a password in it ([`exit`])
     Exit(String),
     TimedOut,
     /// Nobody waits for it
@@ -40,36 +44,57 @@ pub enum Failed {
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Exit(said) => write!(f, "Git failed: {}", redact(said).lines().last().unwrap_or("it did not say why").trim_start_matches("fatal: ")),
+            Self::Exit(said) => write!(f, "Git failed: {}", said.lines().last().unwrap_or("it did not say why").trim_start_matches("fatal: ")),
             Self::TimedOut => write!(f, "Git took too long"),
             Self::Stopped => write!(f, "Stopped"),
-            Self::TooBig => write!(f, "The file is too large to compare"),
+            Self::TooBig => write!(f, "Git has more to say here than can be shown"),
             Self::NotStarted(why) => write!(f, "Git could not be started: {why}"),
         }
     }
 }
 
-/// `text` without the user and the password of any address in it.
+/// `text` without the user and the password of any address in it. An address whose user part is written
+/// against the rules (a password with a `/`, a space) loses more rather than less.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("://") {
         let (before, after) = rest.split_at(at + 3);
         out.push_str(before);
-        let host = after.find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>')).unwrap_or(after.len());
-        // (a password may have an @ of its own)
-        rest = after[..host].rfind('@').map_or(after, |who| &after[who + 1..]);
+        // (as git reads one: anything may stand before the last @ of this part)
+        let part = &after[..after.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(after.len())];
+        let who = match part.rfind('@') {
+            None if !is_host(part) => after[..after.find(['\n', '\r']).unwrap_or(after.len())].rfind('@'),
+            who => who,
+        };
+        rest = who.map_or(after, |who| &after[who + 1..]);
     }
     out + rest
+}
+
+/// Whether an address can start so: with a host, and a port. If not, it is the start of a name or a password.
+fn is_host(part: &str) -> bool {
+    let part = part.trim_end_matches(['\'', '"', ',', '.', ')', '>', ']', ':']);
+    let (host, port) = part.rsplit_once(':').filter(|_| !part.starts_with('[')).unwrap_or((part, ""));
+    port.bytes().all(|c| c.is_ascii_digit()) && (host.contains('.') || host == "localhost" || host.starts_with('['))
+}
+
+/// Git ended for the reason it `said`. `cut`: the start of that is not there, and neither is all of its first line.
+pub(super) fn exit(said: &[u8], cut: bool) -> Failed {
+    let from = if cut { said.iter().position(|c| matches!(c, b'\n' | b'\r')).unwrap_or(said.len()) } else { 0 };
+    Failed::Exit(redact(String::from_utf8_lossy(&said[from..]).trim()))
 }
 
 pub fn command() -> Command {
     #[allow(unused_mut)]
     let mut git = Command::new("git");
     // (devbox, which runs the tests, points Apple's git at a developer folder that has none; and no test
-    // reads the user's own configuration, or reaches their keys)
+    // reads the user's own configuration, or reaches their keys: its home is a folder that is not there)
     #[cfg(test)]
-    git.env_remove("DEVELOPER_DIR").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    {
+        let home = std::env::temp_dir().join("deckhand-tests-have-no-home");
+        git.env_remove("DEVELOPER_DIR").env("HOME", &home).env("XDG_CONFIG_HOME", &home).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     git
 }
 
@@ -80,6 +105,18 @@ pub struct Git<'a> {
     input: Option<&'a str>,
     stop: &'a dyn Fn() -> bool,
     hears: Option<&'a mut dyn FnMut(&str)>,
+    /// An exit code that is an answer, too
+    also: i32,
+}
+
+/// What becomes of what git prints.
+enum Prints<'a> {
+    /// It is the answer: at most so many bytes.
+    Kept(usize),
+    /// Nothing, however much it is.
+    Dropped,
+    /// Its records, each behind [`Git::RECORD`], one after the other; `false`: that was enough.
+    Each(&'a mut dyn FnMut(&str) -> bool),
 }
 
 fn never() -> bool {
@@ -95,7 +132,7 @@ impl<'a> Git<'a> {
             git.env_remove(name);
         }
         git.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
-        Self { git, timeout: TIMEOUT, input: None, stop: &never, hears: None }
+        Self { git, timeout: TIMEOUT, input: None, stop: &never, hears: None, also: 0 }
     }
 
     /// Reads, or writes the index alone.
@@ -108,8 +145,8 @@ impl<'a> Git<'a> {
 
     /// Does what the user pressed. `ssh`: the command git reaches others with ([`ssh_command`]).
     pub fn acts(folder: &Path, ssh: Option<&str>) -> Self {
-        // nothing is ever stashed, whatever is configured
-        let mut this = Self::new(folder, &["-c", "rebase.autoStash=false", "-c", "merge.autoStash=false", "-c", "core.askPass="]);
+        // (what else the user's configuration would add to a command, the command itself says no to: repo.rs)
+        let mut this = Self::new(folder, &["-c", "submodule.recurse=false", "-c", "core.askPass="]);
         for name in ["GIT_ASKPASS", "SSH_ASKPASS"] {
             this.git.env_remove(name);
         }
@@ -118,6 +155,12 @@ impl<'a> Git<'a> {
             this.git.env("GIT_SSH_COMMAND", ssh);
         }
         this
+    }
+
+    /// With this setting, whatever is configured.
+    pub fn with(mut self, key: &str, value: &str) -> Self {
+        self.git.args(["-c", &format!("{key}={value}")]);
+        self
     }
 
     pub fn within(mut self, timeout: Duration) -> Self {
@@ -143,9 +186,32 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Git answers with this exit code as well.
+    pub fn or(mut self, code: i32) -> Self {
+        self.also = code;
+        self
+    }
+
+    /// Before each record of [`Self::each`]: `%x01` of a format.
+    pub const RECORD: u8 = 1;
+
     /// What it prints: at most `cap` bytes.
     pub fn run<S: AsRef<OsStr>>(self, args: &[S], cap: usize) -> Result<Vec<u8>, Failed> {
-        let Self { mut git, timeout, input, stop, mut hears } = self;
+        self.start(args, Prints::Kept(cap))
+    }
+
+    /// Has it change something: what it prints is nobody's, and no reason to end it.
+    pub fn does<S: AsRef<OsStr>>(self, args: &[S]) -> Result<(), Failed> {
+        self.start(args, Prints::Dropped).map(drop)
+    }
+
+    /// Gives `takes` each record it prints, as it comes, until that has enough.
+    pub fn each<S: AsRef<OsStr>>(self, args: &[S], takes: &mut dyn FnMut(&str) -> bool) -> Result<(), Failed> {
+        self.start(args, Prints::Each(takes)).map(drop)
+    }
+
+    fn start<S: AsRef<OsStr>>(self, args: &[S], mut prints: Prints) -> Result<Vec<u8>, Failed> {
+        let Self { mut git, timeout, input, stop, mut hears, also } = self;
         if stop() {
             return Err(Failed::Stopped);
         }
@@ -155,12 +221,26 @@ impl<'a> Git<'a> {
         std::os::unix::process::CommandExt::process_group(&mut git, 0);
         let mut child = git.spawn().map_err(|why| Failed::NotStarted(why.to_string()))?;
         let until = Instant::now() + timeout;
-        let (tell, heard) = mpsc::channel();
+        let (tell, heard) = mpsc::sync_channel(PIECES);
         if let Some(mut pipe) = child.stdout.take() {
             let tell = tell.clone();
+            let (cap, pieces) = match prints {
+                Prints::Kept(cap) => (cap, false),
+                Prints::Dropped => (0, false),
+                Prints::Each(_) => (0, true),
+            };
             std::thread::spawn(move || {
                 let mut all = Vec::new();
-                let _ = pipe.by_ref().take(cap as u64 + 1).read_to_end(&mut all);
+                if cap > 0 {
+                    let _ = pipe.by_ref().take(cap as u64 + 1).read_to_end(&mut all);
+                } else {
+                    let mut some = vec![0; 64 << 10];
+                    while let Ok(n @ 1..) = pipe.read(&mut some) {
+                        if pieces && tell.send(Heard::Piece(some[..n].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                }
                 let _ = tell.send(Heard::Printed(all));
             });
         }
@@ -168,14 +248,17 @@ impl<'a> Git<'a> {
             std::thread::spawn(move || {
                 let mut some = [0; 4096];
                 while let Ok(n @ 1..) = pipe.read(&mut some) {
-                    let _ = tell.send(Heard::Said(some[..n].to_vec()));
+                    if tell.send(Heard::Said(some[..n].to_vec())).is_err() {
+                        return;
+                    }
                 }
             });
         }
         if let Some((mut pipe, input)) = child.stdin.take().zip(input.map(str::to_owned)) {
             std::thread::spawn(move || drop(pipe.write_all(input.as_bytes())));
         }
-        let (mut printed, mut said) = (None, Vec::new());
+        let (mut printed, mut said, mut cut) = (None, Vec::new(), false);
+        let mut record = Vec::new(); // what is not over yet
         let mut hear = |some: Vec<u8>| {
             if let Some(hears) = &mut hears {
                 hears(&String::from_utf8_lossy(&some));
@@ -183,6 +266,7 @@ impl<'a> Git<'a> {
             said.extend(some);
             let over = said.len().saturating_sub(SAID_MAX);
             said.drain(..over);
+            cut |= over > 0;
         };
         while printed.is_none() {
             let left = until.saturating_duration_since(Instant::now());
@@ -191,7 +275,21 @@ impl<'a> Git<'a> {
                     hear(some);
                     None
                 }
-                Ok(Heard::Printed(all)) if all.len() > cap => Some(Failed::TooBig),
+                Ok(Heard::Piece(some)) => {
+                    let Prints::Each(takes) = &mut prints else { unreachable!("only those have pieces") };
+                    record.extend(some);
+                    let mut from = 0;
+                    while let Some(n) = record.get(from + 1..).and_then(|rest| rest.iter().position(|c| *c == Self::RECORD)) {
+                        if !takes(&String::from_utf8_lossy(&record[from + 1..=from + n])) {
+                            end(&mut child);
+                            return Ok(Vec::new());
+                        }
+                        from += n + 1;
+                    }
+                    record.drain(..from);
+                    (record.len() > RECORD_MAX).then_some(Failed::TooBig)
+                }
+                Ok(Heard::Printed(all)) if matches!(prints, Prints::Kept(cap) if all.len() > cap) => Some(Failed::TooBig),
                 Ok(Heard::Printed(all)) => {
                     printed = Some(all);
                     None
@@ -225,12 +323,20 @@ impl<'a> Git<'a> {
         while let Ok(Heard::Said(some)) = heard.recv_timeout(DRAIN) {
             hear(some);
         }
-        if status.success() { Ok(printed.unwrap_or_default()) } else { Err(Failed::Exit(String::from_utf8_lossy(&said).trim().to_owned())) }
+        if !status.success() && (also == 0 || status.code() != Some(also)) {
+            return Err(exit(&said, cut));
+        }
+        if let (Prints::Each(takes), Some(last)) = (prints, record.get(1..)) {
+            takes(&String::from_utf8_lossy(last));
+        }
+        Ok(printed.unwrap_or_default())
     }
 }
 
 enum Heard {
-    /// All of what it prints
+    /// More of what it prints
+    Piece(Vec<u8>),
+    /// All of it, or that it was all
     Printed(Vec<u8>),
     /// More of what it says
     Said(Vec<u8>),

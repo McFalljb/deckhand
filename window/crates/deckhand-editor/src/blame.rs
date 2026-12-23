@@ -8,6 +8,8 @@ pub struct BlameCommit {
     /// In seconds since 1970
     pub at: i64,
     pub subject: String,
+    /// What the file was called in it, from the top of the checkout, as far as git tells.
+    pub path: Option<String>,
 }
 
 /// Where the editors show it.

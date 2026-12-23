@@ -29,11 +29,15 @@ export class Checkouts {
     this.actions = [];
     /** Which opening of the menu this is: a list that comes after another, or after `leave`, opens none. */
     this.gen = 0;
+    /** Git's list of the branches, while it is waited for. */
+    this.listing = null;
   }
 
   /** The drawer closed, or shows another checkout. */
   leave() {
     this.gen++;
+    this.listing?.stop();
+    this.listing = null;
   }
 
   /** The core's list; while its Files tab was never on it has none, and is asked. So it is for a folder that was asked for by its path and is not in it. */
@@ -54,12 +58,15 @@ export class Checkouts {
   }
 
   async open(root, name) {
-    const gen = ++this.gen;
-    const [{ trees, switchable }, branches] = await Promise.all([this.list(root), this.git.branches(root)]);
+    this.leave();
+    const { gen } = this;
+    this.listing = this.git.look({ type: "git_branches", root });
+    const [{ trees, switchable }, said, state] = await Promise.all([this.list(root), this.listing.next(), this.git.known()]);
     if (gen !== this.gen) return;
+    this.listing = null;
     const here = trees.find((tree) => tree.current) ?? { path: root, branch: "", current: true };
     const others = trees.filter((tree) => !tree.current && !tree.bare);
-    const { newest, own, rest } = this.branchItems(branches, `In ${here.branch || name}`);
+    const { newest, own, rest } = this.branchItems(state, said ?? {}, `In ${here.branch || name}`);
     this.items = [
       ...newest,
       ...others.map((tree) => ({
@@ -78,22 +85,27 @@ export class Checkouts {
     offer(this.menu, this.items);
   }
 
-  /** The newest branches, what is done with them, and the others. @param {import("./git_model.js").Branch[]} branches @returns {{ newest: Item[], own: Item[], rest: Item[] }} */
-  branchItems(branches, section) {
-    if (branches.length === 0 && !this.git.state) return { newest: [], own: [], rest: [] };
+  /**
+   * The newest branches, what is done with them, and the others.
+   * @param {import("./git_model.js").GitState | null} state what all of it is about
+   * @param {{ branches?: import("./git_model.js").Branch[], error?: string }} said @returns {{ newest: Item[], own: Item[], rest: Item[] }}
+   */
+  branchItems(state, { branches = [], error = "" }, section) {
+    if (!state) return { newest: [], own: [], rest: [] };
     const { here, there, merged } = branchesOf(branches);
     const of = (id, title, list, on) => [
-      ...list.slice(0, BRANCHES_MAX).map((one) => ({ id: `${id}:${one.name}`, label: one.name, section: title, detail: `${age(one.at)} · ${one.subject}`, on: () => on(one) })),
+      ...list.slice(0, BRANCHES_MAX).map((one) => ({ id: `${id}:${one.ref}`, label: one.name, section: title, detail: `${age(one.at)} · ${one.subject}`, on: () => on(one) })),
       ...(list.length > BRANCHES_MAX ? [{ id: `${id}/more`, label: `${list.length - BRANCHES_MAX} older ones are not listed`, section: title, disabled: true, on() {} }] : []),
     ];
-    const to = (one) => this.git.switchTo(one);
+    const to = (one) => this.git.switchTo(state, one);
     return {
       newest: of("branch", "Switch to a branch", here.slice(0, NEWEST), to),
       own: [
-        { id: "branch-new", label: "New branch…", section, on: () => this.git.startNew(branches) },
-        ...(merged.length > 0 ? [{ id: "branch-delete", label: "Delete a merged branch…", section, on: () => this.git.offerMerged(merged) }] : []),
+        ...(error ? [{ id: "branch/error", label: "The branches could not be read", detail: error, section, disabled: true, on() {} }] : []),
+        { id: "branch-new", label: "New branch…", section, on: () => this.git.startNew(state, branches) },
+        ...(merged.length > 0 ? [{ id: "branch-delete", label: "Delete a merged branch…", section, on: () => this.git.offerMerged(state, merged) }] : []),
       ],
-      rest: [...of("branch", "Older branches", here.slice(NEWEST), to), ...of("remote", "Branches of a remote", there, (one) => this.git.switchToRemote(one))],
+      rest: [...of("branch", "Older branches", here.slice(NEWEST), to), ...of("remote", "Branches of a remote", there, (one) => this.git.switchToRemote(state, one))],
     };
   }
 

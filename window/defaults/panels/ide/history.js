@@ -2,7 +2,7 @@
 // that is chosen shows its message and its files under the list, and a file its diff in the big area
 // (`ui.ide_commit`, work/main.js). Git is only read here.
 
-import { EmptyState, Divider, IconButton, InputState, Row, RowList, RowListState, ScrollArea, SearchInput, Stack, Text } from "deckhand-ui";
+import { Button, EmptyState, Divider, IconButton, InputState, Row, RowList, RowListState, ScrollArea, SearchInput, Stack, Text } from "deckhand-ui";
 import { look, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
 import { age, counted, dateOf } from "./git_model.js";
@@ -31,7 +31,7 @@ export class History {
     this.rootOf = rootOf;
     this.words = InputState.new("Words, an author or a hash");
     this.words.on("change", (_, cx) => this.typed(cx));
-    this.words.on("submit", () => (this.waiting ? this.start() : this.list.open_selected()));
+    this.words.on("submit", () => (this.waiting || this.error ? this.start() : this.list.open_selected()));
     this.list = RowListState.new("Commits");
     this.files = RowListState.new("Files of the commit");
     /** The one file whose commits these are, from the top of the checkout; `""`: the branch's. */
@@ -40,6 +40,7 @@ export class History {
     this.looking = null;
     this.reading = null; // of one commit
     this.asked = ""; // what the list is of, or is about to be
+    this.root = ""; // and the checkout, with the commit under it
     /** The commit under the list. @type {Whole | null} */
     this.commit = null;
     this.clear();
@@ -69,12 +70,20 @@ export class History {
   /** It came on screen, or another checkout did. What is there stays, if it is of that. */
   call() {
     const root = this.rootOf();
-    if (this.asked && JSON.parse(this.asked)[0] !== root) {
-      [this.path, this.commit] = ["", null];
+    if (this.root !== root) {
+      this.stop();
+      [this.root, this.path, this.commit] = [root, "", null];
       this.clear();
     }
     if (this.request() !== this.asked) this.start();
     this.words.focus();
+  }
+
+  /** Nobody waits for git any more. What was not read is asked for again when this is on screen. */
+  stop() {
+    if (this.looking) this.asked = "";
+    for (const look of [this.looking, this.reading]) look?.stop();
+    [this.looking, this.reading] = [null, null];
   }
 
   /** Reads the first page. The rows there are stay until there are others. */
@@ -82,6 +91,7 @@ export class History {
     this.waiting?.cancel();
     this.waiting = null;
     this.asked = this.request();
+    this.root = this.rootOf();
     void this.page(0);
   }
 
@@ -100,6 +110,8 @@ export class History {
   }
 
   add({ commits = [], more = false, error = "" }, skip) {
+    if (error && skip > 0) return void toast(error, "danger"); // what there is stays, and the next page can be asked for again
+    if (error) this.asked = ""; // so can the first
     const chosen = this.list.selected();
     const known = skip > 0 ? [...this.commits.values()] : [];
     this.clear();
@@ -109,7 +121,11 @@ export class History {
     if (more) rows.push({ id: MORE, label: "More commits…", trail: "" });
     this.list.set_rows(rows.slice(0, PAGE));
     for (let i = PAGE; i < rows.length; i += PAGE) this.list.append(rows.slice(i, i + PAGE));
-    this.list.select(chosen === MORE ? (commits[0]?.hash ?? null) : chosen);
+    this.choose(chosen === MORE ? commits[0]?.hash : (chosen ?? this.commit?.hash));
+  }
+
+  choose(hash) {
+    this.list.select(this.commits.has(hash) ? hash : null);
   }
 
   /** Of one file, or of the whole branch. */
@@ -122,7 +138,7 @@ export class History {
   // ---- one commit ----
 
   open(id) {
-    if (id === MORE) return void this.page(this.commits.size);
+    if (id === MORE) return void (this.asked ? this.page(this.commits.size) : this.start());
     void this.show(id, this.commits.get(id)?.path);
   }
 
@@ -135,6 +151,7 @@ export class History {
     const said = await reading.next();
     if (this.reading !== reading) return;
     this.reading = null;
+    if (this.rootOf() !== root) return; // another checkout is on screen
     if (!said?.commit) return void toast(said?.error ?? "This commit cannot be read", "danger");
     this.commit = said.commit;
     const rows = this.commit.files.map(({ path, status, added, removed }) => ({
@@ -146,7 +163,7 @@ export class History {
     }));
     this.files.set_rows(rows.slice(0, FILES_AT_ONCE));
     for (let i = FILES_AT_ONCE; i < rows.length; i += FILES_AT_ONCE) this.files.append(rows.slice(i, i + FILES_AT_ONCE));
-    this.list.select(this.commits.has(this.commit.hash) ? this.commit.hash : null);
+    this.choose(this.commit.hash);
     if (path && this.commit.files.some((one) => one.path === path)) this.compare(path);
     this.cx.notify();
   }
@@ -161,7 +178,10 @@ export class History {
   }
 
   close(cx) {
+    this.reading?.stop();
+    this.reading = null;
     this.commit = null;
+    this.words.focus(); // the list of its files had the keyboard, and is gone
     if (store.getState().ui.ide_commit) setUi({ ide_commit: null });
     cx.notify();
   }
@@ -169,7 +189,7 @@ export class History {
   /** Escape goes back a step: from the diff, from the commit, from the file. Whether it did. */
   leave(cx) {
     if (store.getState().ui.ide_commit) setUi({ ide_commit: null });
-    else if (this.commit) this.close(cx);
+    else if (this.commit || this.reading) this.close(cx);
     else if (this.path) this.of("");
     else return false;
     return true;
@@ -183,7 +203,7 @@ export class History {
     const searched = this.words.value().trim() !== "";
     const small = (id, icon, label) => IconButton.new(`history-${id}`, icon, label).size("sm").variant("ghost");
     const none = error
-      ? EmptyState.new("No history to show").icon("git-commit-horizontal").description(error)
+      ? EmptyState.new("No history to show").icon("git-commit-horizontal").description(error).action(Button.new("history-again").label("Try again").on_click(() => this.start()))
       : EmptyState.new(this.looking || !this.asked ? "Reading the commits…" : searched ? "No matches" : "No commits yet").icon("git-commit-horizontal");
     return [
       Stack.new()

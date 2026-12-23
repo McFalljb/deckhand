@@ -1392,6 +1392,19 @@ describe("the explorer's files", () => {
   describe("the file in front", () => {
     const FRONT = { desk: { ...DESK, left_tab: "files" }, panes: { sessions: [{ session: 7, ide: { active: 41, focused: 1, panes: [{ id: 1, active: 41 }] } }] } };
 
+    test("each of several is known as it was made, whatever happens to it while the rest are", async () => {
+      await open();
+      const { ops } = view.explorer;
+      const own = answers.fs_copy;
+      answers.fs_copy = async (request: any) => {
+        if (request.to.endsWith("big")) disk.files.get(`${REPO}/small`)!.text = "words"; // saved in an editor
+        return own(request);
+      };
+      await ops.copy(REPO, [{ from: "/a/small", to: `${REPO}/small` }, { from: "/a/big", to: `${REPO}/big` }]);
+      await ops.back(REPO, "undo");
+      expect([disk.has(`${REPO}/small`), toasts]).toEqual([true, [["Not undone: small changed since", "warning"]]]);
+    });
+
     test("is marked when it is asked for, in the folders it is in", async () => {
       await open(undefined, FRONT);
       const ask = async (what: string, n: number) => (setUi({ explorer_ask: { what, n } }), settle());

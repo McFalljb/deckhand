@@ -7,6 +7,7 @@ mod inspect;
 mod isolation;
 mod perf;
 mod reload;
+mod undo;
 
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};
 

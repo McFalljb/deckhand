@@ -857,6 +857,11 @@ impl Shell {
         self.canvas_page_open() || self.is_on("ui.settings_open") || ["settings", "fleet", "usage"].iter().any(|page| widget.starts_with(page))
     }
 
+    /// Whether the Usage dialog is open (`askers`, window/defaults/panels/modals/main.js).
+    pub fn usage_open(&self) -> bool {
+        self.is_on("ui.usage_open") || self.text("navigation.focus_widget") == "usage"
+    }
+
     /// Whether the user wants the inspector, and there is a thing on screen to inspect.
     fn inspector_shown(&self) -> bool {
         self.is_on("desk.right_open")

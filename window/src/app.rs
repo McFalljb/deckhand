@@ -704,6 +704,7 @@ impl DeckhandApp {
 
     /// Something came over the panes, or went.
     fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_usage(cx);
         let shell = self.shell.read(cx);
         let prompting = self.prompting(cx);
         let covered = prompting
@@ -1381,6 +1382,7 @@ impl DeckhandApp {
             surfaces.update(cx, |s, cx| s.set_display(display_fps(window, cx), facts.scale, cx));
         }
         self.lay_out(&mut facts, cx);
+        facts.usage_visible = !facts.hidden && self.shell.read(cx).usage_open();
         self.link.set_facts(|f| *f = facts);
         if let Some(places) = &self.places {
             places.set_window_visible(visible, cx);
@@ -1406,6 +1408,12 @@ impl DeckhandApp {
         let (session, panes) = surfaces.read(cx).pane_places(|tab| places.bounds(tab));
         let px = |at: Bounds<Pixels>| [at.origin.x, at.origin.y, at.size.width, at.size.height].map(|v| f32::from(v) * scale);
         facts.panes = panes.into_iter().map(|(pane, at)| PaneFact { session, pane, rect: at.map(px).unwrap_or_default(), ..Default::default() }).collect();
+    }
+
+    /// The user sees the Usage, or no more: the core reads the accounts again and again only while they do.
+    fn tell_usage(&self, cx: &App) {
+        let open = self.shell.read(cx).usage_open();
+        self.link.set_facts(|f| f.usage_visible = open && !f.hidden);
     }
 
     /// The answer to a request that is for a tab. None: it is for the window.
@@ -3754,6 +3762,22 @@ mod link_tests {
         desk.views(json!({"desk": {"current_session": 0}, "sessions": {"current": 0, "open": []}, "tabs": {"items": []}}));
         let cols = desk.ask(json!({"op": "term_fit", "tab_id": 99}))["cols"].as_f64().unwrap() as f32;
         assert!(cols > new, "{cols}");
+    }
+
+    #[test]
+    fn the_core_hears_whether_the_user_sees_the_usage() {
+        let mut desk = split_desk();
+        desk.facts();
+        let seen = |desk: &mut Desk| desk.facts().iter().map(|f| f.usage_visible).collect::<Vec<_>>();
+        let focus = |widget: &str| json!({"navigation": {"left_tab": "sessions", "focus_widget": widget, "focus_target": ""}});
+        desk.views(focus("usage"));
+        assert_eq!(seen(&mut desk).last(), Some(&true));
+        for (visibility, sees) in [(WindowVisibility::Hidden, false), (WindowVisibility::Visible, true)] {
+            desk.cx.simulate_window_visibility_change(desk.handle, visibility);
+            assert_eq!(seen(&mut desk).last(), Some(&sees), "{visibility:?}");
+        }
+        desk.views(focus(""));
+        assert_eq!(seen(&mut desk).last(), Some(&false));
     }
 
     #[test]

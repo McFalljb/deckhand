@@ -931,6 +931,7 @@ mod tests {
         assert_eq!((step(20, "text_reset"), step(0, "text_reset")), (Some(0), None));
     }
 
+    #[cfg(unix)] // (its paths are whole ones there)
     #[test]
     fn the_users_files_are_where_the_core_looks() {
         let at = |env: &[(&str, &str)], id| UserFiles::new(&Env::fixed(false, env), "/data".into()).path(id, &AtlasFolder::default()).unwrap();

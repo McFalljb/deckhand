@@ -364,6 +364,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // (its paths are whole ones there)
     #[test]
     fn pis_folder_is_where_pi_has_it() {
         for (said, image, is) in [("~/pi", "/Users/me/pi/sessions/a.png", true), ("/pi", "/pi/sessions/a.png", true), ("pi", "/Users/me/.pi/agent/a.png", true), ("~", "/Users/me/docs/a.png", false)] {

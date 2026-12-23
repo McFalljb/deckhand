@@ -155,6 +155,9 @@ jobs:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
+      - name: Line ends as they are committed (tests read sources)
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
@@ -167,7 +170,7 @@ jobs:
       - name: Test
         shell: bash # the quotes: a pattern for cargo
         # not --workspace: that takes in the vendored crates (build.sh's test_window)
-        run: cd window && cargo test --locked -p 'deckhand*' -p ghostty-sys
+        run: cd window && cargo test --locked --no-fail-fast -p 'deckhand*' -p ghostty-sys
 
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:

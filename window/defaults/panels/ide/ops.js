@@ -191,7 +191,9 @@ export class Ops {
 
   async trashAll(paths) {
     const { data } = await this.send({ type: "delete_path", ...(paths.length === 1 ? { path: paths[0] } : { paths }), undoable: true });
-    return (data?.restore ?? []).map(({ path, id }) => ({ path, id }));
+    const gone = data?.restore ?? [];
+    // (each by the path it has here: the core has another for what is in a folder that is a link)
+    return gone.map(({ path, id }, i) => ({ path: gone.length === paths.length ? paths[i] : path, id }));
   }
 
   /** What `undo` or `redo` would do, in a word or two; `""`: nothing. @param {string} root @param {"undo" | "redo"} way */

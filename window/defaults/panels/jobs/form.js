@@ -75,8 +75,7 @@ export class JobForm {
     this.access = SelectState.new(...split(ACCESS), "read");
     this.notify = SelectState.new(...split(NOTIFY), "always");
     for (const state of [this.name, ...Object.values(this.typed)]) state.on("change", (_, cx) => this.changed(cx));
-    this.told = ""; // what the window knows
-    this.tell(); // (one from before a reload is gone)
+    this.told = ""; // what the window knows: nothing, or nothing any more (Shell::replace, for one that went)
   }
 
   /**

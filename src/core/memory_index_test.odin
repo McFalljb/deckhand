@@ -1781,11 +1781,13 @@ memory_archive_and_forgotten_notes_are_never_read_back :: proc(t: ^testing.T) {
 			testing.expectf(t, r_r.ok && !strings.contains(r_r.data, canary), "memory_recall %s: %s %s", canary, r_r.error, r_r.data)
 		}
 	}
-	mem_rebuild(t, ui, full = false)
-	expect_unread(t, atlas)
-
+	// The second round's Memory folder is the main notes folder, a root that holds <notes>/memory.
 	dir_cap := memory_dir_max_entries
-	for truncated in ([]bool{false, true}) {
+	for round in 0 ..< 4 {
+		truncated := round % 2 == 1
+		if round >= 2 do state.settings.folders[.Memory] = h.notes
+		mem_rebuild(t, ui, full = !truncated)
+		expect_unread(t, atlas)
 		db, oerr := sq.open_readwrite(memory_db_path())
 		if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
 		for name in ([]string{"ARCHIVE.md", "FORGOTTEN.md"}) {
@@ -1808,6 +1810,26 @@ memory_archive_and_forgotten_notes_are_never_read_back :: proc(t: ^testing.T) {
 		memory_dir_max_entries = dir_cap
 		expect_unread(t, atlas)
 	}
+}
+
+// Only the managed <notes>/memory holds archives: the same names elsewhere are ordinary notes.
+@(test)
+memory_archive_names_outside_the_managed_folder_stay_readable :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	context.allocator = runtime.heap_allocator()
+	h := mem_home(t, "archive-names")
+	ui := Caller{kind = .UI}
+	custom := fmt.tprintf("%s/custom", h.root)
+	testing.expect(t, tk_write(fmt.tprintf("%s/atlas/archive.md", h.notes), "# Old plans\natlas_archive_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/forgotten.md", custom), "# Lost songs\ncustom_forgotten_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/memory/FORGOTTEN.md", h.notes), "managed_forgotten_canary\n"))
+	state.settings.folders[.Memory] = custom
+	mem_rebuild(t, ui)
+	for canary in ([]string{"atlas_archive_canary", "custom_forgotten_canary"}) {
+		r := run_command(Memory_Open{id = mem_id(t, {query = canary}, ui)}, ui)
+		testing.expectf(t, r.ok && strings.contains(r.data, canary), "memory_open %s: %s", canary, r.error)
+	}
+	mem_hits(t, {query = "managed_forgotten_canary"}, ui, 0)
 }
 
 @(test)
@@ -1873,7 +1895,7 @@ memory_index_archived_case_and_v11_migration :: proc(t: ^testing.T) {
 	old_home := state.settings.home_dir
 	state.settings.home_dir = "/tmp/unrelated-ui-home"
 	defer { state.settings.home_dir = old_home }
-	worker_roots := [1]Memory_Notes_Root{{dir = mem_real, kind = "memory", base = fs_real(h.notes)}}
+	worker_roots := [1]Memory_Notes_Root{{dir = mem_real, kind = "memory", base = fs_real(h.notes), managed = true}}
 	wdb, werr := memory_open_db(memory_db_path(), from_worker = true, notes_roots = worker_roots[:])
 	if !testing.expectf(t, werr == "" && wdb != nil, "worker migrate v12->v13: %s", werr) do return
 	testing.expect_value(t, memory_read_schema_version(wdb), MEMORY_SCHEMA_VERSION)

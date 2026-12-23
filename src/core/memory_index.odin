@@ -1010,7 +1010,7 @@ memory_migrate_v12_to_v13 :: proc(db: ^sq.DB, roots: []Memory_Notes_Root) -> str
 			if rc != sq.ROW do return strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
 			p := sq.column_text(st, 0)
 			if p == "" do continue
-			if memory_archived_in_roots(p, roots) do append(&paths, strings.clone(p, context.temp_allocator))
+			if memory_archived_path(p, roots) do append(&paths, strings.clone(p, context.temp_allocator))
 		}
 		if len(paths) > 0 {
 			del_fts, e0 := sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
@@ -1330,9 +1330,10 @@ memory_is_doc_ext :: proc(name: string) -> bool {
 
 @(private = "package")
 Memory_Notes_Root :: struct {
-	dir:  string,
-	kind: string,
-	base: string,
+	dir:     string,
+	kind:    string,
+	base:    string,
+	managed: bool, // <notes>/memory itself (memory_store_dir), where Deckhand writes its notes
 }
 
 @(private = "file")
@@ -1368,7 +1369,7 @@ memory_notes_dirs :: proc() -> (roots: [dynamic]Memory_Notes_Root) {
 		r := fs_real(dir)
 		if r == "" || slice.contains(seen[:], r) do return
 		append(seen, r)
-		append(roots, Memory_Notes_Root{dir = r, kind = kind, base = base != "" ? fs_real(base) : r})
+		append(roots, Memory_Notes_Root{dir = r, kind = kind, base = base != "" ? fs_real(base) : r, managed = r == fs_real(memory_store_dir())})
 	}
 	main_root := state.settings.home_dir
 	if main_root == "" do main_root = notes_root()
@@ -1395,17 +1396,13 @@ memory_rel_title :: proc(real, base_real: string) -> string {
 	return filepath.base(real)
 }
 
+// The archives in the managed folder, also when path was reached through another root that holds it.
 @(private = "file")
-memory_archived_path :: proc(path, root, kind: string) -> bool {
-	if kind != "memory" || len(path) <= len(root) do return false
-	rel := strings.to_lower(path[len(root):], context.temp_allocator)
-	return rel == "/memory.md" || rel == "/archive.md" || rel == "/forgotten.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
-}
-
-@(private = "file")
-memory_archived_in_roots :: proc(path: string, roots: []Memory_Notes_Root) -> bool {
+memory_archived_path :: proc(path: string, roots: []Memory_Notes_Root) -> bool {
 	for r in roots {
-		if within(path, r.dir) do return memory_archived_path(path, r.dir, r.kind)
+		if !r.managed || !within(path, r.dir) do continue
+		rel := strings.to_lower(path[len(r.dir):], context.temp_allocator)
+		return rel == "/memory.md" || rel == "/archive.md" || rel == "/forgotten.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
 	}
 	return false
 }
@@ -1415,11 +1412,10 @@ memory_notes_match :: proc(path: string) -> (rel_title, root_real: string, ok: b
 	if path == "" || memory_is_symlink(path) do return "", "", false
 	real := fs_real(path)
 	if real == "" do return "", "", false
-	for r in memory_notes_dirs() {
-		if within(real, r.dir) {
-			if memory_archived_path(real, r.dir, r.kind) do return "", "", false
-			return memory_rel_title(real, r.base), r.dir, true
-		}
+	roots := memory_notes_dirs()
+	if memory_archived_path(real, roots[:]) do return "", "", false
+	for r in roots {
+		if within(real, r.dir) do return memory_rel_title(real, r.base), r.dir, true
 	}
 	return "", "", false
 }
@@ -1526,7 +1522,7 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 	for name in names {
 		if memory_sync_stopping() do return
 		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), name)
-		if memory_archived_path(full, root_real, kind) do continue
+		if memory_archived_path(full, job.notes_roots[:]) do continue
 		sb, lok := memory_lstat(full)
 		if !lok || posix.S_ISLNK(sb.st_mode) do continue
 		if posix.S_ISDIR(sb.st_mode) {
@@ -2411,9 +2407,10 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 	job.notes_roots = make([dynamic]Memory_Notes_Root, heap)
 	for r in memory_notes_dirs() {
 		append(&job.notes_roots, Memory_Notes_Root{
-			dir  = strings.clone(r.dir, heap),
-			kind = strings.clone(r.kind, heap),
-			base = strings.clone(r.base, heap),
+			dir     = strings.clone(r.dir, heap),
+			kind    = strings.clone(r.kind, heap),
+			base    = strings.clone(r.base, heap),
+			managed = r.managed,
 		})
 	}
 	job.accounts = make([dynamic]Memory_Account_Snap, heap)
@@ -3075,7 +3072,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					append(&to_remove, p)
 				}
 			}
-		} else if !scan_truncated || memory_archived_in_roots(p, job.notes_roots[:]) {
+		} else if !scan_truncated || memory_archived_path(p, job.notes_roots[:]) {
 			append(&to_remove, p)
 		} else if contributes(prev.harness, prev.account_id, job.chosen_claude) {
 			// A truncated unrelated walk still inhibits deletion. A retained stale

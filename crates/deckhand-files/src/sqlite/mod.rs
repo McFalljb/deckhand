@@ -10,7 +10,7 @@ pub mod memory;
 pub mod plugins;
 pub mod query;
 
-use crate::write::{Lasts, folder_of, sync_folder};
+use crate::write::{Lasts, Sync, folder_of, sync_folder};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags,
     config::DbConfig,
@@ -99,12 +99,13 @@ pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Resul
     })?;
     let is_full = lasts == Lasts::PowerCut;
     connection.pragma_update(None, "synchronous", if is_full { "full" } else { "normal" })?;
-    connection.pragma_update(None, "fullfsync", is_full)?;
-    connection.pragma_update(None, "checkpoint_fullfsync", is_full)?;
     bring_up_to_date(&mut connection, schema)?;
     if is_full {
-        sync_folder(folder_of(&path))?;
+        // once for all of the above: a step that a power cut takes is taken again. After it each commit waits
+        sync_folder(folder_of(&path), Sync::Kept)?;
     }
+    connection.pragma_update(None, "fullfsync", is_full)?;
+    connection.pragma_update(None, "checkpoint_fullfsync", is_full)?;
     Ok(connection)
 }
 

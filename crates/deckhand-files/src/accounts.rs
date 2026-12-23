@@ -6,7 +6,7 @@
 use crate::{
     lock::{Lock, LockError},
     read::{ReadError, read_own},
-    write::{Lasts, WriteError, folder_of, make_folder, write_atomic},
+    write::{Lasts, Sync, WriteError, folder_of, make_folders, write_atomic},
 };
 use serde_json::{Map, Value};
 use std::{fmt, io, os::unix::fs::MetadataExt, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
@@ -49,7 +49,7 @@ pub fn read(file: &Path, most: usize) -> Result<Map<String, Value>, AccountsErro
 /// never waits: while Pi has the lock it is an error, and `change` hasn't run.
 pub fn update(file: &Path, most: usize, now: SystemTime, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), AccountsError> {
     let folder = folder_of(file);
-    make_folder(folder).and_then(|()| make_private(folder)).map_err(|error| AccountsError::Write(error.into()))?;
+    make_folders(folder, Some(Sync::Given)).and_then(|()| make_private(folder)).map_err(|error| AccountsError::Write(error.into()))?;
     let mut name = file.as_os_str().to_owned();
     name.push(".lock");
     let lock = Lock::take(Path::new(&name), now).map_err(AccountsError::Lock)?;

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     credentials::Credentials,
     read::{Links, Of, ReadError, Stamp, open},
-    write::{Kept, Moved, Temporary, folder_of, may_write, mode_for_group, nonce, permissions, promised, rename_new, same_file, swap, sync, sync_folder},
+    write::{Kept, Moved, Sync, Temporary, folder_of, may_write, mode_for_group, nonce, permissions, promised, rename as rename_over, rename_new, same_file, swap, sync, sync_folder},
 };
 
 /// What a path holds, as it was before its text was read: a change since shows.
@@ -139,7 +139,7 @@ trait Disk {
         rename_new(from, to)
     }
     fn sync(&self, file: &File) -> io::Result<()> {
-        sync(file)
+        sync(file, Sync::InOrder)
     }
 }
 
@@ -171,7 +171,8 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
             Saved::KeptBeside(temporary.path.clone())
         }
         End::Saved => {
-            let named = sync_folder(folder_of(target));
+            // (this one covers the text too, which is on the disk before its name)
+            let named = sync_folder(folder_of(target), Sync::Kept);
             // (the old text, which came out with the swap, is only litter)
             let _ = std::fs::remove_file(&temporary.path);
             match kept.and(named) {
@@ -204,7 +205,7 @@ enum End {
 fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Version>, ours: Version) -> End {
     const CHANGED: End = End::Untouched(Why::Changed);
     let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false);
-    let rename = || std::fs::rename(beside, target).map_or_else(|error| End::Untouched(Why::Failed(error)), |()| End::Saved);
+    let rename = || rename_over(beside, target).map_or_else(|error| End::Untouched(Why::Failed(error)), |()| End::Saved);
     disk.step(Step::Written);
     if !is_ready() {
         return CHANGED;

@@ -6,7 +6,7 @@
 use crate::{
     read::{Of, Over, ReadError, is_name},
     tree::{self, NewFolder, Published, TreeError, TreeLimits, Why, error, walk},
-    write::{if_it_can, make_folder, sync},
+    write::{Sync, if_it_can, make_folders, sync, sync_folder},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -214,16 +214,17 @@ fn make_copy_with(packages: &Path, id: &str, package: &Package, written: &dyn Fn
     if read_copy(packages, id, hash, package.limits())?.is_some() {
         // (whoever made it may have been stopped right before this)
         tree::set_mode(&path, SEALED)?;
+        if_it_can(sync_folder(&packages.join(id), Sync::Kept))?;
         return Ok(path);
     }
     let parent = packages.join(id);
-    make_folder(&parent)?;
+    make_folders(&parent, Some(Sync::Given))?;
     let folder = NewFolder::within(&parent)?;
     for (name, bytes) in &package.contents {
         let is_executable = package.list.0[name].is_executable;
         let mut file = folder.file(name, if is_executable { 0o500 } else { 0o400 })?;
         file.write_all(bytes)?;
-        if_it_can(sync(&file))?;
+        if_it_can(sync(&file, Sync::Given))?;
     }
     written(&folder.path());
     if !Package::read(&folder.path(), package.limits(), Of::Copy).is_ok_and(|copy| copy.hash() == hash) {

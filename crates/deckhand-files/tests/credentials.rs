@@ -52,8 +52,8 @@ impl Reads {
         Self(watch)
     }
 
-    fn were_any(&self) -> bool {
-        rustix::io::read(&self.0, &mut [0; 4096][..]).is_ok()
+    fn check(&self, wanted: bool) {
+        assert_eq!(rustix::io::read(&self.0, &mut [0; 4096][..]).is_ok(), wanted, "whether it was read");
     }
 }
 
@@ -66,24 +66,22 @@ impl Reads {
     fn of(_: &Path) -> Self {
         Self
     }
+
+    fn check(&self, _: bool) {}
 }
 
 /// Whether the file is refused, which has to be before a byte of it is read.
 fn refused(path: &Path, credentials: &Credentials) -> bool {
     let reads = Reads::of(path);
-    let is_read = |_wanted: bool| {
-        #[cfg(target_os = "linux")]
-        assert_eq!(reads.were_any(), _wanted, "{}", path.display());
-    };
     match open(path, Links::Follow, Of::Anyone(credentials)) {
         Err(ReadError::Credential) => {
-            is_read(false);
+            reads.check(false);
             true
         }
         Ok(mut file) => {
-            is_read(false);
+            reads.check(false);
             assert_eq!(file.read(100, Over::Refuse).unwrap().bytes, b"the text");
-            is_read(true);
+            reads.check(true);
             false
         }
         Err(error) => panic!("{}: {error}", path.display()),

@@ -6,7 +6,7 @@
 
 use crate::{
     read::{self, Links, Of, Opened, ReadError, Stamp, is_name},
-    write::{Moved, if_it_can, moved, nonce, sync, sync_folder},
+    write::{Moved, Sync, if_it_can, moved, nonce, sync, sync_folder},
 };
 use rustix::{
     fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
@@ -209,20 +209,21 @@ impl NewFolder {
         Ok(rustix::fs::openat(&folder, name, flags, crate::write::permissions(mode))?.into())
     }
 
-    /// Gives all folders in it the permissions `mode`, waits for the disk, and gives it its name if that is free.
+    /// Gives all folders in it the permissions `mode`, and gives it its name if that is free. The disk has all that is
+    /// in it before the name, and the name when this returns. Whoever wrote the files has given them to the disk.
     ///
     /// Its own permissions come last: macOS 15 doesn't rename a folder that its owner can't write to. After a crash
     /// between the two it is whole, has its name, and only lacks them ([`set_mode`]).
     pub fn publish(mut self, name: &OsStr, mode: u32) -> io::Result<Published> {
         seal_inner(self.folder.as_fd(), mode)?;
-        if_it_can(sync(&self.folder.try_clone()?.into()))?;
+        if_it_can(sync(&self.folder.try_clone()?.into(), Sync::InOrder))?;
         let own = Mode::from_raw_mode(rustix::fs::fstat(&self.folder)?.st_mode);
         assert!(own.contains(Mode::WUSR), "a folder that is renamed can be written to by its owner");
         match moved(rustix::fs::renameat_with(&self.parent, &self.name, &self.parent, name, RenameFlags::NOREPLACE)) {
             Moved::Done => {
                 self.name = name.to_owned();
                 rustix::fs::fchmod(&self.folder, crate::write::permissions(mode))?;
-                if_it_can(sync_folder(&self.parent_path))?;
+                if_it_can(sync_folder(&self.parent_path, Sync::Kept))?;
                 self.is_published = true;
                 Ok(Published::Done)
             }
@@ -238,14 +239,14 @@ pub(crate) fn set_mode(folder: &Path, mode: u32) -> io::Result<()> {
     Ok(rustix::fs::fchmod(open_folder(CWD, folder.as_os_str())?, crate::write::permissions(mode))?)
 }
 
-/// Sets the permissions of all folders in a folder and waits until the disk has their names, the innermost first.
+/// Sets the permissions of all folders in a folder and gives the disk their names, the innermost first.
 fn seal_inner(folder: BorrowedFd, mode: u32) -> io::Result<()> {
     for name in names(folder, usize::MAX)?.unwrap_or_default() {
         if FileType::from_raw_mode(rustix::fs::statat(folder, &name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) == FileType::Directory {
             let inner = open_folder(folder, &name)?;
             seal_inner(inner.as_fd(), mode)?;
             rustix::fs::fchmod(&inner, crate::write::permissions(mode))?;
-            if_it_can(sync(&inner.into()))?;
+            if_it_can(sync(&inner.into(), Sync::Given))?;
         }
     }
     Ok(())
@@ -290,7 +291,7 @@ pub fn copy_out(from: &Path, parent: &Path, name: &OsStr, limits: TreeLimits) ->
         if count != before.size || Stamp::from(&after) != before {
             return Err(error(path, Why::Read(ReadError::Changed)));
         }
-        if_it_can(sync(&target)).map_err(unwritten(path))?;
+        if_it_can(sync(&target, Sync::Given)).map_err(unwritten(path))?;
         copied.files += 1;
         copied.bytes += count;
         Ok(())

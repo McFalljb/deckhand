@@ -4,6 +4,7 @@
 use std::{
     ffi::OsString,
     fmt,
+    io::Write,
     marker::PhantomData,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -13,7 +14,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     read::{ReadError, read_own},
-    write::{Lasts, Moved, WriteError, folder_of, make_folder, rename_new, sweep, write_atomic},
+    write::{Lasts, Moved, Sync, Temporary, WriteError, folder_of, if_it_can, make_folders, nonce, rename_new, sweep, sync, write_atomic},
 };
 
 /// A temporary file older than this belongs to no program that is still writing.
@@ -90,7 +91,7 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         if text.len() > self.most {
             return Err(WriteError::TooLarge);
         }
-        make_folder(folder_of(&self.path))?;
+        make_folders(folder_of(&self.path), (self.lasts == Lasts::PowerCut).then_some(Sync::Given))?;
         self.set_aside(now)?;
         write_atomic(&self.path, &text, 0o600, self.lasts)
     }
@@ -124,13 +125,14 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
 
     fn copy(&self) -> Result<PathBuf, WriteError> {
         let text = read_own(&self.path, self.most).map_err(std::io::Error::other)?.unwrap_or_default();
-        let mut name = OsString::from(&self.path);
-        name.push(format!(".tmp-{}", crate::write::nonce()));
-        match write_atomic(Path::new(&name), &text, 0o600, self.lasts) {
-            // (the save that follows waits for the same disk, and says it)
-            Ok(()) | Err(WriteError::NotKept(_)) => Ok(name.into()),
-            Err(error) => Err(error),
+        let mut copy = Temporary::beside(&self.path, 0o600, "", &format!(".tmp-{}", nonce()))?;
+        copy.file.write_all(&text)?;
+        if self.lasts == Lasts::PowerCut {
+            // (the save that follows waits for the disk, and says if it can't promise anything)
+            if_it_can(sync(&copy.file, Sync::InOrder))?;
         }
+        copy.keep = true;
+        Ok(copy.path.clone())
     }
 }
 

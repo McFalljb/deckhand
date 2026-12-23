@@ -15,3 +15,6 @@ pub mod sqlite;
 pub mod transcript;
 pub mod tree;
 pub mod write;
+
+#[cfg(test)]
+mod syncs;

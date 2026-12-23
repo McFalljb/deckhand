@@ -27,6 +27,10 @@ sha2.workspace = true
 toml_edit.workspace = true
 zstd = { workspace = true, optional = true }
 
+# F_BARRIERFSYNC, which rustix doesn't have
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true

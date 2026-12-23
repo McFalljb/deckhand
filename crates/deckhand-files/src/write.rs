@@ -2,8 +2,9 @@
 //!
 //! # What survives a power cut
 //! A crash of the core loses nothing that was written. A power cut loses what the disk still had in its own
-//! memory, unless the write waits for it: 4.6 ms on a Mac, against 0.2 ms for a write that doesn't
-//! ([`Lasts`]). A database takes the same choice when it is opened.
+//! memory, unless the write waits for it: on a Mac 5 to 10 ms, in which it flushes the whole drive for every program,
+//! against 0.2 ms for a write that doesn't ([`Lasts`]). So one operation waits once, however many files it writes. A
+//! database takes the same choice when it is opened.
 //!
 //! | Store | Survives | Why |
 //! |---|---|---|
@@ -107,10 +108,11 @@ fn write_atomic_with(path: &Path, bytes: &[u8], mode: u32, lasts: Lasts, at: &mu
     temporary.file.write_all(bytes)?;
     // (after the text: nobody else opens a file that is half there)
     rustix::fs::fchmod(&temporary.file, permissions(mode)).map_err(io::Error::from)?;
-    let kept = if lasts == Lasts::PowerCut { promised(at(At::Written).and_then(|()| sync(&temporary.file)))? } else { Ok(()) };
+    let kept = if lasts == Lasts::PowerCut { promised(at(At::Written).and_then(|()| sync(&temporary.file, Sync::InOrder)))? } else { Ok(()) };
     at(At::Synced)?;
-    std::fs::rename(&temporary.path, path)?;
-    let named = at(At::Renamed).and_then(|()| if lasts == Lasts::PowerCut { sync_folder(folder_of(path)) } else { Ok(()) });
+    rename(&temporary.path, path)?;
+    // (this one covers the text too)
+    let named = at(At::Renamed).and_then(|()| if lasts == Lasts::PowerCut { sync_folder(folder_of(path), Sync::Kept) } else { Ok(()) });
     kept.and(named).map_err(WriteError::NotKept)
 }
 
@@ -183,42 +185,115 @@ pub(crate) fn if_it_can(synced: io::Result<()>) -> io::Result<()> {
     promised(synced).map(drop)
 }
 
-/// Waits until the disk has a file's text. It fails too on a disk that can't promise that ([`promised`]).
-pub(crate) fn sync(file: &File) -> io::Result<()> {
-    // `sync_all` is F_FULLFSYNC on a Mac. A network disk may not have that, and does what it can then
-    let synced = file.sync_all();
-    if synced.as_ref().is_err_and(is_unsupported) {
-        if_it_can(rustix::fs::fsync(file).map_err(io::Error::from))?;
-    }
-    synced
+/// How far a sync goes. On a Mac only the last one costs much: it flushes the whole drive, for every program. So an
+/// operation has one of those at most, at its end, and it covers all that the disk was given before. (Linux has one
+/// kind for all three.)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Sync {
+    /// The disk is given it, to write in whatever order: for each of many files, before one of the others.
+    Given,
+    /// Nothing that is written later is on the disk before it.
+    InOrder,
+    /// It survives a power cut.
+    Kept,
 }
 
-/// Waits until the disk has a folder's names, like [`sync`].
-pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
-    sync(&File::open(folder)?)
+/// Gives the disk what is in a file or a folder. It fails too on a disk that can't do it ([`promised`]).
+pub(crate) fn sync(file: &File, how: Sync) -> io::Result<()> {
+    #[cfg(test)]
+    log::note(log::Did::Sync(how));
+    let fsync = || rustix::fs::fsync(file).map_err(io::Error::from);
+    let synced = match how {
+        Sync::Given => return fsync(),
+        Sync::InOrder => barrier(file),
+        // (F_FULLFSYNC on a Mac)
+        Sync::Kept => file.sync_all(),
+    };
+    match synced {
+        // a network disk may have neither, and does what it can then
+        Err(error) if is_unsupported(&error) => {
+            let fallback = fsync();
+            if how == Sync::InOrder { fallback } else { if_it_can(fallback).and(Err(error)) }
+        }
+        synced => synced,
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn barrier(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the file is open for as long as the call takes, and this command has no argument
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn barrier(file: &File) -> io::Result<()> {
+    Ok(rustix::fs::fsync(file)?)
+}
+
+/// [`sync`] for the names in a folder.
+pub(crate) fn sync_folder(folder: &Path, how: Sync) -> io::Result<()> {
+    sync(&File::open(folder)?, how)
+}
+
+/// What this thread's operations did, for the tests that count it.
+#[cfg(test)]
+pub(crate) mod log {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Did {
+        Sync(super::Sync),
+        /// Something got its name.
+        Named,
+    }
+
+    thread_local! {
+        static DID: std::cell::RefCell<Vec<Did>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn note(did: Did) {
+        DID.with_borrow_mut(|all| all.push(did));
+    }
+
+    pub(crate) fn take() -> Vec<Did> {
+        DID.take()
+    }
 }
 
 fn is_unsupported(error: &io::Error) -> bool {
     matches!(error.raw_os_error().map(Errno::from_raw_os_error), Some(Errno::INVAL | Errno::NOTSUP | Errno::NOTTY | Errno::NOSYS))
 }
 
-/// Makes a folder that only the user can enter, and the missing ones above it.
+/// Makes a folder that only the user can enter, and the missing ones above it. They survive a power cut, if the disk
+/// can promise that.
 pub fn make_folder(path: &Path) -> io::Result<()> {
+    make_folders(path, Some(Sync::Kept))
+}
+
+/// [`make_folder`], with this for the last folder: [`Sync::Given`] if a write that is kept follows, `None` if
+/// nothing has to be.
+pub(crate) fn make_folders(path: &Path, last: Option<Sync>) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
     let above = folder_of(path);
     if above != path {
-        make_folder(above)?;
+        make_folders(above, last.and(Some(Sync::Given)))?;
     }
     match std::fs::DirBuilder::new().mode(0o700).create(path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => return Ok(()),
         result => result?,
     }
-    if_it_can(sync_folder(above)).inspect_err(|_| {
+    last.map_or(Ok(()), |how| if_it_can(sync_folder(above, how))).inspect_err(|_| {
         // (else the next try would find it there, and nobody would wait for the disk)
         let _ = std::fs::remove_dir(path);
     })
+}
+
+/// Renames a file over another one.
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    log::note(log::Did::Named);
+    std::fs::rename(from, to)
 }
 
 /// How a rename that never replaces anything ended.
@@ -240,6 +315,8 @@ pub fn rename_new(from: &Path, to: &Path) -> Moved {
 }
 
 pub(crate) fn moved(result: rustix::io::Result<()>) -> Moved {
+    #[cfg(test)]
+    log::note(log::Did::Named);
     match result {
         Ok(()) => Moved::Done,
         Err(Errno::EXIST) => Moved::Taken,
@@ -251,6 +328,8 @@ pub(crate) fn moved(result: rustix::io::Result<()>) -> Moved {
 
 /// Exchanges two files in one step. `false`: nothing happened, as on a disk that can't.
 pub(crate) fn swap(a: &Path, b: &Path) -> bool {
+    #[cfg(test)]
+    log::note(log::Did::Named);
     rustix::fs::renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).is_ok()
 }
 

@@ -219,6 +219,8 @@ struct Sim {
     lost_replies: usize,
     lost_patches: usize,
     held: usize,
+    /// The core says what its document is once it is open.
+    tells: bool,
     /// Only words are typed: a batch of the window's with none in it is what a save tidies.
     words: bool,
     tidied: Tidied,
@@ -254,6 +256,7 @@ impl Sim {
             lost_replies: 0,
             lost_patches: 0,
             held: 0,
+            tells: true,
             words: false,
             tidied: Tidied::default(),
         }
@@ -307,7 +310,12 @@ impl Sim {
                 self.sync.on_patch(&p);
                 assert_eq!(again, (self.sync.rev(), self.sync.text().clone()), "a patch taken twice");
             }
-            Some(Down::Reply(id, r)) => assert!(self.sync.on_reply(id, Some(&r), self.now), "a reply nobody asked for"),
+            Some(Down::Reply(id, r)) => {
+                assert!(self.sync.on_reply(id, Some(&r), self.now), "a reply nobody asked for");
+                if self.tells && self.sync.is_open() && self.sync.secret().is_none() {
+                    self.sync.on_row(&self.core.row());
+                }
+            }
             None => {}
         }
     }
@@ -692,13 +700,16 @@ fn a_save_that_is_not_sure_of_the_text_writes_nothing() {
         }
         if history > 1 {
             s.drop_link();
+            type_at(&mut s, 0, "b"); // (not of the text as it is: nobody here has seen that)
         }
         s.settle();
         assert_eq!((s.core.disk.as_deref(), s.sync.dirty(), s.sync.may_autosave()), (Some("hello  \nother\n"), true, false), "{lost}");
         let events = s.sync.take_events();
         assert_eq!(events.iter().filter(|e| matches!(e, SyncEvent::Failed(_))).count(), 1, "{lost}: {events:?}");
         assert!(ends(&events).iter().map(|(op, end)| (*op, matches!(end, OpEnd::Failed(_)))).eq(asked.iter().map(|op| (*op, true))), "{lost}: {events:?}");
-        // the next is as any
+        // what is typed now is typed in the text as it is, and the next save is as any
+        type_at(&mut s, 0, "c");
+        assert!(s.sync.may_autosave(), "{lost}");
         s.sync.save_op(Some(TIDY));
         s.settle();
         assert_eq!((s.core.disk.as_ref(), s.sync.dirty()), (Some(&s.core.text), false), "{lost}");
@@ -791,6 +802,20 @@ fn a_text_that_cannot_be_tidied_in_one_step_is_saved_as_it_is_and_that_is_said_o
 
 fn ops_max() -> usize {
     deckhand_editor::doc_sync::BATCH_OPS_MAX
+}
+
+/// Whoever asks for the save: only the core's word that the file holds no secret lets it be tidied.
+#[test]
+fn nothing_is_tidied_before_the_core_said_whether_the_file_is_sensitive() {
+    for (word, tidied) in [(None, false), (Some("sensitive"), false), (Some("eligible"), true)] {
+        let mut s = Sim::new("a \n", 1);
+        s.sync.save_op(Some(TIDY)); // (before the core has said anything)
+        s.core.recovery = word.unwrap_or_default();
+        s.tells = word.is_some();
+        s.settle();
+        assert_eq!(s.core.text, if tidied { "a\n" } else { "a \n" }, "{word:?}");
+        assert_eq!((s.core.disk.as_ref(), s.sync.dirty()), (Some(&s.core.text), false), "{word:?}");
+    }
 }
 
 #[test]

@@ -222,7 +222,7 @@ impl Document {
     fn tidy(&self, cx: &App) -> Option<Tidy> {
         let rules = self.known_rules()?;
         let (settings, sync) = (EditorSettings::of(cx), self.sync());
-        if rules.secret || sync.secret() == Some(true) {
+        if rules.secret {
             return Some(Tidy::default());
         }
         // two spaces at the end of a line of Markdown break it: only the project's own word takes them

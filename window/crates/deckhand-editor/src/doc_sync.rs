@@ -363,8 +363,9 @@ pub struct DocSync {
     last_group: u64,
     /// How often the user changed the text here.
     changes: u64,
-    /// `changes` when a save was given up ([`DocSync::give_up_save`]).
-    gave_up: Option<u64>,
+    /// A save was given up ([`DocSync::give_up_save`]), and nothing was typed since the text was read back from
+    /// the core: nobody has seen what it is now.
+    gave_up: bool,
     /// [`SyncEvent::Untidied`] was said.
     untidied: bool,
     events: Vec<SyncEvent>,
@@ -461,7 +462,7 @@ impl DocSync {
             burst: None,
             last_group: 0,
             changes: 0,
-            gave_up: None,
+            gave_up: false,
             untidied: false,
             events: Vec::new(),
             counts: Counts::default(),
@@ -540,7 +541,7 @@ impl DocSync {
     }
     /// Whether the text is unsaved, and could be written with nobody asked: nothing waits for the user to decide.
     pub fn may_autosave(&self) -> bool {
-        self.dirty() && !(self.readonly || self.conflict() || self.missing || self.refused_edit || self.closing() || self.gave_up == Some(self.changes))
+        self.dirty() && !(self.readonly || self.conflict() || self.missing || self.refused_edit || self.closing() || self.gave_up)
     }
     /// Whether what is asked for now goes at once: nothing is on its way, and nothing waits.
     pub fn idle(&self) -> bool {
@@ -640,6 +641,7 @@ impl DocSync {
         self.text.apply(&mine);
         self.deliver(&mine, Some(view), false);
         self.changes += 1;
+        self.gave_up &= self.need_open;
         if self.held {
             for item in &mut self.queue {
                 if let Item::Reload { over: Some((_, since)), .. } = item {
@@ -905,12 +907,12 @@ impl DocSync {
     }
 
     /// The save's own batch may be in the core's text, where nobody meant it: nothing is written, neither by
-    /// this save nor by those behind it nor by itself, until the user has seen the text and goes on.
+    /// this save nor by those behind it nor by itself, until the user goes on in the text as it was read back.
     fn give_up_save(&mut self) {
         let why = "The file was not saved: Deckhand could not make sure of the text while tidying it. Look at it, and save it again";
         self.drop_queued(|i| !matches!(i, Item::Save { .. }), &OpEnd::Failed(why.into()));
         self.events.push(SyncEvent::Failed(why.into()));
-        (self.need_open, self.gave_up) = (true, Some(self.changes));
+        (self.need_open, self.gave_up) = (true, true);
     }
 
     /// How far the save at the queue's front is with the text.
@@ -922,11 +924,12 @@ impl DocSync {
     }
 
     /// The batch a save sends first, on the text as the core has it now. None: the text is as it should be,
-    /// or cannot be tidied in one step that can be undone, or the user went on typing.
+    /// or cannot be tidied in one step that can be undone, or the user went on typing, or the core has not said
+    /// that the file holds no secret.
     fn tidy_front(&mut self) -> Option<DocCommand> {
         let Some(Tidying::Asked(tidy)) = self.tidying().cloned() else { return None };
         let ops = match tidied(&self.conf, tidy, &self.eol) {
-            _ if self.has_edits() => Vec::new(),
+            _ if self.has_edits() || self.secret != Some(false) => Vec::new(),
             Tidied::Ops(ops) => ops,
             Tidied::TooMuch => {
                 if !std::mem::replace(&mut self.untidied, true) {
@@ -1259,6 +1262,7 @@ impl DocSync {
         // (both may have the file's own text in what they put there; coarse, what one took out may be back)
         let held = self.held || other.held || ops::overlap(&mine, &ours, exact);
         let (mine, ahead) = ops::cross(&mine, &ours, true);
+        self.gave_up |= other.gave_up;
         if !mine.is_empty() {
             self.text.apply(&mine);
             self.deliver(&mine, None, false);

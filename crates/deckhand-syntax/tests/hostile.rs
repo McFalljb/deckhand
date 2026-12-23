@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{SYNTAX, read, samples};
@@ -38,6 +38,36 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
         println!("{name} {piece:?}: {took:?}");
         assert!(took < Duration::from_secs(10), "{name} {piece:?} took {took:?}"); // unoptimised, on a busy machine
         assert!(result.is_ok() || result == Err(Refused::OutOfTime), "{name} {piece:?}: {:?}", result.err());
+    }
+}
+
+/// Reads until the caller was asked `stop` times, and says how often it was asked.
+fn asked(language: Language, text: &str, stop: usize) -> usize {
+    let asked = AtomicUsize::new(0);
+    let out_of_time = || asked.fetch_add(1, Ordering::Relaxed) + 1 >= stop;
+    let result = SYNTAX.read(language, text, &Limits { bytes: text.len(), symbols: 2000, cancelled: &AtomicBool::new(false), out_of_time: &out_of_time });
+    assert_eq!(result.err(), (asked.load(Ordering::Relaxed) >= stop).then_some(Refused::OutOfTime));
+    asked.into_inner()
+}
+
+/// Finding the colours takes time that grows with the square of these texts. When only Tree-sitter asked
+/// whether to go on, seconds passed between two questions.
+#[test]
+fn the_caller_is_asked_while_colours_are_found() {
+    for (name, piece) in [("yaml", "{"), ("rust", "{")] {
+        let text = repeated(piece, 16 << 10);
+        let asked = asked(language(name), &text, usize::MAX);
+        assert!(asked > text.len() / 64, "{name}: asked {asked} times for {} bytes", text.len());
+    }
+}
+
+/// A parse that is stopped halfway leaves a deep stack behind, which Tree-sitter frees by recursion.
+#[test]
+fn stopping_a_deep_parse_does_not_end_the_process() {
+    let text = repeated("[a](", 64 << 10);
+    let all = asked(language("odin"), &text, usize::MAX);
+    for tenths in [3, 5, 7, 9] {
+        asked(language("odin"), &text, all * tenths / 10);
     }
 }
 

@@ -116,7 +116,8 @@ pub struct Code {
 /// How much one [`Syntax::read`] may do.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
-    /// The longest text it reads. The memory it takes grows with the text.
+    /// The longest text it reads. The memory it takes grows with the text: ordinary code needs little, but a text
+    /// of nothing but brackets took 1.5 KB for each of its bytes.
     pub bytes: usize,
     pub symbols: usize,
     /// Set it from another thread to stop the work.

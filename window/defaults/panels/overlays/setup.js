@@ -73,7 +73,7 @@ export function agents(view) {
   const all = view.settings.value.harnesses ?? [];
   return Section.new("Agents on this Mac")
     .spacing("sm")
-    .action(Button.new("setup-check").label("Check again").icon("refresh-cw").size("sm").variant("ghost").on_click(() => view.checkAgain()))
+    .action(Button.new("setup-check").label("Check again").icon("refresh-cw").size("sm").variant("ghost").on_click(() => void view.checkAgain()))
     .children(all.map((one) => agent(view, one)))
     .when(all.length === 0, (section) => section.child(small("Looking for them…")));
 }

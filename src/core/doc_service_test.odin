@@ -12,6 +12,7 @@ package core
 // - crash recovery: unsaved text survives in the journal, a torn record is ignored, a diverged
 //   original is compared and never written by recovery, old orphans go;
 // - credentials and secrets are never journaled, and a save to a credential is refused;
+// - a save against another program at each of its steps: nothing that one wrote is lost;
 // - workspace and checkout ids, working sets (mismatch, promotion), and a job's owner changed
 //   without its run target or run_dir.
 
@@ -25,6 +26,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import "../fsio"
 
 // ---- the reference model ----
 
@@ -544,6 +546,201 @@ doc_external_edits_and_conflicts :: proc(t: ^testing.T) {
 	testing.expect_value(t, run_command(Doc_Save{doc_id = id}, DOC_UI).error, DOC_MISSING)
 	testing.expect(t, run_command(Doc_Save{doc_id = id, overwrite_disk = "missing"}, DOC_UI).ok)
 	testing.expect(t, os.exists(f))
+}
+
+// What another program does to a file while it is saved (save_race).
+@(private = "file")
+Other_Act :: enum {
+	Nothing,
+	Write, // in place
+	Save, // a new file renamed over it
+	Delete,
+	Link, // a link to another file in its place
+	Folder,
+	Same_Size, // in place, as long as what was there, with its modification time put back
+	Mode, // the text stays, its permissions narrow
+	Staged, // a rewrite of every file in the folder, the save's temporary one with them
+	Staged_In_Place, // the same by a program that writes into the files there are
+}
+
+// The file of a save_race case, as the other program sees it.
+@(private = "file")
+Save_Race :: struct {
+	path: string,
+	acts: [2]Other_Act,
+	at:   [2]Doc_Save_Step,
+	next: int,
+	back: bool, // the save swapped, and swapped back
+	private: bool, // the program narrowed the file's permissions
+	live: [dynamic]string, // the other program's texts that it did not itself replace or delete
+}
+@(private = "file")
+save_race: Save_Race
+
+// The text a program finds at path ("": none), through a link or in a folder.
+@(private = "file")
+race_text :: proc(path: string) -> string {
+	data, err := os.read_entire_file_from_path(os.is_dir(path) ? fmt.tprintf("%s/in", path) : path, context.temp_allocator)
+	return err == nil ? string(data) : ""
+}
+
+@(private = "file")
+race_act :: proc(act: Other_Act, n: int) {
+	r := &save_race
+	if act == .Nothing || (act == .Write || act == .Same_Size || act == .Mode) && os.is_dir(r.path) do return
+	was := race_text(r.path)
+	cpath := strings.clone_to_cstring(r.path, context.temp_allocator)
+	if act == .Mode {
+		if posix.chmod(cpath, {.IRUSR, .IWUSR}) == .OK do r.private = true
+		return
+	}
+	if act == .Staged {
+		ents, _ := os.read_all_directory_by_path(filepath.dir(r.path), context.temp_allocator)
+		for e in ents do if strings.contains(e.name, ".deckhand-") {
+			staged := race_text(e.fullpath)
+			for x, i in r.live do if x == staged {unordered_remove(&r.live, i); break}
+			other := fmt.tprintf("another program's temporary %d\n", n)
+			tk_write(fmt.tprintf("%s.new", e.fullpath), other)
+			os.rename(fmt.tprintf("%s.new", e.fullpath), e.fullpath)
+			append(&r.live, other)
+		}
+		return
+	}
+	if act == .Staged_In_Place { // (the save's own file still, which it may take away)
+		ents, _ := os.read_all_directory_by_path(filepath.dir(r.path), context.temp_allocator)
+		for e in ents do if strings.contains(e.name, ".deckhand-") {
+			staged := race_text(e.fullpath)
+			for x, i in r.live do if x == staged {unordered_remove(&r.live, i); break}
+			_ = os.write_entire_file(e.fullpath, transmute([]u8)fmt.tprintf("rewritten %d\n", n))
+		}
+		return
+	}
+	if act == .Same_Size {
+		sb: posix.stat_t
+		if was == "" || posix.stat(cpath, &sb) != .OK do return
+		time.sleep(5 * time.Millisecond) // past the tick of the clock that files get their times from
+		same := strings.repeat(n == 1 ? "1" : "2", len(was), context.temp_allocator)
+		for x, i in r.live do if x == was {unordered_remove(&r.live, i); break}
+		_ = os.write_entire_file(r.path, transmute([]u8)same)
+		times := [2]posix.timespec{sb.st_atim, r.at[n - 1] == .Written ? {} : sb.st_mtim} // (or to the epoch: a time like any other)
+		posix.utimensat(posix.AT_FDCWD, cpath, &times, {})
+		append(&r.live, same)
+		return
+	}
+	for x, i in r.live do if x == was {unordered_remove(&r.live, i); break}
+	text := fmt.tprintf("another program's %d\n", n)
+	aside := fmt.tprintf("%s.aside%d", r.path, n)
+	if os.is_dir(r.path) do os.remove_all(r.path)
+	else if act != .Write && act != .Save do os.remove(r.path)
+	#partial switch act {
+	case .Write: _ = os.write_entire_file(r.path, transmute([]u8)text)
+	case .Save, .Link:
+		tk_write(aside, text)
+		if act == .Save do os.rename(aside, r.path)
+		else do posix.symlink(strings.clone_to_cstring(aside, context.temp_allocator), strings.clone_to_cstring(r.path, context.temp_allocator))
+	case .Folder: tk_write(fmt.tprintf("%s/in", r.path), text)
+	}
+	if act != .Write do r.private = false
+	if act != .Delete do append(&r.live, text)
+}
+
+// Another program at every step of a save, once or twice: nothing it wrote is lost, a file it
+// deleted is not made again, and what the save says is so. On a disk that swaps (macOS) and one that
+// cannot, and for a file that was gone and is made again. (Not here: a write through a handle opened before
+// the save, which no save by rename can see.)
+@(test)
+doc_save_never_loses_another_programs_text :: proc(t: ^testing.T) {
+	OURS :: "mine base\n"
+	dir, a := doc_env(t)
+	context.allocator = a
+	doc_save_step_hook = proc(step: Doc_Save_Step) {
+		r := &save_race
+		if step == .Back do r.back = true
+		for r.next < 2 && r.at[r.next] == step {
+			r.next += 1
+			race_act(r.acts[r.next - 1], r.next)
+		}
+	}
+	defer {
+		doc_save_step_hook = nil
+		doc_save_swap, doc_save_exclusive = swap_paths, fsio.rename_exclusive_at
+		delete(save_race.live)
+		save_race = {}
+	}
+	saved, conflicts, missing, kept, put_back := 0, 0, 0, 0, 0
+	SWAPS :: ODIN_OS == .Darwin // swap_paths
+	for mode in (SWAPS ? []string{"swap", "no swap", "gone", "gone, no exclusive"} : []string{"no swap", "gone", "gone, no exclusive"}) do for act1 in Other_Act do for act2 in Other_Act do for at1 in Doc_Save_Step do for at2 in Doc_Save_Step {
+		if at2 < at1 || act1 == .Nothing && (act2 != .Nothing || at1 != .Looked || at2 != .Looked) || act2 == .Nothing && at2 != at1 do continue
+		if mode != "swap" && at2 > .Again do continue // those steps are a swap's
+		// the last three acts beside none and a new file only (enough, and a tenth of the time)
+		if max(act1, act2) > .Folder && !(min(act1, act2) == .Nothing || min(act1, act2) == .Save) do continue
+		// put back its times after the last look: not seen (a swap changes the ctime, the one sign of it)
+		if mode == "swap" && (act1 == .Same_Size && at1 >= .Again || act2 == .Same_Size && at2 >= .Again) do continue
+		// nor is a write into the save's file between the last look and the swap or rename
+		if act1 == .Staged_In_Place && at1 >= .Again || act2 == .Staged_In_Place && at2 >= .Again do continue
+		free_all(context.temp_allocator)
+		doc_save_swap = mode == "swap" ? swap_paths : proc(a, b: string) -> bool {return false}
+		gone := strings.has_prefix(mode, "gone")
+		doc_save_exclusive = mode == "gone, no exclusive" ? proc(dir: posix.FD, from, to: cstring, destination: posix.FD = -1) -> Trash_Rename {return .Failed} : fsio.rename_exclusive_at
+		home := fmt.tprintf("%s/race", dir)
+		os.remove_all(home)
+		clear(&save_race.live)
+		save_race = {path = fmt.tprintf("%s/f.txt", home), acts = {act1, act2}, at = {at1, at2}, live = save_race.live}
+		f := save_race.path
+		tk_write(f, "base\n")
+		posix.chmod(strings.clone_to_cstring(f, context.temp_allocator), {.IRUSR, .IWUSR, .IRGRP, .IROTH}) // whatever the umask: Mode narrows it
+		d, why := doc_open_path(f, {link_serial = 1})
+		testing.expect_value(t, why, "")
+		_, _, _ = doc_edit_apply(d, {link_serial = 1}, 0, {{at = 0, ins = "mine "}})
+		if gone do os.remove(f)
+		err := doc_save_apply(d, 0, gone ? "missing" : "")
+		wrong := ""
+		// a save refused early never comes to the later steps
+		act1, act2 := save_race.next > 0 ? act1 : .Nothing, save_race.next > 1 ? act2 : .Nothing
+		// the other program's texts: at the path, behind its link, in the file the save names, or where
+		// it rewrote the save's own temporary file
+		side, staged := "", ""
+		ents, _ := os.read_all_directory_by_path(home, context.temp_allocator)
+		for e in ents do if strings.contains(e.name, ".deckhand-") {
+			if strings.contains(err, e.name) do side = race_text(e.fullpath)
+			else if strings.has_prefix(race_text(e.fullpath), "another program's temporary") do staged = race_text(e.fullpath)
+			else do wrong = fmt.tprintf("left %s behind", e.name)
+		}
+		now := race_text(f)
+		for x in save_race.live do if x != now && x != side && x != staged do wrong = fmt.tprintf("lost %q", x)
+		if side != "" do kept += 1
+		if save_race.back do put_back += 1
+		late := act2 != .Nothing && at2 > .Again || act1 != .Nothing && at1 > .Again // after ours was in place
+		if err == "" {
+			saved += 1
+			if doc_dirty(d) || d.base.hash != doc_hash_bytes(transmute([]u8)string(OURS)) do wrong = "said saved, and is not"
+			if !late && now != OURS do wrong = "said saved, and another text is there"
+		} else {
+			if err == DOC_CONFLICT {
+				conflicts += 1
+				if d.conflict == nil do wrong = "a conflict the document does not have"
+			}
+			if err == DOC_MISSING do missing += 1
+			if !doc_dirty(d) || tb_text(&d.buf, context.temp_allocator) != OURS do wrong = "refused, and the text is not kept unsaved"
+			if now == OURS do wrong = "refused, and ours is there"
+			if act1 == .Nothing do wrong = "refused for nothing"
+			// pressed again: what is there by now is known, and no other text goes for it
+			if wrong == "" && now != "" && now != "base\n" {
+				again := doc_save_apply(d, 0, gone ? "missing" : "")
+				if again == "" || race_text(f) != now do wrong = fmt.tprintf("Save pressed again (%q) wrote over %q", again, now)
+			}
+		}
+		if _, st := path_stat(f); save_race.private && st.mode != 0o600 do wrong = fmt.tprintf("narrowed permissions became %o", st.mode)
+		last := act2 != .Nothing ? act2 : act1
+		if last == .Delete && !gone && os.exists(f) do wrong = "a deleted file made again"
+		if last == .Delete && act2 == .Nothing && !late && !gone && err != DOC_MISSING do wrong = "a deleted file not said"
+		if wrong != "" {
+			testing.expectf(t, false, "%s: %v at %v, %v at %v: %s (%q; the file %q)", mode, act1, at1, act2, at2, wrong, err, now)
+			return
+		}
+		doc_detach(d, {link_serial = 1}, 0, true)
+	}
+	testing.expectf(t, saved > 0 && conflicts > 0 && missing > 0 && (kept > 0 && put_back > 0) == SWAPS, "saved %d conflicts %d missing %d kept %d put back %d", saved, conflicts, missing, kept, put_back)
 }
 
 @(private = "file")

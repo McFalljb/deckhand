@@ -8,7 +8,7 @@
 //! `{progress}` (percent) on its way, then `{ok, state}`, with [`Trouble`]'s fields when it is not, and with where a push went (`to`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -105,7 +105,8 @@ fn own(root: &Path, paths: Vec<String>) -> Vec<String> {
         let mut above = inside.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
         (!above.any(|folder| root.join(folder).join(".git").exists())).then(|| inside.to_string_lossy().into_owned())
     };
-    paths.iter().filter_map(|path| within(path)).collect()
+    let mut seen = HashSet::new(); // (one file may be told of by two names)
+    paths.iter().filter_map(|path| within(path)).filter(|path| seen.insert(path.clone())).collect()
 }
 
 /// The first half of a pull is on the network, and may be stopped; the second is not, and may not. Where a
@@ -256,7 +257,8 @@ mod tests {
             request.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
             request
         };
-        let dirty = [file.clone(), inner.clone(), "/elsewhere/b.rs".into()];
+        // (one that is open here is told of by the name it has here and by the core's)
+        let dirty = [file.clone(), root.join("src/../src/a.rs"), inner.clone(), "/elsewhere/b.rs".into()];
         for what in
             [json!({"do": "switch", "branch": other}), json!({"do": "create", "name": "x", "from": other}), json!({"do": "pull"}), json!({"do": "join", "how": "rebase"}), json!({"do": "abort"})]
         {

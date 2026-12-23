@@ -15,6 +15,7 @@ import "core:sys/posix"
 import "core:time"
 
 PROTOCOL_VERSION :: 1
+NOT_JSON :: "Deckhand sent a line this command cannot read (not valid JSON)"
 
 Transport :: struct {
 	// sends one command object (JSON) and returns its final result; err: our own words
@@ -250,7 +251,10 @@ sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.
 			return nil, "Deckhand closed the connection"
 		}
 		o, ok := parse_obj(line)
-		if !ok do continue
+		if !ok { // it may have been the reply: never wait for one that already came
+			transport_close(t)
+			return nil, NOT_JSON
+		}
 		type := get_text(o, "type")
 		if request_id < 0 && type == "result" && get_text(o, "id") == id {
 			r := get_obj(o, "result")

@@ -2331,10 +2331,9 @@ socket_protocol :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, peer_frame(c.peer), `{"id":"c1","v":1,"type":"command","command":{"type":"get_state"}}`) do return
 	}
 	for &c, i in clients {
-		// Larger than one receive chunk, then coalesced valid, malformed and unrelated lines.
+		// Larger than one receive chunk, then coalesced valid, incomplete and unrelated lines.
 		stream := strings.concatenate({`{"type":"result","id":"c1","request_id":`, fmt.aprintf("%d", i + 1), strings.repeat(" ", 17_000), `,"result":{"pending":true}}`, "\r\n",
-			`not json
-{"type":"result","id":"c1","result":{"wrong":true}}
+			`{"type":"result","id":"c1","result":{"wrong":true}}
 {"type":"event","event":"finished","request_id":1,"result":{"peer":0}}
 {"type":"event","event":"finished","request_id":2,"result":{"peer":1}}
 {"type":"result","id":"stale","result":{"wrong":true}}
@@ -2396,5 +2395,30 @@ memory_pending_and_timeline_hook :: proc(t: ^testing.T) {
 		testing.expect(t, len(f.sent) >= 2 && strings.contains(f.sent[1], `"max_utf16":6144`))
 		testing.expect_value(t, js_length(out), extra == 0 ? CONTEXT_MAX : 8002)
 		testing.expect_value(t, strings.has_suffix(out, ctx), extra == 0)
+	}
+}
+
+// A line that is not JSON (a key twice counts: the reply it was cannot be told) ends the call at
+// once with a plain message, before the reply, a pending one's end or another event: never a wait
+// for the time limit.
+@(test)
+socket_line_not_json_fails_at_once :: proc(t: ^testing.T) {
+	pending :: `{"type":"result","id":"c1","request_id":1,"result":{"pending":true}}`
+	for lines in ([]string{
+		`not json`,
+		`{"type":"result","id":"c1","result":{"ok":true,"data":{"held":1,"held":0}}}`,
+		`{"type":"event","event":"x","a":1,"a":2}`,
+		pending + "\n" + `{"type":"event","event":"finished","request_id":1,"result":{"ok":tru`,
+	}) {
+		pair: [2]posix.FD
+		if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, {}, &pair) == .OK) do return
+		defer posix.close(pair[1]) // open until then: only the line can end the call
+		tr := Transport{fd = pair[0], open = true}
+		defer delete(tr.buf)
+		testing.expect(t, fd_write(pair[1], strings.concatenate({lines, "\n"})))
+		res, err := sock_call(&tr, `{"type":"get_state"}`, 1500)
+		testing.expectf(t, res == nil && err == NOT_JSON, "%s: %q", lines, err)
+		testing.expect(t, !tr.open, "what follows cannot be trusted: closed")
+		transport_close(&tr)
 	}
 }

@@ -2,7 +2,7 @@
 // details. What is in it and what becomes of that is here; editor.js draws it.
 
 import { CodeEditorState, InputState, OverlayState, SelectState } from "deckhand-ui";
-import { toast } from "deckhand";
+import { setUi, store, toast } from "deckhand";
 import { ask } from "./ask.js";
 import { dialog, inline } from "./editor.js";
 import { BLANK, KEYS, formErrors, newId, newNote, newStep, noteHash, readNote, sameSteps, writeNote } from "./note.js";
@@ -75,6 +75,17 @@ export class JobForm {
     this.access = SelectState.new(...split(ACCESS), "read");
     this.notify = SelectState.new(...split(NOTIFY), "always");
     for (const state of [this.name, ...Object.values(this.typed)]) state.on("change", (_, cx) => this.changed(cx));
+    this.told = ""; // what the window knows: nothing, or nothing any more (Shell::replace, for one that went)
+  }
+
+  /**
+   * Tells the window (`JobForm`, window/src/app.rs) whether a form is open and has something to lose: it
+   * asks before it closes, and the core is told so. Not at once: the store may be in the middle of a change.
+   * The window writes there too, that the draft was given up for a quit: any change of the form ends that.
+   */
+  tell() {
+    this.told = this.is_open() ? `${this.editing ? "edit" : "new"}${this.sending || this.dirty() ? " unsaved" : ""}` : "";
+    Promise.resolve().then(() => (store.getState().ui.job_form ?? "") !== this.told && setUi({ job_form: this.told || null }));
   }
 
   /** @returns {Record<string, any>} */
@@ -95,6 +106,7 @@ export class JobForm {
 
   changed(cx) {
     this.overlay.set_dirty(this.dirty());
+    this.tell();
     cx.notify();
   }
 
@@ -117,6 +129,7 @@ export class JobForm {
     this.name.set_value(form.name);
     for (const [key, state] of Object.entries(this.typed)) state.set_value(form[key]);
     this.overlay.set_dirty(false);
+    this.tell();
   }
 
   // ---- its steps ----
@@ -249,16 +262,18 @@ export class JobForm {
     this.turn++;
     Object.assign(this, { editing: "", note: null, sending: false });
     this.clear();
+    this.tell();
     this.stopped();
   }
 
-  /** `projects`: each one's folder, name and id. */
-  create(projects, folder = "") {
+  /** `projects`: each one's folder, name and id. `owner`: one of their folders, or of OWNERS. */
+  create(projects, owner = "") {
     if (this.is_open()) return;
     this.turn++;
     Object.assign(this, { note: null, id: newId(), projects });
-    this.fill({ ...BLANK, for_project: projects.some(([value]) => value === folder) ? folder : "none" });
+    this.fill({ ...BLANK, for_project: [...OWNERS, ...projects].some(([value]) => value === owner) ? owner : "none" });
     this.overlay.open();
+    this.tell();
     this.name.focus();
   }
 
@@ -278,6 +293,7 @@ export class JobForm {
           this.projects = projects.map((one) => (one === own && form.for_project ? [form.for_project, own[1]] : one));
           this.fill(form);
           this.editing = `0:${job.id}`;
+          this.tell();
           this.choose(cx, (this.steps[step] ?? this.steps[0])?.key ?? ""); // the button that was pressed is gone
           this.adding = this.steps.length === 0;
         },
@@ -315,8 +331,10 @@ export class JobForm {
     if (Object.keys(errors).length > 0) return this.showWrong(cx, errors);
     this.turn++;
     this.sending = true;
+    this.tell();
     const refused = (why) => {
       this.sending = false;
+      this.tell();
       this.refusal = why;
       // the core says which step or setting it means
       const step = form.steps[Number(/^step (\d+)\b/i.exec(why)?.[1]) - 1];
@@ -393,6 +411,7 @@ export class JobForm {
       this.note = null;
       this.sending = false;
       this.clear();
+      this.tell();
       this.closed(cx);
       cx.notify();
     });

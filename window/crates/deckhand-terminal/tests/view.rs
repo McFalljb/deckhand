@@ -541,6 +541,38 @@ fn clipboard() {
     assert_eq!(d.typed(), "\x1b[200~two\nlines [201~\x1b[201~\r");
 }
 
+/// What puts text in a program's prompt is told apart from what sends it, gives it up or only looks: the
+/// core holds its own messages to an agent while the user writes one.
+#[test]
+fn writing_is_said() {
+    let mut d = Desk::new(20, 4, b"\x1b[?1000h\x1b[?1006hhello world");
+    let events = d.events.clone();
+    let said = move || events.take().iter().filter(|e| matches!(e, TerminalEvent::Typed)).count();
+    said();
+    d.cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("from elsewhere".into())));
+    for keys in ["a>a", "space> ", "ctrl-w", "backspace", "left", "cmd-backspace", "cmd-v"] {
+        d.key(keys);
+        assert!(!d.typed().is_empty(), "{keys}");
+        assert_eq!(said(), 1, "{keys}");
+    }
+    d.with(|v, window, cx| v.replace_text_in_range(None, "日本", window, cx));
+    assert_eq!((d.typed().as_str(), said()), ("日本", 1), "what an input method commits");
+    for keys in ["enter", "shift-enter", "escape"] {
+        d.key(keys);
+        assert!(!d.typed().is_empty(), "{keys}");
+        assert_eq!(said(), 0, "{keys}");
+    }
+    d.down(MouseButton::Left, (1.0, 0.0), Modifiers::none(), 1);
+    d.up(MouseButton::Left, (1.0, 0.0), Modifiers::none());
+    assert!(!d.typed().is_empty(), "the program hears the mouse");
+    d.with(|v, window, cx| v.replace_and_mark_text_in_range(None, "に", None, window, cx));
+    d.with(|v, _, cx| v.set_visible(false, cx));
+    d.cx.advance_clock(HIDDEN_DETACH);
+    d.cx.run_until_parked();
+    d.with(|v, _, cx| v.paste_text("lost", false, cx));
+    assert_eq!((d.typed().as_str(), said()), ("", 0), "nothing got there");
+}
+
 /// An input method's composition is drawn, not sent; what it commits is.
 #[test]
 fn compositions() {

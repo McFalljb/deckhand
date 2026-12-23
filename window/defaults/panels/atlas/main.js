@@ -74,6 +74,7 @@ export default class Atlas extends View {
       home: state.atlas.open === true,
       wants: wanted(state),
       front: frontOf(state),
+      active: activeOf(state),
       asked: state.ui.atlas_open === true,
       mods: state.ui.mods_open === true,
       session: state.sessions.current ?? 0,
@@ -85,8 +86,9 @@ export default class Atlas extends View {
       if (now.front) return this.pick(now.front);
       if (was.home && (now.asked || now.wants)) return this.chat(false); // from a page's tab to another of Atlas's own
     }
-    // ⌘J goes to the chat, whatever page was over the work or was left in front
-    if (now.home && was.home === false && !now.wants && (now.asked || now.front)) return this.chat();
+    // ⌘J goes to the chat, whatever page was over the work or whatever tab was left in front (not one that comes there on the way in)
+    const left = now.active && now.active === was.active && now.active !== state.atlas.tab;
+    if (now.home && was.home === false && !now.wants && (now.asked || now.front || left)) return this.chat();
 
     const mine = now.focus === was.focus ? -1 : this.claimed.lastIndexOf(now.focus);
     if (mine >= 0) this.claimed.splice(0, mine + 1);

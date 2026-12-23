@@ -4014,7 +4014,8 @@ Deckhand for you ("open the api project's last session", "which sessions are wai
 when the build session finishes").
 
 - **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing it again
-  returns to your previous session): its **Chat** opens, with the keyboard in it. The number beside the
+  returns to your previous session): its **Chat** opens, with the keyboard in it, also when you left
+  another of its tabs in front. The number beside the
   button opens the **Inbox**. From ⌘K you can also go straight to a section: **Atlas:
   Chat**, **Atlas: Inbox**, **Atlas: Memory**,
   and **Atlas: Activity & Audit**; **Atlas: Instructions & Skills**, **Atlas: Mods** and

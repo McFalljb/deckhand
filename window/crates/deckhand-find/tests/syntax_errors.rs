@@ -9,17 +9,14 @@ use tree_sitter::{Language, Parser};
 /// editor and the brackets: Cargo allows only one Tree-sitter in a program. No time limit here, which could end it early.
 #[test]
 fn syntax_errors_take_little_memory() {
-    for (name, grammar, piece) in [
-        ("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "-;"),
-        ("javascript", tree_sitter_javascript::LANGUAGE, "* - a="),
-    ] {
+    for (name, grammar, piece) in [("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "-;"), ("javascript", tree_sitter_javascript::LANGUAGE, "* - a=")] {
         let mut parser = Parser::new();
         parser.set_language(&Language::new(grammar)).unwrap();
         let tree = parser.parse(piece.repeat(24_000 / piece.len()), None).unwrap();
         assert!(tree.root_node().has_error(), "{name}");
         let most = most_held() >> 20;
         println!("{name}: {most} MB");
-        assert!(most < 300, "{name}: {most} MB");
+        assert!(most < 200, "{name}: {most} MB");
     }
 }
 

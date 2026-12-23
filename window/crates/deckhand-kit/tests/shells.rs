@@ -1459,4 +1459,14 @@ fn a_rows_buttons_are_its_own_and_rows_are_left_out_and_go() {
     does(&mut h, |list, cx| list.remove(&"1".into(), cx));
     assert_eq!((selected(&mut h), keys(&mut h, "down space")), (String::new(), vec![]));
     assert_eq!(h.update(|p, _, _| p.opened.borrow().len()), 0);
+
+    // a heading with nothing that can be done in it is as it was left
+    does(&mut h, |list, cx| {
+        let mut rows = hits(1, 1);
+        rows[0].acts = true;
+        list.set_rows(rows, cx);
+    });
+    assert_eq!(keys(&mut h, "down space"), ["leave 0"]);
+    does(&mut h, |list, cx| list.set_off(&"0".into(), true, cx));
+    assert_eq!(keys(&mut h, "space"), ["take 0"]);
 }

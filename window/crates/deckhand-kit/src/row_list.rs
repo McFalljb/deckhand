@@ -184,10 +184,10 @@ impl RowList {
         start..end
     }
 
-    /// A heading is left out when all is that is in it.
+    /// A heading is left out when all is that is in it. (With nothing there that `acts`, it is as it was said.)
     fn count_off(&mut self, part: Range<usize>) {
         let Some((head, rows)) = self.rows[part].split_first_mut() else { return };
-        if head.heading {
+        if head.heading && rows.iter().any(|row| row.acts) {
             head.off = head.acts && rows.iter().filter(|row| row.acts).all(|row| row.off);
         }
     }

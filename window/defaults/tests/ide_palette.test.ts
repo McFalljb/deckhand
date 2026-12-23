@@ -2193,16 +2193,69 @@ describe("replacing what the search found", () => {
     expect([row("a.rs:1:8").off, all(), row("/src/b.rs").detail, button("search-undo")]).toEqual([true, "Replace 3 in 2 files", "src", undefined]);
   });
 
-  test("other words while it runs are looked for, and an error is said", async () => {
+  test("other words while it runs are looked for at its end, and an error is said", async () => {
     await open();
     press("search-replace-all");
+    const { length } = looks;
     search().words.set_value("other");
     await typed();
-    const { length } = looks;
+    expect(looks.length).toBe(length);
     replaces[0].say({ error: "it is gone" });
     replaces[0].say(null);
     await settle();
-    expect([toasts, looks.length, looks.at(-1)!.request.again]).toEqual([[["it is gone", "danger"]], length + 1, undefined]);
+    expect([toasts, looks.length, looks.at(-1)!.request.text, looks.at(-1)!.request.again]).toEqual([[["it is gone", "danger"]], length + 1, "other", undefined]);
+  });
+
+  test("a search asked for while one place is replaced comes after it, and offers nothing of what was put in", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    act("a.rs:5:1", "replace");
+    const { length } = looks;
+    press("search-again");
+    await settle();
+    expect([looks.length, button("search-replace-all") !== undefined, last(button("search-replace-all"), "disabled")]).toEqual([length, true, true]);
+    await ends({});
+    expect([looks.length, looks.at(-1)!.request.again]).toEqual([length + 1, true]);
+    await answer(8, [{ ...FOUND[0], hits: [hit(1, 1, [0, 6]), hit(1, 8, [7, 13]), { line: 5, column: 1, text: "needle", at: [0, 6] }] }, FOUND[1]]);
+    expect(all()).toBe("Replace 2 in 2 files"); // as the list shows: the one that was done is no part of it
+    press("search-replace-all");
+    expect(replaces.at(-1)!.request).toEqual({ plan: 8, out: ["a.rs:1:8"] });
+    // other words to put in, meanwhile: what is left out is so where it is now
+    search().with.set_value("pins");
+    await typed();
+    await ends({ moved: { "a.rs:1:8": 5 } });
+    expect(looks.at(-1)!.request).toMatchObject({ replace: "pins" });
+    await answer(9, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }]);
+    expect([row("a.rs:1:5").off, all()]).toEqual([true, "Replace"]);
+  });
+
+  test("a file that is left out is so with all that is found in it later", async () => {
+    await open();
+    const nothing = { line: 1, column: 8, text: "needle needle", at: [7, 13] }; // it is there already, in other letters
+    const file = (hits: any[], more: any = {}) => ({ ...FOUND[0], count: 2, hits, ...more });
+    search().with.set_value("Needle");
+    await typed();
+    looks.at(-1)!.say({ files: [file([nothing, hit(2, 1, [0, 6])], { count: 3 })] });
+    await settle();
+    act("/a.rs", "leave");
+    act("a.rs:2:1", "take"); // not before the others are here: they would come in with it
+    looks.at(-1)!.say({ files: [file([hit(5, 1, [0, 6])], { count: 3, rest: true }), FOUND[1]] });
+    looks.at(-1)!.say({ done: true, more: false, note: "", plan: 8 });
+    looks.at(-1)!.say(null);
+    await settle();
+    expect([row("/a.rs").off, row("a.rs:5:1").off, all()]).toEqual([true, true, "Replace 1 in 1 file"]);
+    search().with.set_value("pin");
+    await answer(9, [file([hit(1, 8, [7, 13]), hit(5, 1, [0, 6])]), FOUND[1]]);
+    expect([row("a.rs:1:8").off, all()]).toEqual([true, "Replace 1 in 1 file"]);
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 9, out: ["/a.rs"] }]);
+    await ends({});
+    await answer(10, [file([hit(1, 8, [7, 13]), hit(5, 1, [0, 6])]), FOUND[1]]);
+    // one of it is taken back in: the others stay out
+    act("a.rs:5:1", "take");
+    expect([row("a.rs:1:8").off, all()]).toEqual([true, "Replace 2 in 2 files"]);
+    press("search-replace-all");
+    expect(replaces.at(-1)!.request).toEqual({ plan: 10, out: ["a.rs:1:8"] });
   });
 
   test("more than there is room for, and a pattern that may not be meant, are said", async () => {

@@ -42,7 +42,7 @@ export class Search {
     this.on = { case: false, word: false, regex: false, ignored: false, files: false, replace: false };
     this.list = RowListState.new("Search results");
     this.list.set_buttons(BUTTONS);
-    /** The places that are left out, by their rows' ids, and what search that is for. */
+    /** What is left out, by its row's id: a place, or a whole file with all that is ever found in it. And what search that is for. */
     this.out = new Set();
     this.outOf = "";
     this.before = { of: "", out: [] }; // the same when the last replace began: its undo has them again
@@ -67,7 +67,7 @@ export class Search {
   clear() {
     /** Where each row is. @type {Map<string, { path: string, line: number, column: number }>} */
     this.hits = new Map();
-    /** By file: its rows, how many of them can be replaced, and how many of those are left out. @type {Map<string, { ids: string[], able: number, out: number }>} */
+    /** By file: its rows, how many there will be, how many of them can be replaced, and how many of those are left out one by one. @type {Map<string, { ids: string[], count: number, able: number, out: number }>} */
     this.files = new Map();
     this.able = new Set(); // the places that can be replaced
     this.error = this.note = "";
@@ -92,8 +92,9 @@ export class Search {
     this.waiting = this.looking = null;
   }
 
-  /** Looks now, again if it did already. The rows there are stay until there are others. `after`: a replace, whose own words are not to be replaced. */
+  /** Looks now, again if it did already. The rows there are stay until there are others. `after`: a replace, whose own words are not to be replaced. While one runs nothing is looked for: what is found would be half of the one text and half of the other. */
   start(after = false) {
+    if (this.running) return void ((this.stale = true), this.cx.notify());
     this.halt();
     const request = this.request();
     this.asked = JSON.stringify(request);
@@ -129,11 +130,11 @@ export class Search {
     for (const { path, rel, hits, count, rest, stays } of files) {
       const name = baseName(rel);
       if (!rest) {
-        this.files.set(rel, { ids: [], able: 0, out: 0 });
+        this.files.set(rel, { ids: [], count, able: 0, out: 0 });
         const why = this.on.replace && (stays || this.left.get(rel));
         const detail = why ? `Not replaced: ${why}` : folderOf(rel);
         // (no path from the folder starts with a slash: this is no hit's id)
-        rows.push({ id: `/${rel}`, label: name, detail, icon: fileIcon({ name, dir: false, expanded: false }), heading: true, count, ...(this.on.replace && !stays && { acts: true }) });
+        rows.push({ id: `/${rel}`, label: name, detail, icon: fileIcon({ name, dir: false, expanded: false }), heading: true, count, ...(this.on.replace && !stays && { acts: true, off: this.out.has(`/${rel}`) }) });
       }
       const file = this.files.get(rel);
       for (const { line, column, text, at, with: instead } of hits) {
@@ -146,7 +147,7 @@ export class Search {
           file.able++;
           if (this.out.has(id)) file.out++;
         }
-        rows.push({ id, label: text, at, lead: String(line), ...(able && { with: instead, acts: true, off: this.out.has(id) }) });
+        rows.push({ id, label: text, at, lead: String(line), ...(able && { with: instead, acts: true, off: this.isOut(rel, id) }) });
       }
     }
     for (let i = 0; i < rows.length; i += ROWS_AT_ONCE) this.list.append(rows.slice(i, i + ROWS_AT_ONCE));
@@ -197,10 +198,15 @@ export class Search {
 
   // ---- replacing ----
 
+  /** Whether a place is left out, by itself or with its file. */
+  isOut(rel, id) {
+    return this.out.has(`/${rel}`) || this.out.has(id);
+  }
+
   /** How many places are to be replaced, and in how many files. */
   todo() {
     let [places, files] = [0, 0];
-    for (const { able, out } of this.files.values()) if (able > out) [places, files] = [places + able - out, files + 1];
+    for (const [rel, { able, out }] of this.files) if (able > out && !this.out.has(`/${rel}`)) [places, files] = [places + able - out, files + 1];
     return { places, files };
   }
 
@@ -211,12 +217,23 @@ export class Search {
     const rel = id.startsWith("/") ? id.slice(1) : id.replace(/:\d+:\d+$/, "");
     const file = this.files.get(rel);
     if (!file || this.running) return;
-    for (const one of id.startsWith("/") ? file.ids : [id]) {
-      if (!this.able.has(one) || this.out.has(one) === off) continue;
+    const whole = `/${rel}`;
+    if (id === whole) {
+      for (const one of file.ids) this.out.delete(one);
+      file.out = 0;
+    } else {
+      if (!this.able.has(id) || this.isOut(rel, id) === off) return;
+      if (this.out.has(whole)) {
+        // one of a file that is left out: the others stay so, one by one, once all of them are here
+        if (file.ids.length < file.count) return;
+        this.out.delete(whole);
+        for (const one of file.ids) this.out.add(one);
+        file.out = file.able;
+      }
       file.out += off ? 1 : -1;
-      if (off) this.out.add(one);
-      else this.out.delete(one);
     }
+    if (off) this.out.add(id);
+    else this.out.delete(id);
     this.list.set_off(id, off);
     this.cx.notify();
   }
@@ -238,7 +255,6 @@ export class Search {
   }
 
   async follow(told, only) {
-    const { asked } = this;
     let end = { places: 0, files: 0, left: [], moved: {}, error: "" };
     for (let said; (said = await told.next()); this.cx.notify()) {
       if (said.of) this.running = said;
@@ -246,12 +262,11 @@ export class Search {
     }
     this.running = null;
     if (end.error) toast(end.error, "danger");
-    // (it is another search by now, which may have read a file before it was written)
-    if (this.asked !== asked) return this.start();
-    if (only && end.places > 0 && end.left.length === 0 && this.drop(only)) return this.cx.notify();
+    const same = JSON.stringify(this.request()) === this.asked;
+    if (same && !this.stale && only && end.places > 0 && end.left.length === 0 && this.drop(only)) return this.cx.notify();
     this.left = new Map(end.left);
     this.out = new Set([...this.out].map((id) => (end.moved[id] ? id.replace(/\d+$/, String(end.moved[id])) : id)));
-    this.start(true);
+    this.start(same);
   }
 
   /** Takes what was replaced from the list. False: what is left of it is not where it was, or reads otherwise. */

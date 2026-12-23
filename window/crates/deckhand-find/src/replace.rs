@@ -138,12 +138,13 @@ impl Plan {
     }
 
     /// What is left to do, by file. A place's name is `src/a.rs:12:5`, a whole file's `/src/a.rs`. `out`: the
-    /// places that are left out; `only`: the one place or file to do.
+    /// places and files that are left out; `only`: the one place or file to do.
     pub fn jobs(&self, out: &HashSet<String>, only: Option<&str>) -> Vec<Job> {
         let job = |file: &Planned| {
+            let all_out = out.contains(&format!("/{}", file.rel));
             let wanted = |place: &&Place| {
                 let name = format!("{}:{}:{}", file.rel, place.line, place.column);
-                !place.done && only.is_none_or(|only| only == name || only.strip_prefix('/') == Some(&file.rel)) && (only == Some(&name) || !out.contains(&name))
+                !place.done && only.is_none_or(|only| only == name || only.strip_prefix('/') == Some(&file.rel)) && (only == Some(&name) || !(all_out || out.contains(&name)))
             };
             let edits: Vec<Edit> = file.places.iter().filter(wanted).map(|place| place.edit.clone()).collect();
             (!edits.is_empty()).then(|| Job { path: file.path.clone(), rel: file.rel.clone(), was: file.was, edits, typed: false })
@@ -610,6 +611,9 @@ mod tests {
         replace(&mut plan, &guard, &out, Some("a.txt:1:1"));
         replace(&mut plan, &guard, &out, Some("/a.txt"));
         assert_eq!((fs::read_to_string(root.join("a.txt")).unwrap(), fs::read_to_string(root.join("b.txt")).unwrap()), ("foobar foo\nfoobar\n".into(), "foo\n".into()));
+        // a file that is left out is so whatever of it was found
+        let whole = HashSet::from(["/a.txt".to_owned()]);
+        assert_eq!(plan.jobs(&whole, None).iter().map(|job| &*job.rel).collect::<Vec<_>>(), ["b.txt"]);
         // one that was left out is done when it is asked for by itself
         replace(&mut plan, &guard, &out, Some("a.txt:1:5"));
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "foobar foobar\nfoobar\n");

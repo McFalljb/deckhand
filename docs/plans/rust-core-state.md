@@ -35,7 +35,7 @@ Next: merge these, run CI on `feat/rust-core`, then Wave 1.
 | W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
 | W0-D fixtures | merged | done: 167 broken variants, 160 judged by v1 itself; corpus of 250 commands. Review: block (10 names wrong, a wildcard that matched everything, narrow examples). In its fix round |
 | W0-F Chromium | `chore/chromium-update`, from the tag | built at `308e20396`: Chromium 156.0.8078.149. Smoke scene and guards pass; the other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B). Reviewed (approve with fixes, all made). **Pull request #713 to `main`, which waits for the user.** CI is green at `6598e05f3`; merged into this branch |
-| W0-A workspace | `rust/w0-a` (pushed) | built: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh`, CI jobs `rust` and `rust-rules`. In review; all of CI runs on its branch |
+| W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. First full CI run of this branch follows |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local) | final run at `4c3e91153`, macOS: 13,432 runs with 28,799 kills, 0 wrong, and 71 of 330 wrong in the power-cut row, the known limit (holder gone **and** store older). Every finding of the second review reproduced and fixed. **That review is incomplete:** the reviewer's provider stopped it twice with a false *cybersecurity* flag. Now: a simplifier on the messages, and the same matrix on Linux. Then its text goes into §3.4, §4 and W1-B |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
@@ -52,6 +52,9 @@ Next: merge these, run CI on `feat/rust-core`, then Wave 1.
   happens there, the lane is marked *review incomplete* here. OpenAI offers its *Daybreak* access for such work; only the user can apply.
 
 ## Found on the way
+- For W1-B: on Linux `siginfo_t`'s `si_pid` is a method, on macOS a field too (U10's prototype used the field). For W4-F: the core gets its time zone from
+  outside or uses `TimeZoneDatabase::bundled()`; parsing a zoned time from text reads the machine's files, and Clippy can't see that. For W5-B: use
+  `deckhand-files` with `default-features = false`. For W1-E: tar and gzip crates aren't in §2.2 yet.
 - GitHub lists 20 known flaws in `main`'s dependencies. 18 are the npm package `tar`, a development tool in `tests/formal` (fixed in 8.0.2): W1-A owns that
   folder and updates it. The other two are in the window: `rsa` (fixed in 0.10) and `glib` (Linux only, fixed in 0.20): W5-B sees whether they are reached.
 - 70 of v1's Odin tests have an indented `@(test)` (`src/fsio`, inside `when` blocks): a line-start regex misses them.

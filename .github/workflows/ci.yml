@@ -571,56 +571,17 @@ jobs:
         if: steps.lanes.outputs.native == 'true'
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 tests/linux-holder-smoke.py --systemd build/deckhand-core-serve
 
-  # Pull requests run the separate-core smoke scenes in one job, on the build of `scenes build`
-  # below (no CEF unless a browser/bundle file changed).
-  scenes:
-    needs: scenes-build
-    if: github.event_name == 'pull_request' && needs.scenes-build.outputs.native == 'true'
-    runs-on: macos-15
-    timeout-minutes: 15
-    env:
-      SCENE_JOBS: "2"
-      SCENE_TIMEOUT_X: "5"
-      SCENE_MAX_MINUTES: "10"
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup
-        with: { odin: "false", cef: "false" }
-      - uses: actions/download-artifact@v4
-        with: { name: scenes-build, path: "${{ runner.temp }}" }
-      - name: Unpack the build (this commit's, signed)
-        run: .github/scripts/unpack-scenes-build.sh
-      - name: Scenes (PR smoke)
-        run: |
-          python3 tests/scenes.py --pr-smoke --ci --list
-          python3 tests/scenes.py --pr-smoke --ci --no-build
-      - name: Chromium smoke test
-        if: needs.scenes-build.outputs.cef == 'true'
-        timeout-minutes: 3
-        run: sh tests/scripts/browser.sh browser
-      - name: Upload screenshots and logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scene-output
-          path: |
-            build/scenes
-            build/shots
-            build/**/*.log
-          if-no-files-found: ignore
-
   # Pushes to main and manual runs: every required scene, in the signed debug CEF app (the optimised
   # one is verified nightly in scenes-full.yml and by release.sh). One job builds it (the Rust window,
   # the core, the holder, the CLI and the mod host: ./build.sh); two run the scenes on that build. On
-  # a pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
+  # a pull request the job that builds runs the smoke scenes itself: handing the build to another took
+  # longer than they do, and that one had to wait for a Mac. With CEF only when `cef`.
   scenes-build:
     runs-on: macos-15
     timeout-minutes: 30
-    name: scenes build
+    name: ${{ github.event_name == 'pull_request' && 'scenes' || 'scenes build' }}
     outputs:
       native: ${{ steps.lanes.outputs.native }}
-      cef: ${{ steps.lanes.outputs.cef }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
@@ -643,8 +604,22 @@ jobs:
             DECKHAND_NO_CEF=1 ./build.sh debug
           fi
           ./build.sh fake-app
+      - name: Scenes (PR smoke)
+        if: github.event_name == 'pull_request' && steps.lanes.outputs.native == 'true'
+        timeout-minutes: 12
+        env:
+          SCENE_JOBS: "2"
+          SCENE_TIMEOUT_X: "5"
+          SCENE_MAX_MINUTES: "10"
+        run: |
+          python3 tests/scenes.py --pr-smoke --ci --list
+          python3 tests/scenes.py --pr-smoke --ci --no-build
+      - name: Chromium smoke test
+        if: github.event_name == 'pull_request' && steps.lanes.outputs.cef == 'true'
+        timeout-minutes: 3
+        run: sh tests/scripts/browser.sh browser
       - name: Pack the build for the scene jobs
-        if: steps.lanes.outputs.native == 'true'
+        if: github.event_name != 'pull_request' && steps.lanes.outputs.native == 'true'
         run: |
           git rev-parse HEAD > build/.ci-commit
           du -sh build/* | sort -h | tail -12
@@ -654,19 +629,22 @@ jobs:
             --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
           ls -l "$RUNNER_TEMP/scenes-build.tar.zst"
       - uses: actions/upload-artifact@v4
-        if: steps.lanes.outputs.native == 'true'
+        if: github.event_name != 'pull_request' && steps.lanes.outputs.native == 'true'
         with:
           name: scenes-build
           path: ${{ runner.temp }}/scenes-build.tar.zst
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - name: Upload logs on failure
+      - name: Upload screenshots and logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scenes-build-logs
-          path: build/**/*.log
+          name: scene-output
+          path: |
+            build/scenes
+            build/shots
+            build/**/*.log
           if-no-files-found: ignore
 
   scenes-main:
@@ -725,7 +703,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, window-defaults, window, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, window-defaults, window, web, pi, formal, unit, unit-checks, linux-core, linux, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

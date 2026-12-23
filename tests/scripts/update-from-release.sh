@@ -76,7 +76,8 @@ else echo "update-from-release: $PREV has neither src/main.odin nor window/Cargo
 # --- the cache key: the toolchain and this script (its build recipes) -------------------------
 ODIN_V=$(odin version)
 FP=$({ printf '%s\n' "$ODIN_V"; odin root; clang --version; xcrun --sdk macosx --show-sdk-build-version; uname -sm; cat "$0"; } | shasum -a 256 | cut -c1-16)
-PREV_CACHE="$HOME/Library/Caches/deckhand/update-from-release/$PREV-${ODIN_V##* }-$FP"
+# (a nightly's version has a colon, and odin refuses an -out path with one)
+PREV_CACHE="$HOME/Library/Caches/deckhand/update-from-release/$PREV-$(printf %s "${ODIN_V##* }" | tr -c 'A-Za-z0-9._-' -)-$FP"
 PREV_FILES="deckhand deckhand-core deckhand-core-serve update-sign test.key"
 [ $PREV_WINDOW = odin ] || PREV_FILES="$PREV_FILES window-defaults.tar"
 

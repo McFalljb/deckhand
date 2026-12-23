@@ -2746,6 +2746,7 @@ test.each(["undo_replace", "take_back"])("the palette does %s by the press itsel
 
 test.each([
   ["take_back", { core: { state: "viewed_elsewhere" } }, { core: { state: "connected" } }],
+  ["restart_session_holder", { holder_restart: true }, {}],
 ])("the palette has %s only while it can be done", (id, can, cannot) => {
   const has = (ui: any) => model.paletteItems({ ui, sessions: { open: [] }, workspaces: { items: [] } }).some((one: any) => one.id === id);
   expect([has(can), has(cannot)]).toEqual([true, false]);

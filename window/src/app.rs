@@ -331,6 +331,8 @@ enum Does {
     /// the tools of the project on screen, a page of Settings
     ProjectTools,
     InspectUi,
+    /// the session holder takes the binary that was just built: a development build's
+    RestartHolder,
     /// back to the background core from before the last update: the user is asked first
     PreviousCore,
     /// the view that another machine or a browser took
@@ -395,6 +397,8 @@ pub struct DeckhandApp {
     /// (their pids): each is asked about once
     other_holder: Option<CoreQuestion>,
     holder_answered: i64,
+    /// the core can upgrade the session holder in place to the one that was just built
+    holder_restart: bool,
     system_light: bool,
     /// the menu bar is this window's
     menus: bool,
@@ -563,6 +567,7 @@ impl DeckhandApp {
                 notices: Vec::new(),
                 other_holder: None,
                 holder_answered: 0,
+                holder_restart: false,
                 system_light: is_light(window),
                 menus: false,
                 files: ProjectFiles::default(),
@@ -953,6 +958,7 @@ impl DeckhandApp {
             "edit_ui" => return Some(Does::Gallery),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
+            "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
             "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
             "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
@@ -1140,6 +1146,7 @@ impl DeckhandApp {
                 let partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_tab".into(), "tree".into()), ("explorer_ask".into(), ask)]);
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
+            Does::RestartHolder => drop(self.link.send(&out::window_command("", &WindowCommand::HolderRestart {}, true))),
             Does::PreviousCore => self.offer_previous(cx),
             Does::TakeBack => {
                 #[cfg(unix)]
@@ -1814,6 +1821,18 @@ impl DeckhandApp {
             confirmations: Option<Option<Confirmations>>,
             #[serde(deserialize_with = "there")]
             mods: Option<Option<Mods>>,
+            #[serde(deserialize_with = "there")]
+            live: Option<Option<Live>>,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Live {
+            live: CoreLive,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct CoreLive {
+            holder_restart: bool,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -1830,15 +1849,19 @@ impl DeckhandApp {
         fn there<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
             serde::Deserialize::deserialize(d).map(Some)
         }
-        if !full && ![r#""confirmations""#, r#""mods""#].iter().any(|name| text.contains(name)) {
+        if !full && ![r#""confirmations""#, r#""mods""#, r#""holder_restart""#].iter().any(|name| text.contains(name)) {
             return; // most deltas: not read twice
         }
-        let Sections { confirmations, mods } = match serde_json::from_str::<Msg>(text) {
+        let Sections { confirmations, mods, live } = match serde_json::from_str::<Msg>(text) {
             // (a full has every section there is)
-            Ok(Msg { state, .. }) if full => Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()) },
+            Ok(Msg { state, .. }) if full => Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()), live: Some(state.live.flatten()) },
             Ok(msg) => msg.sections,
             Err(why) => return eprintln!("Deckhand: what the core asks cannot be read: {why}"),
         };
+        if let Some(restart) = live.map(|live| live.unwrap_or_default().live.holder_restart).filter(|now| *now != self.holder_restart) {
+            self.holder_restart = restart;
+            self.set_ui("holder_restart", restart.into(), cx);
+        }
         if confirmations.is_none() && mods.is_none() {
             return;
         }
@@ -3460,6 +3483,25 @@ mod link_tests {
         assert_eq!(hears(&mut cx, ask("state.full", 42)), asked, "nobody answered");
         answer(&mut cx, handle, &view, Choice::Approve);
         assert_eq!(commands(&link.sent()), [json!({ "type": "holder_replace", "stop": true })]);
+    }
+
+    // A development build's: the core says when it can.
+    #[test]
+    fn the_session_holder_that_was_just_built_takes_over() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let can = |desk: &mut Desk, can: bool| {
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "state.delta", "sections": { "live": { "live": { "holder_restart": can } } } }).to_string()]);
+            desk.settle();
+        };
+        assert_eq!((desk.enabled(&["restart_session_holder"]), desk.run("restart_session_holder")), (vec![false], vec![]));
+        can(&mut desk, true);
+        assert_eq!((desk.enabled(&["restart_session_holder"]), desk.ui("holder_restart")), (vec![true], json!(true)));
+        let action = deckhand_kit::action("restart_session_holder").unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.run_action(action, None, cx)));
+        let sent = desk.link.sent();
+        assert!(sent.iter().any(|m| m["type"] == "window.command" && m["command"]["holder_restart"].is_object()), "{sent:?}");
+        can(&mut desk, false);
+        assert_eq!((desk.enabled(&["restart_session_holder"]), desk.ui("holder_restart")), (vec![false], json!(false)));
     }
 
     // Another viewer took the core, or it went for good: the socket and its threads go with the last

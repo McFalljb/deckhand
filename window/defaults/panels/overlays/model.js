@@ -151,12 +151,14 @@ export const COMMANDS = {
     ["rescan", "Rescan sessions", "", ""],
     ["restart_without_mods", "Restart without mods", "", ""],
     ["use_previous_core", "Use previous core", "The background core from before the last update", ""],
+    ["restart_session_holder", "Restart session holder", "As you built it; every session keeps running", ""],
     ["take_back", "Take back the view", "", ""],
   ],
 };
 
 /** What is in the palette only while it can be done. */
 const ONLY_WHEN = {
+  restart_session_holder: (ui) => ui.holder_restart === true,
   take_back: (ui) => ui.core?.state === "viewed_elsewhere",
 };
 

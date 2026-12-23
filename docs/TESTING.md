@@ -617,7 +617,13 @@ and `release.sh --run-tests` run `--timing-only --perf-strict` as a report.
 | `reload_burst` | CPU time, best of 5 | 25 ms (20k events; 40 on CI), 5 ms (the report) |
 | `buffer_large_file` | CPU time | 200 ms index, 500 ms edits |
 
-Waits on fake processes are deadlines, not budgets: generous (20 s), and no slower when they pass.
+The window's budgets go through `window/crates/tests/time_budget.rs`: the same rule, output and
+`DECKHAND_PERF_STRICT=1`, on the processor time of the test's own thread. They are the terminal's frames,
+the editor's diffs, headings and SVGs, and what a mod may cost before it is stopped.
+
+Waits on fake processes are deadlines, not budgets: generous (20 s; in the window's tests a minute), and
+no slower when they pass. What a wait must not reach is longer still (`sleep 300`), so that a wait that
+ends by itself is no pass.
 
 ### The frame never waits on the disk
 

@@ -16,6 +16,9 @@ pub mod local_images;
 pub mod markdown_view;
 pub mod ops;
 pub mod palette;
+#[cfg(test)]
+#[path = "../../tests/time_budget.rs"]
+mod time_budget;
 
 /// The views' keys. Once, after `deckhand_kit::init` (which has the code editor's).
 pub fn init(cx: &mut gpui_kit::App) {

@@ -1,6 +1,9 @@
 //! A terminal view in a real (headless) window: GPUI's layout, text and Metal renderer.
 #![cfg(target_os = "macos")]
 
+#[path = "../../tests/time_budget.rs"]
+mod time_budget;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +24,7 @@ use gpui_kit::{
 };
 use gpui_platform_apple::AppleTextSystem;
 
-/// One GPU, and a perf gate that wants it alone.
+/// One GPU, and a time budget that wants it alone.
 static ONE: Mutex<()> = Mutex::new(());
 const PAD: f32 = 10.0;
 
@@ -1069,16 +1072,8 @@ fn the_grid_follows_the_pane() {
 
 // ---- speed ----
 
-/// What this thread has computed: a frame's own cost, whatever else the machine is doing.
-fn cpu_time() -> Duration {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a valid clock and a place for its time.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
-    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-}
-
 /// Output that scrolls a full 120 by 40 grid of coloured text on coloured backgrounds, a frame at a time: parsing it, laying
-/// it out and painting it, all on one thread. The gate is on the 99th percentile of its time there,
+/// it out and painting it, all on one thread. The budget is for the 99th percentile of its time there,
 /// in the best of a few rounds: other work on the machine slows a round, a slower terminal all of them.
 #[test]
 fn scrolling_output_stays_within_a_frame() {
@@ -1118,10 +1113,10 @@ fn scrolling_output_stays_within_a_frame() {
             let view = d.view.clone();
             let took =
                 d.cx.update_window(d.window.into(), |_, window, cx| {
-                    let (start, cpu) = (Instant::now(), cpu_time());
+                    let (start, cpu) = (Instant::now(), time_budget::ran());
                     view.update(cx, |v, cx| v.on_frame(&Frame { channel: 3, kind: Kind::Data as u8, payload: bytes.as_bytes() }, cx));
                     window.draw(cx).clear(cx);
-                    (cpu_time() - cpu, start.elapsed())
+                    (time_budget::ran() - cpu, start.elapsed())
                 })
                 .unwrap();
             d.cx.run_until_parked();
@@ -1158,6 +1153,6 @@ fn scrolling_output_stays_within_a_frame() {
     println!(
         "120x40, {build}: a line a frame p50 {line_p50:?} p99 {line_p99:?} (p99 by the clock {line_wall:?}); a whole screen a frame p50 {page_p50:?} p99 {page_p99:?} (p99 by the clock {page_wall:?})"
     );
-    assert!(line_p99 < limit, "a line a frame: p99 {line_p99:?}");
-    assert!(page_p99 < page_limit, "a whole screen a frame: p99 {page_p99:?}");
+    time_budget::expect("a line a frame, p99", line_p99, limit, time_budget::USER);
+    time_budget::expect("a whole screen a frame, p99", page_p99, page_limit, time_budget::USER);
 }

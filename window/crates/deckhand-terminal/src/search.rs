@@ -406,6 +406,7 @@ impl CellMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_budget;
 
     /// A clock that has nothing to do with the machine's.
     fn clock() -> Instant {
@@ -598,9 +599,9 @@ mod tests {
     #[test]
     fn a_long_near_match_is_linear() {
         let (line, q) = ("a".repeat(100_000), "a".repeat(5_000) + "b");
-        let start = Instant::now();
+        let start = time_budget::ran();
         assert!(found(&line, &q).is_empty());
         assert_eq!(found(&(line + "B"), &q).first(), Some(&(95_000..100_001)));
-        assert!(start.elapsed() < Duration::from_millis(50), "{:?}", start.elapsed());
+        time_budget::expect("a long near match", time_budget::ran() - start, Duration::from_millis(50), time_budget::REST);
     }
 }

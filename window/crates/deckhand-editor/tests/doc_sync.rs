@@ -3,6 +3,8 @@
 //! and restarted cores, and nothing typed lost or taken twice.
 
 mod common;
+#[path = "../../tests/time_budget.rs"]
+mod time_budget;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -154,9 +156,9 @@ fn changes_are_each_their_own() {
     assert_eq!(find(&large, &format!("X{large}Y")).len(), 2);
     // a huge one may be told more coarsely when time is up, but is right and soon done
     let huge = large.repeat(10);
-    let (start, to) = (Instant::now(), format!("X{huge}Y"));
+    let (start, to) = (time_budget::ran(), format!("X{huge}Y"));
     assert_eq!(str_apply(&huge, &find(&huge, &to)), to);
-    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    time_budget::expect("the changes of 4 MB", time_budget::ran() - start, Duration::from_millis(500), time_budget::REST);
 }
 
 #[test]
@@ -777,9 +779,9 @@ fn a_snapshot_keeps_a_pending_deletion_in_a_line_that_became_huge() {
         s.link(true);
         s.poll();
         s.core_step();
-        let start = Instant::now();
+        let start = time_budget::ran();
         s.window_step();
-        assert!(start.elapsed() < Duration::from_secs(1), "{line:?}: {:?}", start.elapsed());
+        time_budget::expect(&format!("a snapshot around {line:?}"), time_budget::ran() - start, Duration::from_millis(100), time_budget::REST);
         s.check();
         s.settle();
         assert!(s.core.text == want && s.held == 0, "{line:?}: {} bytes for {}, held {}", s.core.text.len(), want.len(), s.held);

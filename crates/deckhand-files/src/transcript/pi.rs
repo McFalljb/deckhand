@@ -84,6 +84,11 @@ pub fn header(line: &Object) -> Option<Header<'_>> {
     })
 }
 
+/// Where a chat was, from its first line, which in an old Pi's file doesn't say that it is the header.
+pub fn folder(line: &Object) -> Option<&str> {
+    text(line, "cwd")
+}
+
 pub fn line(line: &Object) -> Line<'_> {
     let named = |key| text(line, key);
     let summed = || object(line, "usage").map(usage);

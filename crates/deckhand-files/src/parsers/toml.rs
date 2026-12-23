@@ -148,15 +148,22 @@ fn header(line: &str) -> Option<Vec<String>> {
     }
 }
 
+fn is_plain(name: &str) -> bool {
+    (1..=128).contains(&name.len()) && !name.starts_with('-') && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 /// The names of the tables `[parent.NAME]` of a file, and nothing else of it: a table's keys may hold secrets, and
-/// none of them is even parsed.
+/// none of them is even parsed. A name has up to 128 letters, digits, `_` and `-`, and starts with none of the
+/// last. One that only has tables below it, or a `parent` in quotes, isn't one for Codex either.
 pub fn table_names(text: &str, parent: &str) -> Vec<String> {
     let mut names = Vec::new();
     for statement in statements(text) {
         if let Statement::Header(line) = statement
             && !line.starts_with("[[")
-            && let Some([first, name, ..]) = header(line).as_deref()
+            && line[1..].trim_start().starts_with(parent)
+            && let Some([first, name]) = header(line).as_deref()
             && first == parent
+            && is_plain(name)
             && !names.contains(name)
         {
             names.push(name.clone());

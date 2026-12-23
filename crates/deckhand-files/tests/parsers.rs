@@ -140,7 +140,7 @@ model = "o"
 [mcp_servers.one] # [mcp_servers.comment]
 env = { TOKEN = "[mcp_servers.secret]" }
 [mcp_servers.one.env]
-[ mcp_servers . "two.x # y" ]
+[ mcp_servers . "two" ]
 note = """
 [mcp_servers.in_text]
 \""" [mcp_servers.still]
@@ -150,13 +150,22 @@ args = [
   "]",
 ]
 [mcp_servers.'three']
+[mcp_servers.only_below.env]
+[mcp_servers.one]
+[mcp_servers."has.dot"]
+[mcp_servers."../escape"]
+[mcp_servers."-leading-dash"]
+["mcp_servers".quoted]
+[mcp_servers.""]
 this line is no TOML at all
 [[mcp_servers.list]]
 [mcp_servers]
 [mcp_servers.]
 [other.four]
 [mcp_servers.last]"##;
-    assert_eq!(toml::table_names(text, "mcp_servers"), ["one", "two.x # y", "three", "last"]);
+    assert_eq!(toml::table_names(text, "mcp_servers"), ["one", "two", "three", "last"]);
+    let long = |n| toml::table_names(&format!("[a.{}]", "x".repeat(n)), "a").len();
+    assert_eq!((long(128), long(129)), (1, 0));
 }
 
 #[test]

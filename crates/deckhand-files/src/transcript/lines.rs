@@ -135,6 +135,8 @@ pub struct Lines<R> {
     start: u64,
     /// The place in the text after the last byte that was used.
     at: u64,
+    /// The place after the last line that has an end.
+    finished: u64,
     text: u64,
     is_over: bool,
     is_done: bool,
@@ -156,7 +158,7 @@ impl<R: Read> Lines<R> {
 
     fn new(input: Input<R>, start: u64, limits: Limits) -> Self {
         let chunk = vec![0; CHUNK].into();
-        Self { input, limits, chunk, unused: 0..0, line: Vec::new(), is_too_long: false, start, at: start, text: 0, is_over: false, is_done: false }
+        Self { input, limits, chunk, unused: 0..0, line: Vec::new(), is_too_long: false, start, at: start, finished: start, text: 0, is_over: false, is_done: false }
     }
 
     /// The next line, or `None` after the last one. A line that the limits cut isn't given.
@@ -186,6 +188,7 @@ impl<R: Read> Lines<R> {
             self.unused.start += used;
             self.at += used as u64;
             if end.is_some() {
+                self.finished = self.at;
                 if self.has_text() {
                     return Ok(Some(true));
                 }
@@ -231,9 +234,10 @@ impl<R: Read> Lines<R> {
         self.is_over
     }
 
-    /// Where in the text the next line starts: go on from here if the last one was finished.
+    /// Where in the text to go on later: after the last line that has an end. One that a limit cut, or that isn't
+    /// finished yet, is read again from its start.
     pub fn position(&self) -> u64 {
-        self.at
+        self.finished
     }
 
     /// Bytes read of the file.

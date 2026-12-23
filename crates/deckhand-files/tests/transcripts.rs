@@ -31,7 +31,7 @@ fn lines_come_with_their_places_and_their_bounds() {
     let mut lines = Lines::plain(text.as_bytes(), 0, Limits { line: 4, ..ALL });
     let wanted = [(0, "one", ""), (8, "long", "too long"), (20, "fits", ""), (26, "rest", "unfinished")];
     assert_eq!(all(&mut lines).0, seen(&wanted));
-    assert_eq!((lines.position(), lines.is_cut(), lines.bytes_read()), (30, false, 30));
+    assert_eq!((lines.position(), lines.is_cut(), lines.bytes_read()), (26, false, 30));
 
     // from where the last finished line ended
     let mut lines = Lines::plain(&text.as_bytes()[20..], 20, ALL);
@@ -112,7 +112,19 @@ proptest! {
         }
         let mut lines = Lines::plain(Slow(text.as_bytes(), size), 0, Limits { line: most, ..ALL });
         prop_assert_eq!(all(&mut lines).0, wanted);
-        prop_assert_eq!(lines.position(), text.len() as u64);
+        prop_assert_eq!(lines.position(), text.rfind('\n').map_or(0, |end| end as u64 + 1));
+    }
+
+    /// Reading on from where a limit cut it gives what reading in one go does.
+    #[test]
+    fn a_read_goes_on_where_a_limit_cut_it(text in "[ab\r\n]{0,40}", limit in 0u64..45, by_text in any::<bool>()) {
+        let limits = if by_text { Limits { text: limit, ..ALL } } else { Limits { read: limit, ..ALL } };
+        let mut first = Lines::plain(text.as_bytes(), 0, limits);
+        let mut found = all(&mut first).0;
+        let at = first.position();
+        found.retain(|line| line.2.is_empty());
+        found.extend(all(&mut Lines::plain(&text.as_bytes()[at as usize..], at, ALL)).0);
+        prop_assert_eq!(found, all(&mut Lines::plain(text.as_bytes(), 0, ALL)).0);
     }
 
     #[test]
@@ -347,6 +359,10 @@ fn pi_lines_are_read() {
     assert_eq!(model(r#"{"type":"session","provider":"anthropic","modelId":"m","model":"x/y"}"#).unwrap(), "x/y");
     assert_eq!((model(r#"{"type":"session","modelId":"m"}"#), model(r#"{"type":"session","provider":"p"}"#)), (Some("m".into()), None));
     assert_eq!(pi::header(&object(r#"{"type":"message","id":"p1"}"#)), None);
+    // an old Pi's first line, which is no header, still says where the chat was
+    let old = object(r#"{"cwd":"/work/my-project"}"#);
+    assert_eq!((pi::header(&old), pi::folder(&old)), (None, Some("/work/my-project")));
+    assert_eq!((pi::folder(&object(r#"{"type":"session","cwd":"/w"}"#)), pi::folder(&object(r#"{"cwd":1}"#))), (Some("/w"), None));
 
     let line = object(
         r#"{"type":"message","message":{"role":"assistant","provider":"antigravity","model":"gemini-3","stopReason":"stop","timestamp":17,"content":[{"type":"text","text":"Hi"},

@@ -2422,8 +2422,10 @@ Deckhand has a small code editor with syntax highlighting.
   switch sessions.
 - **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
   project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
-- **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
-  then a rename).
+- **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file
+  that takes the file's place). If another program saves the file in the same moment, its version
+  stays on disk, yours stays unsaved in the editor, and you choose as when the file changes on disk
+  (below).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
   redo ⇧⌘Z, toggle comment ⌘/, indent ⌘] and outdent ⌘[. The toolbar's **Wrap** toggles soft wrap.
   When the pane is narrow, **More…** lists the toolbar actions that do not fit.

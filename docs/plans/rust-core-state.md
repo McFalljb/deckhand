@@ -25,7 +25,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 1 is being built.** Of Wave 0, only U10's second review is open. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
+**Wave 1 is being built.** Of Wave 0, only U10's last step is open. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
 In work: W1-A (part 1), W1-B, W1-C, W1-D, W1-E and W1-F.
 Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 and 3 and W1-G.
 
@@ -45,7 +45,7 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W1-E release signing | `rust/w1-e` | in work |
 | W1-F JS sandbox | `rust/w1-f` | in work |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local, `d9682fff3`) | answered; results are in the plan (§3.4, §9). Second review: under way with Neon at `be42d2d8b`, whole, after the filter had stopped Astra's twice. A full run at `d9682fff3` had 1 of 502 wrong with the agent killed: the checker's fault (a message handed over while the agent was dying), fixed in `be42d2d8b`. Keep the branch and its worktree until W2-B has taken over its wire tests |
+| U10 crashes mid-message | `rust/spike-u10` (local) | answered; results are in the plan (§3.4, §9). Second review done (Neon, at `be42d2d8b`): approve with fixes; the messages hold, the checker accepted evidence of another child or holder. The last step is in work: evidence per child, then two full runs. Until those are green its numbers are provisional. Keep the branch and its worktree until W2-B has taken over its wire tests |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes

@@ -9,7 +9,7 @@ slow-timeout = { period = "20s", terminate-after = 3 }
 
 # it compiles programs that must be refused, in a build folder of its own: from nothing on a new machine
 [[profile.default.overrides]]
-filter = 'binary(not_allowed)'
+filter = 'test(=mistakes_that_dont_compile)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 [profile.default.junit]

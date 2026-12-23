@@ -574,6 +574,8 @@ mkdir "$TMP/check"
 ditto -x -k "$DIST/$NAME.zip" "$TMP/check"
 [ "$(ls -A "$TMP/check")" = "$APP_NAME" ] || { echo "release: the zip does not hold exactly $APP_NAME" >&2; exit 1; }
 codesign --verify --deep --strict "$TMP/check/$APP_NAME"
+# it opens on a Mac that has nothing but macOS (0.32.1 wanted a library from /nix/store)
+scripts/check-linked-libs.sh "$TMP/check/$APP_NAME"
 CDHASH=$(codesign -d -vvv "$APP" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 CHECK_CDHASH=$(codesign -d -vvv "$TMP/check/$APP_NAME" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 [ -n "$CDHASH" ] && [ "$CDHASH" = "$CHECK_CDHASH" ] ||

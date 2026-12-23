@@ -29,7 +29,7 @@ required-features = ["export"]
 [dependencies]
 schemars = { workspace = true, optional = true }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 # (it warns of serde attributes it has no use for, such as `try_from`)
 ts-rs = { workspace = true, optional = true, features = ["no-serde-warnings", "serde-json-impl"] }
@@ -37,4 +37,5 @@ ts-rs = { workspace = true, optional = true, features = ["no-serde-warnings", "s
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
+toml_edit.workspace = true
 trybuild.workspace = true

@@ -5,31 +5,51 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    command::{Command, CommandArgs, CommandName, EachCommand, each_command},
+    command::{
+        Command, CommandArgs, CommandName, EachCommand, Replied,
+        desk::{AnsweredRequest, RequestOutcomeReply},
+        each_command,
+        files::{DocChange, DocEdit, DocImage},
+        pages::AppCall,
+    },
     error::ErrorCode,
     frame::{BadFrame, Frame},
     hello::{FirstMessage, read_hello},
-    id::{HasIds, MachineId, addressed_to, told_by},
-    json,
-    limits::{CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, HELLO_BYTES_MAX},
-    message::{ClientMessage, CoreMessage, Final, read_client, read_core, write},
+    id::{DocId, HasIds, MachineId, TabId, addressed_to, told_by},
+    json::{self, Json},
+    limits::{APP_PARAMS_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
+    message::{ClientMessage, CoreMessage, Final, WithReply, read_client, read_core, write},
+    number::Count,
     sample::{Sample, Source},
 };
 
 const THERE: MachineId = MachineId([0x3f, 0x9a, 0x0c, 0x11, 0xd2, 0xe4, 0xb5, 0xa6]);
 
-fn values<T: Sample + std::fmt::Debug>(cases: u32, check: impl Fn(T) -> Result<(), TestCaseError>) {
+/// Asks `check` of many made-up values: it makes one from the bytes. Nothing in here is compiled for each type.
+fn values(what: &str, cases: u32, check: &dyn Fn(Vec<u8>) -> Result<(), String>) {
     let mut runner = TestRunner::new(ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() });
     let bytes = proptest::collection::vec(any::<u8>(), 0..400);
-    runner.run(&bytes, |bytes| check(T::sample(&mut Source::new(bytes)))).unwrap_or_else(|why| panic!("{}: {why}", std::any::type_name::<T>()));
+    runner.run(&bytes, |bytes| check(bytes).map_err(TestCaseError::fail)).unwrap_or_else(|why| panic!("{what}: {why}"));
+}
+fn sample<T: Sample>(bytes: Vec<u8>) -> T {
+    T::sample(&mut Source::new(bytes))
+}
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap()
+}
+fn holds(what: bool, why: impl Fn() -> String) -> Result<(), String> {
+    if what { Ok(()) } else { Err(why()) }
 }
 
-fn comes_back<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T) -> Result<(), TestCaseError> {
-    let bytes = write(value);
-    let read = json::read::<T>(&bytes, CORE_JSON).map_err(|why| TestCaseError::fail(format!("{why}: {}", String::from_utf8_lossy(&bytes))))?;
-    prop_assert_eq!(&read, value);
-    prop_assert_eq!(write(&read), bytes, "the same value, the same bytes");
-    Ok(())
+/// Its text, once it was read again as the same value.
+fn comes_back<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> Result<String, String> {
+    let sent = text(write(value));
+    let read = json::read::<T>(sent.as_bytes(), CORE_JSON).map_err(|why| format!("{why}: {sent}"))?;
+    same(&sent, &text(write(&read)), read == *value)
+}
+fn same(sent: &str, again: &str, equal: bool) -> Result<String, String> {
+    holds(equal && again == sent, || format!("{sent}\ncame back as\n{again}"))?;
+    Ok(sent.into())
 }
 
 /// The ids in some JSON that say what they are of, and no machine: `tab_7`.
@@ -50,65 +70,83 @@ fn without_machine(json: &Value) -> Vec<String> {
 }
 
 /// Every id in a value is seen, so none of another machine's is ever taken for one of this machine's.
-fn ids_are_all_seen<T: HasIds + Serialize + PartialEq + Clone + std::fmt::Debug>(mut value: T) -> Result<(), TestCaseError> {
+fn ids_are_all_seen<T: HasIds + Serialize + PartialEq + Clone>(mut value: T) -> Result<(), String> {
     value.each_id(&mut |machine| *machine = None);
     let ours = value.clone();
-    prop_assert!(told_by(THERE, &mut value).is_ok());
-    let missed = without_machine(&serde_json::to_value(&value).unwrap());
-    prop_assert!(missed.is_empty(), "each_id misses {missed:?} in {value:?}");
-    prop_assert!(addressed_to(THERE, &mut value).is_ok());
-    prop_assert_eq!(value, ours);
+    let told = told_by(THERE, &mut value).is_ok();
+    let theirs = write(&value);
+    let back = addressed_to(THERE, &mut value).is_ok() && value == ours;
+    holds(told && back, || format!("it isn't what it was: {}", String::from_utf8_lossy(&theirs)))?;
+    names_a_machine(&theirs)
+}
+fn names_a_machine(json: &[u8]) -> Result<(), String> {
+    let missed = without_machine(&serde_json::from_slice(json).unwrap());
+    holds(missed.is_empty(), || format!("each_id misses {missed:?} in {}", String::from_utf8_lossy(json)))
+}
+
+fn arguments<C: CommandArgs>(bytes: Vec<u8>) -> Result<(), String> {
+    let args: C = sample(bytes);
+    comes_back(&args)?;
+    ids_are_all_seen(args.clone())?;
+    a_command(C::NAME, &args.into())
+}
+fn a_command(name: CommandName, command: &Command) -> Result<(), String> {
+    let mut json: Value = serde_json::from_str(&comes_back(command)?).unwrap();
+    holds(command.name() == name && json["type"] == name.as_str(), || format!("{name} is called {}", json["type"]))?;
+    json["no_such_field"] = 1.into();
+    holds(json::read::<Command>(&write(&json), CORE_JSON).is_err(), || format!("{name} takes a field it doesn't know"))
+}
+
+fn reply<C: CommandArgs>(bytes: Vec<u8>) -> Result<(), String> {
+    let reply: C::Reply = sample(bytes);
+    comes_back(&reply)?;
+    let answer = Final::ok::<C>(&reply);
+    holds(answer.clone().read::<C>().as_ref() == Ok(&reply), || format!("{answer:?}"))?;
+    ids_are_all_seen(reply)?;
+    let Final::Ok(WithReply { reply }) = answer else { unreachable!() };
+    ids_by_name(C::NAME, reply)
+}
+/// The ids in a reply are seen too by who has the command's name alone, and in what became of an earlier request.
+fn ids_by_name(name: CommandName, reply: Json) -> Result<(), String> {
+    let outcome = RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::new(name, &reply).unwrap()) });
+    for (name, mut json) in [(CommandName::RequestOutcome, Json::of(&outcome)), (name, reply)] {
+        name.ids_in_reply(&mut json, &mut |machine| *machine = Some(THERE)).unwrap();
+        names_a_machine(json.text().as_bytes())?;
+    }
     Ok(())
 }
 
-struct Everything {
-    commands: u32,
-}
-impl EachCommand for Everything {
+type Check = fn(Vec<u8>) -> Result<(), String>;
+struct Checks(Vec<(CommandName, Check, Check)>);
+impl EachCommand for Checks {
     fn visit<C: CommandArgs>(&mut self) {
-        self.commands += 1;
-        values::<C>(24, |args| {
-            comes_back(&args)?;
-            ids_are_all_seen(args.clone())?;
-            let command: Command = args.into();
-            prop_assert_eq!(command.name(), C::NAME);
-            let mut json = serde_json::to_value(&command).unwrap();
-            prop_assert_eq!(&json["type"], C::NAME.as_str());
-            comes_back(&command)?;
-            json["no_such_field"] = 1.into();
-            prop_assert!(serde_json::from_value::<Command>(json).is_err(), "{} takes a field it doesn't know", C::NAME);
-            Ok(())
-        });
-        values::<C::Reply>(24, |reply| {
-            comes_back(&reply)?;
-            ids_are_all_seen(reply.clone())?;
-            // the same, by the command's name alone
-            let mut json = serde_json::to_value(&reply).unwrap();
-            C::NAME.ids_in_reply(&mut json, &mut |machine| *machine = Some(THERE)).unwrap();
-            prop_assert_eq!(without_machine(&json), Vec::<String>::new());
-            prop_assert_eq!(Final::ok::<C>(&reply).read::<C>(), Ok(reply));
-            Ok(())
-        });
+        self.0.push((C::NAME, arguments::<C>, reply::<C>));
     }
 }
 
 #[test]
 fn every_command_and_reply() {
-    let mut all = Everything { commands: 0 };
+    let mut all = Checks(vec![]);
     each_command(&mut all);
-    assert_eq!(all.commands as usize, CommandName::ALL.len());
+    assert_eq!(all.0.len(), CommandName::ALL.len());
+    for (name, arguments, reply) in all.0 {
+        values(name.as_str(), 24, &arguments);
+        values(name.as_str(), 24, &reply);
+    }
 }
 
 #[test]
 fn every_message() {
-    values::<ClientMessage>(4000, |message| {
-        comes_back(&message)?;
-        prop_assert_eq!(read_client(&write(&message)), Ok(message.clone()));
+    values("a client's", 4000, &|bytes| {
+        let message: ClientMessage = sample(bytes);
+        let sent = comes_back(&message)?;
+        holds(read_client(sent.as_bytes()).as_ref() == Ok(&message), || sent.clone())?;
         ids_are_all_seen(message)
     });
-    values::<CoreMessage>(4000, |message| {
-        comes_back(&message)?;
-        prop_assert_eq!(read_core(&write(&message)), Ok(message.clone()));
+    values("the core's", 4000, &|bytes| {
+        let message: CoreMessage = sample(bytes);
+        let sent = comes_back(&message)?;
+        holds(matches!(read_core(sent.as_bytes()), Ok(Some(read)) if read == message), || sent.clone())?;
         ids_are_all_seen(message)
     });
 }
@@ -140,6 +178,7 @@ fn a_bad_message_is_told_what_is_wrong() {
     assert!(why.contains("tab.close") && why.contains("is a session, and a tab is wanted"), "{why}");
     assert!(ask(json!({ "type": "tab.close" })).2.contains("missing field `tab`"));
     assert!(ask(json!({ "type": "tab.close", "tab": "tab_1", "tab_id": 1 })).2.contains("unknown field `tab_id`"));
+    assert!(ask(json!({ "type": "setting.set", "setting": { "name": "dim_panes", "value": true, "for": "me" } })).2.contains("unknown field `for`"));
     assert_eq!(bad(b"{\"type\":\"state.subscribe\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"{\"type\":\"command\",\"type\":\"ping\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"not json").1, ErrorCode::BadMessage);
@@ -164,6 +203,60 @@ fn the_limits_are_where_they_say() {
     };
     assert!(matches!(hello(HELLO_BYTES_MAX), FirstMessage::Hello { .. }));
     assert!(matches!(hello(HELLO_BYTES_MAX + 1), FirstMessage::Refuse(refused) if refused.refusal.code() == ErrorCode::TooLarge));
+}
+
+/// What a command's own rule refuses, on both sides of each limit. The refusal comes from reading the message.
+#[test]
+fn a_command_is_within_its_limits() {
+    let read = |command: Command| read_client(&write(&json!({ "type": "command", "id": "req_0000000000000001_1", "command": command }))).map(drop).map_err(|bad| bad.refusal.code());
+    let refused = Err(ErrorCode::BadArguments);
+    let count = |n: usize| Count::new(n as u64).unwrap();
+    let edit = |inserts: &[usize]| DocEdit {
+        doc: DocId::here(1),
+        base_rev: count(1),
+        changes: inserts.iter().map(|n| DocChange { at: count(0), delete: count(0), insert: "a".repeat(*n) }).collect(),
+        group: None,
+    };
+    assert_eq!((read(edit(&[1; DOC_OPS_MAX]).into()), read(edit(&[1; DOC_OPS_MAX + 1]).into())), (Ok(()), refused));
+    assert_eq!((read(edit(&[1, DOC_EDIT_BYTES_MAX - 1]).into()), read(edit(&[1, DOC_EDIT_BYTES_MAX]).into())), (Ok(()), refused));
+    let image = |bytes: usize| read(DocImage { doc: DocId::here(1), source: "a".repeat(bytes) }.into());
+    assert_eq!([image(0), image(1), image(IMAGE_SOURCE_BYTES_MAX), image(IMAGE_SOURCE_BYTES_MAX + 1)], [refused, Ok(()), Ok(()), refused]);
+
+    let call = |method: &str, params: &str| read(AppCall { tab: TabId::here(1), method: method.into(), params: Some(serde_json::from_str(params).unwrap()), timeout_ms: None }.into());
+    let sized = |bytes: usize| format!(r#"{{"a":"{}"}}"#, "x".repeat(bytes - 8));
+    assert_eq!((call("a", &sized(APP_PARAMS_BYTES_MAX)), call("a", &sized(APP_PARAMS_BYTES_MAX + 1))), (Ok(()), refused));
+    for bad in ["[]", "1", r#"{"id":1}"#, r#"{"v":1}"#, r#"{"\u0074ype":1}"#, r#"{"a\u0000":1}"#] {
+        assert_eq!(call("a", bad), refused, "{bad}");
+    }
+    let longest = "a".repeat(64);
+    assert_eq!([call(&longest, "{}"), call(&(longest + "a"), "{}")], [Ok(()), refused]);
+    for bad in ["", "1a", "a b", "ä", "tab.quit", "Tab.Quit", "hello"] {
+        assert_eq!(call(bad, "{}"), refused, "{bad:?}");
+    }
+
+    for (side, fits) in [(0, false), (1, true), (GRID_MAX, true), (GRID_MAX + 1, false)] {
+        for grid in [[side, 24, 9, 18], [80, side, 9, 18]] {
+            let grid = json!({ "cols": grid[0], "rows": grid[1], "cell_w": grid[2], "cell_h": grid[3] });
+            assert_eq!(read_client(&write(&json!({ "type": "panes", "panes": [{ "pane": "pane_1", "grid": grid }] }))).is_ok(), fits, "{grid}");
+        }
+    }
+}
+
+/// An app gets the parameters byte for byte, and so does whoever asked it get the answer and the error's data.
+#[test]
+fn what_an_app_is_told_isnt_touched() {
+    let theirs = r#"{ "b":18446744073709551617, "a":[1.0,  1e2,"\u00e9"] }"#;
+    let sent = format!(r#"{{"type":"command","id":"req_0000000000000001_1","command":{{"type":"app.call","tab":"tab_1","method":"scene.set","params":{theirs}}}}}"#);
+    let read = read_client(sent.as_bytes()).unwrap();
+    assert!(String::from_utf8(write(&read)).unwrap().contains(theirs));
+    for answer in
+        [format!(r#"{{"end":"ok","reply":{{"result":{theirs}}}}}"#), format!(r#"{{"end":"refused","refusal":{{"code":"app_error","message":"No.","detail":{{"kind":"app","data":{theirs}}}}}}}"#)]
+    {
+        let sent = format!(r#"{{"type":"finished","id":"req_0000000000000001_1","serial":1,"needs":{{"epoch":"1","rev":1}},"answer":{answer}}}"#);
+        assert!(String::from_utf8(write(&read_core(sent.as_bytes()).unwrap().unwrap())).unwrap().contains(theirs), "{answer}");
+    }
+    let lines: Json = serde_json::from_str("{\n  \"a\": \"x\\ny\"\r\n}").unwrap();
+    assert_eq!(lines.text(), r#"{   "a": "x\ny"  }"#, "a message can be a line itself");
 }
 
 #[test]

@@ -20,31 +20,27 @@ use crate::{
         agents::{ImageData, Tone},
         automation::{ExecStatusReply, RunRow, ServiceStatus},
         desk::NoticeKind,
+        files::DocChange,
     },
     error::{ErrorCode, Refusal},
     frame::{Channel, Grid},
     hello::{Refused, Welcome},
-    id::{AgentId, AskId, ConversationId, HasIds, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, SeeId, ServiceId, SessionId, TabId, no_ids},
-    json::{self, BadJson},
+    id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, TabId, no_ids},
+    json::{self, BadJson, Json},
     limits::{CLIENT_JSON, CORE_JSON},
     macros::{args, choice, names, union, wire},
+    number::{Count, Serial},
     plugin::PluginBundle,
     policy::AgentRights,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
-    view::{AppState, BrowserTab, Selector, ViewDelta, ViewFull, ViewRev},
+    version::OrNew,
+    view::{AppState, BrowserTab, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
 
 // ---- asking the core
-/// A command, as its sender's own.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    pub id: RequestId,
-    pub command: Command,
-}
-
 args! {
+    /// A command, as its sender's own.
+    pub struct Request { id: RequestId, command: Command }
     /// An agent's command on its way to another machine: as the agent's, never as the user's. A message of
     /// its own, so that nobody who overlooks a field takes it for the user's. `rights`: as the agent's own
     /// machine worked them out. The other applies its own rules on top.
@@ -54,7 +50,7 @@ args! {
     pub struct ViewSubscribe { views: Vec<Selector> }
     pub struct ViewUnsubscribe {}
     /// `since`: the last event the client has, to be sent those it missed.
-    pub struct EventsSubscribe { ; only: Vec<EventName>, session: SessionId, project: ProjectId, harness: HarnessId, since: u64 }
+    pub struct EventsSubscribe { ; only: Vec<EventName>, session: SessionId, project: ProjectId, harness: HarnessId, since: Count }
     pub struct EventsUnsubscribe {}
 
     /// The size of every pane on this client's screen, when it attaches and whenever one changes: by the
@@ -69,28 +65,21 @@ args! {
     pub struct TerminalAttach { tab: TabId, formats: Vec<PictureFormat> ; have: StreamPlace }
     pub struct TerminalDetach { tab: TabId }
     /// Every answer up to this serial arrived, and needn't be kept.
-    pub struct Received { serial: u64 }
+    pub struct Received { serial: Count }
     /// The agent was shown all news up to this one.
-    pub struct NewsSeen { seq: u64 }
-    pub struct Ping { n: u64 }
+    pub struct NewsSeen { seq: Count }
+    pub struct Ping { n: Count }
+    /// The answer to a `call`.
+    pub struct Answer { call: Count, answer: Final }
 }
 
 wire! {
     /// Where somebody is in a stream. `run`: which program it is of, since a restarted one begins at 0.
-    pub struct StreamPlace { run: String, offset: u64 }
+    pub struct StreamPlace { run: String, offset: Count }
 }
 choice! {
     /// `frame::SnapshotFormat`, in words.
     pub enum PictureFormat { Vt, Ghostty }
-}
-
-/// The answer to a `call`.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Answer {
-    pub call: u64,
-    pub answer: Final,
 }
 
 union! {
@@ -118,41 +107,36 @@ union! {
 }
 
 // ---- the core's answers
-/// How a command ended. Exactly one of these for each request, whatever happens meanwhile.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(tag = "end")]
-pub enum Final {
-    /// `reply` is of the command's own type: `CommandArgs::Reply`.
-    #[serde(rename = "ok")]
-    Ok { reply: Value },
-    #[serde(rename = "refused")]
-    Refused { refusal: Refusal },
+wire! {
+    /// `reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the
+    /// command: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.
+    pub struct WithReply { reply: Json }
+    pub struct WithRefusal { refusal: Refusal }
+}
+union! {
+    "end"
+    /// How a command ended. Exactly one of these for each request, whatever happens meanwhile.
+    pub enum Final {
+        Ok(WithReply) = "ok",
+        Refused(WithRefusal) = "refused",
+    }
 }
 
 impl Final {
     pub fn ok<C: CommandArgs>(reply: &C::Reply) -> Self {
-        Self::Ok { reply: serde_json::to_value(reply).expect("a reply is JSON") }
+        Self::Ok(WithReply { reply: Json::of(reply) })
     }
     /// The answer to a `C`. A reply that isn't one of `C`'s is a mistake of whoever sent it.
     pub fn read<C: CommandArgs>(self) -> Result<C::Reply, Refusal> {
         match self {
-            Self::Ok { reply } => serde_json::from_value(reply).map_err(|why| Refusal::new(ErrorCode::Internal, format!("The answer to {} can't be read: {why}.", C::NAME))),
-            Self::Refused { refusal } => Err(refusal),
+            Self::Ok(WithReply { reply }) => reply.read().map_err(|why| Refusal::new(ErrorCode::Internal, format!("The answer to {} can't be read: {why}.", C::NAME))),
+            Self::Refused(WithRefusal { refusal }) => Err(refusal),
         }
     }
 }
 impl From<Refusal> for Final {
     fn from(refusal: Refusal) -> Self {
-        Self::Refused { refusal }
-    }
-}
-/// A reply's own ids aren't seen here, since only its command says what it is: `CommandName::ids_in_reply`.
-impl HasIds for Final {
-    fn each_id(&mut self, see: SeeId<'_>) {
-        if let Self::Refused { refusal } = self {
-            refusal.each_id(see);
-        }
+        Self::Refused(WithRefusal { refusal })
     }
 }
 
@@ -167,8 +151,8 @@ wire! {
     /// `needs`: the view this speaks of. Whoever reads both a view stream and results that can overtake it
     /// waits until `Replica::covers` says so. It may name something that is gone again by then.
     /// `serial` counts a link's answers, for `received`.
-    pub struct ResultMessage { id: RequestId, serial: u64, needs: ViewRev, result: Said }
-    pub struct Finished { id: RequestId, serial: u64, needs: ViewRev, answer: Final }
+    pub struct ResultMessage { id: RequestId, serial: Count, needs: ViewRev, result: Said }
+    pub struct Finished { id: RequestId, serial: Count, needs: ViewRev, answer: Final }
 }
 union! {
     "state"
@@ -184,9 +168,26 @@ union! {
 wire! {
     /// The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user
     /// types goes on at `input`, so nothing that had arrived is typed again.
-    pub struct TerminalAttached { tab: TabId, channel: Channel, run: String, output: u64, input: u64, grid: Grid }
+    pub struct TerminalAttached { tab: TabId, channel: Channel, run: String, output: Count, input: Count, grid: Grid }
     /// It can't be shown, or not any more.
     pub struct TerminalGone { tab: TabId, refusal: Refusal }
+}
+
+// ---- documents
+wire! {
+    /// A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
+    /// the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
+    /// unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
+    /// own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
+    pub struct DocPatch { doc: DocId, rev: Count, saved_rev: Count, by: Serial, changes: Vec<DocChange> }
+    /// The batch that made `rev` can't be sent: open the document again, and send the unsent edits on that text.
+    pub struct DocAnew { doc: DocId, rev: Count }
+    /// The colours of the text at `rev`, for a browser that types in it. Each run is 16 times its length plus its
+    /// token, in UTF-16 units with a line end as one. With `splice` they replace a part; without `runs` the
+    /// document has none any more.
+    pub struct DocSyntax { doc: DocId, rev: Count ; runs: Vec<u32>, splice: SyntaxSplice }
+    /// Of the colours at revision `base`: from `at` on, `delete` units go.
+    pub struct SyntaxSplice { base: Count, at: u32, delete: u32 }
 }
 
 // ---- events
@@ -228,8 +229,9 @@ events! {
     Tick(Tick) = "core.tick";
 }
 wire! {
-    /// `arguments` without texts and secrets. A private reply isn't in it either.
-    pub struct CommandEvent { command: CommandName, by: Caller, ok: bool ; arguments: Value, code: ErrorCode }
+    /// `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
+    /// whose ids they are. A private reply isn't in it either.
+    pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Json, code: ErrorCode }
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId }
     pub struct SessionFocused { session: SessionId, title: Line }
@@ -240,31 +242,31 @@ wire! {
     pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, restarts: u32 ; last_exit: Outcome }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }
     pub struct NoticePosted { kind: NoticeKind, title: Line ; summary: Line, session: SessionId, tab: TabId }
-    pub struct PluginActionEvent { plugin: PluginId, action: Line ; args: Value, session: SessionId, project: ProjectId }
+    pub struct PluginActionEvent { plugin: PluginId, action: Line ; args: Json, session: SessionId, project: ProjectId }
     pub struct PluginExecDone { plugin: PluginId, status: ExecStatusReply }
     pub struct Tick {}
 
     /// `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
-    pub struct Event { seq: u64, at: Wall, what: Happened }
+    pub struct Event { seq: Count, at: Wall, what: Happened }
     /// These events are gone. The views say how everything is.
-    pub struct Missed { from: u64, to: u64 }
+    pub struct Missed { from: Count, to: Count }
     pub struct NewsMessage { news: Vec<News> }
     pub struct Toast { text: Line, tone: Tone }
     pub struct PluginBundles { plugins: Vec<PluginBundle> }
-    pub struct Pong { n: u64 }
+    pub struct Pong { n: Count }
 }
 
 // ---- what the core asks of a client
 wire! {
     /// Something only this client can do. It answers once, with `answer`, however late.
-    pub struct Call { call: u64, what: CallWhat }
+    pub struct Call { call: Count, what: CallWhat }
 
     /// A command for a page, an app or an editor that lives in the window. The core has checked who asks and
     /// has had it confirmed.
     pub struct TabCall { tab: TabId, by: Caller, command: Command }
     pub struct CopyText { text: Text }
     /// Marked as hidden. The window clears it again after `clear_ms`, if it is still what it put there.
-    pub struct CopySecret { secret: Secret, clear_ms: u64 }
+    pub struct CopySecret { secret: Secret, clear_ms: Count }
     pub struct CopySelection { tab: TabId }
     pub struct OpenOutside { url: Line }
     pub struct RevealPath { path: HostPath }
@@ -328,12 +330,14 @@ args! {
     pub struct TabReportMessage { what: TabNews }
     pub struct PageNews { tab: TabId, title: String, page: BrowserTab }
     pub struct AppNews { tab: TabId, state: AppState ; message: Line }
-    pub struct PopupNews { opener: TabId, url: String }
+    /// `background`: it was asked to open behind, with ⌘. `pane`: where the link was dropped.
+    pub struct PopupNews { opener: TabId, url: String ; background: bool, pane: PaneId }
     /// The window's watcher saw these change.
     pub struct FilesNews { paths: Vec<FileArg> }
 }
 union! {
     "kind"
+    #[allow(clippy::large_enum_variant, reason = "one at a time")]
     pub enum TabNews {
         Page(PageNews) = "page",
         App(AppNews) = "app",
@@ -354,6 +358,10 @@ union! {
         Finished(Finished) = "finished",
         ViewFull(ViewFull) = "view.full",
         ViewDelta(ViewDelta) = "view.delta",
+        ViewLarge(ViewLarge) = "view.large",
+        DocPatch(DocPatch) = "doc.patch",
+        DocAnew(DocAnew) = "doc.anew",
+        DocSyntax(DocSyntax) = "doc.syntax",
         TerminalAttached(TerminalAttached) = "terminal.attached",
         TerminalGone(TerminalGone) = "terminal.gone",
         Event(Event) = "event",
@@ -368,18 +376,6 @@ union! {
     }
 }
 
-macro_rules! by_hand {
-    ($($t:ident { $($f:ident),* })*) => { $(
-        impl HasIds for $t {
-            fn each_id(&mut self, see: SeeId<'_>) { $( self.$f.each_id(see); )* }
-        }
-        #[cfg(test)]
-        impl crate::sample::Sample for $t {
-            fn sample(from: &mut crate::sample::Source) -> Self { Self { $( $f: crate::sample::Sample::sample(from) ),* } }
-        }
-    )* };
-}
-by_hand! { Request { id, command } Answer { call, answer } }
 no_ids!(Channel);
 
 // ---- reading and writing
@@ -399,9 +395,10 @@ pub struct BadMessage {
 pub fn read_client(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
     let bad = |request, code, message: String| BadMessage { request, refusal: Refusal::new(code, message) };
     json::check(bytes, CLIENT_JSON).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
-    serde_json::from_slice(bytes).map_err(|why| {
+    json::parse(bytes).map_err(|why| {
         // Say what is wrong as exactly as the message lets us.
-        let any: Value = serde_json::from_slice(bytes).unwrap_or_default();
+        let why = json::why(&why);
+        let any: Value = json::parse(bytes).unwrap_or_default();
         let request = any["id"].as_str().and_then(|id| id.parse().ok());
         let is_command = matches!(any["type"].as_str(), Some("command" | "agent_command"));
         match any["command"]["type"].as_str() {
@@ -414,7 +411,13 @@ pub fn read_client(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
     })
 }
 
-/// Reads what the core sent.
-pub fn read_core(bytes: &[u8]) -> Result<CoreMessage, BadJson> {
-    json::read(bytes, CORE_JSON)
+/// Reads what the core sent. `None`: a message or an event of a later build, to be skipped.
+pub fn read_core(bytes: &[u8]) -> Result<Option<CoreMessage>, BadJson> {
+    json::check(bytes, CORE_JSON)?;
+    json::parse(bytes).map(Some).or_else(|why| {
+        let any: Value = json::parse(bytes)?;
+        let new = |name: &Value, known: &[&str]| name.as_str().is_some_and(|name| !known.contains(&name));
+        let new = new(&any["type"], CoreMessage::KINDS) || any["type"] == "event" && new(&any["what"]["event"], Happened::KINDS);
+        if new { Ok(None) } else { Err(BadJson(json::why(&why))) }
+    })
 }

@@ -9,6 +9,7 @@ use crate::{
     caller::{AgentRole, Placement},
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
     macros::{args, choice, union, wire},
+    number::Count,
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
 
@@ -95,7 +96,7 @@ wire! {
     }
     pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit_code: i32, outcome: Outcome, last_output: Text }
     /// `estimated`: Deckhand counted, the harness didn't say.
-    pub struct ContextUse { used: u64, window: u64, estimated: bool, at: Wall }
+    pub struct ContextUse { used: Count, window: Count, estimated: bool, at: Wall }
 }
 
 args! {
@@ -107,17 +108,26 @@ args! {
     pub struct ModelFact { model: Line ; provider: Line, thinking: Line }
     pub struct TurnBeganFact { ; prompt: Line }
     pub struct TurnEndedFact { how: TurnEnd ; message: Line }
-    /// The harness's own id, since it knows no other.
-    pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: u64 }
-    pub struct TaskOutputFact { task: Line }
-    pub struct TaskEndedFact { task: Line ; exit_code: i32, failed: bool, message: Line }
+    /// The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
+    pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool }
+    /// A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or
+    /// of the one that just did.
+    pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
+    /// It did something. `tool`: what a subagent is using.
+    pub struct TaskOutputFact { task: Line ; tool: Line }
+    /// `file`: a subagent's own conversation.
+    pub struct TaskEndedFact { task: Line ; exit_code: i32, failed: bool, message: Line, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     pub struct TasksFact { running: Vec<TaskBeganFact> }
     pub struct DialogOpenedFact { dialog: Line, question: Line }
     pub struct DialogClosedFact { dialog: Line }
     pub struct TodosFact { todos: Vec<Todo> ; subagent: Line }
-    pub struct Todo { text: Line, state: TodoState }
-    pub struct ContextFact { used: u64, window: u64 }
+    /// One of them, by the harness's own id, for a harness that tells no more than what changed. `removed`: it is
+    /// taken off the list.
+    pub struct TodoFact { todo: Line ; text: Line, doing: Line, state: TodoState, removed: bool }
+    /// `doing`: the same as something under way, "Fixing the build".
+    pub struct Todo { text: Line, state: TodoState ; doing: Line }
+    pub struct ContextFact { used: Count, window: Count }
     pub struct CompactionFact { automatic: bool }
     pub struct UsageFact { ; five_hour: LimitUse, seven_day: LimitUse, spend: LimitUse, spent_usd: f64, limit_usd: f64 }
     pub struct LimitUse { percent: f64 ; resets: Wall }
@@ -134,6 +144,7 @@ union! {
         Model(ModelFact) = "model",
         TurnBegan(TurnBeganFact) = "turn_began",
         TurnEnded(TurnEndedFact) = "turn_ended",
+        SubagentAsked(SubagentAskedFact) = "subagent_asked",
         TaskBegan(TaskBeganFact) = "task_began",
         TaskOutput(TaskOutputFact) = "task_output",
         TaskEnded(TaskEndedFact) = "task_ended",
@@ -142,6 +153,7 @@ union! {
         DialogOpened(DialogOpenedFact) = "dialog_opened",
         DialogClosed(DialogClosedFact) = "dialog_closed",
         Todos(TodosFact) = "todos",
+        Todo(TodoFact) = "todo",
         Context(ContextFact) = "context",
         Compacted(CompactionFact) = "compacted",
         Usage(UsageFact) = "usage",
@@ -154,7 +166,7 @@ args! {
     pub struct WaitTask { task: TaskId }
     pub struct WaitAgent { agent: AgentRef }
     pub struct WaitMail { mail: MailId }
-    pub struct WaitTime { ms: u64 }
+    pub struct WaitTime { ms: Count }
 }
 union! {
     "kind"
@@ -176,7 +188,7 @@ wire! {
     pub struct TimeNews {}
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
     /// only with the same number.
-    pub struct News { seq: u64, at: Wall, news: NewsItem }
+    pub struct News { seq: Count, at: Wall, news: NewsItem }
 }
 union! {
     "kind"

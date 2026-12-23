@@ -1,45 +1,53 @@
 //! The bounds of the client wire. Every one is about memory or the network, never about how much a person
 //! may have. What happens at each is a refusal of that message, or the end of a link that breaks framing.
+//! Beside each stands who enforces it, and that is where it is tested.
 //! The operational limits (queues, pending requests, workers) are the core's: `deckhand-core::limits`.
 
 use crate::json::JsonLimits;
 
 /// One frame's payload, and one JSON message. A larger one ends the link: the reader can't find the next.
+/// `Frame::split`.
 pub const FRAME_BYTES_MAX: u32 = 16 << 20;
-/// A client's first message: nobody has said yet who they are. A larger one ends the link.
+/// A client's first message: nobody has said yet who they are. A larger one ends the link. `read_hello`.
 pub const HELLO_BYTES_MAX: u32 = 16 << 10;
-/// One message of a client that speaks lines. A longer one ends the link.
+/// One message of a client that speaks lines. A longer one ends the link. `split_line`, by whoever has the link.
 pub const LINE_BYTES_MAX: u32 = 1 << 20;
-/// Terminal bytes in one frame, so a flood of output can't hold up a message behind it. More are sent as
-/// several frames; a larger frame ends the link.
-pub const TERMINAL_CHUNK_MAX: u32 = 64 << 10;
+/// Bytes of a stream in one frame, so neither a flood of output nor a large file holds up a message behind
+/// it. More are sent as several frames; a larger frame ends the link. `Frame::split`.
+pub const CHUNK_BYTES_MAX: u32 = 64 << 10;
 
-/// The first message.
+/// The first message. `read_hello`.
 pub const HELLO_JSON: JsonLimits = JsonLimits { depth: 8, keys: 256 };
-/// What a client sends. The deepest real one nests under 20.
+/// What a client sends. The deepest real one nests under 20. `read_client`.
 pub const CLIENT_JSON: JsonLimits = JsonLimits { depth: 64, keys: 65_536 };
-/// What the core sends: a view of everything can hold many rows.
+/// What the core sends: a view of everything can hold many rows. `read_core`, `Replica::large`.
 pub const CORE_JSON: JsonLimits = JsonLimits { depth: 64, keys: 2_000_000 };
 
-/// A name, title or label: one line. Longer ones are refused.
+/// A name, title or label: one line. Longer ones are refused. `text::Line`.
 pub const LINE_CHARS_MAX: usize = 512;
-/// A prompt, a message or a file's new text in one command. Longer ones are refused.
+/// A prompt or a message in one command. Longer ones are refused. `text::Text`.
 pub const TEXT_BYTES_MAX: usize = 8 << 20;
-/// A path: what the systems we run on take.
+/// A path: what the systems we run on take. `text::HostPath`, `text::FileArg`.
 pub const PATH_BYTES_MAX: usize = 4096;
-/// The part of an id a harness, a plugin or a person chose.
+/// The part of an id a harness, a plugin or a person chose. `id::Name`.
 pub const ID_BYTES_MAX: usize = 128;
 
 /// Changes in one `doc.edit`, and the text they put in. A larger edit is refused and sent as several.
+/// `DocEdit::check`.
 pub const DOC_OPS_MAX: usize = 1000;
 pub const DOC_EDIT_BYTES_MAX: usize = 1 << 20;
+/// A document. A larger file isn't opened: `too_large`. The core when it opens one, `stream::Incoming`.
+pub const DOC_BYTES_MAX: u64 = 20 << 20;
 
-/// An image a document shows. A larger one is refused with `too_large`.
+/// An image a document shows. A larger one is refused with `too_large`. The core, `stream::Incoming`.
 pub const IMAGE_BYTES_MAX: u64 = 20 << 20;
-/// How a document names an image, as written in it.
+/// How a document names an image, as written in it. `DocImage::check`, `ImageRoute::read`.
 pub const IMAGE_SOURCE_BYTES_MAX: usize = 4096;
-/// An image's bytes travel in pieces of this size, so that a link stays usable meanwhile.
-pub const IMAGE_CHUNK_BYTES: u32 = 256 << 10;
+/// All views together, as JSON. `Replica::large`.
+pub const VIEWS_BYTES_MAX: u64 = 256 << 20;
 
-/// Columns and rows of a terminal. Outside of these a size is refused.
+/// What `app.call` hands to an app. `AppCall::check`.
+pub const APP_PARAMS_BYTES_MAX: usize = 256 << 10;
+
+/// Columns and rows of a terminal. Outside of these a size is refused. `Grid::check`.
 pub const GRID_MAX: u16 = 4096;

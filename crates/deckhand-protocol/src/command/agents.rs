@@ -7,7 +7,9 @@ use crate::{
     agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor},
     caller::Placement,
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MachineId, MailId, PluginId, ProjectId, SessionId, TabId},
+    json::Json,
     macros::{args, choice, union, wire},
+    number::{Count, Serial},
     policy::AgentRights,
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
 };
@@ -39,6 +41,9 @@ args! {
     pub struct AgentRename { conversation: ConversationId, title: Line }
     /// A copy of the conversation goes on in a project of another machine, as its row was shown.
     pub struct AgentMove { conversation: ConversationId, to: MachineId, project: ProjectId ; core: Line, folder: HostPath }
+    /// The conversation itself, from the machine it is on to the one it goes to. A piece in base64 at a time, in
+    /// order: the same one again is no mistake. The answer to the last has the session.
+    pub struct AgentReceive { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: String ; last: bool }
     pub struct AgentDismissBanner { agent: AgentRef }
 
     pub struct OneAgent { agent: AgentRef }
@@ -61,6 +66,7 @@ union! {
     }
 }
 wire! {
+    pub struct AgentReceiveReply { ; session: SessionId }
     pub struct AgentStarted { agent: AgentId ; tab: TabId, session: SessionId, conversation: ConversationId, already_running: bool, warnings: Vec<Line> }
     /// `now` are at it, `once_idle` follow, and `cant` have no way to.
     pub struct AgentSetReply { now: Vec<AgentId>, once_idle: Vec<AgentId>, cant: Vec<AgentId> }
@@ -68,8 +74,9 @@ wire! {
 
 // ---- talking
 args! {
-    /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for.
-    pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: u64, images: Vec<ImageData>, conversation: ConversationId }
+    /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
+    /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent.
+    pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: HostPath }
     pub struct AgentReply { mail: MailId, text: Text }
     pub struct AgentStatus { agent: AgentRef }
     pub struct AgentList { ; project: ProjectId }
@@ -83,8 +90,8 @@ args! {
     pub struct AgentHeld { agent: AgentRef, action: HeldAction }
     /// Ends when something in `any` did, and gives everything that finished since the caller's last wait.
     /// `seen`: the last news the caller was shown.
-    pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: u64, seen: u64 }
-    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: u64 }
+    pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Count, seen: Count }
+    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Count }
     pub struct AskOption { label: Line ; about: Line }
     /// The picture's bytes in base64.
     pub struct ImageData { mime: Line, data: String }
@@ -94,11 +101,12 @@ choice! {
     pub enum MailState { Queued, AwaitingApproval, Delivered, Read, Answered, Expired, Cancelled, Dropped }
 }
 wire! {
-    pub struct AgentSendReply { mail: MailId, state: MailState ; ahead: u32, expires: Wall }
+    /// `ahead`: how many wait before it, and `waits`: for what.
+    pub struct AgentSendReply { mail: MailId, state: MailState ; ahead: u32, waits: Line, expires: Wall }
     pub struct AgentStatusReply { agent: AgentRow ; result: Text }
     pub struct AgentListReply { agents: Vec<AgentRow> }
     pub struct AgentInboxReply { mail: Vec<MailRow> }
-    pub struct MailRow { mail: MailId, from: AgentId, title: Line, bytes: u64, state: MailState, expects_reply: bool ; text: Text, expires: Wall }
+    pub struct MailRow { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: bool ; text: Text, expires: Wall }
     /// With no news: what still runs, or the last results if nothing does.
     pub struct WaitReply { news: Vec<News>, running: Vec<TaskRow> ; last: Vec<News>, timed_out: bool }
     pub struct AskUserReply { ask: AskId, chosen: Vec<Line> ; text: Text }
@@ -133,6 +141,7 @@ args! {
 choice! {
     pub enum InstallAction { Install, Update, Dismiss }
     pub enum Support { Yes, No, Partly }
+    pub enum Applies { Never, Live, OnReload, OnRestart, NextStart }
 }
 union! {
     "kind"
@@ -149,8 +158,13 @@ union! {
 wire! {
     pub struct AccountReply { account: AccountName ; tab: TabId }
     pub struct AgentCapabilitiesReply { harnesses: Vec<HarnessRow> }
-    /// `can`: what its adapter says it can do, by the operation's name.
-    pub struct HarnessRow { harness: HarnessId, name: Line, installed: bool, can: BTreeMap<String, Support> ; version: Line, notes: Vec<Line> }
+    /// `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
+    pub struct HarnessRow {
+        harness: HarnessId, name: Line, installed: bool, can: BTreeMap<String, Support>, isolation: Support, terminals: bool
+        ; version: Line, notes: Vec<Line>, isolation_note: Line, instructions: Vec<Line>, library: Vec<LibrarySupport>
+    }
+    /// What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
+    pub struct LibrarySupport { kind: Line, can: Vec<Line>, applies: Applies, managed_elsewhere: bool ; note: Line }
 }
 
 // ---- rules other packages bring for a harness
@@ -164,25 +178,46 @@ args! {
 }
 wire! {
     pub struct AgentRuleListReply { rules: Vec<AgentRuleRow> }
-    pub struct AgentRuleRow { rule: Line, harness: HarnessId, pending: bool, status: Vec<StatusRule> ; plugin: PluginId, min_version: Line, install: Line, update: Line, why: Line, created: Wall }
+    /// `runs_install`, `runs_update`: the commands with everything filled in, as they would run.
+    pub struct AgentRuleRow { rule: Line, harness: HarnessId, pending: bool, status: Vec<StatusRule> ; plugin: PluginId, min_version: Line, install: Line, update: Line, runs_install: Line, runs_update: Line, why: Line, created: Wall }
 }
 
 // ---- what an integration says and shows
 args! {
-    pub struct AgentReport { facts: Vec<Fact> }
+    /// `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
+    /// can come after a later one, and then what it says of the same thing doesn't count.
+    pub struct AgentReport { facts: Vec<Fact> ; began: Serial }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
     /// `row` and `action`: by the ids the panel gave them.
     pub struct PanelAction { agent: AgentRef, panel: Line, row: Line ; action: Line, text: Text }
+    /// `copy`: what a click copies. `opens`: a click on it is an action, too. `group`: the row it folds away with.
+    /// `progress`: per cent. From `started` on a clock runs until `ended`.
     pub struct PanelRow {
         id: Line, text: Line
-        ; subtitle: Line, badge: Line, tone: Tone, indent: u8, heading: bool, chips: Vec<Line>, actions: Vec<PanelRowAction>, details: BTreeMap<String, serde_json::Value>
+        ; title: Line, subtitle: Line, badge: Line, tone: Tone, indent: u8, heading: bool, collapsed: bool, group: Line, copy: Line, opens: bool, chips: Vec<PanelChip>, actions: Vec<PanelRowAction>,
+          started: Wall, ended: Wall, progress: u8, progress_tone: Tone, cost: Line, details: PanelDetails
     }
-    pub struct PanelRowAction { id: Line, label: Line ; asks_first: bool, prompt: Line }
+    pub struct PanelChip { label: Line ; tone: Tone }
+    pub struct PanelRowAction { id: Line, label: Line ; tone: Tone, asks_first: bool, prompt: Line }
+    /// What a subagent's card shows when it is opened.
+    pub struct PanelDetails {
+        ; task: Text, output: Text, folder: HostPath, worktree: HostPath, exit_code: i32, skills: Vec<Line>, thinking: Line,
+          tokens_in: Count, tokens_out: Count, tokens_cached: Count, context_used: Count, context_window: Count
+    }
     pub struct ActionItemSet { items: Vec<ActionItem> }
     /// `rev`: of the item the user saw, so an answer to an older one is refused.
-    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: u64, chosen: Vec<Line>, text: Text }
-    pub struct ActionItem { id: Line, rev: u64, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, answered: Text }
+    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
+    /// `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
+    /// has it.
+    pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text }
+}
+wire! {
+    /// For the integration that told it: the title the user gave the conversation, and the status line of their
+    /// own that Deckhand's stands in for.
+    pub struct ReportReply { ; title: Line, status_line: Text }
+    /// `tab`: which one to show now.
+    pub struct PanelActionReply { ; tab: TabId }
 }
 choice! {
     pub enum Tone { Neutral, Accent, Success, Warning, Danger, Info }
@@ -205,8 +240,11 @@ args! {
     /// An element of a page or a box of an app, with its picture.
     pub struct CommentOnTab { tab: TabId, what: Line ; crop: ImageData }
     pub struct CommentOnCode { tab: TabId, path: String, line: u32 ; end_line: u32, hunk: Text }
-    /// A part of Deckhand's own window.
-    pub struct CommentOnWindow { component: Line ; file: Line, role: Line, label: Line, details: BTreeMap<String, serde_json::Value> }
+    /// A part of Deckhand's own window: what drew it, from which file, and where in the tree of components.
+    pub struct CommentOnWindow { component: Line ; drawn_by: Line, file: Line, path: Line, role: Line, label: Line, visible: bool, props: Json, client: Line, width: u32, height: u32 }
+}
+choice! {
+    pub enum CommentSource { Page, App, Code, Window }
 }
 union! {
     "kind"
@@ -219,6 +257,9 @@ union! {
 wire! {
     pub struct CommentReply { comment: CommentId }
     pub struct CommentListReply { comments: Vec<CommentRow> }
-    pub struct CommentRow { comment: CommentId, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32 }
-    pub struct CommentTakeReply { count: u32, more: u32 ; attachment: AttachmentId, text: Text, images: Vec<HostPath> }
+    /// `number`: as the user sees it. `source`: what it is on.
+    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32 }
+    pub struct CommentTakeReply { count: u32, more: u32 ; attachment: AttachmentId, text: Text, images: Vec<CommentImage> }
+    /// `number`: by which the text names it.
+    pub struct CommentImage { number: u32, path: HostPath }
 }

@@ -6,7 +6,9 @@ export const HEADER_BYTES = 9;
 export const FRAME_BYTES_MAX = 16777216;
 export const HELLO_BYTES_MAX = 16384;
 export const LINE_BYTES_MAX = 1048576;
-export const TERMINAL_CHUNK_MAX = 65536;
+export const CHUNK_BYTES_MAX = 65536;
+export const DOC_EDIT_BYTES_MAX = 1048576;
+export const DOC_OPS_MAX = 1000;
 
 /** Every command, with what it takes and what it answers. */
 export interface Commands {
@@ -14,7 +16,7 @@ export interface Commands {
   "state.get": { arguments: StateGet; reply: StateGetReply };
   /** List the commands you may use, or show one with its arguments. */
   "help": { arguments: Help; reply: HelpReply };
-  /** Add a folder as a project and select it. */
+  /** Add a folder or a Dry Dock as a project and select it. */
   "project.add": { arguments: ProjectAdd; reply: ProjectReply };
   /** Select a project. */
   "project.select": { arguments: ProjectSelect; reply: Done };
@@ -113,7 +115,7 @@ export interface Commands {
   /** Show or hide Atlas. */
   "home.show": { arguments: HomeShow; reply: Done };
   /** Start Atlas without showing it. */
-  "home.start": { arguments: HomeStart; reply: Done };
+  "home.start": { arguments: HomeStart; reply: SessionReply };
   /** Open the model chooser of Atlas. */
   "home.pick_model": { arguments: HomePickModel; reply: Done };
   /** Choose the model Atlas starts with. */
@@ -218,6 +220,8 @@ export interface Commands {
   "agent.rename": { arguments: AgentRename; reply: Done };
   /** Go on with a copy of a conversation on another machine. */
   "agent.move": { arguments: AgentMove; reply: SessionReply };
+  /** Take in a conversation that another machine sends, piece by piece. */
+  "agent.receive": { arguments: AgentReceive; reply: AgentReceiveReply };
   /** Close the banner on an agent's tab until there is something new. */
   "agent.dismiss_banner": { arguments: AgentDismissBanner; reply: Done };
   /** Send a message to an agent. */
@@ -271,13 +275,13 @@ export interface Commands {
   /** Remove a rule for a harness. */
   "agent.rule_remove": { arguments: AgentRuleRemove; reply: Done };
   /** Tell Deckhand what happened in this agent. For integrations. */
-  "agent.report": { arguments: AgentReport; reply: Done };
+  "agent.report": { arguments: AgentReport; reply: ReportReply };
   /** Show a panel of this agent beside its tab. For integrations. */
   "panel.set": { arguments: PanelSet; reply: Done };
   /** Take a panel of this agent away. For integrations. */
   "panel.remove": { arguments: PanelRemove; reply: Done };
   /** Use an action of a panel's row. */
-  "panel.action": { arguments: PanelAction; reply: Done };
+  "panel.action": { arguments: PanelAction; reply: PanelActionReply };
   /** Leave the user questions without waiting for them. */
   "action_item.set": { arguments: ActionItemSet; reply: Done };
   /** Answer a question an agent left. */
@@ -343,7 +347,7 @@ export interface Commands {
   /** Change an open document. */
   "doc.edit": { arguments: DocEdit; reply: DocEditReply };
   /** Save a document. */
-  "doc.save": { arguments: DocSave; reply: DocRevReply };
+  "doc.save": { arguments: DocSave; reply: DocSaveReply };
   /** Take the file's text from the disk again. */
   "doc.reload": { arguments: DocReload; reply: DocRevReply };
   /** Keep the document's text although the file changed on disk. */
@@ -423,25 +427,25 @@ export interface Commands {
   /** Take a picture of a page. */
   "browser.screenshot": { arguments: BrowserScreenshot; reply: ScreenshotReply };
   /** Wait until a page has loaded or shows something. */
-  "browser.wait": { arguments: BrowserWait; reply: Done };
+  "browser.wait": { arguments: BrowserWait; reply: BrowserWaitReply };
   /** Read what a page wrote to its console. */
   "browser.console": { arguments: BrowserConsole; reply: PageLogReply };
   /** Read which requests a page made. */
   "browser.network": { arguments: BrowserNetwork; reply: PageNetworkReply };
   /** Click in a page. */
-  "browser.click": { arguments: BrowserClick; reply: PageActionReply };
+  "browser.click": { arguments: BrowserClick; reply: PointerReply };
   /** Move the pointer over something in a page. */
-  "browser.hover": { arguments: BrowserHover; reply: PageActionReply };
+  "browser.hover": { arguments: BrowserHover; reply: PointerReply };
   /** Type text into a field of a page. */
-  "browser.type": { arguments: BrowserType; reply: PageActionReply };
+  "browser.type": { arguments: BrowserType; reply: TypeReply };
   /** Press keys in a page. */
-  "browser.press": { arguments: BrowserPress; reply: PageActionReply };
+  "browser.press": { arguments: BrowserPress; reply: PressReply };
   /** Scroll a page. */
-  "browser.scroll": { arguments: BrowserScroll; reply: PageActionReply };
+  "browser.scroll": { arguments: BrowserScroll; reply: ScrollReply };
   /** Choose an option of a list in a page. */
-  "browser.select": { arguments: BrowserSelect; reply: PageActionReply };
+  "browser.select": { arguments: BrowserSelect; reply: SelectReply };
   /** Give files to a page, once the user agrees. */
-  "browser.upload": { arguments: BrowserUpload; reply: PageActionReply };
+  "browser.upload": { arguments: BrowserUpload; reply: UploadReply };
   /** Make a page larger or smaller. */
   "browser.zoom": { arguments: BrowserZoom; reply: Done };
   /** Find text in a page. */
@@ -461,7 +465,7 @@ export interface Commands {
   /** Allow or block what a page asks for, this once. */
   "browser.answer_permission": { arguments: BrowserAnswerPermission; reply: Done };
   /** Open a blocked popup, or leave it. */
-  "browser.answer_popup": { arguments: BrowserAnswerPopup; reply: Done };
+  "browser.answer_popup": { arguments: BrowserAnswerPopup; reply: PopupReply };
   /** Allow or block an agent's upload. */
   "browser.answer_upload": { arguments: BrowserAnswerUpload; reply: Done };
   /** Stop what agents do in a browser tab. */
@@ -481,7 +485,7 @@ export interface Commands {
   /** Call a method of the program in an app tab. */
   "app.call": { arguments: AppCall; reply: AppCallReply };
   /** Take a picture of an app tab. */
-  "app.screenshot": { arguments: AppScreenshot; reply: ScreenshotReply };
+  "app.screenshot": { arguments: AppScreenshot; reply: AppScreenshotReply };
   /** Draw an app's boxes over its tab, or not. */
   "app.inspect": { arguments: AppInspect; reply: Done };
   /** Search notes, old chats and skills. */
@@ -519,7 +523,7 @@ export interface Commands {
   /** Choose where a skill is offered. */
   "skill.scope": { arguments: SkillScope; reply: SkillReply };
   /** Trust the files beside a skill as they are now. */
-  "skill.trust": { arguments: SkillTrust; reply: Done };
+  "skill.trust": { arguments: SkillTrust; reply: SkillsTrusted };
   /** Run the checks a skill names. */
   "skill.verify": { arguments: SkillVerify; reply: SkillVerifyReply };
   /** Remove a skill. It can be restored. */
@@ -561,7 +565,7 @@ export interface Commands {
   /** Offer only the tools Deckhand assigns, or all. */
   "library.tool_policy": { arguments: LibraryToolPolicy; reply: ChangeReply };
   /** Create a prompt or slash command. */
-  "library.prompt_create": { arguments: LibraryPromptCreate; reply: PathReply };
+  "library.prompt_create": { arguments: LibraryPromptCreate; reply: PromptReply };
   /** Save a setup template. */
   "library.template_save": { arguments: LibraryTemplateSave; reply: TemplateReply };
   /** Use a setup template in a project. */
@@ -649,11 +653,11 @@ export interface Commands {
   /** Read a service's log. */
   "service.logs": { arguments: ServiceLogs; reply: ServiceLogsReply };
   /** Start a service. */
-  "service.start": { arguments: ServiceStart; reply: Done };
+  "service.start": { arguments: ServiceStart; reply: ServiceStateReply };
   /** Stop a service, and keep it stopped. */
-  "service.stop": { arguments: ServiceStop; reply: Done };
+  "service.stop": { arguments: ServiceStop; reply: ServiceStateReply };
   /** Stop a service and start it again. */
-  "service.restart": { arguments: ServiceRestart; reply: Done };
+  "service.restart": { arguments: ServiceRestart; reply: ServiceStateReply };
   /** Create or change a service. Saving approves it. */
   "service.save": { arguments: ServiceSave; reply: ServiceReply };
   /** Stop a service and delete it with its logs. */
@@ -712,22 +716,29 @@ export type AccountName = string;
 export type AccountReply = { account: AccountName, tab?: TabId, };
 export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, problem?: Line, };
 export type AccountSetting = { account?: AccountName, };
-export type ActionItem = { id: Line, rev: number, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, answered?: Text, };
+/**
+ * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
+ * has it.
+ */
+export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, };
 /**
  * `rev`: of the item the user saw, so an answer to an older one is refused.
  */
-export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: number, chosen?: Array<Line>, text?: Text, };
+export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chosen?: Array<Line>, text?: Text, };
 export type ActionItemSet = { items: Array<ActionItem>, };
-export type ActionsView = { can: Array<CommandName>, };
+export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
 /**
  * When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
  * `WaitingOnBackground`, `Idle` is the one told.
  */
 export type ActivityState = { "state": "working" } & Working | { "state": "waiting_on_background" } & WaitingOnBackground | { "state": "needs_user" } & NeedsUser | { "state": "parked" } & Parked | { "state": "idle" } & Idle | { "state": "unknown" } & Unknown | { "state": "exited" } & Exited;
 export type AdoptReply = { items: Array<AdoptRow>, digest: Sha256, done: boolean, change?: ChangeId, proposal?: ProposalId, };
-export type AdoptRow = { name: Line, source: HostPath, to: HostPath, skipped?: Line, backup?: AdoptionId, links_removed?: Array<HostPath>, };
+/**
+ * `skipped`, `failed`: why. `links_kept`: they lead there and weren't ours to remove.
+ */
+export type AdoptRow = { name: Line, source: HostPath, to: HostPath, can_archive: boolean, archived: boolean, harness?: HarnessId, account?: Line, description?: Line, bytes?: Count, files?: Array<string>, files_trusted?: boolean, under_link?: boolean, skipped?: Line, failed?: Line, backup?: AdoptionId, links_removed?: Array<HostPath>, links_kept?: Array<HostPath>, };
 export type AdoptionId = `adopt_${string}` | `adopt_${string}@${string}`;
-export type AdoptionRow = { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, restored: boolean, archived: boolean, harness?: HarnessId, };
+export type AdoptionRow = { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, archived: boolean, harness?: HarnessId, account?: Line, restored?: Wall, links?: Array<LinkRow>, };
 export type AdoptionsReply = { backups: Array<AdoptionRow>, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
 export type AgentAccountRemove = { harness: HarnessId, account: AccountName, };
@@ -776,6 +787,12 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
 export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
+/**
+ * The conversation itself, from the machine it is on to the one it goes to. A piece in base64 at a time, in
+ * order: the same one again is no mistake. The answer to the last has the session.
+ */
+export type AgentReceive = { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: string, last?: boolean, };
+export type AgentReceiveReply = { session?: SessionId, };
 export type AgentRef = `agt_${string}` | `tab_${string}` | "parent" | "atlas";
 /**
  * Reads its changed settings and extensions, once it is idle.
@@ -787,7 +804,11 @@ export type AgentReload = { which: AgentSet, };
 export type AgentReloadLater = { harness: HarnessId, update?: boolean, };
 export type AgentRename = { conversation: ConversationId, title: Line, };
 export type AgentReply = { mail: MailId, text: Text, };
-export type AgentReport = { facts: Array<Fact>, };
+/**
+ * `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
+ * can come after a later one, and then what it says of the same thing doesn't count.
+ */
+export type AgentReport = { facts: Array<Fact>, began?: Serial, };
 /**
  * An agent's command on its way to another machine: as the agent's, never as the user's. A message of
  * its own, so that nobody who overlooks a field takes it for the user's. `rights`: as the agent's own
@@ -813,13 +834,20 @@ export type AgentRuleApprove = { rule: Line, approve: boolean, };
 export type AgentRuleList = Record<symbol, never>;
 export type AgentRuleListReply = { rules: Array<AgentRuleRow>, };
 export type AgentRuleRemove = { rule: Line, };
-export type AgentRuleRow = { rule: Line, harness: HarnessId, pending: boolean, status: Array<StatusRule>, plugin?: PluginId, min_version?: Line, install?: Line, update?: Line, why?: Line, created?: Wall, };
+/**
+ * `runs_install`, `runs_update`: the commands with everything filled in, as they would run.
+ */
+export type AgentRuleRow = { rule: Line, harness: HarnessId, pending: boolean, status: Array<StatusRule>, plugin?: PluginId, min_version?: Line, install?: Line, update?: Line, runs_install?: Line, runs_update?: Line, why?: Line, created?: Wall, };
 export type AgentRuleSet = { harness: HarnessId, rule: Line, min_version?: Line, install?: Line, update?: Line, status?: Array<StatusRule>, why?: Line, };
 /**
- * `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for.
+ * `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
+ * `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent.
  */
-export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: number, images?: Array<ImageData>, conversation?: ConversationId, };
-export type AgentSendReply = { mail: MailId, state: MailState, ahead?: number, expires?: Wall, };
+export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: Count, images?: Array<ImageData>, conversation?: ConversationId, folder?: HostPath, };
+/**
+ * `ahead`: how many wait before it, and `waits`: for what.
+ */
+export type AgentSendReply = { mail: MailId, state: MailState, ahead?: number, waits?: Line, expires?: Wall, };
 export type AgentSet = { "kind": "one" } & OneAgent | { "kind": "changed" } & ChangedAgents | { "kind": "all" } & AllAgents;
 /**
  * `now` are at it, `once_idle` follow, and `cant` have no way to.
@@ -834,23 +862,32 @@ export type AgentStatus = { agent: AgentRef, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, };
 export type AgentStop = { agent: AgentRef, };
 export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+export type AgentUpload = { files: Array<HostPath>, by: Line, origin: Line, };
 export type AllAgents = { harness: HarnessId, };
 /**
  * The answer to a `call`.
  */
-export type Answer = { call: number, answer: Final, };
+export type Answer = { call: Count, answer: Final, };
 export type AnswerNews = { ask: AskId, answer: Text, };
 export type AnsweredDetail = { mail: MailId, text: Text, };
-export type AnsweredRequest = { answer: Final, };
+export type AnsweredRequest = { answer: Replied, };
 /**
- * The methods are the app's own: `tab.describe` lists them.
+ * The methods are the app's own: `tab.describe` lists them. `params`: an object, which reaches the app
+ * exactly as it is written here.
  */
-export type AppCall = { tab: TabId, method: Line, params?: JsonValue, timeout_ms?: number, };
-export type AppCallReply = { result: JsonValue, };
+export type AppCall = { tab: TabId, method: string, params?: Json, timeout_ms?: number, };
+/**
+ * What the app answered, as it wrote it. Its error is a refusal: `app_error`, with the same in its detail.
+ */
+export type AppCallReply = { result: Json, };
 export type AppChoice = { "kind": "listed" } & ListedApp | { "kind": "one_off" } & OneOffApp;
-export type AppEventRow = { seq: number, event: JsonValue, };
-export type AppEvents = { tab: TabId, topic: Line, after?: number, limit?: number, };
-export type AppEventsReply = { events: Array<AppEventRow>, next: number, };
+/**
+ * The `data` of an app's error, as the app wrote it: its own code, a traceback.
+ */
+export type AppErrorDetail = { data: Json, };
+export type AppEventRow = { seq: Count, event: Json, };
+export type AppEvents = { tab: TabId, topic: Line, after?: Count, limit?: number, };
+export type AppEventsReply = { events: Array<AppEventRow>, next: Count, };
 /**
  * The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
  */
@@ -858,7 +895,7 @@ export type AppHello = { token: Secret, };
 /**
  * Events as the app protocol has them.
  */
-export type AppInput = { tab: TabId, events: Array<JsonValue>, };
+export type AppInput = { tab: TabId, events: Array<Json>, };
 export type AppInspect = { tab: TabId, on: boolean, };
 export type AppList = { session?: SessionId, };
 export type AppListReply = { session: SessionId, apps: Array<AppRow>, };
@@ -874,9 +911,14 @@ export type AppRestart = { tab: TabId, };
  */
 export type AppRow = { name: Line, argv: Array<string>, folder: HostPath, };
 export type AppScreenshot = { tab: TabId, rect?: Rect, };
+/**
+ * `seq` and `tick`: the frame, as the app counts them.
+ */
+export type AppScreenshotReply = { picture: ScreenshotReply, seq: Count, tick: Count, };
 export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
 export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit_code?: number, };
 export type Appearance = "system" | "light" | "dark";
+export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
 /**
  * A subagent of the caller.
  */
@@ -896,7 +938,7 @@ export type AskAnswer = { ask: AskId, chosen?: Array<Line>, text?: Text, };
 export type AskId = `ask_${number}` | `ask_${number}@${string}`;
 export type AskOption = { label: Line, about?: Line, };
 export type AskRow = { ask: AskId, by: Caller, at: Wall, asked: Asked, until?: Wall, project?: ProjectId, session?: SessionId, tab?: TabId, };
-export type AskUser = { question: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, timeout_ms?: number, };
+export type AskUser = { question: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, timeout_ms?: Count, };
 export type AskUserReply = { ask: AskId, chosen: Array<Line>, text?: Text, };
 export type Asked = { "kind": "confirm" } & AskedToConfirm | { "kind": "question" } & AskedByAgent | { "kind": "terminal" } & AskedInTerminal | { "kind": "plugin" } & AskedByPlugin;
 export type AskedByAgent = { question: Text, options: Array<AskOption>, several: boolean, free_text: boolean, };
@@ -908,7 +950,7 @@ export type AskedInTerminal = { question: Line, };
 /**
  * Whoever has the token may accept. It is there only for a client that may.
  */
-export type AskedToConfirm = { command: CommandName, summary: Text, token?: Secret, detail?: Text, };
+export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, token?: Secret, detail?: Text, };
 export type AtSelector = { selector: Line, };
 export type AtlasView = { name: Line, open: boolean, mark: Mark, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, warning?: Line, };
 export type AttachmentId = `att_${number}` | `att_${number}@${string}`;
@@ -919,14 +961,18 @@ export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail
  */
 export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
 export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
-export type BranchRow = { name: Line, current: boolean, subject?: Line, committed?: Wall, };
+/**
+ * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
+ */
+export type BlockedAction = { tool: Line, command: Text, folder: HostPath, sha256: Sha256, };
+export type BranchRow = { name: Line, current: boolean, upstream?: Line, ahead?: Count, behind?: Count, merged?: boolean, subject?: Line, committed?: Wall, };
 export type BrowserAnswerDialog = { tab: TabId, accept: boolean, text?: Text, };
 export type BrowserAnswerPermission = { tab: TabId, allow: boolean, };
 export type BrowserAnswerPopup = { tab: TabId, open: boolean, };
 export type BrowserAnswerUpload = { tab: TabId, allow: boolean, };
 export type BrowserBack = { tab: TabId, };
 export type BrowserClick = { tab: TabId, at: Target, button?: MouseButton, double?: boolean, modifiers?: Array<Modifier>, };
-export type BrowserConsole = { tab: TabId, after?: number, limit?: number, };
+export type BrowserConsole = { tab: TabId, after?: Count, limit?: number, };
 export type BrowserDevtools = { tab: TabId, at?: Point, close?: boolean, };
 export type BrowserDownload = { download: DownloadId, action: DownloadAction, };
 export type BrowserEdit = { tab: TabId, action: EditAction, };
@@ -939,7 +985,7 @@ export type BrowserForward = { tab: TabId, };
 export type BrowserHello = { key: Secret, };
 export type BrowserHover = { tab: TabId, at: Target, };
 export type BrowserNavigate = { tab: TabId, url: Line, };
-export type BrowserNetwork = { tab: TabId, after?: number, limit?: number, };
+export type BrowserNetwork = { tab: TabId, after?: Count, limit?: number, };
 export type BrowserOpen = { url: Line, session?: SessionId, };
 export type BrowserOpenOutside = { tab: TabId, };
 /**
@@ -947,19 +993,19 @@ export type BrowserOpenOutside = { tab: TabId, };
  */
 export type BrowserPress = { tab: TabId, keys: Line, selector?: Line, };
 export type BrowserRead = { tab: TabId, mode?: ReadMode, selector?: Line, max_chars?: number, };
-export type BrowserReadReply = { mode: ReadMode, url: string, title: string, text: string, chars: number, truncated: boolean, frames: number, };
+export type BrowserReadReply = { mode: ReadMode, url: string, title: string, text: string, chars: Count, truncated: boolean, frames: number, };
 export type BrowserReload = { tab: TabId, };
-export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, this_one?: boolean, };
+export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, connected?: boolean, this_one?: boolean, };
 export type BrowserScreenshot = { tab: TabId, rect?: Rect, };
 export type BrowserScroll = { tab: TabId, at?: Target, dx?: number, dy?: number, };
-export type BrowserSelect = { tab: TabId, selector: Line, option: Line, };
+export type BrowserSelect = { tab: TabId, selector: Line, option: PageOption, };
 export type BrowserStop = { tab: TabId, };
 /**
  * Ends everything agents do in the tab.
  */
 export type BrowserStopAgent = { tab: TabId, };
-export type BrowserTab = { url: string, loading: boolean, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: Line, blocked_popup?: string, };
-export type BrowserTabRow = { tab: TabId, session: SessionId, title: string, url: string, loading: boolean, on_screen: boolean, comments: number, };
+export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, blocked_popup?: string, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+export type BrowserTabRow = { tab: TabId, session: SessionId, title: string, url: string, loading: boolean, page: PageState, on_screen: boolean, comments: number, recording: boolean, };
 export type BrowserTabs = { session?: SessionId, };
 export type BrowserTabsReply = { tabs: Array<BrowserTabRow>, };
 /**
@@ -969,12 +1015,13 @@ export type BrowserTakeOver = { tab: TabId, on: boolean, };
 export type BrowserType = { tab: TabId, text: Text, selector?: Line, clear?: boolean, submit?: boolean, };
 export type BrowserUpload = { tab: TabId, selector: Line, paths: Array<FileArg>, };
 export type BrowserWait = { tab: TabId, until: PageEvent, timeout_ms?: number, };
+export type BrowserWaitReply = { waited_ms: Count, };
 export type BrowserZoom = { tab: TabId, step: ZoomStep, };
-export type BundleFile = { path: string, sha256: Sha256, text: string, };
+export type BundleFile = { path: string, code: Streamed, };
 /**
  * Something only this client can do. It answers once, with `answer`, however late.
  */
-export type Call = { call: number, what: CallWhat, };
+export type Call = { call: Count, what: CallWhat, };
 export type CallWhat = { "do": "tab" } & TabCall | { "do": "copy_text" } & CopyText | { "do": "copy_secret" } & CopySecret | { "do": "copy_selection" } & CopySelection | { "do": "open_outside" } & OpenOutside | { "do": "reveal" } & RevealPath | { "do": "go_to" } & GoTo | { "do": "notify" } & Notify | { "do": "look_again" } & LookAgain | { "do": "show_setup" } & ShowSetup | { "do": "show_job_form" } & ShowJobForm | { "do": "close_window" } & CloseWindow | { "do": "prompt" } & GivePrompt | { "do": "set_title" } & SetTitle | { "do": "reload" } & ReloadSettings | { "do": "interrupt" } & InterruptTurn | { "do": "panel" } & UsePanel;
 /**
  * Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
@@ -986,39 +1033,55 @@ export type Caller = { "kind": "user_here", } | { "kind": "user_in_browser", dev
  */
 export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
 export type CapabilitySetting = { role: AgentRole, capability: Capability, };
+/**
+ * A value of `memory.sql`.
+ */
+export type Cell = number | string | null;
 export type ChangeId = `chg_${number}` | `chg_${number}@${string}`;
 export type ChangeReply = { change: ChangeId, };
-export type ChangeRow = { path: string, scope: ChangeScope, state: GitState, staged: Staged, binary: boolean, credential: boolean, added?: number, removed?: number, from?: string, };
+export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
 export type ChangeScope = "uncommitted" | "committed";
 /**
  * Those that something changed for since they started.
  */
 export type ChangedAgents = { harness?: HarnessId, updates_only?: boolean, };
-export type ChangedFile = { path: string, scope: ChangeScope, staged: boolean, };
+/**
+ * A change goes by its path and what it is: one deleted in the index and there again is two.
+ */
+export type ChangedFile = { path: string, state: GitState, };
+/**
+ * Without `now` the file is gone.
+ */
+export type ChangedOutside = { path: Line, kind: LedgerKind, expected: Sha256, now?: Sha256, };
 export type ChangesCommit = { tab: TabId, message: Text, };
 export type ChangesDiffFile = { tab: TabId, with: CompareWith, };
 /**
  * `trash`: agreed for a file git doesn't have.
  */
-export type ChangesDiscard = { tab: TabId, path: string, trash?: boolean, };
+export type ChangesDiscard = { tab: TabId, file: ChangedFile, trash?: boolean, };
 export type ChangesList = { tab?: TabId, path?: FileArg, };
-export type ChangesListReply = { root: HostPath, loading: boolean, files: Array<ChangeRow>, branch?: Line, default_branch?: Line, ahead?: number, };
+export type ChangesListReply = { root: HostPath, loading: boolean, files: Array<ChangeRow>, truncated: boolean, branch?: Line, default_branch?: Line, ahead?: Count, problem?: Line, };
 export type ChangesOpen = { session?: SessionId, path?: FileArg, };
-export type ChangesSelect = { tab: TabId, file: ChangedFile, };
-export type ChangesStage = { tab: TabId, path: string, };
+export type ChangesSelect = { tab: TabId, change: SelectedChange, };
+export type ChangesStage = { tab: TabId, file: ChangedFile, };
 /**
  * By its `@@` line, so a file that changed meanwhile is refused.
  */
-export type ChangesStageHunk = { tab: TabId, path: string, hunk: Line, unstage?: boolean, };
+export type ChangesStageHunk = { tab: TabId, file: ChangedFile, hunk: Line, unstage?: boolean, };
 export type ChangesTab = { root: FileArg, };
-export type ChangesUnstage = { tab: TabId, path: string, };
+export type ChangesUnstage = { tab: TabId, file: ChangedFile, };
 export type ChatItem = { at: Wall, said: ChatSaid, };
 export type ChatPlan = { todos: Array<Todo>, };
 export type ChatSaid = { "kind": "user" } & ChatText | { "kind": "agent" } & ChatText | { "kind": "thinking" } & ChatText | { "kind": "tool" } & ChatTool | { "kind": "plan" } & ChatPlan | { "kind": "note" } & ChatText;
 export type ChatText = { text: string, unfinished?: boolean, };
 export type ChatTool = { name: Line, title: Line, running: boolean, failed?: boolean, input?: string, output?: string, };
+export type CheckResult = { command: Line, state: CheckState, output: Text, truncated: boolean, };
+/**
+ * `head`: the commit it ran on.
+ */
+export type CheckRun = { state: CheckState, at: Wall, results: Array<CheckResult>, head?: Line, summary?: Line, };
 export type CheckState = "not_run" | "running" | "passed" | "failed";
-export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: number, behind?: number, };
+export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: Count, behind?: Count, };
 /**
  * What a project chose and doesn't have.
  */
@@ -1041,20 +1104,25 @@ export type CloseWindow = { why: Line, };
 /**
  * A command with its arguments.
  */
-export type Command = { "type": "state.get" } & StateGet | { "type": "help" } & Help | { "type": "project.add" } & ProjectAdd | { "type": "project.select" } & ProjectSelect | { "type": "project.rename" } & ProjectRename | { "type": "project.forget_missing" } & ProjectForgetMissing | { "type": "project.rescan" } & ProjectRescan | { "type": "workspace.open" } & WorkspaceOpen | { "type": "workspace.forget" } & WorkspaceForget | { "type": "folder.set" } & FolderSet | { "type": "worktree.list" } & WorktreeList | { "type": "worktree.remove" } & WorktreeRemove | { "type": "worktree.session" } & WorktreeSession | { "type": "session.open" } & SessionOpen | { "type": "session.focus" } & SessionFocus | { "type": "session.show_none" } & SessionShowNone | { "type": "session.next_needing_you" } & SessionNextNeedingYou | { "type": "session.close" } & SessionClose | { "type": "session.hide" } & SessionHide | { "type": "session.pin" } & SessionPin | { "type": "session.mark_unread" } & SessionMarkUnread | { "type": "session.mark_all_read" } & SessionMarkAllRead | { "type": "session.info" } & SessionInfo | { "type": "session.search" } & SessionSearch | { "type": "shell.open" } & ShellOpen | { "type": "tab.close" } & TabClose | { "type": "tab.focus" } & TabFocus | { "type": "tab.keep" } & TabKeep | { "type": "tab.move" } & TabMove | { "type": "pane.split" } & PaneSplit | { "type": "pane.close" } & PaneClose | { "type": "pane.focus" } & PaneFocus | { "type": "pane.resize" } & PaneResize | { "type": "pane.equalize" } & PaneEqualize | { "type": "pane.zoom" } & PaneZoom | { "type": "terminal.copy_selection" } & TerminalCopySelection | { "type": "terminal.open_link" } & TerminalOpenLink | { "type": "terminal.send_text" } & TerminalSendText | { "type": "view.focus" } & ViewFocus | { "type": "view.layout" } & ViewLayout | { "type": "view.panel" } & ViewPanel | { "type": "view.panel_collapse" } & ViewPanelCollapse | { "type": "view.sidebar" } & ViewSidebar | { "type": "view.fold" } & ViewFold | { "type": "view.expand_row" } & ViewExpandRow | { "type": "view.sort" } & ViewSort | { "type": "view.filter" } & ViewFilter | { "type": "view.left_tab" } & ViewLeftTab | { "type": "view.page" } & ViewPage | { "type": "view.page_detail" } & ViewPageDetail | { "type": "home.show" } & HomeShow | { "type": "home.start" } & HomeStart | { "type": "home.pick_model" } & HomePickModel | { "type": "home.set_model" } & HomeSetModel | { "type": "home.set_name" } & HomeSetName | { "type": "home.overview" } & HomeOverview | { "type": "notice.list" } & NoticeList | { "type": "notice.mark_read" } & NoticeMarkRead | { "type": "notice.clear" } & NoticeClear | { "type": "notice.post" } & NoticePost | { "type": "confirm.accept" } & ConfirmAccept | { "type": "confirm.cancel" } & ConfirmCancel | { "type": "ask.answer" } & AskAnswer | { "type": "request.cancel" } & RequestCancel | { "type": "request.outcome" } & RequestOutcome | { "type": "setting.set" } & SettingSet | { "type": "policy.set" } & PolicySet | { "type": "setup.open" } & SetupOpen | { "type": "setup.refresh_shell_env" } & SetupRefreshShellEnv | { "type": "app.quit" } & AppQuit | { "type": "token.copy_control" } & TokenCopyControl | { "type": "update.check" } & UpdateCheck | { "type": "update.skip" } & UpdateSkip | { "type": "update.later" } & UpdateLater | { "type": "update.download" } & UpdateDownload | { "type": "update.install" } & UpdateInstall | { "type": "update.set_check" } & UpdateSetCheck | { "type": "holder.replace" } & HolderReplace | { "type": "holder.recover" } & HolderRecover | { "type": "holder.restart" } & HolderRestart | { "type": "usage.refresh" } & UsageRefresh | { "type": "usage.set" } & UsageSet | { "type": "web.set_access" } & WebSetAccess | { "type": "web.set_listen" } & WebSetListen | { "type": "web.pair" } & WebPair | { "type": "web.devices" } & WebDevices | { "type": "web.revoke" } & WebRevoke | { "type": "machine.set_enabled" } & MachineSetEnabled | { "type": "machine.set_reachable" } & MachineSetReachable | { "type": "machine.pair" } & MachinePair | { "type": "machine.update" } & MachineUpdate | { "type": "machine.repair" } & MachineRepair | { "type": "machine.remove" } & MachineRemove | { "type": "machine.rename" } & MachineRename | { "type": "machine.connect" } & MachineConnect | { "type": "machine.open_page" } & MachineOpenPage | { "type": "agent.start" } & AgentStart | { "type": "agent.resume" } & AgentResume | { "type": "agent.stop" } & AgentStop | { "type": "agent.restart" } & AgentRestart | { "type": "agent.reload" } & AgentReload | { "type": "agent.reload_later" } & AgentReloadLater | { "type": "agent.rename" } & AgentRename | { "type": "agent.move" } & AgentMove | { "type": "agent.dismiss_banner" } & AgentDismissBanner | { "type": "agent.send" } & AgentSend | { "type": "agent.reply" } & AgentReply | { "type": "agent.status" } & AgentStatus | { "type": "agent.list" } & AgentList | { "type": "agent.inbox" } & AgentInbox | { "type": "agent.mail_approve" } & AgentMailApprove | { "type": "agent.mail_cancel" } & AgentMailCancel | { "type": "agent.mail_drop" } & AgentMailDrop | { "type": "agent.mute" } & AgentMute | { "type": "agent.held" } & AgentHeld | { "type": "wait" } & Wait | { "type": "ask_user" } & AskUser | { "type": "agent.account.add" } & AgentAccountAdd | { "type": "agent.account.remove" } & AgentAccountRemove | { "type": "agent.account.rename" } & AgentAccountRename | { "type": "agent.account.set_default" } & AgentAccountSetDefault | { "type": "agent.install" } & AgentInstall | { "type": "agent.configure" } & AgentConfigure | { "type": "agent.configure_reset" } & AgentConfigureReset | { "type": "agent.extension" } & AgentExtension | { "type": "agent.capabilities" } & AgentCapabilities | { "type": "agent.rule_list" } & AgentRuleList | { "type": "agent.rule_set" } & AgentRuleSet | { "type": "agent.rule_approve" } & AgentRuleApprove | { "type": "agent.rule_remove" } & AgentRuleRemove | { "type": "agent.report" } & AgentReport | { "type": "panel.set" } & PanelSet | { "type": "panel.remove" } & PanelRemove | { "type": "panel.action" } & PanelAction | { "type": "action_item.set" } & ActionItemSet | { "type": "action_item.answer" } & ActionItemAnswer | { "type": "comment.add" } & CommentAdd | { "type": "comment.edit" } & CommentEdit | { "type": "comment.delete" } & CommentDelete | { "type": "comment.resolve" } & CommentResolve | { "type": "comment.clear" } & CommentClear | { "type": "comment.send" } & CommentSend | { "type": "comment.keep" } & CommentKeep | { "type": "comment.list" } & CommentList | { "type": "comment.take" } & CommentTake | { "type": "file.list" } & FileList | { "type": "file.find" } & FileFind | { "type": "file.search" } & FileSearch | { "type": "file.create" } & FileCreate | { "type": "file.create_folder" } & FileCreateFolder | { "type": "file.move" } & FileMove | { "type": "file.copy" } & FileCopy | { "type": "file.trash" } & FileTrash | { "type": "file.restore" } & FileRestore | { "type": "file.reveal" } & FileReveal | { "type": "file.copy_path" } & FileCopyPath | { "type": "file.open" } & FileOpen | { "type": "file.show" } & FileShow | { "type": "files.expand" } & FilesExpand | { "type": "files.collapse_all" } & FilesCollapseAll | { "type": "files.reveal" } & FilesReveal | { "type": "files.set_root" } & FilesSetRoot | { "type": "files.filter" } & FilesFilter | { "type": "files.hide_ignored" } & FilesHideIgnored | { "type": "doc.open" } & DocOpen | { "type": "doc.edit" } & DocEdit | { "type": "doc.save" } & DocSave | { "type": "doc.reload" } & DocReload | { "type": "doc.keep" } & DocKeep | { "type": "doc.compare" } & DocCompare | { "type": "doc.undo" } & DocUndo | { "type": "doc.redo" } & DocRedo | { "type": "doc.close" } & DocClose | { "type": "doc.recover" } & DocRecover | { "type": "doc.image" } & DocImage | { "type": "doc.state" } & DocState | { "type": "doc.goto" } & DocGoto | { "type": "doc.wrap" } & DocWrap | { "type": "doc.open_markdown" } & DocOpenMarkdown | { "type": "doc.view_source" } & DocViewSource | { "type": "doc.scroll" } & DocScroll | { "type": "doc.follow_link" } & DocFollowLink | { "type": "changes.open" } & ChangesOpen | { "type": "changes.list" } & ChangesList | { "type": "changes.select" } & ChangesSelect | { "type": "changes.stage" } & ChangesStage | { "type": "changes.unstage" } & ChangesUnstage | { "type": "changes.stage_hunk" } & ChangesStageHunk | { "type": "changes.discard" } & ChangesDiscard | { "type": "changes.commit" } & ChangesCommit | { "type": "changes.diff_file" } & ChangesDiffFile | { "type": "dock.create" } & DockCreate | { "type": "dock.list" } & DockList | { "type": "dock.add_resource" } & DockAddResource | { "type": "dock.remove_resource" } & DockRemoveResource | { "type": "dock.recipe_save" } & DockRecipeSave | { "type": "dock.recipe_delete" } & DockRecipeDelete | { "type": "browser.open" } & BrowserOpen | { "type": "browser.navigate" } & BrowserNavigate | { "type": "browser.back" } & BrowserBack | { "type": "browser.forward" } & BrowserForward | { "type": "browser.reload" } & BrowserReload | { "type": "browser.stop" } & BrowserStop | { "type": "browser.tabs" } & BrowserTabs | { "type": "browser.read" } & BrowserRead | { "type": "browser.screenshot" } & BrowserScreenshot | { "type": "browser.wait" } & BrowserWait | { "type": "browser.console" } & BrowserConsole | { "type": "browser.network" } & BrowserNetwork | { "type": "browser.click" } & BrowserClick | { "type": "browser.hover" } & BrowserHover | { "type": "browser.type" } & BrowserType | { "type": "browser.press" } & BrowserPress | { "type": "browser.scroll" } & BrowserScroll | { "type": "browser.select" } & BrowserSelect | { "type": "browser.upload" } & BrowserUpload | { "type": "browser.zoom" } & BrowserZoom | { "type": "browser.find" } & BrowserFind | { "type": "browser.find_close" } & BrowserFindClose | { "type": "browser.edit" } & BrowserEdit | { "type": "browser.devtools" } & BrowserDevtools | { "type": "browser.open_outside" } & BrowserOpenOutside | { "type": "browser.download" } & BrowserDownload | { "type": "browser.answer_dialog" } & BrowserAnswerDialog | { "type": "browser.answer_permission" } & BrowserAnswerPermission | { "type": "browser.answer_popup" } & BrowserAnswerPopup | { "type": "browser.answer_upload" } & BrowserAnswerUpload | { "type": "browser.stop_agent" } & BrowserStopAgent | { "type": "browser.take_over" } & BrowserTakeOver | { "type": "app.open" } & AppOpen | { "type": "app.list" } & AppList | { "type": "app.restart" } & AppRestart | { "type": "app.input" } & AppInput | { "type": "app.events" } & AppEvents | { "type": "app.call" } & AppCall | { "type": "app.screenshot" } & AppScreenshot | { "type": "app.inspect" } & AppInspect | { "type": "memory.search" } & MemorySearch | { "type": "memory.open" } & MemoryOpen | { "type": "memory.note" } & MemoryNote | { "type": "memory.forget" } & MemoryForget | { "type": "memory.pin" } & MemoryPin | { "type": "memory.lock" } & MemoryLock | { "type": "memory.move" } & MemoryMove | { "type": "memory.sql" } & MemorySql | { "type": "memory.rebuild" } & MemoryRebuild | { "type": "memory.set_enabled" } & MemorySetEnabled | { "type": "memory.set_retention" } & MemorySetRetention | { "type": "memory.link_projects" } & MemoryLinkProjects | { "type": "skill.list" } & SkillList | { "type": "skill.write" } & SkillWrite | { "type": "skill.lint" } & SkillLint | { "type": "skill.graduate" } & SkillGraduate | { "type": "skill.scope" } & SkillScope | { "type": "skill.trust" } & SkillTrust | { "type": "skill.verify" } & SkillVerify | { "type": "skill.remove" } & SkillRemove | { "type": "skill.purge" } & SkillPurge | { "type": "skill.record_use" } & SkillRecordUse | { "type": "skill.adopt" } & SkillAdopt | { "type": "subagent.list" } & SubagentList | { "type": "subagent.set" } & SubagentSet | { "type": "subagent.create" } & SubagentCreate | { "type": "subagent.clone" } & SubagentClone | { "type": "subagent.delete" } & SubagentDelete | { "type": "subagent.archive" } & SubagentArchive | { "type": "subagent.purge" } & SubagentPurge | { "type": "subagent.adopt" } & SubagentAdopt | { "type": "library.instructions" } & LibraryInstructions | { "type": "library.instructions_set" } & LibraryInstructionsSet | { "type": "library.instructions_adopt" } & LibraryInstructionsAdopt | { "type": "library.instruction_plan" } & LibraryInstructionPlan | { "type": "library.tools" } & LibraryTools | { "type": "library.tool_activate" } & LibraryToolActivate | { "type": "library.tool_policy" } & LibraryToolPolicy | { "type": "library.prompt_create" } & LibraryPromptCreate | { "type": "library.template_save" } & LibraryTemplateSave | { "type": "library.template_apply" } & LibraryTemplateApply | { "type": "library.template_sync" } & LibraryTemplateSync | { "type": "library.template_unlink" } & LibraryTemplateUnlink | { "type": "library.adoptions" } & LibraryAdoptions | { "type": "library.adoption_restore" } & LibraryAdoptionRestore | { "type": "library.adoption_purge" } & LibraryAdoptionPurge | { "type": "ledger.list" } & LedgerList | { "type": "ledger.check" } & LedgerCheck | { "type": "ledger.record" } & LedgerRecord | { "type": "ledger.undo" } & LedgerUndo | { "type": "proposal.list" } & ProposalList | { "type": "proposal.approve" } & ProposalApprove | { "type": "proposal.dismiss" } & ProposalDismiss | { "type": "proposal.rejected" } & ProposalRejected | { "type": "proposal.restore" } & ProposalRestore | { "type": "grant.create" } & GrantCreate | { "type": "grant.list" } & GrantList | { "type": "grant.pause" } & GrantPause | { "type": "grant.resume" } & GrantResume | { "type": "grant.revoke" } & GrantRevoke | { "type": "grant.narrow" } & GrantNarrow | { "type": "grant.undo_group" } & GrantUndoGroup | { "type": "job.list" } & JobList | { "type": "job.runs" } & JobRuns | { "type": "job.report" } & JobReport | { "type": "job.follow_up" } & JobFollowUp | { "type": "job.run" } & JobRun | { "type": "job.stop" } & JobStop | { "type": "job.pause" } & JobPause | { "type": "job.resume" } & JobResume | { "type": "job.edit" } & JobEdit | { "type": "job.save" } & JobSave | { "type": "job.create" } & JobCreate | { "type": "job.mark_read" } & JobMarkRead | { "type": "job.enable" } & JobEnable | { "type": "job.delete" } & JobDelete | { "type": "job.set_owner" } & JobSetOwner | { "type": "job.open" } & JobOpen | { "type": "job.set_pi_path" } & JobSetPiPath | { "type": "job.set_limits" } & JobSetLimits | { "type": "service.list" } & ServiceList | { "type": "service.logs" } & ServiceLogs | { "type": "service.start" } & ServiceStart | { "type": "service.stop" } & ServiceStop | { "type": "service.restart" } & ServiceRestart | { "type": "service.save" } & ServiceSave | { "type": "service.delete" } & ServiceDelete | { "type": "plugin.list" } & PluginList | { "type": "plugin.check" } & PluginCheck | { "type": "plugin.reload" } & PluginReload | { "type": "plugin.propose" } & PluginPropose | { "type": "plugin.approve" } & PluginApprove | { "type": "plugin.disable" } & PluginDisable | { "type": "plugin.revert" } & PluginRevert | { "type": "plugin.open" } & PluginOpen | { "type": "plugin.set_enabled" } & PluginSetEnabled | { "type": "plugin.pause_all" } & PluginPauseAll | { "type": "plugin.allow_hide_rows" } & PluginAllowHideRows | { "type": "plugin.action" } & PluginCall | { "type": "plugin.register_action" } & PluginRegisterAction | { "type": "plugin.report_error" } & PluginReportError | { "type": "plugin.prompt" } & PluginPrompt | { "type": "plugin.prompt_reply" } & PluginPromptReply | { "type": "plugin.exec" } & PluginExec | { "type": "plugin.exec_status" } & PluginExecStatus | { "type": "plugin.exec_cancel" } & PluginExecCancel | { "type": "plugin.bar_set" } & PluginBarSet | { "type": "plugin.bar_remove" } & PluginBarRemove | { "type": "plugin.style_set" } & PluginStyleSet | { "type": "plugin.style_clear" } & PluginStyleClear | { "type": "plugin.store" } & PluginStore;
+export type Command = { "type": "state.get" } & StateGet | { "type": "help" } & Help | { "type": "project.add" } & ProjectAdd | { "type": "project.select" } & ProjectSelect | { "type": "project.rename" } & ProjectRename | { "type": "project.forget_missing" } & ProjectForgetMissing | { "type": "project.rescan" } & ProjectRescan | { "type": "workspace.open" } & WorkspaceOpen | { "type": "workspace.forget" } & WorkspaceForget | { "type": "folder.set" } & FolderSet | { "type": "worktree.list" } & WorktreeList | { "type": "worktree.remove" } & WorktreeRemove | { "type": "worktree.session" } & WorktreeSession | { "type": "session.open" } & SessionOpen | { "type": "session.focus" } & SessionFocus | { "type": "session.show_none" } & SessionShowNone | { "type": "session.next_needing_you" } & SessionNextNeedingYou | { "type": "session.close" } & SessionClose | { "type": "session.hide" } & SessionHide | { "type": "session.pin" } & SessionPin | { "type": "session.mark_unread" } & SessionMarkUnread | { "type": "session.mark_all_read" } & SessionMarkAllRead | { "type": "session.info" } & SessionInfo | { "type": "session.search" } & SessionSearch | { "type": "shell.open" } & ShellOpen | { "type": "tab.close" } & TabClose | { "type": "tab.focus" } & TabFocus | { "type": "tab.keep" } & TabKeep | { "type": "tab.move" } & TabMove | { "type": "pane.split" } & PaneSplit | { "type": "pane.close" } & PaneClose | { "type": "pane.focus" } & PaneFocus | { "type": "pane.resize" } & PaneResize | { "type": "pane.equalize" } & PaneEqualize | { "type": "pane.zoom" } & PaneZoom | { "type": "terminal.copy_selection" } & TerminalCopySelection | { "type": "terminal.open_link" } & TerminalOpenLink | { "type": "terminal.send_text" } & TerminalSendText | { "type": "view.focus" } & ViewFocus | { "type": "view.layout" } & ViewLayout | { "type": "view.panel" } & ViewPanel | { "type": "view.panel_collapse" } & ViewPanelCollapse | { "type": "view.sidebar" } & ViewSidebar | { "type": "view.fold" } & ViewFold | { "type": "view.expand_row" } & ViewExpandRow | { "type": "view.sort" } & ViewSort | { "type": "view.filter" } & ViewFilter | { "type": "view.left_tab" } & ViewLeftTab | { "type": "view.page" } & ViewPage | { "type": "view.page_detail" } & ViewPageDetail | { "type": "home.show" } & HomeShow | { "type": "home.start" } & HomeStart | { "type": "home.pick_model" } & HomePickModel | { "type": "home.set_model" } & HomeSetModel | { "type": "home.set_name" } & HomeSetName | { "type": "home.overview" } & HomeOverview | { "type": "notice.list" } & NoticeList | { "type": "notice.mark_read" } & NoticeMarkRead | { "type": "notice.clear" } & NoticeClear | { "type": "notice.post" } & NoticePost | { "type": "confirm.accept" } & ConfirmAccept | { "type": "confirm.cancel" } & ConfirmCancel | { "type": "ask.answer" } & AskAnswer | { "type": "request.cancel" } & RequestCancel | { "type": "request.outcome" } & RequestOutcome | { "type": "setting.set" } & SettingSet | { "type": "policy.set" } & PolicySet | { "type": "setup.open" } & SetupOpen | { "type": "setup.refresh_shell_env" } & SetupRefreshShellEnv | { "type": "app.quit" } & AppQuit | { "type": "token.copy_control" } & TokenCopyControl | { "type": "update.check" } & UpdateCheck | { "type": "update.skip" } & UpdateSkip | { "type": "update.later" } & UpdateLater | { "type": "update.download" } & UpdateDownload | { "type": "update.install" } & UpdateInstall | { "type": "update.set_check" } & UpdateSetCheck | { "type": "holder.replace" } & HolderReplace | { "type": "holder.recover" } & HolderRecover | { "type": "holder.restart" } & HolderRestart | { "type": "usage.refresh" } & UsageRefresh | { "type": "usage.set" } & UsageSet | { "type": "web.set_access" } & WebSetAccess | { "type": "web.set_listen" } & WebSetListen | { "type": "web.pair" } & WebPair | { "type": "web.devices" } & WebDevices | { "type": "web.revoke" } & WebRevoke | { "type": "machine.set_enabled" } & MachineSetEnabled | { "type": "machine.set_reachable" } & MachineSetReachable | { "type": "machine.pair" } & MachinePair | { "type": "machine.update" } & MachineUpdate | { "type": "machine.repair" } & MachineRepair | { "type": "machine.remove" } & MachineRemove | { "type": "machine.rename" } & MachineRename | { "type": "machine.connect" } & MachineConnect | { "type": "machine.open_page" } & MachineOpenPage | { "type": "agent.start" } & AgentStart | { "type": "agent.resume" } & AgentResume | { "type": "agent.stop" } & AgentStop | { "type": "agent.restart" } & AgentRestart | { "type": "agent.reload" } & AgentReload | { "type": "agent.reload_later" } & AgentReloadLater | { "type": "agent.rename" } & AgentRename | { "type": "agent.move" } & AgentMove | { "type": "agent.receive" } & AgentReceive | { "type": "agent.dismiss_banner" } & AgentDismissBanner | { "type": "agent.send" } & AgentSend | { "type": "agent.reply" } & AgentReply | { "type": "agent.status" } & AgentStatus | { "type": "agent.list" } & AgentList | { "type": "agent.inbox" } & AgentInbox | { "type": "agent.mail_approve" } & AgentMailApprove | { "type": "agent.mail_cancel" } & AgentMailCancel | { "type": "agent.mail_drop" } & AgentMailDrop | { "type": "agent.mute" } & AgentMute | { "type": "agent.held" } & AgentHeld | { "type": "wait" } & Wait | { "type": "ask_user" } & AskUser | { "type": "agent.account.add" } & AgentAccountAdd | { "type": "agent.account.remove" } & AgentAccountRemove | { "type": "agent.account.rename" } & AgentAccountRename | { "type": "agent.account.set_default" } & AgentAccountSetDefault | { "type": "agent.install" } & AgentInstall | { "type": "agent.configure" } & AgentConfigure | { "type": "agent.configure_reset" } & AgentConfigureReset | { "type": "agent.extension" } & AgentExtension | { "type": "agent.capabilities" } & AgentCapabilities | { "type": "agent.rule_list" } & AgentRuleList | { "type": "agent.rule_set" } & AgentRuleSet | { "type": "agent.rule_approve" } & AgentRuleApprove | { "type": "agent.rule_remove" } & AgentRuleRemove | { "type": "agent.report" } & AgentReport | { "type": "panel.set" } & PanelSet | { "type": "panel.remove" } & PanelRemove | { "type": "panel.action" } & PanelAction | { "type": "action_item.set" } & ActionItemSet | { "type": "action_item.answer" } & ActionItemAnswer | { "type": "comment.add" } & CommentAdd | { "type": "comment.edit" } & CommentEdit | { "type": "comment.delete" } & CommentDelete | { "type": "comment.resolve" } & CommentResolve | { "type": "comment.clear" } & CommentClear | { "type": "comment.send" } & CommentSend | { "type": "comment.keep" } & CommentKeep | { "type": "comment.list" } & CommentList | { "type": "comment.take" } & CommentTake | { "type": "file.list" } & FileList | { "type": "file.find" } & FileFind | { "type": "file.search" } & FileSearch | { "type": "file.create" } & FileCreate | { "type": "file.create_folder" } & FileCreateFolder | { "type": "file.move" } & FileMove | { "type": "file.copy" } & FileCopy | { "type": "file.trash" } & FileTrash | { "type": "file.restore" } & FileRestore | { "type": "file.reveal" } & FileReveal | { "type": "file.copy_path" } & FileCopyPath | { "type": "file.open" } & FileOpen | { "type": "file.show" } & FileShow | { "type": "files.expand" } & FilesExpand | { "type": "files.collapse_all" } & FilesCollapseAll | { "type": "files.reveal" } & FilesReveal | { "type": "files.set_root" } & FilesSetRoot | { "type": "files.filter" } & FilesFilter | { "type": "files.hide_ignored" } & FilesHideIgnored | { "type": "doc.open" } & DocOpen | { "type": "doc.edit" } & DocEdit | { "type": "doc.save" } & DocSave | { "type": "doc.reload" } & DocReload | { "type": "doc.keep" } & DocKeep | { "type": "doc.compare" } & DocCompare | { "type": "doc.undo" } & DocUndo | { "type": "doc.redo" } & DocRedo | { "type": "doc.close" } & DocClose | { "type": "doc.recover" } & DocRecover | { "type": "doc.image" } & DocImage | { "type": "doc.state" } & DocState | { "type": "doc.goto" } & DocGoto | { "type": "doc.wrap" } & DocWrap | { "type": "doc.open_markdown" } & DocOpenMarkdown | { "type": "doc.view_source" } & DocViewSource | { "type": "doc.scroll" } & DocScroll | { "type": "doc.follow_link" } & DocFollowLink | { "type": "changes.open" } & ChangesOpen | { "type": "changes.list" } & ChangesList | { "type": "changes.select" } & ChangesSelect | { "type": "changes.stage" } & ChangesStage | { "type": "changes.unstage" } & ChangesUnstage | { "type": "changes.stage_hunk" } & ChangesStageHunk | { "type": "changes.discard" } & ChangesDiscard | { "type": "changes.commit" } & ChangesCommit | { "type": "changes.diff_file" } & ChangesDiffFile | { "type": "dock.create" } & DockCreate | { "type": "dock.list" } & DockList | { "type": "dock.add_resource" } & DockAddResource | { "type": "dock.remove_resource" } & DockRemoveResource | { "type": "dock.recipe_save" } & DockRecipeSave | { "type": "dock.recipe_delete" } & DockRecipeDelete | { "type": "browser.open" } & BrowserOpen | { "type": "browser.navigate" } & BrowserNavigate | { "type": "browser.back" } & BrowserBack | { "type": "browser.forward" } & BrowserForward | { "type": "browser.reload" } & BrowserReload | { "type": "browser.stop" } & BrowserStop | { "type": "browser.tabs" } & BrowserTabs | { "type": "browser.read" } & BrowserRead | { "type": "browser.screenshot" } & BrowserScreenshot | { "type": "browser.wait" } & BrowserWait | { "type": "browser.console" } & BrowserConsole | { "type": "browser.network" } & BrowserNetwork | { "type": "browser.click" } & BrowserClick | { "type": "browser.hover" } & BrowserHover | { "type": "browser.type" } & BrowserType | { "type": "browser.press" } & BrowserPress | { "type": "browser.scroll" } & BrowserScroll | { "type": "browser.select" } & BrowserSelect | { "type": "browser.upload" } & BrowserUpload | { "type": "browser.zoom" } & BrowserZoom | { "type": "browser.find" } & BrowserFind | { "type": "browser.find_close" } & BrowserFindClose | { "type": "browser.edit" } & BrowserEdit | { "type": "browser.devtools" } & BrowserDevtools | { "type": "browser.open_outside" } & BrowserOpenOutside | { "type": "browser.download" } & BrowserDownload | { "type": "browser.answer_dialog" } & BrowserAnswerDialog | { "type": "browser.answer_permission" } & BrowserAnswerPermission | { "type": "browser.answer_popup" } & BrowserAnswerPopup | { "type": "browser.answer_upload" } & BrowserAnswerUpload | { "type": "browser.stop_agent" } & BrowserStopAgent | { "type": "browser.take_over" } & BrowserTakeOver | { "type": "app.open" } & AppOpen | { "type": "app.list" } & AppList | { "type": "app.restart" } & AppRestart | { "type": "app.input" } & AppInput | { "type": "app.events" } & AppEvents | { "type": "app.call" } & AppCall | { "type": "app.screenshot" } & AppScreenshot | { "type": "app.inspect" } & AppInspect | { "type": "memory.search" } & MemorySearch | { "type": "memory.open" } & MemoryOpen | { "type": "memory.note" } & MemoryNote | { "type": "memory.forget" } & MemoryForget | { "type": "memory.pin" } & MemoryPin | { "type": "memory.lock" } & MemoryLock | { "type": "memory.move" } & MemoryMove | { "type": "memory.sql" } & MemorySql | { "type": "memory.rebuild" } & MemoryRebuild | { "type": "memory.set_enabled" } & MemorySetEnabled | { "type": "memory.set_retention" } & MemorySetRetention | { "type": "memory.link_projects" } & MemoryLinkProjects | { "type": "skill.list" } & SkillList | { "type": "skill.write" } & SkillWrite | { "type": "skill.lint" } & SkillLint | { "type": "skill.graduate" } & SkillGraduate | { "type": "skill.scope" } & SkillScope | { "type": "skill.trust" } & SkillTrust | { "type": "skill.verify" } & SkillVerify | { "type": "skill.remove" } & SkillRemove | { "type": "skill.purge" } & SkillPurge | { "type": "skill.record_use" } & SkillRecordUse | { "type": "skill.adopt" } & SkillAdopt | { "type": "subagent.list" } & SubagentList | { "type": "subagent.set" } & SubagentSet | { "type": "subagent.create" } & SubagentCreate | { "type": "subagent.clone" } & SubagentClone | { "type": "subagent.delete" } & SubagentDelete | { "type": "subagent.archive" } & SubagentArchive | { "type": "subagent.purge" } & SubagentPurge | { "type": "subagent.adopt" } & SubagentAdopt | { "type": "library.instructions" } & LibraryInstructions | { "type": "library.instructions_set" } & LibraryInstructionsSet | { "type": "library.instructions_adopt" } & LibraryInstructionsAdopt | { "type": "library.instruction_plan" } & LibraryInstructionPlan | { "type": "library.tools" } & LibraryTools | { "type": "library.tool_activate" } & LibraryToolActivate | { "type": "library.tool_policy" } & LibraryToolPolicy | { "type": "library.prompt_create" } & LibraryPromptCreate | { "type": "library.template_save" } & LibraryTemplateSave | { "type": "library.template_apply" } & LibraryTemplateApply | { "type": "library.template_sync" } & LibraryTemplateSync | { "type": "library.template_unlink" } & LibraryTemplateUnlink | { "type": "library.adoptions" } & LibraryAdoptions | { "type": "library.adoption_restore" } & LibraryAdoptionRestore | { "type": "library.adoption_purge" } & LibraryAdoptionPurge | { "type": "ledger.list" } & LedgerList | { "type": "ledger.check" } & LedgerCheck | { "type": "ledger.record" } & LedgerRecord | { "type": "ledger.undo" } & LedgerUndo | { "type": "proposal.list" } & ProposalList | { "type": "proposal.approve" } & ProposalApprove | { "type": "proposal.dismiss" } & ProposalDismiss | { "type": "proposal.rejected" } & ProposalRejected | { "type": "proposal.restore" } & ProposalRestore | { "type": "grant.create" } & GrantCreate | { "type": "grant.list" } & GrantList | { "type": "grant.pause" } & GrantPause | { "type": "grant.resume" } & GrantResume | { "type": "grant.revoke" } & GrantRevoke | { "type": "grant.narrow" } & GrantNarrow | { "type": "grant.undo_group" } & GrantUndoGroup | { "type": "job.list" } & JobList | { "type": "job.runs" } & JobRuns | { "type": "job.report" } & JobReport | { "type": "job.follow_up" } & JobFollowUp | { "type": "job.run" } & JobRun | { "type": "job.stop" } & JobStop | { "type": "job.pause" } & JobPause | { "type": "job.resume" } & JobResume | { "type": "job.edit" } & JobEdit | { "type": "job.save" } & JobSave | { "type": "job.create" } & JobCreate | { "type": "job.mark_read" } & JobMarkRead | { "type": "job.enable" } & JobEnable | { "type": "job.delete" } & JobDelete | { "type": "job.set_owner" } & JobSetOwner | { "type": "job.open" } & JobOpen | { "type": "job.set_pi_path" } & JobSetPiPath | { "type": "job.set_limits" } & JobSetLimits | { "type": "service.list" } & ServiceList | { "type": "service.logs" } & ServiceLogs | { "type": "service.start" } & ServiceStart | { "type": "service.stop" } & ServiceStop | { "type": "service.restart" } & ServiceRestart | { "type": "service.save" } & ServiceSave | { "type": "service.delete" } & ServiceDelete | { "type": "plugin.list" } & PluginList | { "type": "plugin.check" } & PluginCheck | { "type": "plugin.reload" } & PluginReload | { "type": "plugin.propose" } & PluginPropose | { "type": "plugin.approve" } & PluginApprove | { "type": "plugin.disable" } & PluginDisable | { "type": "plugin.revert" } & PluginRevert | { "type": "plugin.open" } & PluginOpen | { "type": "plugin.set_enabled" } & PluginSetEnabled | { "type": "plugin.pause_all" } & PluginPauseAll | { "type": "plugin.allow_hide_rows" } & PluginAllowHideRows | { "type": "plugin.action" } & PluginCall | { "type": "plugin.register_action" } & PluginRegisterAction | { "type": "plugin.report_error" } & PluginReportError | { "type": "plugin.prompt" } & PluginPrompt | { "type": "plugin.prompt_reply" } & PluginPromptReply | { "type": "plugin.exec" } & PluginExec | { "type": "plugin.exec_status" } & PluginExecStatus | { "type": "plugin.exec_cancel" } & PluginExecCancel | { "type": "plugin.bar_set" } & PluginBarSet | { "type": "plugin.bar_remove" } & PluginBarRemove | { "type": "plugin.style_set" } & PluginStyleSet | { "type": "plugin.style_clear" } & PluginStyleClear | { "type": "plugin.store" } & PluginStore;
 /**
- * `arguments` without texts and secrets. A private reply isn't in it either.
+ * `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
+ * whose ids they are. A private reply isn't in it either.
  */
-export type CommandEvent = { command: CommandName, by: Caller, ok: boolean, arguments?: JsonValue, code?: ErrorCode, };
+export type CommandEvent = { command: (CommandName | (string & {})), by: Caller, ok: boolean, arguments?: Json, code?: ErrorCode, };
 /**
  * The name of every command.
  */
-export type CommandName = "state.get" | "help" | "project.add" | "project.select" | "project.rename" | "project.forget_missing" | "project.rescan" | "workspace.open" | "workspace.forget" | "folder.set" | "worktree.list" | "worktree.remove" | "worktree.session" | "session.open" | "session.focus" | "session.show_none" | "session.next_needing_you" | "session.close" | "session.hide" | "session.pin" | "session.mark_unread" | "session.mark_all_read" | "session.info" | "session.search" | "shell.open" | "tab.close" | "tab.focus" | "tab.keep" | "tab.move" | "pane.split" | "pane.close" | "pane.focus" | "pane.resize" | "pane.equalize" | "pane.zoom" | "terminal.copy_selection" | "terminal.open_link" | "terminal.send_text" | "view.focus" | "view.layout" | "view.panel" | "view.panel_collapse" | "view.sidebar" | "view.fold" | "view.expand_row" | "view.sort" | "view.filter" | "view.left_tab" | "view.page" | "view.page_detail" | "home.show" | "home.start" | "home.pick_model" | "home.set_model" | "home.set_name" | "home.overview" | "notice.list" | "notice.mark_read" | "notice.clear" | "notice.post" | "confirm.accept" | "confirm.cancel" | "ask.answer" | "request.cancel" | "request.outcome" | "setting.set" | "policy.set" | "setup.open" | "setup.refresh_shell_env" | "app.quit" | "token.copy_control" | "update.check" | "update.skip" | "update.later" | "update.download" | "update.install" | "update.set_check" | "holder.replace" | "holder.recover" | "holder.restart" | "usage.refresh" | "usage.set" | "web.set_access" | "web.set_listen" | "web.pair" | "web.devices" | "web.revoke" | "machine.set_enabled" | "machine.set_reachable" | "machine.pair" | "machine.update" | "machine.repair" | "machine.remove" | "machine.rename" | "machine.connect" | "machine.open_page" | "agent.start" | "agent.resume" | "agent.stop" | "agent.restart" | "agent.reload" | "agent.reload_later" | "agent.rename" | "agent.move" | "agent.dismiss_banner" | "agent.send" | "agent.reply" | "agent.status" | "agent.list" | "agent.inbox" | "agent.mail_approve" | "agent.mail_cancel" | "agent.mail_drop" | "agent.mute" | "agent.held" | "wait" | "ask_user" | "agent.account.add" | "agent.account.remove" | "agent.account.rename" | "agent.account.set_default" | "agent.install" | "agent.configure" | "agent.configure_reset" | "agent.extension" | "agent.capabilities" | "agent.rule_list" | "agent.rule_set" | "agent.rule_approve" | "agent.rule_remove" | "agent.report" | "panel.set" | "panel.remove" | "panel.action" | "action_item.set" | "action_item.answer" | "comment.add" | "comment.edit" | "comment.delete" | "comment.resolve" | "comment.clear" | "comment.send" | "comment.keep" | "comment.list" | "comment.take" | "file.list" | "file.find" | "file.search" | "file.create" | "file.create_folder" | "file.move" | "file.copy" | "file.trash" | "file.restore" | "file.reveal" | "file.copy_path" | "file.open" | "file.show" | "files.expand" | "files.collapse_all" | "files.reveal" | "files.set_root" | "files.filter" | "files.hide_ignored" | "doc.open" | "doc.edit" | "doc.save" | "doc.reload" | "doc.keep" | "doc.compare" | "doc.undo" | "doc.redo" | "doc.close" | "doc.recover" | "doc.image" | "doc.state" | "doc.goto" | "doc.wrap" | "doc.open_markdown" | "doc.view_source" | "doc.scroll" | "doc.follow_link" | "changes.open" | "changes.list" | "changes.select" | "changes.stage" | "changes.unstage" | "changes.stage_hunk" | "changes.discard" | "changes.commit" | "changes.diff_file" | "dock.create" | "dock.list" | "dock.add_resource" | "dock.remove_resource" | "dock.recipe_save" | "dock.recipe_delete" | "browser.open" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.tabs" | "browser.read" | "browser.screenshot" | "browser.wait" | "browser.console" | "browser.network" | "browser.click" | "browser.hover" | "browser.type" | "browser.press" | "browser.scroll" | "browser.select" | "browser.upload" | "browser.zoom" | "browser.find" | "browser.find_close" | "browser.edit" | "browser.devtools" | "browser.open_outside" | "browser.download" | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.stop_agent" | "browser.take_over" | "app.open" | "app.list" | "app.restart" | "app.input" | "app.events" | "app.call" | "app.screenshot" | "app.inspect" | "memory.search" | "memory.open" | "memory.note" | "memory.forget" | "memory.pin" | "memory.lock" | "memory.move" | "memory.sql" | "memory.rebuild" | "memory.set_enabled" | "memory.set_retention" | "memory.link_projects" | "skill.list" | "skill.write" | "skill.lint" | "skill.graduate" | "skill.scope" | "skill.trust" | "skill.verify" | "skill.remove" | "skill.purge" | "skill.record_use" | "skill.adopt" | "subagent.list" | "subagent.set" | "subagent.create" | "subagent.clone" | "subagent.delete" | "subagent.archive" | "subagent.purge" | "subagent.adopt" | "library.instructions" | "library.instructions_set" | "library.instructions_adopt" | "library.instruction_plan" | "library.tools" | "library.tool_activate" | "library.tool_policy" | "library.prompt_create" | "library.template_save" | "library.template_apply" | "library.template_sync" | "library.template_unlink" | "library.adoptions" | "library.adoption_restore" | "library.adoption_purge" | "ledger.list" | "ledger.check" | "ledger.record" | "ledger.undo" | "proposal.list" | "proposal.approve" | "proposal.dismiss" | "proposal.rejected" | "proposal.restore" | "grant.create" | "grant.list" | "grant.pause" | "grant.resume" | "grant.revoke" | "grant.narrow" | "grant.undo_group" | "job.list" | "job.runs" | "job.report" | "job.follow_up" | "job.run" | "job.stop" | "job.pause" | "job.resume" | "job.edit" | "job.save" | "job.create" | "job.mark_read" | "job.enable" | "job.delete" | "job.set_owner" | "job.open" | "job.set_pi_path" | "job.set_limits" | "service.list" | "service.logs" | "service.start" | "service.stop" | "service.restart" | "service.save" | "service.delete" | "plugin.list" | "plugin.check" | "plugin.reload" | "plugin.propose" | "plugin.approve" | "plugin.disable" | "plugin.revert" | "plugin.open" | "plugin.set_enabled" | "plugin.pause_all" | "plugin.allow_hide_rows" | "plugin.action" | "plugin.register_action" | "plugin.report_error" | "plugin.prompt" | "plugin.prompt_reply" | "plugin.exec" | "plugin.exec_status" | "plugin.exec_cancel" | "plugin.bar_set" | "plugin.bar_remove" | "plugin.style_set" | "plugin.style_clear" | "plugin.store";
+export type CommandName = "state.get" | "help" | "project.add" | "project.select" | "project.rename" | "project.forget_missing" | "project.rescan" | "workspace.open" | "workspace.forget" | "folder.set" | "worktree.list" | "worktree.remove" | "worktree.session" | "session.open" | "session.focus" | "session.show_none" | "session.next_needing_you" | "session.close" | "session.hide" | "session.pin" | "session.mark_unread" | "session.mark_all_read" | "session.info" | "session.search" | "shell.open" | "tab.close" | "tab.focus" | "tab.keep" | "tab.move" | "pane.split" | "pane.close" | "pane.focus" | "pane.resize" | "pane.equalize" | "pane.zoom" | "terminal.copy_selection" | "terminal.open_link" | "terminal.send_text" | "view.focus" | "view.layout" | "view.panel" | "view.panel_collapse" | "view.sidebar" | "view.fold" | "view.expand_row" | "view.sort" | "view.filter" | "view.left_tab" | "view.page" | "view.page_detail" | "home.show" | "home.start" | "home.pick_model" | "home.set_model" | "home.set_name" | "home.overview" | "notice.list" | "notice.mark_read" | "notice.clear" | "notice.post" | "confirm.accept" | "confirm.cancel" | "ask.answer" | "request.cancel" | "request.outcome" | "setting.set" | "policy.set" | "setup.open" | "setup.refresh_shell_env" | "app.quit" | "token.copy_control" | "update.check" | "update.skip" | "update.later" | "update.download" | "update.install" | "update.set_check" | "holder.replace" | "holder.recover" | "holder.restart" | "usage.refresh" | "usage.set" | "web.set_access" | "web.set_listen" | "web.pair" | "web.devices" | "web.revoke" | "machine.set_enabled" | "machine.set_reachable" | "machine.pair" | "machine.update" | "machine.repair" | "machine.remove" | "machine.rename" | "machine.connect" | "machine.open_page" | "agent.start" | "agent.resume" | "agent.stop" | "agent.restart" | "agent.reload" | "agent.reload_later" | "agent.rename" | "agent.move" | "agent.receive" | "agent.dismiss_banner" | "agent.send" | "agent.reply" | "agent.status" | "agent.list" | "agent.inbox" | "agent.mail_approve" | "agent.mail_cancel" | "agent.mail_drop" | "agent.mute" | "agent.held" | "wait" | "ask_user" | "agent.account.add" | "agent.account.remove" | "agent.account.rename" | "agent.account.set_default" | "agent.install" | "agent.configure" | "agent.configure_reset" | "agent.extension" | "agent.capabilities" | "agent.rule_list" | "agent.rule_set" | "agent.rule_approve" | "agent.rule_remove" | "agent.report" | "panel.set" | "panel.remove" | "panel.action" | "action_item.set" | "action_item.answer" | "comment.add" | "comment.edit" | "comment.delete" | "comment.resolve" | "comment.clear" | "comment.send" | "comment.keep" | "comment.list" | "comment.take" | "file.list" | "file.find" | "file.search" | "file.create" | "file.create_folder" | "file.move" | "file.copy" | "file.trash" | "file.restore" | "file.reveal" | "file.copy_path" | "file.open" | "file.show" | "files.expand" | "files.collapse_all" | "files.reveal" | "files.set_root" | "files.filter" | "files.hide_ignored" | "doc.open" | "doc.edit" | "doc.save" | "doc.reload" | "doc.keep" | "doc.compare" | "doc.undo" | "doc.redo" | "doc.close" | "doc.recover" | "doc.image" | "doc.state" | "doc.goto" | "doc.wrap" | "doc.open_markdown" | "doc.view_source" | "doc.scroll" | "doc.follow_link" | "changes.open" | "changes.list" | "changes.select" | "changes.stage" | "changes.unstage" | "changes.stage_hunk" | "changes.discard" | "changes.commit" | "changes.diff_file" | "dock.create" | "dock.list" | "dock.add_resource" | "dock.remove_resource" | "dock.recipe_save" | "dock.recipe_delete" | "browser.open" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.tabs" | "browser.read" | "browser.screenshot" | "browser.wait" | "browser.console" | "browser.network" | "browser.click" | "browser.hover" | "browser.type" | "browser.press" | "browser.scroll" | "browser.select" | "browser.upload" | "browser.zoom" | "browser.find" | "browser.find_close" | "browser.edit" | "browser.devtools" | "browser.open_outside" | "browser.download" | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.stop_agent" | "browser.take_over" | "app.open" | "app.list" | "app.restart" | "app.input" | "app.events" | "app.call" | "app.screenshot" | "app.inspect" | "memory.search" | "memory.open" | "memory.note" | "memory.forget" | "memory.pin" | "memory.lock" | "memory.move" | "memory.sql" | "memory.rebuild" | "memory.set_enabled" | "memory.set_retention" | "memory.link_projects" | "skill.list" | "skill.write" | "skill.lint" | "skill.graduate" | "skill.scope" | "skill.trust" | "skill.verify" | "skill.remove" | "skill.purge" | "skill.record_use" | "skill.adopt" | "subagent.list" | "subagent.set" | "subagent.create" | "subagent.clone" | "subagent.delete" | "subagent.archive" | "subagent.purge" | "subagent.adopt" | "library.instructions" | "library.instructions_set" | "library.instructions_adopt" | "library.instruction_plan" | "library.tools" | "library.tool_activate" | "library.tool_policy" | "library.prompt_create" | "library.template_save" | "library.template_apply" | "library.template_sync" | "library.template_unlink" | "library.adoptions" | "library.adoption_restore" | "library.adoption_purge" | "ledger.list" | "ledger.check" | "ledger.record" | "ledger.undo" | "proposal.list" | "proposal.approve" | "proposal.dismiss" | "proposal.rejected" | "proposal.restore" | "grant.create" | "grant.list" | "grant.pause" | "grant.resume" | "grant.revoke" | "grant.narrow" | "grant.undo_group" | "job.list" | "job.runs" | "job.report" | "job.follow_up" | "job.run" | "job.stop" | "job.pause" | "job.resume" | "job.edit" | "job.save" | "job.create" | "job.mark_read" | "job.enable" | "job.delete" | "job.set_owner" | "job.open" | "job.set_pi_path" | "job.set_limits" | "service.list" | "service.logs" | "service.start" | "service.stop" | "service.restart" | "service.save" | "service.delete" | "plugin.list" | "plugin.check" | "plugin.reload" | "plugin.propose" | "plugin.approve" | "plugin.disable" | "plugin.revert" | "plugin.open" | "plugin.set_enabled" | "plugin.pause_all" | "plugin.allow_hide_rows" | "plugin.action" | "plugin.register_action" | "plugin.report_error" | "plugin.prompt" | "plugin.prompt_reply" | "plugin.exec" | "plugin.exec_status" | "plugin.exec_cancel" | "plugin.bar_set" | "plugin.bar_remove" | "plugin.style_set" | "plugin.style_clear" | "plugin.store";
 export type CommentAdd = { on: CommentOn, text: Text, session?: SessionId, };
 export type CommentClear = { session: SessionId, };
 export type CommentDelete = { comment: CommentId, };
 export type CommentEdit = { comment: CommentId, text: Text, };
 export type CommentId = `com_${number}` | `com_${number}@${string}`;
+/**
+ * `number`: by which the text names it.
+ */
+export type CommentImage = { number: number, path: HostPath, };
 /**
  * The user keeps what was about to close, and its comments.
  */
@@ -1068,18 +1136,22 @@ export type CommentOnCode = { tab: TabId, path: string, line: number, end_line?:
  */
 export type CommentOnTab = { tab: TabId, what: Line, crop?: ImageData, };
 /**
- * A part of Deckhand's own window.
+ * A part of Deckhand's own window: what drew it, from which file, and where in the tree of components.
  */
-export type CommentOnWindow = { component: Line, file?: Line, role?: Line, label?: Line, details?: { [key in string]: JsonValue }, };
+export type CommentOnWindow = { component: Line, drawn_by?: Line, file?: Line, path?: Line, role?: Line, label?: Line, visible?: boolean, props?: Json, client?: Line, width?: number, height?: number, };
 export type CommentReply = { comment: CommentId, };
 export type CommentResolve = { comment: CommentId, resolved: boolean, };
-export type CommentRow = { comment: CommentId, session: SessionId, what: Line, text: Text, resolved: boolean, has_crop: boolean, tab?: TabId, path?: string, line?: number, };
+/**
+ * `number`: as the user sees it. `source`: what it is on.
+ */
+export type CommentRow = { comment: CommentId, number: number, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: boolean, has_crop: boolean, tab?: TabId, path?: string, line?: number, };
 export type CommentSend = { session: SessionId, tab?: TabId, };
+export type CommentSource = "page" | "app" | "code" | "window";
 /**
  * For the prompt that is being sent. They are gone once the agent says it took them.
  */
 export type CommentTake = { max?: number, };
-export type CommentTakeReply = { count: number, more: number, attachment?: AttachmentId, text?: Text, images?: Array<HostPath>, };
+export type CommentTakeReply = { count: number, more: number, attachment?: AttachmentId, text?: Text, images?: Array<CommentImage>, };
 /**
  * What becomes of unsent comments on something that closes.
  */
@@ -1098,45 +1170,47 @@ export type Confinement = "none" | "sandboxed" | "read_only" | "not_known";
  */
 export type ConfirmAccept = { ask: AskId, token: Secret, };
 export type ConfirmCancel = { ask: AskId, };
-export type ContextFact = { used: number, window: number, };
+export type ContextFact = { used: Count, window: Count, };
 /**
  * `estimated`: Deckhand counted, the harness didn't say.
  */
-export type ContextUse = { used: number, window: number, estimated: boolean, at: Wall, };
+export type ContextUse = { used: Count, window: Count, estimated: boolean, at: Wall, };
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
 /**
  * Marked as hidden. The window clears it again after `clear_ms`, if it is still what it put there.
  */
-export type CopySecret = { secret: Secret, clear_ms: number, };
+export type CopySecret = { secret: Secret, clear_ms: Count, };
 export type CopySelection = { tab: TabId, };
 export type CopyText = { text: Text, };
 /**
- * What this core can do that another build of the same protocol can't. None yet.
- */
-export type CoreAbility = "none";
-/**
  * `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.
  */
-export type CoreInfo = { machine: MachineId, name: Line, epoch: number, os: Line, arch: Line, managed: boolean, version?: Line, runs_without_login?: boolean, };
+export type CoreInfo = { machine: MachineId, name: Line, epoch: Serial, os: Line, arch: Line, managed: boolean, version?: Line, runs_without_login?: boolean, };
 /**
  * What the core sends.
  */
-export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
-export type CountReply = { count: number, };
+export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
+export type Count = number;
+export type CountReply = { count: Count, };
 /**
  * What happens when an agent uses a capability. In order: a later one allows more.
  */
 export type Decision = "deny" | "ask" | "allow";
+/**
+ * How a harness gets it: from Deckhand, by itself, or not at all.
+ */
+export type Delivery = "managed" | "native" | "excluded";
 export type DeskView = { home_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, };
 /**
  * What a client needs besides the sentence, to offer a way on.
  */
-export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail;
+export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail | { "kind": "app" } & AppErrorDetail;
 export type DetailPage = "plugins" | "services";
 export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
 export type DialogClosedFact = { dialog: Line, };
+export type DialogKind = "alert" | "confirm" | "prompt" | "before_unload";
 export type DialogOpenedFact = { dialog: Line, question: Line, };
 /**
  * `note`: why it isn't all of it.
@@ -1146,35 +1220,46 @@ export type Direction = "left" | "right" | "up" | "down";
 export type DiskHas = { hash: Sha256, };
 export type DiskHasNothing = Record<symbol, never>;
 export type DiskState = "same" | "changed" | "missing";
+/**
+ * The batch that made `rev` can't be sent: open the document again, and send the unsent edits on that text.
+ */
+export type DocAnew = { doc: DocId, rev: Count, };
 export type DocAtPath = { path: FileArg, };
-export type DocChange = { at: number, delete: number, insert: string, };
-export type DocClose = { doc: DocId, tab?: TabId, losing?: number, };
+export type DocChange = { at: Count, delete: Count, insert: string, };
+export type DocClose = { doc: DocId, tab?: TabId, losing?: Count, };
 export type DocCloseReply = { closed: boolean, };
 export type DocCompare = { doc: DocId, with: CompareWith, };
-export type DocCompareReply = { with: CompareWith, text: string, };
+export type DocCompareReply = { with: CompareWith, text: Streamed, };
 /**
  * The user's decision about one unsaved document, for the revision they saw. If the text changed since,
  * it doesn't count, and they are asked again.
  */
-export type DocDecision = { doc: DocId, rev: number, then: UnsavedFate, };
+export type DocDecision = { doc: DocId, rev: Count, then: UnsavedFate, };
 /**
- * Against the text at `base_rev`: places in bytes, in order, not overlapping.
+ * Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
+ * undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+ * was taken.
  */
-export type DocEdit = { doc: DocId, base_rev: number, changes: Array<DocChange>, group?: number, };
-export type DocEditReply = { rev: number, rebased: boolean, };
+export type DocEdit = { doc: DocId, base_rev: Count, changes: Array<DocChange>, group?: Serial, };
+export type DocEditReply = { rev: Count, rebased: boolean, };
 export type DocFollowLink = { tab: TabId, url: Line, };
+/**
+ * Lines that differ from the last commit.
+ */
+export type DocGit = { tracked: boolean, added: Count, modified: Count, removed: Count, };
 export type DocGoto = { tab: TabId, line: number, column?: number, };
 export type DocId = `doc_${number}` | `doc_${number}@${string}`;
 /**
  * An image the document shows, by the text that names it there. See `image`.
  */
 export type DocImage = { doc: DocId, source: string, };
-/**
- * The image's bytes follow as data on `channel`, then its close.
- */
-export type DocImageReply = { channel: number, kind: ImageKind, bytes: number, hash: Sha256, };
+export type DocImageReply = { kind: ImageKind, image: Streamed, };
 export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
+/**
+ * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
+ * go with `doc.close`. `interactive`: the one of its views that the user types in.
+ */
 export type DocOpen = { target: DocTarget, attach?: boolean, interactive?: boolean, };
 /**
  * Without `path`: Deckhand's own guide.
@@ -1182,28 +1267,61 @@ export type DocOpen = { target: DocTarget, attach?: boolean, interactive?: boole
 export type DocOpenMarkdown = { path?: FileArg, session?: SessionId, anchor?: Line, };
 /**
  * The whole text at `rev`. `serial` is this client's own, for the order of edits at one place;
- * `mine` the last revision made of an edit of this client, so it knows whether a lost one was taken.
+ * `mine` the last revision made of an edit of this client, and `oldest_base` how far back that is known, so
+ * it can tell whether one whose answer never came was taken.
  */
-export type DocOpenReply = { doc: DocId, rev: number, saved_rev: number, line_end: LineEnd, readonly: boolean, text: string, serial: number, oldest_base: number, mine?: number, };
-export type DocRecover = { copy: Line, action: RecoverAction, };
-export type DocRecoverReply = { doc?: DocId, text?: string, disk?: string, diverged?: boolean, };
+export type DocOpenReply = { doc: DocId, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: boolean, text: Streamed, serial: Serial, oldest_base: Count, mine?: Count, };
+/**
+ * A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
+ * the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
+ * unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
+ * own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
+ */
+export type DocPatch = { doc: DocId, rev: Count, saved_rev: Count, by: Serial, changes: Array<DocChange>, };
+export type DocPlace = { line: number, column: number, };
+/**
+ * `copy`: a key of the view `recoverable`.
+ */
+export type DocRecover = { copy: string, action: RecoverAction, };
+/**
+ * `text`: the copy's, `disk`: the file's. `diverged`: that isn't what the copy was made from.
+ */
+export type DocRecoverReply = { doc?: DocId, text?: Streamed, disk?: Streamed, diverged?: boolean, missing?: boolean, };
 export type DocRedo = { doc: DocId, };
 /**
  * `losing`: the unsaved revision the user agreed to lose.
  */
-export type DocReload = { doc: DocId, losing?: number, };
-export type DocRevReply = { rev: number, };
+export type DocReload = { doc: DocId, losing?: Count, };
+export type DocRevReply = { rev: Count, };
 /**
- * It has unsaved text exactly when `rev` isn't `saved_rev`.
+ * It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.
+ * `checkout`: where its file is, if not in the project's own.
  */
-export type DocRow = { doc: DocId, path: FileArg, rev: number, saved_rev: number, disk: DiskState, line_end: LineEnd, readonly: boolean, language?: Line, recovered?: Line, };
+export type DocRow = { doc: DocId, path: FileArg, rev: Count, saved_rev: Count, disk: DiskState, line_end: LineEnd, readonly: boolean, tabs: Array<TabId>, recovery: Recovery, language?: Line, checkout?: FileArg, };
 /**
  * `replacing`: what is on disk, as the user saw it when they chose to write over it.
  */
-export type DocSave = { doc: DocId, rev: number, replacing?: OnDisk, };
+export type DocSave = { doc: DocId, rev: Count, replacing?: OnDisk, };
+/**
+ * `disk`: what is in the file now.
+ */
+export type DocSaveReply = { saved_rev: Count, disk: Sha256, };
 export type DocScroll = { tab: TabId, anchor?: Line, line?: number, };
-export type DocState = { doc: DocId, };
-export type DocStateReply = { doc: DocId, path: HostPath, rev: number, saved_rev: number, line_end: LineEnd, readonly: boolean, disk: DiskState, language?: Line, line?: number, column?: number, };
+/**
+ * `text` is cut when it is long.
+ */
+export type DocSelection = { from: DocPlace, to: DocPlace, bytes: Count, text: string, };
+export type DocState = { target: DocTarget, };
+/**
+ * From `tab` on: of the editor that was asked about, or that the user looked at last.
+ */
+export type DocStateReply = { doc: DocId, path: HostPath, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: boolean, disk: DiskState, lines: Count, bytes: Count, language?: Line, indent?: Line, git?: DocGit, tab?: TabId, shown_as?: DocView, line?: number, column?: number, selection?: DocSelection, visible?: LineRange, wrap?: boolean, };
+/**
+ * The colours of the text at `rev`, for a browser that types in it. Each run is 16 times its length plus its
+ * token, in UTF-16 units with a line end as one. With `splice` they replace a part; without `runs` the
+ * document has none any more.
+ */
+export type DocSyntax = { doc: DocId, rev: Count, runs?: Array<number>, splice?: SyntaxSplice, };
 export type DocTab = { view: DocView, path: FileArg, doc?: DocId, };
 export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab;
 export type DocUndo = { doc: DocId, };
@@ -1216,34 +1334,42 @@ export type DockId = `dock_${string}` | `dock_${string}@${string}`;
 export type DockList = { query?: Line, };
 export type DockListReply = { docks: Array<DockRow>, recipes: Array<RecipeRow>, };
 export type DockMethod = "worktree" | "copy" | "symlink";
+export type DockProject = { dock: DockId, };
 export type DockRecipeDelete = { recipe: RecipeId, };
 export type DockRecipeSave = { name: Line, resources: Array<DockResource>, recipe?: RecipeId, description?: Line, tools?: Array<ToolChoice>, };
 export type DockRemoveResource = { dock: DockId, alias: Line, };
-export type DockReply = { dock: DockId, project?: ProjectId, session?: SessionId, };
+/**
+ * `missing`: tools of its recipe that aren't here.
+ */
+export type DockReply = { dock: DockId, project?: ProjectId, session?: SessionId, tools?: Array<Line>, missing?: Array<Line>, tools_problem?: Line, };
 export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
-export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockResource>, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
+export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
+/**
+ * `live`: an edit in the dock changes the original, and `warning` says so.
+ */
+export type DockedResource = { resource: DockResource, at: HostPath, live: boolean, warning?: Line, };
 /**
  * It was done, and there is nothing to add.
  */
 export type Done = Record<symbol, never>;
 export type DownloadAction = "accept" | "refuse" | "cancel" | "open" | "reveal" | "clear";
 export type DownloadId = `dl_${number}` | `dl_${number}@${string}`;
-export type DownloadRow = { download: DownloadId, name: Line, received: number, done: boolean, total?: number, failed?: Line, asks_first?: boolean, };
+export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, total?: Count, failed?: Line, asks_first?: boolean, };
 export type EditAction = "undo" | "redo" | "cut" | "copy" | "paste" | "select_all";
 export type EntryKind = "file" | "folder" | "link";
 /**
  * Why something was refused.
  */
-export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
 /**
  * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
  */
-export type Event = { seq: number, at: Wall, what: Happened, };
+export type Event = { seq: Count, at: Wall, what: Happened, };
 export type EventName = "command" | "session.opened" | "session.closed" | "session.focused" | "tab.exited" | "agent.changed" | "turn.finished" | "prompt.submitted" | "service.changed" | "job.finished" | "notice.posted" | "plugin.action" | "plugin.exec_done" | "core.tick";
 /**
  * `since`: the last event the client has, to be sent those it missed.
  */
-export type EventsSubscribe = { only?: Array<EventName>, session?: SessionId, project?: ProjectId, harness?: HarnessId, since?: number, };
+export type EventsSubscribe = { only?: Array<EventName>, session?: SessionId, project?: ProjectId, harness?: HarnessId, since?: Count, };
 export type EventsUnsubscribe = Record<symbol, never>;
 export type ExecArgv = { argv: Array<string>, };
 export type ExecCommand = { "kind": "argv" } & ExecArgv | { "kind": "shell" } & ExecShell;
@@ -1251,12 +1377,12 @@ export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
 export type ExecReply = { exec: ExecId, state: ExecState, };
 export type ExecShell = { line: Text, };
 export type ExecState = "queued" | "running" | "done";
-export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: number, stdout?: string, stderr?: string, };
+export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: Count, stdout?: string, stderr?: string, };
 export type Exited = { outcome: Outcome, };
 /**
  * What happened, as an integration saw it. Never a state: that is worked out in the core.
  */
-export type Fact = { "fact": "conversation" } & ConversationFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
+export type Fact = { "fact": "conversation" } & ConversationFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
 /**
  * What only this client knows of itself, whenever it changes. A hint, too.
  */
@@ -1266,19 +1392,25 @@ export type FallbackSetting = { model?: Line, };
 export type FileArg = string;
 export type FileCopy = { from: FileArg, to: FileArg, unique?: boolean, };
 export type FileCopyPath = { path: FileArg, };
-export type FileCopyReply = { path: HostPath, copied: number, skipped: number, };
+/**
+ * `skipped`: what is never copied, like a socket. `failed`: what should have been.
+ */
+export type FileCopyReply = { path: HostPath, copied: Count, skipped: Array<PathProblem>, failed: Array<PathProblem>, };
 export type FileCreate = { path: FileArg, };
 export type FileCreateFolder = { path: FileArg, };
 export type FileEntry = { name: string, kind: EntryKind, git?: GitState, };
 export type FileFind = { query: Line, root?: FileArg, limit?: number, };
-export type FileFindReply = { root: HostPath, paths: Array<string>, more: number, loading: boolean, };
+export type FileFindReply = { root: HostPath, paths: Array<string>, more: Count, loading: boolean, };
 export type FileList = { path: FileArg, ignored?: boolean, unless?: Sha256, };
 /**
- * `entries` is left out if the folder is as `unless` said.
+ * `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
  */
-export type FileListReply = { path: HostPath, hash: Sha256, entries?: Array<FileEntry>, };
+export type FileListReply = { path: HostPath, hash: Sha256, git_pending: boolean, entries?: Array<FileEntry>, };
 export type FileMove = { from: FileArg, to: FileArg, };
-export type FileOpen = { path: FileArg, line?: number, column?: number, session?: SessionId, preview?: boolean, background?: boolean, };
+/**
+ * `unsaved`: about the document in the preview that this one takes the place of.
+ */
+export type FileOpen = { path: FileArg, line?: number, column?: number, session?: SessionId, preview?: boolean, background?: boolean, unsaved?: Array<DocDecision>, };
 export type FileRestore = { trash: TrashId, };
 export type FileReveal = { path: FileArg, };
 /**
@@ -1289,9 +1421,9 @@ export type FileSearch = { text: Line, };
  * Beside the user's view, for an agent that wants to show something.
  */
 export type FileShow = { path: FileArg, line?: number, anchor?: Line, session?: SessionId, };
-export type FileShowReply = { tab: TabId, session: SessionId, path: HostPath, already_open: boolean, };
+export type FileShowReply = { tab: TabId, session: SessionId, path: HostPath, shown_as: DocView, already_open: boolean, };
 export type FileTrash = { paths: Array<FileArg>, };
-export type FileTrashReply = { trashed: Array<TrashId>, };
+export type FileTrashReply = { trashed: Array<TrashedFile>, failed: Array<PathProblem>, };
 export type FilesCollapseAll = { root: FileArg, };
 export type FilesExpand = { path: FileArg, expanded: boolean, };
 export type FilesFilter = { text: Line, };
@@ -1305,18 +1437,23 @@ export type FilesReveal = { path?: FileArg, tab?: TabId, };
  * Without `path`: the project's own folder again.
  */
 export type FilesSetRoot = { path?: FileArg, base?: FileArg, };
-export type FilesView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: ChangedFile, diff?: DiffView, search?: SearchView, };
+export type FilesView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
 /**
  * How a command ended. Exactly one of these for each request, whatever happens meanwhile.
  */
-export type Final = { "end": "ok", reply: JsonValue, } | { "end": "refused", refusal: Refusal, };
+export type Final = { "end": "ok" } & WithReply | { "end": "refused" } & WithRefusal;
 export type Finally = { answer: Final, };
-export type Finished = { id: RequestId, serial: number, needs: ViewRev, answer: Final, };
+export type Finished = { id: RequestId, serial: Count, needs: ViewRev, answer: Final, };
+/**
+ * The first message, as it is sent.
+ */
+export type FirstWords = { "type": "hello" } & Hello;
 export type FlagsSetting = { flags?: Line, };
 /**
  * The folders Deckhand keeps the user's things in.
  */
 export type FolderKind = "main" | "chats" | "jobs" | "memory";
+export type FolderProject = { folder: FileArg, machine?: MachineId, };
 export type FolderSet = { folder: FolderKind, path: HostPath, create?: boolean, };
 export type ForEveryHarness = Record<symbol, never>;
 export type ForOneHarness = { harness: HarnessId, };
@@ -1332,7 +1469,8 @@ export type GivePrompt = { text: Text, wake: boolean, steer: boolean, images?: A
 export type GoTo = { tab: TabId, line?: number, column?: number, anchor?: Line, };
 export type GrantAction = "layout" | "theme" | "keybinding" | "plugin_source" | "skill" | "subagent" | "instructions" | "memory";
 export type GrantCreate = { harness: HarnessId, profile: Line, actions: Array<GrantAction>, targets: Array<Line>, lasts: GrantLasts, };
-export type GrantGroupRow = { group: ChangeId, grant: GrantId, target: Line, opened: Wall, changes: number, undone: boolean, };
+export type GrantGroupRow = { group: ChangeId, grant: GrantId, target: Line, opened: Wall, last: Wall, changes: number, state: GrantGroupState, };
+export type GrantGroupState = "open" | "closed" | "undone" | "conflict";
 export type GrantId = `grant_${string}` | `grant_${string}@${string}`;
 export type GrantLasts = "once" | "session" | "until_revoked";
 export type GrantList = { ended_too?: boolean, };
@@ -1344,20 +1482,28 @@ export type GrantRevoke = { grant: GrantId, };
 export type GrantRow = { grant: GrantId, harness: HarnessId, profile: Line, actions: Array<GrantAction>, targets: Array<Line>, lasts: GrantLasts, state: GrantState, created: Wall, last_used?: Wall, ended?: Wall, };
 export type GrantState = "active" | "paused" | "suspended" | "ended";
 export type GrantUndoGroup = { group: ChangeId, };
-export type GrantsReply = { grants: Array<GrantRow>, groups: Array<GrantGroupRow>, };
 /**
- * A terminal's size: columns and rows, and a cell in pixels of the screen.
+ * `propose_only`: agents can't change anything by themselves now, and why.
+ */
+export type GrantsReply = { grants: Array<GrantRow>, groups: Array<GrantGroupRow>, propose_only?: Line, problem?: Line, };
+/**
+ * A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
  */
 export type Grid = { cols: number, rows: number, cell_w: number, cell_h: number, };
+/**
+ * One item handed to a session of its own. `key`: the job's own name for it.
+ */
+export type HandedOff = { key: Line, status: HandoffStatus, folder: Line, reason?: Line, detail?: Text, session?: SessionId, conversation?: ConversationId, };
+export type HandoffStatus = "opened" | "still_open" | "over_limit" | "failed";
 /**
  * Something that happened, for whoever listens. What is so now is in the views.
  */
 export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
 export type HarnessId = "pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {});
 /**
- * `can`: what its adapter says it can do, by the operation's name.
+ * `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
  */
-export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, version?: Line, notes?: Array<Line>, };
+export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, };
 export type HarnessSetting = { "kind": "model" } & ModelSetting | { "kind": "flags" } & FlagsSetting | { "kind": "account" } & AccountSetting | { "kind": "fallback" } & FallbackSetting | { "kind": "skip_permissions" } & SkipPermissionsSetting | { "kind": "use" } & UseSetting;
 export type HeldAction = "send_first" | "drop_all";
 export type HeldText = { text: Text, at: Wall, from?: AgentId, };
@@ -1368,9 +1514,10 @@ export type Hello = { protocol: Protocol, client: Client, version?: Line, resume
 export type Help = { command?: Line, };
 export type HelpReply = { commands: Array<HelpRow>, };
 /**
- * A command this caller may use.
+ * A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
+ * and an example.
  */
-export type HelpRow = { command: CommandName, about: string, arguments?: JsonValue, };
+export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: boolean, arguments?: Json, reply?: Json, example?: Json, };
 /**
  * The holder was lost: find it again, or stop what is left and start a new one.
  */
@@ -1382,7 +1529,10 @@ export type HolderReplace = { stop: boolean, };
 export type HolderRestart = Record<symbol, never>;
 export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
 export type HomeOverview = Record<symbol, never>;
-export type HomeOverviewReply = { proposals: number, drafts: number, plugins_waiting: number, jobs_unread: number, memory_indexing: boolean, main_folder?: HostPath, };
+/**
+ * `asks_again`: the user undid so many changes of agents that each new one is asked about.
+ */
+export type HomeOverviewReply = { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: boolean, memory_texts: Count, memory_bytes: Count, asks_again: boolean, plugins_folder: HostPath, main_folder?: HostPath, };
 export type HomePickModel = Record<symbol, never>;
 /**
  * Without a model: the harness's own.
@@ -1403,11 +1553,16 @@ export type ImageData = { mime: Line, data: string, };
 export type ImageKind = "png" | "jpeg" | "gif" | "bmp" | "webp";
 export type Inherited = "inherit" | "on" | "off";
 export type InstallAction = "install" | "update" | "dismiss";
+export type InstructionLayer = { kind: LayerKind, delivery: Delivery, path: HostPath, hash: Sha256, bytes: Count, reason?: Line, };
 export type InstructionMode = "inherit" | "append" | "replace";
 export type InstructionPlanReply = { plans: Array<InstructionPlanRow>, };
-export type InstructionPlanRow = { harness: HarnessId, layers: Array<Line>, text: Text, digest: Sha256, up_to_date: boolean, to?: HostPath, failed?: Line, };
+/**
+ * `to`: where it was written, and `written`, `change`: when and by which change. `stale`: why that isn't what it
+ * would be now.
+ */
+export type InstructionPlanRow = { harness: HarnessId, layers: Array<InstructionLayer>, conflicts: Array<Line>, applies: Applies, text: Text, digest: Sha256, up_to_date: boolean, to?: HostPath, written?: Wall, change?: ChangeId, stale?: Line, failed?: Line, };
 export type InstructionReply = { path: HostPath, hash: Sha256, change?: ChangeId, proposal?: ProposalId, backup?: AdoptionId, };
-export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: number, };
+export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: boolean, note?: Line, };
 export type InstructionTarget = { "kind": "everyone" } & ForEveryHarness | { "kind": "harness" } & ForOneHarness;
 export type InstructionsReply = { files: Array<InstructionRow>, native: Array<NativeRow>, };
 /**
@@ -1435,7 +1590,7 @@ export type JobFinished = { job: JobId, name: Line, run: RunRow, };
 export type JobFollowUp = { job: JobId, run?: RunId, };
 export type JobId = string;
 export type JobList = { unread_only?: boolean, };
-export type JobListReply = { jobs: Array<JobRow>, paused: boolean, unread: number, folder?: HostPath, };
+export type JobListReply = { jobs: Array<JobRow>, paused: boolean, unread: Count, folder?: HostPath, };
 export type JobMarkRead = { job?: JobId, run?: RunId, handled?: boolean, };
 export type JobOfProject = { project: ProjectId, };
 export type JobOpen = { job: JobId, what: JobPart, };
@@ -1447,9 +1602,13 @@ export type JobReply = { job: JobId, path?: HostPath, run?: RunId, };
  * Without `run`: the last one.
  */
 export type JobReport = { job: JobId, run?: RunId, };
-export type JobReportReply = { run: RunRow, text: Text, };
+export type JobReportReply = { run: RunRow, text: Text, truncated: boolean, };
 export type JobResume = { job?: JobId, };
-export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: boolean, owner?: JobOwner, owner_name?: Line, next?: Wall, last?: RunRow, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, project?: ProjectId, };
+/**
+ * `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
+ * `progress`: the step it is at. `recent`: its last runs, a line each.
+ */
+export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, };
 export type JobRun = { job: JobId, };
 export type JobRuns = { job: JobId, limit?: number, };
 export type JobRunsReply = { runs: Array<RunRow>, };
@@ -1467,15 +1626,19 @@ export type JobSetPiPath = { path?: HostPath, };
  * Without `job`: every job that runs.
  */
 export type JobStop = { job?: JobId, };
-export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: number, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
-export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
-export type LedgerCheck = { kind?: LedgerKind, };
-export type LedgerCheckReply = { checked: number, changed_outside: Array<Line>, };
+export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: Count, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
+export type Json = unknown;
+export type LayerKind = "shared" | "project" | "harness" | "native";
+export type LedgerCheck = { kind?: LedgerKind, path?: FileArg, };
+export type LedgerCheckReply = { checked: Count, changed_outside: Array<ChangedOutside>, };
 export type LedgerKind = "plugin" | "skill" | "memory" | "prompt" | "tools" | "grant" | "settings";
 export type LedgerList = { kind?: LedgerKind, limit?: number, after?: ChangeId, };
 export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summary?: Line, };
-export type LedgerReply = { changes: Array<LedgerRow>, recovered?: Line, };
-export type LedgerRow = { change: ChangeId, kind: LedgerKind, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, why?: Line, summary?: Line, };
+/**
+ * `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
+ */
+export type LedgerReply = { changes: Array<LedgerRow>, unreadable?: Line, recovered?: Line, };
+export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
@@ -1490,6 +1653,10 @@ export type LibraryInstructions = Record<symbol, never>;
 export type LibraryInstructionsAdopt = { source: FileArg, harness: InstructionTarget, mode?: InstructionMode, archive_source?: boolean, digest?: Sha256, links_too?: boolean, };
 export type LibraryInstructionsSet = { harness: InstructionTarget, text?: Text, mode?: InstructionMode, hash?: Sha256, };
 export type LibraryPromptCreate = { harness: HarnessId, name: Line, scope: ProfileScope, from?: Line, };
+/**
+ * What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
+ */
+export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, managed_elsewhere: boolean, note?: Line, };
 export type LibraryTemplateApply = { template: TemplateId, project: ProjectId, pinned?: boolean, preview?: boolean, };
 export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, sync?: boolean, };
 export type LibraryTemplateSync = { template: TemplateId, preview?: boolean, };
@@ -1505,6 +1672,8 @@ export type Lift = { setting: SettingRef, capability?: Capability, reach_needed?
 export type LimitUse = { percent: number, resets?: Wall, };
 export type Line = string;
 export type LineEnd = "lf" | "crlf";
+export type LineRange = { from: number, to: number, };
+export type LinkRow = { link: HostPath, to: HostPath, };
 export type LintReply = { problems: Array<Line>, };
 export type ListedApp = { name: Line, };
 export type LoadedEvent = Record<symbol, never>;
@@ -1547,8 +1716,9 @@ export type MachineState = "here" | "connecting" | "online" | "stale" | "reconne
 export type MachineUpdate = { machine: MachineId, cancel?: boolean, };
 export type MailId = `mail_${number}` | `mail_${number}@${string}`;
 export type MailNews = { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: boolean, };
-export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: number, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
+export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
 export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
+export type ManagedOnly = { everywhere: boolean, here: Inherited, on: boolean, };
 export type ManifestAction = { id: Line, title: Line, subtitle?: Line, shortcut?: Line, };
 /**
  * Which events its worker hears. Without any: every one it may read.
@@ -1602,16 +1772,17 @@ export type MemorySql = { query?: Text, limit?: number, };
 /**
  * These events are gone. The views say how everything is.
  */
-export type Missed = { from: number, to: number, };
+export type Missed = { from: Count, to: Count, };
 export type ModelFact = { model: Line, provider?: Line, thinking?: Line, };
 export type ModelSetting = { model?: Line, thinking?: Line, };
 export type Modifier = "alt" | "control" | "meta" | "shift";
 export type MouseButton = "left" | "middle" | "right";
 export type NamedSetting = { name: SettingName, };
 /**
- * A skill, subagent or instruction file that a harness keeps itself.
+ * A skill, subagent or instruction file that a harness keeps itself. `also`: harnesses that read the same
+ * one. `links`: other paths that lead to it. `under_link`: so it can't be archived.
  */
-export type NativeRow = { name: Line, harness: HarnessId, path: HostPath, in_deckhand: boolean, can_archive: boolean, description?: Line, account?: Line, is_link?: boolean, };
+export type NativeRow = { name: Line, harness: HarnessId, path: HostPath, in_deckhand: boolean, can_archive: boolean, description?: Line, account?: Line, is_link?: boolean, under_link?: boolean, can_remove?: boolean, also?: Array<HarnessId>, files?: Array<string>, links?: Array<HostPath>, format?: Line, project?: ProjectId, shadows?: boolean, tokens?: Count, };
 export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
 export type NeedingYouReply = { session?: SessionId, tab?: TabId, };
 /**
@@ -1621,10 +1792,14 @@ export type NeedingYouReply = { session?: SessionId, tab?: TabId, };
 export type NeedsConfirmation = { ask: AskId, summary: Text, token?: Secret, detail?: Text, };
 export type NeedsUser = { ask: AskId, };
 /**
+ * What becomes a project.
+ */
+export type NewProject = { "kind": "folder" } & FolderProject | { "kind": "dock" } & DockProject;
+/**
  * `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
  * only with the same number.
  */
-export type News = { seq: number, at: Wall, news: NewsItem, };
+export type News = { seq: Count, at: Wall, news: NewsItem, };
 /**
  * Something an agent is told, by `wait` or as a notice, never both.
  */
@@ -1633,7 +1808,7 @@ export type NewsMessage = { news: Array<News>, };
 /**
  * The agent was shown all news up to this one.
  */
-export type NewsSeen = { seq: number, };
+export type NewsSeen = { seq: Count, };
 export type NoAnswer = Record<symbol, never>;
 export type NoteId = `note_${string}` | `note_${string}@${string}`;
 /**
@@ -1647,13 +1822,13 @@ export type NoticeClear = Record<symbol, never>;
 export type NoticeId = `ntc_${number}` | `ntc_${number}@${string}`;
 export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "service" | "plugin" | "agent";
 export type NoticeList = { limit?: number, after?: NoticeId, };
-export type NoticeListReply = { unread: number, notices: Array<NoticeRow>, next?: NoticeId, };
+export type NoticeListReply = { unread: Count, notices: Array<NoticeRow>, next?: NoticeId, };
 export type NoticeMarkRead = { notice?: NoticeId, session?: SessionId, };
 export type NoticePost = { title: Line, summary?: Line, kind?: NoticeKind, session?: SessionId, };
 export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
 export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, plugin?: PluginId, };
 export type NotificationSettings = { finished?: NotifyBy, waiting?: NotifyBy, errors?: NotifyBy, jobs?: NotifyBy, dock_badge?: boolean, };
-export type NotificationsView = { unread: number, rows: Array<NoticeRow>, };
+export type NotificationsView = { unread: Count, rows: Array<NoticeRow>, };
 /**
  * The system's notification, with its sound.
  */
@@ -1671,6 +1846,15 @@ export type OneOffApp = { argv: Array<string>, folder?: FileArg, };
 export type OneView = { view: ViewName, };
 export type OpenOutside = { url: Line, };
 /**
+ * A project or a session that a run opened.
+ */
+export type OpenedByRun = { folder: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
+/**
+ * By the text a person reads, or by the value the page gives it.
+ */
+export type OptionLabel = { label: string, };
+export type OptionValue = { value: string, };
+/**
  * How work ended. Done with warnings is done.
  */
 export type Outcome = { "result": "done" } & Succeeded | { "result": "failed" } & Failed | { "result": "stopped" } & Stopped | { "result": "lost" } & Lost;
@@ -1681,44 +1865,81 @@ export type OwnedByFolder = { folder: HostPath, };
 export type OwnedByProject = { project: ProjectId, };
 export type OwnerUnknown = Record<symbol, never>;
 /**
- * What an action hit, and what the page did.
+ * What an action hit, and what the page did. `download` and `dialog` wait for the user.
  */
-export type PageActionReply = { url: string, navigated: boolean, loading: boolean, hit?: PageHit, download?: DownloadId, popup?: TabId, dialog?: string, };
+export type PageAfter = { url: string, navigated: boolean, loading: boolean, hit?: PageHit, download?: DownloadId, popup?: TabId, dialog?: string, clipboard_changed?: boolean, };
+/**
+ * What a page waits for the user to answer.
+ */
+export type PageAsks = { "asks": "dialog" } & PageDialog | { "asks": "permission" } & PagePermission | { "asks": "upload" } & AgentUpload;
+/**
+ * `origin`: whose page asks.
+ */
+export type PageDialog = { kind: DialogKind, message: Text, origin: Line, };
 export type PageEvent = { "kind": "loaded" } & LoadedEvent | { "kind": "selector" } & SelectorEvent | { "kind": "text" } & TextEvent | { "kind": "url" } & UrlEvent;
+export type PageFind = { text: Line, matches: number, active: number, };
 export type PageHit = { role: string, name: string, tag: string, reference?: string, };
-export type PageLogReply = { entries: Array<PageLogRow>, next: number, };
-export type PageLogRow = { seq: number, level: LogLevel, text: string, source?: string, };
-export type PageNetworkReply = { entries: Array<PageRequestRow>, next: number, };
+export type PageLogReply = { entries: Array<PageLogRow>, next: Count, recording: PageRecording, };
+export type PageLogRow = { seq: Count, level: LogLevel, text: string, source?: string, };
+export type PageNetworkReply = { entries: Array<PageRequestRow>, next: Count, recording: PageRecording, };
 export type PageNews = { tab: TabId, title: string, page: BrowserTab, };
-export type PageRequestRow = { seq: number, method: string, url: string, kind: string, done: boolean, failed: boolean, status?: number, mime?: string, };
+export type PageOption = { "by": "label" } & OptionLabel | { "by": "value" } & OptionValue;
+export type PagePermission = { what: Array<Line>, origin: Line, };
+/**
+ * What a page says and asks for is only kept once somebody wants it, and for `seconds` after the last time.
+ * `began_now`: so nothing from before is here.
+ */
+export type PageRecording = { on: boolean, began_now: boolean, seconds: number, };
+export type PageRequestRow = { seq: Count, method: string, url: string, kind: string, done: boolean, failed: boolean, status?: number, mime?: string, };
+export type PageState = "open" | "opening" | "waiting" | "unloaded" | "closed" | "crashed";
 export type PaneClose = { pane: PaneId, };
 export type PaneEqualize = { session?: SessionId, };
 export type PaneFocus = { pane?: PaneId, step?: PaneStep, };
 export type PaneId = `pane_${number}` | `pane_${number}@${string}`;
 export type PaneKind = "panel" | "terminal";
-export type PaneLayout = { root: PaneNode, focused: PaneId, zoomed?: PaneId, };
-export type PaneLeaf = { pane: PaneId, tabs: Array<TabId>, active?: TabId, };
+/**
+ * A tree as a list, however deep it is: each node names the split it is in, and comes after it. Of the two in
+ * a split the first comes first. `check` says whether it is one.
+ */
+export type PaneLayout = { nodes: Array<PaneNode>, focused: PaneId, zoomed?: PaneId, };
+export type PaneLeaf = { pane: PaneId, tabs: Array<TabId>, within?: SplitId, active?: TabId, };
 export type PaneNode = { "kind": "pane" } & PaneLeaf | { "kind": "split" } & PaneSplitNode;
-export type PaneReply = { pane: PaneId, };
+export type PaneReply = { pane: PaneId, tab?: TabId, };
 /**
  * The first side's share, in thousandths.
  */
 export type PaneResize = { split: SplitId, per_mille: number, };
 export type PaneSize = { pane: PaneId, grid: Grid, };
-export type PaneSplit = { direction: Direction, pane?: PaneId, tab?: TabId, focus?: boolean, };
+/**
+ * Without `tab`: a new shell, for which `size` is as in `shell.open`.
+ */
+export type PaneSplit = { direction: Direction, pane?: PaneId, tab?: TabId, focus?: boolean, size?: StartSize, };
 /**
  * `per_mille`: the first one's share.
  */
-export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, first: PaneNode, second: PaneNode, };
+export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, within?: SplitId, };
 export type PaneStep = "left" | "right" | "up" | "down" | "next" | "previous";
 export type PaneZoom = { pane?: PaneId, zoom?: boolean, };
 /**
  * `row` and `action`: by the ids the panel gave them.
  */
 export type PanelAction = { agent: AgentRef, panel: Line, row: Line, action?: Line, text?: Text, };
+/**
+ * `tab`: which one to show now.
+ */
+export type PanelActionReply = { tab?: TabId, };
+export type PanelChip = { label: Line, tone?: Tone, };
+/**
+ * What a subagent's card shows when it is opened.
+ */
+export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit_code?: number, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
 export type PanelRemove = { panel: Line, };
-export type PanelRow = { id: Line, text: Line, subtitle?: Line, badge?: Line, tone?: Tone, indent?: number, heading?: boolean, chips?: Array<Line>, actions?: Array<PanelRowAction>, details?: { [key in string]: JsonValue }, };
-export type PanelRowAction = { id: Line, label: Line, asks_first?: boolean, prompt?: Line, };
+/**
+ * `copy`: what a click copies. `opens`: a click on it is an action, too. `group`: the row it folds away with.
+ * `progress`: per cent. From `started` on a clock runs until `ended`.
+ */
+export type PanelRow = { id: Line, text: Line, title?: Line, subtitle?: Line, badge?: Line, tone?: Tone, indent?: number, heading?: boolean, collapsed?: boolean, group?: Line, copy?: Line, opens?: boolean, chips?: Array<PanelChip>, actions?: Array<PanelRowAction>, started?: Wall, ended?: Wall, progress?: number, progress_tone?: Tone, cost?: Line, details?: PanelDetails, };
+export type PanelRowAction = { id: Line, label: Line, tone?: Tone, asks_first?: boolean, prompt?: Line, };
 export type PanelSet = { panel: Line, rows: Array<PanelRow>, title?: Line, };
 /**
  * The size of every pane on this client's screen, when it attaches and whenever one changes: by the
@@ -1726,6 +1947,7 @@ export type PanelSet = { panel: Line, rows: Array<PanelRow>, title?: Line, };
  */
 export type Panes = { panes: Array<PaneSize>, };
 export type Parked = { why: Quota, until?: Wall, };
+export type PathProblem = { path: HostPath, why: Line, };
 export type PathReply = { path: HostPath, };
 /**
  * The one `finished` is on its way.
@@ -1738,7 +1960,7 @@ export type PictureFormat = "vt" | "ghostty";
 export type PinConversation = { conversation: ConversationId, };
 export type PinProject = { project: ProjectId, };
 export type PinSession = { session: SessionId, };
-export type Ping = { n: number, };
+export type Ping = { n: Count, };
 /**
  * What can be pinned to the top of the left column, or hidden from it.
  */
@@ -1748,7 +1970,7 @@ export type Place = string;
  * Where something runs. Always said, never assumed.
  */
 export type Placement = "host" | { "sandbox": SandboxId };
-export type PluginActionEvent = { plugin: PluginId, action: Line, args?: JsonValue, session?: SessionId, project?: ProjectId, };
+export type PluginActionEvent = { plugin: PluginId, action: Line, args?: Json, session?: SessionId, project?: ProjectId, };
 export type PluginAllowHideRows = { on: boolean, };
 export type PluginApprove = { plugin: PluginId, package: Sha256, };
 export type PluginBar = { id: Line, text: Line, tone?: Tone, action?: Line, session?: SessionId, };
@@ -1764,7 +1986,7 @@ export type PluginBundles = { plugins: Array<PluginBundle>, };
  * named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs
  * it as that plugin, never as the user.
  */
-export type PluginCall = { plugin: PluginId, package: Sha256, action: Line, args?: JsonValue, session?: SessionId, };
+export type PluginCall = { plugin: PluginId, package: Sha256, action: Line, args?: Json, session?: SessionId, };
 /**
  * What a plugin may do, once the user approved it.
  */
@@ -1774,7 +1996,7 @@ export type PluginCapability = "display" | "read_state" | "focus" | "send_text" 
  */
 export type PluginCheck = Record<symbol, never>;
 export type PluginDisable = { plugin?: PluginId, };
-export type PluginExec = { command: ExecCommand, folder?: HostPath, stdin?: Text, env?: { [key in string]: string }, timeout_ms?: number, };
+export type PluginExec = { command: ExecCommand, folder?: HostPath, stdin?: Text, env?: { [key in string]: string }, timeout_ms?: Count, };
 export type PluginExecCancel = { exec: ExecId, };
 export type PluginExecDone = { plugin: PluginId, status: ExecStatusReply, };
 export type PluginExecStatus = { exec: ExecId, };
@@ -1790,12 +2012,20 @@ export type PluginListReply = { plugins: Array<PluginRow>, enabled: boolean, pau
  */
 export type PluginManifest = { id: PluginId, version: Line, api: number, name: Line, capabilities: Array<PluginCapability>, description?: Line, icon?: Line, open?: Line, background?: boolean, actions?: Array<ManifestAction>, events?: Array<ManifestEvent>, panes?: Array<ManifestPane>, link_handlers?: Array<ManifestLinkHandler>, services?: Array<ServiceSpec>, };
 export type PluginOpen = { plugin: PluginId, };
-export type PluginOpenReply = { tab?: TabId, note?: Line, };
+export type PluginOpenReply = { opened: PluginOpened, tab?: TabId, note?: Line, };
+/**
+ * What a click on a plugin did.
+ */
+export type PluginOpened = "details" | "action" | "page";
 /**
  * Every plugin stops, and keeps its data.
  */
 export type PluginPauseAll = { paused: boolean, };
-export type PluginPrompt = { question: Line, placeholder?: Line, items?: Array<Line>, timeout_ms?: number, };
+/**
+ * What it is meant to make better, by which number, and that number before it and now.
+ */
+export type PluginPromise = { claim: Line, metric: Line, before?: number, now?: number, };
+export type PluginPrompt = { question: Line, kind: PromptKind, placeholder?: Line, items?: Array<Line>, timeout_ms?: number, };
 export type PluginPromptAnswer = { accepted: boolean, value?: Line, };
 export type PluginPromptReply = { prompt: AskId, accepted: boolean, value?: Line, };
 /**
@@ -1804,10 +2034,14 @@ export type PluginPromptReply = { prompt: AskId, accepted: boolean, value?: Line
 export type PluginPropose = { plugin: PluginId, files: { [key in string]: string }, why?: Line, instead_of?: Sha256, };
 export type PluginRegisterAction = { action: Line, title: Line, subtitle?: Line, };
 export type PluginReload = { plugin?: PluginId, };
-export type PluginReply = { plugin: PluginId, package: Sha256, state: PluginState, };
+/**
+ * `why`: it waits for the user. `current`: the version there is, for `instead_of`. `group`: with others
+ * changed under the same grant.
+ */
+export type PluginReply = { plugin: PluginId, package: Sha256, state: PluginState, why?: Line, current?: Sha256, grant?: GrantId, group?: ChangeId, };
 export type PluginReportError = { error: Text, kind?: Line, plugin?: PluginId, };
 export type PluginRevert = { plugin: PluginId, restore_data?: boolean, };
-export type PluginRow = { plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Array<PluginCapability>, errors: number, description?: Line, icon?: Line, open?: Line, approved?: Sha256, asks_for?: Array<PluginCapability>, last_error?: Line, actions?: Array<Line>, can_revert?: boolean, by_agent?: boolean, };
+export type PluginRow = { plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Array<PluginCapability>, errors: number, description?: Line, icon?: Line, open?: Line, approved?: Sha256, asks_for?: Array<PluginCapability>, last_error?: Line, actions?: Array<ManifestAction>, can_revert?: boolean, by_agent?: boolean, archived?: boolean, promise?: PluginPromise, used?: PluginUse, };
 export type PluginSetEnabled = { on: boolean, };
 /**
  * What a plugin shows outside its own panel. Deckhand draws it.
@@ -1817,27 +2051,25 @@ export type PluginState = "running" | "approved" | "waiting_for_review" | "chang
 /**
  * The caller's own store. What `set` maps to `null` is removed.
  */
-export type PluginStore = { set?: { [key in string]: JsonValue }, get?: Array<string>, };
+export type PluginStore = { set?: { [key in string]: StoredValue | null }, get?: Array<string>, };
 export type PluginStyle = { on: StyledRow, color?: Line, icon?: Line, order?: number, hidden?: boolean, };
 /**
  * Without `on`: all of the plugin's.
  */
 export type PluginStyleClear = { on?: StyledRow, };
 export type PluginStyleSet = { style: PluginStyle, };
+export type PluginUse = { runs: Count, errors: Count, ms: Count, first: Wall, last?: Wall, };
 /**
- * A plugin as clients are shown it. Of its data only the keys that changed are sent.
+ * A plugin as clients are shown it. Of its data only the keys that changed are sent. `shown`: outside its own
+ * panel. `data`: what it stored.
  */
-export type PluginView = { about: PluginRow,
-/**
- * Outside its own panel.
- */
-shown: PluginShown,
-/**
- * What it stored.
- */
-data: { readonly [key in string]?: StoredValue }, };
+export type PluginView = { about: PluginRow, shown: PluginShown, data: { readonly [key in string]?: StoredValue }, };
 export type PluginViewDelta = { about?: PluginRow, shown?: PluginShown, data?: { readonly [key in string]?: StoredValue | null }, };
 export type Point = { x: number, y: number, };
+/**
+ * `at`: where the pointer was, in the page as it is on the screen.
+ */
+export type PointerReply = { page: PageAfter, at: Point, };
 export type PolicyCapability = { role: AgentRole, capability: Capability, decision: Decision, };
 /**
  * One change of what agents may do: everywhere, or in the project the command names.
@@ -1847,8 +2079,12 @@ export type PolicyPreset = { preset: Preset, };
 export type PolicyReach = { role: AgentRole, reach: Reach, };
 export type PolicySet = { change: PolicyChange, project?: ProjectId, };
 export type PolicyView = { preset: Preset, roles: Array<AgentRights>, projects: Array<ProjectPolicy>, };
-export type Pong = { n: number, };
-export type PopupNews = { opener: TabId, url: string, };
+export type Pong = { n: Count, };
+/**
+ * `background`: it was asked to open behind, with ⌘. `pane`: where the link was dropped.
+ */
+export type PopupNews = { opener: TabId, url: string, background?: boolean, pane?: PaneId, };
+export type PopupReply = { tab?: TabId, };
 /**
  * What is there now, for a caller that saw something older.
  */
@@ -1857,17 +2093,22 @@ export type PresentDetail = { text: Text, };
  * A set of decisions with a name. `Custom` is what is left once one was changed by hand.
  */
 export type Preset = "strict" | "balanced" | "free" | "custom";
+/**
+ * `pressed`: how many of the chords.
+ */
+export type PressReply = { page: PageAfter, pressed: number, };
 export type ProfileEverywhere = Record<symbol, never>;
-export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: Array<Line>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: Array<HarnessId>, projects?: Array<ProjectId>, background?: boolean, timeout_ms?: number, };
+export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: Array<Line>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: Array<HarnessId>, projects?: Array<ProjectId>, background?: boolean, timeout_ms?: Count, };
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
-export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, archived: boolean, read_only: boolean, fields: ProfileFields, path: HostPath, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Line>, };
+export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, path: HostPath, tokens: Count, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Line>, };
 export type ProfileScope = { "kind": "everywhere" } & ProfileEverywhere | { "kind": "project" } & ProfileInProject;
+export type ProfileTemplate = { template: Line, title: Line, fields: ProfileFields, };
 /**
  * The CLI and scripts, for whoever the token was made for: an agent, a job, or the user's own scripts.
  */
 export type ProgramHello = { token: Secret, };
-export type ProjectAdd = { folder: FileArg, machine?: MachineId, };
+export type ProjectAdd = { what: NewProject, };
 /**
  * Without `projects`: every one whose folder is gone.
  */
@@ -1886,6 +2127,8 @@ export type ProjectSelect = { project: ProjectId, };
  * Where a project chose otherwise.
  */
 export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
+export type PromptKind = "text" | "confirm" | "choice";
+export type PromptReply = { path: HostPath, change: ChangeId, };
 export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
 export type ProposalApprove = { proposal: ProposalId, scope?: ToolScope, };
 export type ProposalDismiss = { proposal: ProposalId, remember?: boolean, reason?: Line, };
@@ -1894,7 +2137,7 @@ export type ProposalList = { limit?: number, };
 export type ProposalRejected = Record<symbol, never>;
 export type ProposalReply = { proposal: ProposalId, change?: ChangeId, rejection?: RejectionId, warning?: Line, };
 export type ProposalRestore = { rejection: RejectionId, };
-export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, agent?: AgentId, plugin?: PluginId, };
+export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
 export type ProposalsReply = { proposals: Array<ProposalRow>, };
 /**
  * The newest protocol a side speaks and the oldest it still understands.
@@ -1912,26 +2155,45 @@ export type ReadMode = "text" | "outline" | "html";
 /**
  * Every answer up to this serial arrived, and needn't be kept.
  */
-export type Received = { serial: number, };
+export type Received = { serial: Count, };
 export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
 export type RecipeReply = { recipe: RecipeId, };
-export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, };
+export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
 export type RecoverAction = "restore" | "discard" | "compare";
+/**
+ * `diverged`: the file isn't what the text was made from any more. `drawn`: it is one of the window's own
+ * panels, which isn't used before it is saved.
+ */
+export type RecoverableRow = { path: FileArg, rev: Count, at: Wall, bytes: Count, diverged: boolean, missing: boolean, drawn: boolean, };
+export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
 export type Rect = { x: number, y: number, w: number, h: number, };
 /**
  * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
- * can't be made without naming it, and no other can name one.
+ * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
+ * sentence: a setting or a detail of a later build is left out.
  */
 export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
 /**
  * Why not. The link closes after it.
  */
 export type Refused = { protocol: Protocol, refusal: Refusal, };
+export type RefusedRequest = { command: CommandName, refusal: Refusal, };
 export type RejectedReply = { rejected: Array<RejectedRow>, };
-export type RejectedRow = { rejection: RejectionId, summary: Line, at: Wall, reason?: Line, };
+export type RejectedRow = { rejection: RejectionId, target: Line, summary: Line, at: Wall, reason?: Line, };
 export type RejectionId = `rej_${string}` | `rej_${string}@${string}`;
 export type ReloadSettings = Record<symbol, never>;
+export type Removing = "checking" | "removing";
+/**
+ * A reply with the name of its command, for one that travels inside something else: so it is read as
+ * what it is, and its ids are seen like those of any other answer.
+ */
+export type Replied = { "command": "state.get", "reply": StateGetReply } | { "command": "help", "reply": HelpReply } | { "command": "project.add", "reply": ProjectReply } | { "command": "project.select", "reply": Done } | { "command": "project.rename", "reply": Done } | { "command": "project.forget_missing", "reply": CountReply } | { "command": "project.rescan", "reply": Done } | { "command": "workspace.open", "reply": SessionReply } | { "command": "workspace.forget", "reply": Done } | { "command": "folder.set", "reply": Done } | { "command": "worktree.list", "reply": WorktreeListReply } | { "command": "worktree.remove", "reply": Done } | { "command": "worktree.session", "reply": SessionReply } | { "command": "session.open", "reply": SessionReply } | { "command": "session.focus", "reply": Done } | { "command": "session.show_none", "reply": Done } | { "command": "session.next_needing_you", "reply": NeedingYouReply } | { "command": "session.close", "reply": Done } | { "command": "session.hide", "reply": Done } | { "command": "session.pin", "reply": Done } | { "command": "session.mark_unread", "reply": Done } | { "command": "session.mark_all_read", "reply": CountReply } | { "command": "session.info", "reply": SessionInfoReply } | { "command": "session.search", "reply": SessionSearchReply } | { "command": "shell.open", "reply": TabReply } | { "command": "tab.close", "reply": Done } | { "command": "tab.focus", "reply": Done } | { "command": "tab.keep", "reply": Done } | { "command": "tab.move", "reply": Done } | { "command": "pane.split", "reply": PaneReply } | { "command": "pane.close", "reply": Done } | { "command": "pane.focus", "reply": Done } | { "command": "pane.resize", "reply": Done } | { "command": "pane.equalize", "reply": Done } | { "command": "pane.zoom", "reply": Done } | { "command": "terminal.copy_selection", "reply": Done } | { "command": "terminal.open_link", "reply": Done } | { "command": "terminal.send_text", "reply": Done } | { "command": "view.focus", "reply": Done } | { "command": "view.layout", "reply": Done } | { "command": "view.panel", "reply": Done } | { "command": "view.panel_collapse", "reply": Done } | { "command": "view.sidebar", "reply": Done } | { "command": "view.fold", "reply": Done } | { "command": "view.expand_row", "reply": Done } | { "command": "view.sort", "reply": Done } | { "command": "view.filter", "reply": Done } | { "command": "view.left_tab", "reply": Done } | { "command": "view.page", "reply": Done } | { "command": "view.page_detail", "reply": Done } | { "command": "home.show", "reply": Done } | { "command": "home.start", "reply": SessionReply } | { "command": "home.pick_model", "reply": Done } | { "command": "home.set_model", "reply": Done } | { "command": "home.set_name", "reply": Done } | { "command": "home.overview", "reply": HomeOverviewReply } | { "command": "notice.list", "reply": NoticeListReply } | { "command": "notice.mark_read", "reply": Done } | { "command": "notice.clear", "reply": Done } | { "command": "notice.post", "reply": Done } | { "command": "confirm.accept", "reply": Done } | { "command": "confirm.cancel", "reply": Done } | { "command": "ask.answer", "reply": Done } | { "command": "request.cancel", "reply": Done } | { "command": "request.outcome", "reply": RequestOutcomeReply } | { "command": "setting.set", "reply": Done } | { "command": "policy.set", "reply": Done } | { "command": "setup.open", "reply": Done } | { "command": "setup.refresh_shell_env", "reply": Done } | { "command": "app.quit", "reply": Done } | { "command": "token.copy_control", "reply": Done } | { "command": "update.check", "reply": Done } | { "command": "update.skip", "reply": Done } | { "command": "update.later", "reply": Done } | { "command": "update.download", "reply": Done } | { "command": "update.install", "reply": Done } | { "command": "update.set_check", "reply": Done } | { "command": "holder.replace", "reply": Done } | { "command": "holder.recover", "reply": Done } | { "command": "holder.restart", "reply": Done } | { "command": "usage.refresh", "reply": UsageReply } | { "command": "usage.set", "reply": Done } | { "command": "web.set_access", "reply": Done } | { "command": "web.set_listen", "reply": Done } | { "command": "web.pair", "reply": WebPairReply } | { "command": "web.devices", "reply": WebDevicesReply } | { "command": "web.revoke", "reply": Done } | { "command": "machine.set_enabled", "reply": Done } | { "command": "machine.set_reachable", "reply": Done } | { "command": "machine.pair", "reply": MachineReply } | { "command": "machine.update", "reply": Done } | { "command": "machine.repair", "reply": Done } | { "command": "machine.remove", "reply": Done } | { "command": "machine.rename", "reply": Done } | { "command": "machine.connect", "reply": Done } | { "command": "machine.open_page", "reply": TabReply } | { "command": "agent.start", "reply": AgentStarted } | { "command": "agent.resume", "reply": AgentStarted } | { "command": "agent.stop", "reply": Done } | { "command": "agent.restart", "reply": AgentSetReply } | { "command": "agent.reload", "reply": AgentSetReply } | { "command": "agent.reload_later", "reply": Done } | { "command": "agent.rename", "reply": Done } | { "command": "agent.move", "reply": SessionReply } | { "command": "agent.receive", "reply": AgentReceiveReply } | { "command": "agent.dismiss_banner", "reply": Done } | { "command": "agent.send", "reply": AgentSendReply } | { "command": "agent.reply", "reply": Done } | { "command": "agent.status", "reply": AgentStatusReply } | { "command": "agent.list", "reply": AgentListReply } | { "command": "agent.inbox", "reply": AgentInboxReply } | { "command": "agent.mail_approve", "reply": Done } | { "command": "agent.mail_cancel", "reply": Done } | { "command": "agent.mail_drop", "reply": Done } | { "command": "agent.mute", "reply": Done } | { "command": "agent.held", "reply": Done } | { "command": "wait", "reply": WaitReply } | { "command": "ask_user", "reply": AskUserReply } | { "command": "agent.account.add", "reply": AccountReply } | { "command": "agent.account.remove", "reply": Done } | { "command": "agent.account.rename", "reply": Done } | { "command": "agent.account.set_default", "reply": Done } | { "command": "agent.install", "reply": Done } | { "command": "agent.configure", "reply": ChangeReply } | { "command": "agent.configure_reset", "reply": ChangeReply } | { "command": "agent.extension", "reply": Done } | { "command": "agent.capabilities", "reply": AgentCapabilitiesReply } | { "command": "agent.rule_list", "reply": AgentRuleListReply } | { "command": "agent.rule_set", "reply": AgentRuleListReply } | { "command": "agent.rule_approve", "reply": Done } | { "command": "agent.rule_remove", "reply": Done } | { "command": "agent.report", "reply": ReportReply } | { "command": "panel.set", "reply": Done } | { "command": "panel.remove", "reply": Done } | { "command": "panel.action", "reply": PanelActionReply } | { "command": "action_item.set", "reply": Done } | { "command": "action_item.answer", "reply": Done } | { "command": "comment.add", "reply": CommentReply } | { "command": "comment.edit", "reply": Done } | { "command": "comment.delete", "reply": Done } | { "command": "comment.resolve", "reply": Done } | { "command": "comment.clear", "reply": Done } | { "command": "comment.send", "reply": Done } | { "command": "comment.keep", "reply": Done } | { "command": "comment.list", "reply": CommentListReply } | { "command": "comment.take", "reply": CommentTakeReply } | { "command": "file.list", "reply": FileListReply } | { "command": "file.find", "reply": FileFindReply } | { "command": "file.search", "reply": Done } | { "command": "file.create", "reply": PathReply } | { "command": "file.create_folder", "reply": PathReply } | { "command": "file.move", "reply": PathReply } | { "command": "file.copy", "reply": FileCopyReply } | { "command": "file.trash", "reply": FileTrashReply } | { "command": "file.restore", "reply": PathReply } | { "command": "file.reveal", "reply": Done } | { "command": "file.copy_path", "reply": Done } | { "command": "file.open", "reply": TabReply } | { "command": "file.show", "reply": FileShowReply } | { "command": "files.expand", "reply": Done } | { "command": "files.collapse_all", "reply": Done } | { "command": "files.reveal", "reply": Done } | { "command": "files.set_root", "reply": Done } | { "command": "files.filter", "reply": Done } | { "command": "files.hide_ignored", "reply": Done } | { "command": "doc.open", "reply": DocOpenReply } | { "command": "doc.edit", "reply": DocEditReply } | { "command": "doc.save", "reply": DocSaveReply } | { "command": "doc.reload", "reply": DocRevReply } | { "command": "doc.keep", "reply": Done } | { "command": "doc.compare", "reply": DocCompareReply } | { "command": "doc.undo", "reply": DocRevReply } | { "command": "doc.redo", "reply": DocRevReply } | { "command": "doc.close", "reply": DocCloseReply } | { "command": "doc.recover", "reply": DocRecoverReply } | { "command": "doc.image", "reply": DocImageReply } | { "command": "doc.state", "reply": DocStateReply } | { "command": "doc.goto", "reply": Done } | { "command": "doc.wrap", "reply": Done } | { "command": "doc.open_markdown", "reply": TabReply } | { "command": "doc.view_source", "reply": Done } | { "command": "doc.scroll", "reply": Done } | { "command": "doc.follow_link", "reply": Done } | { "command": "changes.open", "reply": TabReply } | { "command": "changes.list", "reply": ChangesListReply } | { "command": "changes.select", "reply": Done } | { "command": "changes.stage", "reply": Done } | { "command": "changes.unstage", "reply": Done } | { "command": "changes.stage_hunk", "reply": Done } | { "command": "changes.discard", "reply": Done } | { "command": "changes.commit", "reply": Done } | { "command": "changes.diff_file", "reply": TabReply } | { "command": "dock.create", "reply": DockReply } | { "command": "dock.list", "reply": DockListReply } | { "command": "dock.add_resource", "reply": DockReply } | { "command": "dock.remove_resource", "reply": DockReply } | { "command": "dock.recipe_save", "reply": RecipeReply } | { "command": "dock.recipe_delete", "reply": Done } | { "command": "browser.open", "reply": TabReply } | { "command": "browser.navigate", "reply": Done } | { "command": "browser.back", "reply": Done } | { "command": "browser.forward", "reply": Done } | { "command": "browser.reload", "reply": Done } | { "command": "browser.stop", "reply": Done } | { "command": "browser.tabs", "reply": BrowserTabsReply } | { "command": "browser.read", "reply": BrowserReadReply } | { "command": "browser.screenshot", "reply": ScreenshotReply } | { "command": "browser.wait", "reply": BrowserWaitReply } | { "command": "browser.console", "reply": PageLogReply } | { "command": "browser.network", "reply": PageNetworkReply } | { "command": "browser.click", "reply": PointerReply } | { "command": "browser.hover", "reply": PointerReply } | { "command": "browser.type", "reply": TypeReply } | { "command": "browser.press", "reply": PressReply } | { "command": "browser.scroll", "reply": ScrollReply } | { "command": "browser.select", "reply": SelectReply } | { "command": "browser.upload", "reply": UploadReply } | { "command": "browser.zoom", "reply": Done } | { "command": "browser.find", "reply": Done } | { "command": "browser.find_close", "reply": Done } | { "command": "browser.edit", "reply": Done } | { "command": "browser.devtools", "reply": Done } | { "command": "browser.open_outside", "reply": Done } | { "command": "browser.download", "reply": Done } | { "command": "browser.answer_dialog", "reply": Done } | { "command": "browser.answer_permission", "reply": Done } | { "command": "browser.answer_popup", "reply": PopupReply } | { "command": "browser.answer_upload", "reply": Done } | { "command": "browser.stop_agent", "reply": Done } | { "command": "browser.take_over", "reply": Done } | { "command": "app.open", "reply": TabReply } | { "command": "app.list", "reply": AppListReply } | { "command": "app.restart", "reply": Done } | { "command": "app.input", "reply": CountReply } | { "command": "app.events", "reply": AppEventsReply } | { "command": "app.call", "reply": AppCallReply } | { "command": "app.screenshot", "reply": AppScreenshotReply } | { "command": "app.inspect", "reply": Done } | { "command": "memory.search", "reply": MemorySearchReply } | { "command": "memory.open", "reply": MemoryOpenReply } | { "command": "memory.note", "reply": NoteReply } | { "command": "memory.forget", "reply": ForgetReply } | { "command": "memory.pin", "reply": NoteReply } | { "command": "memory.lock", "reply": NoteReply } | { "command": "memory.move", "reply": NoteReply } | { "command": "memory.sql", "reply": SqlReply } | { "command": "memory.rebuild", "reply": Done } | { "command": "memory.set_enabled", "reply": Done } | { "command": "memory.set_retention", "reply": Done } | { "command": "memory.link_projects", "reply": Done } | { "command": "skill.list", "reply": SkillListReply } | { "command": "skill.write", "reply": SkillReply } | { "command": "skill.lint", "reply": LintReply } | { "command": "skill.graduate", "reply": SkillReply } | { "command": "skill.scope", "reply": SkillReply } | { "command": "skill.trust", "reply": SkillsTrusted } | { "command": "skill.verify", "reply": SkillVerifyReply } | { "command": "skill.remove", "reply": AdoptReply } | { "command": "skill.purge", "reply": Done } | { "command": "skill.record_use", "reply": Done } | { "command": "skill.adopt", "reply": AdoptReply } | { "command": "subagent.list", "reply": SubagentListReply } | { "command": "subagent.set", "reply": ProfileReply } | { "command": "subagent.create", "reply": ProfileReply } | { "command": "subagent.clone", "reply": ProfileReply } | { "command": "subagent.delete", "reply": ProfileReply } | { "command": "subagent.archive", "reply": ProfileReply } | { "command": "subagent.purge", "reply": Done } | { "command": "subagent.adopt", "reply": AdoptReply } | { "command": "library.instructions", "reply": InstructionsReply } | { "command": "library.instructions_set", "reply": InstructionReply } | { "command": "library.instructions_adopt", "reply": AdoptReply } | { "command": "library.instruction_plan", "reply": InstructionPlanReply } | { "command": "library.tools", "reply": ToolsReply } | { "command": "library.tool_activate", "reply": ChangeReply } | { "command": "library.tool_policy", "reply": ChangeReply } | { "command": "library.prompt_create", "reply": PromptReply } | { "command": "library.template_save", "reply": TemplateReply } | { "command": "library.template_apply", "reply": TemplateReply } | { "command": "library.template_sync", "reply": TemplateReply } | { "command": "library.template_unlink", "reply": ChangeReply } | { "command": "library.adoptions", "reply": AdoptionsReply } | { "command": "library.adoption_restore", "reply": Done } | { "command": "library.adoption_purge", "reply": Done } | { "command": "ledger.list", "reply": LedgerReply } | { "command": "ledger.check", "reply": LedgerCheckReply } | { "command": "ledger.record", "reply": ChangeReply } | { "command": "ledger.undo", "reply": UndoReply } | { "command": "proposal.list", "reply": ProposalsReply } | { "command": "proposal.approve", "reply": ProposalReply } | { "command": "proposal.dismiss", "reply": ProposalReply } | { "command": "proposal.rejected", "reply": RejectedReply } | { "command": "proposal.restore", "reply": Done } | { "command": "grant.create", "reply": GrantReply } | { "command": "grant.list", "reply": GrantsReply } | { "command": "grant.pause", "reply": Done } | { "command": "grant.resume", "reply": Done } | { "command": "grant.revoke", "reply": Done } | { "command": "grant.narrow", "reply": Done } | { "command": "grant.undo_group", "reply": UndoReply } | { "command": "job.list", "reply": JobListReply } | { "command": "job.runs", "reply": JobRunsReply } | { "command": "job.report", "reply": JobReportReply } | { "command": "job.follow_up", "reply": Done } | { "command": "job.run", "reply": JobReply } | { "command": "job.stop", "reply": CountReply } | { "command": "job.pause", "reply": Done } | { "command": "job.resume", "reply": Done } | { "command": "job.edit", "reply": Done } | { "command": "job.save", "reply": JobReply } | { "command": "job.create", "reply": JobReply } | { "command": "job.mark_read", "reply": Done } | { "command": "job.enable", "reply": Done } | { "command": "job.delete", "reply": Done } | { "command": "job.set_owner", "reply": Done } | { "command": "job.open", "reply": Done } | { "command": "job.set_pi_path", "reply": Done } | { "command": "job.set_limits", "reply": Done } | { "command": "service.list", "reply": ServiceListReply } | { "command": "service.logs", "reply": ServiceLogsReply } | { "command": "service.start", "reply": ServiceStateReply } | { "command": "service.stop", "reply": ServiceStateReply } | { "command": "service.restart", "reply": ServiceStateReply } | { "command": "service.save", "reply": ServiceReply } | { "command": "service.delete", "reply": Done } | { "command": "plugin.list", "reply": PluginListReply } | { "command": "plugin.check", "reply": PluginListReply } | { "command": "plugin.reload", "reply": PluginListReply } | { "command": "plugin.propose", "reply": PluginReply } | { "command": "plugin.approve", "reply": PluginReply } | { "command": "plugin.disable", "reply": Done } | { "command": "plugin.revert", "reply": PluginReply } | { "command": "plugin.open", "reply": PluginOpenReply } | { "command": "plugin.set_enabled", "reply": Done } | { "command": "plugin.pause_all", "reply": Done } | { "command": "plugin.allow_hide_rows", "reply": Done } | { "command": "plugin.action", "reply": Done } | { "command": "plugin.register_action", "reply": Done } | { "command": "plugin.report_error", "reply": Done } | { "command": "plugin.prompt", "reply": PluginPromptAnswer } | { "command": "plugin.prompt_reply", "reply": Done } | { "command": "plugin.exec", "reply": ExecReply } | { "command": "plugin.exec_status", "reply": ExecStatusReply } | { "command": "plugin.exec_cancel", "reply": Done } | { "command": "plugin.bar_set", "reply": Done } | { "command": "plugin.bar_remove", "reply": Done } | { "command": "plugin.style_set", "reply": Done } | { "command": "plugin.style_clear", "reply": Done } | { "command": "plugin.store", "reply": StoreReply };
 export type ReplyNews = { mail: MailId, from: AgentId, text: Text, };
+/**
+ * For the integration that told it: the title the user gave the conversation, and the status line of their
+ * own that Deckhand's stands in for.
+ */
+export type ReportReply = { title?: Line, status_line?: Text, };
 /**
  * A command, as its sender's own.
  */
@@ -1942,38 +2204,49 @@ export type RequestOutcome = { request: RequestId, };
 /**
  * What became of a request. Nobody repeats one on a guess: only `not_run` is safe to send again.
  */
-export type RequestOutcomeReply = { "state": "running" } & NoAnswer | { "state": "done" } & AnsweredRequest | { "state": "not_run" } & NoAnswer | { "state": "unknown" } & NoAnswer;
-export type RestartPolicy = "always" | "on_failure" | "never";
+export type RequestOutcomeReply = { "state": "running" } & NoAnswer | { "state": "done" } & AnsweredRequest | { "state": "refused" } & RefusedRequest | { "state": "not_run" } & NoAnswer | { "state": "unknown" } & NoAnswer;
+export type RestartPolicy = "always" | "on-failure" | "never";
 /**
  * `needs`: the view this speaks of. Whoever reads both a view stream and results that can overtake it
  * waits until `Replica::covers` says so. It may name something that is gone again by then.
  * `serial` counts a link's answers, for `received`.
  */
-export type ResultMessage = { id: RequestId, serial: number, needs: ViewRev, result: Said, };
+export type ResultMessage = { id: RequestId, serial: Count, needs: ViewRev, result: Said, };
 /**
  * A link that was lost, taken up again. `run`: the client's part of its request ids. `received`: the
  * serial of the last answer it has.
  */
-export type Resume = { run: string, received: number, };
+export type Resume = { run: string, received: Count, };
 export type RevealPath = { path: HostPath, };
 /**
  * How much there is, how much this would make it, and how much there may be.
  */
-export type RoomDetail = { used: number, would_be: number, limit: number, };
+export type RoomDetail = { used: Count, would_be: Count, limit: Count, };
 export type RunId = `run_${string}` | `run_${string}@${string}`;
-export type RunRow = { run: RunId, status: RunStatus, started: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, exit_code?: number, };
-export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown";
+/**
+ * `scheduled`: when it was due.
+ */
+export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit_code?: number, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
+export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown" | "quiet" | "unchanged" | "check_failed" | "stopped_by_pause" | "stopped_by_quit" | "stopped_by_update";
+/**
+ * Without `status` the run ended before it.
+ */
+export type RunStep = { kind: StepKind, name: Line, seconds: number, status?: RunStatus, };
 /**
  * What is said to a command at once.
  */
 export type Said = { "state": "final" } & Finally | { "state": "pending" } & Pending | { "state": "needs_confirmation" } & NeedsConfirmation;
+export type SandboxId = string;
 /**
- * A sandbox. No launch makes one yet.
+ * `rect`: what of the page or app it shows, which can be less than was asked for.
  */
-export type SandboxId = number;
-export type ScreenshotReply = { path: HostPath, width: number, height: number, bytes: number, scale: number, on_screen: boolean, };
+export type ScreenshotReply = { path: HostPath, width: number, height: number, bytes: Count, scale: number, rect: Rect, on_screen: boolean, };
+/**
+ * `moved`: or it was at its end already.
+ */
+export type ScrollReply = { page: PageAfter, scrolled_to: Point, moved: boolean, };
 export type SearchHit = { path: string, line: number, text: string, };
-export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: number, };
+export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
 /**
  * A token or key. It travels, and is never printed.
  */
@@ -1981,34 +2254,49 @@ export type Secret = string;
 export type SelectAgent = { agent: AgentRef, };
 export type SelectAll = Record<symbol, never>;
 export type SelectProject = { project: ProjectId, };
+export type SelectReply = { page: PageAfter, chosen: string, };
 export type SelectSession = { session: SessionId, };
+export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
 /**
  * What a client subscribes to.
  */
 export type Selector = { "kind": "view" } & OneView | { "kind": "mirror" } & TheMirror;
 export type SelectorEvent = { selector: Line, };
+export type Serial = string;
 export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
 export type ServiceDelete = { service: ServiceId, };
+export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
 export type ServiceId = string;
 export type ServiceList = { service?: ServiceId, };
 export type ServiceListReply = { services: Array<ServiceRow>, };
 /**
- * From this byte of the log on, whole lines.
+ * Whole lines, from where the last answer ended (`after`: its `next`), or the newest of `log`. A log that got
+ * too long is put aside and another begun, so a place names its log, and the rest of the old one comes first.
  */
-export type ServiceLogs = { service: ServiceId, from?: number, max_bytes?: number, log?: LogStream, };
-export type ServiceLogsReply = { text: string, next: number, from_start: boolean, };
-export type ServiceReply = { service: ServiceId, hash: Sha256, note?: Line, };
+export type ServiceLogs = { service: ServiceId, after?: StreamPlace, max_bytes?: number, log?: LogStream, };
+/**
+ * `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
+ * `path` and `bytes`: of the log's file.
+ */
+export type ServiceLogsReply = { text: string, from: StreamPlace, next: StreamPlace, gap: boolean, bytes: Count, path: HostPath, };
+/**
+ * `program`: what its first word was found to be, and what was approved with it.
+ */
+export type ServiceReply = { service: ServiceId, hash: Sha256, program?: HostPath, note?: Line, };
 export type ServiceRestart = { service: ServiceId, };
-export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, since?: Wall, pid?: number, last_exit?: Outcome, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
+export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
 /**
  * Saving is approving. Without `service`: a new one.
  */
 export type ServiceSave = { toml: Text, service?: ServiceId, hash?: Sha256, };
 /**
- * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused.
+ * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
+ * login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
+ * `deckhand`. `health` is `tcp:` and one of `ports`.
  */
-export type ServiceSpec = { name: Line, argv: Array<string>, description?: Line, folder?: Line, pass_env?: Array<string>, ports?: Array<number>, open?: Line, health?: Line, restart?: RestartPolicy, start?: StartPolicy, };
+export type ServiceSpec = { name: Line, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
 export type ServiceStart = { service: ServiceId, };
+export type ServiceStateReply = { service: ServiceId, status: ServiceStatus, };
 export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "unhealthy" | "stopping" | "backoff" | "away" | "failed" | "waiting_for_review";
 export type ServiceStop = { service: ServiceId, };
 export type SessionClose = { session: SessionId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };
@@ -2033,8 +2321,8 @@ export type SessionRow = { session: SessionId, title: Line, mark: Mark, placemen
 /**
  * What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
  */
-export type SessionSearch = { query: Line, serial: number, project?: ProjectId, };
-export type SessionSearchReply = { serial: number, hits: Array<ConversationId>, };
+export type SessionSearch = { query: Line, serial: Count, project?: ProjectId, };
+export type SessionSearchReply = { serial: Count, hits: Array<ConversationId>, };
 export type SessionShowNone = Record<symbol, never>;
 export type SetTitle = { title: Line, };
 /**
@@ -2055,6 +2343,10 @@ export type SettingsView = { settings: Array<Setting>, policy: PolicyView, accou
 export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
 export type Sha256 = string;
+/**
+ * A harness's own of the same name. `wins`: it is the one an agent gets.
+ */
+export type Shadow = { harness: HarnessId, path: HostPath, wins: boolean, account?: Line, };
 export type ShellOpen = { session: SessionId, folder?: FileArg, pane?: PaneId, size?: StartSize, };
 /**
  * What a shell is at. One function in the core decides it.
@@ -2074,26 +2366,35 @@ export type SignIn = { method: Line, cloud_project?: Line, cloud_location?: Line
  * Without `digest`: what it would do. Without `source`: every one that isn't in Deckhand yet.
  */
 export type SkillAdopt = { source?: FileArg, digest?: Sha256, name?: SkillId, scope?: ToolScope, archive_source?: boolean, links_too?: boolean, except?: Array<SkillId>, };
-export type SkillGraduate = { skill: SkillId, version?: number, pinned?: boolean, };
+/**
+ * The files beside a skill. `changed`: since they were trusted.
+ */
+export type SkillFiles = { count: number, bytes: Count, trusted: boolean, changed: boolean, hash?: Sha256, };
+export type SkillGraduate = { skill: SkillId, version?: number, pinned?: boolean, why?: Line, };
 export type SkillId = string;
 export type SkillLint = { text: Text, };
 export type SkillList = { status?: SkillStatus, project?: ProjectId, native?: boolean, edit?: SkillId, };
 export type SkillListReply = { skills: Array<SkillRow>, native: Array<NativeRow>, };
 export type SkillOp = "add" | "update" | "archive" | "unarchive";
+export type SkillProblem = { skill: SkillId, why: Line, };
 export type SkillPurge = { skill: SkillId, version?: number, };
 export type SkillRecordUse = { skill: SkillId, version?: number, asked_by_user?: boolean, };
 export type SkillRemove = { skill: SkillId, native?: FileArg, version?: number, links_too?: boolean, };
 export type SkillReply = { skill: SkillId, version: number, status: SkillStatus, change?: ChangeId, proposal?: ProposalId, };
-export type SkillRow = { skill: SkillId, description: Line, version: number, status: SkillStatus, by_agent: boolean, locked: boolean, pinned: boolean, uses: number, scope: ToolScope, files_trusted: boolean, last_used?: Wall, path?: HostPath, hash?: Sha256, text?: Text, shadowed_by?: Array<Line>, };
-export type SkillScope = { skill: SkillId, scope: ToolScope, version?: number, atlas_may_change?: boolean, };
+export type SkillRow = { skill: SkillId, description: Line, version: number, status: SkillStatus, by_agent: boolean, locked: boolean, pinned: boolean, uses: Count, scope: ToolScope, files: SkillFiles, atlas_may_change: boolean, last_used?: Wall, path?: HostPath, hash?: Sha256, text?: Text, evidence?: Text, other_projects?: number, scope_unreadable?: boolean, for_this_project?: boolean, shadowed_by?: Array<Shadow>, };
+export type SkillScope = { skill: SkillId, scope: ToolScope, version?: number, hash?: Sha256, atlas_may_change?: boolean, };
 export type SkillStatus = "draft" | "active" | "stale" | "archived";
 /**
  * `files`: the hash of its other files, as the user saw them. Without `skill`: all of them.
  */
 export type SkillTrust = { skill?: SkillId, files?: Sha256, };
 export type SkillVerify = { skill: SkillId, project?: ProjectId, run?: boolean, checks?: Sha256, };
-export type SkillVerifyReply = { problems: Array<Line>, checks: Array<Array<string>>, digest: Sha256, state: CheckState, output?: Text, };
-export type SkillWrite = { skill: SkillId, op: SkillOp, description?: Line, body?: Text, version?: number, scope?: ToolScope, locked?: boolean, why?: Line, };
+export type SkillVerifyReply = { problems: Array<Line>, checks: Array<Array<string>>, digest: Sha256, state: CheckState, found?: Array<Line>, missing?: Array<Line>, last?: CheckRun, };
+/**
+ * `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed.
+ */
+export type SkillWrite = { skill: SkillId, op: SkillOp, description?: Line, body?: Text, version?: number, hash?: Sha256, scope?: ToolScope, locked?: boolean, evidence?: Text, why?: Line, };
+export type SkillsTrusted = { trusted: Array<SkillId>, failed: Array<SkillProblem>, proposal?: ProposalId, };
 /**
  * Starts without the harness's own permission questions.
  */
@@ -2101,7 +2402,7 @@ export type SkipPermissionsSetting = { on?: boolean, };
 export type SortBy = "recent" | "name" | "created" | "attention";
 export type Speaker = "user" | "agent" | "tool";
 export type SplitId = `split_${number}` | `split_${number}@${string}`;
-export type SqlReply = { columns: Array<string>, rows: Array<Array<JsonValue>>, truncated: boolean, tables?: { [key in string]: Array<string> }, };
+export type SqlReply = { columns: Array<string>, rows: Array<Array<Cell>>, truncated: boolean, tables?: { [key in string]: Array<string> }, };
 export type Staged = "none" | "partly" | "all";
 export type StartPolicy = "login" | "deckhand" | "manual";
 /**
@@ -2131,6 +2432,7 @@ export type StatusRule = { pattern: Line, means: Line, };
  * `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
  */
 export type StatusView = { version: Line, holder: HolderState, update: UpdateView, not_saved?: Line, shell_env_problem?: Line, };
+export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
 export type Stopped = { by: Caller, };
 export type StoreReply = { values: { [key in string]: StoredValue }, };
 /**
@@ -2140,7 +2442,11 @@ export type StoredValue = unknown;
 /**
  * Where somebody is in a stream. `run`: which program it is of, since a restarted one begins at 0.
  */
-export type StreamPlace = { run: string, offset: number, };
+export type StreamPlace = { run: string, offset: Count, };
+/**
+ * The bytes come on `channel`.
+ */
+export type Streamed = { channel: number, bytes: Count, hash: Sha256, };
 export type StyledFile = { path: string, };
 export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "file" } & StyledFile;
 export type StyledSession = { session: SessionId, };
@@ -2149,11 +2455,16 @@ export type StyledSession = { session: SessionId, };
  */
 export type SubagentAdopt = { scope: ProfileScope, source?: FileArg, role?: Line, archive_source?: boolean, };
 export type SubagentArchive = { role: Line, scope: ProfileScope, archived: boolean, hash?: Sha256, };
+/**
+ * A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or
+ * of the one that just did.
+ */
+export type SubagentAskedFact = { agent_type: Line, title: Line, model?: Line, };
 export type SubagentClone = { from: Line, from_scope: ProfileScope, role: Line, scope: ProfileScope, };
 export type SubagentCreate = { role: Line, scope: ProfileScope, template?: Line, fields?: ProfileFields, body?: Text, };
 export type SubagentDelete = { role: Line, scope: ProfileScope, hash?: Sha256, };
 export type SubagentList = { edit?: Line, };
-export type SubagentListReply = { profiles: Array<ProfileRow>, native: Array<NativeRow>, templates: Array<Line>, };
+export type SubagentListReply = { profiles: Array<ProfileRow>, native: Array<NativeRow>, templates: Array<ProfileTemplate>, };
 export type SubagentPurge = { role: Line, scope: ProfileScope, };
 /**
  * Without a field, it stays as it is. `text` replaces the whole file.
@@ -2162,6 +2473,10 @@ export type SubagentSet = { role: Line, scope: ProfileScope, text?: Text, fields
 export type Succeeded = { warnings: Array<Line>, };
 export type Support = "yes" | "no" | "partly";
 export type SwitchSetting = { command: CommandName, };
+/**
+ * Of the colours at revision `base`: from `at` on, `delete` units go.
+ */
+export type SyntaxSplice = { base: Count, at: number, delete: number, };
 /**
  * A command for a page, an app or an editor that lives in the window. The core has checked who asks and
  * has had it confirmed.
@@ -2198,14 +2513,20 @@ export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & Ag
  */
 export type Target = { "kind": "selector" } & AtSelector | { "kind": "point" } & Point;
 /**
- * The harness's own id, since it knows no other.
+ * The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
  */
-export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: number, };
-export type TaskEndedFact = { task: Line, exit_code?: number, failed?: boolean, message?: Line, };
+export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, };
+/**
+ * `file`: a subagent's own conversation.
+ */
+export type TaskEndedFact = { task: Line, exit_code?: number, failed?: boolean, message?: Line, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;
 export type TaskKind = "command" | "watch" | "timer" | "subagent" | "detached";
 export type TaskNews = { task: TaskRow, };
-export type TaskOutputFact = { task: Line, };
+/**
+ * It did something. `tool`: what a subagent is using.
+ */
+export type TaskOutputFact = { task: Line, tool?: Line, };
 export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit_code?: number, outcome?: Outcome, last_output?: Text, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
@@ -2213,7 +2534,7 @@ export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall
 export type TasksFact = { running: Array<TaskBeganFact>, };
 export type TemplateId = `tpl_${string}` | `tpl_${string}@${string}`;
 export type TemplateProjectRow = { project: ProjectId, applied: Array<Line>, blocked: Array<Line>, overridden: Array<Line>, };
-export type TemplateReply = { template: TemplateId, change?: ChangeId, projects?: Array<TemplateProjectRow>, };
+export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, projects?: Array<TemplateProjectRow>, };
 /**
  * Shows a terminal on this client. `have`: what it still has of it.
  */
@@ -2222,7 +2543,7 @@ export type TerminalAttach = { tab: TabId, formats: Array<PictureFormat>, have?:
  * The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user
  * types goes on at `input`, so nothing that had arrived is typed again.
  */
-export type TerminalAttached = { tab: TabId, channel: number, run: string, output: number, input: number, grid: Grid, };
+export type TerminalAttached = { tab: TabId, channel: number, run: string, output: Count, input: Count, grid: Grid, };
 export type TerminalCopySelection = { tab: TabId, };
 export type TerminalDetach = { tab: TabId, };
 /**
@@ -2233,7 +2554,11 @@ export type TerminalGone = { tab: TabId, refusal: Refusal, };
  * `outside`: in the default browser instead of a tab.
  */
 export type TerminalOpenLink = { tab: TabId, url: Line, outside?: boolean, };
-export type TerminalSendText = { tab: TabId, text: Text, submit?: boolean, };
+/**
+ * `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
+ * input takes it only while nothing else could be meant by it.
+ */
+export type TerminalSendText = { tab: TabId, text: Text, submit?: boolean, generated?: boolean, };
 export type Text = string;
 export type TextEvent = { text: Line, };
 export type TextSize = "small" | "medium" | "default" | "large";
@@ -2241,28 +2566,51 @@ export type TheMirror = Record<symbol, never>;
 export type Tick = Record<symbol, never>;
 export type TimeNews = Record<symbol, never>;
 export type Toast = { text: Line, tone: Tone, };
-export type Todo = { text: Line, state: TodoState, };
+/**
+ * `doing`: the same as something under way, "Fixing the build".
+ */
+export type Todo = { text: Line, state: TodoState, doing?: Line, };
+/**
+ * One of them, by the harness's own id, for a harness that tells no more than what changed. `removed`: it is
+ * taken off the list.
+ */
+export type TodoFact = { todo: Line, text?: Line, doing?: Line, state?: TodoState, removed?: boolean, };
 export type TodoState = "pending" | "working" | "done";
 export type TodosFact = { todos: Array<Todo>, subagent?: Line, };
 export type TokenCopyControl = Record<symbol, never>;
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 export type ToolChoice = { tool: Line, set: Inherited, };
-export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, harnesses?: Array<HarnessId>, reason?: Line, next_step?: Line, project?: ProjectId, };
+/**
+ * How a tool is in one project, or everywhere without one.
+ */
+export type ToolElsewhere = { tool: Line, on: boolean, why: ToolRule, project?: ProjectId, reason?: Line, };
+/**
+ * `why`: the first rule that decided it, and `steps`: every one that was asked.
+ */
+export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies, owner?: Line, origin?: Line, version?: Line, harnesses?: Array<HarnessId>, why?: ToolRule, reason?: Line, next_step?: Line, project?: ProjectId, steps?: Array<ToolStep>, };
+export type ToolRule = "missing" | "unsupported" | "external" | "restricted" | "lock" | "project" | "template" | "global";
 /**
  * Everywhere, if nothing is named.
  */
 export type ToolScope = { projects?: Array<ProjectId>, harnesses?: Array<HarnessId>, models?: Array<Line>, };
 export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
-export type ToolsReply = { tools: Array<ToolRow>, };
+export type ToolStep = { step: Line, outcome: Line, };
+export type ToolsReply = { tools: Array<ToolRow>, managed_only: ManagedOnly, trace?: Array<ToolElsewhere>, compare?: Array<ToolElsewhere>, };
 export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
 export type TrashId = `trash_${number}` | `trash_${number}@${string}`;
+export type TrashedFile = { trash: TrashId, path: HostPath, };
 export type TurnBeganFact = { prompt?: Line, };
 export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
 export type TurnEndedFact = { how: TurnEnd, message?: Line, };
 export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
 export type TurnRow = { turn: number, speaker: Speaker, first_line: string, };
+export type TypeReply = { page: PageAfter, chars: Count, submitted: boolean, };
 export type UndoChange = { change: ChangeId, };
-export type UndoReply = { undone: Array<ChangeId>, skipped: Array<Line>, };
+export type UndoConflict = { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256, };
+/**
+ * `conflict`: somebody changed it since, so nothing was undone. `suspended`: the grant it was made under.
+ */
+export type UndoReply = { undone: Array<ChangeId>, skipped: Array<Line>, conflict?: UndoConflict, suspended?: GrantId, };
 export type UndoSince = { since: Wall, };
 export type UndoWhat = { "kind": "change" } & UndoChange | { "kind": "since" } & UndoSince;
 /**
@@ -2281,6 +2629,10 @@ export type UpdateSetCheck = { on: boolean, };
 export type UpdateSkip = Record<symbol, never>;
 export type UpdateState = "up_to_date" | "available" | "downloading" | "ready" | "installing" | "failed";
 export type UpdateView = { state: UpdateState, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
+/**
+ * `files`: by their names.
+ */
+export type UploadReply = { page: PageAfter, files: Array<string>, };
 export type UrlEvent = { url: Line, };
 export type UsageFact = { five_hour?: LimitUse, seven_day?: LimitUse, spend?: LimitUse, spent_usd?: number, limit_usd?: number, };
 export type UsageLimit = { name: Line, used: LimitUse, };
@@ -2288,7 +2640,7 @@ export type UsageRefresh = Record<symbol, never>;
 export type UsageReply = { items: Array<UsageRow>, };
 export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, plan?: Line, limits?: Array<UsageLimit>, today?: UsageSum, week?: UsageSum, month?: UsageSum, context?: ContextUse, problem?: Line, };
 export type UsageSet = { status_line?: boolean, background?: boolean, };
-export type UsageSum = { tokens: number, turns: number, usd: number, };
+export type UsageSum = { tokens: Count, turns: Count, usd: number, };
 export type UsageView = { rows: Array<UsageRow>, refreshing: boolean, };
 export type UsePanel = { panel: Line, row: Line, action?: Line, text?: Text, };
 /**
@@ -2298,7 +2650,7 @@ export type UseSetting = { on?: boolean, };
 /**
  * What moved since `after`, which is the last revision sent on this link.
  */
-export type ViewDelta = { after: number, at: ViewRev, moved: ViewsDelta, };
+export type ViewDelta = { after: Count, at: ViewRev, moved: ViewsDelta, };
 export type ViewExpandRow = { path: FileArg, expanded: boolean, };
 export type ViewFilter = { text?: Line, running?: boolean, waiting?: boolean, pinned?: boolean, show_hidden?: boolean, };
 export type ViewFocus = { widget: Line, };
@@ -2307,9 +2659,15 @@ export type ViewFold = { section: SidebarSection, folded: boolean, };
  * Everything that was asked for, whole. It takes the place of all the client had.
  */
 export type ViewFull = { at: ViewRev, views: Views, };
+/**
+ * The same, when it is too large for one message: the JSON of `Views` comes in pieces (`stream`), and counts
+ * only when all of it is there (`Replica::large`). No other view is sent in between. Instead of a delta
+ * that is too large, too.
+ */
+export type ViewLarge = { at: ViewRev, views: Streamed, };
 export type ViewLayout = { left_width?: number, right_width?: number, left_open?: boolean, right_open?: boolean, drawer_width?: number, drawer_pinned?: boolean, };
 export type ViewLeftTab = { tab: LeftTab, keep_layout?: boolean, };
-export type ViewName = "projects" | "sessions" | "tabs" | "panes" | "agents" | "history" | "docs" | "chat" | "start" | "confirmations" | "attention" | "notifications" | "workspaces" | "files" | "jobs" | "services" | "plugins" | "atlas" | "library" | "tools" | "usage" | "settings" | "status" | "desk" | "navigation" | "client" | "actions";
+export type ViewName = "projects" | "sessions" | "tabs" | "panes" | "agents" | "history" | "docs" | "recoverable" | "chat" | "start" | "confirmations" | "attention" | "notifications" | "workspaces" | "files" | "jobs" | "services" | "plugins" | "atlas" | "library" | "tools" | "usage" | "settings" | "status" | "desk" | "navigation" | "client" | "actions";
 /**
  * Another page of the Files tree.
  */
@@ -2325,7 +2683,7 @@ export type ViewRev = {
 /**
  * Goes up with every start of the core. (It is first, since it counts first.)
  */
-epoch: number, rev: number, };
+epoch: Serial, rev: Count, };
 export type ViewSidebar = { view: SidebarView, };
 export type ViewSort = { section: SidebarSection, by: SortBy, };
 /**
@@ -2365,6 +2723,10 @@ history?: { readonly [key in ConversationId]?: ConversationRow },
  *Open documents. Their text comes with `doc.open`.
  */
 docs?: { readonly [key in DocId]?: DocRow },
+/**
+ *Texts that weren't saved when Deckhand ended, for `doc.recover`.
+ */
+recoverable?: { readonly [key in string]?: RecoverableRow },
 /**
  *The conversations of agents without a terminal, each by the items' places in it.
  */
@@ -2478,6 +2840,10 @@ history?: { readonly [key in ConversationId]?: ConversationRow | null },
  */
 docs?: { readonly [key in DocId]?: DocRow | null },
 /**
+ *Texts that weren't saved when Deckhand ended, for `doc.recover`.
+ */
+recoverable?: { readonly [key in string]?: RecoverableRow | null },
+/**
  *The conversations of agents without a terminal, each by the items' places in it.
  */
 chat?: { readonly [key in AgentId]?: { readonly [key in Place]?: ChatItem | null } | null },
@@ -2561,7 +2927,7 @@ actions?: ActionsView, };
  * Ends when something in `any` did, and gives everything that finished since the caller's last wait.
  * `seen`: the last news the caller was shown.
  */
-export type Wait = { any?: Array<WaitFor>, timeout_ms?: number, seen?: number, };
+export type Wait = { any?: Array<WaitFor>, timeout_ms?: Count, seen?: Count, };
 export type WaitAgent = { agent: AgentRef, };
 /**
  * Something that ends a `wait`. Without any, everything the caller started does.
@@ -2573,14 +2939,11 @@ export type WaitMail = { mail: MailId, };
  */
 export type WaitReply = { news: Array<News>, running: Array<TaskRow>, last?: Array<News>, timed_out?: boolean, };
 export type WaitTask = { task: TaskId, };
-export type WaitTime = { ms: number, };
+export type WaitTime = { ms: Count, };
 /**
  * Its turn is over, and work it will be woken by still runs.
  */
 export type WaitingOnBackground = { what: [TaskId, ...Array<TaskId>], };
-/**
- * A moment, in milliseconds since 1970.
- */
 export type Wall = number;
 export type WebDevices = Record<symbol, never>;
 export type WebDevicesReply = { devices: Array<BrowserRow>, };
@@ -2599,11 +2962,17 @@ export type WebView = { on: boolean, listening: boolean, address: Line, browsers
 /**
  * The core knows who this is. `answers_from`: a resumed link gets again what came after that serial.
  */
-export type Welcome = { protocol: number, core: CoreInfo, caller: Caller, commands: Array<CommandName>, answers_from?: number, abilities?: Array<CoreAbility>, };
+export type Welcome = { protocol: number, core: CoreInfo, caller: Caller, commands: Array<(CommandName | (string & {}))>, answers_from?: Count, };
 /**
  * Deckhand's window on this machine.
  */
 export type WindowHello = { token: Secret, };
+export type WithRefusal = { refusal: Refusal, };
+/**
+ * `reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the
+ * command: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.
+ */
+export type WithReply = { reply: Json, };
 export type Working = Record<symbol, never>;
 export type WorkspaceForget = { path: FileArg, };
 export type WorkspaceOpen = { path: FileArg, };
@@ -2612,8 +2981,14 @@ export type WorkspaceOpen = { path: FileArg, };
  */
 export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<FileArg>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
 export type WorktreeList = { path?: FileArg, };
-export type WorktreeListReply = { root: HostPath, loading: boolean, worktrees: Array<WorktreeRow>, branches: Array<BranchRow>, };
+/**
+ * `root`: what the Files tree shows. Branches are those without a checkout.
+ */
+export type WorktreeListReply = { root: HostPath, loading: boolean, worktrees: Array<WorktreeRow>, branches: Array<BranchRow>, base?: HostPath, default_branch?: Line, problem?: Line, };
 export type WorktreeRemove = { path: FileArg, };
-export type WorktreeRow = { path: HostPath, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, ahead?: number, behind?: number, cleanup_refused?: Line, };
+/**
+ * `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
+ */
+export type WorktreeRow = { path: HostPath, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
 export type WorktreeSession = { project: ProjectId, path: FileArg, harness?: HarnessId, use_default_for_now?: boolean, size?: StartSize, };
 export type ZoomStep = "in" | "out" | "reset";

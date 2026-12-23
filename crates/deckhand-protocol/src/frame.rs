@@ -14,8 +14,8 @@
 //! A kind's number is never changed or used again. A reader skips a kind it doesn't know.
 
 use crate::{
-    limits::{FRAME_BYTES_MAX, GRID_MAX, IMAGE_CHUNK_BYTES},
-    macros::args,
+    limits::{CHUNK_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX},
+    macros::checked,
 };
 
 pub const HEADER_BYTES: usize = 9;
@@ -23,17 +23,18 @@ pub const HEADER_BYTES: usize = 9;
 /// A stream of this link. 0 is no stream: that is where messages go.
 pub type Channel = std::num::NonZeroU32;
 
-args! {
-    /// A terminal's size: columns and rows, and a cell in pixels of the screen.
+checked! {
+    /// A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
     #[derive(Copy, Eq)]
     pub struct Grid { cols: u16, rows: u16, cell_w: u16, cell_h: u16 }
 }
 
 impl Grid {
-    /// A size a terminal can have. Nobody starts or resizes one without asking this.
-    pub fn fits(self) -> bool {
+    /// Whether a terminal can have this size. No message or frame with another is read.
+    pub fn check(&self) -> Result<(), &'static str> {
         let side = 1..=GRID_MAX;
-        side.contains(&self.cols) && side.contains(&self.rows) && self.cell_w > 0 && self.cell_h > 0
+        let fits = side.contains(&self.cols) && side.contains(&self.rows) && self.cell_w > 0 && self.cell_h > 0;
+        if fits { Ok(()) } else { Err("a terminal has 1 to 4096 columns and rows, and cells of some size") }
     }
     fn bytes(self) -> [u8; 8] {
         let mut out = [0; 8];
@@ -45,7 +46,7 @@ impl Grid {
     fn read(from: [u8; 8]) -> Option<Self> {
         let at = |i: usize| u16::from_le_bytes([from[i], from[i + 1]]);
         let grid = Self { cols: at(0), rows: at(2), cell_w: at(4), cell_h: at(6) };
-        grid.fits().then_some(grid)
+        grid.check().is_ok().then_some(grid)
     }
 }
 
@@ -64,7 +65,8 @@ pub enum SnapshotFormat {
 pub enum Frame<'a> {
     /// One JSON message.
     Message(&'a [u8]),
-    /// Bytes of a stream from `offset` on: a program's output, or what the user typed for it.
+    /// Bytes of a stream from `offset` on: a program's output, what the user typed for it, or a piece of
+    /// something large. At most `CHUNK_BYTES_MAX`.
     Data { channel: Channel, offset: u64, bytes: &'a [u8] },
     /// The whole picture at `offset`, instead of the bytes before it.
     Snapshot { channel: Channel, offset: u64, grid: Grid, format: SnapshotFormat, bytes: &'a [u8] },
@@ -123,6 +125,9 @@ impl<'a> Frame<'a> {
         }
         let channel = stream.ok_or(BadFrame::WrongChannel)?;
         let with_offset = || payload.split_first_chunk::<8>().map(|(offset, rest)| (u64::from_le_bytes(*offset), rest));
+        if kind == DATA && payload.len() > 8 + CHUNK_BYTES_MAX as usize {
+            return Err(BadFrame::TooLarge);
+        }
         let frame = match kind {
             DATA => with_offset().map(|(offset, bytes)| Self::Data { channel, offset, bytes }),
             SNAPSHOT => with_offset().and_then(|(offset, rest)| {
@@ -151,7 +156,8 @@ impl<'a> Frame<'a> {
     /// Adds the frame to `out`.
     ///
     /// # Panics
-    /// If the payload is over `FRAME_BYTES_MAX`: whoever makes frames cuts them first.
+    /// If the payload is over `FRAME_BYTES_MAX`, or the piece of a stream over `CHUNK_BYTES_MAX`: whoever makes
+    /// frames cuts them first.
     pub fn write(&self, out: &mut Vec<u8>) {
         let (head, bytes) = self.head();
         out.extend_from_slice(&head);
@@ -171,6 +177,7 @@ impl<'a> Frame<'a> {
             Self::Focus { channel, gained } => (channel.get(), FOCUS, vec![u8::from(gained)], &[]),
             Self::Unknown { channel, kind } => (channel, kind, vec![], &[]),
         };
+        assert!(kind != DATA || bytes.len() <= CHUNK_BYTES_MAX as usize, "a piece within CHUNK_BYTES_MAX");
         let length = u32::try_from(fields.len() + bytes.len()).ok().filter(|length| *length <= FRAME_BYTES_MAX);
         let length = length.expect("a frame within FRAME_BYTES_MAX");
         ([&channel.to_le_bytes()[..], &[kind], &length.to_le_bytes(), &fields].concat(), bytes)
@@ -204,8 +211,6 @@ impl ForwardHeader {
         std::num::NonZeroU16::new(u16::from_be_bytes(bytes)).map(|port| Self { port })
     }
 }
-
-const _: () = assert!(IMAGE_CHUNK_BYTES < FRAME_BYTES_MAX);
 
 #[cfg(test)]
 mod tests {
@@ -264,6 +269,15 @@ mod tests {
         assert!(matches!(Frame::split(&bytes, 16), Ok(Some(_))));
         assert_eq!(Frame::split(&bytes, 15), Err(BadFrame::TooLarge));
         assert_eq!(Frame::split(&bytes[..HEADER_BYTES], 15), Err(BadFrame::TooLarge), "said before its bytes are taken in");
+    }
+
+    #[test]
+    fn a_piece_of_a_stream_is_small() {
+        let piece = |length: u32| [&[1, 0, 0, 0, DATA][..], &(8 + length).to_le_bytes(), &vec![0; 8 + length as usize]].concat();
+        assert!(matches!(Frame::split(&piece(CHUNK_BYTES_MAX), FRAME_BYTES_MAX), Ok(Some(_))));
+        assert_eq!(Frame::split(&piece(CHUNK_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
+        let write = |length: u32| std::panic::catch_unwind(|| written(Frame::Data { channel: channel(1), offset: 0, bytes: &vec![0; length as usize] }));
+        assert!(write(CHUNK_BYTES_MAX).is_ok() && write(CHUNK_BYTES_MAX + 1).is_err());
     }
 
     #[test]

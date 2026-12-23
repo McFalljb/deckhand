@@ -4,8 +4,16 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    command::{
+        files::{DocEdit, DocImage},
+        pages::AppCall,
+    },
+    frame::Grid,
     id::{Id, Kind, Local, MachineId, Name, RequestId, SandboxId},
-    message::Final,
+    json::Json,
+    limits::GRID_MAX,
+    number::{Count, Serial},
+    plugin::ServiceSpec,
     table::Place,
     text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, Text, Wall},
     view::ViewRev,
@@ -13,6 +21,52 @@ use crate::{
 
 pub trait Sample {
     fn sample(from: &mut Source) -> Self;
+}
+
+/// What makes a made-up value fit its type's rule. Most have none; `checked!` types have one below.
+pub trait Mend: Sized {
+    fn mended(self) -> Self {
+        self
+    }
+}
+impl<T> Mend for T {}
+
+impl Grid {
+    pub fn mended(self) -> Self {
+        Self { cols: self.cols.clamp(1, GRID_MAX), rows: self.rows.clamp(1, GRID_MAX), cell_w: self.cell_w.max(1), cell_h: self.cell_h.max(1) }
+    }
+}
+impl DocImage {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl DocEdit {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl AppCall {
+    pub fn mended(self) -> Self {
+        let method = if self.check().is_ok() { self.method } else { "game.move:up/2".into() };
+        Self { method, ..self }
+    }
+}
+impl ServiceSpec {
+    pub fn mended(self) -> Self {
+        let fits = |text: &String| !text.is_empty();
+        let port = self.ports.iter().flatten().next().map_or(8787, |port| (*port).max(1024));
+        let (argv, cmd) = if self.cmd.as_ref().is_some_and(fits) { (None, self.cmd) } else { (Some(vec!["mkdocs".into(), "".into()]), None) };
+        Self {
+            argv,
+            cmd,
+            pass_env: self.pass_env.map(|names| names.iter().map(|_| "_KEY1".into()).collect()),
+            ports: Some(vec![port]),
+            open: self.open.map(|_| format!("http://[::1]:{port}/x?y#z")),
+            health: self.health.map(|_| format!("tcp:{port}")),
+            ..self
+        }
+    }
 }
 
 pub struct Source {
@@ -30,7 +84,7 @@ impl Source {
         // Small ones and the largest: what lies between behaves like them.
         match self.byte() {
             255 => u64::MAX,
-            254 => 1 << 53,
+            254 => (1 << 53) + 1,
             small => u64::from(small),
         }
     }
@@ -53,12 +107,12 @@ samples! {
     u8: from => from.byte();
     u16: from => from.number() as u16;
     u32: from => from.number() as u32;
-    u64: from => from.number();
+    Count: from => { let n = from.number(); Count::new(n).unwrap_or(Count::MAX) };
+    Serial: from => Serial(from.number());
     i32: from => from.number() as i32;
-    i64: from => from.number() as i64;
     f64: from => from.number() as u32 as f64 / 8.0;
     String: from => from.word().into();
-    serde_json::Value: from => serde_json::json!({ "any": [from.number(), from.word(), null, { "deep": from.byte() > 127 }] });
+    Json: from => serde_json::from_str(from.one_of(&[r#"{"b":[1,"ä",null],"a":{"deep":true}}"#, "{}", r#"{"z":0,"b":18446744073709551617}"#])).unwrap();
     Line: from => Line::new(from.word()).unwrap();
     AccountName: from => AccountName::new(from.word()).unwrap();
     Text: from => Text::new(format!("{}\n{}", from.word(), from.word())).unwrap();
@@ -69,9 +123,9 @@ samples! {
     Secret: from => Secret::new(from.word());
     Sha256: from => Sha256([from.byte(); 32]);
     Place: from => Place(from.number() as u32);
-    Wall: from => Wall(from.number() as i64);
+    Wall: from => Wall::at(from.number() as i64);
     MachineId: from => MachineId([from.byte(); 8]);
-    SandboxId: from => SandboxId(from.number());
+    SandboxId: from => SandboxId(1 + u64::from(from.byte()));
     RequestId: from => RequestId { client: from.number(), seq: 1 + u64::from(from.byte()) };
     std::num::NonZeroU16: from => std::num::NonZeroU16::new(1 + u16::from(from.byte())).unwrap();
     std::num::NonZeroU32: from => std::num::NonZeroU32::new(1 + u32::from(from.byte())).unwrap();
@@ -119,12 +173,6 @@ impl<K: Sample + Ord, T: Sample> Sample for BTreeMap<K, T> {
 
 impl Sample for ViewRev {
     fn sample(from: &mut Source) -> Self {
-        Self { epoch: from.number(), rev: from.number() }
-    }
-}
-/// Of a command that replies nothing: what else a reply can be is asked of each command.
-impl Sample for Final {
-    fn sample(from: &mut Source) -> Self {
-        if bool::sample(from) { Self::Ok { reply: serde_json::json!({}) } } else { Self::Refused { refusal: Sample::sample(from) } }
+        Self { epoch: Sample::sample(from), rev: Sample::sample(from) }
     }
 }

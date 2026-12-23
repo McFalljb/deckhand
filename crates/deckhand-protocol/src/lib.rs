@@ -2,7 +2,7 @@
 //!
 //! | To find | Look in |
 //! |---|---|
-//! | how bytes become messages | [`frame`], [`json`], [`limits`] |
+//! | how bytes become messages, and large things travel | [`frame`], [`json`], [`number`], [`limits`], [`stream`] |
 //! | the first message and its answer | [`hello`], [`version`] |
 //! | every message after it | [`message`] |
 //! | every command, with its arguments and reply | [`command`] |
@@ -11,7 +11,11 @@
 //! | who asks, and what agents may | [`caller`], [`policy`] |
 //! | what agents do and report | [`activity`], [`agent`] |
 //!
-//! `deckhand-gen` writes the schema, TypeScript and the plugin SDK's types from these types.
+//! `deckhand-gen` writes the schema, TypeScript and the plugin SDK's types from these types. That is the feature
+//! `export`. Its derives double the time to build, so while you work test without it: `cargo test -p deckhand-protocol`.
+//!
+//! Every crate waits for this one. A wire type is written with a macro of `macros`, never with serde's derives: those
+//! make a reader for each kind of deserializer, a thousand types times.
 
 pub mod activity;
 pub mod agent;
@@ -29,11 +33,15 @@ pub mod limits;
 mod macros;
 pub mod memory;
 pub mod message;
+pub mod number;
 pub mod plugin;
 pub mod policy;
 #[cfg(test)]
 mod sample;
+#[cfg(test)]
+mod schema_tests;
 pub mod settings;
+pub mod stream;
 pub mod table;
 pub mod text;
 pub mod version;

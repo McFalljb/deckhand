@@ -5,13 +5,16 @@ use std::num::NonZeroU16;
 use crate::{
     agent::AgentRow,
     caller::AgentRole,
+    error::Refusal,
     frame::Grid,
-    id::{AskId, ConversationId, DeviceId, DocId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, TabId},
+    id::{AskId, ConversationId, DeviceId, DocId, DockId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, TabId},
+    json::Json,
     macros::{args, choice, union, wire},
-    message::Final,
+    number::Count,
     policy::{Capability, Decision, Preset, Reach},
     settings::Setting,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    version::OrNew,
     view::{ProjectRow, SessionRow, TabRow, UsageRow},
 };
 
@@ -21,8 +24,8 @@ wire! {
     pub struct ProjectReply { project: ProjectId }
     pub struct SessionReply { session: SessionId ; tab: TabId }
     pub struct TabReply { tab: TabId, session: SessionId }
-    pub struct PaneReply { pane: PaneId }
-    pub struct CountReply { count: u64 }
+    pub struct PaneReply { pane: PaneId ; tab: TabId }
+    pub struct CountReply { count: Count }
     pub struct PathReply { path: HostPath }
     pub struct TextReply { text: Text }
 }
@@ -39,7 +42,7 @@ choice! {
 args! {
     /// The user's decision about one unsaved document, for the revision they saw. If the text changed since,
     /// it doesn't count, and they are asked again.
-    pub struct DocDecision { doc: DocId, rev: u64, then: UnsavedFate }
+    pub struct DocDecision { doc: DocId, rev: Count, then: UnsavedFate }
 }
 
 /// The size of the pane a new terminal will fill, from a client that shows it. Left out by a caller that
@@ -64,7 +67,9 @@ impl crate::sample::Sample for StartSize {
 
 // ---- projects and folders
 args! {
-    pub struct ProjectAdd { folder: FileArg ; machine: MachineId }
+    pub struct ProjectAdd { what: NewProject }
+    pub struct FolderProject { folder: FileArg ; machine: MachineId }
+    pub struct DockProject { dock: DockId }
     pub struct ProjectSelect { project: ProjectId }
     pub struct ProjectRename { project: ProjectId, name: Line }
     /// Without `projects`: every one whose folder is gone.
@@ -77,17 +82,31 @@ args! {
     pub struct WorktreeRemove { path: FileArg }
     pub struct WorktreeSession { project: ProjectId, path: FileArg ; harness: HarnessId, use_default_for_now: bool, size: StartSize }
 }
+union! {
+    "kind"
+    /// What becomes a project.
+    pub enum NewProject {
+        Folder(FolderProject) = "folder",
+        Dock(DockProject) = "dock",
+    }
+}
 choice! {
     /// The folders Deckhand keeps the user's things in.
     pub enum FolderKind { Main, Chats, Jobs, Memory }
 }
 wire! {
-    pub struct WorktreeListReply { root: HostPath, loading: bool, worktrees: Vec<WorktreeRow>, branches: Vec<BranchRow> }
+    /// `root`: what the Files tree shows. Branches are those without a checkout.
+    pub struct WorktreeListReply { root: HostPath, loading: bool, worktrees: Vec<WorktreeRow>, branches: Vec<BranchRow> ; base: HostPath, default_branch: Line, problem: Line }
+    /// `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
     pub struct WorktreeRow {
-        path: HostPath, branch: Line, main: bool, dirty: bool, locked: bool, missing: bool, merged: bool
-        ; ahead: u64, behind: u64, cleanup_refused: Line
+        path: HostPath, branch: Line, main: bool, dirty: bool, locked: bool, missing: bool, merged: bool, can_remove: bool
+        ; head: Line, detached: bool, bare: bool, forgettable: bool, upstream: Line, ahead: Count, behind: Count, removing: Removing, not_removed: Line
     }
-    pub struct BranchRow { name: Line, current: bool ; subject: Line, committed: Wall }
+    pub struct BranchRow { name: Line, current: bool ; upstream: Line, ahead: Count, behind: Count, merged: bool, subject: Line, committed: Wall }
+}
+
+choice! {
+    pub enum Removing { Checking, Removing }
 }
 
 // ---- sessions
@@ -103,7 +122,7 @@ args! {
     pub struct SessionMarkAllRead {}
     pub struct SessionInfo { conversation: ConversationId ; copy: bool }
     /// What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
-    pub struct SessionSearch { query: Line, serial: u64 ; project: ProjectId }
+    pub struct SessionSearch { query: Line, serial: Count ; project: ProjectId }
 
     pub struct PinProject { project: ProjectId }
     pub struct PinSession { session: SessionId }
@@ -121,7 +140,7 @@ union! {
 wire! {
     pub struct NeedingYouReply { ; session: SessionId, tab: TabId }
     pub struct SessionInfoReply { conversation: ConversationId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
-    pub struct SessionSearchReply { serial: u64, hits: Vec<ConversationId> }
+    pub struct SessionSearchReply { serial: Count, hits: Vec<ConversationId> }
 }
 
 // ---- tabs, panes and terminals
@@ -132,7 +151,8 @@ args! {
     /// A preview becomes a tab that stays.
     pub struct TabKeep { tab: TabId }
     pub struct TabMove { tab: TabId, pane: PaneId ; index: u32 }
-    pub struct PaneSplit { direction: Direction ; pane: PaneId, tab: TabId, focus: bool }
+    /// Without `tab`: a new shell, for which `size` is as in `shell.open`.
+    pub struct PaneSplit { direction: Direction ; pane: PaneId, tab: TabId, focus: bool, size: StartSize }
     pub struct PaneClose { pane: PaneId }
     pub struct PaneFocus { ; pane: PaneId, step: PaneStep }
     /// The first side's share, in thousandths.
@@ -142,7 +162,9 @@ args! {
     pub struct TerminalCopySelection { tab: TabId }
     /// `outside`: in the default browser instead of a tab.
     pub struct TerminalOpenLink { tab: TabId, url: Line ; outside: bool }
-    pub struct TerminalSendText { tab: TabId, text: Text ; submit: bool }
+    /// `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
+    /// input takes it only while nothing else could be meant by it.
+    pub struct TerminalSendText { tab: TabId, text: Text ; submit: bool, generated: bool }
 }
 
 // ---- what one client shows
@@ -180,7 +202,8 @@ args! {
     pub struct HomeOverview {}
 }
 wire! {
-    pub struct HomeOverviewReply { proposals: u64, drafts: u64, plugins_waiting: u64, jobs_unread: u64, memory_indexing: bool ; main_folder: HostPath }
+    /// `asks_again`: the user undid so many changes of agents that each new one is asked about.
+    pub struct HomeOverviewReply { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: bool, memory_texts: Count, memory_bytes: Count, asks_again: bool, plugins_folder: HostPath ; main_folder: HostPath }
 }
 
 // ---- the bell, questions and requests
@@ -202,8 +225,9 @@ choice! {
     pub enum NoticeKind { Finished, Waiting, Error, Exited, Job, Service, Plugin, Agent }
 }
 wire! {
-    pub struct NoticeListReply { unread: u64, notices: Vec<crate::view::NoticeRow> ; next: NoticeId }
-    pub struct AnsweredRequest { answer: Final }
+    pub struct NoticeListReply { unread: Count, notices: Vec<crate::view::NoticeRow> ; next: NoticeId }
+    pub struct AnsweredRequest { answer: Box<super::Replied> }
+    pub struct RefusedRequest { command: super::CommandName, refusal: Refusal }
     pub struct NoAnswer {}
 }
 union! {
@@ -212,8 +236,9 @@ union! {
     pub enum RequestOutcomeReply {
         /// It was taken on and isn't over.
         Running(NoAnswer) = "running",
-        /// It is over, with this answer.
+        /// It is done, with this answer.
         Done(AnsweredRequest) = "done",
+        Refused(RefusedRequest) = "refused",
         /// It never did anything, and never will.
         NotRun(NoAnswer) = "not_run",
         /// It may have been done: the core stopped at the wrong moment, or it is too long ago.
@@ -246,8 +271,9 @@ union! {
 wire! {
     pub struct StateGetReply { projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow> ; after: Line }
     pub struct HelpReply { commands: Vec<HelpRow> }
-    /// A command this caller may use.
-    pub struct HelpRow { command: super::CommandName, about: String ; arguments: serde_json::Value }
+    /// A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
+    /// and an example.
+    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: bool ; arguments: Json, reply: Json, example: Json }
 }
 
 // ---- settings

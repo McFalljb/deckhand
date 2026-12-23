@@ -1,8 +1,77 @@
 //! Which versions can talk to each other. An agent's integration outlives an update of Deckhand, and two
 //! machines are updated one after the other, so each side says the newest protocol it speaks and the
 //! oldest it still understands.
+//!
+//! Two builds of one protocol needn't be the same. This may be added without a new protocol, and nothing else
+//! (`version::tests::what_may_be_added` adds one of each):
+//!
+//! | New | Whoever doesn't know it |
+//! |---|---|
+//! | a kind of frame | skips the frame |
+//! | a message of the core | skips it: `read_core` says `None` |
+//! | an event | the same |
+//! | a view | doesn't ask for it, and leaves out one it is sent |
+//! | a field in what the core sends (`wire!`) | reads the rest |
+//! | a command | the client: `OrNew::New` in a list, and as the name in a question or an event. The core: `unknown_command` |
+//! | a field in what a client sends (`args!`) | the core refuses the message and names the field: nothing is left out unseen |
+//! | an error code | `ErrorCode::Unrecognised`, with the sentence |
+//! | a refusal's detail, or a setting that would lift it | reads the code and the sentence without it |
+//!
+//! Everything else needs a new protocol, spoken only when both sides know it: a message of a client or a kind of
+//! one, a word of a `choice!`, a kind in a `union!`, a field that has to be there, any field in a type that both
+//! sides send (`args!` in a view, like a service's spec), or another meaning of something there is.
 
 use crate::macros::args;
+
+/// A name out of a list that grows: a later build's is kept as it is written.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum OrNew<T> {
+    Known(T),
+    New(String),
+}
+
+impl<T: Copy> OrNew<T> {
+    pub fn known(&self) -> Option<T> {
+        match self {
+            Self::Known(name) => Some(*name),
+            Self::New(_) => None,
+        }
+    }
+}
+impl<T> From<T> for OrNew<T> {
+    fn from(name: T) -> Self {
+        Self::Known(name)
+    }
+}
+impl<T> crate::id::HasIds for OrNew<T> {
+    fn each_id(&mut self, _: crate::id::SeeId<'_>) {}
+}
+#[cfg(feature = "export")]
+impl<T: ts_rs::TS + 'static> ts_rs::TS for OrNew<T> {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &ts_rs::Config) -> String {
+        format!("({} | (string & {{}}))", T::name(cfg))
+    }
+    fn inline(cfg: &ts_rs::Config) -> String {
+        Self::name(cfg)
+    }
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        Self::visit_generics(visitor);
+    }
+    fn visit_generics(visitor: &mut impl ts_rs::TypeVisitor) {
+        visitor.visit::<T>();
+        T::visit_generics(visitor);
+    }
+}
+#[cfg(test)]
+impl<T: crate::sample::Sample> crate::sample::Sample for OrNew<T> {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        if from.byte() < 200 { Self::Known(T::sample(from)) } else { Self::New("later.thing".into()) }
+    }
+}
 
 /// The protocol of this build. v1's was 1.
 pub const PROTOCOL: Protocol = Protocol { speaks: 2, accepts: 2 };
@@ -77,7 +146,15 @@ impl WindowFloor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        command::CommandName,
+        error::{ErrorCode, Refusal},
+        frame::Frame,
+        limits::FRAME_BYTES_MAX,
+        message::{CoreMessage, read_client, read_core},
+    };
     use proptest::prelude::*;
+    use serde_json::{Value, json};
 
     proptest! {
         #[test]
@@ -91,6 +168,56 @@ mod tests {
                 }
                 (Err(Skew::TheyAreOlder), Err(Skew::TheyAreNewer)) | (Err(Skew::TheyAreNewer), Err(Skew::TheyAreOlder)) => {}
                 other => prop_assert!(false, "{:?}", other),
+            }
+        }
+    }
+
+    /// Every line of the table above, with something made up.
+    #[test]
+    fn what_may_be_added() {
+        let core = |message: Value| read_core(&serde_json::to_vec(&message).unwrap());
+        let client = |message: Value| read_client(&serde_json::to_vec(&message).unwrap()).map_err(|bad| (bad.refusal.code(), bad.refusal.message().to_string()));
+        let frame = [&[0, 0, 0, 0, 99, 2, 0, 0, 0][..], b"??"].concat();
+        assert!(matches!(Frame::split(&frame, FRAME_BYTES_MAX), Ok(Some((Frame::Unknown { kind: 99, .. }, 11)))));
+
+        assert_eq!(core(json!({ "type": "sung", "song": 1 })), Ok(None), "a message");
+        let event = |what: Value| core(json!({ "type": "event", "seq": 1, "at": 1, "what": what }));
+        assert_eq!(event(json!({ "event": "moon.rose", "phase": 3 })), Ok(None), "an event");
+        assert!(event(json!({ "event": "core.tick", "phase": 3 })).unwrap().is_some());
+        assert!(event(json!({ "event": "tab.exited" })).is_err(), "one we know, and it lacks something");
+        assert!(core(json!({ "song": 1 })).is_err() && core(json!({ "type": 1 })).is_err());
+
+        let at = json!({ "epoch": "1", "rev": 1 });
+        for views in [json!({ "weather": { "rain": true } }), json!({ "desk": { "home_open": true, "left_tab": "files", "mood": "good" } })] {
+            assert!(core(json!({ "type": "view.full", "at": at, "views": views })).unwrap().is_some(), "a view, or a field of one: {views}");
+        }
+
+        let welcome = json!({ "type": "welcome", "protocol": 2, "core": { "machine": "3f9a0c11d2e4b5a6", "name": "desk", "epoch": "1", "os": "linux", "arch": "x86_64", "managed": true },
+            "caller": { "kind": "user_here" }, "commands": ["tab.close", "moon.land"], "weather": 1 });
+        let Ok(Some(CoreMessage::Welcome(welcome))) = core(welcome) else { panic!("a command") };
+        assert!(welcome.has(CommandName::TabClose) && !welcome.has(CommandName::TabFocus));
+        assert_eq!(welcome.commands[1], OrNew::New("moon.land".into()));
+        assert!(event(json!({ "event": "command", "command": "moon.land", "by": { "kind": "user_here" }, "ok": true })).unwrap().is_some());
+        let ask = |command: Value| client(json!({ "type": "command", "id": "req_0000000000000001_1", "command": command })).map(drop).unwrap_err();
+        assert_eq!(ask(json!({ "type": "moon.land" })).0, ErrorCode::UnknownCommand);
+        let (code, why) = ask(json!({ "type": "tab.close", "tab": "tab_1", "softly": true }));
+        assert!(code == ErrorCode::BadArguments && why.contains("softly"), "a field of a client: {why}");
+
+        let refusal = |refusal: Value| serde_json::from_value::<Refusal>(refusal).unwrap();
+        assert_eq!(refusal(json!({ "code": "moon_full", "message": "No." })), Refusal::new(ErrorCode::Unrecognised, "No."));
+        let new_parts = [
+            json!({ "detail": { "kind": "moon", "phase": 3 } }),
+            json!({ "detail": { "kind": "quota" } }),
+            json!({ "detail": 3 }),
+            json!({ "lift": { "setting": { "kind": "moon" } } }),
+            json!({ "weather": 1 }),
+        ];
+        for new in new_parts {
+            for code in [ErrorCode::NotPermitted, ErrorCode::NotFound] {
+                let mut sent = json!({ "code": code, "message": "No." });
+                sent.as_object_mut().unwrap().extend(new.as_object().unwrap().clone());
+                let read = refusal(sent);
+                assert_eq!((read.code(), read.message(), read.detail(), read.lift()), (code, "No.", None, None), "{new}");
             }
         }
     }

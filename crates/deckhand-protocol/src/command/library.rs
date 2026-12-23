@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use super::agents::Applies;
 use crate::{
     caller::Caller,
     id::{AdoptionId, AgentId, ChangeId, ConversationId, GrantId, NoteId, PluginId, ProjectId, ProposalId, RejectionId, SkillId, TemplateId},
     macros::{args, choice, union, wire},
     memory::{MemoryRef, NoteRef},
+    number::Count,
     text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
 };
 
@@ -62,17 +64,47 @@ wire! {
     pub struct NoteReply { note: NoteRef, owner: NoteOwner ; change: ChangeId }
     /// The chat where it was said stays, and this says which.
     pub struct ForgetReply { note: NoteId, change: ChangeId ; still_in: Vec<ConversationId> }
-    pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<serde_json::Value>>, truncated: bool ; tables: BTreeMap<String, Vec<String>> }
+    pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool ; tables: BTreeMap<String, Vec<String>> }
     pub struct ChangeReply { change: ChangeId }
+}
+
+/// A value of `memory.sql`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum Cell {
+    Number(f64),
+    Text(String),
+    Nothing(()),
+}
+crate::id::no_ids!(Cell);
+
+impl Cell {
+    /// A whole number, as its digits if JavaScript would round it.
+    pub fn whole(n: i64) -> Self {
+        let exact = Count::new(n.unsigned_abs()).is_some();
+        if exact { Self::Number(n as f64) } else { Self::Text(n.to_string()) }
+    }
+}
+#[cfg(test)]
+impl crate::sample::Sample for Cell {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        match from.byte() % 3 {
+            0 => Self::whole(from.number() as i64),
+            1 => Self::Text(String::sample(from)),
+            _ => Self::Nothing(()),
+        }
+    }
 }
 
 // ---- skills
 args! {
     pub struct SkillList { ; status: SkillStatus, project: ProjectId, native: bool, edit: SkillId }
-    pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: u32, scope: ToolScope, locked: bool, why: Line }
+    /// `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed.
+    pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: u32, hash: Sha256, scope: ToolScope, locked: bool, evidence: Text, why: Line }
     pub struct SkillLint { text: Text }
-    pub struct SkillGraduate { skill: SkillId ; version: u32, pinned: bool }
-    pub struct SkillScope { skill: SkillId, scope: ToolScope ; version: u32, atlas_may_change: bool }
+    pub struct SkillGraduate { skill: SkillId ; version: u32, pinned: bool, why: Line }
+    pub struct SkillScope { skill: SkillId, scope: ToolScope ; version: u32, hash: Sha256, atlas_may_change: bool }
     /// `files`: the hash of its other files, as the user saw them. Without `skill`: all of them.
     pub struct SkillTrust { ; skill: SkillId, files: Sha256 }
     pub struct SkillVerify { skill: SkillId ; project: ProjectId, run: bool, checks: Sha256 }
@@ -92,16 +124,34 @@ choice! {
 wire! {
     pub struct SkillListReply { skills: Vec<SkillRow>, native: Vec<NativeRow> }
     pub struct SkillRow {
-        skill: SkillId, description: Line, version: u32, status: SkillStatus, by_agent: bool, locked: bool, pinned: bool, uses: u64, scope: ToolScope, files_trusted: bool
-        ; last_used: Wall, path: HostPath, hash: Sha256, text: Text, shadowed_by: Vec<Line>
+        skill: SkillId, description: Line, version: u32, status: SkillStatus, by_agent: bool, locked: bool, pinned: bool, uses: Count, scope: ToolScope, files: SkillFiles, atlas_may_change: bool
+        ; last_used: Wall, path: HostPath, hash: Sha256, text: Text, evidence: Text, other_projects: u32, scope_unreadable: bool, for_this_project: bool, shadowed_by: Vec<Shadow>
     }
-    /// A skill, subagent or instruction file that a harness keeps itself.
-    pub struct NativeRow { name: Line, harness: HarnessId, path: HostPath, in_deckhand: bool, can_archive: bool ; description: Line, account: Line, is_link: bool }
+    /// The files beside a skill. `changed`: since they were trusted.
+    pub struct SkillFiles { count: u32, bytes: Count, trusted: bool, changed: bool ; hash: Sha256 }
+    /// A harness's own of the same name. `wins`: it is the one an agent gets.
+    pub struct Shadow { harness: HarnessId, path: HostPath, wins: bool ; account: Line }
+    /// A skill, subagent or instruction file that a harness keeps itself. `also`: harnesses that read the same
+    /// one. `links`: other paths that lead to it. `under_link`: so it can't be archived.
+    pub struct NativeRow {
+        name: Line, harness: HarnessId, path: HostPath, in_deckhand: bool, can_archive: bool
+        ; description: Line, account: Line, is_link: bool, under_link: bool, can_remove: bool, also: Vec<HarnessId>, files: Vec<String>, links: Vec<HostPath>, format: Line, project: ProjectId, shadows: bool, tokens: Count
+    }
     pub struct SkillReply { skill: SkillId, version: u32, status: SkillStatus ; change: ChangeId, proposal: ProposalId }
+    pub struct SkillsTrusted { trusted: Vec<SkillId>, failed: Vec<SkillProblem> ; proposal: ProposalId }
+    pub struct SkillProblem { skill: SkillId, why: Line }
     pub struct LintReply { problems: Vec<Line> }
-    pub struct SkillVerifyReply { problems: Vec<Line>, checks: Vec<Vec<String>>, digest: Sha256, state: CheckState ; output: Text }
+    pub struct SkillVerifyReply { problems: Vec<Line>, checks: Vec<Vec<String>>, digest: Sha256, state: CheckState ; found: Vec<Line>, missing: Vec<Line>, last: CheckRun }
+    /// `head`: the commit it ran on.
+    pub struct CheckRun { state: CheckState, at: Wall, results: Vec<CheckResult> ; head: Line, summary: Line }
+    pub struct CheckResult { command: Line, state: CheckState, output: Text, truncated: bool }
     pub struct AdoptReply { items: Vec<AdoptRow>, digest: Sha256, done: bool ; change: ChangeId, proposal: ProposalId }
-    pub struct AdoptRow { name: Line, source: HostPath, to: HostPath ; skipped: Line, backup: AdoptionId, links_removed: Vec<HostPath> }
+    /// `skipped`, `failed`: why. `links_kept`: they lead there and weren't ours to remove.
+    pub struct AdoptRow {
+        name: Line, source: HostPath, to: HostPath, can_archive: bool, archived: bool
+        ; harness: HarnessId, account: Line, description: Line, bytes: Count, files: Vec<String>, files_trusted: bool, under_link: bool,
+          skipped: Line, failed: Line, backup: AdoptionId, links_removed: Vec<HostPath>, links_kept: Vec<HostPath>
+    }
 }
 
 // ---- subagents
@@ -118,7 +168,7 @@ args! {
     pub struct SubagentAdopt { scope: ProfileScope ; source: FileArg, role: Line, archive_source: bool }
     pub struct ProfileFields {
         ; description: Line, mode: Line, model: Line, thinking: Line, fallback_models: Vec<Line>, other_provider: bool, tools: Vec<Line>, without_tools: Vec<Line>,
-          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: Vec<HarnessId>, projects: Vec<ProjectId>, background: bool, timeout_ms: u64
+          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: Vec<HarnessId>, projects: Vec<ProjectId>, background: bool, timeout_ms: Count
     }
     pub struct ProfileEverywhere {}
     pub struct ProfileInProject { project: ProjectId }
@@ -131,8 +181,12 @@ union! {
     }
 }
 wire! {
-    pub struct SubagentListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<Line> }
-    pub struct ProfileRow { role: Line, scope: ProfileScope, builtin: bool, customized: bool, archived: bool, read_only: bool, fields: ProfileFields, path: HostPath ; hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Line> }
+    pub struct SubagentListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> }
+    pub struct ProfileTemplate { template: Line, title: Line, fields: ProfileFields }
+    pub struct ProfileRow {
+        role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, path: HostPath, tokens: Count
+        ; title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Line>
+    }
     pub struct ProfileReply { role: Line, path: HostPath ; hash: Sha256, change: ChangeId }
 }
 
@@ -172,25 +226,42 @@ union! {
 }
 wire! {
     pub struct InstructionsReply { files: Vec<InstructionRow>, native: Vec<NativeRow> }
-    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: u64 }
+    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: bool ; note: Line }
     pub struct InstructionReply { path: HostPath, hash: Sha256 ; change: ChangeId, proposal: ProposalId, backup: AdoptionId }
     pub struct InstructionPlanReply { plans: Vec<InstructionPlanRow> }
-    pub struct InstructionPlanRow { harness: HarnessId, layers: Vec<Line>, text: Text, digest: Sha256, up_to_date: bool ; to: HostPath, failed: Line }
-    pub struct ToolsReply { tools: Vec<ToolRow> }
-    pub struct ToolRow { tool: Line, name: Line, kind: Line, on: bool, managed: bool, locked: bool, state: ToolState ; harnesses: Vec<HarnessId>, reason: Line, next_step: Line, project: ProjectId }
-    pub struct TemplateReply { template: TemplateId ; change: ChangeId, projects: Vec<TemplateProjectRow> }
+    /// `to`: where it was written, and `written`, `change`: when and by which change. `stale`: why that isn't what it
+    /// would be now.
+    pub struct InstructionPlanRow { harness: HarnessId, layers: Vec<InstructionLayer>, conflicts: Vec<Line>, applies: Applies, text: Text, digest: Sha256, up_to_date: bool ; to: HostPath, written: Wall, change: ChangeId, stale: Line, failed: Line }
+    pub struct InstructionLayer { kind: LayerKind, delivery: Delivery, path: HostPath, hash: Sha256, bytes: Count ; reason: Line }
+    pub struct ToolsReply { tools: Vec<ToolRow>, managed_only: ManagedOnly ; trace: Vec<ToolElsewhere>, compare: Vec<ToolElsewhere> }
+    pub struct ManagedOnly { everywhere: bool, here: Inherited, on: bool }
+    /// `why`: the first rule that decided it, and `steps`: every one that was asked.
+    pub struct ToolRow {
+        tool: Line, name: Line, kind: Line, on: bool, managed: bool, locked: bool, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies
+        ; owner: Line, origin: Line, version: Line, harnesses: Vec<HarnessId>, why: ToolRule, reason: Line, next_step: Line, project: ProjectId, steps: Vec<ToolStep>
+    }
+    pub struct ToolStep { step: Line, outcome: Line }
+    /// How a tool is in one project, or everywhere without one.
+    pub struct ToolElsewhere { tool: Line, on: bool, why: ToolRule ; project: ProjectId, reason: Line }
+    pub struct PromptReply { path: HostPath, change: ChangeId }
+    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, projects: Vec<TemplateProjectRow> }
     pub struct TemplateProjectRow { project: ProjectId, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line> }
     pub struct AdoptionsReply { backups: Vec<AdoptionRow> }
-    pub struct AdoptionRow { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, restored: bool, archived: bool ; harness: HarnessId }
+    pub struct AdoptionRow { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, archived: bool ; harness: HarnessId, account: Line, restored: Wall, links: Vec<LinkRow> }
+    pub struct LinkRow { link: HostPath, to: HostPath }
 }
 choice! {
+    pub enum LayerKind { Shared, Project, Harness, Native }
+    /// How a harness gets it: from Deckhand, by itself, or not at all.
+    pub enum Delivery { Managed, Native, Excluded }
+    pub enum ToolRule { Missing, Unsupported, External, Restricted, Lock, Project, Template, Global }
     pub enum ToolState { Configured, Loaded, PendingReload, RestartRequired, ManagedElsewhere, Unavailable, NotKnown }
 }
 
 // ---- the ledger, proposals and grants
 args! {
     pub struct LedgerList { ; kind: LedgerKind, limit: u32, after: ChangeId }
-    pub struct LedgerCheck { ; kind: LedgerKind }
+    pub struct LedgerCheck { ; kind: LedgerKind, path: FileArg }
     pub struct LedgerRecord { kind: LedgerKind, path: FileArg ; why: Line, summary: Line }
     pub struct LedgerUndo { what: UndoWhat }
     pub struct ProposalList { ; limit: u32 }
@@ -214,6 +285,7 @@ choice! {
     pub enum LedgerState { Active, Pending, Reverted, ChangedOutside }
     pub enum GrantAction { Layout, Theme, Keybinding, PluginSource, Skill, Subagent, Instructions, Memory }
     pub enum GrantLasts { Once, Session, UntilRevoked }
+    pub enum GrantGroupState { Open, Closed, Undone, Conflict }
     pub enum GrantState { Active, Paused, Suspended, Ended }
 }
 union! {
@@ -224,17 +296,23 @@ union! {
     }
 }
 wire! {
-    pub struct LedgerReply { changes: Vec<LedgerRow> ; recovered: Line }
-    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; why: Line, summary: Line }
-    pub struct LedgerCheckReply { checked: u64, changed_outside: Vec<Line> }
-    pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> }
+    /// `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
+    pub struct LedgerReply { changes: Vec<LedgerRow> ; unreadable: Line, recovered: Line }
+    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line }
+    pub struct LedgerCheckReply { checked: Count, changed_outside: Vec<ChangedOutside> }
+    /// Without `now` the file is gone.
+    pub struct ChangedOutside { path: Line, kind: LedgerKind, expected: Sha256 ; now: Sha256 }
+    /// `conflict`: somebody changed it since, so nothing was undone. `suspended`: the grant it was made under.
+    pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> ; conflict: UndoConflict, suspended: GrantId }
+    pub struct UndoConflict { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256 }
     pub struct ProposalsReply { proposals: Vec<ProposalRow> }
-    pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope ; why: Line, preview: Text, target: Line, sessions: u32, similar_to: ProposalId, conflict: Line, agent: AgentId, plugin: PluginId }
+    pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope ; why: Line, preview: Text, target: Line, sessions: u32, similar_to: ProposalId, conflict: Line, room: Line, locked: bool, conversation: ConversationId, agent: AgentId, plugin: PluginId }
     pub struct ProposalReply { proposal: ProposalId ; change: ChangeId, rejection: RejectionId, warning: Line }
     pub struct RejectedReply { rejected: Vec<RejectedRow> }
-    pub struct RejectedRow { rejection: RejectionId, summary: Line, at: Wall ; reason: Line }
+    pub struct RejectedRow { rejection: RejectionId, target: Line, summary: Line, at: Wall ; reason: Line }
     pub struct GrantReply { grant: GrantId }
-    pub struct GrantsReply { grants: Vec<GrantRow>, groups: Vec<GrantGroupRow> }
+    /// `propose_only`: agents can't change anything by themselves now, and why.
+    pub struct GrantsReply { grants: Vec<GrantRow>, groups: Vec<GrantGroupRow> ; propose_only: Line, problem: Line }
     pub struct GrantRow { grant: GrantId, harness: HarnessId, profile: Line, actions: Vec<GrantAction>, targets: Vec<Line>, lasts: GrantLasts, state: GrantState, created: Wall ; last_used: Wall, ended: Wall }
-    pub struct GrantGroupRow { group: ChangeId, grant: GrantId, target: Line, opened: Wall, changes: u32, undone: bool }
+    pub struct GrantGroupRow { group: ChangeId, grant: GrantId, target: Line, opened: Wall, last: Wall, changes: u32, state: GrantGroupState }
 }

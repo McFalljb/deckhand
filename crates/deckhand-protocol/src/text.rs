@@ -6,8 +6,9 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
-    id::{as_text, export_text, hex, no_ids},
+    id::{as_text, export_as, export_text, hex, no_ids},
     limits::{LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX},
+    number::Count,
 };
 
 /// Why a text doesn't fit its rule.
@@ -219,11 +220,28 @@ impl fmt::Debug for Secret {
 }
 no_ids!(Secret);
 
-/// A moment, in milliseconds since 1970.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+/// A moment, in milliseconds since 1970: within the 200,000 years that JavaScript counts exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
-pub struct Wall(pub i64);
+pub struct Wall(i64);
+
+impl Wall {
+    const MAX: i64 = Count::MAX.get() as i64;
+    /// The nearest one there is.
+    pub fn at(ms: i64) -> Self {
+        Self(ms.clamp(-Self::MAX, Self::MAX))
+    }
+    pub fn ms(self) -> i64 {
+        self.0
+    }
+}
+impl<'de> Deserialize<'de> for Wall {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let ms = i64::deserialize(from)?;
+        if Self::at(ms).0 == ms { Ok(Self(ms)) } else { Err(D::Error::custom("a moment too far away")) }
+    }
+}
+export_as!(Wall, "Wall", "number", { "type": "integer", "minimum": -Wall::MAX, "maximum": Wall::MAX });
 no_ids!(Wall);
 
 #[cfg(test)]

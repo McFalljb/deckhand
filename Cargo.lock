@@ -608,6 +608,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "toml_edit",
  "trybuild",
  "ts-rs",
 ]

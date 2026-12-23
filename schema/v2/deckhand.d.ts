@@ -54,8 +54,12 @@ declare module "deckhand" {
 
   export type AccountName = string;
   export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, problem?: Line, };
-  export type ActionItem = { id: Line, rev: number, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, answered?: Text, };
-  export type ActionsView = { can: Array<CommandName>, };
+  /**
+   * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
+   * has it.
+   */
+  export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, };
+  export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
   /**
    * When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
    * `WaitingOnBackground`, `Idle` is the one told.
@@ -75,9 +79,11 @@ declare module "deckhand" {
   export type AgentRole = "atlas" | "tab_agent" | "job";
   export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
   export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+  export type AgentUpload = { files: Array<HostPath>, by: Line, origin: Line, };
   export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
   export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit_code?: number, };
   export type Appearance = "system" | "light" | "dark";
+  export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
   export type AskId = `ask_${number}` | `ask_${number}@${string}`;
   export type AskOption = { label: Line, about?: Line, };
   export type AtlasView = { name: Line, open: boolean, mark: Mark, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, warning?: Line, };
@@ -88,8 +94,12 @@ declare module "deckhand" {
    */
   export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
   export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
-  export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, this_one?: boolean, };
-  export type BrowserTab = { url: string, loading: boolean, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: Line, blocked_popup?: string, };
+  /**
+   * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
+   */
+  export type BlockedAction = { tool: Line, command: Text, folder: HostPath, sha256: Sha256, };
+  export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, connected?: boolean, this_one?: boolean, };
+  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, blocked_popup?: string, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
   /**
    * Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
    * and until then nothing can be asked.
@@ -99,11 +109,14 @@ declare module "deckhand" {
    * A group of things an agent can be allowed.
    */
   export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
-  export type ChangeRow = { path: string, scope: ChangeScope, state: GitState, staged: Staged, binary: boolean, credential: boolean, added?: number, removed?: number, from?: string, };
+  export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
   export type ChangeScope = "uncommitted" | "committed";
-  export type ChangedFile = { path: string, scope: ChangeScope, staged: boolean, };
+  /**
+   * A change goes by its path and what it is: one deleted in the index and there again is two.
+   */
+  export type ChangedFile = { path: string, state: GitState, };
   export type ChangesTab = { root: FileArg, };
-  export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: number, behind?: number, };
+  export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: Count, behind?: Count, };
   export type ClientView = { caller: Caller, };
   export type CloseConfirm = { kind: TabKind, rule: CloseRule, };
   /**
@@ -111,13 +124,14 @@ declare module "deckhand" {
    */
   export type CloseRule = "auto" | "always" | "never";
   /**
-   * `arguments` without texts and secrets. A private reply isn't in it either.
+   * `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
+   * whose ids they are. A private reply isn't in it either.
    */
-  export type CommandEvent = { command: CommandName, by: Caller, ok: boolean, arguments?: JsonValue, code?: ErrorCode, };
+  export type CommandEvent = { command: (CommandName | (string & {})), by: Caller, ok: boolean, arguments?: Json, code?: ErrorCode, };
   /**
    * The name of every command.
    */
-  export type CommandName = "state.get" | "help" | "project.add" | "project.select" | "project.rename" | "project.forget_missing" | "project.rescan" | "workspace.open" | "workspace.forget" | "folder.set" | "worktree.list" | "worktree.remove" | "worktree.session" | "session.open" | "session.focus" | "session.show_none" | "session.next_needing_you" | "session.close" | "session.hide" | "session.pin" | "session.mark_unread" | "session.mark_all_read" | "session.info" | "session.search" | "shell.open" | "tab.close" | "tab.focus" | "tab.keep" | "tab.move" | "pane.split" | "pane.close" | "pane.focus" | "pane.resize" | "pane.equalize" | "pane.zoom" | "terminal.copy_selection" | "terminal.open_link" | "terminal.send_text" | "view.focus" | "view.layout" | "view.panel" | "view.panel_collapse" | "view.sidebar" | "view.fold" | "view.expand_row" | "view.sort" | "view.filter" | "view.left_tab" | "view.page" | "view.page_detail" | "home.show" | "home.start" | "home.pick_model" | "home.set_model" | "home.set_name" | "home.overview" | "notice.list" | "notice.mark_read" | "notice.clear" | "notice.post" | "confirm.accept" | "confirm.cancel" | "ask.answer" | "request.cancel" | "request.outcome" | "setting.set" | "policy.set" | "setup.open" | "setup.refresh_shell_env" | "app.quit" | "token.copy_control" | "update.check" | "update.skip" | "update.later" | "update.download" | "update.install" | "update.set_check" | "holder.replace" | "holder.recover" | "holder.restart" | "usage.refresh" | "usage.set" | "web.set_access" | "web.set_listen" | "web.pair" | "web.devices" | "web.revoke" | "machine.set_enabled" | "machine.set_reachable" | "machine.pair" | "machine.update" | "machine.repair" | "machine.remove" | "machine.rename" | "machine.connect" | "machine.open_page" | "agent.start" | "agent.resume" | "agent.stop" | "agent.restart" | "agent.reload" | "agent.reload_later" | "agent.rename" | "agent.move" | "agent.dismiss_banner" | "agent.send" | "agent.reply" | "agent.status" | "agent.list" | "agent.inbox" | "agent.mail_approve" | "agent.mail_cancel" | "agent.mail_drop" | "agent.mute" | "agent.held" | "wait" | "ask_user" | "agent.account.add" | "agent.account.remove" | "agent.account.rename" | "agent.account.set_default" | "agent.install" | "agent.configure" | "agent.configure_reset" | "agent.extension" | "agent.capabilities" | "agent.rule_list" | "agent.rule_set" | "agent.rule_approve" | "agent.rule_remove" | "agent.report" | "panel.set" | "panel.remove" | "panel.action" | "action_item.set" | "action_item.answer" | "comment.add" | "comment.edit" | "comment.delete" | "comment.resolve" | "comment.clear" | "comment.send" | "comment.keep" | "comment.list" | "comment.take" | "file.list" | "file.find" | "file.search" | "file.create" | "file.create_folder" | "file.move" | "file.copy" | "file.trash" | "file.restore" | "file.reveal" | "file.copy_path" | "file.open" | "file.show" | "files.expand" | "files.collapse_all" | "files.reveal" | "files.set_root" | "files.filter" | "files.hide_ignored" | "doc.open" | "doc.edit" | "doc.save" | "doc.reload" | "doc.keep" | "doc.compare" | "doc.undo" | "doc.redo" | "doc.close" | "doc.recover" | "doc.image" | "doc.state" | "doc.goto" | "doc.wrap" | "doc.open_markdown" | "doc.view_source" | "doc.scroll" | "doc.follow_link" | "changes.open" | "changes.list" | "changes.select" | "changes.stage" | "changes.unstage" | "changes.stage_hunk" | "changes.discard" | "changes.commit" | "changes.diff_file" | "dock.create" | "dock.list" | "dock.add_resource" | "dock.remove_resource" | "dock.recipe_save" | "dock.recipe_delete" | "browser.open" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.tabs" | "browser.read" | "browser.screenshot" | "browser.wait" | "browser.console" | "browser.network" | "browser.click" | "browser.hover" | "browser.type" | "browser.press" | "browser.scroll" | "browser.select" | "browser.upload" | "browser.zoom" | "browser.find" | "browser.find_close" | "browser.edit" | "browser.devtools" | "browser.open_outside" | "browser.download" | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.stop_agent" | "browser.take_over" | "app.open" | "app.list" | "app.restart" | "app.input" | "app.events" | "app.call" | "app.screenshot" | "app.inspect" | "memory.search" | "memory.open" | "memory.note" | "memory.forget" | "memory.pin" | "memory.lock" | "memory.move" | "memory.sql" | "memory.rebuild" | "memory.set_enabled" | "memory.set_retention" | "memory.link_projects" | "skill.list" | "skill.write" | "skill.lint" | "skill.graduate" | "skill.scope" | "skill.trust" | "skill.verify" | "skill.remove" | "skill.purge" | "skill.record_use" | "skill.adopt" | "subagent.list" | "subagent.set" | "subagent.create" | "subagent.clone" | "subagent.delete" | "subagent.archive" | "subagent.purge" | "subagent.adopt" | "library.instructions" | "library.instructions_set" | "library.instructions_adopt" | "library.instruction_plan" | "library.tools" | "library.tool_activate" | "library.tool_policy" | "library.prompt_create" | "library.template_save" | "library.template_apply" | "library.template_sync" | "library.template_unlink" | "library.adoptions" | "library.adoption_restore" | "library.adoption_purge" | "ledger.list" | "ledger.check" | "ledger.record" | "ledger.undo" | "proposal.list" | "proposal.approve" | "proposal.dismiss" | "proposal.rejected" | "proposal.restore" | "grant.create" | "grant.list" | "grant.pause" | "grant.resume" | "grant.revoke" | "grant.narrow" | "grant.undo_group" | "job.list" | "job.runs" | "job.report" | "job.follow_up" | "job.run" | "job.stop" | "job.pause" | "job.resume" | "job.edit" | "job.save" | "job.create" | "job.mark_read" | "job.enable" | "job.delete" | "job.set_owner" | "job.open" | "job.set_pi_path" | "job.set_limits" | "service.list" | "service.logs" | "service.start" | "service.stop" | "service.restart" | "service.save" | "service.delete" | "plugin.list" | "plugin.check" | "plugin.reload" | "plugin.propose" | "plugin.approve" | "plugin.disable" | "plugin.revert" | "plugin.open" | "plugin.set_enabled" | "plugin.pause_all" | "plugin.allow_hide_rows" | "plugin.action" | "plugin.register_action" | "plugin.report_error" | "plugin.prompt" | "plugin.prompt_reply" | "plugin.exec" | "plugin.exec_status" | "plugin.exec_cancel" | "plugin.bar_set" | "plugin.bar_remove" | "plugin.style_set" | "plugin.style_clear" | "plugin.store";
+  export type CommandName = "state.get" | "help" | "project.add" | "project.select" | "project.rename" | "project.forget_missing" | "project.rescan" | "workspace.open" | "workspace.forget" | "folder.set" | "worktree.list" | "worktree.remove" | "worktree.session" | "session.open" | "session.focus" | "session.show_none" | "session.next_needing_you" | "session.close" | "session.hide" | "session.pin" | "session.mark_unread" | "session.mark_all_read" | "session.info" | "session.search" | "shell.open" | "tab.close" | "tab.focus" | "tab.keep" | "tab.move" | "pane.split" | "pane.close" | "pane.focus" | "pane.resize" | "pane.equalize" | "pane.zoom" | "terminal.copy_selection" | "terminal.open_link" | "terminal.send_text" | "view.focus" | "view.layout" | "view.panel" | "view.panel_collapse" | "view.sidebar" | "view.fold" | "view.expand_row" | "view.sort" | "view.filter" | "view.left_tab" | "view.page" | "view.page_detail" | "home.show" | "home.start" | "home.pick_model" | "home.set_model" | "home.set_name" | "home.overview" | "notice.list" | "notice.mark_read" | "notice.clear" | "notice.post" | "confirm.accept" | "confirm.cancel" | "ask.answer" | "request.cancel" | "request.outcome" | "setting.set" | "policy.set" | "setup.open" | "setup.refresh_shell_env" | "app.quit" | "token.copy_control" | "update.check" | "update.skip" | "update.later" | "update.download" | "update.install" | "update.set_check" | "holder.replace" | "holder.recover" | "holder.restart" | "usage.refresh" | "usage.set" | "web.set_access" | "web.set_listen" | "web.pair" | "web.devices" | "web.revoke" | "machine.set_enabled" | "machine.set_reachable" | "machine.pair" | "machine.update" | "machine.repair" | "machine.remove" | "machine.rename" | "machine.connect" | "machine.open_page" | "agent.start" | "agent.resume" | "agent.stop" | "agent.restart" | "agent.reload" | "agent.reload_later" | "agent.rename" | "agent.move" | "agent.receive" | "agent.dismiss_banner" | "agent.send" | "agent.reply" | "agent.status" | "agent.list" | "agent.inbox" | "agent.mail_approve" | "agent.mail_cancel" | "agent.mail_drop" | "agent.mute" | "agent.held" | "wait" | "ask_user" | "agent.account.add" | "agent.account.remove" | "agent.account.rename" | "agent.account.set_default" | "agent.install" | "agent.configure" | "agent.configure_reset" | "agent.extension" | "agent.capabilities" | "agent.rule_list" | "agent.rule_set" | "agent.rule_approve" | "agent.rule_remove" | "agent.report" | "panel.set" | "panel.remove" | "panel.action" | "action_item.set" | "action_item.answer" | "comment.add" | "comment.edit" | "comment.delete" | "comment.resolve" | "comment.clear" | "comment.send" | "comment.keep" | "comment.list" | "comment.take" | "file.list" | "file.find" | "file.search" | "file.create" | "file.create_folder" | "file.move" | "file.copy" | "file.trash" | "file.restore" | "file.reveal" | "file.copy_path" | "file.open" | "file.show" | "files.expand" | "files.collapse_all" | "files.reveal" | "files.set_root" | "files.filter" | "files.hide_ignored" | "doc.open" | "doc.edit" | "doc.save" | "doc.reload" | "doc.keep" | "doc.compare" | "doc.undo" | "doc.redo" | "doc.close" | "doc.recover" | "doc.image" | "doc.state" | "doc.goto" | "doc.wrap" | "doc.open_markdown" | "doc.view_source" | "doc.scroll" | "doc.follow_link" | "changes.open" | "changes.list" | "changes.select" | "changes.stage" | "changes.unstage" | "changes.stage_hunk" | "changes.discard" | "changes.commit" | "changes.diff_file" | "dock.create" | "dock.list" | "dock.add_resource" | "dock.remove_resource" | "dock.recipe_save" | "dock.recipe_delete" | "browser.open" | "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.stop" | "browser.tabs" | "browser.read" | "browser.screenshot" | "browser.wait" | "browser.console" | "browser.network" | "browser.click" | "browser.hover" | "browser.type" | "browser.press" | "browser.scroll" | "browser.select" | "browser.upload" | "browser.zoom" | "browser.find" | "browser.find_close" | "browser.edit" | "browser.devtools" | "browser.open_outside" | "browser.download" | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.stop_agent" | "browser.take_over" | "app.open" | "app.list" | "app.restart" | "app.input" | "app.events" | "app.call" | "app.screenshot" | "app.inspect" | "memory.search" | "memory.open" | "memory.note" | "memory.forget" | "memory.pin" | "memory.lock" | "memory.move" | "memory.sql" | "memory.rebuild" | "memory.set_enabled" | "memory.set_retention" | "memory.link_projects" | "skill.list" | "skill.write" | "skill.lint" | "skill.graduate" | "skill.scope" | "skill.trust" | "skill.verify" | "skill.remove" | "skill.purge" | "skill.record_use" | "skill.adopt" | "subagent.list" | "subagent.set" | "subagent.create" | "subagent.clone" | "subagent.delete" | "subagent.archive" | "subagent.purge" | "subagent.adopt" | "library.instructions" | "library.instructions_set" | "library.instructions_adopt" | "library.instruction_plan" | "library.tools" | "library.tool_activate" | "library.tool_policy" | "library.prompt_create" | "library.template_save" | "library.template_apply" | "library.template_sync" | "library.template_unlink" | "library.adoptions" | "library.adoption_restore" | "library.adoption_purge" | "ledger.list" | "ledger.check" | "ledger.record" | "ledger.undo" | "proposal.list" | "proposal.approve" | "proposal.dismiss" | "proposal.rejected" | "proposal.restore" | "grant.create" | "grant.list" | "grant.pause" | "grant.resume" | "grant.revoke" | "grant.narrow" | "grant.undo_group" | "job.list" | "job.runs" | "job.report" | "job.follow_up" | "job.run" | "job.stop" | "job.pause" | "job.resume" | "job.edit" | "job.save" | "job.create" | "job.mark_read" | "job.enable" | "job.delete" | "job.set_owner" | "job.open" | "job.set_pi_path" | "job.set_limits" | "service.list" | "service.logs" | "service.start" | "service.stop" | "service.restart" | "service.save" | "service.delete" | "plugin.list" | "plugin.check" | "plugin.reload" | "plugin.propose" | "plugin.approve" | "plugin.disable" | "plugin.revert" | "plugin.open" | "plugin.set_enabled" | "plugin.pause_all" | "plugin.allow_hide_rows" | "plugin.action" | "plugin.register_action" | "plugin.report_error" | "plugin.prompt" | "plugin.prompt_reply" | "plugin.exec" | "plugin.exec_status" | "plugin.exec_cancel" | "plugin.bar_set" | "plugin.bar_remove" | "plugin.style_set" | "plugin.style_clear" | "plugin.store";
   /**
    * What confines an agent, as its adapter knows from how it was started. Not known counts as
    * `ReadOnly` wherever that matters.
@@ -126,9 +140,10 @@ declare module "deckhand" {
   /**
    * `estimated`: Deckhand counted, the harness didn't say.
    */
-  export type ContextUse = { used: number, window: number, estimated: boolean, at: Wall, };
+  export type ContextUse = { used: Count, window: Count, estimated: boolean, at: Wall, };
   export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
   export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
+  export type Count = number;
   /**
    * What happens when an agent uses a capability. In order: a later one allows more.
    */
@@ -136,6 +151,7 @@ declare module "deckhand" {
   export type DeskView = { home_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, };
   export type DetailPage = "plugins" | "services";
   export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
+  export type DialogKind = "alert" | "confirm" | "prompt" | "before_unload";
   /**
    * `note`: why it isn't all of it.
    */
@@ -143,58 +159,77 @@ declare module "deckhand" {
   export type DiskState = "same" | "changed" | "missing";
   export type DocId = `doc_${number}` | `doc_${number}@${string}`;
   /**
-   * It has unsaved text exactly when `rev` isn't `saved_rev`.
+   * It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.
+   * `checkout`: where its file is, if not in the project's own.
    */
-  export type DocRow = { doc: DocId, path: FileArg, rev: number, saved_rev: number, disk: DiskState, line_end: LineEnd, readonly: boolean, language?: Line, recovered?: Line, };
+  export type DocRow = { doc: DocId, path: FileArg, rev: Count, saved_rev: Count, disk: DiskState, line_end: LineEnd, readonly: boolean, tabs: Array<TabId>, recovery: Recovery, language?: Line, checkout?: FileArg, };
   export type DocTab = { view: DocView, path: FileArg, doc?: DocId, };
   export type DocView = "editor" | "page" | "image" | "diff";
   export type DockId = `dock_${string}` | `dock_${string}@${string}`;
   export type DockMethod = "worktree" | "copy" | "symlink";
   export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
-  export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockResource>, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
+  export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
+  /**
+   * `live`: an edit in the dock changes the original, and `warning` says so.
+   */
+  export type DockedResource = { resource: DockResource, at: HostPath, live: boolean, warning?: Line, };
   export type DownloadId = `dl_${number}` | `dl_${number}@${string}`;
-  export type DownloadRow = { download: DownloadId, name: Line, received: number, done: boolean, total?: number, failed?: Line, asks_first?: boolean, };
+  export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, total?: Count, failed?: Line, asks_first?: boolean, };
   /**
    * Why something was refused.
    */
-  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
   /**
    * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
    */
-  export type Event = { seq: number, at: Wall, what: Happened, };
+  export type Event = { seq: Count, at: Wall, what: Happened, };
   export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
   export type ExecState = "queued" | "running" | "done";
-  export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: number, stdout?: string, stderr?: string, };
+  export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: Count, stdout?: string, stderr?: string, };
   export type Exited = { outcome: Outcome, };
   export type Failed = { code: ErrorCode, message?: Line, };
   export type FileArg = string;
-  export type FilesView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: ChangedFile, diff?: DiffView, search?: SearchView, };
+  export type FilesView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
   export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
+  /**
+   * One item handed to a session of its own. `key`: the job's own name for it.
+   */
+  export type HandedOff = { key: Line, status: HandoffStatus, folder: Line, reason?: Line, detail?: Text, session?: SessionId, conversation?: ConversationId, };
+  export type HandoffStatus = "opened" | "still_open" | "over_limit" | "failed";
   /**
    * Something that happened, for whoever listens. What is so now is in the views.
    */
   export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
   export type HarnessId = "pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {});
   /**
-   * `can`: what its adapter says it can do, by the operation's name.
+   * `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
    */
-  export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, version?: Line, notes?: Array<Line>, };
+  export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, };
   export type HeldText = { text: Text, at: Wall, from?: AgentId, };
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
   export type Idle = Record<symbol, never>;
+  export type Inherited = "inherit" | "on" | "off";
   export type JobFinished = { job: JobId, name: Line, run: RunRow, };
   export type JobId = string;
   export type JobOfProject = { project: ProjectId, };
   export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats;
-  export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: boolean, owner?: JobOwner, owner_name?: Line, next?: Wall, last?: RunRow, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, project?: ProjectId, };
+  /**
+   * `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
+   * `progress`: the step it is at. `recent`: its last runs, a line each.
+   */
+  export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, };
   /**
    * 0 switches one off. The last three stop a job that went wrong, and can't be switched off.
    */
   export type JobSetLimits = { run_usd?: number, run_seconds?: number, run_turns?: number, day_usd?: number, week_usd?: number, month_usd?: number, at_once?: number, same_call?: number, silent_seconds?: number, failures?: number, };
-  export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: number, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
-  export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+  export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: Count, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
+  export type Json = unknown;
   export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
+  /**
+   * What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
+   */
+  export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, managed_elsewhere: boolean, note?: Line, };
   export type LimitUse = { percent: number, resets?: Wall, };
   export type Line = string;
   export type LineEnd = "lf" | "crlf";
@@ -211,7 +246,7 @@ declare module "deckhand" {
   export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
   export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
   export type MailId = `mail_${number}` | `mail_${number}@${string}`;
-  export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: number, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
+  export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
   export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
   export type ManifestAction = { id: Line, title: Line, subtitle?: Line, shortcut?: Line, };
   /**
@@ -231,41 +266,69 @@ declare module "deckhand" {
   export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
   export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, plugin?: PluginId, };
   export type NotificationSettings = { finished?: NotifyBy, waiting?: NotifyBy, errors?: NotifyBy, jobs?: NotifyBy, dock_badge?: boolean, };
-  export type NotificationsView = { unread: number, rows: Array<NoticeRow>, };
+  export type NotificationsView = { unread: Count, rows: Array<NoticeRow>, };
   /**
    * How one kind of notice reaches the user besides the bell.
    */
   export type NotifyBy = { bell: boolean, system: boolean, sound: boolean, };
+  /**
+   * A project or a session that a run opened.
+   */
+  export type OpenedByRun = { folder: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
   /**
    * How work ended. Done with warnings is done.
    */
   export type Outcome = { "result": "done" } & Succeeded | { "result": "failed" } & Failed | { "result": "stopped" } & Stopped | { "result": "lost" } & Lost;
   export type OwnedByAtlas = Record<symbol, never>;
   export type OwnedByChats = Record<symbol, never>;
+  /**
+   * What a page waits for the user to answer.
+   */
+  export type PageAsks = { "asks": "dialog" } & PageDialog | { "asks": "permission" } & PagePermission | { "asks": "upload" } & AgentUpload;
+  /**
+   * `origin`: whose page asks.
+   */
+  export type PageDialog = { kind: DialogKind, message: Text, origin: Line, };
+  export type PageFind = { text: Line, matches: number, active: number, };
+  export type PagePermission = { what: Array<Line>, origin: Line, };
+  export type PageState = "open" | "opening" | "waiting" | "unloaded" | "closed" | "crashed";
   export type PaneId = `pane_${number}` | `pane_${number}@${string}`;
   export type PaneKind = "panel" | "terminal";
-  export type PaneLayout = { root: PaneNode, focused: PaneId, zoomed?: PaneId, };
-  export type PaneLeaf = { pane: PaneId, tabs: Array<TabId>, active?: TabId, };
+  /**
+   * A tree as a list, however deep it is: each node names the split it is in, and comes after it. Of the two in
+   * a split the first comes first. `check` says whether it is one.
+   */
+  export type PaneLayout = { nodes: Array<PaneNode>, focused: PaneId, zoomed?: PaneId, };
+  export type PaneLeaf = { pane: PaneId, tabs: Array<TabId>, within?: SplitId, active?: TabId, };
   export type PaneNode = { "kind": "pane" } & PaneLeaf | { "kind": "split" } & PaneSplitNode;
   /**
    * `per_mille`: the first one's share.
    */
-  export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, first: PaneNode, second: PaneNode, };
-  export type PanelRow = { id: Line, text: Line, subtitle?: Line, badge?: Line, tone?: Tone, indent?: number, heading?: boolean, chips?: Array<Line>, actions?: Array<PanelRowAction>, details?: { [key in string]: JsonValue }, };
-  export type PanelRowAction = { id: Line, label: Line, asks_first?: boolean, prompt?: Line, };
+  export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, within?: SplitId, };
+  export type PanelChip = { label: Line, tone?: Tone, };
+  /**
+   * What a subagent's card shows when it is opened.
+   */
+  export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit_code?: number, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
+  /**
+   * `copy`: what a click copies. `opens`: a click on it is an action, too. `group`: the row it folds away with.
+   * `progress`: per cent. From `started` on a clock runs until `ended`.
+   */
+  export type PanelRow = { id: Line, text: Line, title?: Line, subtitle?: Line, badge?: Line, tone?: Tone, indent?: number, heading?: boolean, collapsed?: boolean, group?: Line, copy?: Line, opens?: boolean, chips?: Array<PanelChip>, actions?: Array<PanelRowAction>, started?: Wall, ended?: Wall, progress?: number, progress_tone?: Tone, cost?: Line, details?: PanelDetails, };
+  export type PanelRowAction = { id: Line, label: Line, tone?: Tone, asks_first?: boolean, prompt?: Line, };
   export type Parked = { why: Quota, until?: Wall, };
   /**
    * Where something runs. Always said, never assumed.
    */
   export type Placement = "host" | { "sandbox": SandboxId };
-  export type PluginActionEvent = { plugin: PluginId, action: Line, args?: JsonValue, session?: SessionId, project?: ProjectId, };
+  export type PluginActionEvent = { plugin: PluginId, action: Line, args?: Json, session?: SessionId, project?: ProjectId, };
   export type PluginBar = { id: Line, text: Line, tone?: Tone, action?: Line, session?: SessionId, };
   /**
    * A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is
    * named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs
    * it as that plugin, never as the user.
    */
-  export type PluginCall = { plugin: PluginId, package: Sha256, action: Line, args?: JsonValue, session?: SessionId, };
+  export type PluginCall = { plugin: PluginId, package: Sha256, action: Line, args?: Json, session?: SessionId, };
   /**
    * What a plugin may do, once the user approved it.
    */
@@ -298,36 +361,45 @@ declare module "deckhand" {
   export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
   export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
   export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
-  export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, agent?: AgentId, plugin?: PluginId, };
+  export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
   export type Quota = { harness: HarnessId, account?: Line, };
   /**
    * How far an agent reaches. In order: each includes those before it.
    */
   export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
   export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
-  export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, };
+  export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
+  export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
   /**
    * The user reviewed a plugin of another machine: its panel may be drawn here, for that machine's
    * plugin. Nothing of it runs here, and the same package installed here still needs its own approval.
    */
   export type RemoteUiApproved = { package: Sha256, at: Wall, };
-  export type RestartPolicy = "always" | "on_failure" | "never";
+  export type RestartPolicy = "always" | "on-failure" | "never";
   export type RunId = `run_${string}` | `run_${string}@${string}`;
-  export type RunRow = { run: RunId, status: RunStatus, started: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, exit_code?: number, };
-  export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown";
   /**
-   * A sandbox. No launch makes one yet.
+   * `scheduled`: when it was due.
    */
-  export type SandboxId = number;
+  export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit_code?: number, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
+  export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown" | "quiet" | "unchanged" | "check_failed" | "stopped_by_pause" | "stopped_by_quit" | "stopped_by_update";
+  /**
+   * Without `status` the run ended before it.
+   */
+  export type RunStep = { kind: StepKind, name: Line, seconds: number, status?: RunStatus, };
+  export type SandboxId = string;
   export type SearchHit = { path: string, line: number, text: string, };
-  export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: number, };
+  export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
+  export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
+  export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
   export type ServiceId = string;
-  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, since?: Wall, pid?: number, last_exit?: Outcome, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
+  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
   /**
-   * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused.
+   * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
+   * login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
+   * `deckhand`. `health` is `tcp:` and one of `ports`.
    */
-  export type ServiceSpec = { name: Line, argv: Array<string>, description?: Line, folder?: Line, pass_env?: Array<string>, ports?: Array<number>, open?: Line, health?: Line, restart?: RestartPolicy, start?: StartPolicy, };
+  export type ServiceSpec = { name: Line, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
   export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "unhealthy" | "stopping" | "backoff" | "away" | "failed" | "waiting_for_review";
   export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
   export type SessionFocused = { session: SessionId, title: Line, };
@@ -364,6 +436,7 @@ declare module "deckhand" {
    * `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
    */
   export type StatusView = { version: Line, holder: HolderState, update: UpdateView, not_saved?: Line, shell_env_problem?: Line, };
+  export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
   export type Stopped = { by: Caller, };
   /**
    * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
@@ -392,15 +465,24 @@ declare module "deckhand" {
   export type Text = string;
   export type TextSize = "small" | "medium" | "default" | "large";
   export type Tick = Record<symbol, never>;
-  export type Todo = { text: Line, state: TodoState, };
+  /**
+   * `doing`: the same as something under way, "Fixing the build".
+   */
+  export type Todo = { text: Line, state: TodoState, doing?: Line, };
   export type TodoState = "pending" | "working" | "done";
   export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
-  export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, harnesses?: Array<HarnessId>, reason?: Line, next_step?: Line, project?: ProjectId, };
+  export type ToolChoice = { tool: Line, set: Inherited, };
+  /**
+   * `why`: the first rule that decided it, and `steps`: every one that was asked.
+   */
+  export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies, owner?: Line, origin?: Line, version?: Line, harnesses?: Array<HarnessId>, why?: ToolRule, reason?: Line, next_step?: Line, project?: ProjectId, steps?: Array<ToolStep>, };
+  export type ToolRule = "missing" | "unsupported" | "external" | "restricted" | "lock" | "project" | "template" | "global";
   /**
    * Everywhere, if nothing is named.
    */
   export type ToolScope = { projects?: Array<ProjectId>, harnesses?: Array<HarnessId>, models?: Array<Line>, };
   export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
+  export type ToolStep = { step: Line, outcome: Line, };
   export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
   export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
@@ -412,15 +494,12 @@ declare module "deckhand" {
   export type UpdateView = { state: UpdateState, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
   export type UsageLimit = { name: Line, used: LimitUse, };
   export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, plan?: Line, limits?: Array<UsageLimit>, today?: UsageSum, week?: UsageSum, month?: UsageSum, context?: ContextUse, problem?: Line, };
-  export type UsageSum = { tokens: number, turns: number, usd: number, };
+  export type UsageSum = { tokens: Count, turns: Count, usd: number, };
   export type UsageView = { rows: Array<UsageRow>, refreshing: boolean, };
   /**
    * Its turn is over, and work it will be woken by still runs.
    */
   export type WaitingOnBackground = { what: [TaskId, ...Array<TaskId>], };
-  /**
-   * A moment, in milliseconds since 1970.
-   */
   export type Wall = number;
   /**
    * `pairing`: until when a code is good. Never the code.

@@ -117,7 +117,8 @@ fn the_file_is_private_and_changed_only_when_it_can_be_read() {
 
     // an older version left the folder open
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-    update(&file, MOST, now, |_| false).unwrap();
+    // and a change that says it is none writes nothing
+    update(&file, MOST, now, |accounts| !add(accounts, json!({ "name": "b" }))).unwrap();
     assert_eq!((mode(&root), fs::read_to_string(&file).unwrap()), (0o700, text));
 
     for text in ["[]", "{", "\"a\""] {

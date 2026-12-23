@@ -3728,7 +3728,7 @@ fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
             Attach::NoState(e) | Attach::NotDialled(e) => e,
             Attach::Stopped => return,
         };
-        if dialer.now().duration_since(begun) >= SLOW_START_FOR || !dialer.starts(&e) {
+        if dialer.now().duration_since(begun) + wait >= SLOW_START_FOR || !dialer.starts(&e) {
             return give_up(tx, dialer, e);
         }
         if !tx.push(BridgeEvent::Starting) {
@@ -4285,7 +4285,7 @@ mod link_tests {
             let events = bridge_events(&mut dialer);
             assert_eq!((dialer.dials.len(), &events[..4]), (4, &["starting", "starting", "starting", "disconnected: no"].map(String::from)[..]), "it never comes");
             // one that listens and says nothing is dialled more often, and no longer
-            let mut dialer = ScriptedDialer { supervisor, takes: Duration::from_secs(5), ..ScriptedDialer::new(|_| Err(slow(runs))) };
+            let mut dialer = ScriptedDialer { supervisor, takes: Duration::from_millis(5_050), ..ScriptedDialer::new(|_| Err(slow(runs))) };
             bridge_events(&mut dialer);
             let last = dialer.dials.last().unwrap().1;
             assert!((50_000..60_000).contains(&last), "{:?}", dialer.dials);

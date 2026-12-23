@@ -1978,6 +1978,9 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
 fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
     match command["type"].as_str()? {
         "set_focus" => match command["widget"].as_str()? {
+            // (what is typed next is for these: the terminal must not get it)
+            "palette" => Some(("palette_open", "palette_open_pending")),
+            "palette:open_file" => Some(("quick_open", "quick_open_pending")),
             "settings" => Some(("settings_open", "settings_pending")),
             "notifications" => Some(("notifications_open", "notifications_pending")),
             "picker:projects" => Some(("projects_open", "projects_pending")),
@@ -4746,6 +4749,7 @@ mod link_tests {
         let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
         for _ in 0..2 {
             assert_eq!(desk.press("cmd-k"), [focus("palette")]);
+            assert_eq!(desk.ui("palette_open"), true, "before the core answers: what is typed next is for it");
             for (widget, asked) in [("palette", vec![focus("")]), ("", vec![])] {
                 desk.rev += 1;
                 let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});

@@ -33,6 +33,9 @@ const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 /** Whether `ui`, or for the welcome the core's word too, wants a layer open. The window sets `welcome_open` for "Set up Deckhand…". */
 const wants = (state, name) => (name === "welcome" ? state.ui.welcome_open === true || isFirstRun(state) : state.ui[name] === true);
 
+/** Whether the window opened it at once, and the core was asked and has not answered yet. */
+const isPending = (name) => store.getState().ui[`${name}_pending`] === true;
+
 /** The settings while nothing that shows them is open: always this one, so no change of them draws. */
 const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined, home: undefined });
 
@@ -69,8 +72,9 @@ export default class Overlays extends View {
     this.offered = {};
 
     // what the core has moved: a shortcut, a menu item, the sidebar
-    // (`asks`: it moved there since the last sync(), which may come after more than one move)
-    this.asks = "";
+    // (`asks`: it moved there since the last sync(), which may come after more than one move; `leaving`: closed
+    // before the core said that it is there, which it may still say)
+    this.asks = this.leaving = "";
     let had = "";
     this.focus = watch((s) => {
       const now = opensFor(s.navigation.focus_widget, s.navigation.focus_target) || (s.navigation.focus_widget === "project_search" ? "project_search" : "");
@@ -117,7 +121,7 @@ export default class Overlays extends View {
     if (asks === "project_search") {
       this.show("search_project");
       this.release(asks);
-    } else if (asks) setUi({ [asks]: true });
+    } else if (asks && asks !== this.leaving) setUi({ [asks]: true, ...(isPending(asks) && { [`${asks}_pending`]: null }) });
 
     // The Explorer drawer lists files on its own so opening it never pulls Work off the session's
     // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the
@@ -172,15 +176,18 @@ export default class Overlays extends View {
     this.shown[name] = false;
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
-    setUi(name === "welcome" ? { welcome_open: null, welcome_dismissed: true } : { [name]: null });
+    const pending = isPending(name);
+    setUi(name === "welcome" ? { welcome_open: null, welcome_dismissed: true } : { [name]: null, ...(pending && { [`${name}_pending`]: null }) });
     // to the core the setup sheet is open until it is told
     if (name === "welcome" && store.getState().navigation.focus_widget === "setup") return send({ type: "setup_sheet", open: false });
-    return this.release(name);
+    return this.release(name, pending);
   }
 
-  /** Gives the core's focus back, unless something else has it by now. */
-  async release(name) {
-    if (this.focus.value === name) await send({ type: "set_focus", widget: "" });
+  /** Gives the core's focus back, unless something else has it by now. `pending`: the core was asked for it, and has not said so yet. */
+  async release(name, pending = false) {
+    if (pending) this.leaving = name;
+    if (pending || this.focus.value === name) await send({ type: "set_focus", widget: "" });
+    if (pending) this.leaving = "";
   }
 
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */

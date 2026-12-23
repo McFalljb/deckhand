@@ -428,8 +428,7 @@ fn nothing_a_mod_draws_is_drawn_or_opened_outside_its_slot() {
     // and it would be seen: the window's own panels have these
     if cfg!(target_os = "macos") {
         for source in ["ui.Select.new(this.pick)", "ui.Tooltip.new('over everything').child(div().w(160).h(60))", "ui.Button.new('b').label('x').w_full().tooltip('over everything')"] {
-            let mut rig =
-                components::drawn(&panel("this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');", &format!("div().size_full().relative().child({BOX}.child({source}))")));
+            let mut rig = components::drawn(&panel("this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');", &format!("div().size_full().relative().child({BOX}.child({source}))")));
             assert_eq!(rig.problems(), json!({}));
             assert!(escapes(&mut rig), "{source}");
         }

@@ -79,6 +79,8 @@ built, and `DECKHAND_RELEASE=1` leaves out nothing.
 - Cargo compiles only what changed in the window. A development build has line numbers for panics and
   backtraces, but nothing for a debugger (`CARGO_PROFILE_DEV_DEBUG=2 ./build.sh debug` has), and with
   devbox's Rust it is linked by Apple's linker (`scripts/linker/cc`), not nixpkgs' older one.
+  The object files of builds that newer ones replaced are removed after each build: rustc leaves them,
+  and tens of thousands in one folder slow every compile and every test program.
 - Odin compiles a whole program each time. `scripts/odin_build.py` skips one whose sources, `#load`ed
   files, libraries, flags and compiler are those its binary was built from (`build/NAME.stamp`). Use it
   for a new Odin program in `build.sh`.

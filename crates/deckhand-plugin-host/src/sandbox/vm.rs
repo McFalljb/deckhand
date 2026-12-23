@@ -375,7 +375,7 @@ impl Vm {
     }
 
     /// One entry into the engine under a fresh budget: `body`, then the queued jobs, then what is still rejected.
-    /// (Jobs left by a run that was stopped go first in the next one, on its budget.) The error is never empty.
+    /// (Jobs left by a run that was stopped go before those of the next one, after its body and on its budget.) The error is never empty.
     pub fn enter<T>(&mut self, host: &mut dyn Host, body: impl FnOnce(&Vm) -> Result<T, Halt>) -> Result<T, String> {
         if self.is_dead() {
             return Err(Stop::Memory.text().into());

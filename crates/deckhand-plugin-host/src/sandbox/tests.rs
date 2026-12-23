@@ -246,9 +246,18 @@ fn log_is_one_clean_line_and_capped() {
 // ---- time -----------------------------------------------------------------------------------------------------------
 
 /// Each one ran past the deadline, for minutes or for ever, or shows that the ordinary ways are closed too.
+/// What is left doesn't poll, but memory bounds it: a typed array's sort without a comparator takes half a second for the
+/// largest array, and its comparisons have no context to poll with.
 #[test]
 fn time_limit_has_no_escape() {
     const LIMIT: Duration = Duration::from_millis(100);
+    // these the parser compiles. The strings of the second differ, but have one hash once their case is folded
+    let literal = format!("/[{}]/v", r"\p{RGI_Emoji}".repeat(1500));
+    let one_hash = (0..35_000u32).map(|i| {
+        let pairs = [i % 33, i / 33 % 33, i / 1089].map(|n| [0x4e00 + n, 0x9000 - 263 * n].map(|c| char::from_u32(c).unwrap()));
+        pairs.into_iter().flatten().chain((0..16).map(|bit| if i >> bit & 1 == 1 { 'A' } else { 'a' })).collect::<String>()
+    });
+    let one_hash = format!(r"/[\q{{{}}}]/vi", one_hash.collect::<Vec<_>>().join("|"));
     let cases = [
         "while (true) {}",
         "for (;;) await null",
@@ -283,13 +292,22 @@ fn time_limit_has_no_escape() {
         "const u = new Uint8Array(8e6); for (;;) u.indexOf(9)",
         r#"/(a+)+$/.test("a".repeat(40) + "b")"#,
         r#"/^(a*)*?(?:\1b)/.test("a".repeat(3e5))"#,
+        // compiling a regular expression: v1's patched engine never polled there
+        r#"new RegExp("[" + "\\p{RGI_Emoji}".repeat(20000) + "]", "v")"#,
+        r#"new RegExp("[" + "a-z\u00c0-\u024f".repeat(1e5) + "]", "iu")"#,
+        &literal,
+        &one_hash,
+        r#"new RegExp("|".repeat(1e6))"#,
+        r#"new RegExp("\\k<b>".repeat(4e5) + "(?<b>.)", "u")"#,
+        r#"new RegExp("[\\p{RGI_Emoji}" + "&&\\p{RGI_Emoji}".repeat(5e4) + "]", "v")"#,
+        r#"new RegExp("[\\q{" + Array.from({length: 1e5}, (_, i) => String.fromCodePoint(0x100 + 2 * i)).join("|") + "}]", "v")"#,
     ];
     all_right(cases.map(|source| {
         let begun = Instant::now();
         let got = run_within(source, Budget { time: LIMIT, steps: u64::MAX, ..Budget::default() });
         let took = begun.elapsed();
         let ok = got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())) && took < LIMIT + Duration::from_millis(900);
-        right(ok, || format!("{source}: {got:?} after {took:?}"))
+        right(ok, || format!("{}: {got:?} after {took:?}", source.chars().take(200).collect::<String>()))
     }));
 }
 
@@ -431,13 +449,16 @@ fn worker_goes_on_after_the_deadline() {
     let source = r#"
         let n = 0;
         deck.on("spin", () => { while (true) {} });
+        deck.on("compile", () => { try { new RegExp("[" + "\\p{RGI_Emoji}".repeat(20000) + "]", "v") } catch { n = 9 } });
         deck.on("count", () => { if (++n !== 2) throw new Error("n = " + n); });"#;
     let mut worker = load(source, Budget { time: Duration::from_millis(50), steps: u64::MAX, ..Budget::default() }, host).unwrap();
     let mut dispatch = |event| worker.dispatch(event, "{}", "", host);
     let got = dispatch("count");
     assert!(got.as_ref().is_err_and(|error| error.starts_with("Error: n = 1")), "{got:?}");
-    let got = dispatch("spin");
-    assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{got:?}");
+    for event in ["spin", "compile"] {
+        let got = dispatch(event);
+        assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{event}: {got:?}");
+    }
     assert_eq!(dispatch("count"), Ok(true));
 }
 

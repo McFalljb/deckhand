@@ -49410,7 +49410,8 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
                                   sizeof(error_msg), str, len, re_flags, ctx);
     JS_FreeCString(ctx, str);
     if (!re_bytecode_buf) {
-        JS_ThrowSyntaxError(ctx, "%s", error_msg);
+        if (!JS_IsUncatchableError(ctx->rt->current_exception)) /* DECKHAND: lre_poll threw */
+            JS_ThrowSyntaxError(ctx, "%s", error_msg);
         return JS_EXCEPTION;
     }
 
@@ -49796,6 +49797,11 @@ int lre_check_timeout(void *opaque)
     JSRuntime *rt = ctx->rt;
     return (rt->interrupt_handler &&
             rt->interrupt_handler(ctx, rt->interrupt_opaque));
+}
+
+int lre_poll(void *opaque, uint32_t len) /* DECKHAND */
+{
+    return js_poll_interrupts_len(opaque, len);
 }
 
 void *lre_realloc(void *opaque, void *ptr, size_t size)

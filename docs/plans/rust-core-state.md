@@ -7,8 +7,10 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 ## Rules of this run
 - The user ordered the whole build on 2026-12-22 and answers no questions on the way. Never merge to `main`, never publish a release.
 - Workers and simplifiers: Opus 5.6 high. Reviewers: Astra 6.3 high. Out of quota: wait for the reset.
-- At most three lanes that build at once. Two review rounds per lane, then a simplifier.
-- Two machines: a Mac (window, signing, Keychain, launchd, Mac processes, Mac speed) and a Linux build machine (everything else by default). Each
+- At most three lanes that build at once on the Mac; more on the Linux machine. Two review rounds per lane, then a simplifier.
+- **The Linux machine is the default, in every round, for reviewers too.** The Mac is in use: there only the window's own crates, signing, Keychain,
+  launchd, Mac speed and a short check of Mac processes. The root workspace is checked on a Mac once before the merge, by GitHub's macOS job. Each brief
+  names its default machine, each report where its heavy runs ran. Each
   result names its system and commit. How to reach it is in the file outside the repository.
 - `main` is merged in when it matters. In so far: `v0.32.0`, #711, #712 (the faster CI, which W0-A builds on).
 - Each lane: own worktree and branch `rust/<lane>`; the orchestrator merges, then removes the worktree and its `target`.

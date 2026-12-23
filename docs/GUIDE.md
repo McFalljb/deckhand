@@ -4823,7 +4823,8 @@ what happened while you were looking elsewhere. To see what still needs a respon
   item that accepts free text, its notification also offers an inline **Reply** action so you can
   answer right from Notification Center; if the question changed or was answered meanwhile, or your
   reply does not arrive, another notification says so, and the window has **Copy Reply**. (Once Deckhand's
-  background core restarted, the notifications from before only open Deckhand.) Pacing: at most one per session every 10 seconds, and in a
+  background core restarted, or another conversation is in that tab, the notifications from before only
+  open Deckhand.) Pacing: at most one per session every 10 seconds, and in a
   burst the first two, then one "N sessions need you" summary. A build run from the repo (no app
   bundle) bounces the Dock icon instead. A job's finished run raises one only with its own
   `notify: always` ([Jobs](#jobs)). Upgrading keeps what you had: the old **Also notify in macOS**

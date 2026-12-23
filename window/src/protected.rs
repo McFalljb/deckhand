@@ -762,6 +762,12 @@ impl ProtectedHostLayer {
         self.shown_changed(window, cx);
     }
 
+    /// Takes back what was asked about the core: another may answer by now, with other programs.
+    pub fn dismiss_core(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.queue.retain(|p| !matches!(p.prompt, Prompt::Core(_)));
+        self.shown_changed(window, cx);
+    }
+
     /// The confirmations the core has parked now, all of them. One just answered here stays away
     /// while the core still lists it ([`Self::answer_failed`] brings it back).
     pub fn sync_confirmations(&mut self, confirmations: Vec<Confirmation>, window: &mut Window, cx: &mut Context<Self>) {

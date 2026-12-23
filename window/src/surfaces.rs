@@ -205,6 +205,8 @@ struct SessionRow {
     /// Atlas's
     home: bool,
     cwd: PathBuf,
+    /// pi's own id of the conversation in its pi tab, which `/resume` changes
+    pi_session_id: String,
     active_tab: u64,
     comments: Vec<CommentRow>,
 }
@@ -1914,6 +1916,15 @@ impl Surfaces {
     }
 
     /// The tab that has the user's focus in the session on screen (0: none).
+    /// The agent's own id of the conversation in a tab. "": not known.
+    pub fn conversation(&self, tab_id: u64) -> &str {
+        let Some((session, tab)) = self.state.all().find(|(_, t)| t.id == tab_id) else { return "" };
+        match tab.kind() {
+            ("pi_tab", _) => &session.pi_session_id,
+            (_, fields) => fields.map_or("", |fields| &fields.session_id),
+        }
+    }
+
     /// How many programs of this Mac end with the core (`quit_would_stop`, src/core/state.odin).
     pub fn ends_with_core(&self) -> usize {
         let runs = |t: &TabRow| t.status == "running" && matches!(t.surface(), SurfaceKind::Terminal | SurfaceKind::App);

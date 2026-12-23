@@ -788,8 +788,12 @@ describe("the sidebar's sessions", () => {
   test("one is renamed in a dialog, which stays when the core refuses the name", async () => {
     pick("more-session-2", "rename");
     expect([dialog().args[1], panel.prompt.field.value(), panel.prompt.field.focused]).toEqual(["Rename session", "Fix login", true]);
+    const dirty = () => panel.prompt.modal.dirty;
+    expect(dirty()).toBe(false);
     panel.prompt.field.set_value("  ");
-    expect(last(dialog(), "submit_disabled")).toBe(true);
+    expect([last(dialog(), "submit_disabled"), dirty()]).toEqual([true, true]); // so that it is asked about before it is lost
+    panel.prompt.field.set_value("Fix login");
+    expect(dirty()).toBe(false);
     panel.prompt.field.set_value("  Fix the login ");
     answers.claude_rename = { ok: false, error: "it is busy" };
     submit();

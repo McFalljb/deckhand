@@ -323,9 +323,9 @@ export default class Work extends View {
     for (const path of paths.slice(0, OPENED_MAX)) await send({ type: "open_file", path });
   }
 
-  /** Another machine has none of this Mac's files. */
+  /** Another machine has none of this Mac's files: they are for nothing there, and the window does not open them either. */
   takesFiles(session, pane, split, content) {
-    if (session.machine) return content;
+    if (session.machine) return div().size_full().on_drop(() => {}).child(content);
     return DropArea.new(`drop-${pane?.id ?? "none"}`)
       .on_drop((paths, finder) => {
         if (!droppedOf(paths)) void this.droppedFiles(session, pane, paths, finder);

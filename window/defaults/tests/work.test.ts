@@ -534,7 +534,11 @@ describe("a session of another machine", () => {
     mirrored();
     await press("session-menu");
     expect(items().map((one) => one.id)).toEqual(["handoff", "restart", "close-session"]);
-    expect(draw().flatMap((one) => one.calls).filter((call) => ["drag_paths", "on_drop"].includes(call.name))).toEqual([]);
+    expect(draw().flatMap((one) => one.calls).filter((call) => call.name === "drag_paths")).toEqual([]);
+    // the Finder's files are nothing to it, and the window, which opens what nothing takes, does not hear of them
+    const drops = draw().filter((one) => last(one, "on_drop"));
+    drops.forEach((one) => last(one, "on_drop")({ paths: ["/a.txt"] }, cx));
+    expect([drops.map((one) => one.component), took()]).toEqual([["div"], []]);
     await press("tab-menu-7");
     expect(items().map((one) => one.id)).toEqual(["message", "restart", "close-session", "close-others"]);
   });

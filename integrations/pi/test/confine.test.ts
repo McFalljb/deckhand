@@ -17,6 +17,12 @@ import { waitUntil, withScope } from "./pi-suite-helpers.ts";
 const CORPUS = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "scratch-commands.json"), "utf8"));
 const SHELLS = [...new Set(["/bin/bash", spawnSync("bash", ["-c", "echo $BASH"], { encoding: "utf8" }).stdout.trim()])].filter((p) => fs.existsSync(p));
 
+/** The programs here that are Apple's launcher in /usr/bin, and the real ones. The launcher notes where that is in a file all programs share, and writes it again when another one has just done so: a confined command may not, and says so in its output. */
+const REAL = process.platform !== "darwin" ? [] : ["git", "make", "python3"].flatMap((name) => {
+	const said = (command: string) => spawnSync("bash", ["-c", command], { encoding: "utf8" }).stdout.trim();
+	return said(`command -v ${name}`) === `/usr/bin/${name}` ? [{ name, real: said(`xcrun -f ${name}`) }] : [];
+});
+
 type Scope = Parameters<Parameters<typeof withScope>[0]>[0];
 type Run = { status: number | null; out: string };
 
@@ -33,6 +39,7 @@ function world(s: Scope) {
 	put(path.join(repo, "page.html"), "p\n");
 	put(path.join(victim, "etc/keep"), "keep\n");
 	put(path.join(bin, "ssh"), "#!/bin/sh\nexit 255\n", 0o755); // no command here reaches a host
+	for (const { name, real } of REAL) put(path.join(bin, name), `#!/bin/sh\nexec '${real}' "$@"\n`, 0o755);
 	const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 	assert.equal(spawnSync("bash", ["-c", "git init -q -b main . && git add . && git commit -qm x"], { cwd: repo, env }).status, 0);
 	const scratch = makeScratch("sess", tmp)!;

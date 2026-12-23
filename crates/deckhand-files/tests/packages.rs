@@ -210,8 +210,11 @@ fn a_copy_is_whole_and_read_only_and_stays_as_it_was() {
     assert_eq!(read_copy(&packages, "p", package.hash(), LIMITS).unwrap(), Some(package.clone()));
     let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
     let before = inode(&copy);
+    // a crash came between the copy's name and its own permissions: it is whole, and gets them the next time
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(read_copy(&packages, "p", package.hash(), LIMITS).unwrap(), Some(package.clone()));
     make_copy(&packages, "p", &package).unwrap();
-    assert_eq!(inode(&copy), before);
+    assert_eq!((inode(&copy), mode(&copy)), (before, 0o500));
 
     let next = read(&root, LIMITS).unwrap();
     make_copy(&packages, "p", &next).unwrap();

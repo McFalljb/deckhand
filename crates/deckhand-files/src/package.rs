@@ -190,6 +190,9 @@ impl From<io::Error> for CopyError {
     }
 }
 
+/// The permissions of a copy's folders: nobody changes it by mistake.
+const SEALED: u32 = 0o500;
+
 /// `<packages>/<id>/<hash>`, where the copy of a package is.
 pub fn copy_path(packages: &Path, id: &str, hash: PackageHash) -> PathBuf {
     packages.join(id).join(hash.to_string())
@@ -209,6 +212,8 @@ fn make_copy_with(packages: &Path, id: &str, package: &Package, written: &dyn Fn
     let hash = package.hash();
     let path = copy_path(packages, id, hash);
     if read_copy(packages, id, hash, package.limits())?.is_some() {
+        // (whoever made it may have been stopped right before this)
+        tree::set_mode(&path, SEALED)?;
         return Ok(path);
     }
     let parent = packages.join(id);
@@ -224,7 +229,7 @@ fn make_copy_with(packages: &Path, id: &str, package: &Package, written: &dyn Fn
     if !Package::read(&folder.path(), package.limits(), Of::Copy).is_ok_and(|copy| copy.hash() == hash) {
         return Err(CopyError::Differs);
     }
-    match folder.publish(OsStr::new(&hash.to_string()), 0o500)? {
+    match folder.publish(OsStr::new(&hash.to_string()), SEALED)? {
         Published::Done => {}
         // (another core was faster)
         Published::Taken => drop(read_copy(packages, id, hash, package.limits())?),

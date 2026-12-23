@@ -2515,6 +2515,14 @@ describe("the changes", () => {
   });
 });
 
+test("a file that is dropped on the commit message is taken for nothing, so the window does not open it", async () => {
+  start(Ide, { ide_open: true, ide_tab: "changes" });
+  await settle();
+  const box = draw().find((one) => one.component === "div" && all({ drawn: one }).some((inside) => inside.component === "TextArea") && last(one, "on_drop"))!;
+  last(box, "on_drop")({ paths: ["/tmp/a.txt"] }, cx);
+  expect(toasts).toEqual([]);
+});
+
 describe("the search", () => {
   const FOUND = [
     { path: `${REPO}/docs/b.md`, rel: "docs/b.md", count: 1, hits: [{ line: 3, column: 3, text: "A needle.", at: [2, 8] }] },

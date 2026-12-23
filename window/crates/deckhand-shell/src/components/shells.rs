@@ -420,6 +420,10 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             ],
             |mut built| {
                 let (dropped, outside) = (built.handler("on_drop")?, built.handler("on_outside")?);
+                if dropped.is_some() && outside.is_some() {
+                    // (both would take the same files, which ends the program)
+                    return built.finish(div().child("DropArea takes on_drop or on_outside, not both"));
+                }
                 let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
                 let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint, |_| true);
                 let over = takes_from_outside(over, outside, tint);

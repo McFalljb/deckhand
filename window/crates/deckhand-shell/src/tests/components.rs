@@ -244,6 +244,21 @@ fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
     assert_eq!((drop_at(&mut rig, 50.), drop_at(&mut rig, 400.)), (0, 1));
     assert!(rig.tree("page").contains("said /in /a.txt."), "{}", rig.tree("page"));
     drop((rig, gpu));
+    // one that would take them twice takes nothing, and says why in its place
+    let (mut rig, gpu) = drawn(&panel(INIT, "ui.DropArea.new('area').on_drop(() => {}).on_outside(() => {})"));
+    assert_eq!(drop_at(&mut rig, 50.), 1);
+    if cfg!(target_os = "macos") {
+        let said = rig.pixels();
+        drop((rig, gpu));
+        let (mut rig, _gpu) = drawn(&panel(INIT, "ui.Stack.new()"));
+        assert!(said != rig.pixels(), "the reason is drawn");
+    } else {
+        drop((rig, gpu));
+    }
+    // the inspector and the box of a commit's message take one for nobody
+    let (mut rig, gpu) = drawn(&panel(INIT, "ui.Stack.new().size_full().child(div().h(100).w_full().on_drop(() => {}).child(ui.TextArea.new(this.notes)))"));
+    assert_eq!((rig.problems(), drop_at(&mut rig, 30.), drop_at(&mut rig, 400.)), (json!({}), 0, 1));
+    drop((rig, gpu));
     for open in ["modal", "sheet", "confirm", "palette"] {
         let (mut rig, _gpu) = drawn(&dialogs());
         rig.full(json!({ "jobs": { "open": open } }));

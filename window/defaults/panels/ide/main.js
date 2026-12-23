@@ -523,6 +523,7 @@ export default class Ide extends View {
     const go = (id, icon, tip, by) => IconButton.new(id, icon, tip).size("sm").variant("ghost").on_click(() => this.step(by));
     const commit = div().flex_none().w_full();
     commit.on_key_down((event, cx) => event.keystroke === "cmd-enter" && this.changeKey(event, cx));
+    commit.on_drop(() => {}); // a file that is dropped on the message is not opened
     return [
       ...(rows.length > 0
         ? [

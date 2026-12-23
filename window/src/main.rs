@@ -87,6 +87,10 @@ fn main() {
         }
         Invocation::App(app_args) => {
             let gui = startup_login_env();
+            #[cfg(all(target_os = "macos", feature = "test-hooks"))]
+            if deckhand_core_client::env::Env::process(TEST_HOOKS).autotest() {
+                os::leave_the_clipboard();
+            }
             app::run_window(app_args, gui);
         }
     }

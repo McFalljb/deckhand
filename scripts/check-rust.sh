@@ -3,7 +3,7 @@
 # takes a subcommand from $CARGO_HOME/bin before PATH, so an old `cargo clippy` there would run unseen.
 # The versions are those of rust-toolchain.toml and devbox.json.
 #
-#   scripts/check-rust.sh [STEP...]   fmt clippy test deny cli boundary (default: all of them)
+#   scripts/check-rust.sh [STEP...]   fmt clippy test deny cli links boundary (default: all of them)
 #
 # Without the pinned Rust on PATH it runs itself through devbox.
 set -euo pipefail
@@ -25,7 +25,7 @@ tool() { is "$1 $(sed -n "s/^ *\"$1@\([^\"]*\)\".*/\1/p" devbox.json)" cargo "${
 
 is "rustc $rust" rustc --version
 is "channel = \"$rust\"" grep '^channel' window/rust-toolchain.toml
-for step in "${@:-fmt clippy test deny cli boundary}"; do
+for step in "${@:-fmt clippy test deny cli links boundary}"; do
   for step in $step; do
     case "$step" in
       fmt) cargo fmt --all --check ;;
@@ -39,6 +39,18 @@ for step in "${@:-fmt clippy test deny cli boundary}"; do
         tool cargo-deny
         cargo deny --locked --all-features check ;;
       cli) cargo build --locked --profile release-cli -p deckhand-cli ;;
+      links) # what the shipped programs load is on every machine (the same features as `test`: little to build)
+        if [ "$(uname -s)" = Linux ] && [[ "$(readlink -f "$(command -v cc)")" == /nix/store/* ]]; then
+          echo "check-rust: links: skipped, nix's compiler makes programs for nix only: CI builds Linux's, and checks them"
+          continue
+        fi
+        cargo build --locked --workspace --all-features --bins
+        programs=$(mktemp -d)
+        for program in deckhand-core deckhand-core-serve deckhand-cli deckhand-plugin-host; do
+          cp "${CARGO_TARGET_DIR:-target}/debug/$program" "$programs/"
+        done
+        scripts/check-linked-libs.sh "$programs" || { rm -rf "$programs"; exit 1; }
+        rm -rf "$programs" ;;
       boundary) scripts/check-rust-boundary.sh ;;
       *) echo "check-rust: no step $step" >&2; exit 2 ;;
     esac

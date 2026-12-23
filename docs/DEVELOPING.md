@@ -89,6 +89,12 @@ The minimum macOS is 14.0 (`MACOS_MIN` in `build.sh`). `scripts/check-minos.sh` 
 on every native library the core links, and after bundling on every Mach-O in `Deckhand.app`, CEF
 included. Anything newer fails the build. Deckhand has not yet run on a real macOS 14 machine.
 
+Everything `Deckhand.app` needs is in it, except what is part of macOS (`/usr/lib` and
+`/System/Library`). `scripts/check-linked-libs.sh` fails the build if any program or library in the
+app would load something else, such as nix's or Homebrew's, and `scripts/release.sh` runs it again on
+the app it unpacks from the zip. `window/link/libiconv.tbd` makes the linker take macOS's `libiconv`
+under nix, whose own copy no other Mac has.
+
 ### The rename
 
 Deckhand was called pi-desk. Deckhand 0.1.6 and older update only to a bundle with the old bundle
@@ -368,7 +374,7 @@ CI links the window there with `rust-lld`, debug builds only (a release build al
 | Rust | 1.98.1 (`window/rust-toolchain.toml`, `devbox.json`) |
 | gpui-kit, gpui-component, gpui-shell | 1.1.0 (`window/Cargo.toml`, locked in `window/Cargo.lock`); gpui-shell with our changes in `window/crates/deckhand-shell/vendor/` |
 | gpui-fast | 0.1.24; three of its crates and `gpui-pre-macros` with our changes in `window/vendor/` (each marked `// DECKHAND:`) |
-| QuickJS-JIT (the window's panels) | 0.15.0 (`window/Cargo.toml`) |
+| QuickJS-JIT (the window's panels; its interpreter, without the compiler) | 0.15.0 (`window/Cargo.toml`) |
 | QuickJS-NG (`deckhand do`, mods' workers) | 0.18.0, with our patch (`vendor/quickjs-ng/VERSION`) |
 | Odin | dev-2026-09 |
 | CEF | `vendor/cef/VERSION` |
@@ -623,7 +629,7 @@ for a window/core change.
 
 The **core** is written in **Odin**. The **window** is **Rust** on **GPUI**
 ([gpui-kit](https://github.com/longbridge/gpui-kit)), and its panels are JavaScript, run by
-QuickJS-JIT inside it. **libghostty-vt** emulates the terminals, on both sides, and **CEF** draws
+QuickJS inside it. **libghostty-vt** emulates the terminals, on both sides, and **CEF** draws
 browser tabs. The app targets macOS; the core and the session holder also build for Linux, as
 another machine's headless core ([Building the Linux core](#building-the-linux-core)), and CI
 builds the window's crates on Linux and Windows too (nightly), though Deckhand ships no window there.
@@ -876,7 +882,7 @@ What users and mods can change is in [UI-API.md](UI-API.md). How it is built:
 
 ```
 window/defaults/ (shipped)  +  <data dir>/ui/ (the user's)  +  approved mods' ui/ (bytes from the core)
-      │ deckhand-shell: one QuickJS-JIT runtime for each of the three, and one per mod
+      │ deckhand-shell: one QuickJS runtime for each of the three, and one per mod
       ▼ views over gpui-kit and deckhand-kit, drawn by GPUI
   window/src/surfaces.rs    terminals, editors and pages, in the places the panels leave
   window/src/protected.rs   approvals and confirmations, above it all

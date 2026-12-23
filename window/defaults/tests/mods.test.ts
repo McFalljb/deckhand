@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { load } from "./load";
+import { all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
@@ -197,11 +197,6 @@ function start(View: any, slices: any = {}) {
   invalidate();
 }
 
-/** Every element under one, itself first, wherever it was given. */
-function all(root: any): Drawn[] {
-  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
-  return [root.drawn, ...inside(root.drawn.args), ...root.drawn.calls.flatMap((call: Call) => inside(call.args))];
-}
 const draw = () => all(turn.run("draw", () => view.render(cx)));
 const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 const named = (component: string) => draw().filter((one) => one.component === component);

@@ -3244,6 +3244,8 @@ pub(crate) fn ready<T: 'static>(task: Task<T>) -> T {
 
 /// The window off screen, once it settled. `fill`: what is in it.
 fn draw_shot(args: &ShotArgs, shell: ShellOptions, fill: impl FnOnce(&mut HeadlessAppContext, &Entity<DeckhandApp>)) -> anyhow::Result<(image::RgbaImage, CoreSnapshot)> {
+    #[cfg(all(test, target_os = "macos"))]
+    let _gpu = crate::metal_tests::gpu_shared();
     #[cfg(target_os = "macos")]
     let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
     #[cfg(not(target_os = "macos"))]

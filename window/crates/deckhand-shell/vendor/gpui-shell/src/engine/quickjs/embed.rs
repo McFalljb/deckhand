@@ -51,7 +51,7 @@ pub struct EmbedOptions {
 }
 
 /// The runtime's limits and module chain, instead of the upstream ones: no module is read from disk.
-pub(super) fn configure(runtime: &JitRuntime, options: &EmbedOptions, components: RegisteredComponentModule, app_modules: &AppModules) {
+pub(super) fn configure(runtime: &JsRuntime, options: &EmbedOptions, components: RegisteredComponentModule, app_modules: &AppModules) {
     if let Some(limit) = options.memory_limit {
         runtime.set_memory_limit(limit);
     }
@@ -176,10 +176,7 @@ impl ScriptView {
 impl ShellRuntime {
     /// An isolated runtime under the host's `options`.
     pub fn new_embedded(options: &EmbedOptions) -> Result<Rc<Self>> {
-        // DECKHAND: UI panels and mods run on the plain QuickJS interpreter without the JIT's
-        // feedback/snapshot/compile backend, which otherwise stalls first renders by 200-500ms
-        // and slows polymorphic UI builders 3x even when warm.
-        let runtime = JitRuntime::builder().build_interpreter().map_err(|error| anyhow!("failed to start the JavaScript runtime: {error}"))?;
+        let runtime = JsRuntime::new().map_err(|error| anyhow!("failed to start the JavaScript runtime: {error}"))?;
         Self::new_isolated_with_components_dependency_store_and_runtime(options.components.clone(), GitDependencyStore::new(std::path::PathBuf::new()), runtime, Some(options))
     }
 
@@ -187,7 +184,7 @@ impl ShellRuntime {
     pub fn load_shared(&self, specifier: &str, policy: &Rc<Policy>) -> Result<()> {
         let _policy = AsDefaultPolicy::set(policy);
         let source = format!("import {specifier:?};");
-        self.with_jit_suspended(|| self.with_js(|ctx| Module::evaluate(ctx.clone(), "mem:boot", source)?.finish::<()>()))
+        self.with_js(|ctx| Module::evaluate(ctx.clone(), "mem:boot", source)?.finish::<()>())
     }
 
     /// Loads an application from `sources` (path from the root -> source): its entry's default export

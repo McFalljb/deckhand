@@ -1,0 +1,7 @@
+error[E0451]: fields `process` and `stays_here` of struct `NotForked` are private
+ --> tests/after_fork/makes_a_proof.rs:7:32
+  |
+7 |     let _made_up = NotForked { process: 1, stays_here: PhantomData };
+  |                                ^^^^^^^     ^^^^^^^^^^ private field
+  |                                |
+  |                                private field

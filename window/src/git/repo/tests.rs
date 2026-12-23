@@ -34,11 +34,14 @@ fn files(root: &Path) -> Files {
 fn copy(files: &Files, was: &str, is: Option<&str>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let is = is.unwrap_or(dir.path().to_str().unwrap());
+    // (git writes a Windows path into its configuration with each `\` doubled)
+    let in_config = |path: &str| path.replace('\\', r"\\");
+    let moved = |text: &str| text.replace(&in_config(was), &in_config(is)).replace(was, is);
     for (path, file) in files {
         let path = dir.path().join(path);
         match file {
             None => std::fs::create_dir(path),
-            Some(bytes) => std::fs::write(path, std::str::from_utf8(bytes).map_or(bytes.clone(), |text| text.replace(was, is).into())),
+            Some(bytes) => std::fs::write(path, std::str::from_utf8(bytes).map_or(bytes.clone(), |text| moved(text).into())),
         }
         .unwrap();
     }
@@ -526,18 +529,19 @@ fn what_is_not_committed_is_never_written_over() {
 fn a_file_in_the_way_of_what_comes_is_never_written_over() {
     // (what they have, what is here, what is named)
     let cases = [("local", "local", "local"), ("local/x", "local", "local"), ("local", "local/deep/x", "local/deep/x"), ("Local", "Local", "Local")];
-    for how in [How::Merge, How::Rebase] {
-        for (theirs, here, says) in cases {
-            let two = Two::new();
-            two.they_push(theirs, "theirs\n");
-            two.mine_commits("mine.txt", "1\n");
-            two.fetch();
-            two.mine.write(".git/info/exclude", "local\nLocal\n");
+    for (theirs, here, says) in cases {
+        let two = Two::new();
+        two.they_push(theirs, "theirs\n");
+        two.mine_commits("mine.txt", "1\n");
+        two.fetch();
+        two.mine.write(".git/info/exclude", "local\nLocal\n");
+        let head = two.state().head;
+        for how in [How::Merge, How::Rebase] {
+            two.mine.git(&["reset", "-q", "--hard", head.as_deref().unwrap()]);
             two.mine.write(here, "work\n");
-            let head = two.state().head;
             let refused = two.join(how).unwrap_err();
             assert_eq!((refused.kind, &*refused.files), ("would_lose", &[says.to_owned()][..]), "{how:?} {theirs}: {refused:?}");
-            assert_eq!((two.read(here), two.state().head, two.state().doing), ("work\n".into(), head, None));
+            assert_eq!((two.read(here), two.state().head, two.state().doing), ("work\n".into(), head.clone(), None));
             // out of the way, it goes on
             std::fs::remove_file(two.mine.path(here)).unwrap();
             two.join(how).unwrap();

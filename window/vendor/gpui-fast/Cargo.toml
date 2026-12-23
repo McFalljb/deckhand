@@ -77,7 +77,7 @@ test-support = [
     "http_client/test-support",
     "wayland",
     "x11",
-    "proptest",
+    # DECKHAND: not "proptest": only gpui::property_test needs it, and the release's off-screen driver has test-support
     "dep:env_logger",
     "dep:futures-concurrency",
     "dep:postage",
@@ -181,23 +181,14 @@ version = "2.3.0"
 features = ["compiled_data"]
 default-features = false
 
+# DECKHAND: the formats the window shows; upstream has every one `image` knows.
 [dependencies.image]
 version = "0.25.1"
 features = [
     "bmp",
-    "dds",
-    "exr",
-    "ff",
     "gif",
-    "hdr",
-    "ico",
     "jpeg",
     "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
     "webp",
 ]
 default-features = false

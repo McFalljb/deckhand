@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { load } from "./load";
+import { all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
@@ -178,11 +178,6 @@ function show(Panel: any) {
   return panel;
 }
 
-function all(root: any): Drawn[] {
-  const { drawn } = root;
-  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
-  return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: Call) => inside(call.args))];
-}
 const draw = () => all(panel.render(cx));
 const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
 const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));

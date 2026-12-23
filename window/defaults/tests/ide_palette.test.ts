@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { load } from "./load";
+import { all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, store } = lib;
@@ -323,12 +323,6 @@ const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRo
   "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
 );
 
-/** Every element under one, itself first, wherever it was given. */
-function all(root: any): Drawn[] {
-  const { drawn } = root;
-  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
-  return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: Call) => inside(call.args))];
-}
 
 let view: any;
 const draw = () => all(view.render(cx));
@@ -341,7 +335,7 @@ const titles = () => named("EmptyState").map((one) => one.args[0]);
 /** Lets everything that was sent be answered, and what follows from it be drawn. */
 async function settle() {
   for (let i = 0; i < 6; i++) {
-    draw();
+    view.render(cx);
     await new Promise((done) => setImmediate(done));
   }
 }

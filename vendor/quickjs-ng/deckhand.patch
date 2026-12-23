@@ -9,6 +9,65 @@
  
  /* unicode code points */
  #define CP_LS   0x2028
+@@ -324,6 +324,8 @@
+     int i, ret;
+     REString *p, **pp;
+ 
++    if (lre_poll(a->cr.mem_opaque, a->cr.len + a->n_strings + b->n_strings)) /* DECKHAND: poll */
++        return -1;
+     if (cr_op1(&a->cr, b->cr.points, b->cr.len, op))
+         return -1;
+ 
+@@ -395,7 +397,8 @@
+                 for(j = 0; j < p->len; j++) {
+                     p->buf[j] = lre_canonicalize(p->buf[j], is_unicode);
+                 }
+-                if (re_string_add(s, p->len, p->buf)) {
++                if (lre_poll(s1->opaque, 0) || /* DECKHAND: poll (all may have one hash) */
++                    re_string_add(s, p->len, p->buf)) {
+                     re_string_list_free(a);
+                     return -1;
+                 }
+@@ -1023,6 +1026,8 @@
+     
+     p++;
+     for(;;) {
++        if (lre_poll(s->opaque, cr->cr.len)) /* DECKHAND: poll */
++            goto fail;
+         str.size = 0;
+         while (*p != '}' && *p != '|') {
+             c = get_class_atom(s, NULL, &p, true);
+@@ -1447,6 +1452,8 @@
+     /* handle unions */
+     is_first = true;
+     for(;;) {
++        if (lre_poll(s->opaque, cr->cr.len)) /* DECKHAND: poll (each union copies the ranges) */
++            goto fail;
+         if (*p == ']')
+             break;
+         if (*p == '[' && s->unicode_sets) {
+@@ -2426,6 +2433,9 @@
+ 
+     start = s->byte_code.size;
+     for(;;) {
++        /* DECKHAND: poll (a term may move the byte code, or search the pattern for a group) */
++        if (lre_poll(s->opaque, 0))
++            return -1;
+         p = s->buf_ptr;
+         if (p >= s->buf_end)
+             break;
+--- a/libregexp.h
++++ b/libregexp.h
+@@ -69,6 +69,9 @@
+ bool lre_check_stack_overflow(void *opaque, size_t alloca_size);
+ /* must be provided by the user, return non zero if time out */
+ int lre_check_timeout(void *opaque);
++/* DECKHAND: must be provided by the user: a step of the compiler that costs about 'len' characters.
++   Non zero if time out: the compiler fails, and its caller throws what this threw */
++int lre_poll(void *opaque, uint32_t len);
+ void *lre_realloc(void *opaque, void *ptr, size_t size);
+ 
+ /* JS identifier test */
 --- a/libunicode.c
 +++ b/libunicode.c
 @@ -973,7 +973,30 @@
@@ -217,20 +276,20 @@
      if (isnan(d) || d < 0.0)
          stack_trace_limit = 0;
      else if (d > INT32_MAX)
-@@ -8676,6 +8707,13 @@
-     } else {
-         return 0;
+@@ -8678,6 +8709,13 @@
      }
-+}
-+
+ }
+ 
 +/* DECKHAND: js_poll_interrupts for a step that costs about `len` characters */
 +static inline __exception int js_poll_interrupts_len(JSContext *ctx, uint32_t len)
 +{
 +    ctx->interrupt_counter -= (int)(len >> 10);
 +    return js_poll_interrupts(ctx);
- }
- 
++}
++
  /* return -1 (exception) or true/false */
+ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
+                                    JSValueConst proto_val, bool throw_flag)
 @@ -10091,6 +10129,11 @@
      JSAtom prop;
      int present;
@@ -480,7 +539,29 @@
          if (e < 0)
              break;
          T = js_sub_string(ctx, sp, p, e);
-@@ -63692,7 +63773,7 @@
+@@ -49329,7 +49410,8 @@
+                                   sizeof(error_msg), str, len, re_flags, ctx);
+     JS_FreeCString(ctx, str);
+     if (!re_bytecode_buf) {
+-        JS_ThrowSyntaxError(ctx, "%s", error_msg);
++        if (!JS_IsUncatchableError(ctx->rt->current_exception)) /* DECKHAND: lre_poll threw */
++            JS_ThrowSyntaxError(ctx, "%s", error_msg);
+         return JS_EXCEPTION;
+     }
+ 
+@@ -49717,6 +49799,11 @@
+             rt->interrupt_handler(ctx, rt->interrupt_opaque));
+ }
+ 
++int lre_poll(void *opaque, uint32_t len) /* DECKHAND */
++{
++    return js_poll_interrupts_len(opaque, len);
++}
++
+ void *lre_realloc(void *opaque, void *ptr, size_t size)
+ {
+     JSContext *ctx = opaque;
+@@ -63692,7 +63779,7 @@
      JS_CFUNC_DEF("isNative", 0, js_callsite_isnative),
      JS_CFUNC_DEF("isConstructor", 0, js_callsite_isconstructor),
      JS_CFUNC_MAGIC_DEF("getFileName", 0, js_callsite_getfield, offsetof(JSCallSiteData, filename)),

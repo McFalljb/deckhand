@@ -324,6 +324,8 @@ static int re_string_list_op(REStringList *a, REStringList *b, int op)
     int i, ret;
     REString *p, **pp;
 
+    if (lre_poll(a->cr.mem_opaque, a->cr.len + a->n_strings + b->n_strings)) /* DECKHAND: poll */
+        return -1;
     if (cr_op1(&a->cr, b->cr.points, b->cr.len, op))
         return -1;
 
@@ -395,7 +397,8 @@ static int re_string_list_canonicalize(REParseState *s1,
                 for(j = 0; j < p->len; j++) {
                     p->buf[j] = lre_canonicalize(p->buf[j], is_unicode);
                 }
-                if (re_string_add(s, p->len, p->buf)) {
+                if (lre_poll(s1->opaque, 0) || /* DECKHAND: poll (all may have one hash) */
+                    re_string_add(s, p->len, p->buf)) {
                     re_string_list_free(a);
                     return -1;
                 }
@@ -1023,6 +1026,8 @@ static int parse_class_string_disjunction(REParseState *s, REStringList *cr,
     
     p++;
     for(;;) {
+        if (lre_poll(s->opaque, cr->cr.len)) /* DECKHAND: poll */
+            goto fail;
         str.size = 0;
         while (*p != '}' && *p != '|') {
             c = get_class_atom(s, NULL, &p, true);
@@ -1447,6 +1452,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
     /* handle unions */
     is_first = true;
     for(;;) {
+        if (lre_poll(s->opaque, cr->cr.len)) /* DECKHAND: poll (each union copies the ranges) */
+            goto fail;
         if (*p == ']')
             break;
         if (*p == '[' && s->unicode_sets) {
@@ -2426,6 +2433,9 @@ static int re_parse_alternative(REParseState *s, bool is_backward_dir)
 
     start = s->byte_code.size;
     for(;;) {
+        /* DECKHAND: poll (a term may move the byte code, or search the pattern for a group) */
+        if (lre_poll(s->opaque, 0))
+            return -1;
         p = s->buf_ptr;
         if (p >= s->buf_end)
             break;

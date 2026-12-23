@@ -69,6 +69,37 @@ fn keys_type_undo_redo_and_save_through_the_core() {
     assert!(desk.unsaved().is_empty());
 }
 
+/// What a right click in the text offers, each chosen as the system's menu does: its action, in the window. (No
+/// scene can: that menu would open on the user's own screen.)
+#[test]
+fn a_right_clicks_menu_acts_on_the_text() {
+    let text = "hello\nworld\n";
+    let mut desk = Desk::new(Core::new(text));
+    let (window, view) = desk.editor("/p/a.txt");
+    let items = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).context_items(cx));
+    let grey = |desk: &mut Desk| items(desk).into_iter().flatten().filter(|(_, enabled, _)| !enabled).map(|(label, ..)| label.to_string()).collect::<Vec<_>>();
+    let choose = |desk: &mut Desk, label: &str| {
+        let (_, enabled, does) = items(desk).into_iter().flatten().find(|(own, ..)| own == label).unwrap_or_else(|| panic!("no {label}"));
+        assert!(enabled, "{label}");
+        desk.on(window, |w, cx| w.dispatch_action(does, cx));
+        desk.settle();
+    };
+    assert_eq!(grey(&mut desk), ["Cut", "Copy"], "nothing is selected");
+    choose(&mut desk, "Select all");
+    assert_eq!(selections(&mut desk, &view)[0].0, 0..text.len());
+    assert_eq!(grey(&mut desk), Vec::<String>::new());
+    choose(&mut desk, "Copy");
+    assert_eq!(desk.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some(text));
+    choose(&mut desk, "Indent");
+    assert_ne!(desk.core.text, text);
+    choose(&mut desk, "Outdent");
+    assert_eq!(desk.core.text, text);
+    choose(&mut desk, "Cut");
+    assert_eq!(desk.core.text, "");
+    choose(&mut desk, "Paste");
+    assert_eq!(desk.core.text, text);
+}
+
 #[test]
 fn another_clients_edits_leave_the_caret_and_the_lines_in_view_where_they_are() {
     let text: String = (0..12_000).map(|i| format!("line {i}\n")).collect();

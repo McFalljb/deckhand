@@ -141,8 +141,9 @@ pub trait WindowHost {
     fn changes_rewind(&mut self, tab_id: u64) {}
     fn watch_folder(&mut self, path: &str) {}
     fn watch_sync(&mut self) {}
-    /// The first-run sheet (Failed: text says why Finish failed).
-    fn setup_sheet(&mut self, op: SetupSheetOp, text: &str) {}
+    /// The first-run sheet (Begin: path is the main folder it offers, text how that was found; Failed:
+    /// text says why Finish failed).
+    fn setup_sheet(&mut self, op: SetupSheetOp, path: &str, text: &str) {}
     /// The job_sheet command: its result and whether anything changed.
     fn job_sheet(&mut self, job_sheet: &serde_json::Value, caller: &serde_json::Value) -> (WireResult, bool) {
         (WireResult { error: "no window".into(), ..Default::default() }, false)
@@ -194,7 +195,7 @@ pub fn run_request(host: &mut (impl WindowHost + ?Sized), q: &WindowRequest) -> 
         WindowOp::CommitMessageClear => {} // the Changes list's commit field went with the Odin screens
         WindowOp::WatchFolder => host.watch_folder(&q.path),
         WindowOp::WatchSync => host.watch_sync(),
-        WindowOp::SetupSheet => host.setup_sheet(q.setup, &q.text),
+        WindowOp::SetupSheet => host.setup_sheet(q.setup, &q.path, &q.text),
         WindowOp::JobSheet => (r.result, r.changed) = host.job_sheet(&q.job_sheet, &q.caller),
         WindowOp::JobSheetSaved => r.ok = false,
         WindowOp::JobSheetHoldsQuit => r.ok = host.job_sheet_holds_quit(),
@@ -281,8 +282,8 @@ mod tests {
         fn watch_sync(&mut self) {
             self.0.push("watch_sync".into())
         }
-        fn setup_sheet(&mut self, op: SetupSheetOp, t: &str) {
-            self.0.push(format!("setup_sheet {} {t}", op.wire_name()))
+        fn setup_sheet(&mut self, op: SetupSheetOp, p: &str, t: &str) {
+            self.0.push(format!("setup_sheet {} {p} {t}", op.wire_name()))
         }
         fn job_sheet(&mut self, _j: &serde_json::Value, _c: &serde_json::Value) -> (WireResult, bool) {
             self.0.push("job_sheet".into());
@@ -336,7 +337,7 @@ mod tests {
             (WindowOp::CommitMessageClear, "", WindowReply::default()),
             (WindowOp::WatchFolder, "watch_folder /P", WindowReply::default()),
             (WindowOp::WatchSync, "watch_sync", WindowReply::default()),
-            (WindowOp::SetupSheet, "setup_sheet begin T", WindowReply::default()),
+            (WindowOp::SetupSheet, "setup_sheet begin /P T", WindowReply::default()),
             (WindowOp::JobSheet, "job_sheet", WindowReply { changed: true, result: WireResult { ok: true, ..Default::default() }, ..Default::default() }),
             (WindowOp::JobSheetSaved, "", WindowReply::default()),
             (WindowOp::JobSheetHoldsQuit, "job_sheet_holds_quit", WindowReply { ok: true, ..Default::default() }),

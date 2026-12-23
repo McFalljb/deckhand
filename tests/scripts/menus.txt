@@ -1,10 +1,6 @@
-# Every right-click menu of the Lua desk and of its native surfaces (tests/scripts/menus.sh),
-# row by row: the Bridge's session row and its project header (Rename), the tab strip's tab (Split right, Split down, Move to
-# next pane, Keep open, Close tab), the IDE's Project Files row (Rename), and the editor's own
-# native menu (assert_menurows). A terminal link's menu is term-links' (a browser page's: the
-# browser scenes').
-wait 1000
-# two open sessions (the Bridge lists open sessions only: a stored one opens by open_session)
+# Every right-click menu of the window (tests/scripts/menus.sh), item by item to its effect: a session's and a
+# project's in the Bridge, a tab's, and a file's in the Explorer. Inspect comes first. The editor's own menu is
+# macOS's, which a script never opens: deckhand-editor's a_right_clicks_menu_acts_on_the_text has it.
 command {"type":"add_project","cwd":"$homedir/code/alpha"}
 command {"type":"open_session","project_id":$project,"pi_session_id":"a1"}
 assert_result ok true
@@ -14,245 +10,196 @@ command {"type":"open_session","project_id":$project,"pi_session_id":"b2"}
 assert_result ok true
 waitstate 15000 open_sessions.# 2
 waitstate 15000 open_sessions.1.tabs.0.status running
-# Inspect follows navigation, but the note still belongs to the session we
-# started from. An annotated button must not run its normal action.
-clicknode address/inspect_ui
+# ==== Inspect: a note belongs to the session it was started from, and what is annotated does not act ====
+menu inspect_ui
+clicknode inspect-annotate
+clicknode sessions/"Alpha work*"
 eventually
-assert_drawn Annotate
-clicknode row:*/session:$open0
-eventually
-assert_state current_session $open0
-clickid inspect_annotate
-clicknode view_bar/header/sort
-eventually
-assert_drawn Save
-assert_no_node sort_menu
+assert_node inspect-save Save
+assert_state current_session $open1
 type Keep this menu visible
-clickid inspect_save
-eventually
-assert_state open_sessions.1.comments.# 1
-assert_state open_sessions.0.comments.# 0
-clickid inspect_review
 eventually
 assert_drawn Keep this menu visible
-shot menus/inspect-review
-clickid inspect_review
+clicknode inspect-save
+eventually
+assert_state open_sessions.1.comments.# 1
+assert_state open_sessions.1.comments.0.text Keep this menu visible
+assert_state open_sessions.0.comments.# 0
+assert_node inspect-review Review (1)
+assert_no_node inspect-save
+clicknode inspect-review
+eventually
+assert_node inspect-list/"Edit" Edit
 ui_command {"type":"comments_clear","session":$open1}
 eventually
 assert_state open_sessions.1.comments.# 0
-clickid inspect_region
+assert_node inspect-review Review (0)
+clicknode inspect-review
+eventually
+assert_no_node inspect-list/*
+# a region of the window can be marked too; Cancel leaves nothing behind
+clicknode inspect-region
 drag 120 190 45 130 held
 eventually
-assert_drawn Save
-shot menus/inspect-region
-clickid inspect_cancel
-clickid inspect_collapse
+assert_node inspect-save Save
+clicknode inspect-cancel
 eventually
-assert_not_drawn Annotate
-clickid inspect_expand
+assert_no_node inspect-save
+assert_state open_sessions.1.comments.# 0
+# folded away, and back
+clicknode inspect-collapse
 eventually
-assert_drawn Annotate
-clickid inspect_exit
+assert_no_node inspect-annotate
+clicknode inspect-expand
+clicknode inspect-done
 eventually
-assert_not_drawn Annotate
-clicknode row:*/session:$open1
-clicknode view_bar/header/sort
+assert_no_node inspect-annotate
+assert_no_node inspect-expand
+# ==== a session's menu, on its row ====
+rclicknode sessions/"Alpha work*"
 eventually
-clicknode sort_menu/group
-eventually
-# ==== the session row's menu (right-click; the … button is the current one's) ====
-rclicknode group:*/row:*/session:$open0
-eventually
-assert_in_window deckhand.sidebar/row_menu/close
-shot menus/row-menu
+assert_node palette-results/close Close session|alpha
 # Escape: closed, nothing changed
 key escape
 eventually
-assert_no_node deckhand.sidebar/row_menu
-# Pin: the row joins Pinned; the menu says Unpin; Unpin
-rclicknode group:*/row:*/session:$open0
+assert_no_node overlay-0/*
+assert_state open_sessions.# 2
+# Pin, and the menu says Unpin then
+rclicknode sessions/"Alpha work*"
+clicknode palette-results/pin
 eventually
-clicknode row_menu/pin
+assert_state sidebar.pinned_sessions.# 1
 eventually
-assert_node pinned/row:*/session:$open0/copy/title Alpha work
-assert_no_node group:*/row:*/session:$open0
-rclicknode pinned/row:*/session:$open0
+assert_drawn Pinned
+rclicknode sessions/"Alpha work*"
 eventually
-assert_node row_menu/pin Unpin
-clicknode row_menu/pin
+assert_node palette-results/pin Unpin
+clicknode palette-results/pin
 eventually
-assert_no_node pinned
-# Hide: gone from the list until Hidden is on (then tagged); Show brings it back
-rclicknode group:*/row:*/session:$open0
+assert_state sidebar.pinned_sessions.# 0
 eventually
-clicknode row_menu/hide
+assert_not_drawn Pinned
+# Hide: gone from the list until hidden ones are shown too; Show brings it back
+rclicknode sessions/"Alpha work*"
 eventually
-assert_no_node group:*/row:*/session:$open0
-clicknode view_bar/header/show_hidden
+assert_focused overlay-0/*
+type hide
+clicknode palette-results/hide
 eventually
-assert_state sidebar.show_hidden true
-rclicknode group:*/row:*/session:$open0
+assert_no_node sessions/"Alpha work*"
+command {"type":"set_filter","show_hidden":true}
+rclicknode sessions/"Alpha work*"
 eventually
-assert_node row_menu/hide Show
-clicknode row_menu/hide
+assert_focused overlay-0/*
+type show
 eventually
-clicknode view_bar/header/show_hidden
+assert_node palette-results/hide Show
+clicknode palette-results/hide
+command {"type":"set_filter","show_hidden":false}
 eventually
 assert_state sidebar.show_hidden false
-assert_node group:*/row:*/session:$open0/copy/title Alpha work
-# Mark as unread: its active tab unread (shown on another session's row: the focused one is read)
-command {"type":"focus_session","session":$open1}
-eventually
-rclicknode group:*/row:*/session:$open0
-eventually
-clicknode row_menu/unread
-eventually
+assert_node sessions/"Alpha work*" Alpha work|alpha
+# Mark as unread, of one that is not on screen
+rclicknode sessions/"Alpha work*"
+clicknode palette-results/unread
 waitstate 5000 open_sessions.0.tabs.0.agent_status.unseen true
-# Rename from the project header, not the session menu. Enter saves the name.
-rclicknode group:project:*/heading/fold
+# ==== a project's menu, on its heading: Rename… ====
+clicknode filter-sessions
 eventually
-clicknode project_menu/rename
+assert_focused overlay-0/*
+type group
+clicknode palette-results/grouped
+rclicknode more-group-project-*
 eventually
-clicknode field:rename_name/rename_name
+assert_focused overlay-0/*
+type rename
+clicknode palette-results/rename
 eventually
-assert_focused field:rename_name/rename_name
+assert_drawn Project name
 key a cmd
 type Alpha One
-eventually
 key enter
 eventually
-# On a machine-enabled desk the project group belongs to this Mac, not directly to sessions.
-assert_node group:project:*/heading/fold/label Alpha One
-assert_node group:project:*/row:*/session:$open0/copy/title Alpha work
-# ==== the project header's menu: its Rename (right-click), Cancel keeps the name ====
-rclicknode group:project:*/heading/fold
+assert_no_node overlay-0/*
 eventually
-assert_node project_menu/rename Rename…
-clicknode project_menu/rename
+assert_node sessions/"Alpha One*" Alpha One|1
+# Cancel keeps the name
+rclicknode more-group-project-$project
 eventually
-assert_node field:rename_name/rename_name Alpha One
-assert_node rename_form/actions Cancel|Save
-clicknode rename_form/actions/cancel
+assert_focused overlay-0/*
+type rename
+clicknode palette-results/rename
 eventually
-assert_no_node rename_form
-# Each Session or IDE pane owns a tab strip; right-click must never close a tab by itself.
+assert_drawn Project name
+type Never this
+clicknode overlay-0/"Cancel"
+eventually
+assert_no_node overlay-0/*
+assert_node sessions/"Alpha One*" Alpha One|1
+# ==== a tab's menu: it never closes a tab by itself ====
 command {"type":"focus_session","session":$open0}
-eventually
 command {"type":"new_shell_tab","session":$open0}
 waitstate 5000 open_sessions.0.tabs.# 2
-rclicknode tabs/tab:$strip1
+rclicknode strip-tab-$strip1
 eventually
-assert_node session_strip/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Close tab
+assert_node palette-results/close Close tab
 assert_state open_sessions.0.tabs.# 2
-shot menus/tab-menu
 # Split right: the shell to a pane of its own
-clicknode tab_menu/split_right
+clicknode palette-results/split-right
 waitstate 5000 open_sessions.0.panes.# 2
 assert_state open_sessions.0.panes.1.tabs.0 $strip1
 # Move to next pane: back with the pi tab (its pane left empty collapses)
-rclicknode tabs/tab:$strip1
-eventually
-clicknode tab_menu/move
+rclicknode strip-tab-$strip1
+clicknode palette-results/move-next
 waitstate 5000 open_sessions.0.panes.# 1
-# Split down (with another tab in its pane, the tab goes along)
-rclicknode tabs/tab:$strip1
-eventually
-clicknode tab_menu/split_down
+# Split down
+rclicknode strip-tab-$strip1
+clicknode palette-results/split-down
 waitstate 5000 open_sessions.0.panes.# 2
 assert_state open_sessions.0.layout.dir down
-# The pi tab can move below or close the session, but has no Close tab.
-rclicknode tabs/tab:$strip0
+# The agent's tab has a Restart, and no Close tab
+rclicknode strip-tab-$strip0
 eventually
-assert_node session_strip/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Move tab to the pane below|Mute peer messages|Restart session|Close session
+assert_node palette-results/restart Restart session
+assert_no_node palette-results/"Close tab"
 key escape
 eventually
+assert_no_node overlay-0/*
 # Keep open: a preview tab's (a file opened as a preview)
 command {"type":"open_file","path":"$homedir/code/alpha/notes.md","preview":true}
 waitstate 5000 open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.preview true
-rclicknode tabs/tab:$strip2
-eventually
-assert_node strip:*/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab
-clicknode tab_menu/keep
-eventually
-assert_state open_sessions.0.tabs.2.preview <missing>
+rclicknode strip-tab-$strip2
+clicknode palette-results/keep
+waitstate 5000 open_sessions.0.tabs.2.preview <missing>
 # Close tab
-rclicknode tabs/tab:$strip2
-eventually
-clicknode tab_menu/close
+rclicknode strip-tab-$strip2
+clicknode palette-results/close
 waitstate 5000 open_sessions.0.tabs.# 2
-# ==== the IDE's Project Files row: Rename (right-click), inside the project ====
-clicknode modes/mode:ide
+# ==== a file's menu in the Explorer: Rename, on the disk and in the list (the IDE opened with the file) ====
+rclicknode tree/"a.txt"
+clicknode menu-items/"Rename"
 eventually
-rclicknode project/path:a.txt
-eventually
-assert_node file_menu/rename Rename
-clicknode file_menu/rename
-eventually
-assert_node file_ops_box/file_form/file_go Rename
-clicknode file_form/file_name
-eventually
-assert_focused file_form/file_name
+assert_drawn New name
 key a cmd
-eventually
-assert_focused file_form/file_name
 type b.txt
-# (a frame: the field's Change, then the button's rename_path names b.txt)
-wait 300
-clicknode file_form/file_go
+key enter
 eventually
 assert_file $homedir/code/alpha/b.txt changed
-assert_node project/path:b.txt b.txt
-assert_no_node project/path:a.txt
-# ==== the editor's own menu (a native surface): b.txt opened from Project Files (its pane) ====
-clicknode project/path:b.txt
 eventually
-assert_state open_sessions.0.tabs.2.title b.txt
-# File tabs now live in the IDE, not the Session canvas.
-rclicknode doc_body/editor
+assert_node tree/"b.txt" b.txt|Actions for b.txt
+assert_no_node tree/"a.txt"
+# ==== Close session, on its row: the core asks while something runs in it ====
+rclicknode sessions/"Plain session*"
 eventually
-assert_menurows Cut|Copy|Paste|Select all|-|Indent|Outdent|Find…|Go to line…|-|Diff with HEAD|Reveal in Finder
-shot menus/editor-menu
-clickmenu Select all
-command {"type":"editor_state","tab_id":$strip2}
-waitresult 3000 data.selection.to.line 4
-assert_result data.selection.from.line 1
-rclicknode doc_body/editor
+assert_focused overlay-0/*
+type close
+clicknode palette-results/close
+waitstate 5000 pending_confirmations.# 1
+assert_state open_sessions.# 2
 eventually
-clipboard_clear
-clickmenu Copy
-eventually
-assert_clipboard hello\nworld\nchanged\n
-rclicknode doc_body/editor
-eventually
-clickmenu Indent
-command {"type":"editor_state","tab_id":$strip2}
-waitresult 3000 data.dirty true
-rclicknode doc_body/editor
-eventually
-clickmenu Outdent
-command {"type":"editor_state","tab_id":$strip2}
-waitresult 3000 data.bytes 20
-rclicknode doc_body/editor
-eventually
-clickmenu Find…
-eventually
-assert_state focus.id editor_find
-key escape
-eventually
-rclicknode doc_body/editor
-eventually
-clickmenu Go to line…
-eventually
-assert_state focus.id editor_goto
-key escape
-eventually
-# ==== the session row's Close session: the core asks while something runs ====
-rclicknode group:*/row:*/session:$open1
-eventually
-clicknode row_menu/close
-eventually
-assert_state pending_confirmations.# 1
-clickid confirm_yes
+assert_node protected-choice-1 Approve
+clicknode protected-choice-1
 waitstate 6000 open_sessions.# 1
+assert_state open_sessions.0.pi_session_id a1
 quit

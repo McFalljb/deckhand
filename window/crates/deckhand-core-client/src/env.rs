@@ -16,6 +16,7 @@ pub enum Hook {
     TestAsid,
     SeparateCore,
     Quiet,
+    FirstRun,
 }
 
 impl Hook {
@@ -31,6 +32,7 @@ impl Hook {
             Hook::TestAsid => "DECKHAND_TEST_ASID",
             Hook::SeparateCore => "DECKHAND_SEPARATE_CORE",
             Hook::Quiet => "DECKHAND_QUIET",
+            Hook::FirstRun => "DECKHAND_FIRST_RUN",
         }
     }
 }
@@ -224,7 +226,9 @@ mod tests {
 
     #[test]
     fn every_hook_this_window_reads_is_registered() {
-        for h in [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore, Hook::Quiet] {
+        for h in
+            [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore, Hook::Quiet, Hook::FirstRun]
+        {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
         assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE") && env_desk_owned("PI_DESK_X"));

@@ -406,6 +406,11 @@ pub trait ScriptHost {
     fn node_texts(&mut self, keypath: &str, nth: usize) -> Option<String>;
     /// Its centre, when a click there reaches it; else why not.
     fn node_point(&mut self, keypath: &str, nth: usize) -> Result<NodePoint, String>;
+    /// Whether a right click there would open a menu of the system's: that one stands on the user's own
+    /// screen, though the window is out of sight, and waits for them.
+    fn has_system_menu(&mut self, _at: Point<Pixels>) -> bool {
+        false
+    }
     /// A variable the state does not hold: `datadir`, `projrow0`...
     fn var(&mut self, _name: &str) -> Option<String> {
         None
@@ -956,6 +961,7 @@ impl Driver {
             _ if node.veiled => return Ran::Missing(format!("{target}: still hidden with the pointer on it")),
             Gesture::Click => click(node.at, MouseButton::Left, 1, modifiers, host),
             Gesture::DoubleClick => click(node.at, MouseButton::Left, 2, modifiers, host),
+            Gesture::RightClick if host.has_system_menu(node.at) => return Ran::Failed(format!("rclicknode {target}: its menu is the system's, which a script never opens")),
             Gesture::RightClick => click(node.at, MouseButton::Right, 1, Modifiers::default(), host),
         }
         Ran::Done

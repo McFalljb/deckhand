@@ -19,7 +19,7 @@ use deckhand_wire::result::CommandResult;
 use deckhand_wire::{Frame, Kind};
 use gpui_kit::base::test_support::{self, ElementSnapshot};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, PlatformInput, WeakEntity, Window};
+use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Pixels, PlatformInput, Point, WeakEntity, Window};
 use serde_json::{Value, json};
 
 mod markdown;
@@ -399,6 +399,12 @@ impl ScriptHost for Desk<'_> {
         let nodes = self.nodes(keypath);
         let node = nodes.get(nth).ok_or_else(|| format!("{keypath}: {} laid out, not {}", nodes.len(), nth + 1))?;
         if node.visible() { Ok(NodePoint { at: node.bounds().center(), veiled: false }) } else { Err(format!("{keypath}: it is out of sight")) }
+    }
+
+    fn has_system_menu(&mut self, at: Point<Pixels>) -> bool {
+        // a field's or an editor's, the only ones that are not drawn in the window
+        let field = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string().starts_with("input-"));
+        self.in_drawn(|window| window.elements().iter().any(|e| e.visible() && field(e) && e.bounds().contains(&at))).unwrap_or(true)
     }
 
     fn var(&mut self, name: &str) -> Option<String> {

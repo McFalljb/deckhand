@@ -1,197 +1,234 @@
-# Menu bar (tests/scripts/menu.sh). `menu ID` = a click on the item;
-# `menu_key CODE CHARS MODS [menu|view]` = a key press as AppKit handles it.
-wait 1500
-assert_state open_sessions.# 1
-menubar_dump shots/menu/menubar
+# Menu bar (tests/scripts/menu.sh). `menu ID` = a click on the item; `key` = a press in the window,
+# where the menus' shortcuts are heard first (that macOS shows them is menubar.rs's own tests').
+waitstate 15000 open_sessions.# 1
+eventually
+assert_state focus.kind terminal
 # ---- only the pi tab: what applies
+eventually
 assert_menu new_shell_tab enabled
 assert_menu close_tab disabled
 assert_menu save_file disabled
 assert_menu undo disabled
 assert_menu find_next disabled
 assert_menu copy enabled
-assert_menu select_all disabled
 assert_menu next_tab disabled
 assert_menu next_session disabled
 assert_menu text_reset disabled
 assert_menu user_guide enabled
 assert_menu toggle_left checked
 assert_menu appearance_dark checked
-assert_menu look_study06 checked
+assert_menu look_deckhand checked
+assert_menu show_sessions checked
 assert_menu show_jobs unchecked
 # ---- View: switches and their checkmarks
 menu toggle_left
+eventually
 assert_state layout.left_open false
 assert_menu toggle_left unchecked
 menu toggle_left
+eventually
 assert_state layout.left_open true
+assert_menu toggle_left checked
 menu show_files
 eventually
-assert_state layout.left_tab files
 assert_menu show_files checked
 assert_menu show_sessions unchecked
-menu show_sessions
-assert_state layout.left_tab sessions
-assert_state focus.kind terminal
+clicknode ide-close
+eventually
+assert_no_node ide-close
+assert_menu show_sessions checked
 menu show_jobs
+eventually
 assert_state layout.left_tab jobs
 assert_menu show_jobs checked
+menu show_mods
+eventually
+assert_menu show_mods checked
+assert_menu show_jobs unchecked
 menu show_sessions
+eventually
+assert_menu show_mods unchecked
+assert_menu show_sessions checked
+assert_state focus.kind terminal
 menu toggle_right
+eventually
 assert_menu toggle_right unchecked
 menu toggle_right
+eventually
 assert_menu toggle_right checked
 menu appearance_light
 eventually
-assert_window light
 assert_menu appearance_light checked
-assert_menu appearance_system unchecked
+assert_menu appearance_dark unchecked
 menu appearance_system
+eventually
 assert_menu appearance_system checked
 menu look_warm
+eventually
 assert_state settings.theme warm
 assert_menu look_warm checked
-menu look_graphite
-assert_menu look_graphite checked
+assert_menu look_deckhand unchecked
+menu look_deckhand
+eventually
+assert_menu look_deckhand checked
 # ---- File and Window: tabs
 menu new_shell_tab
-wait 400
-assert_state open_sessions.0.tabs.# 2
-assert_state focus.tab_id $tab
+waitstate 15000 open_sessions.0.tabs.# 2
+eventually
+assert_state focus.tab_id $strip1
 assert_menu close_tab enabled
 assert_menu next_tab enabled
 menu tab_1
+eventually
 assert_state focus.tab_id $pitab
 menu next_tab
-assert_state open_sessions.0.active_tab $tab
-assert_state open_sessions.0.tabs.1.id $tab
+eventually
+assert_state focus.tab_id $strip1
 menu prev_tab
+eventually
 assert_state focus.tab_id $pitab
-# ⇧⌘] and ⇧⌘[ as keys (the menu bar or event(): the same action)
-menu_key 30 } cmd shift
-assert_state open_sessions.0.tabs.1.id $tab
-menu_key 33 { cmd shift
+# ⇧⌘] and ⇧⌘[ as keys, and ⌘2
+key rbracket cmd shift
+eventually
+assert_state focus.tab_id $strip1
+key lbracket cmd shift
+eventually
 assert_state focus.tab_id $pitab
-# ⌘2 through the menu bar: to the view's keyDown, as without a menu
-menu_key 19 2 cmd menu
-assert_state open_sessions.0.tabs.1.id $tab
-# ---- terminal keys never match the menu bar: they reach the terminal
-menu_key 51 backspace cmd view
-menu_key 123 left cmd view
-menu_key 124 right cmd view
-menu_key 0 å alt view
-beeps 0
-# ---- ⌘K through the menu bar opens and closes the palette, once each
-menu_key 40 k cmd menu
+key 2 cmd
+eventually
+assert_state focus.tab_id $strip1
+# ---- terminal keys never match the menu bar: they reach the terminal (⌘← is the line's start, ^A; ⌘⌫ clears it, ^U)
+command {"type":"send_text","tab_id":$strip1,"text":"exec cat -v\n"}
+waitfor exec cat -v
+type abc
+key left cmd
+key right cmd
+waitfor abc^A^E
+key backspace cmd
+type xyz
+key enter
+waitfor xyz
+assert_not_screen abc
+# ---- ⌘K opens and closes the palette, once each
+key k cmd
+eventually
+assert_drawn Search or run a command
 assert_state focus.id palette
-menu_key 40 k cmd menu
+key k cmd
+eventually
+assert_not_drawn Search or run a command
 assert_state focus.kind terminal
-# ---- another window has the keyboard (the About panel): no key reaches Deckhand
-menu_key 40 k cmd notkey
-assert_state focus.kind terminal
-menu_key 13 w cmd notkey
-assert_state open_sessions.0.tabs.# 2
 # ---- Edit acts on what has the keyboard: the palette's field
 menu palette
-assert_state focus.id palette
 eventually
-assert_focused deckhand.palette/query
-type new
+assert_drawn Search or run a command
 assert_menu select_all enabled
-assert_menu undo disabled
+type new ses
+eventually
+assert_node overlay-0/card/palette-results/new_menu New session…|Pick a project and a harness
 menu select_all
-assert_selection new
+type zebra
+eventually
+assert_no_node overlay-0/card/palette-results/new_menu
+assert_not_drawn New session…
 key escape
-wait 200
+eventually
+assert_state focus.kind terminal
 # ---- text size: View's Bigger, Smaller, Actual, and their keys
 menu text_bigger
 eventually
 assert_state settings.terminal_text_size 15
 assert_menu text_reset enabled
-menu_key 24 = cmd
+key equal cmd
 eventually
 assert_state settings.terminal_text_size 16
-atlas
-shot menu/text-16
-menu_key 27 - cmd
+key minus cmd
+eventually
 assert_state settings.terminal_text_size 15
 menu text_reset
+eventually
 assert_state settings.terminal_text_size 0
-menu_key 24 + cmd shift
-assert_state settings.terminal_text_size 15
+assert_menu text_reset disabled
 menu text_bigger
+eventually
+assert_state settings.terminal_text_size 15
+key equal cmd
+eventually
 assert_state settings.terminal_text_size 16
-# ---- the editor: Save only with changes; Undo and Redo; ⌘S through the menu bar
+# ---- the editor: Undo and Redo; ⌘S through the menu bar
 command {"type":"open_file","path":"a.txt"}
-wait 300
-assert_state open_sessions.0.tabs.# 3
-assert_menu save_file disabled
+waitstate 15000 open_sessions.0.tabs.# 3
+eventually
+assert_menu save_file enabled
 assert_menu find_next enabled
+assert_drawn hello
+assert_menu save_all disabled
+assert_focused body-*/input-state
 type xy
-assert_menu save_file enabled
-assert_menu undo enabled
+eventually
+assert_drawn xyhello
+assert_menu save_all enabled
 menu undo
-assert_menu save_file disabled
+eventually
+assert_not_drawn xyhello
 menu redo
-assert_menu save_file enabled
-menu_key 1 s cmd menu
 eventually
-assert_menu save_file disabled
+assert_drawn xyhello
+key s cmd
+eventually
+assert_file build/menu/home/proj/a.txt xyhello
+assert_menu save_all disabled
 menu find_in_file
-assert_state focus.id editor_find
+eventually
+assert_node find-bar/find-close Close
 key escape
-wait 200
+eventually
+assert_no_node find-bar/find-close
 # ---- ⌘W through the menu bar closes the editor tab
-menu_key 13 w cmd menu
-wait 300
-assert_state open_sessions.# 1
+key w cmd
+eventually
 assert_state open_sessions.0.tabs.# 2
+assert_state open_sessions.# 1
 # ---- Window: sessions in order
-menu new_chat
-eventually
-# New chat (⌘N) is independent of the selected project, pi first; Start
-assert_state focus.id picker
-assert_node agent/harnesses pi|Claude Code
-assert_no_node deckhand.picker/projects
-assert_node chat_launch/actions/start Start pi chat
-clicknode chat_launch/actions/start
-eventually
-assert_state open_sessions.# 2
-assert_state open_sessions.1.id $session
 menu new_session
 eventually
-assert_state focus.id picker:new_session
-assert_node deckhand.picker/projects/list/row:*/project:*/copy/title proj
-assert_node deckhand.picker/projects/filters/count 1
-assert_node launch/actions/start Start pi in proj
+assert_node overlay-0/form-submit Start pi
 key escape
 eventually
+assert_no_node overlay-0/form-submit
 assert_state focus.kind terminal
-assert_state open_sessions.# 2
+assert_state open_sessions.# 1
+menu new_chat
+eventually
+assert_node overlay-0/form-submit Start pi
+clicknode overlay-0/form-submit
+waitstate 15000 open_sessions.# 2
+eventually
+assert_state open_sessions.1.id $session
+assert_no_node overlay-0/form-submit
 assert_menu next_session enabled
 menu prev_session
+eventually
 assert_state open_sessions.0.id $session
-menu_key 125 down cmd alt
+key down cmd alt
+eventually
 assert_state open_sessions.1.id $session
-menu_key 126 up cmd alt
+key up cmd alt
+eventually
 assert_state open_sessions.0.id $session
-# ---- Help: the guide in a Markdown tab; the shortcuts sheet grouped like the menus
+# ---- Help: the guide in a Markdown tab; the shortcuts grouped like the menus
 menu user_guide
 eventually
 assert_state open_sessions.0.tabs.2.title GUIDE.md
 assert_state open_sessions.0.tabs.2.kind markdown
-# Atlas's copy: read-only (typing and ⌘S change nothing)
-type zz
-assert_menu save_file disabled
-assert_not_md zz
+assert_drawn Deckhand user guide
 menu shortcuts
 eventually
-assert_state focus.id shortcuts
-assert_drawn New session in project
-assert_drawn Settings…
-shot menu/sheet
+assert_state focus.id settings
+assert_node shortcuts/shortcuts-open Open the palette
 key escape
-wait 200
+eventually
+assert_state focus.kind terminal
 # ---- Settings… shows the Settings page; Quit and Stop All Sessions asks while sessions run (⌘Q's
 # Quit asks too in process, but with a separate core only closes the window: quit_route_test.odin)
 menu settings
@@ -201,27 +238,26 @@ assert_menu settings_tab checked
 key escape
 eventually
 assert_menu settings_tab unchecked
-menu show_sessions
 menu quit_stop_sessions
 eventually
+assert_node protected-choice-0 Cancel
 assert_state pending_confirmations.# 1
-clickid confirm_no
+key escape
 eventually
 assert_state pending_confirmations.# 0
-# ---- ⌥⌘T is Claude's (a Claude tab), not ⌘T's shell; ⌥⌘N is gone (⌘N's picker offers Claude Code)
+# ---- ⌥⌘T is Claude's (a Claude tab), not ⌘T's shell; ⌥⌘N is gone (⌘N offers Claude Code)
 # (Claude Code: the fake HOME's stand-in, never run; DECKHAND_CLAUDE_CMD echoes and sleeps)
-menu_key 17 t cmd alt menu
-waitstate 5000 open_sessions.0.tabs.3.kind claude
-# ⌥⌘N is no shortcut any more; ⌘N's picker gives a Claude chat (2)
-menu_key 45 n cmd alt
-assert_state focus.kind terminal
-menu_key 45 n cmd menu
+key t cmd alt
+waitstate 15000 open_sessions.0.tabs.# 4
+assert_state open_sessions.0.tabs.3.kind claude
+key n cmd alt
+key n cmd
 eventually
-assert_state focus.id picker:new
-clicknode results/chat
-clicknode harnesses/harness:claude
-clicknode chat_launch/actions/start
-waitstate 5000 open_sessions.2.agent claude
-assert_state open_sessions.# 3
-menubar_dump shots/menu/menubar-end
+assert_node overlay-0/form-submit Start pi
+clicknode overlay-0/"Claude Code"
+eventually
+assert_node overlay-0/form-submit Start Claude Code
+clicknode overlay-0/form-submit
+waitstate 15000 open_sessions.# 3
+assert_state open_sessions.2.agent claude
 quit

@@ -488,6 +488,12 @@ describe("the projects", () => {
     press("projects-close"); // there is a way out of that too
   });
 
+  test("are in the core's own order, which knows every saved session", () => {
+    const rank: any = { website: 4, deckhand: 2, far: 0, server: 3 };
+    change((v) => v.workspaces.items.forEach((one: any) => (one.rank = rank[one.name] ?? 0)));
+    expect(listed()).toEqual(["deckhand", "server", "website", "far"]);
+  });
+
   test("the one that is chosen is selected, not opened: its folder, worktrees and sessions are shown", async () => {
     expect(heading()).toBe("deckhand");
     click("website");

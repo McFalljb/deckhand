@@ -226,6 +226,8 @@ declare module "deckhand" {
     | "notifications"
     | "settings"
     | "shortcuts"
+    | "show_projects"
+    | "show_chats"
     | "usage_page"
     | "add_project"
     | "rename_project"

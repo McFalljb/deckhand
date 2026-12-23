@@ -1,38 +1,41 @@
-# Set up Deckhand (tests/scripts/setup.sh): no main folder, DECKHAND_FIRST_RUN=1. deckhand.setup
-# is one sheet: the agents looked for on this Mac and the main folder, pre-filled with the vault
-# found in the fake ~/.pi/agent/AGENTS.md; Finish sets it and makes its folders; the Jobs tab
-# works; a new chat gets PI_KIT_NOTES_DIR; the sheet reopens from Settings and the menu bar and
-# Skip or Esc closes it, changing nothing.
-wait 1500
+# Set up Deckhand (tests/scripts/setup.sh): no main folder, DECKHAND_FIRST_RUN=1. The sheet opens by itself:
+# the agents looked for on this Mac and the main folder, filled in with the vault that the fake
+# ~/.pi/agent/AGENTS.md names; Use folder sets it and makes its folders; jobs work; a new chat gets
+# PI_KIT_NOTES_DIR; the sheet opens again from Settings and the menu bar, and Dismiss or Esc closes it,
+# changing nothing.
+eventually
 assert_state focus.id setup
 assert_state settings.setup_seen false
 assert_state settings.home_dir
 # the agents (looked for, never run) and the folder found, in the field
-assert_node deckhand.setup/checklist/heading/agents_title Agents on this Mac
-assert_node deckhand.setup/checklist/agents/harness:pi/header/expand:pi pi
-assert_node deckhand.setup/checklist/agents/harness:claude/header/expand:claude Claude Code
-assert_node deckhand.setup/found Found: named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder
-assert_focused deckhand.setup/folder
+eventually
+assert_drawn Agents on this Mac
+assert_node setup-copy-claude Copy install command
+assert_no_node setup-copy-pi
+assert_drawn Found: named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder.
+assert_node setup-main-folder Use folder
 shot setup/sheet-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot setup/sheet-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 200
-# Finish: the main folder set, its folders made, the sheet closed (it opens by itself no more)
-clicknode deckhand.setup/buttons/finish
+# the main folder set, its folders made, the sheet closed (it opens by itself no more)
+clicknode overlay-0/card/form-submit
 eventually
-assert_state focus.kind terminal
-assert_state settings.setup_seen true
 assert_state settings.home_dir $homedir/notes/agents-demo
 assert_state settings.folders.jobs.path $homedir/notes/agents-demo/jobs
 assert_state settings.notes_env.value $homedir/notes/agents-demo
-# chats in a folder of their own (Settings › Sessions & files › Chats folder…): ~/Chats, which has a chat
+eventually
+assert_state focus.kind terminal
+assert_state settings.setup_seen true
+assert_no_node overlay-0/*
+# chats in a folder of their own (Settings): ~/Chats, which has a chat
 ui_command {"type":"set_folder","kind":"chats","path":"$homedir/Chats"}
 assert_result ok true
 assert_state settings.folders.chats.path $homedir/Chats
 assert_state settings.folders.chats.custom true
-# the Jobs tab works: a draft job in the vault's jobs/
+# jobs work: a draft in the vault's jobs/
 ui_command {"type":"set_pi_path","path":"$homedir/bin/pi"}
 ui_command {"type":"job_create","name":"Setup check"}
 waitstate 6000 jobs.# 1
@@ -46,31 +49,34 @@ command {"type":"set_home_dir","path":"$homedir"}
 assert_result error not allowed for this caller
 command {"type":"set_folder","kind":"jobs","path":"$homedir"}
 assert_result error not allowed for this caller
-# Settings › Appearance › Set up Deckhand's Open… reopens it, the main folder in its field; Skip
-# closes it, nothing changes
+# Settings opens it again, over itself, with what is set and nothing to offer; Dismiss changes nothing
 key comma cmd
 eventually
-assert_state focus.id settings
-clicknode nav/header/search
+assert_focused settings/*
 type set up deckhand
 eventually
-clicknode jump:setup
-eventually
-clicknode setting:setup/control:setup
+assert_drawn Set up Deckhand…
+clicknode list/"Set up Deckhand*"
+clicknode setup-open
 eventually
 assert_state focus.id setup
-assert_no_node deckhand.setup/found
+eventually
+assert_drawn Nothing is moved when you change it.
+assert_node setup-main-folder Change
+assert_not_drawn Found: named in
 shot setup/reopened-dark
-clicknode deckhand.setup/buttons/skip
+clicknode welcome-dismiss
 eventually
 assert_state focus.kind terminal
+assert_no_node overlay-0/*
 assert_state settings.home_dir $homedir/notes/agents-demo
 assert_state settings.folders.chats.path $homedir/Chats
-# the menu bar's Deckhand → Set up Deckhand… does the same; Esc closes it
-wait 200
+# the menu bar's Set up Deckhand… does the same; Esc closes it
 menu setup
 eventually
 assert_state focus.id setup
+eventually
+assert_drawn Agents on this Mac
 key escape
 eventually
 assert_state focus.kind terminal

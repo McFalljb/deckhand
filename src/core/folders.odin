@@ -260,7 +260,7 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 	case Setup_Sheet:
 		if !c.open && harness_run_holds_sheet() do return fail("an install is running on the setup sheet: wait for it, or ⌃C in its terminal"), false
 		if c.open {
-			window_setup_sheet(.Begin)
+			setup_begin()
 			if state.focus_widget != "setup" {
 				delete(state.focus_widget)
 				state.focus_widget = strings.clone("setup")
@@ -341,6 +341,21 @@ setup_detect :: proc() -> (string, string) {
 	if p, why := detect_notes_folder(fmt.tprintf("%s/AGENTS.md", pi_agent_dir())); p != "" do return p, why
 	if cd := claude_config_dir(); cd != "" do return detect_notes_folder(fmt.tprintf("%s/CLAUDE.md", cd))
 	return "", ""
+}
+
+// The sheet opens. With no main folder set it is offered one: the folder found, else ~/Deckhand (the
+// older ~/pi-desk when only that is there). Said to this window alone, never in the state agents read.
+setup_begin :: proc() {
+	if state.settings.home_dir != "" {
+		window_setup_sheet(.Begin)
+		return
+	}
+	folder, why := setup_detect()
+	if folder == "" {
+		home := os.get_env("HOME", context.temp_allocator)
+		folder = !os.is_dir(fmt.tprintf("%s/Deckhand", home)) && os.is_dir(fmt.tprintf("%s/pi-desk", home)) ? "~/pi-desk" : "~/Deckhand"
+	}
+	window_setup_sheet(.Begin, why, folder)
 }
 
 // The setup sheet's line about the harnesses (pi_installed, claude_installed, codex_installed:

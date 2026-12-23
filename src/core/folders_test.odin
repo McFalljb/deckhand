@@ -422,6 +422,41 @@ folders_detect_reads_only_agents_md :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, vault)
 }
 
+// The setup sheet opens with a main folder to offer: the one found, else ~/Deckhand, else the older
+// ~/pi-desk; none once one is set. The window hears it, however the sheet was opened; the state doesn't say it.
+@(test)
+folders_setup_offers_a_folder :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fo_dir()
+	saved := fo_begin(dir)
+	defer fo_end(saved, dir)
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+	home := os.get_env("HOME", context.temp_allocator)
+	offered :: proc(t: ^testing.T, folder: string, found: bool, loc := #caller_location) {
+		for open in ([]Command{Setup_Sheet{open = true}, Set_Focus{widget = "setup"}}) {
+			run_command(Set_Focus{widget = ""}, {kind = .UI})
+			testing.expect(t, run_command(open, {kind = .UI}).ok, loc = loc)
+			testing.expect_value(t, fw.last.op, Window_Op.Setup_Sheet, loc = loc)
+			testing.expect_value(t, fw.last.path, folder, loc = loc)
+			testing.expect(t, (fw.last.text != "") == found, fw.last.text, loc = loc)
+		}
+	}
+	offered(t, "~/Deckhand", false)
+	os.make_directory(fmt.tprintf("%s/pi-desk", home))
+	offered(t, "~/pi-desk", false)
+	os.make_directory(fmt.tprintf("%s/Deckhand", home))
+	offered(t, "~/Deckhand", false)
+	vault := fmt.tprintf("%s/notes/vault", dir)
+	os.make_directory_all(fmt.tprintf("%s/sessions", vault))
+	os.make_directory_all(pi_agent_dir())
+	_ = os.write_entire_file(fmt.tprintf("%s/AGENTS.md", pi_agent_dir()), transmute([]u8)fmt.tprintf("Notes live in %s\n", vault))
+	offered(t, vault, true)
+	testing.expect(t, !strings.contains(run_command(Get_State{}, {kind = .Control}).data, vault), "an agent is not told")
+	testing.expect_value(t, run_command(Set_Home_Dir{path = vault}, {kind = .UI}).error, "")
+	offered(t, "", false)
+}
+
 // The setup sheet also finds a notes folder named in Claude Code's own CLAUDE.md (the config
 // folder's: CLAUDE_CONFIG_DIR, else ~/.claude), after pi's AGENTS.md, by the same rule: a folder
 // with a sessions/ folder, never the config folder itself (it has a sessions/ of its own). Only

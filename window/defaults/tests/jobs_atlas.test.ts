@@ -1706,6 +1706,18 @@ describe("Jobs", () => {
     expect(texts()).toContain("No jobs yet");
     expect(sameIdTwice()).toEqual([]);
   });
+
+  test("with no main folder there is no place for a job: the page goes to the setup", async () => {
+    const home = (value?: string) => ({ jobs: {}, settings: { items: [{ id: "main_folder", ...(value !== undefined && { value }) }] } });
+    for (const known of [home(), home("/Users/me/Deckhand")]) {
+      await jobs({}, known);
+      expect(texts()).toContain("No jobs yet");
+    }
+    await jobs({}, home(""));
+    expect(texts()).not.toContain("No jobs yet");
+    await press("jobs-setup");
+    expect(take()).toEqual([{ type: "setup_sheet", open: true }]);
+  });
 });
 
 describe("a job's note", () => {

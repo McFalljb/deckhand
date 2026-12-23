@@ -174,6 +174,14 @@ impl CodeEditorView {
 
     /// The menu of a right-click in the text.
     pub(crate) fn context_menu(&self, menu: NativeMenu, cx: &App) -> NativeMenu {
+        self.context_items(cx).into_iter().fold(menu, |menu, item| match item {
+            Some((label, enabled, does)) => menu.menu_with_disabled(label, !enabled, does),
+            None => menu.separator(),
+        })
+    }
+
+    /// Its items: the label, whether it can be chosen now, and what it does; None: a line between two groups.
+    pub fn context_items(&self, cx: &App) -> Vec<Option<(SharedString, bool, Box<dyn Action>)>> {
         use CodeCommand as C;
         let edits = !self.document().read(cx).sync().readonly();
         let some = self.editor().read(cx).selections().iter().any(|(r, _)| !r.is_empty());
@@ -196,10 +204,7 @@ impl CodeEditorView {
             Some(Item::window("show_commit")),
         ];
         rows.extend(self.file_rows());
-        rows.into_iter().fold(menu, |menu, row| match row {
-            Some(item) => menu.menu_with_disabled(item.label, !item.enabled, item.does),
-            None => menu.separator(),
-        })
+        rows.into_iter().map(|row| row.map(|item| (item.label, item.enabled, item.does))).collect()
     }
 }
 

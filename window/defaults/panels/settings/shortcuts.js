@@ -5,6 +5,7 @@
 export const LIST_KEYS = [
   ["Open, or look at a file", "enter", "space"],
   ["Open to the side", "cmd-enter"],
+  ["Open, or go to the folder it is in", "cmd-down", "cmd-up"],
   ["New file", "cmd-n"],
   ["Rename", "f2"],
   ["Duplicate", "cmd-d"],

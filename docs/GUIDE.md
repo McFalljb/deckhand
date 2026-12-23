@@ -2624,6 +2624,7 @@ project when no session is open. Use **Session** to go back.
 - **Keys in the list.** ⇧⌘E opens the Explorer and puts the keyboard in its list; Escape gives it
   back to your tab. ↑ ↓ Home End move, → opens a folder and ← closes it, and typing jumps to
   a name. **Space** looks at a file, **Enter** opens it to stay and **⌘Enter** opens it to the side.
+  **⌘↓** opens too, and **⌘↑** goes to the folder a file is in.
   **⌘N** makes a new file here (elsewhere it is **New…**), **F2** renames, **⌘D** duplicates and
   **⌘⌫** moves to the Trash. **Settings › Notifications, Keys & Updates** lists them.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the

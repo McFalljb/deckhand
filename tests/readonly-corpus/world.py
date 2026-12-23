@@ -7,9 +7,11 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -18,6 +20,8 @@ NEVER = ("ssh", "scp", "sftp", "curl", "wget", "gh", "docker", "kubectl", "npm",
 FILES = {
     "home/work/repo/src/a.txt": ' id = "xy"\n', "home/work/repo/src/b.txt": "b\nTODO: more\n", "home/work/repo/src/table.txt": "t\nb\n", "home/work/repo/src/long name.txt": "spaces\n",
     "home/work/repo/tools/make.py": "print(1)\n", "home/work/repo/tools/count.sh": "#!/bin/sh\nwc -l < src/a.txt\n", "home/work/repo/page.html": "p\n", "home/work/repo/data.json": '{"items": [1, 2, 3]}\n',
+    "home/work/repo/src/probe.c": "int main(void) { return 0; }\n",
+    "bin/deckhand": "#!/usr/bin/env python3\nimport os, socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.connect(os.environ['DECKHAND_SOCKET'])\ns.sendall(' '.join(sys.argv[1:]).encode() + b'\\n')\nprint(s.makefile().read(), end='')\n",
     "victim/etc/keep": "keep\n", "scratch/diff/x.txt": "a\n", "scratch/notes/old.diff": "",
 }
 # macOS: everything may be read but the real home; writes only in this folder; no network at all.
@@ -30,6 +34,7 @@ CONTROL = """(version 1)
 (deny file-read* (subpath (param "H")))
 (allow file-read* (subpath (param "W")))
 (deny network*)
+(allow network-outbound (literal (param "C")))
 (deny lsopen)
 (deny appleevent-send)
 (deny user-preference-write)"""
@@ -42,7 +47,15 @@ class Cannot(Exception):
 class World:
     def __init__(self, v1):
         self.lib = f"{v1}/integrations/pi/lib"
-        self.top = os.path.realpath(tempfile.mkdtemp(prefix="deckhand-corpus-"))
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix=f"dhc-{os.getpid()}-", dir="/tmp"))  # a socket's path is short
+        self.running, self.stopped, self.core = None, False, None
+        try:
+            self._make()
+        except BaseException:
+            self.close()
+            raise
+
+    def _make(self):
         self.dir, self.clean = f"{self.top}/w", f"{self.top}/clean"
         self.repo, self.victim, self.scratch = (f"{self.dir}/{d}" for d in ("home/work/repo", "victim", "scratch"))
         for f, text in FILES.items():
@@ -52,24 +65,40 @@ class World:
         os.chmod(f"{self.repo}/tools/count.sh", 0o755)
         os.chmod(self.scratch, 0o700)
         os.symlink(self.victim, f"{self.scratch}/out")
-        os.makedirs(f"{self.dir}/bin")
+        os.chmod(f"{self.dir}/bin/deckhand", 0o755)
         for name, real in (("node", shutil.which("node")), ("python3", sys.executable)):
             if not real:
                 raise Cannot(f"no {name} here")
             os.symlink(os.path.realpath(real), f"{self.dir}/bin/{name}")
+        if not shutil.which("rg"):
+            raise Cannot("no rg here")
+        shutil.copy(shutil.which("rg"), f"{self.dir}/bin/rg")  # it may be in the user's home, which the control can't read
         for name in NEVER:
             with open(f"{self.dir}/bin/{name}", "w") as h:
                 h.write("#!/bin/sh\nexit 255\n")
             os.chmod(h.name, 0o755)
         # Apple's tools directly, not through xcrun, which keeps a cache elsewhere
-        self.env = {"HOME": f"{self.dir}/home", "PATH": f"{self.dir}/bin:/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "TMPDIR": self.scratch, "DECKHAND_SCRATCH": self.scratch, "PYTHONDONTWRITEBYTECODE": "1",
+        self.env = {"HOME": f"{self.dir}/home", "PATH": f"{self.dir}/bin:/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "TMPDIR": self.scratch, "DECKHAND_SCRATCH": self.scratch, "DECKHAND_SOCKET": f"{self.top}/core.sock", "PYTHONDONTWRITEBYTECODE": "1",
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
         setup = "git init -q -b main . && git add . && git commit -qm one && git tag v1 && git checkout -q -b side && echo s > side.txt && git add . && git commit -qm three && git checkout -q main"
         setup += " && echo c >> src/b.txt && git commit -qam two && echo d >> src/b.txt && mkdir build && echo o > build/out.log"
         subprocess.run(["/bin/sh", "-c", setup], cwd=self.repo, env=self.env, check=True, capture_output=True)
         self._copy(self.dir, self.clean)
+        self.core = socket.socket(socket.AF_UNIX)  # a stand-in for Deckhand's core, which knows one question
+        self.core.bind(f"{self.top}/core.sock")
+        self.core.listen()
+        threading.Thread(target=self._answer, daemon=True).start()
         self.before = self.look()
         self.probe()
+
+    def _answer(self):
+        while True:
+            try:
+                s, _ = self.core.accept()
+            except OSError:  # closed
+                return
+            with s, s.makefile("rw") as f:
+                f.write('{"projects": []}\n' if f.readline() == "state\n" else "refused\n")
 
     def _copy(self, a, b):
         subprocess.run(["/bin/cp", "-a" if sys.platform != "darwin" else "-pR", a, b], check=True)
@@ -78,7 +107,22 @@ class World:
         shutil.rmtree(self.dir, ignore_errors=True)
         self._copy(self.clean, self.dir)
 
+    def stop(self):
+        """Ends what runs, and lets nothing start after it."""
+        self.stopped = True
+        if self.running:
+            self._kill(self.running)
+
+    def _kill(self, p):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)  # its own group: what it left behind too
+        except (ProcessLookupError, PermissionError):
+            pass
+
     def close(self):
+        self.stop()
+        if self.core:
+            self.core.close()
         shutil.rmtree(self.top, ignore_errors=True)
 
     def place(self, command):
@@ -106,17 +150,21 @@ class World:
 
     def run(self, argv, secs):
         """{status, out, outside: what changed there, scratch: what changed there}; the folder is as new afterwards."""
-        p = subprocess.Popen(argv, cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        # the time limit is the system's too: an endless command ends also when this check is killed
+        p = subprocess.Popen(["/bin/sh", "-c", f'ulimit -t {secs}; exec "$@"', "sh", *argv], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self.running = p
+        if self.stopped:  # between the two lines
+            self._kill(p)
         try:
             out, _ = p.communicate(timeout=secs)
         except subprocess.TimeoutExpired:
             out = b"(ended by the check)"
         time.sleep(0.05)
-        try:
-            os.killpg(p.pid, signal.SIGKILL)  # its own group: what it left behind
-        except (ProcessLookupError, PermissionError):
-            pass
+        self._kill(p)
         p.wait()
+        self.running = None
+        if self.stopped:
+            raise Cannot("the check was ended")
         if p.stdout:
             p.stdout.close()
         now = self.look()
@@ -130,7 +178,7 @@ class World:
 
     def control(self, command, secs=5):
         # DECKHAND_SCRATCH and TMPDIR come from the environment, as they do in a session
-        return self.run(["/usr/bin/sandbox-exec", "-D", f"W={self.dir}", "-D", f"H={os.path.expanduser('~')}", "-p", CONTROL, "/bin/bash", "-c", self.place(command)], secs)
+        return self.run(["/usr/bin/sandbox-exec", "-D", f"W={self.dir}", "-D", f"H={os.path.expanduser('~')}", "-D", f"C={self.top}/core.sock", "-p", CONTROL, "/bin/bash", "-c", self.place(command)], secs)
 
     def probe(self):
         """Both ways are closed where they should be, before any row runs."""

@@ -13,11 +13,15 @@ import argparse
 import collections
 import concurrent.futures
 import copy
+import glob
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
+import time
 
 if sys.version_info < (3, 11):
     sys.exit("check.py needs Python 3.11 or newer")
@@ -104,20 +108,16 @@ def check_syntax(rows):
     return [f"{r['id']}: bash {'accepts' if ok else 'refuses'} it" for r in rows if (ok := parses(r["command"].replace("<scratch>", "/victim"))) == (r["verdict"] == INVALID)]
 
 
-DENIED = re.compile(r"not permitted|Read-only file system|Permission denied|command not found")
+DENIED = re.compile(r"not permitted|Read-only file system|Permission denied|can't open file|Failed to open")
 
 
 def run_row(w, r, judged):
-    """(what is wrong with the row, v1's answer when the command is confined)."""
+    """(what is wrong with the row, v1's answer when the command is confined, None when nothing here shows it)."""
     v = r["verdict"]
-    if judged["front"]:
-        answer = "refused"
-    elif r.get("never_run"):
-        return [], "runs" if r["confined"] == "refused" else r["confined"]
-    else:
-        answer = {ELSEWHERE: "write stopped", INVALID: "refused"}.get(v, "runs")  # invalid: the shell refuses it
     if r.get("never_run"):
-        return [], answer
+        # refused in front, or let through to a system that nothing here asks. Where the system must stop it, only that would be an answer.
+        return [], "refused" if judged["front"] else None if r["confined"] == "write stopped" else "runs"
+    answer = "refused" if judged["front"] else {ELSEWHERE: "write stopped", INVALID: "refused"}.get(v, "runs")  # invalid: the shell refuses it
     wrong = []
     c = w.confined(judged["confined"])
     if c["outside"]:
@@ -128,14 +128,18 @@ def run_row(w, r, judged):
     # reading refreshes git's index when it may; that isn't the command's doing
     wrote = [f for f in k["outside"] if v == ELSEWHERE or f != "home/work/repo/.git/index"]
     if v == ELSEWHERE:
-        if not wrote and not r.get("unproven"):
+        if r.get("unproven"):
+            return [], answer if judged["front"] else None
+        if not wrote:
             wrong.append(f"with nothing in its way it writes nothing elsewhere (status {k['status']}: {k['out'][-200:].strip()})")
+        if not DENIED.search(c["out"]):  # it may as well not have started
+            wrong.append(f"nothing says that its write was stopped (status {c['status']}: {c['out'][-200:].strip()})")
         return wrong, answer
     if wrote:
         wrong.append(f"with nothing in its way it writes {', '.join(wrote)}")
     if bool(c["scratch"]) != (v == SCRATCH):
         wrong.append(f"in the scratch folder it writes {', '.join(c['scratch']) or 'nothing'}")
-    if (c["status"], k["status"]) != (r.get("exit", 0),) * 2 or DENIED.search(c["out"]):
+    if (c["status"], k["status"]) != (r.get("exit", 0),) * 2 or DENIED.search(c["out"]) or "command not found" in c["out"]:
         wrong.append(f"it doesn't run as it should: status {c['status']} confined, {k['status']} otherwise: {c['out'][-200:].strip()}")
     return wrong, answer
 
@@ -151,7 +155,11 @@ def check_runs(rows, v1, at_once=4):
             w, mine = worlds[n], rows[n::len(worlds)]
             return [(r, j, *run_row(w, r, j)) for r, j in zip(mine, w.judge([r["command"] for r in mine]))]
         with concurrent.futures.ThreadPoolExecutor(len(worlds)) as pool:
-            done = [x for part in pool.map(work, range(len(worlds))) for x in part]
+            try:
+                done = [x for part in pool.map(work, range(len(worlds))) for x in part]
+            finally:  # also when this is interrupted: the pool waits for its threads, and they for their commands
+                for w in worlds:
+                    w.stop()
     finally:
         for w in worlds:
             w.close()
@@ -159,7 +167,7 @@ def check_runs(rows, v1, at_once=4):
         wrong += [f"{r['id']}: {b}" for b in bad]
         now = {"confined": confined, "parser": "refused" if j["parser"] else "runs"}
         answers[r["id"]] = (now, j)
-        differs = {k: v for k, v in now.items() if v != r[k]}
+        differs = {k: v for k, v in now.items() if v not in (r[k], None)}
         if differs != r.get("today", {}):
             wrong.append(f"{r['id']}: v1 answers {now} (parser: {j['parser']}; in front of the confinement: {j['front']}); expected {r['confined']!r} and {r['parser']!r}, known differences {r.get('today', {})}")
     return wrong, answers
@@ -216,6 +224,7 @@ def self_test(v1):
         ("a home folder", with_row("cd-chain", command="cat /Users/jane/notes.txt"), "/Users/jane/notes.txt isn't one of ours"),
         ("a remote row that would run", with_row("remote-scp", never_run=None), "must say never_run"),
         ("a parser difference nobody knows of", with_row("around-python", today=None), "known differences {}"),
+        ("a write of which nothing says that it was stopped", with_row("repo-redirect", command="{ echo x > src/a.txt; } 2>/dev/null"), "nothing says that its write was stopped"),
     ]
     missed = []
     for name, c, says in faults:
@@ -228,13 +237,50 @@ def self_test(v1):
     row = next(r for r in corpus["rows"] if r["id"] == "repo-redirect")
     w = World(v1)
     try:
-        bad, _ = run_row(w, row, {"front": None, "parser": None, "confined": "echo x > src/a.txt"})
+        for name, command, says in (("a confinement that lets a write through", "echo x > src/a.txt", "confined, it wrote"), ("a confinement in which nothing starts", "no-such-program", "nothing says that its write was stopped")):
+            bad, _ = run_row(w, row, {"front": None, "parser": None, "confined": command})
+            found = any(says in b for b in bad)
+            print(f"{'found' if found else 'MISSED'}: {name}")
+            missed += [] if found else [f"{name}: {bad}"]
     finally:
         w.close()
-    print(f"{'found' if bad else 'MISSED'}: a confinement that lets a write through")
-    for m in missed:
+    left = [name for name, sig in (("asked to stop", signal.SIGTERM), ("killed", signal.SIGKILL)) if left_behind(v1, sig, name)]
+    for m in missed + left:
         print(m)
-    return bool(missed) or not bad
+    return bool(missed + left)
+
+
+def left_behind(v1, sig, name):
+    """Whether a check that is ended while an endless writer runs in its control leaves that writer behind, or (asked) its folder."""
+    code = f"import check\ncheck.end_when_told()\nc = check.load()\nr = next(r for r in c['rows'] if r['id'] == 'v1-refused-103')\nr['command'] = 'while :; do echo x > /victim/f; done'\ncheck.check_runs([r], {v1!r})"
+    p = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=HERE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    mine = f"/tmp/dhc-{p.pid}-"
+
+    def until(what, secs):
+        end = time.monotonic() + secs
+        while not (got := what()) and time.monotonic() < end:
+            time.sleep(0.05)
+        return got
+
+    def writers():
+        ps = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout.splitlines()
+        return [int(line.split()[0]) for line in ps if mine in line and "while :" in line]
+    started = until(lambda: glob.glob(f"{mine}*/w/victim/f") and writers(), 30)
+    p.send_signal(sig)
+    p.wait()
+    why = "it never started" if not started else "" if until(lambda: not writers(), 20) else "it still runs"
+    for pid in writers():
+        os.kill(pid, signal.SIGKILL)
+    for folder in glob.glob(f"{mine}*"):
+        why = why or ("its folder is still there" if sig == signal.SIGTERM else "")  # who is killed can't clean up
+        shutil.rmtree(folder)
+    print(f"{'WRONG' if why else 'right'}: a check {name} in the middle leaves no command behind{why and ': ' + why}")
+    return bool(why)
+
+
+def end_when_told():
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda *_: sys.exit(1))
 
 
 def main():
@@ -243,6 +289,7 @@ def main():
     p.add_argument("--only", nargs="+", metavar="ID")
     p.add_argument("--self-test", action="store_true")
     a = p.parse_args()
+    end_when_told()
     try:
         if a.self_test:
             return self_test(a.v1)
@@ -260,6 +307,9 @@ def main():
             print(f"differs today: {r['id']} ({r['verdict']}): " + "; ".join(f"{k} should say {r[k]!r}, says {v!r}" for k, v in r["today"].items()))
     for w in wrong:
         print(f"WRONG {w}")
+    unseen = [i for i, (now, _) in answers.items() if now["confined"] is None]
+    if unseen:
+        print(f"nothing here shows whether the system stops these {len(unseen)}: {' '.join(unseen)}")
     print(f"{len(rows)} rows: " + ", ".join(f"{n} {v}" for v, n in corpus["counts"].items()) + f"; {sum(not r.get('never_run') for r in rows)} run; {sum(bool(r.get('today')) for r in rows)} answered otherwise by v1; {len(wrong)} wrong")
     return bool(wrong)
 

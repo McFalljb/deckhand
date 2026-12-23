@@ -45,6 +45,7 @@ jobs:
     outputs:
       native: ${{ steps.changed.outputs.native }}
       window: ${{ steps.changed.outputs.window }}
+      crates: ${{ steps.changed.outputs.crates }}
       web: ${{ steps.changed.outputs.web }}
       pi: ${{ steps.changed.outputs.pi }}
       cef: ${{ steps.changed.outputs.cef }}
@@ -149,8 +150,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS in two parts (tests/window.py), the others whole
-        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]') }}
+        # macOS in two parts (tests/window.py), the others whole. A pull request that changes no crate of the
+        # second part leaves that out (ci-lanes.sh)
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || needs.paths.outputs.crates == 'true' && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]' || '[{"os":"macos-15","part":"1/2"}]') }}
     name: window (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

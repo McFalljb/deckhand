@@ -7,7 +7,8 @@
 //!   core has to look up for it.
 //!
 //! A question to the user about losing work ("a program still runs in this tab") isn't one of authority: the
-//! user's own commands are always allowed here, and the command's own domain asks it.
+//! user's own commands are allowed here, and the command's own domain asks it. Only what a browser may ask for and
+//! this machine's window has to agree to (`Row::yes_here`) is a question for the user as well.
 
 mod table;
 pub mod v1;
@@ -59,6 +60,8 @@ choice! {
         /// An app's program, to be started.
         App,
         Setting,
+        /// Deckhand as a whole, in a narrow or a wide form.
+        Extent,
     }
 }
 
@@ -113,6 +116,8 @@ pub struct Row {
     pub act: Option<Act>,
     pub effect: Effect,
     pub asks: Asks,
+    /// Only this machine's window says yes to it, also when a browser asked.
+    pub yes_here: bool,
     pub scripts: bool,
     pub plugins: Plugins,
 }
@@ -222,9 +227,15 @@ pub enum Is {
     App {
         listed: bool,
     },
-    /// `guarded`: one that only the user may change. See `guarded`.
+    /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting`.
     Setting {
         guarded: bool,
+        window: bool,
+    },
+    /// `wide`: only for the user at this machine's window, among the user's places. To let all plugins go on, to
+    /// undo everything since some time, or to give an agent access from a browser that was paired long ago.
+    Extent {
+        wide: bool,
     },
 }
 
@@ -242,6 +253,7 @@ impl Is {
             Self::JobText { .. } => About::JobText,
             Self::App { .. } => About::App,
             Self::Setting { .. } => About::Setting,
+            Self::Extent { .. } => About::Extent,
         }
     }
     const fn started(&self) -> bool {
@@ -279,6 +291,8 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
     let outcome = match asker {
         Asker::Core => Ok(Verdict::Allow),
         Asker::UserHere => user(row.users.here, &row, target),
+        Asker::UserInBrowser | Asker::UserElsewhere if matches!(target.is, Is::Extent { wide: true } | Is::Setting { window: true, .. }) => user(false, &row, target),
+        Asker::UserInBrowser if row.yes_here && row.users.browser => Ok(Verdict::Ask),
         Asker::UserInBrowser => user(row.users.browser, &row, target),
         Asker::UserElsewhere => user(row.users.elsewhere, &row, target),
         Asker::Agent(rights) => agent(rights, &row, target),
@@ -317,7 +331,7 @@ fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
         return Err(users_only("On another machine only the user can do this."));
     }
     match target.is {
-        Is::Setting { guarded: true } => Err(users_only("Only the user changes this setting.")),
+        Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } => Err(users_only("Only the user changes this setting.")),
         Is::Agent { other_account: true, .. } => Err(Refusal::new(ErrorCode::NotFound, "There is no such agent.")),
         Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
         Is::Agent { taken_over: true, .. } | Is::Thing { taken_over: true, .. } if row.act == Some(Act::CloseTab) => {
@@ -432,7 +446,7 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
                 Reach::OwnSession
             }
         }
-        About::Deckhand | About::Setting => target.at.max(Reach::AllLocal),
+        About::Deckhand | About::Setting | About::Extent => target.at.max(Reach::AllLocal),
         About::Thing | About::Shared | About::Agent | About::NewAgent | About::Job | About::JobText | About::App => target.at,
     };
     if at > rights.reach {
@@ -477,7 +491,7 @@ fn act_of(row: &Row, target: &Target) -> Option<Act> {
 }
 
 fn script(policy: &ScriptPolicy, row: &Row, target: &Target) -> Outcome {
-    if !row.scripts {
+    if !row.scripts || target.at == Reach::PairedMachines {
         return Err(users_only("A script can't do this."));
     }
     whoever(row, target)?;
@@ -517,8 +531,11 @@ fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outc
     Ok(if act_of(row, target).is_some() { Verdict::Ask } else { Verdict::Allow })
 }
 
-/// Whether only the user may change this setting: all but how things look. A new one counts as guarded.
-pub const fn guarded(setting: SettingName) -> bool {
-    use SettingName::*;
-    !matches!(setting, Theme | Appearance | TextSize | TerminalTextSize | ReduceMotion | DimPanes)
+impl Is {
+    /// Agents, scripts and plugins change how things look, and nothing else. What reaches the user when they
+    /// aren't looking is set at this machine's window. A new setting counts as guarded.
+    pub const fn setting(name: SettingName) -> Self {
+        use SettingName::*;
+        Self::Setting { guarded: !matches!(name, Theme | Appearance | TextSize | TerminalTextSize | ReduceMotion | DimPanes), window: matches!(name, AtlasNotifications | Notifications) }
+    }
 }

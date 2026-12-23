@@ -34,13 +34,17 @@ enum Who1 {
     /// Atlas, about something on another machine.
     AtlasAway,
     Job,
+    JobAway,
     Tab,
+    TabAway,
     Script,
+    ScriptAway,
     Content,
     Plugin,
+    PluginAway,
 }
 use Who1::*;
-const EVERYBODY: [Who1; 10] = [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, Tab, Script, Content, Plugin];
+const EVERYBODY: [Who1; 14] = [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, JobAway, Tab, TabAway, Script, ScriptAway, Content, Plugin, PluginAway];
 
 struct V1 {
     may: BTreeMap<String, BTreeSet<Who1>>,
@@ -92,6 +96,8 @@ fn v1() -> V1 {
             (Atlas, yes("ctl") || yes("atlas")),
             (AtlasAway, yes("ctlhub")),
             (Job, job),
+            // (a job's commands went out as Atlas's did)
+            (JobAway, job && yes("ctlhub")),
             (Tab, yes("panel") || yes("claude")),
             (Script, yes("script")),
             (Content, yes("app") || yes("host")),
@@ -107,7 +113,7 @@ fn v1() -> V1 {
     }
     // Asked of v1 with arguments, further down in the same file.
     for command in ["memory_search", "memory_sessions", "memory_query", "memory_describe"] {
-        may.insert(command.into(), [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, Tab, Script].into());
+        may.insert(command.into(), [Here, Browser, Elsewhere, Atlas, AtlasAway, Job, JobAway, Tab, Script].into());
     }
     may.get_mut("memory_search").unwrap().insert(Plugin);
     plugin.insert("memory_search".into(), Some(PluginCapability::ReadState));
@@ -146,7 +152,8 @@ fn target(command: CommandName, at: Reach, started: bool) -> Target {
         About::Job => Is::Job,
         About::JobText => Is::JobText { beyond_author: false },
         About::App => Is::App { listed: true },
-        About::Setting => Is::Setting { guarded: false },
+        About::Setting => Is::Setting { guarded: false, window: false },
+        About::Extent => Is::Extent { wide: false },
     };
     Target::new(at, is)
 }
@@ -157,16 +164,21 @@ fn rights(policy: &Policy, role: AgentRole) -> AgentRights {
 
 fn asks(who: Who1, policy: &Policy, command: CommandName, started: bool) -> Verdict {
     let here = target(command, Reach::OwnSession, started);
+    let there = target(command, Reach::PairedMachines, started);
     let agent = |role, target: &Target| decide(Asker::Agent(&rights(policy, role)), command, target);
     match who {
         Here => decide(Asker::UserHere, command, &here),
         Browser => decide(Asker::UserInBrowser, command, &here),
         Elsewhere => decide(Asker::UserElsewhere, command, &here),
         Atlas => agent(AgentRole::Atlas, &here),
-        AtlasAway => agent(AgentRole::Atlas, &target(command, Reach::PairedMachines, started)),
+        AtlasAway => agent(AgentRole::Atlas, &there),
         Job => agent(AgentRole::Job, &here),
+        JobAway => agent(AgentRole::Job, &there),
         Tab => agent(AgentRole::TabAgent, &here),
+        TabAway => agent(AgentRole::TabAgent, &there),
         Script => decide(Asker::Script(&policy.scripts), command, &here),
+        ScriptAway => decide(Asker::Script(&policy.scripts), command, &there),
+        PluginAway => decide(Asker::Plugin(PluginCapability::ALL), command, &there),
         Content => decide(Asker::Content, command, &here),
         Plugin => decide(Asker::Plugin(PluginCapability::ALL), command, &here),
     }
@@ -175,6 +187,10 @@ fn asks(who: Who1, policy: &Policy, command: CommandName, started: bool) -> Verd
 /// The most v1 let anybody do with this command: what its handlers decided on top of the matrix, too.
 fn before(v1: &V1, old: &str, who: Who1, settings: &Settings) -> Decision {
     let user = matches!(who, Here | Browser | Elsewhere);
+    // machine_route.odin: on another machine only the user and what Deckhand itself started for them.
+    if matches!(who, TabAway | ScriptAway | PluginAway) {
+        return Decision::Deny;
+    }
     if !v1.may.get(old).is_some_and(|may| may.contains(&who)) {
         return Decision::Deny;
     }
@@ -187,7 +203,10 @@ fn before(v1: &V1, old: &str, who: Who1, settings: &Settings) -> Decision {
             _ if settings.atlas_skills == Level::Free => Decision::Allow,
             _ => Decision::Ask,
         },
+        // worktrees.odin and dry_dock.odin: asked for in a browser, and agreed to at the window
+        "worktree_cleanup" | "dry_dock_create" | "dry_dock_add_resource" | "dry_dock_remove_resource" | "dry_dock_recipe_save" | "dry_dock_recipe_delete" if who == Browser => Decision::Ask,
         _ if user => Decision::Allow,
+        "worktree_cleanup" if !matches!(who, Atlas) => Decision::Deny,
         // harness_overlay.odin: apply_harness_overlay_set, apply_harness_overlay_remove
         "harness_overlay_set" | "harness_overlay_remove" if who != Plugin => Decision::Deny,
         // skills.odin and memory_tree.odin: a write on Strict
@@ -197,7 +216,7 @@ fn before(v1: &V1, old: &str, who: Who1, settings: &Settings) -> Decision {
         "peer_send" | "peer_ask" if settings.level == Level::Strict => Decision::Ask,
         // claude_reload.odin and reload.odin: force_ask
         "claude_restart_changed" => Decision::Ask,
-        "pi_reload_all" if matches!(who, Atlas | AtlasAway | Job) => Decision::Ask,
+        "pi_reload_all" if matches!(who, Atlas | AtlasAway | Job | JobAway) => Decision::Ask,
         _ => Decision::Allow,
     };
     // dead_tab.odin asks for these two, and the command table doesn't say so.
@@ -205,15 +224,15 @@ fn before(v1: &V1, old: &str, who: Who1, settings: &Settings) -> Decision {
     let mode = |who: Who, class: Class| if settings.confirm[who as usize][class as usize] == Mode::Ask { Decision::Ask } else { Decision::Allow };
     let asks = match (class, who) {
         (None, _) | (_, Here | Browser | Elsewhere) => Decision::Allow,
-        (Some(Class::Delete), Job) => Decision::Deny,
-        (Some(class), Atlas | AtlasAway | Job) => mode(Who::Control, class),
-        (Some(class), Tab) => mode(Who::Panel, class),
-        (Some(class), Script) => mode(Who::Script, class),
-        (Some(_), Plugin | Content) => Decision::Ask,
+        (Some(Class::Delete), Job | JobAway) => Decision::Deny,
+        (Some(class), Atlas | AtlasAway | Job | JobAway) => mode(Who::Control, class),
+        (Some(class), Tab | TabAway) => mode(Who::Panel, class),
+        (Some(class), Script | ScriptAway) => mode(Who::Script, class),
+        (Some(_), Plugin | PluginAway | Content) => Decision::Ask,
     };
     // Nobody is there to answer for a job.
     match level.min(asks) {
-        Decision::Ask if who == Job => Decision::Deny,
+        Decision::Ask if matches!(who, Job | JobAway) => Decision::Deny,
         all => all,
     }
 }
@@ -263,7 +282,7 @@ const NAMED: &[(&str, &[Who1], &str, &str)] = &[
         "§3.14 A, E: every agent reports for itself, whatever its harness. In v1 only a tab's bridge had a name of its own",
     ),
     ("more", &[Job], "agent.list agent.reply agent.inbox agent.mail_cancel", "§3.14 C: a job's agent has an id, and so an inbox. The nine tools are for every agent"),
-    ("more", &[AtlasAway], "agent.list", "§3.13: the reach PairedMachines covers other agents"),
+    ("more", &[AtlasAway, JobAway], "agent.list", "§3.13: the reach PairedMachines covers other agents"),
     ("more", &[Tab, Job], "memory.forget", "§3.16 A, C: an agent may remove notes of its own project"),
     ("more", &[Tab], "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
     ("more", &[Atlas, Job, Tab, Script, Plugin], "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
@@ -283,32 +302,38 @@ const NAMED: &[(&str, &[Who1], &str, &str)] = &[
         "agent.start",
         "§3.7: v1's pi_tab_open, which a tab's agent had, and new_chat, which it hadn't. What it starts gets at most its own rights, and it can't start one farther than it reaches",
     ),
+    // ---- the same, for the user
+    ("part", &[Here, Browser, Elsewhere], "agent.send wait comment.add agent.held", "§3.7: the user had the one of v1's commands, and the other was an agent's mail or the core's own step"),
+    ("part", &[Here], "agent.install", "§3.7: as v1's install_agy, for every harness"),
+    ("part", &[Browser, Elsewhere], "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
+    ("part", &[Browser, Elsewhere], "setting.set", "§3.7: v1's set_notifications and set_notify were the window's, and still are: `Setting { window }`"),
+    ("part", &[Elsewhere], "agent.restart file.reveal memory.search", "§3.7, §3.16 A: v1 let another machine do it by one of its commands, and not by the other"),
     ("part", &[Tab], "tab.close", "§3.7: app_close, for the app tabs it opened itself. Others take more control"),
-    ("part", &[Atlas, AtlasAway, Job, Tab, Script, Plugin], "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt. On Strict each asks"),
+    ("part", &[Atlas, AtlasAway, JobAway, Job, Tab, Script, Plugin], "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt. On Strict each asks"),
     ("part", &[Job, Tab, Script, Plugin], "wait", "§3.7: peer_wait and the waits for one's own agents"),
-    ("part", &[AtlasAway, Job, Script, Plugin], "agent.restart", "§3.7: pi_restart, with restart_session and its likes, which only Atlas had. Each asks as pi_restart did"),
+    ("part", &[AtlasAway, JobAway, Job, Script, Plugin], "agent.restart", "§3.7: pi_restart, with restart_session and its likes, which only Atlas had. Each asks as pi_restart did"),
     ("part", &[Atlas], "agent.configure", "§3.7: the flags and the account stay the user's: `Setting { guarded }`"),
-    ("part", &[Atlas, AtlasAway, Job, Script, Plugin], "setting.set", "§3.7: how things look. The others are `guarded`"),
-    ("part", &[Atlas, AtlasAway, Job, Script, Plugin], "plugin.action", "§3.10 B: it runs as the plugin, whoever asks"),
-    ("part", &[AtlasAway, Job, Script], "file.reveal", "§3.7: reveal and reveal_in_finder"),
-    ("part", &[AtlasAway, Job, Tab, Script, Plugin], "memory.search", "§3.16 A: a list without words is a search, too. What is found depends on the caller, as in v1"),
+    ("part", &[Atlas, AtlasAway, JobAway, Job, Script, Plugin], "setting.set", "§3.7: how things look. The others are `guarded`"),
+    ("part", &[Atlas, AtlasAway, JobAway, Job, Script, Plugin], "plugin.action", "§3.10 B: it runs as the plugin, whoever asks"),
+    ("part", &[AtlasAway, JobAway, Job, Script], "file.reveal", "§3.7: reveal and reveal_in_finder"),
+    ("part", &[AtlasAway, JobAway, Job, Tab, Script, Plugin], "memory.search", "§3.16 A: a list without words is a search, too. What is found depends on the caller, as in v1"),
     ("part", &[Plugin], "memory.open doc.save doc.reload doc.keep", "§3.7: v1 had an older and a newer command for each, and plugins had the older"),
     // ---- less
     ("less", &[Atlas], "service.save", "§3.13: approving a service is the trust root's"),
     ("less", &[Atlas], "memory.lock", "§3.16 C: what is locked is the user's"),
     ("less", &[Browser, Elsewhere], "update.install", "§3.13: updating Deckhand is the trust root's"),
     ("less", &[Browser, Elsewhere], "agent.move", "§3.7: from the machine it leaves. The other core's part isn't a command"),
-    ("less", &[AtlasAway, Job, Tab, Script, Browser, Elsewhere], "memory.sql", "§3.16 A: for the user and Atlas"),
-    ("less", &[AtlasAway, Script], "memory.note", "§3.16 C: neither a script nor an agent of another machine changes notes"),
-    ("less", &[AtlasAway], "help wait confirm.cancel", "an agent asks these of its own machine, about whatever machine"),
-    ("less", &[Atlas, AtlasAway, Job, Script], "doc.save", "§3.7: doc_save asked outside the agent's own project, and the older save_file didn't"),
+    ("less", &[AtlasAway, Job, JobAway, Tab, Script, Browser, Elsewhere], "memory.sql", "§3.16 A: for the user and Atlas"),
+    ("less", &[AtlasAway, JobAway, Script], "memory.note", "§3.16 C: neither a script nor an agent of another machine changes notes"),
+    ("less", &[AtlasAway, JobAway], "help wait confirm.cancel", "an agent asks these of its own machine, about whatever machine"),
+    ("less", &[Atlas, AtlasAway, JobAway, Job, Script], "doc.save", "§3.7: doc_save asked outside the agent's own project, and the older save_file didn't"),
     ("less", &[Here, Script], "agent.report", "§3.14 A: only the agent's own integration knows. v1's own tests used it"),
     ("less", &[Script], "comment.take", "the same"),
     ("less", &[Browser, Elsewhere], "agent.rule_set agent.rule_remove", "v1's handler refused them, too (apply_harness_overlay_set)"),
-    ("less", &[Atlas, AtlasAway, Browser, Elsewhere, Job, Script, Tab], "plugin.report_error", "§3.10 B: a plugin's own"),
+    ("less", &[Atlas, AtlasAway, JobAway, Browser, Elsewhere, Job, Script, Tab], "plugin.report_error", "§3.10 B: a plugin's own"),
     (
         "less",
-        &[Here, Browser, Elsewhere, Atlas, AtlasAway, Job, Tab, Script],
+        &[Here, Browser, Elsewhere, Atlas, AtlasAway, JobAway, Job, Tab, Script],
         "plugin.bar_set plugin.bar_remove plugin.style_set plugin.style_clear plugin.register_action plugin.prompt plugin.exec plugin.exec_status plugin.exec_cancel plugin.store",
         "§3.10 B, C: a plugin's own, by its token",
     ),
@@ -336,7 +361,7 @@ fn every_difference_from_v1_is_named() {
                     if now > Decision::Deny { "new" } else { continue }
                 } else if now > most {
                     "more"
-                } else if now > least && !matches!(who, Here | Browser | Elsewhere) {
+                } else if now > least {
                     // v1 had several commands for it, and not each was for this caller.
                     "part"
                 } else if now < most && settings == usual {

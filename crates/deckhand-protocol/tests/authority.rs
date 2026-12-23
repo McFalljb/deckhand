@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, Agents, Asker, Asks, Effect, Holds, Is, Plugins, Row, Target, Verdict, decide, guarded, may_answer, row, v1::Settings},
+    authority::{About, Agents, Asker, Asks, Effect, Holds, Is, Plugins, Row, Target, Verdict, decide, may_answer, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::CommandName::{self, *},
     error::ErrorCode,
@@ -48,7 +48,8 @@ fn all_facts(about: About) -> Vec<Is> {
         About::NewAgent => two(&|beside| Is::NewAgent { beside }),
         About::JobText => two(&|beyond_author| Is::JobText { beyond_author }),
         About::App => two(&|listed| Is::App { listed }),
-        About::Setting => two(&|guarded| Is::Setting { guarded }),
+        About::Setting => (0..4).map(|n| Is::Setting { guarded: n & 1 > 0, window: n & 2 > 0 }).collect(),
+        About::Extent => two(&|wide| Is::Extent { wide }),
     }
 }
 fn targets(command: CommandName, places: &[Reach]) -> Vec<Target> {
@@ -178,7 +179,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
     for (n, command) in kinds().into_iter().enumerate() {
         // The facts that no setting lifts have tests of their own.
         let fixed = |is: &Is| {
-            matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true })
+            matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. })
                 || matches!(is, Is::Agent { taken_over, muted, other_account, .. } if *taken_over || *muted || *other_account)
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
@@ -357,7 +358,7 @@ fn a_grant_answers_a_question_and_nothing_else() {
 
 #[test]
 fn only_the_user_changes_what_isnt_about_looks() {
-    let target = |guarded| Target::new(Reach::AllLocal, Is::Setting { guarded });
+    let target = |guarded| Target::new(Reach::AllLocal, Is::Setting { guarded, window: false });
     for level in Level::ALL {
         for command in [SettingSet, AgentConfigure] {
             assert_eq!(ask(&everything(AgentRole::Atlas, *level), command, target(false)), Verdict::Allow);
@@ -366,8 +367,13 @@ fn only_the_user_changes_what_isnt_about_looks() {
     }
     assert_eq!(code(&decide(Asker::Script(&policy().scripts), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
     assert_eq!(code(&decide(Asker::Plugin(PluginCapability::ALL), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
-    let looks: Vec<_> = SettingName::ALL.iter().filter(|name| !guarded(**name)).map(|name| name.as_str()).collect();
+    let looks: Vec<_> = SettingName::ALL.iter().filter(|name| Is::setting(**name) == Is::Setting { guarded: false, window: false }).map(|name| name.as_str()).collect();
     assert_eq!(looks, ["theme", "appearance", "text_size", "terminal_text_size", "reduce_motion", "dim_panes"]);
+    for (name, away) in [(SettingName::Notifications, Some(ErrorCode::UserOnly)), (SettingName::AtlasNotifications, Some(ErrorCode::UserOnly)), (SettingName::KeepSessions, None)] {
+        let target = Target::new(Reach::AllLocal, Is::setting(name));
+        assert_eq!([Asker::UserInBrowser, Asker::UserElsewhere].map(|asker| code(&decide(asker, SettingSet, &target))), [away, away]);
+        assert_eq!(decide(Asker::UserHere, SettingSet, &target), Verdict::Allow);
+    }
 }
 
 #[test]
@@ -378,6 +384,29 @@ fn a_question_is_answered_where_the_command_could_have_come_from() {
     assert!(may_answer(Asker::UserInBrowser, AppQuit, &service));
     assert!(!may_answer(Asker::Agent(&everything(AgentRole::Atlas, Level::Free)), AppQuit, &service), "an agent never confirms");
     assert!(!may_answer(Asker::Core, AppQuit, &service));
+}
+
+/// What v1 refused a browser by a command's arguments, or let it ask for and not agree to.
+#[test]
+fn a_browser_asks_and_the_window_says_yes() {
+    let here_only: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).yes_here).collect();
+    assert_eq!(here_only, [WorktreeRemove, DockCreate, DockAddResource, DockRemoveResource, DockRecipeSave, DockRecipeDelete]);
+    for command in here_only {
+        for target in targets(command, &[Reach::OwnSession]) {
+            assert_eq!(decide(Asker::UserInBrowser, command, &target), Verdict::Ask, "{command}");
+            assert!(!may_answer(Asker::UserInBrowser, command, &target) && may_answer(Asker::UserHere, command, &target), "{command}");
+        }
+    }
+    let extents: BTreeSet<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).about == About::Extent).collect();
+    assert_eq!(extents, BTreeSet::from([LedgerUndo, GrantCreate, GrantResume, PluginPauseAll]));
+    for command in extents {
+        let as_far = |wide| Target::new(Reach::OwnSession, Is::Extent { wide });
+        for asker in [Asker::UserInBrowser, Asker::UserElsewhere] {
+            assert_eq!(code(&decide(asker, command, &as_far(true))), Some(ErrorCode::UserOnly), "{command}: {asker:?}");
+        }
+        assert_eq!([true, false].map(|wide| decide(Asker::UserHere, command, &as_far(wide))), [Verdict::Allow, Verdict::Allow]);
+        assert_eq!(decide(Asker::UserInBrowser, command, &as_far(false)), Verdict::Allow);
+    }
 }
 
 /// What another machine is asked for: a browser isn't let through to what only windows may.

@@ -30,7 +30,7 @@ const WINDOWS: Users = Users { here: true, browser: false, elsewhere: true };
 const NOBODY: Users = Users { here: false, browser: false, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
-    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, plugins: Plugins::Never }
+    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, yes_here: false, scripts: false, plugins: Plugins::Never }
 }
 const fn trust_root(users: Users) -> Row {
     Row { trust_root: true, ..row(users, About::Deckhand, Agents::Never) }
@@ -76,6 +76,12 @@ impl Row {
     const fn writes_files(self) -> Self {
         Self { effect: Effect::Files, ..self }
     }
+    const fn about(self, about: About) -> Self {
+        Self { about, ..self }
+    }
+    const fn yes_here(self) -> Self {
+        Self { yes_here: true, ..self }
+    }
     const fn asks(self, asks: Asks) -> Self {
         Self { asks, ..self }
     }
@@ -104,7 +110,7 @@ pub const fn of(command: CommandName) -> Row {
         ProjectRescan => workspace(Workspace, Deckhand).plugin(RunProcess),
         WorkspaceOpen | WorkspaceForget | FolderSet => user(HERE),
         WorktreeList => own(Git, Itself).plugin(ReadState),
-        WorktreeRemove => deckhand(OWNER, Git, Thing).act(Delete).writes_files(),
+        WorktreeRemove => deckhand(OWNER, Git, Thing).act(Delete).writes_files().yes_here(),
         WorktreeSession => workspace(Workspace, NewAgent).plugin(RunProcess),
 
         SessionOpen => workspace(Workspace, NewAgent).plugin(RunProcess),
@@ -227,11 +233,11 @@ pub const fn of(command: CommandName) -> Row {
         ChangesStage | ChangesUnstage | ChangesStageHunk | ChangesDiscard | ChangesCommit => user(ALL),
         ChangesDiffFile => workspace(Git, Thing).plugin(Focus),
 
-        DockCreate | DockAddResource => deckhand(OWNER, Files, Thing).act(WriteFiles).writes_files(),
+        DockCreate | DockAddResource => deckhand(OWNER, Files, Thing).act(WriteFiles).writes_files().yes_here(),
         DockList => deckhand(OWNER, Files, Deckhand),
-        DockRemoveResource => deckhand(OWNER, Files, Thing).act(Delete).writes_files(),
-        DockRecipeSave => deckhand(OWNER, Files, Deckhand).act(WriteLibrary),
-        DockRecipeDelete => deckhand(OWNER, Files, Deckhand).act(Delete),
+        DockRemoveResource => deckhand(OWNER, Files, Thing).act(Delete).writes_files().yes_here(),
+        DockRecipeSave => deckhand(OWNER, Files, Deckhand).act(WriteLibrary).yes_here(),
+        DockRecipeDelete => deckhand(OWNER, Files, Deckhand).act(Delete).yes_here(),
 
         // Pages and apps
         BrowserOpen | BrowserNavigate | BrowserBack | BrowserForward | BrowserReload | BrowserStop | BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork
@@ -276,11 +282,12 @@ pub const fn of(command: CommandName) -> Row {
 
         LedgerList | LedgerCheck => workspace(Library, Itself),
         LedgerRecord => user(HERE),
-        LedgerUndo => deckhand(OWNER, Library, Deckhand).act(WriteLibrary),
+        LedgerUndo => deckhand(OWNER, Library, Extent).act(WriteLibrary),
         ProposalList | ProposalRejected => deckhand(OWNER, Library, Deckhand),
         ProposalApprove | ProposalDismiss => user(HERE),
         ProposalRestore => deckhand(HERE, Library, Deckhand).act(WriteLibrary),
-        GrantCreate | GrantList | GrantPause | GrantResume | GrantRevoke | GrantNarrow | GrantUndoGroup => user(OWNER),
+        GrantCreate | GrantResume => user(OWNER).about(Extent),
+        GrantList | GrantPause | GrantRevoke | GrantNarrow | GrantUndoGroup => user(OWNER),
 
         // Jobs, services and plugins
         JobList | JobRuns | JobReport => own(Jobs, Itself).plugin(ReadState),
@@ -305,7 +312,8 @@ pub const fn of(command: CommandName) -> Row {
         PluginReload | PluginSetEnabled | PluginAllowHideRows => user(HERE),
         PluginPropose => workspace(Library, Itself),
         PluginApprove => trust_root(WINDOWS),
-        PluginDisable | PluginRevert | PluginOpen | PluginPauseAll => user(ALL),
+        PluginDisable | PluginRevert | PluginOpen => user(ALL),
+        PluginPauseAll => user(ALL).about(Extent),
         PluginAction => workspace(Workspace, Itself).plugin(Display),
         PluginPromptReply => user(HERE),
         PluginRegisterAction | PluginPrompt | PluginBarSet | PluginBarRemove | PluginStyleSet | PluginStyleClear | PluginStore => plugins(Display),

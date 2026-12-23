@@ -33,7 +33,7 @@ choice! {
     pub enum Capability {
         /// Open, drive and read app tabs.
         AppTabs,
-        /// See the desk; open, move and close tabs and panes; shells and what is typed into them.
+        /// See sessions and tabs; open, move and close tabs and panes; shells and what is typed into them.
         Workspace,
         /// Open pages, read them and act on them.
         Browser,
@@ -134,7 +134,7 @@ sentences! {
         PairedMachines "Your other machines, too.",
     }
     Level {
-        Strict "Agents ask before every change, and can't write notes or skills.",
+        Strict "Agents ask before every change that matters, and can't write notes or skills.",
         Balanced "Agents do what can be undone, and ask about the rest.",
         Free "Agents rarely ask, and may delete for good.",
     }

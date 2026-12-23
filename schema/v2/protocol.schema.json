@@ -4537,7 +4537,7 @@
         },
         {
           "const": "workspace",
-          "description": "See the desk; open, move and close tabs and panes; shells and what is typed into them.",
+          "description": "See sessions and tabs; open, move and close tabs and panes; shells and what is typed into them.",
           "type": "string"
         },
         {

@@ -3727,6 +3727,16 @@ mod link_tests {
         assert!(asks(&mut desk) > before && desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
         desk.press("cmd-e");
         assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+
+        // the first key of two is taken as well, and then the second
+        let mut desk = Desk::with_keys(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "ctrl-alt-j", "show_files": "ctrl-alt-shift-j ctrl-e"}"#);
+        let before = asks(&mut desk);
+        desk.press("ctrl-alt-shift-j");
+        assert!(asks(&mut desk) == before && desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        desk.press("ctrl-e");
+        assert!(asks(&mut desk) > before);
+        desk.press("ctrl-alt-j");
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
     }
 
     #[test]

@@ -22,9 +22,10 @@ pub fn hear_keys_first(takes: impl Fn(&KeystrokeEvent, &mut Window, &mut App) ->
     cx.default_global::<First>().0.push(Rc::new(takes));
 }
 
-/// Whether the key does something where the keyboard is: a shortcut's, the list's or the editor's.
+/// Whether the key does something where the keyboard is: a shortcut's, also as the first of several, the list's or
+/// the editor's.
 pub fn is_used(event: &KeystrokeEvent, cx: &App) -> bool {
-    tree::key_at(event).is_some() || code::command_at(event, cx).is_some() || !cx.all_bindings_for_input(std::slice::from_ref(&event.keystroke)).is_empty()
+    tree::key_at(event).is_some() || code::command_at(event, cx).is_some() || cx.key_bindings().borrow().bindings().any(|own| own.match_keystrokes(std::slice::from_ref(&event.keystroke)).is_some())
 }
 
 pub(crate) fn init(cx: &mut App) {

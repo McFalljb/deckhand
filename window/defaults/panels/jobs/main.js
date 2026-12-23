@@ -48,7 +48,6 @@ export default class Jobs extends View {
     this.jobs = watch(shown((s) => s.jobs));
     this.workspaces = watch(shown((s) => s.workspaces));
     this.sessions = watch(shown((s) => s.sessions.open));
-    this.homeless = watch(shown((s) => s.settings.items?.find((one) => one.id === "main_folder")?.value === "")); // no main folder, where the notes of jobs are
 
     this.search = InputState.new("Search jobs, owners, folders");
     this.search.on("change", (_, cx) => cx.notify());
@@ -294,6 +293,7 @@ export default class Jobs extends View {
   }
 
   create(cx) {
+    if (this.jobs.value?.no_folder) return ask(cx, { type: "setup_sheet", open: true }); // it could not be kept
     this.leave(cx, () => this.begin());
   }
 
@@ -392,7 +392,7 @@ export default class Jobs extends View {
                     ? Button.new("jobs-resume").label("Resume all").icon("play").on_click((_, cx) => ask(cx, { type: "jobs_resume" }))
                     : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })),
                 )
-                .action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx)))
+                .when(!jobs.no_folder, (el) => el.action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx))))
           )
             .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click((_, cx) => this.leave(cx, () => this.close())))
             .child(this.form.editing ? this.editor(this.form.editing) : all.length === 0 ? this.first() : this.list()),
@@ -425,11 +425,11 @@ export default class Jobs extends View {
         div()
           .h(200)
           .child(
-            this.homeless.value
+            this.jobs.value?.no_folder
               ? EmptyState.new("Jobs need a main folder")
                   .icon("folder")
                   .description("Each job is a note in it. Set up Deckhand to choose the folder.")
-                  .action(Button.new("jobs-setup").label("Set up Deckhand…").variant("primary").on_click((_, cx) => ask(cx, { type: "setup_sheet", open: true })))
+                  .action(Button.new("jobs-setup").label("Set up Deckhand…").variant("primary").on_click((_, cx) => this.create(cx)))
               : EmptyState.new("No jobs yet")
                   .icon("calendar")
                   .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")

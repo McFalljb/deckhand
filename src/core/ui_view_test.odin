@@ -982,6 +982,15 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		if jerr != nil do continue
 		testing.expect(t, flag(jv, "paused"), "the kill switch")
 		for k in ([]string{"unread", "limit_reached", "other_machines", "limits"}) do testing.expectf(t, k in jv.(json.Object), "jobs has %s", k)
+		no_folder :: proc(s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane, main, own: string) -> bool {
+			s.settings.home_dir, s.settings.folders[.Jobs] = main, own
+			text, _ := ui_view_json(s, "jobs", scope, cp)
+			return strings.contains(text, `"no_folder":true`) && !strings.contains(text, "/x/")
+		}
+		main_was, own_was := s.settings.home_dir, s.settings.folders[.Jobs]
+		testing.expect(t, no_folder(&s, scope, &cp, "", ""), "jobs can be kept nowhere")
+		testing.expect(t, !no_folder(&s, scope, &cp, "/x/main", "") && !no_folder(&s, scope, &cp, "", "/x/jobs"), "in the main folder, or in one of their own")
+		s.settings.home_dir, s.settings.folders[.Jobs] = main_was, own_was
 		testing.expect(t, "workspaces" not_in jv.(json.Object), "job owners use the desk's single workspaces list")
 		job := arr(jv, "items")[0]
 		testing.expect(t, str(job, "id") == "nightly" && str(job, "schedule") == "daily 09:00" && flag(job, "enabled"), "the job's row as it was")

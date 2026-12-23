@@ -1638,16 +1638,18 @@ describe("Jobs", () => {
     expect(sameIdTwice()).toEqual([]);
   });
 
-  test("with no main folder there is no place for a job: the page goes to the setup", async () => {
-    const home = (value?: string) => ({ jobs: {}, settings: { items: [{ id: "main_folder", ...(value !== undefined && { value }) }] } });
-    for (const known of [home(), home("/Users/me/Deckhand")]) {
-      await jobs({}, known);
-      expect(texts()).toContain("No jobs yet");
-    }
-    await jobs({}, home(""));
+  test("with no folder for jobs there is no place for one: the page goes to the setup, and offers none", async () => {
+    // Jobs can have a folder of its own, and then needs no main one
+    await jobs({}, { jobs: {}, settings: { items: [{ id: "main_folder", value: "" }] } });
+    expect(texts()).toContain("No jobs yet");
+    const has = (id: string) => draw().some((one) => one.args[0] === id);
+    expect(has("jobs-new")).toBe(true);
+    await jobs({}, { jobs: { no_folder: true } });
     expect(texts()).not.toContain("No jobs yet");
+    expect(has("jobs-new")).toBe(false);
     await press("jobs-setup");
-    expect(take()).toEqual([{ type: "setup_sheet", open: true }]);
+    panel.create(cx); // from the palette
+    expect([take(), panel.form.overlay.is_open()]).toEqual([[{ type: "setup_sheet", open: true }, { type: "setup_sheet", open: true }], false]);
   });
 });
 

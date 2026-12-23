@@ -1,0 +1,14 @@
+0..1 Punctuation [
+1..2 Type t
+2..3 Punctuation ]
+4..5 Type a
+6..7 Operator =
+8..9 Punctuation {
+10..11 Type b
+12..13 Operator =
+14..15 Number 1
+15..16 Punctuation ,
+17..22 String "c d"
+23..24 Operator =
+outline
+1-1 0 key t

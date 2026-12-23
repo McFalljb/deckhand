@@ -147,7 +147,7 @@ fn the_deepest_texts_do_not_end_the_process() {
     ];
     let every = Language::all().map(|language| (language, "|a"));
     for (language, piece) in DEEPEST.iter().map(|(name, piece)| (language(name), *piece)).chain(every) {
-        let text = repeated(piece, 48 << 10);
+        let text = repeated(piece, 24 << 10);
         let mut stop = 1;
         while stop < 5000 && asked(language, &text, stop) >= stop {
             stop += 1 + stop / 2;

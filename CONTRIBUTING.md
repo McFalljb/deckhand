@@ -11,7 +11,7 @@ To run what you build you need pi, Claude Code or Codex ([Requirements](docs/DEV
 ```sh
 git clone --recursive https://github.com/McFalljb/deckhand.git
 cd deckhand
-./build.sh run                # build (the first one downloads CEF, ~135 MB), then run
+./build.sh run                # build (the first one downloads CEF, ~106 MB), then run
 ./build.sh test               # every unit layer
 ./build.sh scenes --changed   # the test-mode scenes for what you changed
 ./build.sh scenes NAME        # one scene again, after a fix

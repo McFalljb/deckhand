@@ -84,6 +84,8 @@ class CheckCefPin(unittest.TestCase):
             self.assertEqual(self.reasons(old, builds, green), [])
             self.assertEqual(self.reasons(old, builds, red), ["behind"])
         self.assertEqual(self.reasons("156.0.30", recorded("156.0.30", "156.0.35"), "2026-12-23 10:00")[-1], "behind")
+        # the days count from the first newer build: the next release doesn't start them again
+        self.assertEqual(self.reasons("156.0.28", recorded("156.0.28", "156.0.30", "158.0.7"), "2026-12-05 10:00"), ["behind"])
 
     def test_what_is_not_a_newer_build(self):
         # a beta
@@ -100,6 +102,8 @@ class CheckCefPin(unittest.TestCase):
         # a new version over the old archive: the build would still fetch the old one
         edited = pin("156.0.15").replace("CEF_VERSION=" + full("156.0.15"), "CEF_VERSION=" + full("156.0.35"))
         self.assertTrue(cef.problems(edited, index(RECORDED), at("2026-12-23 10:00")))
+        # the new pin below the old one: the build would still fetch the old one
+        self.assertTrue(cef.problems(pin("156.0.15") + pin("156.0.35"), index(RECORDED), at("2026-12-23 10:00")))
         # a date still to come would never get old
         self.assertTrue(cef.problems(pin("156.0.35"), index(RECORDED), at("2026-12-01 00:00")))
 

@@ -34,7 +34,10 @@ def stable_builds(index):
 
 
 def problems(pin_text, index, now):
-    pin = dict(line.split("=", 1) for line in pin_text.splitlines() if "=" in line and not line.startswith("#"))
+    lines = [line.split("=", 1) for line in pin_text.splitlines() if "=" in line and not line.startswith("#")]
+    pin = dict(lines)
+    if len(pin) != len(lines):  # fetch-cef.sh takes the first of two, dict() the last
+        return ["vendor/cef/VERSION names a key twice"]
     version, archive = pin["CEF_VERSION"], pin[f"CEF_FILE_{ARCH}"]
     builds = stable_builds(index)
     pinned = [build for build in builds if build[0] == version and build[2] == archive]

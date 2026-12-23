@@ -399,6 +399,7 @@ export default class Settings extends View {
       this.sync(s, true);
       this.offerScopes(s);
       this.shell.open();
+      if (!["project", "project_tools", "library", "tools"].includes(this.page)) this.search.focus(); // (these have a list of their own: list())
     } else if (was !== this.where) {
       this.sync(s);
     }

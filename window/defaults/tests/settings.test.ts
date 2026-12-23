@@ -49,7 +49,8 @@ function state(kind: string, args: any[]) {
   const initial = { InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
   const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
   const self: any = {
-    kind, args,
+    kind, args, focused: 0,
+    focus: () => void self.focused++,
     options: kind === "SelectState" ? (args[0] ?? []).map((value: string, i: number) => ({ value, label: args[1]?.[i] ?? value })) : ([] as any[]),
     current: initial,
     fire: (event: string) => (heard[event] ?? []).forEach((handler) => handler({}, cx)),
@@ -518,6 +519,20 @@ describe("open and closed", () => {
     expect(now.ui.settings_open).toBe(false);
     expect(changes()).toEqual([]);
     closed();
+  });
+
+  test("what is typed as it opens is a search, where there is one", async () => {
+    const had = () => view.search.focused;
+    for (const [page, more] of [["appearance", 1], ["web", 1], ["library", 0], ["project", 0], ["tools", 0]] as const) {
+      const before = had();
+      setUi({ settings_open: true, settings_page: page });
+      await settle();
+      expect([page, view.page, had() - before]).toEqual([page, page, more]);
+      setUi({ ide_open: true });
+      await settle();
+      expect([page, had() - before]).toEqual([page, more]); // once: the keyboard is the user's then
+      await escape();
+    }
   });
 
   test("the core's focus opens it at the setting it points at, and closing it gives the focus back", async () => {

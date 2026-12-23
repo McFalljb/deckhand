@@ -806,6 +806,7 @@ impl DeckhandApp {
             "edit_ui" => return Some(Does::Gallery),
             // (its key pressed again puts it away)
             "palette" if self.shell.read(cx).palette_open() => return Some(Does::Dismiss),
+            "settings" if self.shell.read(cx).settings_open() => return Some(Does::Dismiss),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
@@ -4761,6 +4762,27 @@ mod link_tests {
                     assert_eq!(desk.press("cmd-k"), asked);
                 }
             }
+        }
+    }
+
+    /// So does the key of Settings: `again: back to the session` in the guide.
+    #[test]
+    fn the_key_of_settings_opens_and_closes_it() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
+        let press = |desk: &mut Desk| {
+            let mut asked = desk.press("cmd-,");
+            asked.dedup(); // (the panel says so as well)
+            asked
+        };
+        assert_eq!(press(&mut desk), [focus("settings")]);
+        for (widget, open, asked) in [("settings", true, focus("")), ("", false, focus("settings"))] {
+            desk.rev += 1;
+            let views = json!({"navigation": {"left_tab": "sessions", "focus_widget": widget}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": views}).to_string()]);
+            desk.settle();
+            assert_eq!(desk.ui("settings_open") == true, open);
+            assert_eq!(press(&mut desk), [asked]);
         }
     }
 

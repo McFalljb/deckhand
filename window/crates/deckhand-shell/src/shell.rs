@@ -832,6 +832,11 @@ impl Shell {
         self.is_on("ui.palette_open")
     }
 
+    /// Whether Settings is open by its key, its menu item or its row.
+    pub fn settings_open(&self) -> bool {
+        self.is_on("ui.settings_open")
+    }
+
     /// Whether the layout has `slot` over the whole window now, with a panel in it.
     pub fn slot_covers(&self, slot: &str) -> bool {
         self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))

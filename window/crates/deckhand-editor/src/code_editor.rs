@@ -23,7 +23,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::diff_view::DiffView;
-use crate::doc_store::{Document, Recover};
+use crate::doc_store::{Comparison, Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
 use crate::find::{self, FindBar, FindEvent};
 use crate::git_marks::{GitBase, GitMark};
@@ -86,7 +86,7 @@ pub struct CodeEditorView {
     goto_bar: Option<(Entity<InputState>, Subscription)>,
     finding: Option<Finding>,
     /// The recoverable text beside the file, in the text's place.
-    comparison: Option<(Rc<str>, Entity<DiffView>)>,
+    comparison: Option<(Comparison, Entity<DiffView>)>,
     /// Discard was pressed once.
     discards: bool,
     /// A save was asked for while an input method composed: it goes when that is over.
@@ -725,23 +725,23 @@ impl CodeEditorView {
 
     fn follow_recoverable(&mut self, cx: &mut Context<Self>) {
         let doc = self.doc.read(cx);
-        let (row, patch) = (doc.recoverable().is_some(), doc.comparison().cloned());
+        let (row, comparison) = (doc.recoverable().is_some(), doc.comparison().cloned());
         self.discards &= row;
-        if self.comparison.as_ref().map(|(patch, _)| patch) == patch.as_ref() {
+        if self.comparison.as_ref().map(|(of, _)| of) == comparison.as_ref() {
             return;
         }
         let path = doc.sync().path().to_owned();
-        self.comparison = patch.map(|patch| {
+        self.comparison = comparison.map(|comparison| {
             let diff = cx.new(|cx| {
                 let mut diff = DiffView::new("", cx);
-                if patch.is_empty() {
-                    diff.set_message(&path, "The kept text is the same as the file.", cx);
-                } else {
-                    diff.set_patch_for_path(&path, &patch, cx);
+                match (&*comparison.patch, comparison.whole) {
+                    ("", true) => diff.set_message(&path, "The kept text is the same as the file.", cx),
+                    ("", false) => diff.set_message(&path, "No difference in the first 4 MB. What comes after them was not compared: Restore shows all of the kept text.", cx),
+                    (patch, _) => diff.set_patch_for_path(&path, patch, cx),
                 }
                 diff
             });
-            (patch, diff)
+            (comparison, diff)
         });
     }
 
@@ -750,7 +750,10 @@ impl CodeEditorView {
         let doc = self.doc.read(cx);
         let row = doc.recoverable()?;
         let (dirty, compares) = (doc.sync().dirty(), self.comparison.is_some());
-        let text = format!("Deckhand kept unsaved text of this file, {}.{}", ago(row.created), if row.diverged { " The file has changed since." } else { "" });
+        let text = match &self.comparison {
+            Some((comparison, _)) if !comparison.whole => "Only the first 4 MB are compared: there may be more changes after them.".to_owned(),
+            _ => format!("Deckhand kept unsaved text of this file, {}.{}", ago(row.created), if row.diverged { " The file has changed since." } else { "" }),
+        };
         let button = |id: &'static str, label: &'static str| KitButton::new(id).ghost().size(ControlSize::Sm).label(label);
         let asks = |what: Recover| {
             let doc = self.doc.clone();

@@ -20,7 +20,7 @@ use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOp
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
-use deckhand_editor::doc_store::{DocStore, Document, Recover, Recoverable, StoreEvent};
+use deckhand_editor::doc_store::{Comparison, DocStore, Document, Recover, Recoverable, StoreEvent, is_whole};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::GitBase;
 use deckhand_editor::image_view::ImageView;
@@ -1852,17 +1852,19 @@ impl Surfaces {
     }
 
     fn compare_recovered(&mut self, doc: WeakEntity<Document>, result: &CommandResult, cx: &mut Context<Self>) {
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
+        #[derive(Deserialize)]
         struct Texts {
             text: String,
             disk: String,
         }
-        let Texts { text, disk } = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()).unwrap_or_default();
-        let patch = cx.background_spawn(async move { TextDiff::from_lines(&disk, &text).unified_diff().to_string() });
+        let Some(Texts { text, disk }) = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()) else {
+            return cx.emit(SurfacesEvent::Toast("The kept text could not be compared with the file".into()));
+        };
+        let whole = is_whole(&text) && is_whole(&disk);
+        let patch = cx.background_spawn(async move { TextDiff::configure().timeout(DIFF_TIME).diff_lines(&disk, &text).unified_diff().to_string() });
         cx.spawn(async move |_, cx| {
-            let patch = patch.await;
-            let _ = doc.update(cx, |d, cx| d.set_comparison(Some(patch), cx));
+            let patch = patch.await.into();
+            let _ = doc.update(cx, |d, cx| d.set_comparison(Some(Comparison { patch, whole }), cx));
         })
         .detach();
     }
@@ -2348,13 +2350,27 @@ impl Surfaces {
         let this = cx.weak_entity();
         cx.defer(move |cx| drop(this.update(cx, |this, _| this.comparing.remove(&tab_id))));
         let (view, path, text) = (view.downgrade(), path.clone(), doc.read(cx).sync().text().clone());
-        let patch = cx.background_spawn(async move { changes_between(&base, &text.to_string()) });
+        let whole = is_whole(&base);
+        let patch = cx.background_spawn(async move {
+            let mut text = text.to_string();
+            if !whole {
+                // (what is behind it here would look new)
+                text.truncate(text.floor_char_boundary(base.len()));
+            }
+            changes_between(&base, &text)
+        });
         cx.spawn(async move |_, cx| {
             let patch = patch.await;
-            let _ = view.update(cx, |v, cx| v.set_patch_for_path(&path, &patch, cx));
+            let _ = view.update(cx, |v, cx| match (&*patch, whole) {
+                ("", false) => v.set_message(&path, "No difference in the first 4 MB. What comes after them was not compared.", cx),
+                (patch, _) => v.set_patch_for_path(&path, patch, cx),
+            });
         })
         .detach();
-        self.diff_notes.remove(&tab_id);
+        match whole {
+            true => self.diff_notes.remove(&tab_id),
+            false => self.diff_notes.insert(tab_id, "Only the first 4 MB are compared: there may be more changes after them".into()),
+        };
         cx.notify();
     }
 
@@ -2931,6 +2947,7 @@ pub mod tests {
     use deckhand_editor::ops::Op;
     use deckhand_wire::Kind;
     use deckhand_wire::doc::DocOp;
+    use deckhand_editor::doc_store::COMPARE_MAX;
     use deckhand_wire::transport::Options;
     use gpui_kit::{AnyWindowHandle, Bounds, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
 
@@ -3492,7 +3509,7 @@ pub mod tests {
         desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [], "docs_recoverable": kept}}}));
         assert_eq!(desk.with(|s, _, cx| s.recoverable(cx)), [("/p/a.rs".to_string(), false), ("/p/gone.rs".to_string(), true)]);
         let doc = desk.doc("/p/a.rs");
-        let shown = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().map(|patch| patch.to_string()));
+        let shown = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().map(|c| c.patch.to_string()));
         let ask = |desk: &mut Desk, what: Recover, action: &str, answer: Value| {
             desk.cx.update(|cx| doc.update(cx, |_, cx| cx.emit(what)));
             desk.cx.run_until_parked();
@@ -3508,6 +3525,13 @@ pub mod tests {
         ask(&mut desk, Recover::Restore, "restore", json!({"ok": true}));
         desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"docs": {"docs": [], "docs_recoverable": []}}}));
         assert_eq!(shown(&mut desk), None);
+        // the core gives the start of a long text: that is not said to be all of it
+        let whole = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().unwrap().whole);
+        assert!(whole(&mut desk));
+        for cut in ["a".repeat(COMPARE_MAX), format!("{}\u{fffd}", "a".repeat(COMPARE_MAX - 5))] {
+            ask(&mut desk, Recover::Compare, "compare", json!({"ok": true, "data": {"text": cut, "disk": cut}}));
+            assert_eq!((shown(&mut desk).as_deref(), whole(&mut desk)), (Some(""), false));
+        }
     }
 
     // The core waits 10 s for a call's answer: every one gets one, and exactly one.
@@ -4144,6 +4168,13 @@ pub mod tests {
         // the bar's button, in the file's own tab
         let doc = desk.with(|s, _, cx| s.docs.read(cx).get("/p/a.rs", cx).unwrap());
         desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.compare("disk"))));
+        // a file so long that the core gives its start alone
+        desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 8, "caller": {"kind": "ui"}, "command": {"diff_file": {"tab_id": 6, "against": "disk"}}}));
+        let asked = desk.commands().remove(0);
+        desk.answer(&asked, json!({"ok": true, "data": {"against": "disk", "text": "x".repeat(COMPARE_MAX)}}));
+        desk.cx.run_until_parked();
+        assert!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).unwrap().contains("first 4 MB"));
+
         let asked = desk.commands().remove(0);
         desk.answer(&asked, json!({"ok": true, "data": {"against": "disk", "text": "1\ntwo\n"}}));
         let sent = desk.commands();

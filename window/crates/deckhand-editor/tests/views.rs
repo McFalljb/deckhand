@@ -10,7 +10,7 @@ use common::desk::Desk;
 use common::{Core, Rng};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
-use deckhand_editor::doc_store::{Recover, Recoverable, StoreEvent};
+use deckhand_editor::doc_store::{Comparison, Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::DocCommand;
 use deckhand_editor::git_marks::{GitBase, GitMarkKind};
 use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
@@ -385,7 +385,7 @@ fn text_the_core_kept_waits_for_the_users_choice() {
     assert_eq!(asked.borrow().last(), Some(&Recover::Discard));
     // what it changes, in the text's place, until the user has seen it
     let doc = desk.cx.update(|cx| view.read(cx).document().clone());
-    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some("@@ -1 +1,2 @@\n one\n+two\n".into()), cx)));
+    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some(Comparison { patch: "@@ -1 +1,2 @@\n one\n+two\n".into(), whole: true }), cx)));
     desk.cx.run_until_parked();
     assert!(!has(&mut desk, "recover-compare"));
     desk.on(window, |w, cx| w.click("recover-back", cx));

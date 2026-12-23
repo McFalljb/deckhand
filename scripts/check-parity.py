@@ -852,7 +852,7 @@ def planted():
         ("a whole chapter of the plan", set_(status="changed by plan", plan="§3"), {}, [("plan.place", "§3 is a whole chapter")]),
         ("a whole chapter by its name", set_(status="changed by plan", plan="3. v2 Architecture"), {}, [("plan.place", "is no heading of the plan")]),
         ("a part of a section that isn't there", set_(status="changed by plan", plan="§3.10 Z"), {}, [("plan.place", "§3.10 Z is no part of that section")]),
-        ("a plan decision still open", set_(status="changed by plan", plan="D16"), {}, [("plan.place", "D16 is a decision still open")]),
+        ("a plan decision still open", both(set_(status="changed by plan", plan="D98"), edit(PLAN, lambda s: s.replace("### Open\n", "### Open\n| D98 | Nobody knows yet |\n"))), {}, [("plan.place", "D98 is a decision still open")]),
         ("a plan decision that isn't there", set_(status="changed by plan", plan="D99"), {}, [("plan.place", "D99 is no decision of the plan")]),
         ("a planned change with no place", set_(status="changed by plan"), {}, [("plan.place", "(nothing) is no heading of the plan")]),
         ("a plan that ends with its decisions", both(set_(status="changed by plan", plan="D8"), edit(PLAN, lambda s: s[:s.index("### Open\n")])), {}, []),
@@ -1029,6 +1029,22 @@ IN_THE_SOURCE = [
     ("a new window action", "window/crates/deckhand-kit/src/actions.rs", '    a("', '    a("brand_new", "Search or run a command", C::View, "cmd-k", "set_focus", "The window"),\n    a("', ("source.new", "window_action:brand_new\n")),
     ("a new bullet in the guide", "docs/GUIDE.md", None, "\n- **Brand new**: something the guide promises.\n", ("source.new", "something-the-guide-promises\n")),
     ("a new setting", "src/core/settings_registry.odin", '\t{id = "', '\t{id = "brand_new", section = .Appearance, label = "Brand new", kind = .Switch, command = "set_theme"},\n\t{id = "', ("source.new", "setting:brand_new\n")),
+    # the window: Rust, and panels in JavaScript
+    ("a new page of the settings", "window/defaults/panels/settings/model.js", "export const PAGES = [", 'export const PAGES = [\n  ["brand_new", "Brand new", "bell", "words to find it", "Workspace"],', ("source.new", "settings_page:brand_new\n")),
+    ("a new button in a panel", "window/defaults/panels/jobs/main.js", None, '\nexport const later = () => Button.new("brand-new").label("Brand new").on_click(() => {});\n', ("source.new", "control:window/defaults/panels/jobs/main.js:brand-new\n")),
+    ("a new item in a panel's menu", "window/defaults/panels/sidebar/menus.js", None, '\nexport const later = [["brand-new", "Brand new…", () => {}]];\n', ("source.new", "control:window/defaults/panels/sidebar/menus.js:brand-new\n")),
+    ("a button that does something else", "window/defaults/panels/jobs/main.js", '{ type: "jobs_resume" }', '{ type: "jobs_pause" }', ("source.changed", "control:window/defaults/panels/jobs/main.js:jobs-resume\n")),
+    ("a new state in a panel", "window/defaults/panels/jobs/words.js", 'timeout: ["danger", "Timed out"],', 'timeout: ["danger", "Timed out"],\n  brand: ["danger", "Brand new"],', ("source.new", "pill:window/defaults/panels/jobs/words.js:brand-new\n")),
+    ("a new key in a panel", "window/defaults/panels/ide/explorer.js", 'else if (key === "f2") this.rename();', 'else if (key === "f2") this.rename();\n    else if (key === "f12") this.brandNew();', ("source.new", "window_key:window/defaults/panels/ide/explorer.js:Explorer:f12\n")),
+    ("a new key in the window's Rust", "window/crates/deckhand-kit/src/overlay.rs", None, '\nfn brand_new(cx: &mut App) {\n    cx.bind_keys([KeyBinding::new("f12", DismissOverlay, None)]);\n}\n', ("source.new", "window_key:window/crates/deckhand-kit/src/overlay.rs:brand_new\n")),
+    ("a changed colour of a theme", "window/defaults/themes/warm.json", '"label": "Warm"', '"label": "Warmer"', ("source.changed", "look:themes/warm\n")),
+    ("a new piece of the kit", "window/defaults/types/deckhand-ui.d.ts", "  export const Kbd: {", '  export interface BrandNewElement {\n    label(text: string): this;\n  }\n  export const BrandNew: { new(id: string): BrandNewElement; new: (id: string) => BrandNewElement };\n  export const Kbd: {', ("source.new", "component:BrandNew\n")),
+    ("a new call for a panel", "window/crates/deckhand-shell/src/js/deckhand.d.ts", "  export function toast(", "  export function brandNew(): void;\n\n  export function toast(", ("source.new", "mod_api:panel:-:brandNew\n")),
+    ("a new word for the scenes", "window/src/autotest.rs", '        "await_bg" =>', '        "brand_new" => None,\n        "await_bg" =>', ("source.new", "scene_step:brand_new\n")),
+    ("a new function in C", "src/native/frames_macos.m", None, "\nint dh_brand_new(int a) {\n\treturn a + 1;\n}\n", ("source.new", "native:src/native/frames_macos.m:dh_brand_new\n")),
+    ("a new word that Rust understands", "window/src/os.rs", None, '\nfn brand_new(word: &str) -> u8 {\n    match word {\n        "one" => 1,\n        _ => 0,\n    }\n}\n', ("source.new", "word:window/src/os.rs:brand_new\n")),
+    ("a new file beside another", "window/crates/deckhand-shell/src/files.rs", None, '\nfn brand_new(name: &str) -> String {\n    format!("{name}.brandnew")\n}\n', ("source.new", "store:<name>.brandnew\n")),
+    ("a new test in C", "tests/brand_new_test.c", "", '// The brand new thing holds.\nint main(void) { return 0; }\n', ("source.new", "test_shell:tests/brand_new_test.c\n")),
     # what no name, number or text tells: only the procedure's own item
     ("a turned condition", "src/core/jobs_cron.odin", "return dom || dow", "return dom && dow", ("source.changed", "logic:src/core/jobs_cron.odin:cron_day\n")),
     ("a deleted guard", "src/holder/supervisor.odin", "if d >= SUP_BACKOFF_MAX do return SUP_BACKOFF_MAX", "", ("source.gone", "logic:src/holder/supervisor.odin:sup_backoff")),
@@ -1048,14 +1064,14 @@ def self_test_source(source, tmp, result):
         return report.faults
     result("v1's source as it is", said_of(copy), [])
     for _, file, before, new, _ in IN_THE_SOURCE:
-        text = (copy / file).read_text()
+        text = (copy / file).read_text() if (copy / file).exists() else ""
         at = text.index(before) if before else len(text)
         (copy / file).write_text(text[:at] + new + text[at + len(before or ""):])
     problems = said_of(copy)
     for what, *_, wanted in IN_THE_SOURCE:
         result(what, [x for x in problems if wanted and wanted[1] in x[1]][:1], [wanted] if wanted else [])
     touched = {file for _, file, *_ in IN_THE_SOURCE}
-    result("nothing moved in a file nobody touched", [x for x in problems if not any(f in x[1] for f in touched | {"brand", "GUIDE", "action_items"})], [])
+    result("nothing moved in a file nobody touched", [x for x in problems if not any(f in x[1] for f in touched | {"brand", "GUIDE", "action_items", "themes/warm"})], [])
     for path in (copy / "src/core").glob("*_test.odin"):
         path.unlink()
     result("an extractor that finds far too few", said_of(copy), [("source.too-few", "the extractor finds too few: ")])

@@ -1,4 +1,4 @@
-# Pointer capture across panes (ui_panes.odin; docs/plans/split-panes.md §3.4 H2, H3): a press
+# Pointer capture across panes (window/crates/deckhand-terminal, deckhand-editor): a press
 # belongs to the pane it started in. A selection pressed in pane A's terminal and dragged over pane
 # B, released there, selects in A; B gets no selection and no click; A has the keyboard (the press
 # focused it at once and its own drag survived that). The same with an editor in A. Run with
@@ -30,16 +30,19 @@ command {"type":"open_file","path":"$homedir/proj/other.txt"}
 eventually
 assert_state open_sessions.0.ide.active_tab $strip3
 # ⌘D belongs to the editor’s multi-cursor binding here.
-rclicknode tabs/tab:$strip3
-clicknode tab_menu/split_right
+rclicknode strip-tab-$strip3
+eventually
+assert_drawn Split right
+type split right
+key enter
 waitstate 5000 open_sessions.0.ide.panes.# 2
 assert_state open_sessions.0.ide.panes.0.active_tab $strip2
 assert_state open_sessions.0.ide.panes.1.active_tab $strip3
-clicknode tabs/tab:$strip3
+clicknode strip-tab-$strip3
 wait 300
 assert_state open_sessions.0.ide.active_tab $strip3
-# Drag from line 5 in A to line 10's height in B (19pt per line).
-drag 600 313 945 408 held
+# Drag from line 5 in A to line 10's height in B (21pt per line).
+drag 673 250 1008 355 held
 eventually
 assert_state open_sessions.0.ide.active_tab $strip2
 command {"type":"editor_state","tab_id":$strip2}

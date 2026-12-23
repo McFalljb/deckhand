@@ -4885,7 +4885,7 @@ mod link_tests {
             assert!(turn < deadline, "the script hangs");
             draw(&mut cx, handle);
             match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
-                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
+                crate::autotest::Next::Frame | crate::autotest::Next::Turn | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
                 over => {
                     assert!(turn.elapsed() < Duration::from_secs(2), "the quit waited {:?} for a core that was gone", turn.elapsed());
                     break over;

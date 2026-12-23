@@ -3758,7 +3758,7 @@ pub mod tests {
             })
             .detach()
         });
-        let mut hear = |desk: &mut Desk, version: u64, harness: Value| {
+        let hear = |desk: &mut Desk, version: u64, harness: Value| {
             desk.hear(json!({"type": "state.delta", "version": version, "sections": {"live": {"live": {"harness": harness, "machine": "here"}}}}));
             told.take()
         };

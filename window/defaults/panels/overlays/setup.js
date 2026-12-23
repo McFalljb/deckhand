@@ -22,7 +22,7 @@ const install = (asked) => void command(/** @type {any} */ ({ type: "harness_ins
 
 /** The terminal of the install, or of the last one until it is closed. */
 function running({ term_id, status, code }) {
-  const said = { running: "It runs. Answer it here, or press Control-C to stop it.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
+  const said = { running: "Running. Answer it here, or press Control-C to stop it.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
   return Stack.new()
     .spacing("xs")
     .child(div().h(TERMINAL).w_full().child(Surface.new(`install-${term_id}`, { kind: "terminal", tab: term_id })))

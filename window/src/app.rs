@@ -1980,6 +1980,8 @@ fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
         "set_focus" => match command["widget"].as_str()? {
             "settings" => Some(("settings_open", "settings_pending")),
             "notifications" => Some(("notifications_open", "notifications_pending")),
+            "picker:projects" => Some(("projects_open", "projects_pending")),
+            "picker:chats" => Some(("chats_open", "chats_pending")),
             "usage" => Some(("usage_open", "usage_pending")),
             "fleet" => Some(("fleet_open", "fleet_pending")),
             "dry_dock" => Some(("dry_dock_open", "dry_dock_pending")),

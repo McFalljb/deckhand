@@ -5844,6 +5844,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Dim inactive panes |  | on or off |
 | Rescan sessions |  | look for projects and sessions again (pi's session store, Claude Code's transcripts, Codex's rollouts) |
 | Refresh usage |  | refresh plan limits and local totals even with the dashboard closed; yours only ([Usage](#usage)) |
+| Projects |  | every folder your agents worked in, the last used first ([Projects, sessions and chats](#projects-sessions-and-chats)) |
+| Chats |  | your chats, open and saved ([Projects, sessions and chats](#projects-sessions-and-chats)) |
 | Usage |  | open the Usage dashboard (plan limits, per-model windows, and Today / 7d / 30d token and cost totals across all pi and Antigravity providers) ([Usage](#usage)) |
 | Show Claude usage (wraps your status line) |  | on or off: new Claude tabs report their plan numbers to the dashboard through Deckhand's status line, which runs yours ([Usage](#usage)) |
 | Check Claude usage in the background (starts claude briefly) |  | on or off: a headless `claude` checks accounts without recent tab reports every 5 minutes while the dashboard is visible ([Usage](#usage)) |

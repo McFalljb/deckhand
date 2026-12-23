@@ -529,10 +529,10 @@ describe("the rail, while the column is shut", () => {
 
   test("goes to each of them", () => {
     for (const label of tips()) click(label);
-    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "ask_agent", "notifications", "settings"], true]);
+    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "ask_agent", "show_projects", "notifications", "settings"], true]);
     expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
     // over the window: the column stays shut
-    expect([store.getState().ui, sent]).toEqual([{ projects_open: true, fleet_open: true }, []]);
+    expect([store.getState().ui, sent]).toEqual([{ fleet_open: true }, []]);
   });
 });
 
@@ -1347,7 +1347,8 @@ describe("the pages at the bottom", () => {
     const before = rows();
     click("Projects, 3");
     click("Chats, 1");
-    expect([store.getState().ui, sent, rows()]).toEqual([{ projects_open: true, chats_open: true }, [], before]);
+    // by the window's actions, which tell the core as well: it sends its order of the projects then
+    expect([ran, sent, rows()]).toEqual([["show_projects", "show_chats"], [], before]);
   });
 });
 

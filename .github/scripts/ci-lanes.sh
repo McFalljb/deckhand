@@ -3,10 +3,13 @@
 # formal, rust, rules), written to $GITHUB_OUTPUT. Pushes and manual runs get every lane (pi=false: the pi job
 # runs on native). Run by the `paths` job and, so that they need not wait for it, by the long macOS
 # and Linux jobs themselves as their first step after the checkout (fetch-depth 2 on a pull request).
-# Env: GITHUB_EVENT_NAME, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
+# RUST_ONLY=true (a manual run with rust_only): only rust, rules and formal.
+# Env: GITHUB_EVENT_NAME, RUST_ONLY, BASE (the pull request's base sha), RUNNER_TEMP, GITHUB_OUTPUT.
 set -euo pipefail
 native=true window=true web=true pi=false cef=true formal=true rust=true rules=true
-if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+if [[ "${RUST_ONLY:-}" == true ]]; then
+  native=false window=false web=false cef=false
+elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
   native=false window=false web=false pi=false cef=false formal=false rust=false rules=false
   # GitHub's pull_request checkout is a synthetic merge commit (HEAD^1 = base, HEAD^2 = PR head),
   # so HEAD^1 is always present at fetch-depth: 2 even when main advances past event.base.sha.
@@ -27,7 +30,7 @@ if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       esac
       # the window's own sources, and what its build and tests read outside window/
       case "$path" in
-        window/*|schema/*|src/native/*|src/js_sandbox/*|src/core/ui_view*|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/scripts/*.txt|.github/*) window=true ;;
+        window/*|schema/*|src/native/*|src/js_sandbox/*|src/core/ui_view*|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/scripts/*.txt|tests/window.py|.github/*) window=true ;;
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in

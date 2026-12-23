@@ -79,7 +79,8 @@ struct Desk {
     shell: Entity<Shell>,
     tabs: Entity<AppTabs>,
     events: Rc<RefCell<Vec<AppTabEvent>>>,
-    clock: Instant,
+    /// Up to when the window's clock has followed the machine's; None: it stands, but for [`Desk::skip`]
+    clock: Option<Instant>,
     // the core
     socket: PathBuf,
     from_apps: mpsc::Receiver<FromApp>,
@@ -151,7 +152,7 @@ impl Desk {
             shell,
             tabs,
             events,
-            clock: Instant::now(),
+            clock: Some(Instant::now()),
             socket,
             from_apps,
             sent,
@@ -203,8 +204,10 @@ impl Desk {
 
     /// Everything the window and the apps said, answered.
     fn pump(&mut self) {
-        let now = Instant::now();
-        self.cx.advance_clock(now - std::mem::replace(&mut self.clock, now));
+        if let Some(clock) = &mut self.clock {
+            let now = Instant::now();
+            self.cx.advance_clock(now - std::mem::replace(clock, now));
+        }
         self.cx.run_until_parked();
         while let Ok(from_app) = self.from_apps.try_recv() {
             match from_app {
@@ -303,6 +306,12 @@ impl Desk {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// So much time goes by for the window at once.
+    fn skip(&mut self, ms: u64) {
+        self.cx.advance_clock(Duration::from_millis(ms));
+        self.pump();
     }
 
     // ---- the window ----
@@ -422,6 +431,11 @@ impl Desk {
 
     /// Closes the tab: nothing of it is left, no process, surface or send right.
     fn close(mut self) {
+        self.close_tab();
+        self.gone();
+    }
+
+    fn close_tab(&mut self) {
         self.shell.clone().update(&mut self.cx, |shell, cx| {
             shell.shown = None;
             cx.notify();
@@ -429,7 +443,6 @@ impl Desk {
         self.tabs.clone().update(&mut self.cx, |tabs, cx| tabs.close(TAB, cx));
         self.pump();
         assert_eq!(testing::totals().0, 0, "its surfaces go at once");
-        self.gone();
     }
 
     fn gone(&mut self) {
@@ -576,7 +589,7 @@ fn the_ring_follows_the_pane() {
             desk.resize(360.0 + (i * 37 + step * 9) as f32, 280.0 + (i * 13 + step * 5) as f32);
             desk.shot();
             // however long the picture took, the drag's next step comes 20 ms after the last
-            desk.clock = Instant::now() - Duration::from_millis(20);
+            desk.clock = Some(Instant::now() - Duration::from_millis(20));
             desk.pump();
         }
         let current = desk.read(|v| v.surface().unwrap().ring().current());
@@ -861,18 +874,31 @@ fn exit_75_restarts_three_times() {
 fn a_silent_app_is_told_from_a_hung_one() {
     let mut desk = Desk::open();
     desk.start(&["--freeze-after", "10"]);
+    let last_frame = |desk: &mut Desk| desk.read(|v| v.surface().unwrap().ring().newest().is_some_and(|f| f.seq == 10));
+    desk.until("its last frame", last_frame);
+    desk.skip(2000);
     desk.until("the stall", |desk| desk.status() == AppStatus::Stalled);
     assert_eq!(desk.result(json!({"app_call":{"tab_id":TAB,"method":"tab.ping","params":"","timeout_ms":0}}))["ok"], true);
     desk.close();
 
     let mut desk = Desk::open();
     desk.start(&["--hang-after", "10"]);
+    desk.until("its last frame", last_frame);
+    desk.skip(2000); // it is asked
+    desk.skip(1000);
     desk.until("the hang", |desk| desk.status() == AppStatus::NotResponding);
     let late = desk.result(json!({"app_call":{"tab_id":TAB,"method":"game.get","params":"","timeout_ms":100}}));
     assert_eq!(late["data"]["code"], "timeout");
-    let closing = Instant::now();
-    desk.close();
-    assert!(closing.elapsed() >= Duration::from_millis(1900), "it was asked first");
+    desk.clock = None;
+    desk.close_tab();
+    desk.skip(1900);
+    std::thread::sleep(Duration::from_millis(50)); // (it would be gone by now, once the window has looked)
+    desk.pump();
+    assert!(desk.pids.iter().all(|pid| alive(*pid)), "it was asked first");
+    desk.skip(100);
+    desk.until("its end after 2 s", |desk| !desk.pids.iter().any(|pid| alive(*pid)));
+    desk.clock = Some(Instant::now());
+    desk.gone();
 }
 
 // An engine that connects and hangs before its first frame is not responding, not starting for good:
@@ -889,6 +915,7 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
     desk.until("the hello", |desk| desk.app.is_some());
     let service = std::ffi::CString::new(desk.service.borrow().as_ref().unwrap().name.clone()).unwrap();
     let key: Vec<u8> = desk.keys[&TAB].as_bytes().chunks(2).map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap()).collect();
+    desk.clock = None;
     // SAFETY: this process' own group; the strings and the key outlive the calls.
     unsafe {
         dh_frames_chan_set_proc(TAB, libc::getpgid(0), libc::getsid(0));
@@ -898,10 +925,15 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
         desk.shot();
         desk.read(|v| v.surface().unwrap().ring().size().is_some())
     });
-    let connected = Instant::now();
     assert_eq!(desk.status(), AppStatus::Starting);
-    desk.until("the hang", |desk| desk.status() == AppStatus::NotResponding);
-    assert!((1500..5000).contains(&connected.elapsed().as_millis()), "{:?}", connected.elapsed());
+    // asked after 2 s, and given one to answer
+    for ms in [1900, 100, 900] {
+        desk.skip(ms);
+        assert_eq!(desk.status(), AppStatus::Starting);
+    }
+    desk.skip(100);
+    assert_eq!(desk.status(), AppStatus::NotResponding);
+    desk.clock = Some(Instant::now());
     assert_eq!(desk.reported, [("not_responding".to_string(), -1)]);
     // the bar has its buttons: the last one starts it again
     desk.click(point(px(400.0 - 40.0), px(BAR as f32 / 2.0)));
@@ -914,14 +946,21 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
 #[test]
 fn closing_ends_all_that_a_program_started() {
     let mut desk = Desk::open();
-    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; exec sleep 300) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
+    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; echo deaf; exec sleep 300) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
     assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":argv,"cwd":"/","title":"stubborn"}}))["ok"], true);
-    desk.until("its child", |desk| desk.log().contains("\nchild "));
+    desk.until("its child", |desk| ["child ", "deaf"].iter().all(|said| desk.log().lines().any(|l| l.starts_with(said))));
     let child = desk.log().lines().find_map(|l| l.strip_prefix("child ")).unwrap().parse().unwrap();
     desk.pids.push(child);
-    let closing = Instant::now();
-    desk.close();
-    assert!((4900..9000).contains(&closing.elapsed().as_millis()), "killed after 5 s: {:?}", closing.elapsed());
+    desk.clock = None;
+    desk.close_tab();
+    desk.skip(2000);
+    desk.skip(2900);
+    std::thread::sleep(Duration::from_millis(50)); // (it would be gone by now)
+    assert!(alive(child), "it has 5 s");
+    desk.skip(100);
+    desk.until("the child's end after 5 s", |_| !alive(child));
+    desk.clock = Some(Instant::now());
+    desk.gone();
 }
 
 // A tab behind the user's view draws its first frame, then rests; a screenshot wakes it for one

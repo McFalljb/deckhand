@@ -225,6 +225,34 @@ fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
     }
 }
 
+/// What nothing in the window takes is the window's to open; but none of it goes through a dialog.
+#[test]
+fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("in"), dir.path().join("a.txt")];
+    fs::create_dir(&paths[0]).unwrap();
+    fs::write(&paths[1], "").unwrap();
+    let drop_at = |rig: &mut Rig, y: f32| {
+        let position = point(px(300.), px(y));
+        rig.events.borrow_mut().clear();
+        let finder = [FileDropEvent::Entered { position, paths: ExternalPaths(paths.iter().cloned().collect()) }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }];
+        rig.events(finder.map(PlatformInput::FileDrop));
+        rig.events.borrow().iter().filter(|event| **event == ShellEvent::Dropped(paths.to_vec())).count()
+    };
+    const AREA: &str = "ui.Stack.new().size_full().child(ui.DropArea.new('area').h(100).on_outside((folders, files, cx) => { this.said = `${folders.map((one) => one.slice(-3))} ${files.map((one) => one.slice(-6))}`; cx.notify(); })).child(text(`said ${this.said}.`))";
+    let (mut rig, gpu) = drawn(&panel(INIT, AREA));
+    assert_eq!((drop_at(&mut rig, 50.), drop_at(&mut rig, 400.)), (0, 1));
+    assert!(rig.tree("page").contains("said /in /a.txt."), "{}", rig.tree("page"));
+    drop((rig, gpu));
+    for open in ["modal", "sheet", "confirm", "palette"] {
+        let (mut rig, _gpu) = drawn(&dialogs());
+        rig.full(json!({ "jobs": { "open": open } }));
+        assert_eq!(drop_at(&mut rig, 700.), 1, "before {open}");
+        rig.press(600., 12.);
+        assert_eq!((drop_at(&mut rig, 700.), drop_at(&mut rig, 300.)), (0, 0), "{open}");
+    }
+}
+
 #[test]
 fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
     let (mut rig, _gpu) = drawn(&panel(INIT, TREE));

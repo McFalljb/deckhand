@@ -409,11 +409,15 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "DropArea",
             "Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.",
             vec![text("id")],
-            vec![files_dropped()],
+            vec![
+                files_dropped(),
+                handler("on_outside", "(folders: string[], files: string[], cx: Context) => void", "Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it."),
+            ],
             |mut built| {
-                let dropped = built.handler("on_drop")?;
+                let (dropped, outside) = (built.handler("on_drop")?, built.handler("on_outside")?);
                 let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
                 let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint, |_| true);
+                let over = takes_from_outside(over, outside, tint);
                 let children = built.request.take_children()?;
                 built.finish(div().relative().size_full().children(children).child(over))
             },

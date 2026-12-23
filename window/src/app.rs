@@ -505,6 +505,11 @@ impl DeckhandApp {
                     let labels = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
                     let _ = this.layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx));
                 }
+                ShellEvent::Dropped(paths) => {
+                    for path in paths {
+                        this.command(&json!({ "type": "open_workspace", "path": path.to_string_lossy() }), After::Nothing, cx);
+                    }
+                }
                 ShellEvent::ScriptFailed(why) => eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message),
             })
             .detach();

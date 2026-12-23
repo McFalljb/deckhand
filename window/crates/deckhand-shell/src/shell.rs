@@ -12,8 +12,8 @@ use std::{
 use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
 use deckhand_wire::ViewStore;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -67,6 +67,8 @@ pub enum ShellEvent {
     KeysChanged,
     /// [`Shell::origin_labels`] are others now.
     OriginsChanged,
+    /// Files of another program, dropped where nothing takes them.
+    Dropped(Vec<PathBuf>),
     /// A script failed. It is contained: this is for the log.
     ScriptFailed(Failure),
 }
@@ -1066,6 +1068,8 @@ impl Render for Shell {
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
         let root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers);
+        // (what is in it hears of a drop first, and what is over it, as a dialog, lets none through)
+        let root = root.on_drop(cx.listener(|_, dropped: &ExternalPaths, _, cx| cx.emit(ShellEvent::Dropped(dropped.paths().to_vec()))));
         let root = root.into_any_element();
         if !InspectRecorder::is_active(cx) {
             return root;

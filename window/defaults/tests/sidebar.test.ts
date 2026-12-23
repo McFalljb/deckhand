@@ -498,6 +498,22 @@ describe("each section of open sessions has a filter of its own", () => {
   });
 });
 
+test("folders of the Finder become projects, and files alone open, on the open column and on the rail", async () => {
+  for (const left_open of [true, false]) {
+    change((v) => (v.desk.left_open = left_open));
+    show(Sidebar);
+    for (const [folders, files, asked] of [
+      [["/me/a", "/me/b"], ["/me/c.txt"], [{ type: "add_project", cwd: "/me/a" }, { type: "add_project", cwd: "/me/b" }]],
+      [[], ["/me/c.txt"], [{ type: "open_workspace", path: "/me/c.txt" }]],
+    ]) {
+      sent.length = 0;
+      last(named("DropArea")[0], "on_outside")(folders, files, {});
+      await settled();
+      expect(sent).toEqual(asked);
+    }
+  }
+});
+
 describe("the rail, while the column is shut", () => {
   const tips = () => named("Tooltip").map((one) => one.args[0]);
   const ink = (label: string) => {

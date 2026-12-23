@@ -69,7 +69,7 @@ impl Desk<'_> {
         let state = self.state();
         let session = state["open_sessions"].as_array().into_iter().flatten().find(|s| s["id"] == state["current_session"]);
         let panes = session.and_then(|s| s["panes"].as_array()).into_iter().flatten();
-        panes.into_iter().find(|p| p["slot"].to_string() == slot).cloned().ok_or_else(|| format!("no pane {slot}"))
+        panes.into_iter().find(|p| slot.parse::<u64>().is_ok_and(|slot| p["slot"] == slot)).cloned().ok_or_else(|| format!("no pane {slot}"))
     }
 
     /// The program of the pane has the columns that fit in the place the core has for the pane.

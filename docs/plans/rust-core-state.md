@@ -23,9 +23,9 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 1 has started; of Wave 0, only U10 is open.** The plan is corrected against the tag and reviewed; its 25 findings are answered in the plan (§3.2, §3.16, §4, §7).
-In work: W0-A, the fix rounds of W0-B and W0-D, U10's second review, W0-F. The user's Atlas has had the first message.
-Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1-D, W1-E and W1-F; W1-B follows when U10 is in the plan.
+**Wave 1 is being built.** Wave 0 is done but for the user's merge of #713. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
+In work: W1-A (part 1), W1-B, W1-C, W1-D, W1-E and W1-F.
+Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 and 3 and W1-G.
 
 ## Lanes
 | Lane | Branch | State |
@@ -37,13 +37,13 @@ Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1
 | W0-F Chromium | `chore/chromium-update`, from the tag | built at `308e20396`: Chromium 156.0.8078.149. Smoke scene and guards pass; the other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B). Reviewed (approve with fixes, all made). **Pull request #713 to `main`, which waits for the user.** CI is green at `6598e05f3`; merged into this branch |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
 | W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |
-| W1-B trust, holder wire, OS | none yet | brief ready; waits for U10 |
+| W1-B trust, holder wire, OS | `rust/w1-b` | in work |
 | W1-C files and stores | `rust/w1-c` | in work |
 | W1-D syntax | `rust/w1-d` | in work, U1 first |
 | W1-E release signing | `rust/w1-e` | in work |
 | W1-F JS sandbox | `rust/w1-f` | in work |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local) | final run at `4c3e91153`, macOS: 13,432 runs with 28,799 kills, 0 wrong, and 71 of 330 wrong in the power-cut row, the known limit (holder gone **and** store older). Every finding of the second review reproduced and fixed. **That review is incomplete:** the reviewer's provider stopped it twice with a false *cybersecurity* flag. A simplifier found seven cuts, all accepted (only the attached core asks for an upgrade; no half-close, no `RESUME`, no `cap`). The first run on Linux had 2 of 474 wrong with the holder killed, and the checker died once. Both are in work with the cuts. Then its text goes into §3.4, §4 and W1-B |
+| U10 crashes mid-message | `rust/spike-u10` (local, `d9682fff3`) | answered; results are in the plan (§3.4, §9). Second review incomplete: the provider's filter stopped it twice. Keep the branch and its worktree until W2-B has taken over its wire tests |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes
@@ -58,6 +58,7 @@ Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1
   happens there, the lane is marked *review incomplete* here. OpenAI offers its *Daybreak* access for such work; only the user can apply.
 
 ## Found on the way
+- Any plain log file (W2-B's `current.log` too): Linux ends a long append early when its writer is killed (226 of 300 tries with 30 KB, macOS none). A log needs a length or a checksum per record, or a reader that drops an unfinished last line.
 - For W1-B: on Linux `siginfo_t`'s `si_pid` is a method, on macOS a field too (U10's prototype used the field). For W4-F: the core gets its time zone from
   outside or uses `TimeZoneDatabase::bundled()`; parsing a zoned time from text reads the machine's files, and Clippy can't see that. For W5-B: use
   `deckhand-files` with `default-features = false`.
@@ -76,4 +77,3 @@ Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1
 
 ## Plan corrections still to make
 - `set_confirm_policy` has the modes `ask`, `trusted` and `auto`; the matrix of §3.13 has Deny, Ask, Allow. W1-A must say what `trusted` becomes.
-- Results of U10 into §3.4 and §9.

@@ -50,3 +50,4 @@ None.
 | 2026-12-23 | Browser tabs are offline in test mode by themselves | v1's window needs a variable for it, and scenes forgot it | W5-B |
 | 2026-12-23 | A parity row that names a scenario closes only with a recorded pass on v2 | The check took a pass on v1 for enough | §5.1, W2-C |
 | 2026-12-23 | An almost empty `workspace.json` beside one set aside stops the import, whatever the times say | v1 saves the empty one after setting the bad one aside | §4.4 |
+| 2026-12-23 | Stdio agents: byte offsets both ways, the core confirms what it stored, only the attached core asks for an upgrade, a mark of the store | U10: confirming only at a message's end deadlocks on a large one, and message numbers in the holder weren't needed | §1, §3.2, §3.4, §4.1, W1-B, W2-A, W2-B, W2-E |

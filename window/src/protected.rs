@@ -2160,6 +2160,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_prompts_pixels_are_its_own() {
+        let _gpu = crate::metal_tests::gpu_shared();
         const MAGENTA: [u8; 4] = [0xff, 0x00, 0xff, 0xff];
         let shot = |hostile: bool, prompt: Prompt| {
             let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
@@ -2196,6 +2197,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn nothing_covers_an_origin_badge() {
+        let _gpu = crate::metal_tests::gpu_shared();
         const MAGENTA: [u8; 4] = [0xff, 0x00, 0xff, 0xff];
         let gpui = include_str!("../vendor/gpui-fast/src/window.rs");
         assert!(gpui.contains(&format!("assert!(depth < {DEFERRED_ROUNDS}, ")), "GPUI allows another number of rounds");
@@ -2225,6 +2227,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_badge_of_the_users_own_panel_is_at_its_bottom() {
+        let _gpu = crate::metal_tests::gpu_shared();
         let panel = Bounds { origin: point(px(100.), px(60.)), size: size(px(400.), px(200.)) };
         let shot = |origin: Option<Origin>| {
             let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);

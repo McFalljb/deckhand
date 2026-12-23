@@ -296,6 +296,12 @@ impl DocStore {
         &self.unsaved
     }
 
+    /// The path of every document that is open: first those the core has, then those that are here.
+    pub fn paths(&self, cx: &App) -> Vec<String> {
+        let core = self.rows.iter().filter(|_| !self.rows_old).map(|r| r.path.clone());
+        core.chain(self.docs.iter().map(|d| d.read(cx).sync().path().to_owned())).collect()
+    }
+
     /// Every open document with unsaved changes.
     pub fn dirty(&self, cx: &App) -> Vec<Entity<Document>> {
         let dirty = |s: Ref<DocSync>| s.dirty() && !s.discarding() && !s.closing();

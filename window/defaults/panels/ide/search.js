@@ -1,8 +1,9 @@
-// The search through the project's files. The window looks (`look`, `window/src/look.rs`): what it finds
-// comes bit by bit, and the next key stops it.
+// The search through the project's files, and replacing what it finds. The window looks (`look`,
+// `window/src/look.rs`): what it finds comes bit by bit, and the next key stops it. The window writes too
+// (`replace`, `window/src/replace.rs`): here is only which of the places are left out.
 
-import { EmptyState, IconButton, Input, InputState, RowList, RowListState, SearchInput, Stack, Row, Switch, Text } from "deckhand-ui";
-import { look, setUi } from "deckhand";
+import { Button, EmptyState, IconButton, Input, InputState, RowList, RowListState, SearchInput, Stack, Row, Switch, Text } from "deckhand-ui";
+import { look, replace, run, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
 import { baseName, fileIcon, folderOf } from "./model.js";
 import { openFile } from "./open.js";
@@ -11,11 +12,19 @@ import { openFile } from "./open.js";
 const TYPING = 80;
 /** How many searches it remembers. */
 const PAST_MAX = 20;
-/** gpui-shell takes 1024 keys of objects in one call; a row has up to seven. */
+/** gpui-shell takes 1024 keys of objects in one call; a row has up to eight. */
 const ROWS_AT_ONCE = 128;
 
 /** 12,345: the panels' JavaScript has no `Intl`. */
 const grouped = (count) => String(count).replace(/\B(?=(\d{3})+$)/g, ",");
+const filesOf = (count) => `${grouped(count)} ${count === 1 ? "file" : "files"}`;
+
+/** What can be done to a result while it can be replaced. */
+const BUTTONS = [
+  { id: "replace", icon: "replace", label: "Replace, ⇧↩", key: "shift-enter" },
+  { id: "leave", icon: "x", label: "Leave out, Space", key: "space" },
+  { id: "take", icon: "undo-2", label: "Take back in, Space", key: "space", off: true },
+];
 
 export class Search {
   /** @param {any} cx one that is good across an `await` @param {() => string} rootOf the folder to look in */
@@ -26,11 +35,21 @@ export class Search {
     this.words = InputState.new("Search in project");
     this.include = InputState.new("Only in, such as src/**, *.rs");
     this.exclude = InputState.new("Not in, such as dist, *.lock");
-    for (const field of [this.words, this.include, this.exclude]) field.on("change", (_, cx) => this.changed(cx));
+    this.with = InputState.new("Replace with");
+    for (const field of [this.words, this.with, this.include, this.exclude]) field.on("change", (_, cx) => this.changed(cx));
     this.words.on("submit", () => this.enter());
-    /** The switches; `files` shows the fields for which files to look in. */
-    this.on = { case: false, word: false, regex: false, ignored: false, files: false };
+    /** The switches; `files` shows the fields for which files to look in, `replace` the one for what is to be there instead. */
+    this.on = { case: false, word: false, regex: false, ignored: false, files: false, replace: false };
     this.list = RowListState.new("Search results");
+    this.list.set_buttons(BUTTONS);
+    /** The places that are left out, by their rows' ids, and what search that is for. */
+    this.out = new Set();
+    this.outOf = "";
+    this.before = { of: "", out: [] }; // the same when the last replace began: its undo has them again
+    /** Why the last replace left a file as it is. @type {Map<string, string>} */
+    this.left = new Map();
+    this.running = null; // `{ done, of }`, in files
+    this.canUndo = /** @type {any} */ (store.getState().ui.ide_replaced)?.can_undo === true;
     /** What was looked for before, the last one first. @type {string[]} */
     this.past = [];
     this.asked = ""; // the request of the answer that is shown, or on its way
@@ -41,15 +60,18 @@ export class Search {
   }
 
   request() {
-    const { case: matchCase, word, regex, ignored } = this.on;
-    return { type: /** @type {const} */ ("search"), root: this.rootOf(), text: this.words.value(), case: matchCase, word, regex, ignored, include: this.include.value(), exclude: this.exclude.value() };
+    const { case: matchCase, word, regex, ignored, replace } = this.on;
+    return { type: /** @type {const} */ ("search"), root: this.rootOf(), text: this.words.value(), case: matchCase, word, regex, ignored, include: this.include.value(), exclude: this.exclude.value(), ...(replace && { replace: this.with.value() }) };
   }
 
   clear() {
     /** Where each row is. @type {Map<string, { path: string, line: number, column: number }>} */
     this.hits = new Map();
-    this.files = 0;
-    this.error = "";
+    /** By file: its rows, how many of them can be replaced, and how many of those are left out. @type {Map<string, { ids: string[], able: number, out: number }>} */
+    this.files = new Map();
+    this.able = new Set(); // the places that can be replaced
+    this.error = this.note = "";
+    this.plan = 0; // the window's number for what can be replaced, once all is found
     this.more = this.stale = this.folded = false;
     this.list.set_rows([]);
   }
@@ -70,17 +92,21 @@ export class Search {
     this.waiting = this.looking = null;
   }
 
-  /** Looks now, again if it did already. The rows there are stay until there are others. */
-  start() {
+  /** Looks now, again if it did already. The rows there are stay until there are others. `after`: a replace, whose own words are not to be replaced. */
+  start(after = false) {
     this.halt();
     const request = this.request();
     this.asked = JSON.stringify(request);
+    const search = JSON.stringify({ ...request, replace: "" });
+    if (search !== this.outOf) this.out.clear();
+    this.outOf = search;
+    if (!after) this.left.clear();
     if (request.text === "" || request.root === "") {
       this.clear();
       if (this.past.length > 0) this.list.set_rows([{ id: "/", label: "Recent searches", heading: true }, ...this.past.map((text, i) => ({ id: `past:${i}`, label: text }))]);
     } else {
       this.stale = true;
-      this.looking = look(request);
+      this.looking = look({ ...request, ...(after && { again: true }) });
       void this.read(this.looking);
     }
     this.cx.notify();
@@ -91,7 +117,7 @@ export class Search {
       if (this.stale) this.clear();
       if (said.error) this.error = said.error;
       else if (said.files) this.add(said.files);
-      else this.more = said.more;
+      else [this.more, this.note, this.plan] = [said.more, said.note ?? "", said.plan ?? 0];
     }
     if (this.looking !== looking) return;
     this.looking = null;
@@ -100,17 +126,27 @@ export class Search {
 
   add(files) {
     const rows = [];
-    for (const { path, rel, hits, count, rest } of files) {
+    for (const { path, rel, hits, count, rest, stays } of files) {
       const name = baseName(rel);
       if (!rest) {
-        this.files++;
+        this.files.set(rel, { ids: [], able: 0, out: 0 });
+        const why = this.on.replace && (stays || this.left.get(rel));
+        const detail = why ? `Not replaced: ${why}` : folderOf(rel);
         // (no path from the folder starts with a slash: this is no hit's id)
-        rows.push({ id: `/${rel}`, label: name, detail: folderOf(rel), icon: fileIcon({ name, dir: false, expanded: false }), heading: true, count });
+        rows.push({ id: `/${rel}`, label: name, detail, icon: fileIcon({ name, dir: false, expanded: false }), heading: true, count, ...(this.on.replace && !stays && { acts: true }) });
       }
-      for (const { line, column, text, at } of hits) {
+      const file = this.files.get(rel);
+      for (const { line, column, text, at, with: instead } of hits) {
         const id = `${rel}:${line}:${column}`;
+        const able = instead !== undefined;
         this.hits.set(id, { path, line, column });
-        rows.push({ id, label: text, at, lead: String(line) });
+        file.ids.push(id);
+        if (able) {
+          this.able.add(id);
+          file.able++;
+          if (this.out.has(id)) file.out++;
+        }
+        rows.push({ id, label: text, at, lead: String(line), ...(able && { with: instead, acts: true, off: this.out.has(id) }) });
       }
     }
     for (let i = 0; i < rows.length; i += ROWS_AT_ONCE) this.list.append(rows.slice(i, i + ROWS_AT_ONCE));
@@ -122,12 +158,13 @@ export class Search {
     else if (!this.stale) this.list.open_selected();
   }
 
-  /** ⇧⌘F, and the drawer opening on this: `words` are those selected in the editor. */
-  call(words) {
-    if (words) {
-      this.words.set_value(words);
-      this.start();
-    }
+  /** ⇧⌘F, and the drawer opening on this: `words` are those selected in the editor. `replacing`: ⇧⌘H. */
+  call(words, replacing = false) {
+    const opens = replacing && !this.on.replace;
+    if (opens) this.on.replace = true;
+    if (words) this.words.set_value(words);
+    if (words || opens) this.start();
+    if (replacing && this.words.value() !== "") return void (this.with.focus(), this.with.select_all());
     this.words.focus();
     this.words.select_all();
   }
@@ -153,6 +190,89 @@ export class Search {
     this.open(this.list.step(by), false);
   }
 
+  // ---- replacing ----
+
+  /** How many places are to be replaced, and in how many files. */
+  todo() {
+    let [places, files] = [0, 0];
+    for (const { able, out } of this.files.values()) if (able > out) [places, files] = [places + able - out, files + 1];
+    return { places, files };
+  }
+
+  /** A button of a row, or its key: `id` is a place's or a file's. */
+  act(id, button) {
+    if (button === "replace") return this.replace(id);
+    const off = button === "leave";
+    const rel = id.startsWith("/") ? id.slice(1) : id.replace(/:\d+:\d+$/, "");
+    const file = this.files.get(rel);
+    if (!file || this.running) return;
+    for (const one of id.startsWith("/") ? file.ids : [id]) {
+      if (!this.able.has(one) || this.out.has(one) === off) continue;
+      file.out += off ? 1 : -1;
+      if (off) this.out.add(one);
+      else this.out.delete(one);
+    }
+    this.list.set_off(id, off);
+    this.cx.notify();
+  }
+
+  /** Whether what is shown is all there is, and can be replaced now. */
+  ready() {
+    return this.on.replace && this.plan > 0 && !this.stale && !this.running && this.todo().places > 0;
+  }
+
+  /** Replaces what is shown but for what is left out, or `only` one place or file. In the handler of a press: the window takes it from nothing else. */
+  replace(only) {
+    if (!this.ready()) return;
+    const told = replace({ plan: this.plan, out: [...this.out], ...(only && { only }) });
+    this.running = { done: 0, of: only ? 1 : this.todo().files };
+    this.before = { of: this.outOf, out: [...this.out] };
+    this.remember();
+    void this.follow(told, only);
+    this.cx.notify();
+  }
+
+  async follow(told, only) {
+    const { asked } = this;
+    let end = { places: 0, files: 0, left: [], moved: {}, error: "" };
+    for (let said; (said = await told.next()); this.cx.notify()) {
+      if (said.of) this.running = said;
+      else end = { ...end, ...said };
+    }
+    this.running = null;
+    if (end.error) toast(end.error, "danger");
+    // (it is another search by now, which may have read a file before it was written)
+    if (this.asked !== asked) return this.start();
+    if (only && end.places > 0 && end.left.length === 0 && this.drop(only)) return this.cx.notify();
+    this.left = new Map(end.left);
+    this.out = new Set([...this.out].map((id) => (end.moved[id] ? id.replace(/\d+$/, String(end.moved[id])) : id)));
+    this.start(true);
+  }
+
+  /** Takes what was replaced from the list. False: what is left of it is not where it was, or reads otherwise. */
+  drop(id) {
+    const whole = id.startsWith("/");
+    const [, rel, line] = whole ? ["", id.slice(1), ""] : /^(.*):(\d+):\d+$/.exec(id);
+    const file = this.files.get(rel);
+    if (whole ? file.able < file.ids.length || file.out > 0 : file.ids.some((one) => one !== id && one.startsWith(`${rel}:${line}:`))) return false;
+    for (const one of whole ? file.ids : [id]) for (const all of [this.hits, this.able]) all.delete(one);
+    file.ids = whole ? [] : file.ids.filter((one) => one !== id);
+    file.able = whole ? 0 : file.able - 1;
+    if (file.ids.length === 0) this.files.delete(rel);
+    this.list.remove(id);
+    return true;
+  }
+
+  /** A replace is over, or its undo, wherever that was asked for. */
+  replaced(what) {
+    this.canUndo = what?.can_undo === true;
+    if (what?.undone) {
+      if (this.before.of === this.outOf) this.out = new Set(this.before.out);
+      this.start();
+    }
+    this.cx.notify();
+  }
+
   fold(folded) {
     this.folded = folded;
     this.list.fold_all(folded);
@@ -170,7 +290,23 @@ export class Search {
   summary() {
     if (this.hits.size === 0) return "";
     const count = grouped(this.hits.size);
-    return this.more ? `${count}+` : `${count} in ${grouped(this.files)} ${this.files === 1 ? "file" : "files"}`;
+    // (the button says as much of what can be replaced)
+    if (this.on.replace && !this.more && this.todo().places === this.hits.size) return "";
+    return this.more ? `${count}+` : `${count} in ${filesOf(this.files.size)}`;
+  }
+
+  /** The one button for all of it, and the way back. */
+  replaceBar() {
+    const { running } = this;
+    const { places, files } = this.todo();
+    const label = running ? `Replacing in ${grouped(running.done)} of ${filesOf(running.of)}` : places > 0 ? `Replace ${grouped(places)} in ${filesOf(files)}` : "Replace";
+    const all = Button.new("search-replace-all").label(label).size("sm").variant("primary").loading(running !== null).disabled(!this.ready()).on_click(() => this.replace());
+    return Row.new()
+      .spacing("xs")
+      .child(all)
+      .when(running !== null, (row) => row.child(Button.new("search-stop").label("Stop").size("sm").on_click(() => void replace({ stop: true }))))
+      .child(Row.new().flex_1())
+      .when(this.canUndo && !running, (row) => row.child(IconButton.new("search-undo", "undo-2", "Undo the last replace").size("sm").variant("ghost").on_click(() => run("undo_replace"))));
   }
 
   render() {
@@ -191,6 +327,7 @@ export class Search {
             .invalid(error !== "")
             .on_step((by) => void this.list.step(by, true)),
         )
+        .when(on.replace, (stack) => stack.child(Input.new(this.with).label("Replace with").clearable()))
         .child(
           Row.new()
             .spacing("xxs")
@@ -198,6 +335,7 @@ export class Search {
             .child(toggle("word", "whole-word", "Whole words"))
             .child(toggle("regex", "asterisk", "Regular expression"))
             .child(toggle("files", "ellipsis", "Which files").selected(on.files || narrowed))
+            .child(toggle("replace", "replace", "Replace, ⇧⌘H"))
             .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().text_right())
             .when(hits.size > 0, (row) =>
               row
@@ -211,10 +349,12 @@ export class Search {
             .child(Input.new(this.exclude).label("Files to leave out").size("sm").clearable())
             .child(Switch.new("search-ignored").label("Look in ignored files").checked(on.ignored).on_change((_, cx) => this.toggle("ignored")(_, cx))),
         )
-        .when(this.more, (stack) => stack.child(Text.new("There are more: use more exact words.").size("sm").ink("warning").wrap()))
+        .when(on.replace && (hits.size > 0 || this.canUndo), (stack) => stack.child(this.replaceBar()))
+        .when(this.more, (stack) => stack.child(Text.new(on.replace ? "There are more. Only those shown are replaced." : "There are more: use more exact words.").size("sm").ink("warning").wrap()))
+        .when(this.note !== "", (stack) => stack.child(Text.new(this.note).size("sm").ink("warning").wrap()))
         .when(error !== "", (stack) => stack.child(Text.new(error).size("sm").ink("danger").wrap())),
       hits.size > 0 || (empty && this.past.length > 0)
-        ? Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.list).flex_1().min_h_0().on_open((id, aside) => this.open(id, aside)))
+        ? Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.list).flex_1().min_h_0().on_open((id, aside) => this.open(id, aside)).on_act((id, button) => this.act(id, button)))
         : empty
           ? EmptyState.new("Search this project").icon("search")
           : this.stale || this.looking

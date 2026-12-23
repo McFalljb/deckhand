@@ -140,7 +140,15 @@ export function fileStamps(paths) {
 
 /** Looks something up in the files of this Mac. `next()` waits for more of what it finds: `null` at its end. */
 export function look(request) {
-  const id = host.look(JSON.stringify(request));
+  return heard(host.look(JSON.stringify(request)));
+}
+
+/** Replaces what a search found, or stops that. `next()` waits for how far it is: `null` at its end. */
+export function replace(request) {
+  return heard(host.replace(JSON.stringify(request)));
+}
+
+function heard(id) {
   return {
     next: async () => JSON.parse((await host.look_next(id)) ?? "null"),
     stop: () => void host.look_stop(id),

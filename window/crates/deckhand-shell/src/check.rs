@@ -51,6 +51,7 @@ impl HostApi for Nobody {
     fn copied_files(&self, _: crate::Copied, _: &mut App) {}
 
     fn look(&self, _: serde_json::Value, _: crate::Finds, _: &mut App) {}
+    fn replace(&self, _: serde_json::Value, _: crate::Finds, _: &mut App) {}
 }
 
 impl Shell {

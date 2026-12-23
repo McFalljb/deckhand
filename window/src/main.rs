@@ -19,6 +19,7 @@ mod menubar;
 mod metal_tests;
 mod os;
 mod protected;
+mod replace;
 #[cfg(all(feature = "test-hooks", unix))]
 mod script_host;
 mod surfaces;

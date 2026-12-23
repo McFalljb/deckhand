@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsString,
     fs::File,
     io::{Read as _, Write as _},
     ops::Range,
@@ -100,6 +101,8 @@ struct Planned {
     rel: String,
     was: Digest,
     places: Vec<Place>,
+    /// Where replaces put something in, in their order: these, and those of the searches before.
+    put: Vec<Range<usize>>,
 }
 
 /// Where a place is now, by the name it was found by.
@@ -114,10 +117,17 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn add(&mut self, found: &[Found]) {
+    /// Of a search in the folder that really is at `root`.
+    pub fn new(root: PathBuf) -> Self {
+        Self { root, files: Vec::new() }
+    }
+
+    /// `put_in`: what the plan before this has, for the same search made again ([`keep_put_in`]).
+    pub fn add(&mut self, found: &[Found], put_in: &PutIn) {
         self.files.extend(found.iter().filter(|file| file.stays.is_none()).map(|file| {
             let place = |hit: &crate::Hit| Some(Place { line: hit.line, column: hit.column, now: hit.column, edit: hit.edit.clone()?, done: false });
-            Planned { path: file.path.clone(), rel: file.rel.clone(), was: file.digest, places: file.hits.iter().filter_map(place).collect() }
+            let put = put_in.get(&file.rel).filter(|(was, _)| *was == file.digest).map(|(_, put)| put.clone()).unwrap_or_default();
+            Planned { path: file.path.clone(), rel: file.rel.clone(), was: file.digest, places: file.hits.iter().filter_map(place).collect(), put }
         }));
     }
 
@@ -139,6 +149,12 @@ impl Plan {
     pub fn did(&mut self, job: &Job, back: &Job) -> Moved {
         let Some(file) = self.files.iter_mut().find(|file| file.rel == job.rel && file.was == job.was) else { return Vec::new() };
         file.was = back.was;
+        for put in &mut file.put {
+            let by = job.edits.iter().take_while(|edit| edit.at < put.start).map(Edit::grows).sum();
+            *put = put.start.saturating_add_signed(by)..put.end.saturating_add_signed(by);
+        }
+        file.put.extend(back.edits.iter().map(|edit| edit.at..edit.end()));
+        file.put.sort_by_key(|put| put.start);
         let mut moved = Vec::new();
         let mut edits = job.edits.iter().peekable();
         // by how much what follows is moved: in the file, and in its line
@@ -166,8 +182,7 @@ impl Plan {
 
     /// Where in each file something was put in, and the text that is of.
     pub fn put_in(&self) -> PutIn {
-        let done = |file: &Planned| file.places.iter().filter(|place| place.done).map(|place| place.edit.at..place.edit.at + place.edit.new.len()).collect::<Vec<_>>();
-        self.files.iter().map(|file| (file.rel.clone(), (file.was, done(file)))).filter(|(_, (_, done))| !done.is_empty()).collect()
+        self.files.iter().filter(|file| !file.put.is_empty()).map(|file| (file.rel.clone(), (file.was, file.put.clone()))).collect()
     }
 }
 
@@ -177,18 +192,32 @@ pub type PutIn = HashMap<String, (Digest, Vec<Range<usize>>)>;
 /// `foo` is in the `foobar` that took its place.
 pub fn keep_put_in(found: &mut [Found], put_in: &PutIn) {
     for file in found {
-        let Some((_, done)) = put_in.get(&file.rel).filter(|(was, _)| *was == file.digest) else { continue };
+        let Some((_, put)) = put_in.get(&file.rel).filter(|(was, _)| *was == file.digest) else { continue };
         for hit in &mut file.hits {
-            if hit.edit.as_ref().is_some_and(|edit| done.iter().any(|done| edit.at < done.end && done.start < edit.end())) {
+            if hit.edit.as_ref().is_some_and(|edit| put.iter().any(|put| edit.at < put.end && put.start < edit.end())) {
                 (hit.with, hit.edit) = (None, None);
             }
         }
     }
 }
 
-/// Does `job` to a file of `root` that nobody has open: a file beside it takes its place in one step, with
-/// its mode, its group and its attributes. What undoes it, or why the file is as it was.
-pub fn rewrite(root: &Path, guard: &Guard, job: &Job) -> Result<Job, String> {
+/// A file that can be written to, and has the text its edits are of.
+struct Ready {
+    file: File,
+    before: Stat,
+    /// Its folder: from here by that, and nobody can put another in its place.
+    dir: File,
+    name: OsString,
+    text: Vec<u8>,
+    back: Job,
+}
+
+/// Why `job` cannot be done to the file on disk as it is now, if it cannot.
+pub fn refusal(root: &Path, guard: &Guard, job: &Job) -> Option<String> {
+    ready(root, guard, job).err()
+}
+
+fn ready(root: &Path, guard: &Guard, job: &Job) -> Result<Ready, String> {
     if guard.hides(&job.path) {
         return Err("it may hold credentials".into());
     }
@@ -205,12 +234,20 @@ pub fn rewrite(root: &Path, guard: &Guard, job: &Job) -> Result<Job, String> {
         return Err("it is another user's".into());
     }
     let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else { return Err(CHANGED.into()) };
-    // from here by the open folder: nobody can put another in its place
     let dir: File = rustix::fs::open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map_err(at)?.into();
     if rustix::fs::accessat(&dir, name, rustix::fs::Access::WRITE_OK, AtFlags::empty()).is_err() {
         return Err("it is read-only".into());
     }
-    let is_still = |before: &Stat| rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|now| same(before, &now));
+    let name = name.to_owned();
+    Ok(Ready { file, before, dir, name, text, back })
+}
+
+/// Does `job` to a file of `root` that nobody has open: a file beside it takes its place in one step, with
+/// its mode, its group and its attributes. What undoes it, or why the file is as it was.
+pub fn rewrite(root: &Path, guard: &Guard, job: &Job) -> Result<Job, String> {
+    let Ready { file, before, dir, name, text, back } = ready(root, guard, job)?;
+    let at = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
+    let is_still = |before: &Stat| rustix::fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|now| same(before, &now));
     if !is_still(&before) {
         return Err(CHANGED.into());
     }
@@ -226,7 +263,7 @@ pub fn rewrite(root: &Path, guard: &Guard, job: &Job) -> Result<Job, String> {
         if !is_still(&before) {
             return Err(CHANGED.into());
         }
-        rustix::fs::renameat(&dir, &beside, &dir, name).map_err(at)
+        rustix::fs::renameat(&dir, &beside, &dir, &name).map_err(at)
     })();
     if written.is_err() {
         rustix::fs::unlinkat(&dir, &beside, AtFlags::empty()).ok();
@@ -288,8 +325,8 @@ mod tests {
     }
 
     fn plan(root: &Path, found: &[Found]) -> Plan {
-        let mut plan = Plan { root: root.into(), ..Default::default() };
-        plan.add(found);
+        let mut plan = Plan::new(root.into());
+        plan.add(found, &PutIn::new());
         plan
     }
 
@@ -436,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn one_place_or_one_file_is_done_by_its_name() {
+    fn one_place_is_done_by_its_name_and_not_offered_again() {
         let (_dir, root, guard) = project(&[("a.txt", "foo foo\nfoo\n"), ("b.txt", "foo\n")]);
         let (all, _) = found(&root, &guard, &query("foo", "foobar"));
         let mut plan = plan(&root, &all);
@@ -449,6 +486,23 @@ mod tests {
         keep_put_in(&mut again, &plan.put_in());
         let offered: Vec<_> = again.iter().flat_map(|file| file.hits.iter().map(move |hit| (&*file.rel, hit.line, hit.column, hit.edit.is_some()))).collect();
         assert_eq!(offered, [("a.txt", 1, 1, false), ("a.txt", 1, 8, true), ("a.txt", 2, 1, true), ("b.txt", 1, 1, true)]);
+        // nor does the one after another replace in the same file
+        let mut next = Plan::new(root.clone());
+        next.add(&again, &plan.put_in());
+        assert_eq!(next.put_in(), plan.put_in());
+        replace(&mut next, &guard, &HashSet::new(), Some("a.txt:1:8"));
+        let (mut third, _) = found(&root, &guard, &query("foo", "foobar"));
+        keep_put_in(&mut third, &next.put_in());
+        assert_eq!(third[0].hits.iter().map(|hit| hit.edit.is_some()).collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    #[test]
+    fn a_file_is_done_but_for_what_is_left_out() {
+        let (_dir, root, guard) = project(&[("a.txt", "foo foo\nfoo\n"), ("b.txt", "foo\n")]);
+        let (all, _) = found(&root, &guard, &query("foo", "foobar"));
+        let mut plan = plan(&root, &all);
+        let out = HashSet::from(["a.txt:1:5".to_owned()]);
+        replace(&mut plan, &guard, &out, Some("a.txt:1:1"));
         replace(&mut plan, &guard, &out, Some("/a.txt"));
         assert_eq!((fs::read_to_string(root.join("a.txt")).unwrap(), fs::read_to_string(root.join("b.txt")).unwrap()), ("foobar foo\nfoobar\n".into(), "foo\n".into()));
         // one that was left out is done when it is asked for by itself

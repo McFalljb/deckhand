@@ -4456,6 +4456,22 @@ mod link_tests {
     }
 
     #[test]
+    fn a_pages_field_has_the_keyboard_again_when_the_window_is_back() {
+        let mut desk = Desk::new(json!([[9, "browser_tab", {"url": "https://a.test"}]]));
+        let page = desk.cx.update(|cx| desk.surfaces.read(cx).mount_browser_tab(9, cx)).unwrap();
+        desk.cx.update_window(desk.handle, |_, window, cx| page.update(cx, |page, cx| page.focus_address(window, cx))).unwrap();
+        let said = |desk: &mut Desk| desk.internal().into_iter().filter(|c| c.to_string().contains("focus_")).collect::<Vec<_>>();
+        assert_eq!(said(&mut desk), [json!({"focus_take": {"widget": "browser_url"}})]);
+        for (visibility, command) in [(WindowVisibility::Hidden, "focus_release"), (WindowVisibility::Visible, "focus_take")] {
+            desk.cx.simulate_window_visibility_change(desk.handle, visibility);
+            assert_eq!(said(&mut desk), [json!({command: {"widget": "browser_url"}})]);
+        }
+        // it is where the keys go
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "ex.org", cx)).unwrap();
+        assert_eq!(desk.press("enter").last(), Some(&json!({"type": "browser_navigate", "tab_id": 9, "url": "ex.org"})));
+    }
+
+    #[test]
     fn the_dock_says_how_many_sessions_need_the_user() {
         let mut desk = Desk::whole(json!([]));
         let sessions = json!({"current": 1, "open": [

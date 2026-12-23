@@ -1138,6 +1138,22 @@ mod window {
         // another link's core has heard nothing, and one whose tab goes is let go of
         s.d.update(|t, cx| t.link_up(cx));
         assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        // out of sight, or under a dialog, it has no keyboard; the user comes back to it and types on
+        s.keys("e x");
+        type Goes = fn(&mut BrowserTabs, bool, &mut gpui_kit::Context<BrowserTabs>);
+        let ways: [Goes; 2] = [|t, back, cx| t.set_visible(9, back, cx), |t, back, cx| t.set_covered(!back, cx)];
+        for goes in ways {
+            s.d.update(|t, cx| goes(t, false, cx));
+            assert_eq!(said(&mut s), [one("focus_release", "browser_url")]);
+            s.d.update(|t, cx| t.link_up(cx));
+            assert!(said(&mut s).is_empty(), "nor for another link's core");
+            s.d.update(|t, cx| goes(t, true, cx));
+            assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        }
+        s.keys(". o r g enter");
+        assert_eq!(s.commands().last().unwrap()["url"], "ex.org");
+        s.keys("cmd-l");
+        said(&mut s);
         s.d.update(|t, cx| t.close(9, cx));
         assert_eq!(said(&mut s), [one("focus_release", "browser_url")]);
     }

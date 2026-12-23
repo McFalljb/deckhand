@@ -1774,9 +1774,9 @@ impl Surfaces {
     }
 
     /// The grid a tab's terminal starts with: the core asks before its program runs, and so mostly before it says
-    /// that there is such a tab. That one comes to the pane with the focus. `at`: where a tab is drawn; `work`:
-    /// the room for all of the panes.
-    pub fn term_fit(&self, tab_id: u64, scale: f32, at: impl Fn(u64) -> Option<Bounds<Pixels>>, work: Option<Size<Pixels>>, cx: &App) -> Option<WindowReply> {
+    /// that there is such a tab. That one comes to the pane with the focus. `at`: where a tab is drawn; `one`:
+    /// the room for the tab of a session that has no other.
+    pub fn term_fit(&self, tab_id: u64, scale: f32, at: impl Fn(u64) -> Option<Bounds<Pixels>>, one: Option<Size<Pixels>>, cx: &App) -> Option<WindowReply> {
         let metrics = Metrics::at(&self.terminal.font, cx.text_system(), scale);
         let pane_of = |tab_id: u64| {
             let (session, tab) = self.state.all().find(|(_, t)| t.id == tab_id)?;
@@ -1786,7 +1786,7 @@ impl Surfaces {
         let has = || self.terminals.get(&tab_id)?.read(cx).terminal().map(|t| (t.cols(), t.rows()));
         let (cols, rows) = match pane_of(tab_id) {
             None if let Some(has) = has() => has,
-            room => metrics.fits(room.or_else(|| pane_of(self.active_tab())).or(work)?, self.terminal.padding)?,
+            room => metrics.fits(room.or_else(|| pane_of(self.active_tab())).or(one)?, self.terminal.padding)?,
         };
         let cell = [metrics.cell_w, metrics.cell_h].map(|v| f32::from(v) * metrics.scale);
         Some(WindowReply { ok: true, cols, rows, cell, ..Default::default() })

@@ -899,6 +899,21 @@ impl Shell {
         self.link.work.get()
     }
 
+    /// The room that is left of [`Self::work_size`] for the tab of a session with no other. Of one that is not
+    /// there yet too: the inspector, or the rail in its place, comes with it.
+    pub fn room_of_one(&self) -> Option<Size<Pixels>> {
+        // (HEADER and STRIP in window/defaults/panels/work/main.js, WIDTH in its rail.js, and a line beside each)
+        const OVER: f32 = 44.0 + 36.0;
+        const RAIL: f32 = 48.0 + 1.0;
+        let beside = match self.is_on("desk.right_open") {
+            false => RAIL,
+            true if self.inspector_shown() => 0.0,
+            true => self.layout.width_of("inspector", &|path| self.look(path)).map_or(0.0, |width| width + 1.0),
+        };
+        let left = |all: Pixels, less: f32| px((f32::from(all) - less).max(0.0));
+        self.work_size().map(|all| Size { width: left(all.width, beside), height: left(all.height, OVER) })
+    }
+
     /// What is on screen, for tests and `deckhand shot`'s log.
     pub fn state(&self) -> Value {
         let panels = self.panels.iter().map(|(name, panel)| (name.clone(), json!({ "slot": panel.manifest.slot, "user": panel.origin == Origin::UserOverride, "error": panel.view.as_ref().err() })));

@@ -1675,7 +1675,7 @@ impl DeckhandApp {
         let surfaces = self.surfaces.clone()?;
         if request.op == WindowOp::TermFit {
             let (places, scale) = (self.places.clone()?, self.link.facts().scale);
-            return surfaces.read(cx).term_fit(request.tab_id, scale, |tab| places.bounds(tab), self.shell.read(cx).work_size(), cx);
+            return surfaces.read(cx).term_fit(request.tab_id, scale, |tab| places.bounds(tab), self.shell.read(cx).room_of_one(), cx);
         }
         surfaces.update(cx, |s, cx| s.window_request(request, cx))
     }
@@ -4376,20 +4376,30 @@ mod link_tests {
             fits(&mut desk, 9, like);
         }
 
-        // a session that was never split has one pane, without an id
-        let row = json!({"id": 7, "machine": 0, "cwd": "/w", "pane": 0, "kind": {"pi_tab": {}}});
-        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "version": 3, "sections": {"tabs:1": [row]}}).to_string()]);
-        let mut views = split_views();
-        views["tabs"]["items"] = json!([{"id": 7, "session": 1, "set": "session", "pane": 0, "kind": "pi", "title": "pi"}]);
-        views["panes"] = json!({"sessions": []});
-        desk.views(views);
-        assert!(fits(&mut desk, 99, 7) > new);
+        // a session that was never split has one pane, without an id; and with no session yet its first terminal
+        // starts at the size it will have, beside the rail or the agent sidebar that come with the session
+        for right_open in [false, true] {
+            let row = json!({"id": 7, "machine": 0, "cwd": "/w", "pane": 0, "kind": {"pi_tab": {}}});
+            let state = |sessions: Value, tabs: Value| json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": tabs}}).to_string();
+            hear(&mut desk.cx, &desk.view, &[&state(json!({"open_sessions": [{"id": 1, "active_tab": 7}], "current_session": 1}), json!([row]))]);
+            let mut views = split_views();
+            views["desk"]["right_open"] = json!(right_open);
+            views["tabs"]["items"] = json!([{"id": 7, "session": 1, "set": "session", "pane": 0, "kind": "pi", "title": "pi"}]);
+            views["panes"] = json!({"sessions": []});
+            desk.views(views.clone());
+            fits(&mut desk, 99, 7);
+            let grid = |desk: &mut Desk| {
+                let reply = desk.ask(json!({"op": "term_fit", "tab_id": 99}));
+                (reply["cols"].clone(), reply["rows"].clone())
+            };
+            let alone = grid(&mut desk);
 
-        // and with no session there is the room for one
-        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.full", "state": {"sessions": {"open_sessions": [], "current_session": 0}}}).to_string()]);
-        desk.views(json!({"desk": {"current_session": 0}, "sessions": {"current": 0, "open": []}, "tabs": {"items": []}}));
-        let cols = desk.ask(json!({"op": "term_fit", "tab_id": 99}))["cols"].as_f64().unwrap() as f32;
-        assert!(cols > new, "{cols}");
+            hear(&mut desk.cx, &desk.view, &[&state(json!({"open_sessions": [], "current_session": 0}), json!([]))]);
+            views["desk"]["current_session"] = json!(0);
+            (views["sessions"], views["tabs"]) = (json!({"current": 0, "open": []}), json!({"items": []}));
+            desk.views(views);
+            assert_eq!(grid(&mut desk), alone, "the agent sidebar is open: {right_open}");
+        }
     }
 
     #[test]

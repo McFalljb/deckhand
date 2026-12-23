@@ -705,6 +705,49 @@ pub struct SystemNotificationResponse {
     pub action_id: Option<SharedString>,
 }
 
+// DECKHAND: threads, and actions that take text (macOS alone). What is more than upstream has is in the
+// ids, behind a separator: gpui-component and the other platforms' crates make these structs as they are.
+const NOTIFICATION_PART: char = '\u{1f}';
+
+impl SystemNotification {
+    /// The tag of a notification that is shown together with the others of this thread.
+    pub fn tag_in(thread: &str, tag: &str) -> SharedString {
+        format!("{thread}{NOTIFICATION_PART}{tag}").into()
+    }
+
+    /// The thread in such a tag, and the rest of it.
+    pub fn thread_of(tag: &str) -> Option<(&str, &str)> {
+        tag.split_once(NOTIFICATION_PART)
+    }
+}
+
+impl SystemNotificationAction {
+    /// One that takes a line of text first; `placeholder` shows in the empty field.
+    pub fn with_input(id: &str, label: &str, placeholder: &str) -> Self {
+        Self {
+            id: format!("{id}{NOTIFICATION_PART}{placeholder}").into(),
+            label: label.to_string().into(),
+        }
+    }
+
+    /// The id and the placeholder of such a one.
+    pub fn input(&self) -> Option<(&str, &str)> {
+        self.id.split_once(NOTIFICATION_PART)
+    }
+}
+
+impl SystemNotificationResponse {
+    /// The `action_id` of an action that took this text.
+    pub fn with_text(action: &str, text: &str) -> SharedString {
+        format!("{action}{NOTIFICATION_PART}{text}").into()
+    }
+
+    /// The action that took text, and what the user typed.
+    pub fn typed(&self) -> Option<(&str, &str)> {
+        self.action_id.as_ref()?.split_once(NOTIFICATION_PART)
+    }
+}
+
 /// The operating system's preference for energy use versus performance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerMode {

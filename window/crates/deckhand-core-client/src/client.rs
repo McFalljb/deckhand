@@ -58,16 +58,19 @@ pub struct Link {
     pub hello: HelloReply,
     pub skew: Skew,
     pub peer: Peer,
+    /// a core from an ended login was stopped for it (the caller says CORE_OTHER_LOGIN_TOAST)
+    pub replaced_other_login: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DialError {
     pub why: String,
     /// it waited its whole start wait and no core said its hello (a reconnect's one final failure)
     pub timed_out: bool,
-    /// a core from before the bundle id flip refused this window: its pid (the window may offer
-    /// to restart it)
+    /// a core from before the bundle id flip refused this window: its pid (the user is told which it is)
     pub refused_identity_pid: Option<i32>,
+    /// the core is of a newer generation, and it was not said to hand it over
+    pub newer_generation: bool,
     /// the core runs in an ended GUI login (#202): its pid and start time (0: not known); no hello
     /// was sent. The dial replaces it.
     pub other_login: Option<(i32, i64)>,
@@ -75,7 +78,7 @@ pub struct DialError {
 
 impl DialError {
     fn new(why: impl Into<String>) -> DialError {
-        DialError { why: why.into(), timed_out: false, refused_identity_pid: None, other_login: None }
+        DialError { why: why.into(), ..Default::default() }
     }
 }
 
@@ -150,7 +153,7 @@ fn hello(d: &Dial<'_>, mut s: UnixStream, token: &str) -> Result<Link, DialError
     let peer_check = Box::new(move || trust::peer_still(peer, trust::peer_read(fd)) == Decision::Allow);
     let transport = Transport::open(Box::new(s), Options { peer_check: Some(peer_check), initial, ..Default::default() }).map_err(|e| DialError::new(format!("cannot start the core link: {e}")))?;
     let skew = reply.skew(app_version);
-    Ok(Link { transport, hello: reply, skew, peer })
+    Ok(Link { transport, hello: reply, skew, peer, replaced_other_login: d.replaced_other_login })
 }
 
 /// Launches a core (launch::client_core_launch; tests: a stand-in).
@@ -167,7 +170,7 @@ pub struct Dial<'a> {
     pub stop_other: StopFn,
     /// the environment the other-login check reads (its test hook)
     pub env: Env,
-    /// a core from an ended login was replaced (the caller says CORE_OTHER_LOGIN_TOAST, then clears it)
+    /// a core from an ended login was replaced (every link after it says so)
     pub replaced_other_login: bool,
     pub start_wait: Duration,
     pub relaunch_every: Duration,
@@ -611,7 +614,7 @@ mod tests {
         d.other_login = other_while_left;
         d.stop_other = record_stop;
         let link = d.dial().unwrap();
-        assert!(d.replaced_other_login);
+        assert!(link.replaced_other_login);
         let stopped = STOPPED.lock().unwrap().clone();
         assert_eq!(stopped, vec![(std::process::id() as i32, login::proc_start(std::process::id() as i32).unwrap())], "by pid and start time");
         drop(link);

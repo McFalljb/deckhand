@@ -601,8 +601,12 @@ moment." It is not kept for later; ⌘S still saves an open file. The window giv
 core answers for 15 seconds (a sleep of the Mac doesn't count) or six tries in a minute fail: then it
 says "Deckhand lost its background core", with the reason, how the connection ended, and where
 its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
-comes up), the window offers **Use Previous Core** (the one from before the last update) . The palette's **Use previous core** does the first at any time;
-that choice holds until you install another version.
+comes up), the window offers **Use Previous Core** (the one from before the last update). The palette's
+**Use previous core** does the same at any time, after it asked you; that choice holds until you
+install another version. A running core that is newer than the app you opened is only replaced after
+you say so in the window's question. Your sessions in the session holder keep running; any terminal
+or agent that it does not keep ends, and the question says so. One from before Deckhand's app
+identifier changed is yours to end: the window says which process it is.
 
 **Settings that change this** (in Settings › Sessions & files and the palette; only you can change
 them):
@@ -3612,8 +3616,9 @@ remove them ([Work on another machine](#work-on-another-machine)). To remove one
 on it is deleted, and its sessions keep running there. An address can be pasted as
 `ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
-connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed from
-<this Mac>** with **Take Back**; its sessions keep running either way. A remote machine can never
+connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed elsewhere** and
+who has them, with **Take Back** (also **Take back the view** in its palette); its sessions keep
+running either way. A remote machine can never
 use this Mac's clipboard, open links, notify or ask for a confirmation here. Its sessions show in
 the sidebar ([Projects, sessions and chats](#projects-sessions-and-chats)).
 
@@ -4828,7 +4833,10 @@ what happened while you were looking elsewhere. To see what still needs a respon
   notification (or choose **Open**) to bring Deckhand forward and jump directly to that session and
   tab (or to the Jobs tab for a job notification). When a waiting session has a single open action
   item that accepts free text, its notification also offers an inline **Reply** action so you can
-  answer right from Notification Center. Pacing: at most one per session every 10 seconds, and in a
+  answer right from Notification Center; if the question changed or was answered meanwhile, or your
+  reply does not arrive, another notification says so, and the window has **Copy Reply**. (Once Deckhand's
+  background core restarted, or another conversation is in that tab, the notifications from before only
+  open Deckhand.) Pacing: at most one per session every 10 seconds, and in a
   burst the first two, then one "N sessions need you" summary. A build run from the repo (no app
   bundle) bounces the Dock icon instead. A job's finished run raises one only with its own
   `notify: always` ([Jobs](#jobs)). Upgrading keeps what you had: the old **Also notify in macOS**
@@ -5875,6 +5883,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
+| Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
 | Detach window / Attach window |  | development builds only: the window plays gone, so agents' browser, app and file-view calls answer `no_window`; Attach window makes it the core's client again |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |

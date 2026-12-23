@@ -73,7 +73,7 @@ function state(kind: string, args: any[]) {
     return true;
   };
   const self = {
-    kind, args, shown: false, focused: 0, current: args[1] ?? "", on_close: undefined as any,
+    kind, args, shown: false, dirty: false, focused: 0, current: args[1] ?? "", on_close: undefined as any,
     value: () => self.current,
     set_value(value: string) {
       self.current = value;
@@ -81,14 +81,14 @@ function state(kind: string, args: any[]) {
     },
     on: (event: string, handler: any) => heard.push([event, guarded(`${kind}.on(${event})`, handler)]) > 0,
     focus: () => void self.focused++,
-    open: () => void (self.shown = true),
+    open: () => void (self.shown || Object.assign(self, { shown: true, dirty: false })),
     is_open: () => self.shown,
     dismiss: () => void close(false),
     commit: () => close(true),
     close() {
       throw new Error("close() takes every layer over this one with it: dismiss()");
     },
-    set_dirty() {},
+    set_dirty: (dirty: boolean) => void (self.shown && (self.dirty = dirty)),
     release() {},
   };
   return self;
@@ -692,7 +692,9 @@ describe("the machines", () => {
     expect(fields()).toEqual([]);
     press("machines-add");
     expect([page().target.focused > 0, last(top(), "submit_disabled")]).toEqual([true, true]);
+    expect(page().modal.dirty).toBe(false);
     page().target.set_value(" me@nuc ");
+    expect(page().modal.dirty).toBe(true); // so that what is typed is asked about before it is lost
     answers.machine_add = { ok: false, error: "me@nuc is already in your machines" };
     submit(); // Enter
     expect(last(top(), "submit_disabled")).toBe(true);
@@ -703,6 +705,7 @@ describe("the machines", () => {
     delete answers.machine_add;
     press("machines-add-go");
     await settled();
+    expect(page().modal.dirty).toBe(false);
     expect([sent, fields(), page().target.value(), open()]).toEqual([[{ type: "machine_add", target: "me@nuc", name: "Nook" }], [], "", ["Machines"]]);
   });
 

@@ -2,7 +2,7 @@
 
 **Nothing is open.** One loss was found, and your answer below prevents it. Everything today's Deckhand can do either stays, or changes in a way the plan already describes.
 
-This covers what can be read in today's source, tests and docs. Each part of the work is read again by a second person before it starts, and anything they find missing is added here.
+This covers what can be read in the source, tests and docs of v0.32.0, the last release of today's Deckhand. What its new window added, such as branches, history and replacing text in a whole project, is on the list too, and stays. Each part of the work is read again by a second person before it starts, and anything they find missing is added here.
 
 ## 1. Agents that aren't allowed to run commands
 

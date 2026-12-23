@@ -16,9 +16,9 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 *From wave 5. Needs a Mac account that never had Deckhand.*
 1. Open Deckhand. Choose a main folder and look at the list of agents.
 2. Install one agent from that list and answer what its installer asks.
-3. Finish, add a project and start a session in it.
+3. Finish, add your project folder on the same sheet and start a session in it.
 
-**You should see:** each agent marked as installed or not, the installer running in front of you, and the agent ready to type to. Skipping the setup works too, and you can open it again later.
+**You should see:** each agent marked as installed or not, the installer running in front of you, and the agent ready to type to. Skipping the setup works too: it doesn't come back by itself, and you can open it again from the settings.
 
 ### 2. The switch from today's Deckhand
 *From wave 5 on a copy of real data, in wave 6 for real. Needs your Mac.* **New**
@@ -38,9 +38,10 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 3. Peek at another without leaving the one you are in.
 4. Have one leave you a question without stopping for it. Answer it later, from the sidebar.
 5. Start an Antigravity and a Copilot tab too. Open one agent as a chat instead of a terminal (**new**).
-6. Look at the changes. Stage a file and one part of another, then commit.
+6. Look at the changes in the IDE. Stage a file and one part of another, throw one part away, then commit.
+7. Write to another agent without opening its tab. Go back to the tab you used last, then to the one before.
 
-**You should see:** each session marked as working, needing you or finished, and the mark is always true. An agent never shows as idle while something it waits for still runs (**new**). The agent with the open question works on, and gets your answer when you give it. All five agents can be started, answered and resumed. Which of them have a chat beside their terminal is still open (D16). The commit holds only what you staged.
+**You should see:** each session marked as working, needing you or finished, and the mark is always true. An agent never shows as idle while something it waits for still runs (**new**). The agent with the open question works on, and gets your answer when you give it. All five agents can be started, answered and resumed. Which of them have a chat beside their terminal is still open (D16). The commit holds only what you staged. Your message arrives once, also when that agent was busy, and Deckhand says so when it has to wait.
 
 ### 4. Shells and splits
 *From wave 3. Needs a Mac.*
@@ -52,20 +53,25 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 
 ### 5. Files and editing
 *From wave 3; the look at old versions from wave 5. Needs a Mac.*
-1. Find a file by name and by its text. Edit it, undo, save.
-2. Have another program change the same file while you have unsaved text.
-3. Make, rename, move and copy files. Delete one and bring it back from the Trash.
-4. Open a Markdown file with pictures, and an image. Compare a file with its last commit.
-5. Force Deckhand to quit with unsaved text, then open it.
+1. Find a file by its name, go to one of its symbols, then back to where you were. Edit with several cursors, find and replace in the file, fold a part, undo, save.
+2. Search the whole project for a word. Replace it everywhere except in one place, look at the preview first, then undo it.
+3. Turn on autosave in the settings and leave a file you changed.
+4. Have another program change the same file while you have unsaved text.
+5. In the Explorer, make, rename, move and copy several files with the keyboard and by dragging, also to and from Finder. Delete one and bring it back with undo.
+6. Open a Markdown file with pictures, and an image. Compare a file with its last commit.
+7. Force Deckhand to quit with unsaved text, then open it.
 
-**You should see:** Deckhand asks which version to keep and never overwrites either one silently. The unsaved text is offered back. Pictures show in the Markdown.
+**You should see:** Deckhand asks which version to keep and never overwrites either one silently. The unsaved text is offered back. The replace leaves out exactly the place you chose, names every file it couldn't change, and its undo gives back the same files. Autosave never writes over a file that changed on disk. Pictures show in the Markdown.
 
-### 6. Branches and Dry Docks
-*From wave 5. Needs a Mac.*
-1. Show another checkout of the project and start a session in it. Remove it once it is merged.
-2. Build a Dry Dock from two projects, start a session in it, and save it as a template.
+### 6. Branches, history and Dry Docks
+*From wave 5. Needs a Mac and a project with a remote you can push to.*
+1. Make a branch, commit on it and publish it. Fetch and pull what somebody else pushed. Delete the branch once it is merged.
+2. Switch branches while you have changes that the switch would write over, and while an agent works in that folder.
+3. Look through the history, open one file of an old commit, and see who wrote the line you are on.
+4. Show another checkout of the project and start a session in it. Remove it once it is merged.
+5. Build a Dry Dock from two projects, start a session in it, and save it as a template.
 
-**You should see:** the agent working in the folder you chose, and Deckhand refusing to remove a checkout that still has work in it.
+**You should see:** nothing reaches the network until you press for it, and a push never forces. Deckhand names the files that are in the way and changes nothing. The agent works in the folder you chose, and Deckhand refuses to remove a checkout that still has work in it.
 
 ### 7. A web page and an app beside the agent
 *From wave 5. Needs a Mac.*
@@ -79,8 +85,9 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 *From wave 5. Needs a Mac with some weeks of history.*
 1. Search for words from an old conversation, open it and go on with it.
 2. Rename a session, pin one, hide one. Start a chat outside any project.
+3. In the list of projects, sort it, show only the pinned ones, remove one and find it again. Forget the ones whose folders are gone.
 
-**You should see:** the right conversation, resumed with the same agent and account. Right after the switch, the search says that it is still building its index (**new**).
+**You should see:** the right conversation, resumed with the same agent and account. Each project has its own row, with only the sessions you started in that folder. Removing or forgetting one deletes no file. Right after the switch, the search says that it is still building its index (**new**).
 
 ## Agents
 
@@ -94,7 +101,7 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 
 ### 10. Accounts, limits and usage
 *From wave 5. Needs two accounts of one agent.*
-1. Add a second account, make it the default for one project and start a session there.
+1. Add a second account, make it the default for one project and start a session there. Set launch options for that agent, for every project and for this one.
 2. Look at the usage page.
 3. Let an account reach its limit, once with a fallback model set and once without.
 
@@ -188,10 +195,10 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 
 ### 20. Look, keys and commands
 *From wave 5. Needs a Mac.*
-1. Change the theme, the text sizes and light or dark. Fold the columns, and make the window small.
+1. Change the theme, the text sizes and light or dark, and how the editor wraps, indents and saves. Fold the columns, and make the window small.
 2. Do a day's usual things from the command palette and with shortcuts only.
 3. Point at a part of Deckhand's own window and leave a comment on it for an agent.
-4. Go through every settings page and use each control once.
+4. Go through every settings page, find a few settings by searching, and use each control once.
 5. Change the window itself through its files: another key for an action, a colour in a theme, and a small panel of your own. Then make a mistake in one of them.
 
 **You should see:** changes at once and still there after a restart, those in the files too. After the mistake the window keeps what it had and says what is wrong. Every shortcut in the guide does what the guide says.
@@ -253,7 +260,7 @@ What must exist is in `rust-core-parity.toml`. This only checks that it works to
 | Tabs | 3, 4, 7, 10 |
 | The terminal | 4, 18 |
 | Editor tabs · Markdown tabs · The Files tab | 5, 6 |
-| The Changes tab | 3 |
+| The Changes tab | 3, 6 |
 | The Settings page | 10, 11, 12, 20, 21 |
 | Hot reload | 13 |
 | Atlas | 14 |

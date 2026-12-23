@@ -414,6 +414,8 @@ test_guards() {
   sh tests/scripts/install-test.sh
   # scripts/bundle-app.sh's Info.plist generator: valid XML and required TCC usage strings
   sh tests/bundle-plist-test.sh
+  # an app that loads a library only this Mac has is refused (scripts/check-linked-libs.sh)
+  if [ "$(uname -s)" = Darwin ]; then sh tests/check-linked-libs-test.sh; fi
   if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then # CI runs these in window-defaults
     # the bundled panels are built from the design system (window/defaults/AGENTS.md)
     node scripts/check-ui-kit.mjs --self-test
@@ -606,6 +608,8 @@ if [ $WITH_CEF = 1 ]; then
   codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; exit 1; }
   # what the app ships: the CEF framework (prebuilt) and the helpers
   scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
+  # nothing it loads is outside it, but what is part of macOS: it opens on any Mac
+  scripts/check-linked-libs.sh build/Deckhand.app
 elif [ "$MODE" != test ]; then
   # a bare binary (DECKHAND_NO_CEF): sign with the window identifier so the separate core accepts it,
   # and link build/pi-desk for older scripts

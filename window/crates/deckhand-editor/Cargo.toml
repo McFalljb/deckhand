@@ -48,6 +48,7 @@ features = [
 cc = "1"
 
 [dev-dependencies]
+libc.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

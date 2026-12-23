@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use deckhand_find::symbols::{self, Symbol};
 use deckhand_kit::code::edits::{Change, Edit};
@@ -335,7 +335,8 @@ impl CodeEditorView {
         let fixes = eol_fixes(&ops, &eol);
         let ops = if fixes.is_empty() { ops } else { ops::compose(&ops, &fixes) };
         let view = self.view;
-        if self.doc.update(cx, |d, cx| d.act(cx, |s| s.local_edit(view, ops, Instant::now()))) {
+        let now = cx.background_executor().now();
+        if self.doc.update(cx, |d, cx| d.act(cx, |s| s.local_edit(view, ops, now))) {
             self.apply(&fixes, false, window, cx);
         } else {
             self.doc.update(cx, |d, _| d.take_remote(view));

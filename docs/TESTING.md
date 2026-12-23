@@ -493,7 +493,7 @@ Typical times and tags are in `tests/scenes.txt`; each script's header says what
 | `keep-sessions` | the holder through a quit, a kill -9 of the app and of the holder; Stop All; *Restart session holder* in place |
 | `hidden-window` | the core loop while the window is hidden: output, the bell and exits still land; a quit while hidden |
 | `reload-separate` | pi hot reload with a separate core: the window's watcher feeds the core |
-| `sign-dr` | the DR checks with real signatures (skipped without the identity) |
+| `sign-dr` | the DR checks with real signatures (fails without the signing identity) |
 | `browser-a` … `browser-g` | browser tabs (rendering, input, focus, popups, comment mode, agents reading and acting, navigation, restore, split panes); every socket loopback only |
 | `browser-rlz` | Chromium never touches Google Chrome's files during a 100 s idle |
 | `browser-netpolicy` (`noci`) | which hosts Chromium's own services try: Safe Browsing only |

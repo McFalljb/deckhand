@@ -461,7 +461,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Elsewhere], "@local", "update.install", "the same"),
     ("less", &[Here], "@paired_machines", "update.install", "the same: another machine is updated by machine.update"),
     ("less", &[Browser], "@local", "worktree.remove", "it asked, and the window agreed. That one command isn't worth a rule of its own"),
-    ("less", &[Elsewhere], "@local", "agent.move", "§3.7: from the machine it leaves. The other core's part isn't a command"),
+    ("less", &[Elsewhere], "@local", "agent.move", "§3.7: from the machine it leaves. The other core's part is agent.receive"),
     ("less", &[Browser], "", "memory.sql", "§3.16 A: for the user at the window, and Atlas"),
     ("less", &[Elsewhere, Job, Script], "@local", "memory.sql", "the same"),
     ("less", &[Tab], "@own_session..linked_projects", "memory.sql", "the same"),

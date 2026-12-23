@@ -73,10 +73,14 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
     }
 }
 
-/// The one kind of text that takes longer: up to 1.2 seconds were measured.
+/// The one kind of text that takes longer: up to 2.1 seconds were measured. An error makes Tree-sitter go through all
+/// that is open many times.
 #[test]
-fn a_hundred_thousand_labels_end_a_little_later() {
-    costs_little("go", &("a:\n ".repeat(100_000) + "\n}"), Duration::from_secs(3));
+fn long_chains_with_an_error_after_them_end_a_little_later() {
+    let chains = format!("{}\n", "a=".repeat(19_500)).repeat(4);
+    for (name, text) in [("go", &"a:\n ".repeat(100_000)), ("typescript", &chains), ("zig", &chains)] {
+        costs_little(name, &format!("{text}\n}}"), Duration::from_secs(5));
+    }
 }
 
 /// Without our line in vendor/tree-sitter/rust these take 0.8 to 6 GB, in one step at the end that nothing can stop.

@@ -117,8 +117,8 @@ pub struct Code {
 /// How much one [`Syntax::read`] may do.
 ///
 /// It comes back a few milliseconds after it is told to stop when the text is ordinary. Texts written to hurt, of up to
-/// 512 KiB and with half a second for them, took up to half a second more on an idle machine, and Go labels nested by
-/// the hundred thousand 1.2 seconds. They took up to 3 KB of memory for each byte, and never 300 MB.
+/// 512 KiB and with half a second for them, took up to half a second more, and long chains of operators or labels with an
+/// error after them up to 2.1 seconds more. They took up to 3 KB of memory for each byte, and never 300 MB.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
     /// The longest text it reads.

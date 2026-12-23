@@ -140,16 +140,54 @@ class Look:
     def see_hidden(self):
         return self.state["sidebar"]["hidden_projects"]
 
+    def tabs(self, s):
+        """A session's tabs as whole.tab() says them, its trees of panes, and which tab is the active one."""
+        def leaves(tree, n=None):
+            node = tree["nodes"][tree["root"] if n is None else n]
+            return [node["pane"]] if node["leaf"] else leaves(tree, node["a"]) + leaves(tree, node["b"])
+
+        def shape(tree, n=None):
+            node = tree["nodes"][tree["root"] if n is None else n]
+            return leaves(tree).index(node["pane"]) if node["leaf"] else {"split": node["dir"], "ratio": round(node["ratio"], 3), "a": shape(tree, node["a"]), "b": shape(tree, node["b"])}
+        st, out = self.driver.user.state, []
+        panes, files = st[f"panes:{s['id']}"], s["ide"]
+        for t in st[f"tabs:{s['id']}"]:
+            (kind, x), = t["kind"].items()
+            kind = kind.removesuffix("_tab")
+            tab = {k: x[k] for k in ("path", "url", "view", "args", "account") if x.get(k)}
+            if kind in ("claude", "copilot", "agy"):
+                kind, tab["id"] = next((y.get("harness") or y["kind"], y["claude_session_id"]) for q in self.state["open_sessions"] for y in q["tabs"] if y["id"] == t["id"])
+            if kind in ("shell", "browser"):
+                tab["title"] = t["title"]
+            if kind == "editor":
+                del tab["view"]
+            if t.get("cwd"):
+                tab["cwd"] = t["cwd"]
+            here = panes["nodes"] and t["pane"] in leaves(panes)
+            tab["pane"] = leaves(panes).index(t["pane"]) if here else f"file {leaves(files).index(t['pane'])}" if files["nodes"] and t["pane"] in leaves(files) else "none"
+            out.append({"kind": kind, **tab})
+        active = s["active_tab"] or next((p["active"] for p in panes["panes"] if p["id"] == panes["focused_pane"]), 0)  # it mirrors the pane's, and may be 0 while a session isn't shown
+        return {"tabs": out, "panes": shape(panes) if len(panes["panes"]) > 1 else None, "file_panes": shape(files) if len(files["panes"]) > 1 else None,
+                "active": next((i for i, t in enumerate(st[f"tabs:{s['id']}"]) if t["id"] == active), -1)}
+
     def see_sessions(self):
-        jobs = {s["id"]: s["origin_job"] for s in self.driver.user.state["sessions"]["open_sessions"]}
-        out = {}
-        for s in self.state["open_sessions"]:
-            if s["agent"] == "files" or s["id"] == self.state["home"]["session"]:
+        out, project = {}, {i: cwd for cwd, i in self.project.items()}
+        for s in self.driver.user.state["sessions"]["open_sessions"]:
+            if s["agent"] == "files" or s["home"]:
                 continue
-            kinds = [t.get("harness") or t["kind"] for t in s["tabs"]]  # a Codex tab's kind is claude here
-            out[s["claude_session_id"] if s["agent"] == "claude" else s["pi_session_id"]] = {
-                "agent": kinds[0], "cwd": s["cwd"], "tabs": kinds, "panes": len([p for p in s["panes"] if any(t["kind"] != "editor" for t in s["tabs"] if t["id"] in p["tabs"])]), "from_job": jobs.get(s["id"], "")}
+            x = self.tabs(s)
+            if not x["file_panes"] and any(t["kind"] == "editor" for t in x["tabs"]):
+                del x["active"]
+            out[s["pi_session_id"]] = {"agent": x["tabs"][0]["kind"], "cwd": s["cwd"], "project": project[s["project_id"]], "from_job": [s["origin_job"], s["origin_run"]] if s["origin_job"] else [], **x}
         return out
+
+    def see_file_tabs(self):
+        return {s["cwd"]: self.tabs(s)["tabs"] for s in self.driver.user.state["sessions"]["open_sessions"] if s["agent"] == "files"}
+
+    def see_atlas(self):
+        s = next(s for s in self.driver.user.state["sessions"]["open_sessions"] if s["home"])
+        x = self.tabs(s)
+        return {"id": s["pi_session_id"], "active": x["active"], "tabs": x["tabs"]}
 
     def see_pi_titles(self):
         for _ in range(60):
@@ -160,11 +198,16 @@ class Look:
             self.ask({"type": "get_state"})
         return out
 
-    def see_atlas_session(self):
-        return next(s["pi_session_id"] for s in self.state["open_sessions"] if s["id"] == self.state["home"]["session"])
-
     def see_history(self):
-        return [h["id"] for h in self.driver.user.state["claude"]["claude_history"]]
+        out = {}
+        both = self.driver.user.state["claude"]
+        for h in both["claude_history"] + both.get("copilot_history", []):
+            agent = h.get("harness") or ("codex" if h["codex"] else "claude")
+            out[h["id"]] = {"agent": agent, **{k: h[k] for k in ("cwd", "title", "used", "named", "model", "account", "args")}}
+        running = next((t["session_id"] for s in self.driver.user.state["sessions"]["open_sessions"] for t in (x["kind"].get("claude_tab") for x in self.driver.user.state[f"tabs:{s['id']}"]) if t and t["model"]), "")
+        for k in ("used", "model"):
+            out.get(running, {}).pop(k, "")
+        return out
 
     def see_accounts(self):
         return {"claude": [a["dir"] for a in self.state["claude_accounts"] if a["source"] == "added"], "codex": [a["dir"] for a in self.state["codex_accounts"] if a["source"] == "added"],
@@ -172,8 +215,24 @@ class Look:
 
     def see_settings(self):
         s = self.driver.user.state["settings"]["settings"]
-        out = {k: s[k] for k in ("theme", "appearance", "text_size", "reduce_motion", "agent_name")}
-        return {**out, "terminal_text_size": s["term_text_pt"], "job_limits": {k: v for k, v in s["job_limits"].items() if v}}
+        out = {k: s[k] for k in ("theme", "appearance", "text_size", "reduce_motion", "agent_name", "atlas_learns", "memory_project_links", "memory_fts_retention_days", "claude_account_default", "home_dir", "keep_sessions",
+                                 "remote_machines")}
+        ours = self.d["settings"]
+        return {**out, "terminal_text_size": s["term_text_pt"], "job_limits": {k: v for k, v in s["job_limits"].items() if v}, "folders": {k: v for k, v in s["folders"].items() if v},
+                "pi_extensions": {x["name"]: x["on"] for x in s["pi_extensions"]},
+                **{k: {a: {b: s[k][a][b] for b in v} if isinstance(v, dict) else s[k][a] for a, v in ours[k].items()} for k in ("confirm", "confirm_close") if k in ours}}
+
+    def see_main_folder(self):
+        return self.driver.user.state["settings"]["settings"]["home_dir"]
+
+    def see_update_checks(self):
+        return self.state["update"]["checks"]
+
+    def see_workspace_ids(self):
+        """The numbers v1 has for folders: it needs them for the first file it opens, and then writes its list with what it kept of the old one."""
+        self.ask({"type": "doc_open", "path": f"{self.d['harbor']}/README.md"})
+        with open(f"{self.d['data']}/workspace-ids.json", encoding="utf-8") as f:
+            return {str(e["id"]): e["path"] for e in json.load(f)["entries"] if e["id"] <= 7}
 
     def job_list(self):
         if not self.listed:
@@ -196,10 +255,10 @@ class Look:
     def see_jobs(self):
         out = {}
         for j in sorted(self.job_list()["jobs"], key=lambda j: j["id"] == self.d["jobs"][0]["id"]):  # last: after an answer nobody can read, the runner reads no more
-            out[j["id"]] = x = {"due": j["next_due"], "paused": j["paused_why"] if j["paused"] else "", "enabled": j["enabled"], "needs_you": j["needs_you"], "handled": j.get("needs_you_handled", False),
-                                "unread": j["unread"], "runs": self.runs(j["id"])}
-            if isinstance(x["runs"], list):
-                x["runs"] = [r["run"] for r in x["runs"]]
+            runs = self.runs(j["id"])
+            out[j["id"]] = x = {"due": j["next_due"], "paused": j["paused_why"] if j["paused"] else "", "handled": j.get("needs_you_handled", False),
+                                **{k: j[k] for k in ("enabled", "needs_you", "unread", "last_run", "last_status", "last_headline", "recent")},
+                                "runs": {r["run"]: {k: r["meta"][k] for k in ("status", "cost", "read", "delivered")} for r in runs} if isinstance(runs, list) else runs}
             if j["error"]:
                 x["error"] = j["error"]
         return out
@@ -210,13 +269,16 @@ class Look:
     def see_jobs_paused_all(self):
         return self.job_list()["paused"]
 
-    def see_memory_notes(self):
+    def see_notes(self):
         out = {}
-        for tier in ("loaded", "recall", "archive"):
+        for tier in ("loaded", "recall"):
             r = self.ask({"type": "memory_list", "tier": tier, "limit": 100})
             for i in r["items"] if isinstance(r, dict) else []:
-                out.setdefault(i["file"].removeprefix("memory/"), set()).add(i["id"])
-        return {f: len(v) for f, v in out.items()}
+                known = whole.expected(self.d)["notes"].get(i["id"], {})
+                out[i["id"]] = {**known, "pinned": tier == "loaded", "text": i["text"], "v": i["version"], "src": i["source"], "locked": i["locked"]}
+                if "trigger" in i:
+                    out[i["id"]]["error"] = i["trigger"]
+        return out
 
     def search(self, query, wait=True, **more):
         for _ in range(60):  # the index is made while v1 runs
@@ -249,11 +311,15 @@ class Look:
                           "next": f"{nap['lo']}+{nap['width']} rev {nap['rev']}" if nap else ""}
         return out
 
+    def see_timelines_take(self):
+        """Whether a timeline takes one more entry: v1 looks only then whether it is whole."""
+        return {cwd: "done" if isinstance(r := self.ask({"type": "memory_note", "text": "One entry more", "project_id": self.project[cwd]}), dict) else r for cwd in (self.d["harbor"], self.d["uni"])}
+
     def see_recovery(self):
         out = {}
         for r in self.driver.user.state["docs"]["docs_recoverable"]:
             both = self.ask({"type": "doc_recover", "journal_id": r["journal_id"], "action": "compare"})
-            out[r["path"]] = {"text_sha256": whole.sha(both["text"]), "state": "missing" if r["missing"] else "diverged" if r["diverged"] else "same"}
+            out[f"recovery/{r['journal_id']}.djr"] = {"path": r["path"], "text": both["text"], "state": "missing" if r["missing"] else "diverged" if r["diverged"] else "same"}
         return out
 
     def see_skills(self):
@@ -269,10 +335,19 @@ class Look:
 
     def see_instruction_plans(self):
         out = []
-        for harness, ws, *_ in self.d["plans"]:
-            r = self.ask({"type": "instruction_plan", "harness": harness, **({"project_id": self.project[ws]} if ws else {})})
+        for p in self.d["plans"]:
+            r = self.ask({"type": "instruction_plan", "harness": p["harness"], **({"project_id": self.project[p["workspace"]]} if p["workspace"] else {})})
             e = r["plans"][0]["evidence"]
-            out.append({"harness": harness, "workspace": ws, "status": e.get("applied", e["status"]), "edited": "changed on disk" in e.get("reason", "")})
+            out.append({"harness": p["harness"], "workspace": p["workspace"], "status": e.get("applied", e["status"]), "edited": "changed on disk" in e.get("reason", ""), "change_id": e.get("change_id", 0),
+                        "destination": r["plans"][0]["destination"]})
+        return out
+
+    def see_undo(self):
+        """What v1 says to undoing each group whose undoing it hadn't finished."""
+        out = []
+        for u in self.d.get("undo", []):
+            r = self.ask({"type": "ledger_undo", "change_id": u["change"]})
+            out.append("restoring" if isinstance(r, dict) and r["undone"] == len(u["touched"]) else "blocked" if "manual recovery required" in str(r) else r)  # it goes on, or it can't
         return out
 
     def see_ledger(self):
@@ -295,20 +370,22 @@ class Look:
         return [p["id"] for p in r["entries"]] if isinstance(r, dict) else r
 
     def see_mods(self):
-        return {m["id"]: {"hold": m["hold"], "approved": m["status"] != "pending_approval", "error": m["last_error"] != ""} for m in self.ask({"type": "mod_list"})["mods"]}
+        return {m["id"]: {"hold": m["hold"], "archived": m["archived"], "approved": m["status"] != "pending_approval", "error": m["last_error"] != ""} for m in self.ask({"type": "mod_list"})["mods"]}
 
     def see_services(self):
         return {s["id"]: {"stopped_by_user": s["stopped_by_user"], "restarts": s["restarts"], "changed": s["changed"], "runs": s["status"] != "stopped"} for s in self.ask({"type": "service_list"})["services"]}
 
     def see_machines(self):
-        return {str(m["no"]): m["name"] for m in self.driver.user.state["machines"]["machines"]}
+        return {str(m["no"]): {k: m[k] for k in ("name", "target", "os", "arch")} for m in self.driver.user.state["machines"]["machines"]}
 
     def see_docks(self):
         r = self.ask({"type": "dry_dock_list"})
-        return [x["id"] for x in r["docks"]] if isinstance(r, dict) else r
+        return {x["id"]: {"name": x["name"], "recipe": x["recipe_id"], "resources": [{"source": y["source_path"], **{k: y[k] for k in ("alias", "method", "branch", "made_branch")}} for y in x["resources"]]}
+                for x in self.driver.user.state["dry_docks"]["dry_docks"]} if isinstance(r, dict) else r
 
     def see_recipes(self):
-        return [x["id"] for x in self.driver.user.state["dry_docks"]["dock_recipes"]]
+        return {x["id"]: {"name": x["name"], "tools": x["tool_overrides"], "resources": [{"source": y["source_path"], **{k: y[k] for k in ("alias", "method", "branch")}} for y in x["resources"]]}
+                for x in self.driver.user.state["dry_docks"]["dock_recipes"]}
 
     def see_project_harnesses(self):
         cp = self.driver.user.state["control_plane"]
@@ -335,9 +412,6 @@ class Look:
     def see_overlays(self):
         r = self.ask({"type": "harness_overlay_list"})
         return [o["overlay_id"] for o in r["overlays"]] if isinstance(r, dict) else r
-
-    def see_update(self):
-        return {"checks": self.state["update"]["checks"], "skipped": self.state["update"]["skipped"]}
 
     def see_grants(self):
         r = self.ask({"type": "grant_list", "all": True})

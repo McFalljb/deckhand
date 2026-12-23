@@ -44,19 +44,22 @@ def build(out, root, now, variant=""):
 
 def merged(value, patch):
     """A merge patch (RFC 7396), without its null."""
+    if isinstance(patch, broken.Only):
+        return patch.value
     if not isinstance(value, dict) or not isinstance(patch, dict):
         return patch
     return {**value, **{k: merged(value.get(k), x) for k, x in patch.items()}}
 
 
 def expected(root, now, variant=""):
-    """What v2 must have after the import: counts and names, from the description and never from the files."""
+    """What v2 must have after the import, from the description and never from the files."""
     d = whole.describe(root, now)
     if not variant:
         return {"root": root, "now": now, "expected": whole.expected(d)}
     v = broken.VARIANTS[variant]
     v.truth(d)
-    return {"root": root, "now": now, "variant": variant, "change": v.says, "report_names": v.file(d), "v2": v.v2, "expected": merged(whole.expected(d), v.instead(d))}
+    return {"root": root, "now": now, "variant": variant, "change": v.says, "report_names": v.names(d), "v2": v.v2, **({"fingerprint": v.fingerprint} if v.fingerprint else {}),
+            "expected": merged(whole.expected(d), v.instead(d))}
 
 
 def removed(path):
@@ -101,9 +104,9 @@ LOG = ["handover.json not used: bad MAC", 'services.json: entry u/later not used
 # asked for, what ends with a session holder, and the keys no v1 knows. Everything else it kept, so v1 knows our files' form.
 LOST = {
     "workspace.json": ["*_v1_does_not_know*", "holder", "*.held", "claude_sessions[0000000b-*].model", "claude_sessions[0000000b-*].used", "settings.chats_dir", "settings.chats_readonly"],  # it runs in a tab; keys of an older v1
-    "tokens.json": ["it wasn't JSON*"], "handover.json": ["it wasn't JSON*"], "workspace-ids.json": ["next"],
+    "tokens.json": ["it wasn't JSON*"], "handover.json": ["it wasn't JSON*"], "workspace-ids.json": ["next", *(f"entries[{i}].{k}" for i in (1, 2) for k in ("dev", "ino"))],
     "machine-install/job-a1b2c3/release.json": ["it wasn't JSON*"],  # v1 empties these folders at its start
-    "machines.json": ["*.a_key_v1_does_not_know", "machines[1].name", "machines[1].via"],
+    "machines.json": ["*.a_key_v1_does_not_know", "machines[1].name"],
     "services.json": ["services[u/lamp].*"], "mod-state.json": ["mods.changed.approved_hash", "mods.word-count.hold"], "setup-templates.json": ["templates[writer].name", "templates[writer].rev"],
     "skill-asset-manifests.json": ["release-notes.updated_ts"], "grants.json": ["grants[1].ended", "grants[1].state"], "antigravity/accounts.json": ["accounts[work].label"],
     "ledger.json": ["next_change_id", "changes[memory].*", "entries[memory:recall/fact.md].*"], "metrics/pending-proposals.json": ["proposals[prop_00000001].*"],
@@ -112,7 +115,8 @@ LOST = {
 
 
 def runs_for(names):
-    """{the v1 run: its job}. Variants of one kind of damage to small stores share a run, each with answers of its own."""
+    """{the v1 run: its job}. Variants of one kind of damage to small stores share a run, each with answers of its own.
+    One that says nothing of v1's answers is only for check_here."""
     jobs = {}
     for n in names:
         v = broken.VARIANTS[n]
@@ -159,10 +163,30 @@ def check_variant(name, r):
     v = broken.VARIANTS[name]
     if r["trouble"]:
         return [f"{name}: {r['trouble']}"]
-    other = otherwise(r, v.shows)
-    if v.v1_reads:
-        return [f"{name}: {w}" for w in other]
-    return [] if other else [f"{name}: v1 reads it like any other, so v2 must too"]
+    if not v.sees:
+        return [f"{name}: {w}" for w in otherwise(r, v.shows)]
+    wrong, instead = [], {k: see(r["expected"][k]) for k, see in v.sees.items()}
+    for k, want in instead.items():
+        if not fits(r["seen"].get(k), want):
+            wrong.append(f"{name}: v1 shows {k} otherwise than broken.py says:\n    v1:        {json.dumps(r['seen'].get(k), ensure_ascii=False)[:600]}\n    broken.py: {str(want)[:600]}")
+    if all(fits(r["expected"][k], want) for k, want in instead.items()):
+        wrong.append(f"{name}: what broken.py says v1 shows is what it shows of the good file: v2 must read it too")
+    return wrong
+
+
+def fits(answer, want):
+    """want: the answer itself; ... is any, "text…" begins so, a tuple is one of these."""
+    if want is ...:
+        return True
+    if isinstance(want, tuple):
+        return any(fits(answer, w) for w in want)
+    if isinstance(want, dict):
+        return isinstance(answer, dict) and answer.keys() == want.keys() and all(fits(answer[k], w) for k, w in want.items())
+    if isinstance(want, list):
+        return isinstance(answer, list) and len(answer) == len(want) and all(map(fits, answer, want))
+    if isinstance(want, str) and want.endswith("…"):
+        return isinstance(answer, str) and answer.startswith(want[:-1])
+    return answer == want
 
 
 # ---- the checks ----
@@ -190,47 +214,59 @@ def tree(top):
     return out
 
 
-def check_here(v1, out):
-    """What needs no v1 to run: the names, the content, the same bytes twice, and that every variant can be made and is
-    expected to be otherwise, or says why not. (faults, the fixture's files that no table of the plan names)."""
+def check_secrets(out, secrets):
+    """The mark is in every file whose bytes must stay out of a backup, and in no other: so a test can look for it."""
+    found = []
+    for p, _, files in os.walk(out):
+        for f in files:
+            if not os.path.islink(f"{p}/{f}"):
+                with open(f"{p}/{f}", "rb") as h:
+                    if whole.SECRET.encode() in h.read():
+                        found.append(os.path.relpath(f"{p}/{f}", out))
+    return [f"{f} is among the secrets, and {whole.SECRET} isn't in it" for f in secrets if f not in found] + [f"{whole.SECRET} is in {f}, which isn't among the secrets" for f in found if f not in secrets]
+
+
+def check_unasked(name):
+    v = broken.VARIANTS[name]
+    return [] if v.shows or v.here else [f"{name}: nothing checks it: say what v1 shows (shows, sees), or give it a check of its own (here)"]
+
+
+def check_here(v1, out, names):
+    """What needs no v1 to run: the names, the content, the same bytes twice, and that each of these variants can be
+    made, is otherwise, and is checked by something."""
     for name in "ab":
         build(f"{out}/{name}", "$ROOT", whole.NOW)
-    wrong, unnamed = stores.compare(*sources(), v1, f"{out}/a")
-    wrong += check_made_up(f"{out}/a")
+    wrong = stores.compare(*sources(), v1, f"{out}/a") + check_made_up(f"{out}/a") + check_secrets(f"{out}/a", whole.describe("$ROOT", whole.NOW)["secrets"])
     a, b = tree(f"{out}/a"), tree(f"{out}/b")
     wrong += [f"two builds differ in {k}" for k in sorted({*a, *b}) if a.get(k) != b.get(k)]
-    files = stores.fixture_files(f"{out}/a")
-    wrong += [f"credentials name {f}, and the fixture has none there" for f in expected("$ROOT", whole.NOW)["expected"]["credentials"] if f not in files]
-    for n in broken.VARIANTS:
+    for n in names:
         build(f"{out}/v", "$ROOT", whole.NOW, n)
-        if tree(f"{out}/v") == a:
+        v, now = broken.VARIANTS[n], tree(f"{out}/v")
+        if now == a:
             wrong.append(f"{n} changes nothing")
+        if v.fingerprint and n.startswith("timelines") and (now["data/memory-timelines.db"] == a["data/memory-timelines.db"]) != (v.fingerprint == "changed"):
+            wrong.append(f"{n}: the file itself must be the same when only its rows change, and another when only its bytes do")
+        wrong += check_unasked(n) + [f"{n}: {w}" for w in (v.here(f"{out}/v") if v.here else [])]
         removed(f"{out}/v")
-        expected("$ROOT", whole.NOW, n)
-    return wrong, unnamed
+        json.dumps(expected("$ROOT", whole.NOW, n))
+    return wrong
 
 
 def check(a):
-    wrong, unnamed = [], []
-    if not a.only:
-        with tempfile.TemporaryDirectory(prefix="deckhand-import-v1-") as out:
-            wrong, unnamed = check_here(a.v1, out)
-    jobs = {**({} if a.only else {"whole": {"variants": []}}), **runs_for(a.only or broken.VARIANTS)}
-    r = v1_runs(a.v1, jobs, a.jobs, print if a.verbose else quiet)
-    if not a.only:
+    names = a.only or list(broken.VARIANTS)
+    with tempfile.TemporaryDirectory(prefix="deckhand-import-v1-") as out:
+        wrong = check_here(a.v1, out, names)
+    jobs = {} if a.no_v1 else {**({} if a.only else {"whole": {"variants": []}}), **runs_for(names)}
+    r = v1_runs(a.v1, jobs, a.jobs, print if a.verbose else quiet) if jobs else {}
+    if "whole" in jobs:
         wrong += check_whole(r["whole"])
     for run, job in jobs.items():
         for n in job["variants"]:
             wrong += check_variant(n, r[run])
     for w in wrong:
         print(f"WRONG {w}")
-    if unnamed:
-        groups = {}
-        for f in unnamed:
-            groups.setdefault("/".join(f.split("/")[:2]) + ("/…/" if f.count("/") > 2 else "/" if f.count("/") > 1 else ""), []).append(os.path.basename(f))
-        print(f"no table of §4.1 to §4.3 names these {len(unnamed)} files of v1's (nothing is wrong with the fixture):")
-        print("".join(f"    {g}{'' if len(names) == 1 and not g.endswith('/') else ' '.join(sorted(set(names)))}\n" for g, names in groups.items()), end="")
-    print(f"{sum(len(job['variants']) for job in jobs.values())} variants on v1 in {len(jobs)} runs; {len(wrong)} wrong")
+    on_v1 = sum(len(job["variants"]) for job in jobs.values())
+    print(f"{on_v1} variants on v1 in {len(jobs)} runs, {len(names) - on_v1} {'NOT CHECKED WITH IT' if a.no_v1 else 'checked without it'}; {len(wrong)} wrong")
     return bool(wrong)
 
 
@@ -248,6 +284,7 @@ def main():
         p.add_argument(flag, action="store_true")
     p.add_argument("--only", nargs="+", default=[], choices=[*broken.VARIANTS], metavar="NAME")
     p.add_argument("--v1", default=V1, metavar="DIR")
+    p.add_argument("--no-v1", action="store_true", help="only what starts no v1 program: v1's source is enough, on any system")
     p.add_argument("--jobs", type=int, default=3, help="this many v1 at once")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args()
@@ -258,7 +295,7 @@ def main():
         return check(a)
     elif a.self_test:
         import selftest
-        return selftest.main(a.v1)
+        return selftest.main(a.v1, not a.no_v1)
     elif a.out:
         out = os.path.abspath(a.out)
         if os.path.exists(f"{out}/data") or os.path.exists(f"{out}/home"):

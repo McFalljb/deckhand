@@ -10,25 +10,30 @@ python3 tests/import-v1/make.py --check --only NAME … # some variants
 python3 tests/import-v1/make.py --self-test           # --check finds planted faults
 ```
 
+`--check` and `--self-test` take `--no-v1` for the part that starts no v1 program. It runs on any system, with v1's source alone.
+
 ## From a Rust test
 
 Run `make.py OUT --variant NAME` with a new temporary folder as `OUT`, import from `OUT/data` with `OUT/home` as the home, and compare with `OUT/expected.json`:
 
 | Key | |
 |---|---|
-| `expected` | What v2 must have afterwards: counts and names. `"unreadable"` stands for what can't be known: it is reported, and never the same as empty |
-| `report_names` | The file in the data folder that the report must name; `""` for none |
+| `expected` | What v2 must have afterwards, with text, owner and place. `"unreadable"` stands for what can't be known: it is reported, and never the same as empty |
+| `expected.import` | `"goes on"`, or `"stops and asks"`: then nothing else is expected |
+| `expected.held` | What must not start or come in, and the file that is why: `{"job:lantern-sweep": "jobs/lantern-sweep/state.json"}` |
+| `report_names` | What the report must name: a file in the data folder, a full path elsewhere, a timeline, a line |
 | `change`, `v2` | What is broken, and what §4.4 asks for, in words |
-| `expected.credentials` | Files whose bytes (`FAKE-CREDENTIAL`) may be in no backup, log or report |
+| `expected.secrets` | Files that may be in no backup, log or report. `FAKE-CREDENTIAL` is in each of them and in no other file |
+| `fingerprint` | For the switch's record, against the whole fixture's: `"same"` or `"changed"` |
 
-v1's files hold absolute paths: `--root ROOT` builds a tree that will be used at ROOT. The same ROOT and `--now` give the same bytes. A file in mode 000 is among the variants, so the test can't run as root. A lock that is held (`jobs/*/run.lock`, `core.lock`) is the test's to hold.
+v1's files hold absolute paths: `--root ROOT` builds a tree that will be used at ROOT. The same ROOT and `--now` give the same bytes, but for SQLite's side files in `timelines-log`, `timelines-log-torn` and `timelines-hot-journal`, which SQLite fills with random numbers: build such a tree once and compare it with itself. A file in mode 000 is among the variants, so the test can't run as root. A lock that is held (`jobs/*/run.lock`, `core.lock`) is the test's to hold.
 
 ## What `--check` proves
 
-- **Nothing is missing.** Each name in the plan's tables, and each file or folder name in v1's source that is Deckhand's (read by `scripts/parity_inventory.py`, less what the parity list calls another program's and the lists in `stores.py`), has a file here. Files that v1 has and no table names are listed, as something for the plan to decide. They fail nothing.
+- **Nothing is missing.** Each name in the plan's tables, and each file or folder name in v1's source that is Deckhand's (read by `scripts/parity_inventory.py`, less what the parity list calls another program's and the lists in `stores.py`), has a file here. A file here that no table names needs its reason in `stores.py` (`UNNAMED`).
 - **v1 reads the whole fixture without complaint** and shows what it was made from: its projects, sessions, jobs, notes, settings and the rest. The three lines it is right to log are in `LOG`.
 - **v1 knows the form of our files.** It is asked for one change to each store it can be asked about, and keeps everything else in it; the few exceptions are in `LOST`.
-- **A broken variant is broken for v1 too, and one that v1 reads is expected to be imported.** v1 follows a link in some places and refuses it in others, for example.
+- **A broken variant is broken for v1 too, in the way `broken.py` says** (`sees`), **and one that v1 reads is expected to be imported.** v1 follows a link in some places and refuses it in others, for example. Only `both-folders` isn't shown to v1.
 
 v1 only runs inside the parity runner's sandbox ([tests/parity](../parity/README.md)), which is used unchanged. It needs macOS, Python 3.11 and v1's source with test-hook programs in `build/`: `--v1 DIR` or `$DECKHAND_V1_SOURCE`, else `../rust-v1-src` beside this checkout.
 

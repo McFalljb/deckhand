@@ -68,8 +68,26 @@ pub fn data_dir_holder_alive(dir: &Path) -> bool {
     })
 }
 
-/// The home directory of the real uid's account (getpwuid_r), or None.
+/// Whether this is a test's program (`test-support`, which only `[dev-dependencies]` turn on).
+const TESTS: bool = cfg!(any(test, feature = "test-support"));
+
+/// Stops a test that was about to get this user's own home or data folder, where their Deckhand may be
+/// running: it is to say a folder of its own, with HOME or DECKHAND_DATA_DIR in an `Env::fixed(true, ..)`.
+fn not_this_users(path: &Path) {
+    let Some(home) = real_home().filter(|_| TESTS) else { return };
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (home, path) = (real(Path::new(&home)), real(path));
+    let (new, old) = data_dir_names(&home);
+    assert!(path != home && !path.starts_with(real(&new)) && !path.starts_with(real(&old)), "a test asked for this user's own folder ({}): give it a temporary one", path.display());
+}
+
+/// The home directory of the real uid's account, or None. A test never gets it.
 pub fn account_home() -> Option<String> {
+    real_home().inspect(|home| not_this_users(Path::new(home)))
+}
+
+/// By getpwuid_r.
+fn real_home() -> Option<String> {
     let mut size = 4096;
     while size <= 1 << 20 {
         let mut buf = vec![0 as libc::c_char; size];
@@ -95,7 +113,11 @@ pub fn account_home() -> Option<String> {
 /// database), never $HOME, so an environment can't move the data dir, the runtime socket or the
 /// holder. Test builds: $HOME (scenes run with a fake one).
 pub fn data_home(env: &Env) -> Option<String> {
-    let home = if env.test_hooks { env.get("HOME") } else { account_home() };
+    data_home_of(env, account_home).inspect(|home| not_this_users(Path::new(home)))
+}
+
+fn data_home_of(env: &Env, account: impl FnOnce() -> Option<String>) -> Option<String> {
+    let home = if env.test_hooks { env.get("HOME") } else { account() };
     home.filter(|h| h.starts_with('/'))
 }
 
@@ -103,7 +125,7 @@ pub fn data_home(env: &Env) -> Option<String> {
 /// (the launch refuses to start).
 pub fn data_dir(env: &Env) -> Option<PathBuf> {
     if let Some(d) = env.hook_lookup(Hook::DataDir).filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(d));
+        return Some(PathBuf::from(d)).inspect(|dir| not_this_users(dir));
     }
     let home = data_home(env)?;
     let (new, old) = data_dir_names(Path::new(&home));
@@ -114,6 +136,7 @@ pub fn data_dir(env: &Env) -> Option<PathBuf> {
 /// (Linux, for the default data dir: ~/.local/state/deckhand/run). Made and checked: ours, a real
 /// directory, 0700, short enough for core.sock's sun_path.
 pub fn runtime_dir(env: &Env, data: &Path) -> Result<PathBuf, String> {
+    not_this_users(data);
     let dir = match env.hook_lookup(Hook::RuntimeDir).filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => {
@@ -302,11 +325,11 @@ mod tests {
         assert_eq!(data_dir(&Env::fixed(true, &[("DECKHAND_DATA_DIR", "/x")])).unwrap(), PathBuf::from("/x"));
 
         let data = t.path().join("d");
-        let run = runtime_dir(&Env::fixed(false, &[]), &data).unwrap();
+        let run = runtime_dir(&env, &data).unwrap();
         assert_eq!(run, data.join("run"));
         assert_eq!(fs::metadata(&run).unwrap().mode() & 0o777, 0o700);
         fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
-        runtime_dir(&Env::fixed(false, &[]), &data).unwrap();
+        runtime_dir(&env, &data).unwrap();
         assert_eq!(fs::metadata(&run).unwrap().mode() & 0o777, 0o700, "made private again");
         let long = t.path().join("x".repeat(120));
         assert!(runtime_dir_prepare(&long, RUNTIME_CORE_NEED).unwrap_err().contains("too long"));
@@ -320,13 +343,30 @@ mod tests {
     // A release build never takes $HOME: the account database's home, whatever the environment says.
     #[test]
     fn release_builds_take_the_accounts_home_not_home() {
-        let account = account_home().expect("this test's account has a home");
-        assert!(account.starts_with('/'));
-        let release = Env::fixed(false, &[("HOME", "/tmp/attacker-home")]);
-        assert_eq!(data_home(&release).as_deref(), Some(account.as_str()));
-        let (new, old) = data_dir_names(Path::new(&account));
-        assert!([new, old].contains(&data_dir(&release).unwrap()));
-        assert_eq!(data_home(&Env::fixed(true, &[("HOME", "/tmp/scene-home")])).as_deref(), Some("/tmp/scene-home"));
+        let account = || Some("/the/accounts".to_owned());
+        assert_eq!(data_home_of(&Env::fixed(false, &[("HOME", "/tmp/attacker-home")]), account).as_deref(), Some("/the/accounts"));
+        assert_eq!(data_home_of(&Env::fixed(true, &[("HOME", "/tmp/scene-home")]), account).as_deref(), Some("/tmp/scene-home"));
+    }
+
+    // One that did wrote its made-up accounts over those of the Deckhand that was running (nothing is
+    // written here: the folder is only named).
+    #[test]
+    fn a_test_never_gets_this_users_own_folder() {
+        let home = real_home().expect("this test's account has a home");
+        let (new, _) = data_dir_names(Path::new(&home));
+        let made_up = short_tmp();
+        let made_up = made_up.path().to_str().unwrap();
+        let own = new.to_str().unwrap();
+        let stops = |ask: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).is_err();
+        assert!(stops(&|| drop(account_home())));
+        // (HOME is not looked at without the hooks: the trap that test fell into)
+        assert!(stops(&|| drop(data_dir(&Env::fixed(false, &[("HOME", made_up)])))));
+        assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("HOME", &home)])))));
+        assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("DECKHAND_DATA_DIR", own)])))));
+        assert!(stops(&|| drop(data_dir(&Env::process(false)))));
+        // (as `runtime_dir`, which makes the folder, asks: not called here, were it ever to answer)
+        assert!(stops(&|| not_this_users(&new.join("run"))));
+        assert!(data_dir(&Env::fixed(true, &[("HOME", made_up)])).is_some());
     }
 
     #[test]

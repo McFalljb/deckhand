@@ -616,11 +616,11 @@ dependencies = [
 name = "deckhand-release"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "ed25519-dalek",
  "flate2",
  "proptest",
- "serde",
- "serde_json",
+ "rustix",
  "sha2",
  "tar",
  "tempfile",

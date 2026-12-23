@@ -1430,7 +1430,7 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 - **Decision:** §3.4's rule holds, with changes that are now in it: both directions have byte offsets, the core confirms what it has stored, and a new core goes on from its own offset. Messages stay whole in the core, not in the holder.
 - **Measured:** 13,771 runs with 28,578 kills on Linux at 56 points: no message lost or acted on twice, no wrong `unknown`. A short run on macOS agrees, and a full one there of the design before its last simplification had none either. Every planted fault but one is caught; that one is harmless.
 - **Known limit:** if the holder is gone **and** the store is older than what happened (a power cut, a restored copy), work can be repeated unnoticed: 54 of 338 runs. The synced commit and the `restored` mark of §3.4 are the answer; W2-A builds them.
-- **Review:** the first round's findings are fixed. The second was stopped twice by the provider's filter, so it stays incomplete; its points were reproduced and fixed, and a simplifier went through the design.
+- **Review:** the first round's findings are fixed, and a simplifier went through the design. The second was stopped twice by the provider's filter; another provider's model does it, whole.
 
 ### Risks
 

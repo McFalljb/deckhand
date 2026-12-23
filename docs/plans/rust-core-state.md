@@ -7,12 +7,14 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 ## Rules of this run
 - The user ordered the whole build on 2026-12-22 and answers no questions on the way. Never merge to `main`, never publish a release.
 - Workers and simplifiers: Opus 5.6 high. Reviewers: Astra 6.3 high. Out of quota: wait for the reset.
+- **If OpenAI's filter stops a review, Gemini 4 Neon high does it instead, whole and with the same brief** (user, 2026-12-23, for exactly this case). The orchestrator
+  checks its findings before acting on them. So no lane stays *review incomplete*.
 - At most three lanes that build at once on the Mac; more on the Linux machine. Two review rounds per lane, then a simplifier.
 - **The Linux machine is the default, in every round, for reviewers too.** The Mac is in use: there only the window's own crates, signing, Keychain,
   launchd, Mac speed and a short check of Mac processes. The root workspace is checked on a Mac once before the merge, by GitHub's macOS job. Each brief
   names its default machine, each report where its heavy runs ran. Each
   result names its system and commit. How to reach it is in the file outside the repository.
-- `main` is merged in when it matters. In so far: `v0.32.0`, #711, #712 (the faster CI, which W0-A builds on).
+- `main` is merged in when it matters. In so far: `v0.32.0`, #711, #712 (the faster CI, which W0-A builds on), #713 (Chromium).
 - Each lane: own worktree and branch `rust/<lane>`; the orchestrator merges, then removes the worktree and its `target`.
 
 ## Baseline
@@ -23,7 +25,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 1 is being built.** Wave 0 is done but for the user's merge of #713. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
+**Wave 1 is being built.** Of Wave 0, only U10's second review is open. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
 In work: W1-A (part 1), W1-B, W1-C, W1-D, W1-E and W1-F.
 Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 and 3 and W1-G.
 
@@ -34,7 +36,7 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-B parity list | merged | done, **frozen at `v0.32.0`**: 35,341 items, 9,815 rows and 1,120 groups, 10,806 open; the 129 closed ones are `legacy`, by review alone. No unplanned loss. Fix round done; of 150 inherited answers drawn again 4 were wrong, and everything of their kind was corrected. Each lane's parity reviewer still reads its own rows |
 | W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
 | W0-D fixtures | merged (`b37de8448`) | two review rounds, all findings fixed. `tests/import-v1`: 184 variants, 183 judged by v1 itself, 0 wrong on macOS and Linux. `tests/readonly-corpus`: 260 commands, 0 wrong on macOS |
-| W0-F Chromium | `chore/chromium-update`, from the tag | built at `308e20396`: Chromium 156.0.8078.149. Smoke scene and guards pass; the other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B). Reviewed (approve with fixes, all made). **Pull request #713 to `main`, which waits for the user.** CI is green at `6598e05f3`; merged into this branch |
+| W0-F Chromium | merged to `main` (#713), and from there into this branch | done: Chromium 156.0.8078.149, with a weekly check for newer builds. The other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B) |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
 | W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |
 | W1-B trust, holder wire, OS | `rust/w1-b` | in work |
@@ -43,7 +45,7 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W1-E release signing | `rust/w1-e` | in work |
 | W1-F JS sandbox | `rust/w1-f` | in work |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local, `d9682fff3`) | answered; results are in the plan (§3.4, §9). Second review incomplete: the provider's filter stopped it twice. Keep the branch and its worktree until W2-B has taken over its wire tests |
+| U10 crashes mid-message | `rust/spike-u10` (local, `d9682fff3`) | answered; results are in the plan (§3.4, §9). Second review: under way with Neon at `be42d2d8b`, whole, after the filter had stopped Astra's twice. A full run at `d9682fff3` had 1 of 502 wrong with the agent killed: the checker's fault (a message handed over while the agent was dying), fixed in `be42d2d8b`. Keep the branch and its worktree until W2-B has taken over its wire tests |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
 
 ## Interfaces between lanes
@@ -54,8 +56,9 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
   (W2-C writes) has the form of `v1-passes.json`, with `v2_commit`.
 
 ## For the user
-- Reviews by Astra of crash, process and security code can be stopped by OpenAI's filter, as happened to U10. W1-B, W2-B, W3-E and W4-G are of that kind. If it
-  happens there, the lane is marked *review incomplete* here. OpenAI offers its *Daybreak* access for such work; only the user can apply.
+- For your review at the end: v2's notes live in `<main folder>/agent-notes/` (v1 would index a folder below `memory/` for every project); an agent's `--pin` asks
+  you, except on `Free`, since the core can't know where a text came from; the image route of #633.
+- The weekly Chromium check turns red around 13 January if there is no newer stable build. Chrome's fixes of 15 and 17 December aren't in one yet.
 
 ## Found on the way
 - Any plain log file (W2-B's `current.log` too): Linux ends a long append early when its writer is killed (226 of 300 tries with 30 KB, macOS none). A log needs a length or a checksum per record, or a reader that drops an unfinished last line.

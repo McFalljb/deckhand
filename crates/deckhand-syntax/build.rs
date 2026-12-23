@@ -1,0 +1,34 @@
+//! Compiles the grammars in vendor/tree-sitter. The Tree-sitter library itself comes with the `tree-sitter` crate.
+
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
+    let grammars = here.join("../../vendor/tree-sitter/grammars");
+    let mut build = cc::Build::new();
+    build.warnings(false).flag_if_supported("-w");
+    for grammar in folders(&grammars) {
+        let name = grammar.file_name().and_then(|n| n.to_str()).expect("an ASCII name").to_owned();
+        if name == "common" {
+            continue; // what the two TypeScript scanners include
+        }
+        build.file(grammar.join("src/parser.c"));
+        let (scanner, bounded) = (grammar.join("src/scanner.c"), here.join(format!("scanners/{name}.c")));
+        if bounded.exists() {
+            build.file(bounded);
+        } else if scanner.exists() {
+            build.file(scanner);
+        }
+    }
+    build.compile("deckhand-grammars");
+    for input in [here.join("build.rs"), here.join("scanners"), grammars] {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
+}
+
+fn folders(parent: &Path) -> Vec<PathBuf> {
+    let entries = parent.read_dir().unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
+    let mut folders: Vec<PathBuf> = entries.map(|entry| entry.expect("a readable folder").path()).filter(|path| path.is_dir()).collect();
+    folders.sort();
+    folders
+}

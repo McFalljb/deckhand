@@ -74,7 +74,7 @@ struct Rejection {
 
 /// What the engine's callbacks work on. They get it as a shared reference while others exist, hence the cells.
 struct State {
-    budget: Cell<Budget>,
+    budget: Budget,
     /// Set while the engine runs.
     host: Cell<Option<NonNull<dyn Host>>>,
     started: Cell<Instant>,
@@ -106,7 +106,7 @@ impl State {
     }
 
     fn check_time(&self) {
-        if self.stop.get().is_none() && self.started.get().elapsed() > self.budget.get().time {
+        if self.stop.get().is_none() && self.started.get().elapsed() > self.budget.time {
             self.stop.set(Some(Stop::Time));
         }
     }
@@ -204,7 +204,7 @@ unsafe extern "C" fn on_poll(_js: *mut Context, state: *mut c_void) -> c_int {
     // SAFETY: `Vm::open` passed its `State`, which it keeps for longer than the engine.
     let state = unsafe { &*state.cast::<State>() };
     state.steps.set(state.steps.get() + STEPS_PER_POLL);
-    if state.stop.get().is_none() && state.steps.get() > state.budget.get().steps {
+    if state.stop.get().is_none() && state.steps.get() > state.budget.steps {
         state.stop.set(Some(Stop::Steps));
     }
     state.check_time();
@@ -343,7 +343,7 @@ impl Vm {
     /// Fails when the memory isn't enough for an empty engine.
     pub fn open(budget: Budget) -> Result<Vm, String> {
         let state = Rc::new(State {
-            budget: Cell::new(budget),
+            budget,
             host: Cell::new(None),
             started: Cell::new(Instant::now()),
             steps: Cell::new(0),
@@ -408,7 +408,7 @@ impl Vm {
     fn check(&self) {
         let state = &*self.state;
         assert!(state.host.get().is_none(), "the host is used only while the engine runs");
-        assert!(state.rejected.borrow().is_empty() || self.is_dead(), "a rejection is reported in its own run");
+        assert!(state.rejected.borrow().is_empty(), "a rejection is reported in its own run");
         assert!(state.answer.borrow().is_empty() || self.is_dead(), "an answer stays only until it is in the engine");
     }
 

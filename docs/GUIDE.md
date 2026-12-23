@@ -4813,7 +4813,8 @@ what happened while you were looking elsewhere. To see what still needs a respon
   notification (or choose **Open**) to bring Deckhand forward and jump directly to that session and
   tab (or to the Jobs tab for a job notification). When a waiting session has a single open action
   item that accepts free text, its notification also offers an inline **Reply** action so you can
-  answer right from Notification Center. Pacing: at most one per session every 10 seconds, and in a
+  answer right from Notification Center; if the question changed or was answered meanwhile, or your
+  reply does not arrive, another notification says so. Pacing: at most one per session every 10 seconds, and in a
   burst the first two, then one "N sessions need you" summary. A build run from the repo (no app
   bundle) bounces the Dock icon instead. A job's finished run raises one only with its own
   `notify: always` ([Jobs](#jobs)). Upgrading keeps what you had: the old **Also notify in macOS**

@@ -38,7 +38,10 @@ use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, SystemNotificationResponse, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px,
+    size,
+};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
@@ -66,6 +69,8 @@ const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 /// What is selected is looked for in the project when it is no longer than this.
 const SEARCH_WORDS_MAX: usize = 200;
+/// What a question takes as its answer, in bytes (ACTION_ITEM_ANSWER_TEXT_MAX, src/core/action_items.odin).
+const ANSWER_MAX: usize = 4096;
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
 /// So many recovered files open at once; the next time, the next ones.
 const RECOVERED_MAX: usize = 10;
@@ -276,6 +281,8 @@ enum After {
     Type { text: String, title: String },
     /// what Inspect UI waits for, by its ticket
     Inspect(u64),
+    /// the reply that was typed in a notification; `working`: the agent was, and hears of it later
+    Answered { about: About, working: bool },
 }
 
 /// What an action does in this window now.
@@ -382,8 +389,8 @@ pub struct DeckhandApp {
     /// what a mod asks the user, and the request that was answered here
     mod_prompt: Option<ModPrompt>,
     replied: u64,
-    /// the notifications that were clicked before the core said what there is
-    notices: Vec<About>,
+    /// the notifications that were clicked, or replied to, before the core said what there is
+    notices: Vec<(About, Option<String>)>,
     /// the session holder from another build that the core asks about, and the one that was answered here
     /// (their pids): each is asked about once
     other_holder: Option<CoreQuestion>,
@@ -675,7 +682,7 @@ impl DeckhandApp {
         if !quiet {
             let this = cx.weak_entity();
             cx.set_app_identity(os::APP_ID, "Deckhand"); // (Linux and Windows show no notification without one)
-            cx.on_system_notification_response(move |response, cx| drop(this.update(cx, |this, cx| this.notice_clicked(&response.tag, cx))));
+            cx.on_system_notification_response(move |response, cx| drop(this.update(cx, |this, cx| this.notice_answered(&response, cx))));
         }
     }
 
@@ -685,10 +692,14 @@ impl DeckhandApp {
         deckhand_kit::set_preferences(|p| p.system_reduces_motion = still, cx);
     }
 
-    /// The user clicked a notification: to what it is about.
-    fn notice_clicked(&mut self, tag: &str, cx: &mut Context<Self>) {
-        cx.activate(true);
-        self.notices.extend(About::of_tag(tag));
+    /// The user clicked a notification, or wrote a reply in it.
+    fn notice_answered(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) {
+        let Some(about) = About::of_tag(&response.tag) else { return };
+        let reply = response.typed().map(|(_, text)| text.to_owned());
+        if reply.is_none() {
+            cx.activate(true);
+        }
+        self.notices.push((about, reply));
         self.follow_notices(cx);
     }
 
@@ -699,9 +710,23 @@ impl DeckhandApp {
         if !over && (self.transport.is_none() || self.snapshot.fulls == 0) {
             return;
         }
-        for about in std::mem::take(&mut self.notices) {
-            if over { self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx) } else { self.go_to_notice(&about, cx) }
+        for (about, reply) in std::mem::take(&mut self.notices) {
+            match reply {
+                _ if over => self.notice_failed(&about, reply.is_some(), "Deckhand is not connected to its background core", cx),
+                Some(text) => self.reply_to_notice(about, &text, cx),
+                None => self.go_to_notice(&about, cx),
+            }
         }
+    }
+
+    /// The reply did not arrive, or there is nothing to go to. Who replied may not look at the window.
+    fn notice_failed(&mut self, about: &About, reply: bool, why: &str, cx: &mut Context<Self>) {
+        let said = if reply { format!("Reply not sent: {why}") } else { why.to_owned() };
+        if reply {
+            let meta = NotifyMeta { session_id: about.session, tab_id: about.tab, kind: about.kind.clone(), ..Default::default() };
+            self.machine.notify("Reply not sent", why, &meta, self.link.facts().active, cx);
+        }
+        self.toast(Tone::Danger, said, cx);
     }
 
     /// The rows of a view, of this session.
@@ -732,7 +757,7 @@ impl DeckhandApp {
             }
             None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "jobs" })],
             None if about.kind == "atlas" => vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })],
-            None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
+            None if about.session != 0 => return self.notice_failed(about, false, "That session is closed", cx),
             None => return,
         };
         self.uncover(cx);
@@ -756,6 +781,49 @@ impl DeckhandApp {
                 }
             })
         });
+    }
+
+    /// Answers the question a notification was about, if it is still the one that was shown
+    /// (3968ede7's src/notifications.odin).
+    fn reply_to_notice(&mut self, about: About, text: &str, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        match self.reply_of(&about, text, cx) {
+            Ok((command, working)) => self.command(&command, After::Answered { about, working }, cx),
+            Err(why) => self.notice_failed(&about, true, why, cx),
+        }
+    }
+
+    /// The command that answers it, and whether the agent is at work: it hears of it when its turn ends.
+    fn reply_of(&self, about: &About, text: &str, cx: &App) -> Result<(Value, bool), &'static str> {
+        if text.len() > ANSWER_MAX {
+            return Err("it is too long (4096 bytes at most). Answer in Deckhand");
+        }
+        let session = self.session_row(about.session, cx).ok_or("that session is closed")?;
+        if session["machine"] != 0 {
+            return Err("that session is on another machine. Answer in Deckhand");
+        }
+        let tabs = self.rows_of("tabs", "items", about.session, cx);
+        let tab = tabs.iter().find(|tab| tab["id"] == about.tab).ok_or("that tab is closed")?;
+        if tab["status"] != "running" {
+            return Err("that tab exited");
+        }
+        let agents = self.rows_of("agents", "items", about.session, cx);
+        let items = agents.iter().filter(|row| row["tab"] == about.tab).filter_map(|row| row["action_items"].as_array()).flatten();
+        let item = items.into_iter().find(|item| item["id"] == about.item.as_str()).ok_or("this question is no longer open")?;
+        if item["status"] != "open" {
+            return Err("this question was already answered");
+        }
+        if item["mode"] != "open" && item["free_text"] != true {
+            return Err("this question wants one of its options chosen. Answer in Deckhand");
+        }
+        // (a question without a number is its first)
+        if item["rev"].as_u64().unwrap_or(0).max(1) != about.rev {
+            return Err("the agent changed this question. Look at it in Deckhand and answer again");
+        }
+        let command = json!({ "type": "action_item_answer", "tab_id": about.tab, "item_id": about.item, "text": text, "rev": about.rev });
+        Ok((command, tab["agent"] == "working"))
     }
 
     // ---- what is on screen ----
@@ -1414,6 +1482,7 @@ impl DeckhandApp {
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
             After::Nothing | After::Type { .. } => return,
+            After::Answered { about, .. } => return self.notice_failed(&about.clone(), true, "Deckhand is not connected to its background core", cx),
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
                 if self.replied == *id {
@@ -1540,6 +1609,7 @@ impl DeckhandApp {
             match after {
                 After::Reviewed(id) => drop(self.reviewed.remove(&id)),
                 After::Inspect(ticket) => self.tell_inspect(ticket, None, cx),
+                After::Answered { about, .. } => self.notice_failed(&about, true, "the core went before it said that it has it. Look in Deckhand", cx),
                 _ => {}
             }
         }
@@ -1830,6 +1900,13 @@ impl DeckhandApp {
             && (result.ok || result.needs_confirmation.is_some())
         {
             return self.tell_inspect(ticket, result.ok.then_some(result.created_id), cx);
+        }
+        if let After::Answered { about, working } = after {
+            return match (result.ok, working) {
+                (true, true) => self.toast(Tone::Success, "Reply queued for the end of the turn", cx),
+                (true, false) => self.toast(Tone::Success, "Reply sent", cx),
+                (false, _) => self.notice_failed(&about, true, if result.error.is_empty() { "the core refused it" } else { &result.error }, cx),
+            };
         }
         // (one to confirm first comes as a prompt, from the state)
         if !result.ok && result.needs_confirmation.is_none() {
@@ -3796,13 +3873,22 @@ mod link_tests {
         assert_eq!(with(json!({"theme": "warm", "appearance": "dark", "text_size": "small", "term_text_pt": 0})), (12., 11., 14., false, false));
     }
 
-    /// Session 3 has tabs 7 and 8. Session 4 waits for the user in tab 9.
-    fn two_sessions() -> String {
+    /// What the user did with a notification of this tag: a click on it, or a reply.
+    fn notice(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, tag: &str, reply: Option<&str>) {
+        let response =
+            SystemNotificationResponse { tag: gpui_kit::SystemNotification::tag_in("deckhand.general", tag), action_id: reply.map(|text| SystemNotificationResponse::with_text("reply", text)) };
+        cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&response, cx)));
+        cx.run_until_parked();
+    }
+
+    /// Session 3: its tab 7 runs an agent, which asks `item`; tab 8 is a shell. Session 4 waits for the user in tab 9.
+    fn asking(item: Value) -> String {
         let sessions =
             json!([{ "id": 3, "machine": 0, "attention_tier": "done" }, { "id": 4, "machine": 0, "attention_tier": "needs_you" }, { "id": 5, "machine": 0, "home": true }, { "id": 6, "machine": 2 }]);
         let tabs =
             json!([{ "id": 7, "session": 3, "status": "running", "agent": "idle" }, { "id": 8, "session": 3, "status": "exited" }, { "id": 9, "session": 4, "status": "running", "waiting": true }]);
-        json!({ "type": "view.full", "rev": 1, "views": { "sessions": { "open": sessions }, "tabs": { "items": tabs } } }).to_string()
+        let agents = json!([{ "tab": 7, "session": 3, "action_items": [item] }]);
+        json!({ "type": "view.full", "rev": 1, "views": { "sessions": { "open": sessions }, "tabs": { "items": tabs }, "agents": { "items": agents } } }).to_string()
     }
 
     // The session is what it is about: its tab may be closed by now.
@@ -3810,39 +3896,89 @@ mod link_tests {
     fn a_clicked_notification_goes_to_what_it_is_about() {
         let (mut cx, _, view) = open_app(Launch::None);
         let link = AppLink::connect(&mut cx, &view);
-        let click = |cx: &mut HeadlessAppContext, tag: &str| {
-            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
-            cx.run_until_parked();
-        };
         let to = |session: u64, reopen: bool| json!({ "type": "focus_session", "session": session, "reopen": reopen });
         let read = |session: u64| json!({ "type": "notifications_mark_read", "session": session });
         let tab = |id: u64| json!({ "type": "focus_tab", "tab_id": id });
         // one that started Deckhand waits for the core to say what there is
-        click(&mut cx, "3|7|waiting|1");
+        notice(&mut cx, &view, "3|7|waiting|1|0|", None);
         assert!(commands(&link.sent()).is_empty());
-        hear(&mut cx, &view, &[&two_sessions()]);
+        hear(&mut cx, &view, &[&asking(json!({}))]);
         assert_eq!(commands(&link.sent()), [to(3, true), tab(7), read(3)]);
         for (tag, want) in [
-            ("3|0|waiting|1", vec![to(3, true), read(3)]),
-            ("3|70|waiting|1", vec![to(3, true), read(3)]), // that tab is closed
-            ("3|9|waiting|1", vec![to(3, true), read(3)]),  // another session's
-            ("4|0|waiting|1", vec![to(4, false), tab(9), read(4)]),
-            ("0|0|job|1", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
-            ("0|0|atlas|1", vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })]),
-            ("5|0|waiting|1", vec![]),
-            ("99|7|waiting|1", vec![]), // closed: said, below
-            ("0|0|info|1", vec![]),
+            ("3|0|waiting|1|0|", vec![to(3, true), read(3)]),
+            ("3|70|waiting|1|0|", vec![to(3, true), read(3)]), // that tab is closed
+            ("3|9|waiting|1|0|", vec![to(3, true), read(3)]),  // another session's
+            ("4|0|waiting|1|0|", vec![to(4, false), tab(9), read(4)]),
+            ("0|0|job|1|0|", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
+            ("0|0|atlas|1|0|", vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })]),
+            ("5|0|waiting|1|0|", vec![]),
+            ("99|7|waiting|1|0|", vec![]), // closed: said, below
+            ("0|0|info|1|0|", vec![]),
             ("another's", vec![]),
         ] {
-            click(&mut cx, tag);
+            notice(&mut cx, &view, tag, None);
             assert_eq!(commands(&link.sent()), want, "{tag}");
         }
         assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.len()), 0, "a click has the window in front of it");
 
         // what was over the work goes
         cx.update(|cx| view.update(cx, |v, cx| v.set_ui("settings_open", true.into(), cx)));
-        click(&mut cx, "3|7|waiting|1");
+        notice(&mut cx, &view, "3|7|waiting|1|0|", None);
         assert_eq!(cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["settings_open"].clone()), false);
+    }
+
+    #[test]
+    fn a_reply_in_a_notification_answers_the_question_it_was_about() {
+        let item = |rev: u64, status: &str, mode: &str, free: bool| json!({ "id": "q|1", "rev": rev, "status": status, "mode": mode, "free_text": free });
+        let open = item(2, "open", "open", true);
+        let answered = json!({ "type": "action_item_answer", "tab_id": 7, "item_id": "q|1", "text": "Yes, both", "rev": 2 });
+        let tag = "3|7|waiting|1|2|q|1";
+        let long = "x".repeat(4097);
+        for (question, tag, text, why) in [
+            (&open, tag, "Yes, both", ""),
+            (&item(2, "open", "single", true), tag, "Yes, both", ""),
+            (&item(3, "open", "open", true), tag, "Yes, both", "the agent changed this question"),
+            (&item(2, "answered_pending", "open", true), tag, "Yes, both", "already answered"),
+            (&item(2, "open", "single", false), tag, "Yes, both", "one of its options"),
+            (&json!({ "id": "q2", "rev": 2, "status": "open", "mode": "open" }), tag, "Yes, both", "no longer open"),
+            (&open, "3|8|waiting|1|2|q|1", "Yes, both", "that tab exited"),
+            (&open, "3|70|waiting|1|2|q|1", "Yes, both", "that tab is closed"),
+            (&open, "99|7|waiting|1|2|q|1", "Yes, both", "that session is closed"),
+            (&open, "6|7|waiting|1|2|q|1", "Yes, both", "another machine"),
+            (&open, tag, long.as_str(), "too long"),
+        ] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            let link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&asking(question.clone())]);
+            link.sent();
+            let failed = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.did.clone());
+            notice(&mut cx, &view, tag, Some(text));
+            let sent = link.sent();
+            if !why.is_empty() {
+                assert!(commands(&sent).is_empty(), "{why}: {sent:?}");
+                assert!(matches!(&failed(&cx)[..], [one] if one.contains("Reply not sent") && one.contains(why)), "{why}: {:?}", failed(&cx));
+                continue;
+            }
+            assert_eq!(commands(&sent), std::slice::from_ref(&answered));
+            assert!(failed(&cx).is_empty());
+            // the core's no is said, and so is a core that goes before it said yes
+            let result = |sent: &[Value], ok: bool| {
+                json!({ "type": "result", "id": sent.iter().find(|m| m["type"] == "command").unwrap()["id"], "result": { "ok": ok, "error": if ok { "" } else { "it is gone" } } }).to_string()
+            };
+            hear(&mut cx, &view, &[&result(&sent, true)]);
+            assert!(failed(&cx).is_empty());
+            notice(&mut cx, &view, tag, Some(text));
+            hear(&mut cx, &view, &[&result(&link.sent(), false)]);
+            assert!(matches!(&failed(&cx)[..], [one] if one.contains("it is gone")), "{:?}", failed(&cx));
+            notice(&mut cx, &view, tag, Some(text));
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            assert_eq!(failed(&cx).len(), 2);
+            // with no core at all, nothing is kept for later
+            cx.update(|cx| view.update(cx, |v, cx| v.on_disconnected("gone".into(), cx)));
+            notice(&mut cx, &view, tag, Some(text));
+            assert_eq!(failed(&cx).len(), 3);
+            notice(&mut cx, &view, tag, Some("  "));
+        }
     }
 
     // ⌘L, ⌘F and ⌘G are the page's, or its bars', while a browser tab is on screen.

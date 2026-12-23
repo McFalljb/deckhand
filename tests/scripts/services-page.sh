@@ -3,7 +3,7 @@
 # runtime dir; the window and its background core; a stand-in server (tests/scripts/svc-server.py,
 # copied into the temp HOME, the service's default folder) as the only program a service runs.
 # Keep sessions running on; the Bridge's Services; the empty page; New service… with its text
-# pasted and saved; Start; running; the log drawer following its log, and Copy; the Stop All
+# pasted and saved; Start; running; its log, followed; the Stop All
 # confirmation naming the service (cancelled); Stop; Delete (asked first); the empty page again.
 # Screenshots: build/shots/services-page/.
 # Usage: tests/scripts/services-page.sh

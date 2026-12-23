@@ -1,10 +1,9 @@
 #!/bin/sh
 # The Mods page end to end in test mode (docs/GUIDE.md "The Mods page"): three mods in a temp data
-# dir's mods folder (one that opens a page on this Mac, one whose card opens its details, one whose
-# new version asks to run commands), mods turned on, the Bridge's Mods with its count and dot,
-# the cards and their status words, the details beside the cards, the switch, a card's click
-# opening a browser tab labelled with the mod's name (the label survives a navigation), and
-# Settings › Safety › Mods keeping only the switches and the link to the page.
+# dir's mods folder (one that opens a page on this Mac, one that does nothing, one that asks to run
+# commands), mods turned on. Deckhand's own prompt for the third, the Bridge's Mods with its count
+# and mark, the list and the details, a mod turned off, a mod's page in a browser tab labelled with
+# the mod's name, and the Mods of Settings, which lead to the page.
 # Screenshots: build/shots/mods-page/.
 # Usage: tests/scripts/mods-page.sh
 set -eu

@@ -369,19 +369,6 @@ export function jump(id) {
   return null;
 }
 
-/** What ⌘K asks about first, as it cannot be taken back: the words, the command, and `of` what. `about`: the action, and the tab. `null`: nothing is lost. */
-export function lossOf([id, on], state) {
-  const { jobs, tabs } = /** @type {any} */ (state);
-  const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
-  const running = (jobs.items ?? []).filter((job) => job.running).map((job) => job.id);
-  if (id === "jobs_stop_all" && running.length) return { title: "Stop all running jobs?", message: `${many(running.length, "job")} will be stopped now, whatever they are at.`, label: "Stop jobs", of: running.sort(), command: { type: "job_stop" } };
-  const tab = id === "claude_held_drop" && (tabs?.items ?? []).find((one) => one.id === on && one.kind === "claude");
-  // (what waits for a tab of another machine is not told here: its count is always 0)
-  const { count, id: first } = (!tab?.machine && tab?.held_texts) || {};
-  if (!tab || count === 0) return null;
-  return { title: "Drop the waiting messages?", message: `${count ? many(count, "message") : "Every message that waits"} for Claude will be dropped, and not sent.`, label: "Drop messages", of: first, command: { type: "claude_held", tab_id: tab.id, op: "drop" } };
-}
-
 /** What is typed to go to a file: its words, a line and a column, `main.rs:120:5`; `:120` is a line alone. */
 export function findPlan(typed) {
   const [, text, line, col] = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?:?$/s.exec(typed.trim());

@@ -12,7 +12,7 @@ import { Prompt } from "../sidebar/dialogs.js";
 import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
-import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, lossOf, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
 import { switcher, switcherOf } from "./recent.js";
 import { agents, mainFolder } from "./setup.js";
 
@@ -63,8 +63,7 @@ export default class Overlays extends View {
     this.find = new Find(send);
     this.asking = new Prompt(); // what a machine's row asks for
     this.sure = OverlayState.new("modal");
-    this.about = null; // what `sure` asks about, as `lossOf` takes it: an action, and a tab
-    this.losing = watch((s) => this.about && lossOf(this.about, s), same); // for a new draw: the question follows it
+    this.question = null; // what `sure` asks: the title, the words, the yes, and its command
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -179,10 +178,6 @@ export default class Overlays extends View {
         if (text) setUi({ quick_open_text: null });
       }
     }
-    if (this.about && !(this.sure.is_open() && lossOf(this.about, store.getState()))) {
-      this.about = null;
-      this.sure.dismiss();
-    }
     void this.readPlan();
   }
 
@@ -233,6 +228,7 @@ export default class Overlays extends View {
 
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
   async choose(name, id, aside = false) {
+    const front = store.getState().status.active_tab;
     const go = name === "quick_open" && this.find.chosen(id, aside);
     // (the window's BY_HAND: the press's own to ask for, before anything is waited for)
     const at_once = ["undo_replace", "take_back", "restart_session_holder"].includes(id);
@@ -241,8 +237,7 @@ export default class Overlays extends View {
     if (go) return void (await go());
     if (id === "new_chat") return newChat();
     if (id === "new_session") return newSession();
-    if (this.ask([id, store.getState().status.active_tab])) return;
-    if (id === "claude_held_drop") return toast("No message waits for Claude", "info");
+    if (id === "jobs_stop_all" || id === "claude_held_drop") return this.askFirst(id, front);
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
     const to = machine?.command ?? jump(id);
@@ -251,18 +246,19 @@ export default class Overlays extends View {
     else if (!at_once) run(/** @type {import("deckhand").ActionId} */ (id));
   }
 
-  /** Asks about what is lost, if anything is. */
-  ask(about) {
-    if (!lossOf(about, store.getState())) return false;
-    this.about = about;
+  /** Asks before what cannot be taken back, in words that hold for whatever is there at the yes. `front`: the tab it was chosen on. */
+  askFirst(id, front) {
+    const { jobs, tabs } = store.getState();
+    if (id === "jobs_stop_all") {
+      if (jobs.items?.some((job) => job.running) === false) return toast("No job runs", "info");
+      this.question = { title: "Stop all running jobs?", message: "Every job that runs now will be stopped, whatever it is at.", yes: "Stop jobs", request: { type: "job_stop" } };
+    } else {
+      const tab = tabs.items?.find((one) => one.id === front);
+      if (tab?.kind !== "claude") return toast("“Claude: drop the waiting messages” cannot be done here now", "info");
+      if (!tab.machine && tab.held_texts?.count === 0) return toast("No message waits for Claude", "info"); // (another machine's count is always 0)
+      this.question = { title: "Drop the waiting messages?", message: "Every message that waits for Claude in this tab will be dropped, and not sent.", yes: "Drop messages", request: { type: "claude_held", tab_id: front, op: "drop" } };
+    }
     this.sure.open();
-    return true;
-  }
-
-  /** Yes to `shown`: if it is something else by now, that is asked about instead. */
-  lose(about, shown) {
-    if (same(lossOf(about, store.getState()), shown)) void send(shown.command);
-    else this.ask(about);
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */
@@ -574,9 +570,10 @@ export default class Overlays extends View {
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
       .child(this.asking.draw());
-    const { about } = this;
-    const loss = about && lossOf(about, store.getState());
-    if (loss) all.child(ConfirmModal.new(this.sure, loss.title, loss.message).confirm_label(loss.label).danger().on_confirm(() => this.lose(about, loss)));
+    if (this.question) {
+      const { title, message, yes, request } = this.question;
+      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(() => void send(request)));
+    }
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }
 }

@@ -3139,8 +3139,7 @@ describe("the overlays", () => {
     };
     const on = (selected: number) => ({ workspaces: { selected, items: [PROJECT, CHATS, FAR], machines: [{ no: 8, name: "box" }] } });
     const question = () => named("ConfirmModal").find((one) => one.args[0].is_open());
-    const waiting = (count: number, more: any = {}) => ({ status: { active_tab: 80 }, tabs: { items: [{ id: 80, session: 8, kind: "claude", machine: 0, held_texts: { count, ...(count && { id: 5 }) }, ...more }] } });
-    const DROP = { type: "claude_held", tab_id: 80, op: "drop" };
+    const waiting = (count: number, more: any = {}) => ({ status: { active_tab: 80 }, tabs: { items: [{ id: 80, session: 8, kind: "claude", machine: 0, held_texts: { count }, ...more }] } });
 
     test("a new chat is outside the projects, with the last agent", async () => {
       await run("new_chat");
@@ -3164,77 +3163,56 @@ describe("the overlays", () => {
       }
     });
 
-    test("what cannot be taken back is asked about first, with how much it is", async () => {
-      const jobs = { items: [{ id: "a", running: true }, { id: "b", running: true }, { id: "c", running: false }] };
-      for (const [id, views, message, command] of [
-        ["jobs_stop_all", { jobs }, "2 jobs", { type: "job_stop" }],
-        ["jobs_stop_all", { jobs: { items: jobs.items.slice(1) } }, "1 job ", { type: "job_stop" }],
-        ["claude_held_drop", waiting(3), "3 messages", DROP],
-        ["claude_held_drop", waiting(1), "1 message ", DROP],
+    test("what cannot be taken back is always asked about, in words that hold for whatever is there at the yes", async () => {
+      const jobs = (...running: boolean[]) => ({ jobs: { items: running.map((on, i) => ({ id: `${i}`, running: on })) } });
+      const STOP = [["Stop all running jobs?", "Every job that runs now will be stopped, whatever it is at."], { type: "job_stop" }] as const;
+      const DROP = [["Drop the waiting messages?", "Every message that waits for Claude in this tab will be dropped, and not sent."], { type: "claude_held", tab_id: 80, op: "drop" }] as const;
+      for (const [id, views, [words, command], later] of [
+        ["jobs_stop_all", jobs(true, false), STOP, jobs(true, true)],
+        ["jobs_stop_all", jobs(true), STOP, jobs(false)],
+        ["claude_held_drop", waiting(1), DROP, waiting(2)],
+        ["claude_held_drop", waiting(0, { machine: 8 }), DROP, waiting(0)], // how many wait there is not known here
+        ["claude_held_drop", waiting(1), DROP, { status: { active_tab: 81 }, tabs: { items: [{ id: 81, kind: "claude" }] } }], // its own tab, gone or not
       ] as const) {
         await run(id, views);
-        expect([id, sent, ran]).toEqual([id, [], []]);
-        expect(question()!.args[2]).toContain(message);
+        expect([id, question()!.args.slice(1), sent, ran]).toEqual([id, [...words], [], []]);
+        show(later);
+        await settle();
+        expect([id, question()!.args.slice(1), sent, ran]).toEqual([id, [...words], [], []]);
         const yes = last(question(), "on_confirm");
         question()!.args[0].dismiss();
         await settle();
-        expect([id, sent, question()]).toEqual([id, [], undefined]); // no
+        expect([id, question(), sent]).toEqual([id, undefined, []]); // no
         yes(cx);
         await settle();
-        expect([id, sent]).toEqual([id, [command]]);
+        expect([id, sent, ran]).toEqual([id, [command], []]);
       }
-      // with none there is nothing to ask: the action itself does what it does
-      await run("jobs_stop_all", { jobs: { items: [] } });
-      expect([ran, question()]).toEqual([["jobs_stop_all"], undefined]);
-      // messages are never dropped unasked: with none it says so, and of another machine's the number is not known
-      for (const row of [{ held_texts: { count: 0 } }, { kind: "shell" }]) {
-        toasts.length = 0;
-        await run("claude_held_drop", waiting(0, row));
-        expect([sent, ran, question(), toasts]).toEqual([[], [], undefined, [["No message waits for Claude", "info"]]]);
-      }
-      await run("claude_held_drop", waiting(0, { machine: 8 }));
-      expect([sent, ran, question()!.args[2]]).toEqual([[], [], "Every message that waits for Claude will be dropped, and not sent."]);
-      last(question(), "on_confirm")(cx);
-      await settle();
-      expect(sent).toEqual([DROP]);
     });
 
-    test("the question follows what there is to lose, and a yes to something else is no yes", async () => {
-      const jobs = (...ids: string[]) => ({ jobs: { items: ids.map((id) => ({ id, running: true })) } });
-      for (const [id, one, other, none, said, command] of [
-        ["claude_held_drop", waiting(1), waiting(2), waiting(0), "2 messages", DROP],
-        ["claude_held_drop", waiting(1), waiting(1, { held_texts: { count: 1, id: 9 } }), waiting(0), "1 message ", DROP], // the first went, and another came
-        ["jobs_stop_all", jobs("a"), jobs("a", "b"), jobs(), "2 jobs", { type: "job_stop" }],
-        ["jobs_stop_all", jobs("a"), jobs("b"), jobs(), "1 job ", { type: "job_stop" }],
-      ] as const) {
-        await run(id, one);
-        const [yes, { is_open }] = [last(question(), "on_confirm"), question()!.args[0]];
-        show(other); // and the press comes before the next draw
-        question()!.args[0].leave(true);
-        yes(cx);
-        await settle();
-        expect([id, sent, ran, is_open()]).toEqual([id, [], [], true]);
-        expect(question()!.args[2]).toContain(said);
-        // it goes with the last of them
-        show(none);
-        await settle();
-        expect([id, sent, question(), is_open()]).toEqual([id, [], undefined, false]);
-        // and a yes to what it says now is one
-        await run(id, one);
-        show(other);
-        await settle();
-        expect(question()!.args[2]).toContain(said);
-        const now = last(question(), "on_confirm");
-        question()!.args[0].leave(true);
-        now(cx);
-        await settle();
-        expect([id, sent, question()]).toEqual([id, [command], undefined]);
-      }
-      // it is about the tab it was asked for, whichever is in front since
-      await run("claude_held_drop", waiting(1));
+    test("it is about the tab that was in front when it was chosen, not one that came there since", async () => {
+      let answer: any;
+      answers.set_focus = () => new Promise((done) => (answer = done));
+      await run("claude_held_drop", { ...waiting(1), navigation: { focus_widget: "palette" } });
       show({ status: { active_tab: 81 }, tabs: { items: [...waiting(1).tabs.items, { id: 81, kind: "claude", held_texts: { count: 5 } }] } });
+      answer({ ok: true });
+      delete answers.set_focus;
       await settle();
-      expect(question()!.args[2]).toContain("1 message ");
+      last(question(), "on_confirm")(cx);
+      await settle();
+      expect(sent.at(-1)).toEqual({ type: "claude_held", tab_id: 80, op: "drop" });
+    });
+
+    test("with nothing to stop or drop it says so, and sends nothing", async () => {
+      for (const [id, views, said] of [
+        ["jobs_stop_all", { jobs: { items: [{ id: "a", running: false }] } }, "No job runs"],
+        ["jobs_stop_all", { jobs: { items: [] } }, "No job runs"],
+        ["claude_held_drop", waiting(0), "No message waits for Claude"],
+        ["claude_held_drop", waiting(0, { kind: "shell" }), "“Claude: drop the waiting messages” cannot be done here now"],
+      ] as const) {
+        toasts.length = 0;
+        await run(id, views);
+        expect([id, sent, ran, question(), toasts]).toEqual([id, [], [], undefined, [[said, "info"]]]);
+      }
     });
 
     test("the form is on the project it was opened for, also one that is hidden", async () => {

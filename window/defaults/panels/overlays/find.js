@@ -22,6 +22,7 @@ export class Find {
     this.opened = false;
     this.text = "";
     this.asking = false;
+    this.looking = null; // for files
     /** What is looked up in the file on screen: its symbols. */
     this.symbols = null;
   }
@@ -35,6 +36,8 @@ export class Find {
 
   close() {
     this.opened = false;
+    this.looking?.stop();
+    this.looking = null;
     this.symbols?.looking?.stop();
     this.symbols = null;
     this.offer([]);
@@ -63,7 +66,9 @@ export class Find {
     try {
       while (this.opened && !isSymbol(this.text)) {
         const { text } = findPlan(this.text);
-        const said = await look({ type: "files", root: checkout(store.getState()).root, text, most: MOST }).next();
+        const looking = (this.looking = look({ type: "files", root: checkout(store.getState()).root, text, most: MOST }));
+        const said = await looking.next();
+        if (this.looking !== looking) continue; // it was closed, and may be open again
         const plan = findPlan(this.text);
         if (!this.opened || isSymbol(this.text) || plan.text !== text) continue;
         const state = store.getState();

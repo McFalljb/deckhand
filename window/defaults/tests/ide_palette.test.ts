@@ -2132,6 +2132,21 @@ describe("the overlays", () => {
     const file = (rel: string, more: any = {}) => ({ path: `${REPO}/${rel}`, name: rel.split("/").at(-1), folder: rel.split("/").slice(0, -1).join("/"), at: [], recent: false, ...more });
     const answer = async (said: any) => (looks.at(-1)!.say(said), await settle());
     const listed = () => palette().items.map((one: any) => [one.section, one.label]);
+
+    test("closing it stops what is looked up, and opened again it looks anew", async () => {
+      await start();
+      const [first] = looks;
+      palette().shown = false;
+      await settle();
+      expect(first.stopped).toBe(true);
+      setUi({ quick_open: true });
+      await settle();
+      first.say(null); // what was stopped ends, and says nothing
+      await settle();
+      expect([looks.length, looks[1]?.stopped]).toEqual([2, false]);
+      await answer({ files: [file("src/a.rs")] });
+      expect(listed()).toContainEqual(["Files", "a.rs"]);
+    });
     const beside = async (id: string) => {
       palette().shown = false;
       last(named("CommandPalette", palette())[0], "on_aside")(id, cx);

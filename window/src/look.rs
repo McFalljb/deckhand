@@ -104,7 +104,7 @@ impl Look {
                 Ok(wanted) => {
                     let recent = surfaces.map(|s| s.read(cx).recent_files()).unwrap_or_default();
                     let listed = self.listed.clone();
-                    cx.background_executor().spawn(async move { say(&found, files(&wanted, &recent, &listed)) }).detach();
+                    cx.background_executor().spawn(async move { say(&found, files(&wanted, &recent, &listed, &|| found.is_closed())) }).detach();
                 }
                 Err(error) => say(&found, json!({ "error": error.to_string() })),
             },
@@ -118,14 +118,17 @@ impl Look {
 }
 
 /// (Whoever types on meanwhile waits for the one list: another would take as long.)
-fn files(wanted: &Wanted, recent: &[String], listed: &Mutex<Option<Listed>>) -> Value {
+fn files(wanted: &Wanted, recent: &[String], listed: &Mutex<Option<Listed>>, stop: &(dyn Fn() -> bool + Sync)) -> Value {
     let Ok(root) = wanted.root.canonicalize() else { return json!({ "files": [] }) };
     let mut listed = listed.lock().unwrap_or_else(|broken| broken.into_inner());
     let known = match listed.take().filter(|l| l.root == root && l.since.elapsed() < LISTED) {
         Some(known) => known,
         None => {
             let guard = guard();
-            let files = if guard.refuses_root(&root) { Vec::new() } else { list(&root, &guard, false, &|| false) };
+            let files = if guard.refuses_root(&root) { Vec::new() } else { list(&root, &guard, false, stop) };
+            if stop() {
+                return json!({ "files": [] }); // nobody waits, and these may not be all
+            }
             Listed { root, since: Instant::now(), files }
         }
     };
@@ -201,9 +204,12 @@ mod tests {
             std::fs::write(dir.path().join(file), "").unwrap();
         }
         let listed = Mutex::default();
+        // whoever left before all were found leaves no half of a list to the next
+        files(&Wanted { root: dir.path().into(), text: String::new(), most: 10 }, &[], &listed, &|| true);
+        assert!(listed.lock().unwrap().is_none());
         let path = |file: &str| dir.path().join(file).to_str().unwrap().to_owned();
         let recent = [path("src/domain/list.rs"), "/elsewhere/a.rs".into(), path("gone.rs"), path(".env")];
-        let found = |text: &str| files(&Wanted { root: dir.path().into(), text: text.into(), most: 10 }, &recent, &listed)["files"].as_array().unwrap().clone();
+        let found = |text: &str| files(&Wanted { root: dir.path().into(), text: text.into(), most: 10 }, &recent, &listed, &|| false)["files"].as_array().unwrap().clone();
         let told: Vec<_> = found("").iter().map(|f| (f["name"].as_str().unwrap().to_owned(), f["folder"].as_str().unwrap().to_owned(), f["recent"] == true)).collect();
         assert_eq!(told, [("list.rs".into(), "src/domain".into(), true), ("README.md".into(), String::new(), false), ("main.rs".into(), "src".into(), false)]);
         let main = &found("main")[0];

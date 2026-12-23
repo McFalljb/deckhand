@@ -2650,8 +2650,9 @@ project when no session is open. Use **Session** to go back.
   A file is left as it is, and named with the reason, when it changed since the search, has a
   conflict with the disk, is read-only, belongs to another user, has a second name (a hard link),
   is on a disk that cannot swap two files (such as ExFAT), is not UTF-8 text or would grow over
-  20 MB. If a file is saved twice while it is replaced, the newer text stays in it, and the message
-  names the file beside it that has the other.
+  20 MB. If another program saves a file in the moment it is replaced, no text is thrown away: the
+  message names the file beside it that has the other text. Its name starts with
+  `.deckhand-replace-`, and such files are not searched, replaced in or listed in **Go to file**.
   There are two limits. A program that opened a file before it was replaced, and writes to it only
   afterwards, writes to the old file, and that text is lost. A file that is open in Deckhand is
   saved as ⌘S saves it: what another program writes in the very moment of the save can be lost.

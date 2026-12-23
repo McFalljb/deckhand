@@ -1,6 +1,8 @@
 // What the dialogs share: how they write a number, and a row for a session.
 
 import { Icon, StatusPill, Text } from "deckhand-ui";
+import { store } from "deckhand";
+import { send } from "../sidebar/act.js";
 import { harness, statusOf, titleOf } from "../sidebar/model.js";
 import { row } from "./chrome.js";
 
@@ -17,6 +19,14 @@ export const money = (n = 0) => `$${n.toFixed(2)}`;
 
 /** What the user opened, so one whose agent has exited starts again. `reopen` is the window's own (Focus_Session, commands.odin). */
 export const focusOn = (session) => /** @type {any} */ ({ type: "focus_session", session, reopen: true });
+
+/** Shows a session, and of its tabs the one that is meant when another is in front. */
+export function showTab(session, tab) {
+  void send(focusOn(session));
+  const { sessions, tabs } = store.getState();
+  const front = sessions.open?.find((one) => one.id === session)?.active_tab;
+  if (tab !== front && tabs?.items?.some((one) => one.id === tab && one.session === session)) void send({ type: "focus_tab", tab_id: tab });
+}
 
 /**
  * A session, open or saved: what it is, how it is and what a click does.

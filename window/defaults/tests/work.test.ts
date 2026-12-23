@@ -531,7 +531,7 @@ describe("a session of another machine", () => {
     expect(items().map((one) => one.id)).toEqual(["handoff", "restart", "close-session"]);
     expect(draw().flatMap((one) => one.calls).filter((call) => ["drag_paths", "on_drop"].includes(call.name))).toEqual([]);
     await press("tab-menu-7");
-    expect(items().map((one) => one.id)).toEqual(["restart", "close-session", "close-others"]);
+    expect(items().map((one) => one.id)).toEqual(["message", "restart", "close-session", "close-others"]);
   });
 
   test("it has no IDE: nothing leads to an unrelated project's files", async () => {
@@ -694,15 +694,19 @@ describe("what can be done with a tab", () => {
     putTab(70, { peer_muted: true });
     expect(await choose(70, "mute")).toEqual([{ type: "peer_set_mute", tab_id: 70, muted: false }]);
     expect(await choose(70, "restart")).toEqual([{ type: "restart_session", session: 7, tab_id: 70 }]);
+    expect([await choose(70, "message"), store.getState().ui]).toMatchObject([[], { message_open: true, message_to: { tab: 70 } }]);
+    putTab(70, { harness: "agy" }); // the core types nothing into it
+    box("strip-tab-70").calls.find((call) => call.name === "on_mouse_down")!.args[1]({}, cx);
+    expect(items().find((one) => one.id === "message")).toMatchObject({ disabled: true, detail: "Antigravity takes none" });
     await choose(71, "close");
-    expect(items().map((one) => one.id).filter((id) => ["mute", "restart"].includes(id))).toEqual([]);
+    expect(items().map((one) => one.id).filter((id) => ["message", "mute", "restart"].includes(id))).toEqual([]);
   });
 
   test("the main tab and a pinned one stay first and open", async () => {
     put({ tabs: { main_tab: 70, items: FOUR } });
     putTab(71, { pinned: true });
     await press("tab-menu-1"); // of the tab in front
-    expect(offered()).toEqual(["split-right", "split-down", "restart", "close-session", "close-others"]);
+    expect(offered()).toEqual(["split-right", "split-down", "message", "restart", "close-session", "close-others"]);
     await run("close-session"); // which is how the main tab closes
     expect(took()).toEqual([{ type: "close_session", session: 7 }]);
     expect(await choose(70, "close-others")).toEqual([{ type: "close_tab", tab_id: 74 }, { type: "close_tab", tab_id: 75 }]);

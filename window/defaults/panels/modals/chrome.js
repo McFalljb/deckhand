@@ -1,11 +1,11 @@
 // What every dialog to look around in is made of, Settings and the Dry Docks too: a bar at its top with its
 // name, what is done in it and the way out, a strip under that to search or sift, and cards of rows. With a
-// list on its left, the bar is that of what is chosen in it. None has a footer: there is nothing to submit.
+// list on its left, the bar is that of what is chosen in it. None but "Message" has a footer: there is nothing to submit.
 
 import { Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconButton, ListDetailShell, Row, ScrollArea, SettingsGroup, Stack, Text } from "deckhand-ui";
 
-/** How wide each kind is: Settings, one with a list on its left, one with numbers in it, and one list. */
-export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760 };
+/** How wide each kind is: Settings, one with a list on its left, one with numbers in it, one list, and one thing to write. */
+export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760, note: 560 };
 /** The list on the left: how wide it is, and how far it can be dragged. */
 export const RAIL = /** @type {const} */ ([264, 240, 340]);
 /** As wide as a card of settings gets (`SettingsGroup`). */

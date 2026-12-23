@@ -771,6 +771,13 @@ describe("the sidebar's sessions", () => {
     expect(does("unread", 1)).toEqual({ type: "set_unread", tab_id: 10, unread: true });
     expect(does("restart")).toEqual({ type: "restart_session", session: 3 });
     expect(does("close")).toEqual({ type: "close_session", session: 3 });
+    // a message to its agent, once there is one that takes it
+    change((v) => (v.tabs = { items: [{ id: 30, session: 3, kind: "pi", harness: "pi", status: "running" }, { id: 20, session: 2, kind: "claude", harness: "claude", status: "exited" }] }));
+    does("message");
+    expect(store.getState().ui).toMatchObject({ message_open: true, message_to: { session: 3 } });
+    press("more-session-2");
+    expect(menu().find(({ id }: any) => id === "message")).toMatchObject({ disabled: true, detail: "Its agent is not running" });
+    panel.menu.shown = false;
     pick("more-session-1", "handoff"); // of the one on screen
     expect(store.getState().ui.handoff_open).toBe(true);
   });

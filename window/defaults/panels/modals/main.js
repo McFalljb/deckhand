@@ -1,6 +1,6 @@
-// The dialogs over the work: the projects, the chats, the machines, the Fleet, the usage and the notifications. Each is
-// asked for with a field of `ui` (`setUi({ fleet_open: true })`) or by the core's focus, and gives both back
-// when it closes. Nobody is taken away from the session on screen; closed, they draw nothing and watch nothing.
+// The dialogs over the work: the projects, the chats, the machines, the Fleet, the usage, the notifications and a
+// message to an agent. Each is asked for with a field of `ui` (`setUi({ fleet_open: true })`) or by the core's
+// focus, and gives both back when it closes. Nobody is taken away from the session on screen; closed, they draw nothing and watch nothing.
 
 import { View } from "gpui-kit";
 import { Stack } from "deckhand-ui";
@@ -9,13 +9,15 @@ import { follow, send } from "../sidebar/act.js";
 import { Chats } from "./chats.js";
 import { Fleet } from "./fleet.js";
 import { Machines } from "./machines.js";
+import { Message } from "./message.js";
 import { Notifications } from "./notifications.js";
 import { Projects } from "./projects.js";
 import { Usage } from "./usage.js";
 
 /** Each dialog by its name: `ui.<name>_open` asks for it, and so does this focus of the core's. */
 export const FOCUS = { projects: "picker:projects", chats: "picker:chats", machines: "settings:machines", fleet: "fleet", usage: "usage", notifications: "notifications" };
-const NAMES = Object.keys(FOCUS);
+/** A message is the window's own: the core has no focus for it. */
+const NAMES = [...Object.keys(FOCUS), "message"];
 /** A focus that is on a part of one: the machines' form. */
 const PART = { "settings:machine_add": "settings:machines" };
 
@@ -30,7 +32,7 @@ export default class Modals extends View {
   init(_, cx) {
     this.open = new Set();
     this.cancelling = new Set();
-    this.pages = { projects: new Projects(this, cx), chats: new Chats(this), machines: new Machines(this), fleet: new Fleet(this), usage: new Usage(this), notifications: new Notifications(this) };
+    this.pages = { projects: new Projects(this, cx), chats: new Chats(this), machines: new Machines(this), fleet: new Fleet(this), usage: new Usage(this), notifications: new Notifications(this), message: new Message(this) };
     for (const name of NAMES) {
       let before = 0;
       const asked = (now) => {

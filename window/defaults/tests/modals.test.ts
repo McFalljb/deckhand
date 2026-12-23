@@ -1,4 +1,4 @@
-// The six dialogs over the work, against the shipped store and a `deckhand-ui` that writes down what it is
+// The dialogs over the work, against the shipped store and a `deckhand-ui` that writes down what it is
 // told and closes its layers as the runtime does: `on_close` comes after the handler that closed one. What
 // the runtime refuses is refused here too: a method a component does not have, a handler that answers with a
 // promise, a command, an argument, an action or an icon there is none of.
@@ -165,6 +165,7 @@ mock.module("deckhand", () => ({
   },
 }));
 
+const { messageTo, refusalOf, sessionRefusal } = (await import("../panels/modals/agents.js")) as any;
 const { default: Modals, FOCUS } = (await import("../panels/modals/main.js")) as any;
 const { WIDTHS } = (await import("../panels/modals/chrome.js")) as any;
 const { groupOf } = (await import("../panels/modals/fleet.js")) as any;
@@ -208,7 +209,7 @@ const submit = () => {
 };
 /** Escape, or a click beside it: the runtime closes the layer and then says so. */
 const escape = () => act(() => top().args[0].dismiss());
-const flags = () => Object.keys(store.getState().ui).filter((name) => /^(projects|chats|machines|fleet|usage|notifications)_open$/.test(name));
+const flags = () => Object.keys(store.getState().ui).filter((name) => /^(projects|chats|machines|fleet|usage|notifications|message)_open$/.test(name));
 
 // ---- the core's views ----
 
@@ -917,4 +918,176 @@ test("Projects schedules worktree loading from render via cx.timer.after, not fr
   expect(timers.length).toBeGreaterThan(0);
   await settled();
   expect(sent.some((cmd) => cmd.type === "list_worktrees")).toBe(true);
+});
+
+// ---- a message to an agent ----
+
+describe("a message", () => {
+  const agent = (id: number, session: number, harness: string, more: any = {}) => ({ id, session, kind: harness === "pi" ? "pi" : "claude", harness, title: harness, status: "running", agent: "idle", waiting: false, machine: 0, peer_supported: true, held_texts: { count: 0 }, ...more });
+  const TABS = () => [
+    agent(10, 1, "pi"), agent(20, 2, "claude"), agent(21, 2, "codex", { title: "Reviewer" }), agent(30, 3, "copilot"), agent(60, 6, "claude", { machine: 7, peer_supported: false }),
+    // none of these takes one
+    agent(11, 1, "agy", { peer_supported: false }), agent(31, 3, "pi", { status: "exited" }), agent(40, 4, "claude", { status: "not_started" }), agent(50, 1, "codex", { peer_supported: false }), agent(70, 7, "pi", { machine: 8 }),
+    { id: 80, session: 5, kind: "shell", status: "running" },
+  ];
+  const ask = (to: any = {}, edit = (_: any) => {}) => {
+    show((v) => ((v.tabs.items = TABS()), edit(v)));
+    setUi(messageTo(to));
+  };
+  const again = (to: any) => setUi(messageTo(to));
+  const put = (id: number, more: any) => change((v) => Object.assign(v.tabs.items.find((one: any) => one.id === id), more));
+  const field = () => named("TextArea")[0]?.args[0];
+  const type = (text: string) => act(() => field().set_value(text));
+  const send = async (text: string) => (type(text), press("message-send"), await settled());
+  /** An answer of the core's that comes when it is told to. */
+  const later = (type: string) => {
+    let done: any;
+    answers[type] = new Promise((resolve) => (done = resolve));
+    return async (answer: any) => (done(answer), await settled());
+  };
+  const REFUSED = { ok: false, error: "no" };
+
+  test("goes to the tab by its kind, as it was typed, and closes", async () => {
+    for (const [tab, type] of [[10, "pi_prompt"], [20, "claude_prompt"], [21, "claude_prompt"], [30, "claude_prompt"], [60, "claude_prompt"]] as const) {
+      ask({ tab });
+      expect([open().length, field().focused]).toEqual([1, 1]);
+      await send("  Look at it\nand run the tests ");
+      expect([sent, open(), flags()]).toEqual([[{ type, tab_id: tab, text: "Look at it\nand run the tests" }], [], []]);
+    }
+    expect(toasts).toEqual(["Far away gets it once it is idle"]); // the other machine does not say when
+    ask({ tab: 20 });
+    answers.claude_prompt = { ok: true, data: { held: 1, waits: "Claude is working" } };
+    type("Hello");
+    submit(); // ⌘↩
+    await settled();
+    expect(toasts).toEqual(["Fix login gets it later: Claude is working"]);
+  });
+
+  test("only an agent that the core takes one for is offered", () => {
+    ask();
+    expect(rows().map((label) => label.replace(/^Message ([^,]+), .*$/, "$1"))).toEqual(["Session 1", "Fix login", "Fix login", "Broken", "Far away"]);
+    const state = store.getState();
+    const why = Object.fromEntries(state.tabs.items.map((tab: any) => [tab.id, refusalOf(state, tab)]));
+    expect(why).toEqual({
+      10: "", 20: "", 21: "", 30: "", 60: "", 11: "Antigravity takes none", 31: "Its agent is not running", 40: "Its agent is not running", 50: "Its Codex is too old", 70: "Its machine is offline", 80: null,
+    });
+    expect([1, 2, 4, 5, 7].map((id) => sessionRefusal(state, id))).toEqual(["", "", "Its agent is not running", null, "Its machine is offline"]);
+    // a chat's Codex is never a peer, so that says nothing of its age
+    change((v) => (v.tabs.items = [agent(41, 4, "codex", { peer_supported: false })]));
+    expect(refusalOf(store.getState(), store.getState().tabs.items[0])).toBe("");
+  });
+
+  test("of several agents one is chosen first: by a click, or with Enter after a search", async () => {
+    ask({ session: 2 });
+    expect([field(), rows().length, sent]).toEqual([undefined, 2, []]);
+    click("Message Fix login, website · Reviewer · Codex");
+    await send("Hello");
+    expect(sent).toEqual([{ type: "claude_prompt", tab_id: 21, text: "Hello" }]);
+    ask({ session: 1 }); // of its agents one takes a message
+    expect(field()).toBeDefined();
+    ask();
+    act(() => named("Input")[0].args[0].set_value("far"));
+    submit();
+    await send("Hello");
+    expect(sent).toEqual([{ type: "claude_prompt", tab_id: 60, text: "Hello" }]);
+    show((v) => (v.tabs.items = []));
+    again({});
+    expect(named("EmptyState").length).toBe(1);
+    press("message-new");
+    expect([ran, open()]).toEqual([["new_session"], []]);
+  });
+
+  test("what was typed is kept for its agent until it is sent", async () => {
+    ask({ tab: 10 });
+    type("For ten");
+    escape();
+    again({ tab: 20 });
+    expect(field().value()).toBe("");
+    type("For twenty");
+    press("message-other");
+    click("Message Session 1, deckhand · pi");
+    expect(field().value()).toBe("For ten");
+    press("message-send");
+    await settled();
+    again({ tab: 10 });
+    expect(field().value()).toBe("");
+    escape();
+    again({ tab: 20 });
+    expect(field().value()).toBe("For twenty");
+  });
+
+  test("a refusal is said in the dialog, and the text stays", async () => {
+    ask({ tab: 10 });
+    for (const [error, words] of [["pi is waiting for the user", "Not sent. pi waits for your answer first."], ["no bridge connected for this tab", "Not sent. pi is not ready yet. Try again in a moment."], ["text is over 64 KB", "Not sent. Text is over 64 KB"]]) {
+      answers.pi_prompt = { ok: false, error };
+      await send("Hello");
+      expect([open().length, field().value(), texts().includes(words), toasts]).toEqual([1, "Hello", true, []]);
+    }
+    type("Hello!");
+    expect(texts().some((text) => String(text).startsWith("Not sent"))).toBe(false);
+  });
+
+  test("it is not sent while the core would refuse it, and the dialog says why", async () => {
+    ask({ tab: 10 });
+    type("Hello");
+    const stopped = () => [last(button("message-send"), "disabled"), last(top(), "submit_disabled"), texts().some((text) => /takes no message|no more can|no longer running/.test(text))];
+    expect(stopped()).toEqual([false, false, false]);
+    put(10, { waiting: true });
+    expect(stopped()).toEqual([true, true, true]);
+    put(10, { waiting: false });
+    expect(stopped()).toEqual([false, false, false]);
+    put(10, { status: "exited" }); // it is gone while one writes
+    expect([stopped(), field().value()]).toEqual([[true, true, true], "Hello"]);
+    ask({ tab: 20 });
+    type("Hello");
+    put(20, { waiting: true, held_texts: { count: 7 } }); // held, so taken
+    expect(stopped()).toEqual([false, false, false]);
+    put(20, { held_texts: { count: 8 } });
+    expect(stopped()).toEqual([true, true, true]);
+    put(20, { held_texts: { count: 0 } });
+    type("  ");
+    expect(stopped()).toEqual([true, true, false]);
+    expect(sent).toEqual([]);
+  });
+
+  test("an answer that comes late touches no other agent's dialog", async () => {
+    for (const answer of [{ ok: true }, REFUSED]) {
+      ask({ tab: 10 });
+      const done = later("pi_prompt");
+      type("For ten");
+      press("message-send"); // nothing is settled before the core answers
+      expect([last(button("message-send"), "loading"), pressable(button("message-send"))]).toEqual([true, false]); // and not twice
+      escape();
+      again({ tab: 20 });
+      type("For twenty");
+      await done(answer);
+      expect([open(), field().value(), texts().some((text) => String(text).startsWith("Not sent"))]).toEqual([["Message Fix login"], "For twenty", false]);
+      expect(toasts).toEqual([answer.ok ? "Sent to Session 1" : "Session 1 did not get your message, which is kept. No"]);
+      escape();
+      again({ tab: 10 });
+      expect(field().value()).toBe(answer.ok ? "" : "For ten");
+    }
+  });
+
+  test("says that an agent works only when it is that one, and where several are, nothing", () => {
+    const pills = () => named("StatusPill").map((one) => one.args[1]);
+    ask({ tab: 30 }, (v) => ((v.sessions.open[2] = { ...v.sessions.open[2], working: true, error: false }), (v.tabs.items = v.tabs.items.filter((one: any) => one.id !== 31))));
+    expect(pills()).toEqual(["Running"]);
+    ask({ tab: 21 }, (v) => (v.sessions.open[1].working = true));
+    expect(pills()).toEqual([]);
+    put(21, { waiting: true });
+    expect(pills()).toEqual(["Waiting"]);
+  });
+
+  test("its tab is shown from it, with the text kept; closed, it watches nothing", () => {
+    ask({ tab: 21 });
+    type("Half a");
+    press("message-tab");
+    expect([sent, open()]).toEqual([[{ type: "focus_session", session: 2, reopen: true }, { type: "focus_tab", tab_id: 21 }], []]);
+    const before = watching.map((one) => one.changes);
+    put(21, { waiting: true });
+    expect(watching.map((one) => one.changes)).toEqual(before);
+    again({ tab: 21 });
+    expect(field().value()).toBe("Half a");
+  });
 });

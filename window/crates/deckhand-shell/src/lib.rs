@@ -29,6 +29,7 @@ mod keys;
 mod layout;
 mod provider;
 mod shell;
+mod stamps;
 mod surface;
 mod telemetry;
 mod trust;
@@ -42,7 +43,7 @@ pub use keys::Keys;
 pub use layout::{Layout, Manifest, SLOTS};
 pub use provider::{Failure, REVIEW_MOD};
 pub use shell::{Shell, ShellEvent, ShellOptions, Watch};
-pub use surface::{Chosen, HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
+pub use surface::{Chosen, Copied, Finds, HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
 pub use trust::{Origin, Request, Trust};
 
 /// Call it once, after `gpui_kit::init` and `deckhand_kit::init`.

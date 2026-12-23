@@ -7,13 +7,13 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 
 pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hsla, IntoElement, KeyBinding, Keystroke, ParentElement, Pixels,
-    RenderOnce, ScrollHandle, SharedString, Styled, StyledText, Window, actions, base as gc_base,
+    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hsla, IntoElement, Keystroke, ParentElement, Pixels, RenderOnce,
+    ScrollHandle, SharedString, Styled, StyledText, Window, base as gc_base,
     component::{
         self as gc, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
         button::{ButtonCustomVariant, ButtonVariants as _},
         h_flex,
-        input::{EditorState, GutterStyle, InputState, Replace, RopeExt as _, Search, TextareaState},
+        input::{EditorState, GutterStyle, InputState, Replace, Search, TextareaState},
         notification::Notification,
         scroll::ScrollableElement as _,
         select::SelectState,
@@ -24,7 +24,10 @@ use gpui_kit::{
     px, relative,
 };
 
-use crate::theme::{Color, KitThemeExt as _, StatusTokens};
+use crate::{
+    code::{CODE_CONTEXT, CodeCommand, CodeTools, RunCode, TEXT_CONTEXT},
+    theme::{Color, KitThemeExt as _, StatusTokens},
+};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -430,29 +433,6 @@ impl RenderOnce for TextArea {
     }
 }
 
-actions!(deckhand_code_editor, [ToggleWrap, SelectNextOccurrence]);
-
-const CODE_CONTEXT: &str = "DeckhandCodeEditor";
-
-/// The keys of a [`CodeEditor`] that are other things outside it. The window's menus bind their shortcuts
-/// later and to no context, which the keymap puts before any binding of a context: in an editor these
-/// are taken before the keymap is asked.
-pub(crate) fn init(cx: &mut App) {
-    let (find, replace, next) = if cfg!(target_os = "macos") { ("cmd-f", "alt-cmd-f", "cmd-d") } else { ("ctrl-f", "ctrl-alt-f", "ctrl-d") };
-    let keys = [KeyBinding::new(find, Search, None), KeyBinding::new(replace, Replace, None), KeyBinding::new(next, SelectNextOccurrence, None), KeyBinding::new("alt-z", ToggleWrap, None)];
-    cx.intercept_keystrokes(move |event, window, cx| {
-        // (the path to a prompt of the window's may lead through what is under it)
-        if window.has_active_prompt() || !event.context_stack.iter().any(|context| context.contains(CODE_CONTEXT)) {
-            return;
-        }
-        if let Some(key) = keys.iter().find(|key| key.match_keystrokes(std::slice::from_ref(&event.keystroke)) == Some(false)) {
-            window.dispatch_action(key.action().boxed_clone(), cx);
-            cx.stop_propagation();
-        }
-    })
-    .detach();
-}
-
 /// Whether each code editor wraps: the library sets that and does not say it.
 #[derive(Default)]
 struct SoftWraps(HashMap<EntityId, bool>);
@@ -501,6 +481,28 @@ impl CodeEditor {
         state.update(cx, |state, cx| state.set_soft_wrap(on, window, cx));
     }
 
+    fn run(state: &Entity<EditorState>, tools: &Entity<CodeTools>, command: CodeCommand, window: &mut Window, cx: &mut App) {
+        match command {
+            CodeCommand::ToggleWrap => {
+                let on = !Self::soft_wrap(state, cx);
+                Self::set_soft_wrap(state, on, window, cx);
+            }
+            // (from the search's own field too, which is not in the library's editor)
+            CodeCommand::Find | CodeCommand::Replace => state.update(cx, |state, cx| state.open_search(command == CodeCommand::Replace, cx)),
+            CodeCommand::FindNext | CodeCommand::FindPrevious => state.update(cx, |state, cx| {
+                if command == CodeCommand::FindNext {
+                    state.next_search_match(cx)
+                } else {
+                    state.previous_search_match(cx)
+                };
+                cx.notify();
+            }),
+            _ => {
+                tools.update(cx, |tools, cx| tools.run(command, window, cx));
+            }
+        }
+    }
+
     fn note_wrap(state: &Entity<EditorState>, on: bool, cx: &mut App) {
         let id = state.entity_id();
         if cx.default_global::<SoftWraps>().0.insert(id, on).is_none() {
@@ -543,27 +545,6 @@ impl CodeEditor {
         self.readonly = readonly;
         self
     }
-
-    /// Adds the next place the selected text is at to the selections (the word at the caret first).
-    fn select_next_occurrence(state: &Entity<EditorState>, cx: &mut App) {
-        state.update(cx, |state, cx| {
-            let selections = state.selections();
-            let main = selections[0].0.clone();
-            if main.is_empty() {
-                if let Some(word) = state.text().word_range(main.start) {
-                    state.set_selected_range(word, cx);
-                }
-                return;
-            }
-            let text = state.text().to_string();
-            let from = selections.iter().map(|(range, _)| range.end).max().unwrap_or(main.end);
-            let ahead = text[from..].match_indices(&text[main.clone()]).map(|(at, _)| from + at);
-            let around = text[..from].match_indices(&text[main.clone()]).map(|(at, _)| at);
-            if let Some(at) = ahead.chain(around).find(|at| selections.iter().all(|(range, _)| at + main.len() <= range.start || range.end <= *at)) {
-                state.add_selection(at..at + main.len(), cx);
-            }
-        });
-    }
 }
 
 fn grammar(language: &str) -> SharedString {
@@ -605,6 +586,7 @@ impl RenderOnce for CodeEditor {
             .detach();
             CodeStatus::of(&state, cx)
         });
+        let tools = window.use_keyed_state(("code-tools", state.entity_id()), cx, |_, cx| CodeTools::new(&state, cx));
         let CodeStatus { language, wrap, at: (line, column) } = status.read(cx).clone();
         let kit = cx.kit();
         let (p, s, t, radius) = (kit.palette(), kit.spacing(), kit.typography(), kit.radius_md());
@@ -644,7 +626,7 @@ impl RenderOnce for CodeEditor {
                 .child(div().flex_none().child(format!("Ln {line}, Col {column}")))
         });
         let focused = state.focus_handle(cx).is_focused(window);
-        let (wrapped, selected, searched) = (state.clone(), state.clone(), state.clone());
+        let (ran, pressed) = (state.clone(), tools.clone());
         v_flex()
             .id(("code-editor-box", state.entity_id()))
             .key_context(CODE_CONTEXT)
@@ -653,13 +635,7 @@ impl RenderOnce for CodeEditor {
                     // the library's own editor would open its search
                     return this.capture_action(|_: &Search, _, cx| cx.stop_propagation()).capture_action(|_: &Replace, _, cx| cx.stop_propagation());
                 }
-                this.on_action(move |_: &ToggleWrap, window, cx| {
-                    let on = !Self::soft_wrap(&wrapped, cx);
-                    Self::set_soft_wrap(&wrapped, on, window, cx);
-                })
-                .on_action(move |_: &SelectNextOccurrence, _, cx| Self::select_next_occurrence(&selected, cx))
-                // (from the search's own field, which is not in the library's editor)
-                .on_action(move |_: &Search, _, cx| searched.update(cx, |state, cx| state.open_search(false, cx)))
+                this.on_action(move |RunCode(command): &RunCode, window, cx| Self::run(&ran, &tools, *command, window, cx))
             })
             .w_full()
             .map(|this| match self.height {
@@ -673,17 +649,29 @@ impl RenderOnce for CodeEditor {
             .bg(p.bg.input.hsla())
             .children(toolbar)
             .child(
-                div().flex_1().min_h_0().w_full().child(
-                    gc::input::Editor::new(&state)
-                        .h(relative(1.))
-                        .bordered(false)
-                        .rounded_none()
-                        .bg(p.bg.input.hsla())
-                        .gutter_style(gutter)
-                        .when_some(self.label, |editor, label| editor.aria_label(label))
-                        .disabled(disabled)
-                        .readonly(self.readonly),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .key_context(TEXT_CONTEXT)
+                    .when(!disabled, |text| {
+                        text.capture_key_down(move |event, window, cx| {
+                            if pressed.update(cx, |tools, cx| tools.surround(&event.keystroke, window, cx)) {
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .child(
+                        gc::input::Editor::new(&state)
+                            .h(relative(1.))
+                            .bordered(false)
+                            .rounded_none()
+                            .bg(p.bg.input.hsla())
+                            .gutter_style(gutter)
+                            .when_some(self.label, |editor, label| editor.aria_label(label))
+                            .disabled(disabled)
+                            .readonly(self.readonly),
+                    ),
             )
     }
 }

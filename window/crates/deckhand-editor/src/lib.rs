@@ -6,17 +6,20 @@ pub mod code_editor;
 pub mod diff_view;
 pub mod doc_store;
 pub mod doc_sync;
+mod editor_bar;
+pub mod find;
 pub mod git_marks;
 mod image_decode;
 pub mod image_view;
+pub mod languages;
 pub mod local_images;
 pub mod markdown_view;
 pub mod ops;
 pub mod palette;
 
-/// The views' keys. Once, after `gpui_kit::init`.
+/// The views' keys. Once, after `deckhand_kit::init` (which has the code editor's).
 pub fn init(cx: &mut gpui_kit::App) {
-    code_editor::init(cx);
+    languages::init();
     diff_view::init(cx);
     markdown_view::init(cx);
 }

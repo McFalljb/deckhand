@@ -31,7 +31,6 @@ export function sessionTab(view, cx) {
     ...(doc ? document(view, doc) : []),
     ...questions(view, agents),
     ...KINDS.flatMap((kind) => panels.filter((one) => one.kind === kind).map(({ agent, panel }) => GROUPS[kind](view, cx, agent, panel))),
-    ...outline(view),
     ...(doc ? tools(view) : []),
     ...(session?.dock ? [dock(view, session.dock)] : []),
     ...(session?.handoff?.length > 0 ? [handoff(view, session.handoff)] : []),
@@ -55,28 +54,6 @@ function document(view, { name, kind, dirty, open, unsaved }) {
           .when(dirty, (el) => el.child(Badge.new("Modified").tone("accent"))),
       )
       .when(open > 0, (el) => el.child(Text.new(`${open} open · ${unsaved} unsaved`).size("sm").ink("muted"))),
-  ];
-}
-
-/** The outline of the document in front: a click goes to its line. */
-function outline(view) {
-  const symbols = view.outline.value ?? [];
-  const { tab } = view.session.value ?? { tab: view.doc.value?.id };
-  if (symbols.length === 0) return [];
-  return [
-    view.group("outline", "Outline", symbols.length, [
-      Stack.new().children(
-        symbols.map(({ name, line, depth }) =>
-          Row.new()
-            .spacing("sm")
-            .inset("xs", "xxs")
-            .label(`${name}, line ${line}`)
-            .on_click(() => void view.send({ type: "goto", tab_id: view.doc.value?.id ?? tab, line }))
-            .child(Text.new(name).size("sm").ink(depth > 0 ? "secondary" : "primary").flex_1().min_w_0().pl(12 * Math.min(depth ?? 0, 4)))
-            .child(Text.new(String(line)).size("xs").ink("muted").mono()),
-        ),
-      ),
-    ]),
   ];
 }
 

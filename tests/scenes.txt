@@ -29,7 +29,7 @@
 # (tests/scenes.py --check-map wants every src/ and window/ file in one of these or in some scene's areas).
 
 @all  | | | | vendor/* window/Cargo.toml window/Cargo.lock window/rust-toolchain.toml window/vendor/* build.sh scripts/bundle-app.sh scripts/sign.sh scripts/check-minos.sh tests/scripts/fresh-build.sh tests/scripts/claude-stub.sh tests/scenes.py
-@core | | | | src/core/state.odin src/core/commands.odin src/core/command_table.odin src/core/json_read.odin src/core/json_write.odin src/core/inbox.odin src/core/events.odin src/core/platform*.odin src/core/window_hooks.odin src/core/core_loop.odin src/core/ctl.odin src/core/sessions.odin src/ghostty/* src/core/ui_core.odin src/core/window_link.odin src/core/term.odin src/core/pty.odin src/core/pty_posix.odin src/core/socket.odin src/core/socket_posix.odin src/core/persist.odin src/core/term_stream.odin src/core/command_codec.odin src/core/env_names.odin window/src/app.rs window/src/host.rs window/src/inspect.rs window/src/main.rs window/src/surfaces.rs window/src/closed_tabs.rs window/src/term_find.rs window/src/os.rs window/src/autotest.rs window/src/script_host.rs window/crates/deckhand-core-client/* window/crates/deckhand-shell/* window/crates/deckhand-surfaces/* window/crates/deckhand-terminal/* window/crates/deckhand-wire/*
+@core | | | | src/core/state.odin src/core/commands.odin src/core/command_table.odin src/core/json_read.odin src/core/json_write.odin src/core/inbox.odin src/core/events.odin src/core/platform*.odin src/core/window_hooks.odin src/core/core_loop.odin src/core/ctl.odin src/core/sessions.odin src/ghostty/* src/core/ui_core.odin src/core/window_link.odin src/core/term.odin src/core/pty.odin src/core/pty_posix.odin src/core/socket.odin src/core/socket_posix.odin src/core/persist.odin src/core/term_stream.odin src/core/command_codec.odin src/core/env_names.odin window/src/app.rs window/src/host.rs window/src/inspect.rs window/src/main.rs window/src/surfaces.rs window/src/closed_tabs.rs window/src/term_find.rs window/src/git.rs window/src/os.rs window/src/autotest.rs window/src/script_host.rs window/crates/deckhand-core-client/* window/crates/deckhand-shell/* window/crates/deckhand-surfaces/* window/crates/deckhand-terminal/* window/crates/deckhand-wire/*
 @unit | | | | src/*_test.odin
 @unit | | | | src/core/*_linux.odin
 @unit | | | | src/core/atlas_*.odin
@@ -115,6 +115,7 @@
 @unit | | | | tools/deckhand-mod-host/*
 @unit | | | | tools/theme-sync.py
 @unit | | | | examples/mods/*
+@unit | | | | window/crates/deckhand-find/* window/src/look.rs window/src/travel.rs
 @unit | | | | window/crates/deckhand-kit/*
 @unit | | | | window/crates/ghostty-sys/*
 @unit | | | | window/defaults/AGENTS.md window/defaults/package.json window/defaults/tsconfig.json

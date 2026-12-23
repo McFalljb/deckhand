@@ -39,8 +39,14 @@ const AGY_OWN: &[&str] = &["config/skills", "antigravity-cli/skills"];
 
 impl Places {
     pub fn of_this_user() -> Self {
-        let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-        let mut places = Self::under(set("HOME").unwrap_or_default());
+        Self::said_by(|name| std::env::var(name).ok())
+    }
+
+    fn said_by(env: impl Fn(&str) -> Option<String>) -> Self {
+        let whole = |name: &str| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = whole("HOME").unwrap_or_default();
+        let set = |name: &str| if name == "PI_CODING_AGENT_DIR" { Some(deckhand_find::pi_dir(&home, env(name).as_deref())) } else { whole(name) };
+        let mut places = Self::under(&home);
         for (name, like) in [("PI_CODING_AGENT_DIR", 0), ("CLAUDE_CONFIG_DIR", 1), ("CODEX_HOME", 2), ("COPILOT_HOME", 3)] {
             if let Some(dir) = set(name).filter(|dir| !places.home.starts_with(dir)) {
                 places.agents.push((dir, places.agents[like].1));
@@ -355,6 +361,18 @@ mod tests {
             "/p/env.png",
         ] {
             assert!(!refused(Path::new(fine), &places), "{fine}");
+        }
+    }
+
+    #[test]
+    fn pis_folder_is_where_pi_has_it() {
+        for (said, image, is) in [("~/pi", "/Users/me/pi/sessions/a.png", true), ("/pi", "/pi/sessions/a.png", true), ("pi", "/Users/me/.pi/agent/a.png", true), ("~", "/Users/me/docs/a.png", false)] {
+            let places = Places::said_by(|name| match name {
+                "HOME" => Some("/Users/me".into()),
+                "PI_CODING_AGENT_DIR" => Some(said.into()),
+                _ => None,
+            });
+            assert_eq!(refused(Path::new(image), &places), is, "{said}");
         }
     }
 

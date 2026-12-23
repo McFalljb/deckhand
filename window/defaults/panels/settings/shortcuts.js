@@ -1,6 +1,30 @@
 // The shipped shortcuts (`keys.json`) and what each does, by menu. A panel cannot read files, so this is a
 // copy: settings.test.ts holds it to `keys.json`, and the labels to the window's own table of actions.
 
+/** The keys of the Explorer's list, which are fixed: they are its own while it has the keyboard. */
+export const LIST_KEYS = [
+  ["Open, or look at a file", "enter", "space"],
+  ["Open to the side", "cmd-enter"],
+  ["Open, or go to the folder it is in", "cmd-down", "cmd-up"],
+  ["New file", "cmd-n"],
+  ["Rename", "f2"],
+  ["Duplicate", "cmd-d"],
+  ["Move to Trash", "cmd-backspace"],
+  ["Copy path, or relative path", "alt-cmd-c", "shift-alt-cmd-c"],
+  ["Undo, or redo", "cmd-z", "shift-cmd-z"],
+  ["The menu of a row", "shift-f10"],
+];
+
+/** Those of the list of changes; the diff of the one that is shown has the last, and `EDITOR_KEYS`' next and previous change. */
+export const CHANGE_KEYS = [
+  ["Next file", "j", "down"],
+  ["Previous file", "k", "up"],
+  ["Stage or unstage", "space"],
+  ["Show it again", "enter"],
+  ["Commit what is staged", "cmd-enter"],
+  ["In the diff: open the file there", "o"],
+];
+
 /** @type {[string, [import("deckhand").ActionId, string, string][]][]} */
 export const SHORTCUTS = [
   [
@@ -86,6 +110,8 @@ export const SHORTCUTS = [
       ["open_file", "Open file…", "cmd-p"],
       ["show_files", "Files", "shift-cmd-e"],
       ["search_project", "Search in project…", "shift-cmd-f"],
+      ["search_next", "Next search result", "f4"],
+      ["search_prev", "Previous search result", "shift-f4"],
     ],
   ],
   [
@@ -93,8 +119,14 @@ export const SHORTCUTS = [
     [
       ["markdown_preview", "Markdown preview", "shift-cmd-v"],
       ["save_file", "Save", "cmd-s"],
+      ["save_all", "Save all", "alt-cmd-s"],
       ["find_in_file", "Find in file", "cmd-f"],
+      ["find_replace", "Find and replace…", "alt-cmd-f"],
+      ["find_next", "Find next", "cmd-g"],
+      ["find_prev", "Find previous", "shift-cmd-g"],
       ["goto_symbol", "Go to symbol…", "shift-cmd-o"],
+      ["go_back", "Go back", "ctrl--"],
+      ["go_forward", "Go forward", "ctrl-shift--"],
       ["goto_line", "Go to line…", "cmd-l"],
       ["select_all_occurrences", "Select all occurrences", "shift-cmd-l"],
     ],
@@ -133,4 +165,33 @@ export const SHORTCUTS = [
       ["inspect_ui", "Inspect UI", "alt-cmd-u"],
     ],
   ],
+];
+
+/**
+ * The keys an editor has while the caret is in its text, whatever the shortcuts above have them for. Not in
+ * `keys.json`: a copy of `COMMANDS` in deckhand-kit's code/mod.rs, held to it by settings.test.ts.
+ * @type {[import("deckhand").ActionId, string, string][]}
+ */
+export const EDITOR_KEYS = [
+  ["toggle_wrap", "Toggle soft wrap", "alt-z"],
+  ["next_change", "Next change", "alt-f5"],
+  ["prev_change", "Previous change", "alt-shift-f5"],
+  ["select_next_occurrence", "Select next occurrence", "cmd-d"],
+  ["add_cursor_above", "Add cursor above", "alt-cmd-up"],
+  ["add_cursor_below", "Add cursor below", "alt-cmd-down"],
+  ["expand_selection", "Expand selection", "ctrl-shift-cmd-right"],
+  ["shrink_selection", "Shrink selection", "ctrl-shift-cmd-left"],
+  ["goto_bracket", "Go to matching bracket", "shift-cmd-\\"],
+  ["toggle_comment", "Toggle comment", "cmd-/"],
+  ["toggle_block_comment", "Toggle block comment", "alt-cmd-/"],
+  ["move_line_up", "Move line up", "alt-up"],
+  ["move_line_down", "Move line down", "alt-down"],
+  ["duplicate_line_up", "Duplicate line up", "alt-shift-up"],
+  ["duplicate_line_down", "Duplicate line down", "alt-shift-down"],
+  ["delete_line", "Delete line", "shift-cmd-k"],
+  ["join_lines", "Join lines", "ctrl-j"],
+  ["indent_lines", "Indent", "cmd-]"],
+  ["outdent_lines", "Outdent", "cmd-["],
+  ["fold", "Fold", "alt-cmd-["],
+  ["unfold", "Unfold", "alt-cmd-]"],
 ];

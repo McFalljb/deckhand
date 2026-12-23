@@ -8,15 +8,15 @@ import { command, run, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
-import { agentsOf, docOf, outlineOf, sessionOf, toolsOf } from "./model.js";
+import { agentsOf, docOf, sessionOf, toolsOf } from "./model.js";
 import { sessionTab } from "./session.js";
 
 export default class Inspector extends View {
-  init() {
+  init(_, cx) {
+    this.cx = cx; // good across an `await`, which a handler's is not
     this.session = watch(sessionOf, shallow);
     this.agents = watch(agentsOf, shallow);
     this.doc = watch(docOf, shallow);
-    this.outline = watch(outlineOf);
     this.tools = watch(toolsOf, shallow);
     /** Whether what an agent's rows offer may be done from here, and its questions answered. */
     this.mayAct = watch((s) => s.desk.allowed?.["panel.action"] === true);

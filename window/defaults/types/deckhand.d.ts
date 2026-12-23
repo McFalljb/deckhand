@@ -52,6 +52,40 @@ declare module "deckhand" {
    */
   export function pickFolder(): Promise<string | null>;
 
+  /** Puts files on the clipboard, as the Finder's Copy does: it pastes them, and a text field their paths. Not for a mod. */
+  export function copyFiles(paths: readonly string[]): void;
+
+  /** The files on the clipboard, those of `copyFiles()` or the Finder's: their whole paths, none when it holds other things. Not for a mod. */
+  export function copiedFiles(): Promise<string[]>;
+
+  export interface FileStamp {
+    /** Which file it is: the same wherever it is moved, another for one that took its place. */
+    readonly file: string;
+    /** How it stands: another once it was written to, of a folder at any depth. `null`: a folder with too much in it to say. */
+    readonly state: string | null;
+    readonly empty: boolean;
+  }
+
+  /** What each file or folder is and how it stands now, to tell later whether it is that one still and as it was; `null` where there is nothing. Not for a mod. */
+  export function fileStamps(paths: readonly string[]): Promise<Array<FileStamp | null>>;
+
+  /**
+   * Looks something up in the files of this Mac, off the window's thread. Only for the panels Deckhand
+   * ships: not for a mod, nor a panel of the user's own.
+   *
+   *     const found = look({ type: "search", root, text: "needle" });
+   *     for (let some; (some = await found.next()); ) show(some);
+   *
+   * What each answers is in `window/src/look.rs`.
+   */
+  export function look(request: { readonly type: "search" | "files" | "symbols"; readonly [argument: string]: unknown }): Looking;
+  export interface Looking {
+    /** More of what it found, or `null` when that was all, or it was stopped. One at a time. */
+    next(): Promise<any>;
+    /** Nobody waits for it any more. */
+    stop(): void;
+  }
+
   /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
   export interface PerfStats {
     readonly p50_ms: number;
@@ -313,17 +347,48 @@ declare module "deckhand" {
     | "files_collapse_all"
     | "files_refresh"
     | "search_project"
+    | "search_next"
+    | "search_prev"
     | "user_guide"
     | "save_file"
+    | "save_all"
+    | "recovered_files"
     | "find_in_file"
+    | "find_replace"
+    | "find_next"
+    | "find_prev"
     | "goto_symbol"
+    | "go_back"
+    | "go_forward"
     | "goto_line"
     | "select_next_occurrence"
     | "select_all_occurrences"
     | "add_cursor_above"
     | "add_cursor_below"
     | "toggle_wrap"
+    | "toggle_whitespace"
+    | "toggle_comment"
+    | "toggle_block_comment"
+    | "move_line_up"
+    | "move_line_down"
+    | "duplicate_line_up"
+    | "duplicate_line_down"
+    | "delete_line"
+    | "join_lines"
+    | "indent_lines"
+    | "outdent_lines"
+    | "expand_selection"
+    | "shrink_selection"
+    | "goto_bracket"
+    | "fold"
+    | "unfold"
+    | "fold_all"
+    | "unfold_all"
     | "diff_head"
+    | "next_change"
+    | "prev_change"
+    | "revert_change"
+    | "stage_change"
     | "term_find"
     | "term_prev_prompt"
     | "term_next_prompt"

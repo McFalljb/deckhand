@@ -28,7 +28,9 @@ declare module "deckhand-ui" {
   export interface InputState { readonly __gpuiComponentState: unique symbol;
     value(): string;
     set_value(value: string): void;
+    select_start(length: number): void;
     focus(): void;
+    select_all(): void;
     /** `change`, `submit` (Enter), `focus` or `blur`, as on `gpui-base`'s `InputState`. */
     on(event: "change" | "submit" | "focus" | "blur", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
@@ -96,6 +98,23 @@ declare module "deckhand-ui" {
    */
   export const TableState: { (columns: Array<string>, widths: Array<number>, numeric?: Array<string>): TableState; new: (columns: Array<string>, widths: Array<number>, numeric?: Array<string>) => TableState };
   /**
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
+   */
+  export interface RowListState { readonly __gpuiComponentState: unique symbol;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
+    selected(): string | null;
+    select(id: string | null): void;
+    step(by: number, headings?: boolean): string | null;
+    open_selected(aside?: boolean): void;
+    fold_all(folded: boolean): void;
+    /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
+    release(): boolean }
+  /**
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
+   */
+  export const RowListState: { (label: string): RowListState; new: (label: string) => RowListState };
+  /**
    * A named value that is edited where it is shown, by an `InlineEditRow`. `cancel()` ends the edit, unsaved, and leaves what is open over it.
    */
   export interface InlineEditState { readonly __gpuiComponentState: unique symbol;
@@ -110,18 +129,49 @@ declare module "deckhand-ui" {
    */
   export const InlineEditState: { (label: string, value: string): InlineEditState; new: (label: string, value: string) => InlineEditState };
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.
    */
   export interface PaletteState { readonly __gpuiComponentState: unique symbol;
     open(): void;
     is_open(): boolean;
-    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean }[]): void;
+    set_query(text: string): void;
+    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void;
+    append(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void;
+    settle(): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.
    */
-  export const PaletteState: { (): PaletteState; new: () => PaletteState };
+  export const PaletteState: { (placeholder?: string, items?: "asks"): PaletteState; new: (placeholder?: string, items?: "asks") => PaletteState };
+  /**
+   * What a `ContextMenu` shows, and where: `open(items, x, y)` with a point of the window, as a press says it.
+   */
+  export interface MenuState { readonly __gpuiComponentState: unique symbol;
+    open(items: { id: string; label: string; icon?: string; shortcut?: string; checked?: boolean; disabled?: boolean; danger?: boolean; separated?: boolean }[], x: number, y: number): void;
+    is_open(): boolean;
+    /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
+    release(): boolean }
+  /**
+   * What a `ContextMenu` shows, and where: `open(items, x, y)` with a point of the window, as a press says it.
+   */
+  export const MenuState: { (): MenuState; new: () => MenuState };
+  /**
+   * The keyboard of a `TreeList`. `leave()` gives it back to the tab on screen; `set_dragged()` says what goes with a chosen row that is dragged (`TreeRow.new`).
+   */
+  export interface TreeState { readonly __gpuiComponentState: unique symbol;
+    focus(): void;
+    is_focused(): boolean;
+    leave(): void;
+    bounds(): { scrolled: number; x: number; y: number; width: number; height: number };
+    reveal(row: number): void;
+    set_dragged(paths: string[]): void;
+    /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
+    release(): boolean }
+  /**
+   * The keyboard of a `TreeList`. `leave()` gives it back to the tab on screen; `set_dragged()` says what goes with a chosen row that is dragged (`TreeRow.new`).
+   */
+  export const TreeState: { (): TreeState; new: () => TreeState };
   /**
    * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.
    */
@@ -784,7 +834,7 @@ declare module "deckhand-ui" {
   /**
    * A single-line field over an `InputState`.
    */
-  export type InputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type InputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_step" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Something at its start: an icon.
      */
@@ -797,6 +847,10 @@ declare module "deckhand-ui" {
      * Outlines it as holding a value that cannot be saved. Say why beside it.
      */
     invalid(on?: boolean): InputElement;
+    /**
+     * Takes ↑ (-1) and ↓ (1): of the list the field is for.
+     */
+    on_step(handler: (by: number, cx: Context) => void): InputElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -849,7 +903,7 @@ declare module "deckhand-ui" {
   /**
    * An `Input` that filters what is under it.
    */
-  export type SearchInputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type SearchInputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_step" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Something at its start: an icon.
      */
@@ -862,6 +916,10 @@ declare module "deckhand-ui" {
      * Outlines it as holding a value that cannot be saved. Say why beside it.
      */
     invalid(on?: boolean): SearchInputElement;
+    /**
+     * Takes ↑ (-1) and ↓ (1): of the list the field is for.
+     */
+    on_step(handler: (by: number, cx: Context) => void): SearchInputElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -2037,6 +2095,55 @@ declare module "deckhand-ui" {
    */
   export const HeaderTabs: { new(id: string, names: Array<string>, counts?: Array<number>): HeaderTabsElement; new: (id: string, names: Array<string>, counts?: Array<number>) => HeaderTabsElement };
   /**
+   * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
+   */
+  export type RowListElement = Omit<NativeElement, "on_open" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.
+     */
+    on_open(handler: (id: string, aside: boolean, cx: Context) => void): RowListElement;
+    /**
+     * Not available on this component: `RowList` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
+   */
+  export const RowList: { new(state: RowListState): RowListElement; new: (state: RowListState) => RowListElement };
+  /**
    * A page: where you are, its modes and actions, the work, and an optional rail on the right.
    */
   export type WorkspacePageElement = Omit<NativeElement, "top_bar" | "status" | "modes" | "action" | "right_rail" | "on_crumb" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
@@ -2530,11 +2637,19 @@ declare module "deckhand-ui" {
   /**
    * Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.
    */
-  export type CommandPaletteElement = Omit<NativeElement, "on_run" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type CommandPaletteElement = Omit<NativeElement, "on_run" | "on_aside" | "on_type" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs with the chosen item's id; it has closed. For an action: `run(id)`.
      */
     on_run(handler: (id: string, cx: Context) => void): CommandPaletteElement;
+    /**
+     * Runs instead of `on_run` when the item is chosen with ⌘, to open it beside what is there.
+     */
+    on_aside(handler: (id: string, cx: Context) => void): CommandPaletteElement;
+    /**
+     * Runs with what is typed, at each change by the user.
+     */
+    on_type(handler: (text: string, cx: Context) => void): CommandPaletteElement;
     /**
      * Not available on this component: `CommandPalette` does not declare `disabled`, and the runtime refuses it.
      */
@@ -2576,6 +2691,270 @@ declare module "deckhand-ui" {
    * Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.
    */
   export const CommandPalette: { new(state: PaletteState): CommandPaletteElement; new: (state: PaletteState) => CommandPaletteElement };
+  /**
+   * A menu at the pointer: what can be done with the thing that was pressed. Draw it anywhere in the panel: it shows while its state is open.
+   */
+  export type ContextMenuElement = Omit<NativeElement, "on_run" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Runs with the chosen item's id; the menu has closed.
+     */
+    on_run(handler: (id: string, cx: Context) => void): ContextMenuElement;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `ContextMenu` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * A menu at the pointer: what can be done with the thing that was pressed. Draw it anywhere in the panel: it shows while its state is open.
+   */
+  export const ContextMenu: { new(state: MenuState): ContextMenuElement; new: (state: MenuState) => ContextMenuElement };
+  /**
+   * Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.
+   */
+  export type DropAreaElement = Omit<NativeElement, "on_drop" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
+     */
+    on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): DropAreaElement;
+    /**
+     * Not available on this component: `DropArea` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `DropArea` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.
+   */
+  export const DropArea: { new(id: string): DropAreaElement; new: (id: string) => DropAreaElement };
+  /**
+   * The box around the rows of a tree, which has the keyboard for all of them. It fills the space there is.
+   */
+  export type TreeListElement = Omit<NativeElement, "rows" | "on_range" | "keys" | "on_key" | "on_menu" | "on_drop" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * How many rows there are; its children are those from `first` on, a page of them.
+     */
+    rows(count: number, first: number): TreeListElement;
+    /**
+     * Runs when rows are in view that are not among its children, with those that are in view: draw a page around them.
+     */
+    on_range(handler: (first: number, end: number, cx: Context) => void): TreeListElement;
+    /**
+     * The shortcuts it takes from the window's own while it has the keyboard: `["cmd-n", "cmd-backspace"]`.
+     */
+    keys(keys: Array<string>): TreeListElement;
+    /**
+     * Runs for every key while the list has the keyboard, `down` or `shift-cmd-z`, with what it types, if anything. The Edit menu's items come as their keys. While a field in the list has it, only `escape` comes.
+     */
+    on_key(handler: (key: string, typed: string, cx: Context) => void): TreeListElement;
+    /**
+     * Runs when the right button is pressed beside the rows, with the place in the window.
+     */
+    on_menu(handler: (x: number, y: number, cx: Context) => void): TreeListElement;
+    /**
+     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
+     */
+    on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): TreeListElement;
+    /**
+     * Not available on this component: `TreeList` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeList` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * The box around the rows of a tree, which has the keyboard for all of them. It fills the space there is.
+   */
+  export const TreeList: { new(state: TreeState, label: string): TreeListElement; new: (state: TreeState, label: string) => TreeListElement };
+  /**
+   * One file or folder of a tree, 24 px high: a chevron, its icon, its name, git's word on it, and `⋯` while it is pointed at. `chosen`, its list's state: dragged, all that `set_dragged()` says goes with it.
+   */
+  export type TreeRowElement = Omit<NativeElement, "folder" | "depth" | "ink" | "note" | "letter" | "dot" | "selected" | "cursor" | "faded" | "busy" | "field" | "drag" | "on_click" | "on_menu" | "on_drop" | "disabled" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * It is a folder, open or not.
+     */
+    folder(open: boolean): TreeRowElement;
+    /**
+     * How many folders it is in.
+     */
+    depth(depth: number): TreeRowElement;
+    /**
+     * The colour of its name and its letter by meaning: git's.
+     */
+    ink(ink: "primary" | "secondary" | "muted" | "link" | "accent" | "success" | "warning" | "danger" | "info"): TreeRowElement;
+    /**
+     * Muted, after its name: where it is.
+     */
+    note(text: string): TreeRowElement;
+    /**
+     * Git's letter for it.
+     */
+    letter(letter: string): TreeRowElement;
+    /**
+     * Something in it changed.
+     */
+    dot(on?: boolean): TreeRowElement;
+    /**
+     * Whether it is the chosen one.
+     */
+    selected(on: boolean): TreeRowElement;
+    /**
+     * The keyboard is on it.
+     */
+    cursor(on?: boolean): TreeRowElement;
+    /**
+     * Git ignores it, or it was cut.
+     */
+    faded(on?: boolean): TreeRowElement;
+    /**
+     * Shows that its work is running.
+     */
+    busy(on?: boolean): TreeRowElement;
+    /**
+     * What is in the place of its name: an `Input` for another.
+     */
+    field(element: Element): TreeRowElement;
+    /**
+     * It can be dragged, as this path.
+     */
+    drag(path: string): TreeRowElement;
+    /**
+     * Runs when it is clicked, or pressed with the keyboard.
+     */
+    on_click(handler: (event: ClickEvent, cx: Context) => void): TreeRowElement;
+    /**
+     * Runs when its right button or its `⋯` is pressed, with the place in the window.
+     */
+    on_menu(handler: (x: number, y: number, cx: Context) => void): TreeRowElement;
+    /**
+     * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
+     */
+    on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): TreeRowElement;
+    /**
+     * Not available on this component: `TreeRow` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeRow` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeRow` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeRow` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeRow` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeRow` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `TreeRow` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * One file or folder of a tree, 24 px high: a chevron, its icon, its name, git's word on it, and `⋯` while it is pointed at. `chosen`, its list's state: dragged, all that `set_dragged()` says goes with it.
+   */
+  export const TreeRow: { new(id: string, name: string, icon: string, chosen?: TreeState): TreeRowElement; new: (id: string, name: string, icon: string, chosen?: TreeState) => TreeRowElement };
   /**
    * Facts and controls about what is selected, in sections that fold.
    */

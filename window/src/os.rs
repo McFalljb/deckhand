@@ -7,11 +7,14 @@ use std::sync::OnceLock;
 
 use deckhand_wire::request::NotifyMeta;
 use deckhand_wire::skew::version_parse;
-#[cfg(not(target_os = "macos"))]
-use gpui_kit::ClipboardItem;
 use gpui_kit::{App, SystemNotification, SystemNotificationAction};
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths};
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+#[expect(deprecated, reason = "the one form of a list of files that GPUI reads too")]
+use objc2_app_kit::NSFilenamesPboardType;
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
 #[cfg(target_os = "macos")]
@@ -135,6 +138,45 @@ impl Machine {
     #[cfg(not(target_os = "macos"))]
     pub fn clipboard_set(&mut self, text: &str, cx: &App) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    }
+
+    /// Files, as the Finder's Copy puts them there; a text field gets their paths, a line each.
+    #[cfg(target_os = "macos")]
+    #[expect(deprecated, reason = "as it is imported")]
+    pub fn clipboard_set_files(&mut self, paths: &[String], _: &App) {
+        let board = self.board();
+        let files = NSArray::from_retained_slice(&paths.iter().map(|path| NSString::from_str(path)).collect::<Vec<_>>());
+        board.clearContents();
+        // SAFETY: constants of AppKit's, and the list of strings the first of them is for.
+        unsafe {
+            board.setPropertyList_forType(&files, NSFilenamesPboardType);
+            board.setString_forType(&NSString::from_str(&paths.join("\n")), NSPasteboardTypeString);
+        }
+    }
+
+    /// The files that are on it, the Finder's or our own.
+    #[cfg(target_os = "macos")]
+    #[expect(deprecated, reason = "as it is imported")]
+    pub fn clipboard_files(&self, _: &App) -> Vec<String> {
+        // SAFETY: a constant of AppKit's.
+        let files = self.board().propertyListForType(unsafe { NSFilenamesPboardType }).and_then(|files| files.downcast::<NSArray>().ok());
+        files.map(|files| files.iter().filter_map(|file| file.downcast::<NSString>().ok()).map(|file| file.to_string()).collect()).unwrap_or_default()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn clipboard_set_files(&mut self, paths: &[String], cx: &App) {
+        let files = ExternalPaths(paths.iter().map(Into::into).collect());
+        cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(files), ClipboardEntry::String(ClipboardString::new(paths.join("\n")))] });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn clipboard_files(&self, cx: &App) -> Vec<String> {
+        let entries = cx.read_from_clipboard().map(|item| item.entries).unwrap_or_default();
+        let files = entries.into_iter().find_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(files) => Some(files),
+            _ => None,
+        });
+        files.map(|files| files.paths().iter().map(|path| path.to_string_lossy().into_owned()).collect()).unwrap_or_default()
     }
 
     /// Onto the clipboard with a secret's marks. The change count after it; None: it is there plainly.
@@ -370,6 +412,22 @@ mod tests {
             let count = m.clipboard_secret("token", cx).unwrap();
             m.clipboard_clear_if(count);
             assert_eq!(m.clipboard(), (None, vec![]));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copied_files_are_files_to_the_finder_and_paths_to_a_text_field() {
+        quietly(|m, cx| {
+            assert!(m.clipboard_files(cx).is_empty());
+            let files = ["/p/a b.txt".to_string(), "/p/src/é.rs".to_string()];
+            m.clipboard_set_files(&files, cx);
+            assert_eq!(m.clipboard_files(cx), files);
+            let (text, types) = m.clipboard();
+            assert_eq!(text.as_deref(), Some("/p/a b.txt\n/p/src/é.rs"));
+            assert!(types.iter().any(|t| t == "public.file-url"), "what the Finder reads: {types:?}");
+            m.clipboard_set("words", cx);
+            assert!(m.clipboard_files(cx).is_empty(), "other things were copied since");
         });
     }
 

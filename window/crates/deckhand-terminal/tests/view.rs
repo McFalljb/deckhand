@@ -865,7 +865,7 @@ fn files_are_looked_for_in_the_background() {
     let cwd = dir.path().to_path_buf();
     d.with(|v, _, _| v.set_cwd(Some(cwd)));
     let (none, cmd) = (Modifiers::none(), Modifiers::command());
-    let file = LinkTarget::File(deckhand_terminal::FileLink { path: dir.path().join("a.md"), line: None, anchor: None });
+    let file = LinkTarget::File(deckhand_terminal::FileLink { path: dir.path().join("a.md"), line: None, column: None, anchor: None });
     // events and draws with no other task run between them
     let now = |d: &mut Desk, events: Vec<PlatformInput>| {
         let view = d.view.clone();

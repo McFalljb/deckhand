@@ -19,6 +19,7 @@ the CEF distribution and are copied into the app bundle (see "In the app bundle"
 | [Lucide](https://lucide.dev) icons | the window: icons | in `gpui-kit-assets`, linked into the window | ISC, some MIT |
 | [gpui-fast](https://github.com/longbridge/gpui-fast) 0.1.24, from [GPUI](https://github.com/zed-industries/gpui) | the window: input, layout, text and GPU drawing | Rust crates pinned in `window/Cargo.lock`, linked into the window; gpui-fast, gpui-fast-apple, gpui-fast-macos and gpui-pre-macros from `window/vendor/` with our changes (each marked `// DECKHAND:`) | Apache-2.0 |
 | [QuickJS-JIT](https://github.com/longbridge/quickjs-jit) 0.15.0, from rquickjs and QuickJS-NG | runs the window's panels and mods' panes | Rust crates pinned in `window/Cargo.lock`, linked into the window | MIT (`quickjs-jit-stdlib`: Apache-2.0) |
+| [Visual Studio Code](https://github.com/microsoft/vscode)'s fuzzy scorer | how the window ranks files by what is typed | `window/crates/deckhand-find/src/score.rs`, adapted from `src/vs/base/common/fuzzyScorer.ts` | MIT |
 | Other Rust crates | the window | pinned in `window/Cargo.lock`, linked into the window | each its own: [listed below](#rust-crates-in-the-window) |
 | [tree-sitter](https://github.com/tree-sitter/tree-sitter) | editor syntax highlighting | sources in `vendor/tree-sitter/lib/` | MIT |
 | tree-sitter's Unicode tables (from ICU) | inside tree-sitter | `vendor/tree-sitter/lib/src/unicode/` | Unicode License (ICU 58 and later) |
@@ -2089,6 +2090,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Visual Studio Code
+
+```text
+MIT License
+
+Copyright (c) 2015 - present Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### SQLite
 
 SQLite is in the public domain; no licence text is required. From
@@ -2302,7 +2329,7 @@ is printed once, with each crate's own copyright notice under it.
 - **Unicode-3.0:** icu_collections 2.4.0, icu_locale_core 2.4.0, icu_locale_fallback 2.4.0, icu_locale_fallback_data 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, icu_segmenter 2.4.0, icu_segmenter_data 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, zerofrom 0.1.8, zerotrie 0.2.5, zerovec 0.11.9.
 - **Apache-2.0 WITH LLVM-exception:** cranelift-bforest 0.116.1, cranelift-bitset 0.116.1, cranelift-codegen 0.116.1, cranelift-codegen-shared 0.116.1, cranelift-control 0.116.1, cranelift-entity 0.116.1, cranelift-frontend 0.116.1, cranelift-module 0.116.1, cranelift-native 0.116.1, cranelift-object 0.116.1, regalloc2 0.11.2, target-lexicon 0.13.6.
 - **BSD-3-Clause:** alloc-no-stdlib 3.0.0, alloc-stdlib 0.3.0, curve25519-dalek 5.1.0, ed25519-dalek 3.0.0, exr 1.74.3, lebe 0.5.3, sha1_smol 1.0.1, subtle 2.6.1, tiny-skia 0.12.0, tiny-skia-path 0.12.0, x25519-dalek 3.0.0.
-- **MIT OR Unlicense:** aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, globset 0.4.22, ignore 0.4.35, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, same-file 1.0.6, walkdir 2.5.1.
+- **MIT OR Unlicense:** aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, globset 0.4.22, grep-matcher 0.1.10, grep-regex 0.1.15, grep-searcher 0.1.18, ignore 0.4.35, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, same-file 1.0.6, walkdir 2.5.1.
 - **Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT:** ambient-authority 0.0.2, cap-primitives 4.0.3, cap-std 4.0.3, fs-set-times 0.20.4, io-extras 0.19.1, io-lifetimes 2.0.4, io-lifetimes 3.0.2, rustix 1.1.6.
 - **Apache-2.0 OR ISC OR MIT:** hyper-rustls 0.27.11, rustls 0.23.49, rustls-native-certs 0.8.5.
 - **Zlib:** foldhash 0.1.5, foldhash 0.2.0, slotmap 1.1.1.
@@ -2367,7 +2394,7 @@ aes-gcm 0.11.1, chacha20 0.10.2, chacha20poly1305 0.11.0, ghash 0.6.0, polyval 0
 aes-kw 0.3.1:
     Copyright (c) 2021-2022 RustCrypto Developers
 aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, encoding_rs_io 0.1.8, globset 0.4.22,
-ignore 0.4.35, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, walkdir 2.5.1:
+grep-matcher 0.1.10, grep-regex 0.1.15, grep-searcher 0.1.18, ignore 0.4.35, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, walkdir 2.5.1:
     Copyright (c) 2015 Andrew Gallant
 annotate-snippets 0.12.18, anstream 1.0.1, anstyle 1.0.15, anstyle-parse 1.0.1, anstyle-query 1.1.6,
 colorchoice 1.0.6, env_filter 2.1.0, env_logger 0.11.13, is_terminal_polyfill 1.70.2, serde_spanned

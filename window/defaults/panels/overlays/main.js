@@ -1,22 +1,19 @@
-// What opens over the window: the command palette, Quick Open, the new session form and the first run's
+// What opens over the window: the command palette, ⌘P (find.js), the new session form and the first run's
 // welcome. The `ui` slice says which is open; closed, each draws nothing and takes no click.
 
 import { View } from "gpui-kit";
 import {
-  BrandMark, Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, ScrollArea, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
+  BrandMark, Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { browseButton } from "../modals/folder.js";
-import { HARNESSES, OPENS, canName, canTell, defaultHarness, findPlan, installed, isFirstRun, isTab, jump, launch, lineTab, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
+import { browseButton, chooseFolder } from "../modals/folder.js";
+import { Find } from "./find.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isFirstRun, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
 import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
 const TITLE_MAX = 80;
-/** After the last key, before the core is asked for files; and before it is asked again while it still reads them. */
-const TYPING = 150;
-const READING = 400;
-const FOUND_MAX = 50;
 
 /**
  * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
@@ -42,9 +39,6 @@ const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefine
 /** The main folder, as the core's registry of settings has it. */
 const homeOf = (settings) => settings.items?.find((one) => one.id === "main_folder")?.value || "";
 
-/** @type {{ text: string, root: string, paths: string[], more: boolean, loading: boolean }} */
-const NOTHING_FOUND = Object.freeze({ text: "", root: "", paths: [], more: false, loading: false });
-
 /** @param {string} text @param {"muted" | "warning"} ink */
 const hint = (text, ink = "muted") => Text.new(text).size("sm").ink(ink).wrap();
 const field = (label, control, help) => Stack.new().spacing("xs").child(Text.new(label).weight("medium")).child(control).when(help !== undefined, (stack) => stack.child(help));
@@ -53,11 +47,12 @@ export default class Overlays extends View {
   init(_, cx) {
     this.cx = cx; // good across an `await`, which a handler's is not
 
+    this.find = new Find(send);
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
-      quick_open: PaletteState.new(),
-      find_open: OverlayState.new("modal"),
+      quick_open: this.find.state,
+      folder_open: PaletteState.new("Open a project or a folder"),
       new_menu_open: OverlayState.new("modal"),
       welcome: OverlayState.new("modal"),
     };
@@ -66,10 +61,10 @@ export default class Overlays extends View {
     this.asked = false; // for the core's Files tab, which is not on yet
     // This is always on screen: what only a layer needs is watched while that layer is open, and is one
     // and the same value while it is not. Else every step of every agent would draw this again.
-    this.wanted = watch((s) => Object.keys(this.layers).filter((name) => wants(s, name)).join());
+    this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text].join());
     this.items = {
       palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
-      quick_open: watch((s) => (s.ui.quick_open ? quickItems(s) : null), same),
+      folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
     };
     this.offered = {};
 
@@ -78,17 +73,6 @@ export default class Overlays extends View {
     this.leftTab = watch((s) => s.desk.left_tab);
     this.explorer = watch((s) => s.ui.ide_open === true && (s.ui.ide_tab ?? "explorer") === "explorer");
     this.ideOpen = watch((s) => s.ui.ide_open === true);
-
-    // a file by its name, and a line
-    this.files = watch((s) => (s.ui.find_open ? { root: s.files?.root ?? "", tab: lineTab(s) } : null), shallow);
-    this.query = InputState.new("src/main.rs, main.rs:120 or :120");
-    this.query.on("change", (_, cx) => this.lookUp(cx));
-    /** What the core found for `text`: an answer to an older one is dropped. */
-    this.found = NOTHING_FOUND;
-    this.findGen = 0;
-    /** The checkout `found` is of, as `sync` last saw it. @type {string | undefined} */
-    this.findRoot = undefined;
-    this.typing = undefined;
 
     // a new session
     this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
@@ -130,14 +114,7 @@ export default class Overlays extends View {
     // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the
     // drawer while Files is active returns to sessions.
     if (!ide && left === "files" && was.ide) send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files);
-
-    const root = this.files.value?.root;
-    if (root !== this.findRoot) {
-      this.findRoot = root;
-      this.found = NOTHING_FOUND; // another checkout's
-      if (this.query.value()) this.lookUp(this.cx);
-    }
+    else if (!ide && left === "files" && was.left !== "files") this.show("show_files");
 
     for (const [name, state] of Object.entries(this.layers)) {
       if (this.shown[name] && !state.is_open()) this.closed(name); // by Escape, or a click beside it
@@ -146,21 +123,24 @@ export default class Overlays extends View {
       if (wanted && !this.shown[name]) {
         this.shown[name] = true;
         state.open();
-        if (name === "find_open") this.query.focus();
-        // the core lists the project's files for a palette of its own
-        if (name === "quick_open" && this.focus.value !== "quick_open") send({ type: "set_focus", widget: "palette:open_file" });
       } else if (!wanted && this.shown[name]) {
         // a palette closes by the user alone, and a draft asks them first: until then it is still open
         const asks = !("close" in state) || (name === "new_menu_open" && this.isDraft());
         if (asks) setUi({ [name]: true });
         if ("close" in state) asks ? state.close() : state.dismiss();
       }
+      // what is typed in it already: `@` for a symbol
+      if (name === "quick_open" && wanted) {
+        const text = store.getState().ui.quick_open_text;
+        if (text || !this.find.opened) this.find.open(String(text ?? ""));
+        if (text) setUi({ quick_open_text: null });
+      }
     }
   }
 
-  /** Opens a part of the window. The project's search takes the keyboard every time it is asked for, open or not: `ide_search_focus` counts. */
+  /** Opens a part of the window. The project's files and its search take the keyboard every time they are asked for, open or not: `ide_search_focus` counts. */
   show(id) {
-    const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : {};
+    const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : id === "show_files" ? { explorer_ask: { what: "focus" } } : {};
     setUi({ ...OPENS[id], ...again });
   }
 
@@ -182,6 +162,7 @@ export default class Overlays extends View {
   closed(name) {
     this.shown[name] = false;
     delete this.offered[name];
+    if (name === "quick_open") this.find.close();
     setUi(name === "welcome" ? { welcome_open: null, welcome_dismissed: true } : { [name]: null });
     // to the core the setup sheet is open until it is told
     if (name === "welcome" && store.getState().navigation.focus_widget === "setup") return send({ type: "setup_sheet", open: false });
@@ -194,94 +175,29 @@ export default class Overlays extends View {
   }
 
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
-  async choose(name, id) {
+  async choose(name, id, aside = false) {
+    const go = name === "quick_open" && this.find.chosen(id, aside);
     await this.closed(name);
+    if (go) return void (await go());
     const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
     else run(/** @type {import("deckhand").ActionId} */ (id));
   }
 
-  // ---- a file by its name ----
-
-  lookUp(cx) {
-    this.typing?.cancel();
-    const gen = ++this.findGen; // what was asked for before is no longer wanted
-    const { text } = findPlan(this.query.value());
-    if (!text) this.found = NOTHING_FOUND;
-    else {
-      const loading = text !== this.found.text;
-      this.found = { ...this.found, loading };
-      if (loading) this.typing = cx.timer.after(TYPING, () => void this.find(gen, text));
-    }
-    cx.notify();
+  /** Shows a project's files, or a folder's that is no project, in the IDE. */
+  chooseToBrowse(id, cx) {
+    // the Mac's chooser is the click's own to ask for: before anything is waited for
+    if (id === BROWSE) chooseFolder(cx, (path) => void this.browse(path));
+    void this.closed("folder_open");
+    const [, kind, path] = /^(browse|folder):(.*)$/s.exec(id) ?? [];
+    if (kind === "browse") setUi({ ...OPENS.show_files, ide_root: path });
+    else if (kind === "folder") void this.browse(path);
   }
 
-  /** The palette's own list stops at 500 files; the core looks through all of them. */
-  async find(gen, text) {
-    const root = this.files.value?.root;
-    const { ok, data } = await send({ type: "find_files", query: text, limit: FOUND_MAX, ...(root && { root }) });
-    if (gen !== this.findGen || root !== this.files.value?.root) return;
-    if (ok && data?.loading) this.typing = this.cx.timer.after(READING, () => void this.find(gen, text));
-    else this.found = { text, root: data?.root ?? "", paths: data?.paths ?? [], more: data?.more === true, loading: false };
-    this.cx.notify();
-  }
-
-  /** Whether what was found is for the words as they are now, in the checkout that is on screen now. */
-  isCurrent() {
-    const { text } = findPlan(this.query.value());
-    return text !== "" && text === this.found.text && this.findRoot === this.files.value?.root;
-  }
-
-  /** Goes to a file that was found, or with none to the line in the file on screen. */
-  async goTo(rel) {
-    if (rel && !this.isCurrent()) return;
-    const { line } = findPlan(this.query.value());
-    const { root } = this.found;
-    const tab_id = this.files.value?.tab;
-    const request = rel ? { type: "open_file", path: `${root}/${rel}`, ...(line && { line }) } : line && tab_id ? { type: "goto", tab_id, line } : null;
-    const gen = this.findGen;
-    if (request && (await send(request)).ok && gen === this.findGen) this.layers.find_open.commit();
-  }
-
-  finder() {
-    const { text, line } = findPlan(this.query.value());
-    const { paths, more, loading } = this.found;
-    const current = this.isCurrent();
-    const why = text ? (loading ? "Looking…" : paths.length === 0 ? "No file matches." : more ? `The first ${paths.length}: more words find the others.` : "") : line && !this.files.value?.tab ? "No file is on screen to go to a line of." : "";
-    return FormModal.new(this.layers.find_open, "Go to file")
-      .description("Words of its name or folder, and :120 for a line. Only :120 is a line of the file on screen.")
-      .width(560)
-      .submit_label(text || !line ? "Open" : `Go to line ${line}`)
-      .submit_disabled(text ? !current || paths.length === 0 : !(line && this.files.value?.tab))
-      .on_submit(() => void this.goTo(text ? paths[0] : ""))
-      .on_close((_, cx) => {
-        this.typing?.cancel();
-        this.findGen++; // an answer that comes now is for nobody
-        this.found = NOTHING_FOUND;
-        this.query.set_value("");
-        this.closed("find_open");
-        cx.notify();
-      })
-      .child(Input.new(this.query).label("File or line").prefix(Icon.new("search").size("sm").ink("muted")))
-      .when(why !== "", (form) => form.child(hint(why)))
-      .when(current && paths.length > 0, (form) =>
-        form.child(
-          ScrollArea.new("find-results")
-            .h(280)
-            .children(
-              paths.map((rel) =>
-                Row.new()
-                  .spacing("sm")
-                  .inset("sm", "xs")
-                  .label(`Open ${rel}`)
-                  .on_click(() => void this.goTo(rel))
-                  .child(Icon.new("file").size("sm").ink("muted"))
-                  .child(Text.new(rel).flex_1().min_w_0().truncate()),
-              ),
-            ),
-        ),
-      );
+  /** The core remembers the folder, and says where it belongs. */
+  async browse(path) {
+    if ((await send({ type: "open_workspace", path })).ok) setUi({ ...OPENS.show_files, ide_root: null });
   }
 
   // ---- a new session ----
@@ -527,14 +443,19 @@ export default class Overlays extends View {
 
   render() {
     Promise.resolve().then(() => this.sync());
-    const { palette_open, quick_open } = this.layers;
+    const { palette_open, quick_open, folder_open } = this.layers;
     // each is nothing at all while it is closed, and so is what holds them
     return Stack.new()
       .absolute()
       .child(this.newSession())
       .child(this.welcome())
-      .child(this.finder())
       .child(CommandPalette.new(palette_open).on_run((id) => void this.choose("palette_open", id)))
-      .child(CommandPalette.new(quick_open).on_run((id) => void this.choose("quick_open", id)));
+      .child(
+        CommandPalette.new(quick_open)
+          .on_type((text) => this.find.type(text))
+          .on_run((id) => void this.choose("quick_open", id))
+          .on_aside((id) => void this.choose("quick_open", id, true)),
+      )
+      .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)));
   }
 }

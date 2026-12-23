@@ -13,6 +13,7 @@ members = [
   "crates/deckhand-browser",
   "crates/deckhand-kit",
   "crates/deckhand-shell",
+  "crates/deckhand-find",
 ]
 
 [workspace.package]
@@ -46,6 +47,7 @@ deckhand-app-tab = { path = "crates/deckhand-app-tab" }
 deckhand-browser = { path = "crates/deckhand-browser", default-features = false }
 deckhand-kit = { path = "crates/deckhand-kit" }
 deckhand-shell = { path = "crates/deckhand-shell" }
+deckhand-find = { path = "crates/deckhand-find" }
 
 # shared third-party crates
 anyhow = "1"
@@ -90,11 +92,13 @@ cef = ["deckhand-browser/cef"]
 
 [dependencies]
 anyhow.workspace = true
+async-channel = "2.5"
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
 deckhand-app-tab.workspace = true
 deckhand-browser.workspace = true
 deckhand-editor.workspace = true
+deckhand-find.workspace = true
 deckhand-kit.workspace = true
 deckhand-shell.workspace = true
 deckhand-surfaces.workspace = true
@@ -115,6 +119,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSString", "NSURL"] }
 
 [dev-dependencies]
+deckhand-core-client = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
@@ -123,6 +128,12 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
 objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "libc", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "block2", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice"] }
+
+# Apple's compact unwind table names a place in __eh_frame in 24 bits, and in a debug build nearly every
+# function has one. Past 16 MB the linker cuts it off without a word, and a backtrace crashes the test
+# program. Dependencies that are optimized a little have far fewer functions.
+[profile.dev.package."*"]
+opt-level = 1
 
 [profile.release]
 debug = 1

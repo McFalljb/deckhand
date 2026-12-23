@@ -49,6 +49,40 @@ declare module "deckhand" {
    */
   export function pickFolder(): Promise<string | null>;
 
+  /** Puts files on the clipboard, as the Finder's Copy does: it pastes them, and a text field their paths. Not for a mod. */
+  export function copyFiles(paths: readonly string[]): void;
+
+  /** The files on the clipboard, those of `copyFiles()` or the Finder's: their whole paths, none when it holds other things. Not for a mod. */
+  export function copiedFiles(): Promise<string[]>;
+
+  export interface FileStamp {
+    /** Which file it is: the same wherever it is moved, another for one that took its place. */
+    readonly file: string;
+    /** How it stands: another once it was written to, of a folder at any depth. `null`: a folder with too much in it to say. */
+    readonly state: string | null;
+    readonly empty: boolean;
+  }
+
+  /** What each file or folder is and how it stands now, to tell later whether it is that one still and as it was; `null` where there is nothing. Not for a mod. */
+  export function fileStamps(paths: readonly string[]): Promise<Array<FileStamp | null>>;
+
+  /**
+   * Looks something up in the files of this Mac, off the window's thread. Only for the panels Deckhand
+   * ships: not for a mod, nor a panel of the user's own.
+   *
+   *     const found = look({ type: "search", root, text: "needle" });
+   *     for (let some; (some = await found.next()); ) show(some);
+   *
+   * What each answers is in `window/src/look.rs`.
+   */
+  export function look(request: { readonly type: "search" | "files" | "symbols"; readonly [argument: string]: unknown }): Looking;
+  export interface Looking {
+    /** More of what it found, or `null` when that was all, or it was stopped. One at a time. */
+    next(): Promise<any>;
+    /** Nobody waits for it any more. */
+    stop(): void;
+  }
+
   /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
   export interface PerfStats {
     readonly p50_ms: number;

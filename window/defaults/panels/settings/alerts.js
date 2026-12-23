@@ -4,7 +4,7 @@ import { Kbd, Row, Select, Stack, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { TABS, facts, when } from "./model.js";
 import { beside, button, columns, dim, group, hero, parts, pill, row, said, slim, spot, toggle } from "./parts.js";
-import { SHORTCUTS } from "./shortcuts.js";
+import { CHANGE_KEYS, EDITOR_KEYS, LIST_KEYS, SHORTCUTS } from "./shortcuts.js";
 import { setting } from "./switches.js";
 
 const KINDS = {
@@ -95,10 +95,18 @@ function shortcutColumns() {
   /** @type {[any[], any[]]} */
   const sides = [[], []];
   const rows = [0, 0];
-  for (const [title, all] of SHORTCUTS) {
+  /** @type {typeof SHORTCUTS} */
+  const groups = [...SHORTCUTS, ["While you edit text", EDITOR_KEYS]];
+  for (const [title, all] of groups) {
     const side = rows[0] <= rows[1] ? 0 : 1;
     rows[side] += all.length + 2;
     sides[side].push(group(title, "", all.map(([action, label, keys]) => slim(`key-${action}`, label, null, Kbd.new(keys)))));
+  }
+  // the keys of a list, which no action has
+  for (const [title, name, all] of /** @type {const} */ ([["In the Explorer's list", "list", LIST_KEYS], ["In the list of changes", "change", CHANGE_KEYS]])) {
+    const side = rows[0] <= rows[1] ? 0 : 1;
+    rows[side] += all.length + 2;
+    sides[side].push(group(title, "", all.map(([label, ...keys]) => slim(`${name}-${keys[0]}`, label, null, ...keys.map((one) => Kbd.new(one))))));
   }
   return columns(320, sides.map((cards) => Stack.new().spacing("lg").children(cards)));
 }

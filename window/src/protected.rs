@@ -1095,10 +1095,12 @@ impl Render for ProtectedHostLayer {
             },
         );
         let palette = self.look.palette(appearance(window, cx));
-        let labels = self
-            .labels
-            .iter()
-            .map(|label| div().absolute().top(label.panel.top()).left(label.panel.left()).w(label.panel.size.width).flex().justify_end().p(px(4.)).child(origin_badge(&label.origin, palette)));
+        let labels = self.labels.iter().map(|label| {
+            let (panel, own) = (label.panel, label.origin == Origin::UserOverride);
+            // a panel's buttons are at its top: the badge of one the user changed is out of their way
+            let corner = div().absolute().top(panel.top()).left(panel.left()).w(panel.size.width).h(panel.size.height).flex().justify_end();
+            corner.when(own, |this| this.items_end()).when(!own, |this| this.items_start()).p(px(4.)).child(origin_badge(&label.origin, palette))
+        });
         // The last child, in every round: it is drawn after whatever the content defers, however deep and at
         // any priority.
         let labels = (!self.labels.is_empty()).then(|| {
@@ -2117,6 +2119,31 @@ mod tests {
             inks.insert(over.get_pixel(x, y).0);
         }
         assert!(inks.len() > 20 && !inks.contains(&MAGENTA), "the badge is drawn: {} colours", inks.len());
+    }
+
+    /// The user's own changed panel says so where it has no buttons; anybody else's at its top.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_badge_of_the_users_own_panel_is_at_its_bottom() {
+        let panel = Bounds { origin: point(px(100.), px(60.)), size: size(px(400.), px(200.)) };
+        let shot = |origin: Option<Origin>| {
+            let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
+            let mut rig = rig_in(cx, false, false, SIZE);
+            rig.with(|l, _, cx| l.set_origin_labels(origin.into_iter().map(|origin| OriginLabel { origin, panel }).collect(), cx));
+            rig.cx.capture_screenshot(rig.window).unwrap()
+        };
+        let none = shot(None);
+        let scale = none.width() as f32 / SIZE.0;
+        let row = |y: Pixels| (f32::from(y) * scale) as u32;
+        // the rows a badge is drawn in, from the panel's top
+        let rows = |origin| {
+            let with = shot(Some(origin));
+            let rows: Vec<u32> = (0..with.height()).filter(|y| (0..with.width()).any(|x| with.get_pixel(x, *y) != none.get_pixel(x, *y))).collect();
+            (rows[0], rows[rows.len() - 1])
+        };
+        let (own, other) = (rows(Origin::UserOverride), rows(Origin::Mod("tidy".into())));
+        assert!(own.0 > row(panel.bottom() - px(30.)) && own.1 < row(panel.bottom()), "{own:?}");
+        assert!(other.0 >= row(panel.top()) && other.1 < row(panel.top() + px(30.)), "{other:?}");
     }
 
     // ---- what it says ----

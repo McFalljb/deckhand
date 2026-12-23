@@ -19,7 +19,9 @@ use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, ThemeAppearance, Toast, Tone};
+use deckhand_editor::code_editor::is_markdown;
+use deckhand_editor::diff_view::DiffView;
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
@@ -38,7 +40,7 @@ use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
-use crate::surfaces::{self, CoreLink, EditorAct, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
@@ -54,7 +56,11 @@ const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
 /// The window's first size, and its least: a prompt that does not fit cannot be approved.
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
+/// What is selected is looked for in the project when it is no longer than this.
+const SEARCH_WORDS_MAX: usize = 200;
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
+/// So many recovered files open at once; the next time, the next ones.
+const RECOVERED_MAX: usize = 10;
 const QUIT_NOTICE_FILE: &str = "background-core-noticed";
 
 /// What the bridge holds for the UI at most: past either bound the link's reader waits, then the
@@ -265,14 +271,29 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
-    /// something of the editor of the file on screen, wherever the keyboard is; true: which comes up for it
-    Editor(bool, EditorAct),
+    /// back to where the user was in the files (true), or forward
+    Go(bool),
+    /// ⌘P opens on the symbols of the file on screen
+    Symbols,
+    /// something of the editor of the file on screen, wherever the keyboard is
+    Editor(CodeCommand),
+    SaveAll,
+    /// the files whose unsaved text the core kept
+    Recovered,
+    /// the file on screen, in the Finder
+    Reveal(String),
     /// ...of the page on screen
     Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
+    /// ...of the diff on screen
+    Diff(fn(&mut DiffView, &mut Window, &mut Context<DiffView>)),
     /// the terminal's find bar
     TermFind,
     /// the tab the user closed last comes back
     Reopen,
+    /// the project's search, by the core's command, for what is selected in the editor
+    Search(Value),
+    /// the search's next match (1), or the one before (-1): the IDE panel has them
+    Hit(i64),
     /// the terminal scrolls by prompts
     Prompts(isize),
     /// the terminal's next match, or the one before
@@ -282,6 +303,8 @@ enum Does {
     /// the tools of the project on screen, a page of Settings
     ProjectTools,
     InspectUi,
+    /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
+    Explorer(&'static str),
     /// the file of the user's that this action is for opens, once the disk said where it is
     UserFile(String),
 }
@@ -295,6 +318,8 @@ pub struct DeckhandApp {
     next_cmd_id: u64,
     /// the window's own commands whose result has not come
     asked: HashMap<String, After>,
+    /// how often the user went through the search's results
+    search_steps: u64,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
@@ -335,6 +360,8 @@ pub struct DeckhandApp {
     files: ProjectFiles,
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
+    /// How often the Explorer was asked for something, so that the same again is another.
+    explorer_asks: u64,
     data_dir: Option<PathBuf>,
     user_files: UserFiles,
     /// the user said yes to closing
@@ -464,6 +491,7 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 next_cmd_id: 1,
                 asked: HashMap::new(),
+                search_steps: 0,
                 sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
                 running: HashMap::new(),
@@ -488,7 +516,8 @@ impl DeckhandApp {
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
-                user_files: UserFiles::new(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()),
+                explorer_asks: 0,
+                user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
                 quit_requested: false,
@@ -528,6 +557,10 @@ impl DeckhandApp {
         self.transport.is_some()
     }
 
+    pub fn machine(&mut self) -> &mut Machine {
+        &mut self.machine
+    }
+
     pub fn shell(&self) -> &Entity<Shell> {
         &self.shell
     }
@@ -542,6 +575,7 @@ impl DeckhandApp {
         .detach();
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
+            SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list, which the focus on its tab brings up
             SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
@@ -630,11 +664,18 @@ impl DeckhandApp {
             && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
         {
             let before = surfaces.read(cx).focus_handle(std::mem::replace(&mut self.focused, tab), cx);
-            // a change is chosen in a list, whose arrow keys go on to the next one
-            let in_a_list = surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
+            // a change or a file is chosen in a list, whose arrow keys go on to the next one
+            let in_a_list = deckhand_kit::list_has_focus(window) || surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
             if !in_a_list {
                 window.focus(&focus, cx);
             }
+        }
+    }
+
+    /// The tab on screen gets the keyboard, whatever had it.
+    fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.surfaces.as_ref().and_then(|surfaces| surfaces.read(cx).focus_handle(self.focused, cx)) {
+            window.focus(&focus, cx);
         }
     }
 
@@ -701,19 +742,13 @@ impl DeckhandApp {
     }
 
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
-        let own = match command {
-            MenuCommand::Run(action) => return self.run_action(action, None, cx),
+        match command {
+            MenuCommand::Run(action) => self.run_action(action, None, cx),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
-                return;
             }
-            MenuCommand::About => return self.toast(Tone::Info, os::about(os::app_version()), cx),
-            MenuCommand::FindReplace => "find_replace",
-            MenuCommand::FindNext => "find_next",
-            MenuCommand::FindPrevious => "find_prev",
-        };
-        if let Some(does) = self.does(own, &self.now(cx), cx) {
-            self.act(does, None, cx);
+            MenuCommand::About => self.toast(Tone::Info, os::about(os::app_version()), cx),
+            MenuCommand::LeaveList => self.in_window(cx, Self::focus_tab),
         }
     }
 
@@ -734,43 +769,59 @@ impl DeckhandApp {
         let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
         let kind = shown.as_ref().map(|(_, _, kind)| *kind);
         let editor = matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown));
-        let in_editor = |act: EditorAct| editor.then_some(Does::Editor(true, act));
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
+            // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
+            "show_files" => return Some(Does::Explorer("focus")),
+            "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
+            "files_collapse_all" | "files_refresh" => return now.project_root().is_some().then_some(Does::Explorer(if id == "files_refresh" { "refresh" } else { "collapse" })),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
-            // (nothing comes up: the preview stays, and the keyboard where it is)
-            "save_file" => {
-                return editor.then_some(Does::Editor(false, |e, window, cx| {
-                    e.save(window, cx);
-                }));
+            "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.next_hunk(cx))),
+            "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.previous_hunk(cx))),
+            // (what is staged is unstaged by the first, as in the editor)
+            "stage_change" | "revert_change" if kind == Some(SurfaceKind::Diff) => {
+                let (surfaces, tab, _) = shown?;
+                let (n, does) = if id == "stage_change" { (0, Does::Diff(|d, window, cx| d.act(0, window, cx))) } else { (1, Does::Diff(|d, window, cx| d.act(1, window, cx))) };
+                return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
             }
-            "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
-            "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
-            "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
-            "find_replace" => return in_editor(|e, _, cx| e.replace(cx)),
+            "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
+            "search_next" => return Some(Does::Hit(1)),
+            "search_prev" => return Some(Does::Hit(-1)),
+            "goto_symbol" => return editor.then_some(Does::Symbols),
+            "go_back" | "go_forward" => return self.surfaces.as_ref()?.read(cx).can_go(id == "go_back").then(|| Does::Go(id == "go_back")),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
             }
             "find_next" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(false, window, cx))),
             "find_prev" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(true, window, cx))),
-            "find_next" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(false, cx))),
-            "find_prev" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(true, cx))),
             "term_find" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::TermFind),
             "browser_find" => return (kind == Some(SurfaceKind::Browser)).then_some(Does::Browser(|b, window, cx| b.open_find(window, cx))),
             "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
-            "find_in_file" => {
-                return match kind? {
-                    SurfaceKind::Terminal => self.does("term_find", now, cx),
-                    SurfaceKind::Browser => self.does("browser_find", now, cx),
-                    _ => in_editor(|e, _, cx| e.find(cx)),
-                };
+            "find_in_file" if kind == Some(SurfaceKind::Terminal) => return self.does("term_find", now, cx),
+            "find_in_file" if kind == Some(SurfaceKind::Browser) => return self.does("browser_find", now, cx),
+            "save_all" => return self.surfaces.as_ref()?.read(cx).unsaved(cx).then_some(Does::SaveAll),
+            "recovered_files" => return (!self.surfaces.as_ref()?.read(cx).recoverable(cx).is_empty()).then_some(Does::Recovered),
+            "reveal_file" => {
+                let (surfaces, tab, _) = shown?;
+                return surfaces.file_path(tab).map(|path| Does::Reveal(path.into()));
+            }
+            // (a Markdown tab turns its own over: `host::command_of`)
+            "markdown_preview" if kind == Some(SurfaceKind::Editor) => {
+                let (surfaces, tab, _) = shown?;
+                let path = surfaces.file_path(tab).filter(|path| is_markdown(path) && self.transport.is_some())?;
+                return Some(Does::Command(json!({ "type": "markdown_open", "path": path })));
             }
             _ => {}
+        }
+        if let Some(command) = CodeCommand::of(id) {
+            // (a diff has a find of its own)
+            let finds = matches!(command, CodeCommand::Find | CodeCommand::FindNext | CodeCommand::FindPrevious) && kind == Some(SurfaceKind::Diff);
+            return (editor || finds).then_some(Does::Editor(command));
         }
         // these keys are the page's while a browser tab has the focus
         let id = match (id, kind) {
@@ -797,10 +848,48 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
-            Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
+            Does::Search(command) => {
+                let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
+                let words = Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX);
+                self.set_ui("ide_search_text", words.into(), cx);
+                self.act(Does::Command(command), script, cx);
+            }
+            // (counted, so that each press is another one)
+            Does::Hit(by) => {
+                self.search_steps += 1;
+                self.set_ui("ide_search_step", format!("{} {by}", self.search_steps).into(), cx);
+            }
+            Does::Symbols => {
+                let partial = serde_json::Map::from_iter([("quick_open".into(), true.into()), ("quick_open_text".into(), "@".into())]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+            }
+            Does::Go(back) => {
+                let Some(surfaces) = &self.surfaces else { return };
+                match surfaces.update(cx, |s, cx| s.go(back, cx)) {
+                    Some(command) => self.act(Does::Command(command), script, cx),
+                    None => self.in_tab(cx, |surfaces, tab, window, cx| {
+                        if let Some(focus) = surfaces.focus_handle(tab, cx) {
+                            window.focus(&focus, cx);
+                        }
+                    }),
+                }
+            }
+            Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
+            Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
+            Does::Recovered => self.open_recovered(cx),
+            Does::Reveal(path) => {
+                if !self.machine.reveal(&path, cx) {
+                    self.toast(Tone::Danger, format!("There is no {path}"), cx);
+                }
+            }
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
                     browser.update(cx, |b, cx| act(b, window, cx));
+                }
+            }),
+            Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
+                if let Some(diff) = surfaces.diff(tab).cloned() {
+                    diff.update(cx, |d, cx| act(d, window, cx));
                 }
             }),
             Does::TermFind => self.in_tab(cx, Surfaces::find_in_terminal),
@@ -828,6 +917,12 @@ impl DeckhandApp {
                 let partial = serde_json::Map::from_iter([("settings_open".into(), true.into()), ("settings_page".into(), "project_tools".into())]);
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
+            Does::Explorer(what) => {
+                self.explorer_asks += 1;
+                let ask = json!({ "what": what, "n": self.explorer_asks });
+                let partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_tab".into(), "tree".into()), ("explorer_ask".into(), ask)]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+            }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
                 let atlas = self.surfaces.as_ref().map(|s| s.read(cx).atlas_folder().clone()).unwrap_or_default();
@@ -853,6 +948,20 @@ impl DeckhandApp {
     }
 
     /// Runs `act` for the tab on screen, once whatever runs now is done.
+    /// Opens each file whose unsaved text the core kept: its editor says what can be done with that.
+    fn open_recovered(&mut self, cx: &mut Context<Self>) {
+        let Some(surfaces) = &self.surfaces else { return };
+        let (gone, here): (Vec<_>, Vec<_>) = surfaces.read(cx).recoverable(cx).into_iter().partition(|(_, missing)| *missing);
+        for (n, (path, _)) in here.iter().take(RECOVERED_MAX).enumerate() {
+            self.command(&json!({ "type": "open_file", "path": path, "background": n > 0 }), After::Nothing, cx);
+        }
+        // (the core puts text back only where there is a file)
+        if let Some((path, _)) = gone.first() {
+            let more = if gone.len() > 1 { format!(" and {} more", gone.len() - 1) } else { String::new() };
+            self.toast(Tone::Warning, format!("{path}{more} is gone from disk. Put a file back there to get its text."), cx);
+        }
+    }
+
     fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
         self.in_window(cx, move |this, window, cx| {
             if let Some(surfaces) = this.surfaces.clone() {
@@ -870,7 +979,7 @@ impl DeckhandApp {
             self.look_up_files(cx);
         }
         let (status, settings) = (now.view("status"), now.view("settings"));
-        let ids = ACTIONS.iter().map(|action| action.id).chain(["find_next", "find_prev", "find_replace"]);
+        let ids = ACTIONS.iter().map(|action| action.id);
         let checked = |id: &&str| match *id {
             "toggle_left" => status["left_open"] == true,
             "toggle_right" => status["right_open"] == true,
@@ -1569,7 +1678,7 @@ fn window_facts(window: &Window, cx: &App) -> WindowFacts {
 }
 
 /// The user's data folder. None: there is none to be found (no home).
-fn user_data_dir() -> Option<PathBuf> {
+pub(crate) fn user_data_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
         deckhand_core_client::paths::data_dir(&Env::process(TEST_HOOKS))
@@ -3123,9 +3232,12 @@ mod link_tests {
     fn the_editors_menu_items_work_wherever_the_keyboard_is() {
         for kind in ["editor_tab", "markdown_tab"] {
             let mut desk = Desk::new(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]));
-            let all = ["save_file", "find_in_file", "find_replace", "find_next", "find_prev", "goto_line", "select_next_occurrence", "select_all_occurrences"];
-            assert_eq!(desk.enabled(&all), [true; 8], "{kind}");
-            assert_eq!(desk.enabled(&["goto_symbol"]), [false], "{kind}: the core sends a window no outline (`doc_syntax_outline`)");
+            let all: Vec<&str> = deckhand_kit::code::COMMANDS.iter().map(|row| row.id).filter(|id| deckhand_kit::action(id).is_some()).collect();
+            assert_eq!(desk.enabled(&all), vec![true; all.len()], "{kind}");
+            // find looks in what is on screen: a preview stays one
+            assert!(!desk.run("find_in_file").iter().any(|c| c["type"] == "markdown_view"), "{kind}");
+            desk.press("shift-cmd-o");
+            assert_eq!(desk.ui("quick_open"), true, "{kind}"); // (the panel has taken the `@` that is typed in it)
             // an edit in the source, wherever the user looks at the file
             desk.blur();
             desk.run("select_all_occurrences");
@@ -3148,6 +3260,62 @@ mod link_tests {
                 assert!(desk.cx.update_window(window, |_, window, cx| window.focused(cx).is_some()).unwrap(), "{kind}: {id} has the keyboard");
             }
         }
+    }
+
+    #[test]
+    fn the_changes_of_a_file_are_gone_to_from_the_menus() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]));
+        assert_eq!(desk.enabled(&["next_change", "prev_change", "revert_change", "stage_change", "diff_head"]), [true; 5]);
+        let view = desk.cx.update_window(desk.handle, |_, window, cx| desk.surfaces.update(cx, |s, cx| s.mount_editor(FILE, 7, window, cx))).unwrap();
+        let text = desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string());
+        let (first, rest) = text.split_once('\n').expect("two lines");
+        let head = format!("{first} was\n{rest}");
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(deckhand_editor::git_marks::GitBase { head: head.clone(), index: Some(head.clone()) }), cx)));
+        desk.settle();
+        desk.blur();
+        desk.run("next_change");
+        assert!(desk.focused(7) && desk.cx.read_entity(&view, |v, _| v.peeked().is_some()));
+        desk.run("revert_change");
+        assert_eq!(desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string()), head);
+        desk.tabs(json!([[8, "shell_tab", {}]]));
+        assert_eq!(desk.enabled(&["next_change", "revert_change"]), [false; 2]);
+    }
+
+    #[test]
+    fn the_projects_search_looks_for_what_is_selected() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
+        let search = json!({"type": "set_focus", "widget": "project_search"});
+        assert_eq!((desk.press("shift-cmd-f"), desk.ui("ide_search_text")), (vec![search.clone()], Value::Null));
+        // (a match of its find is selected)
+        desk.run("select_all_occurrences");
+        let selected = desk.cx.read_entity(&desk.surfaces, |s, cx| s.selected_text(7, cx));
+        assert!(!selected.is_empty());
+        assert_eq!((desk.run("search_project"), desk.ui("ide_search_text")), (vec![search], json!(selected)));
+        // its results, from wherever the keyboard is
+        for (keys, step) in [("f4", "1 1"), ("f4", "2 1"), ("shift-f4", "3 -1")] {
+            desk.press(keys);
+            assert_eq!(desk.ui("ide_search_step"), step);
+        }
+    }
+
+    #[test]
+    fn a_function_key_is_the_terminals_own() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        assert!(desk.focused(7));
+        desk.press("f4");
+        assert_eq!(desk.ui("ide_search_step"), Value::Null);
+        desk.blur();
+        desk.press("f4");
+        assert_eq!(desk.ui("ide_search_step"), "1 1");
+        // ⌃- too: a program undoes with it
+        let bound = |desk: &mut Desk, keys: &'static str| {
+            let keys = gpui_kit::Keystroke::parse(keys).unwrap();
+            desk.cx
+                .update_window(desk.handle, |_, window, _| window.bindings_for_action(&menubar::RunAction::new("go_back").unwrap()).iter().any(|b| b.keystrokes().iter().any(|k| k.inner() == &keys)))
+                .unwrap()
+        };
+        assert!(bound(&mut desk, "ctrl--"));
+        assert_eq!(desk.enabled(&["go_back", "go_forward", "goto_symbol"]), [false; 3]);
     }
 
     #[test]
@@ -3233,6 +3401,16 @@ mod link_tests {
         // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
         assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
         assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
+        // the project's files take the keyboard each time, whether the drawer is open or not
+        for n in 1..=2 {
+            assert_eq!(desk.press("shift-cmd-e"), [] as [Value; 0]);
+            assert_eq!((desk.ui("ide_open"), desk.ui("explorer_ask")), (json!(true), json!({"what": "focus", "n": n})));
+        }
+        // the file on screen is shown in the Explorer
+        assert_eq!(desk.enabled(&["files_reveal_active"]), [false], "a terminal is no file");
+        desk.tabs(json!([[7, "editor_tab", {"path": FILE}]]));
+        desk.run("files_reveal_active");
+        assert_eq!((desk.ui("ide_open"), desk.ui("ide_tab"), desk.ui("explorer_ask")["what"].clone()), (json!(true), json!("tree"), json!("reveal")));
     }
 
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:
@@ -4476,6 +4654,13 @@ mod link_tests {
         assert_eq!(shortcut(&cx).as_deref(), Some("cmd-k"));
         assert!(bound(&mut cx, "cmd-k") && !bound(&mut cx, "cmd-y"), "the menus' keys follow");
         cx.read_entity(&view, |v, cx| assert!(!v.gallery_open(cx)));
+    }
+
+    // One that got it wrote over the accounts of the Deckhand that was running.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_is_never_given_this_users_data_folder() {
+        assert!(std::panic::catch_unwind(user_data_dir).is_err());
     }
 
     #[test]

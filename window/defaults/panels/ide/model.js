@@ -1,5 +1,7 @@
 // What the IDE drawer works out from the core's views before it draws: no elements and no commands.
 
+import { treeOf } from "../work/model.js";
+
 /**
  * `ui.ide_tab` of each tab. The Explorer has another name too, "explorer": with that one the overlays turn
  * the core's Files tab on, which shows the project's files in the place of the session on screen.
@@ -8,7 +10,7 @@ export const TABS = ["tree", "changes", "search"];
 
 export const baseName = (path) => path.replace(/[/\\]+$/, "").split(/[/\\]/).pop();
 
-export const folderOf = (path) => path.slice(0, path.lastIndexOf("/"));
+export const folderOf = (path) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 
 /** Why a path that was typed cannot be one inside its folder; `""` when it can. The core checks the rest. */
 export function pathProblem(path) {
@@ -20,6 +22,12 @@ const NOWHERE = Object.freeze({ root: "", name: "", branch: "" });
 
 /** The session on screen, Atlas's too; 0: none. @param {any} state */
 export const sessionOn = ({ desk, sessions }) => (desk?.home_open ? sessions?.home : desk?.current_session) ?? 0;
+
+/** The tab of the file on screen; `undefined`: there is none. @param {any} state */
+export function fileTab(state) {
+  const active = treeOf(state)?.active || state.desk.active_tab;
+  return (state.tabs?.items ?? []).find((tab) => tab.id === active && (tab.kind === "editor" || tab.kind === "markdown"));
+}
 
 /** Whether a session of this Mac's is on screen: the core puts a tab in no other. @param {any} state */
 export const sessionHere = (state) => sessionOn(state) !== 0 && !(state.sessions?.open ?? []).find((one) => one.id === sessionOn(state))?.machine;
@@ -72,7 +80,7 @@ export const checkoutState = ({ missing, prunable, ahead, behind, dirty, merged,
   [main && "main checkout", missing && "missing", prunable && "prunable", ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`, dirty > 0 && `${dirty} changed`, merged && "merged", locked && "locked"].filter(Boolean).join(" · ");
 
 /** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
-const withinDir = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
+export const withinDir = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
 
 /**
  * The top folder of the git checkout a project's folder is in: the paths of its changes start there. Of
@@ -100,6 +108,13 @@ export function fileIcon({ name, dir, expanded }) {
 const STATUS = { M: ["warning", "M"], A: ["success", "A"], D: ["danger", "D"], R: ["info", "R"], U: ["danger", "U"], untracked: ["neutral", "?"] };
 export const statusBadge = (status) => STATUS[status] ?? STATUS.M;
 
+/** The same on a file's name in the tree, where a new file stands out; nothing for one that is as it was. @returns {["success" | "warning" | "danger" | "info" | "", string]} */
+export function statusMark(status) {
+  if (!status || status === "folder") return [status ? "warning" : "", ""];
+  const [tone, letter] = statusBadge(status);
+  return [tone === "neutral" ? "success" : tone, letter];
+}
+
 /** One changed file, of the view (`files.changes.files`) or of `changes_list`, which name some fields differently. */
 const change = (file) => {
   const untracked = file.status === "untracked";
@@ -117,12 +132,19 @@ const change = (file) => {
 
 export const uncommitted = (files) => (files ?? []).filter((file) => file.scope === "uncommitted").map(change);
 
+/** The files the branch's own commits changed, against the default branch. */
+export const committed = (files) => (files ?? []).filter((file) => file.scope === "committed").map(change);
+
 /** The groups of the Changes tab, in order. A partly staged file is in two. */
 export const changeGroups = (files) => [
   { id: "staged", title: "Staged", files: files.filter((file) => file.staged) },
   { id: "unstaged", title: "Unstaged", files: files.filter((file) => file.unstaged && !file.untracked) },
   { id: "untracked", title: "Untracked", files: files.filter((file) => file.untracked && !file.staged) },
+  { id: "committed", title: "Committed", files: files.filter((file) => file.scope === "committed") },
 ];
+
+/** Whether a file is staged with all the others of its group: a conflict is settled first, and what may be a secret is staged on purpose. */
+export const stagedWithAll = (file) => file.status !== "U" && !file.credential;
 
 /** Those groups as one list, top to bottom: each file with its group, which half of it that is, and its place. */
 export const changeRows = (files) =>
@@ -131,7 +153,10 @@ export const changeRows = (files) =>
     .map((row, index) => ({ ...row, index }));
 
 /** The row of a change; the file's other half once that one is staged, or no longer is. */
-export const findChange = (rows, change) => change && (rows.find((row) => row.file.path === change.path && row.staged === change.staged) ?? rows.find((row) => row.file.path === change.path));
+export function findChange(rows, change) {
+  const halves = rows.filter((row) => row.file.path === change?.path && row.file.scope === change.scope);
+  return halves.find((row) => row.staged === change.staged) ?? halves[0];
+}
 
 /**
  * The changed file to open in a folder: `path`, or another when that one cannot be. `""`: none can, as
@@ -154,77 +179,4 @@ export function statusByPath(files) {
     found.set(parts.join("/"), file.status);
   }
   return found;
-}
-
-// ---- search ----
-//
-// The core's `search_project` finds a literal text, as it is written, in at most 200 lines. A glob and a
-// regular expression narrow what it found.
-
-/** `src/**`, `*.rs, *.toml`: whether a path matches one of them. A glob without a slash is for the name alone. */
-export function globMatcher(globs) {
-  const tests = globs.split(",").map((glob) => glob.trim()).filter(Boolean).map((glob) => {
-    const source = glob.replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (part) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[part] ?? `\\${part}`);
-    const test = new RegExp(`^${source}$`);
-    return (path) => test.test(glob.includes("/") ? path : baseName(path));
-  });
-  return (path) => tests.length === 0 || tests.some((test) => test(path));
-}
-
-/** The longest text every match of a regular expression has to hold; `""` when there is none to be sure of. */
-export function literalOf(pattern) {
-  let best = "";
-  let run = "";
-  let depth = 0;
-  const end = () => {
-    if (run.length > best.length) best = run;
-    run = "";
-  };
-  // (an escape is one token with all that belongs to it: the `41` of `\x41` is no text)
-  for (const [token] of pattern.matchAll(/\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{[^}]*\}|[pP]\{[^}]*\}|k<[^>]*>|c[a-zA-Z]|\d+|.)|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[^]/g)) {
-    if (token === "|" && depth === 0) return "";
-    if (token === "(" || token === ")") {
-      end();
-      depth += token === "(" ? 1 : -1;
-    } else if (/^[*?{]./.test(token) || token === "*" || token === "?") {
-      run = run.slice(0, -1); // the one before it may not be there
-      end();
-    } else if (/^\\\W$/.test(token) || (token.length === 1 && !/[.^$+]/.test(token))) {
-      if (depth === 0) run += token.slice(-1);
-    } else end();
-  }
-  end();
-  return best;
-}
-
-/** What to ask the core for, how to narrow what it finds, and what is wrong with the words. */
-export function searchPlan(text, { regex, glob }) {
-  const inPath = globMatcher(glob);
-  if (!regex) return { ask: text, error: "", keeps: (hit, rel) => inPath(rel) };
-  try {
-    const test = new RegExp(text);
-    const ask = literalOf(text);
-    return { ask, error: text && !ask ? "Add some plain text that every match holds." : "", keeps: (hit, rel) => test.test(hit.text) && inPath(rel) };
-  } catch {
-    return { ask: "", error: "That is not a regular expression.", keeps: () => false };
-  }
-}
-
-/** The core's hits by file, in the order it found them, with paths from the checkout. */
-export function hitsByFile(hits, root, keeps) {
-  const files = new Map();
-  for (const hit of hits) {
-    const rel = hit.path.startsWith(`${root}/`) ? hit.path.slice(root.length + 1) : hit.path;
-    if (!keeps(hit, rel)) continue;
-    if (!files.has(hit.path)) files.set(hit.path, { path: hit.path, rel, hits: [] });
-    files.get(hit.path).hits.push(hit);
-  }
-  return [...files.values()];
-}
-
-/** A line as a narrow list shows it: from a little before the match, which is otherwise out of sight. */
-export function excerpt(line, text) {
-  const trimmed = line.trim();
-  const at = text ? trimmed.indexOf(text) : -1;
-  return at > 24 ? `…${trimmed.slice(at - 16)}` : trimmed;
 }

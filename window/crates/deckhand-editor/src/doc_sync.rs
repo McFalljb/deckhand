@@ -140,6 +140,9 @@ struct Ack {
 #[serde(default)]
 pub struct DocRow {
     pub id: u64,
+    pub path: String,
+    /// The editor tabs that show it.
+    pub tabs: Vec<u64>,
     pub rev: u64,
     pub saved_rev: u64,
     pub dirty: bool,
@@ -302,7 +305,7 @@ pub struct DocSync {
     eol: String,
     conf: Rope,
     queue: VecDeque<Item>,
-    text: Rope,
+    text: Numbered,
     outboxes: BTreeMap<ViewId, Vec<Batch>>,
     sent: Option<(u64, Sent)>,
     /// The front edit's reply was lost: the next snapshot says whether the core took it.
@@ -345,6 +348,34 @@ fn next_op() -> u64 {
     NEXT_OP.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A text and its number, which goes with every change of it.
+struct Numbered {
+    text: Rope,
+    id: u64,
+}
+
+impl Numbered {
+    fn new(text: Rope) -> Self {
+        static TEXTS: AtomicU64 = AtomicU64::new(1);
+        Self { text, id: TEXTS.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    fn apply(&mut self, ops: &[Op]) {
+        if !ops.is_empty() {
+            ops::apply(&mut self.text, ops);
+            *self = Self::new(std::mem::take(&mut self.text));
+        }
+    }
+}
+
+impl std::ops::Deref for Numbered {
+    type Target = Rope;
+
+    fn deref(&self) -> &Rope {
+        &self.text
+    }
+}
+
 impl DocSync {
     /// The document of the file at `path`, shown in editor tab `tab` (0: not a tab's).
     pub fn new(path: impl Into<String>, tab: u64) -> Self {
@@ -367,7 +398,7 @@ impl DocSync {
             eol: "\n".into(),
             conf: Rope::new(),
             queue: VecDeque::new(),
-            text: Rope::new(),
+            text: Numbered::new(Rope::new()),
             outboxes: BTreeMap::new(),
             sent: None,
             unsure: false,
@@ -406,6 +437,11 @@ impl DocSync {
     /// The text the user sees: the core's with everything not sent yet.
     pub fn text(&self) -> &Rope {
         &self.text
+    }
+    /// Which text that is, by a number no other has in this window: what was made of a text is known to be
+    /// of it without reading both.
+    pub fn text_id(&self) -> u64 {
+        self.text.id
     }
     pub fn is_open(&self) -> bool {
         self.doc_id != 0
@@ -490,6 +526,11 @@ impl DocSync {
         self.outboxes.remove(&view);
     }
 
+    /// Whether [`Self::take_remote`] has something for `view`.
+    pub fn has_remote(&self, view: ViewId) -> bool {
+        self.outboxes.get(&view).is_some_and(|batches| !batches.is_empty())
+    }
+
     /// The batches `view` has not taken yet, in order. A view that cannot take them now (an input
     /// method is composing) leaves them: its own edits are moved over them meanwhile.
     pub fn take_remote(&mut self, view: ViewId) -> Vec<Batch> {
@@ -519,7 +560,7 @@ impl DocSync {
         if mine.is_empty() {
             return true;
         }
-        ops::apply(&mut self.text, &mine);
+        self.text.apply(&mine);
         self.deliver(&mine, Some(view), false);
         if self.held {
             return true;
@@ -570,6 +611,11 @@ impl DocSync {
             .collect();
         self.burst = Some(Burst { kind, carets, at: now });
         group
+    }
+
+    /// The next edit starts an undo step, wherever it is.
+    pub fn end_burst(&mut self) {
+        self.burst = None;
     }
 
     // ---- what the user asks ----
@@ -642,7 +688,7 @@ impl DocSync {
     /// cannot be computed exactly within the deadline, stay held rather than silently dropping
     /// post-Reload edits.
     fn give_up(&mut self, over: &Rope) {
-        let text = if &self.text == over {
+        let text = if *self.text == *over {
             self.conf.clone()
         } else {
             let (back, back_ok) = ops::changes_checked(over, &self.conf);
@@ -657,7 +703,7 @@ impl DocSync {
             text
         };
         self.deliver(&ops::changes(&self.text, &text), None, false);
-        self.text = text;
+        self.text = Numbered::new(text);
         self.release_hold();
     }
     /// The conflict goes and the text stays, unsaved: the next save writes over the file.
@@ -995,7 +1041,7 @@ impl DocSync {
         }
         self.drop_empty_edits();
         self.burst = None;
-        ops::apply(&mut self.text, &theirs);
+        self.text.apply(&theirs);
         self.deliver(&theirs, None, own);
         self.assert_len();
     }
@@ -1019,7 +1065,7 @@ impl DocSync {
         let mine = if other.held { ops::changes(&other.conf, &other.text) } else { other.queued_ops().fold(Vec::new(), |all, o| ops::compose(&all, o)) };
         let mine = ops::transform(&mine, &ours, true);
         if !mine.is_empty() {
-            ops::apply(&mut self.text, &mine);
+            self.text.apply(&mine);
             self.deliver(&mine, None, false);
             self.last_group = self.last_group.max(other.last_group) + 1;
             self.burst = None;
@@ -1100,7 +1146,7 @@ impl DocSync {
             // nobody has seen (the core has read it: it knows of no conflict)
             let as_known = new == self.conf || self.disk.as_ref() == Some(&new);
             self.conf = new;
-            if fresh && !as_known && self.conf != self.text {
+            if fresh && !as_known && self.conf != *self.text {
                 self.hold();
             } else {
                 self.burst = None;
@@ -1184,7 +1230,7 @@ impl DocSync {
             }
             ops::apply(&mut text, ops);
         }
-        if !self.held && text != self.text {
+        if !self.held && text != *self.text {
             return Err("the text is not the core's with the queued edits".into());
         }
         if self.front_out() && self.queue.is_empty() {

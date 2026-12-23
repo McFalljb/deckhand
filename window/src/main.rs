@@ -10,8 +10,10 @@ mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
 mod closed_tabs;
+mod git;
 mod host;
 mod inspect;
+mod look;
 mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
@@ -21,6 +23,7 @@ mod protected;
 mod script_host;
 mod surfaces;
 mod term_find;
+mod travel;
 
 use deckhand_core_client::args::{self, Invocation};
 

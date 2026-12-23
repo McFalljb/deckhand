@@ -1193,7 +1193,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   and click **Apply setup to project**.
   This pins the setup for future sessions even if you cancel the launch. Start never applies a
   template on its own. Escape closes the dialog.
-- **To act on a row**, right-click it (or ⌃-click), or click the **⋯** at its right end. On the
+- **To act on a row**, right-click it (or ⌃−click), or click the **⋯** at its right end. On the
   Mac and in a desktop browser the **⋯** (and a session's **ⓘ**) appear while you point at the row,
   while it is selected or has the keyboard focus (Tab reaches them), and while their menu is open;
   on a phone they are always shown. For the current session, use **…** in
@@ -2422,38 +2422,89 @@ Deckhand has a small code editor with syntax highlighting.
 - **To open a file**, click it in the Files tab (a single click opens a *preview* tab that the
   next click replaces; double-click, Enter or editing keeps it), or press ⌘P and type part of its
   name. A double-click on a preview tab keeps it too.
-- **To jump to a symbol** in the active editor tab, use its **Outline** (below): it lists
-  functions, methods, structs, types, classes, constants, top-level keys and Markdown headings from
-  the file's syntax tree, and selecting one jumps straight to its line. Or press ⌘P, type `@`
-  followed by part of the symbol's name, and choose a result.
-- **Document breadcrumbs and Outline**: a slim breadcrumbs strip sits below the editor toolbar (hidden in images and refused files) showing the
-  file path and enclosing Tree-sitter symbol chain (or nested Markdown headings) at the cursor line.
-  Click any breadcrumb segment or the **Outline** button to toggle an inline scrollable Document
-  Outline popover; click any symbol (or press Enter) to jump to its line, or press Esc / click
-  outside to close.
-- **Multi-cursor editing**: in any focused editable code editor (not Markdown preview, read-only
-  diffs, refused files, or images), press ⌘D (**Select next occurrence**) to select the word under
-  the cursor and add each next case-sensitive occurrence (wrapping around), ⇧⌘L (**Select all
-  occurrences**) to select every occurrence at once, ⌥-click to add a cursor (or remove one by
-  ⌥-clicking it again), and ⌥⌘↑ / ⌥⌘↓ (**Add cursor above** / **Add cursor below**) to add cursors
-  vertically while keeping the column. Typing, Enter, Tab / ⇧Tab, Backspace, Delete, word/line
-  edits, navigation, Copy/Cut (joining selections with newlines), and Paste (distributing one line
-  per cursor when line counts match) apply across all cursors as one atomic undo step (⌘Z / ⇧⌘Z).
-  The status bar shows the active cursor count; press Esc or click normally to collapse back to a
-  single cursor. Elsewhere, ⌘D still splits panes and ⌥⌘↑ / ⌥⌘↓ still
-  switch sessions.
-- **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
-  project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
+- **To go to a file, a line or a symbol**, press ⌘P (**Open file…**). With nothing typed it lists the
+  files you were in last, then your open sessions and projects. Type letters of a file's name or path
+  in order, and add `:120` or `:120:5` for a line and a column; `:120` alone is a line of the file on
+  screen. Type `@`, or press ⇧⌘O (**Go to symbol…**), for the functions, methods, types, constants,
+  top-level keys and Markdown headings of the file on screen. ↑ and ↓ move, Enter opens, and ⌘Enter
+  (or ⌘-click) opens a file in the pane beside.
+- **Where you are**: the row over the text has the folder, the file and the symbol the cursor is in.
+  Click the folder for the project's files, the file to go to another, or the symbol to go to another
+  of them. **Outline**, under the Explorer's files, lists the file's symbols; click one to go to it.
+- **To go back** to where you were in the files, across tabs, press ⌃− or the arrow in that row; ⌃⇧−
+  goes forward again. A closed file is opened again. In a terminal those keys go to the program.
+  Deckhand remembers the last 100 places and 50 files until you quit.
+- **The editor's keys** are the editor's while the caret is in its text, whatever the same key does
+  elsewhere: ⌘D there selects the next occurrence, and splits the pane everywhere else; ⌥⌘↑ / ⌥⌘↓
+  add a cursor, and elsewhere switch sessions; ⌘/ comments, and elsewhere opens the shortcuts.
+  The same keys work in the editors of Settings and of mods. All of them are in Settings ›
+  Notifications, Keys & Updates › Keyboard shortcuts, in the palette (⌘K, under Editor), and in the Edit
+  menu: under **Selection**, **Lines** and **Code view**.
+- **Several cursors**: ⌘D (**Select next occurrence**) selects the word at the caret, and then adds
+  each next occurrence (case counts; it goes round at the end); ⇧⌘L (**Select all occurrences**) selects
+  them all; ⌥-click adds a cursor or takes one away; ⌥⌘↑ / ⌥⌘↓ (**Add cursor above** / **below**) add
+  one in the same column. Typing, deleting, copy, cut and paste (a line for each cursor when their number
+  is the same) work at all of them as one undo step. Esc goes back to one.
+- **Lines and comments**: at every cursor and for every selected line, each one undo step:
+
+  | Keys | Does |
+  |---|---|
+  | ⌘/ | **Toggle comment**: the lines' comment marks go on, or off when all have one |
+  | ⌥⌘/ | **Toggle block comment**: round the selection, or the marks round it go |
+  | ⌥↑ / ⌥↓ | **Move line up** / **Move line down** |
+  | ⌥⇧↑ / ⌥⇧↓ | **Duplicate line up** / **Duplicate line down** |
+  | ⇧⌘K | **Delete line** |
+  | ⌃J | **Join lines**: the next line goes on in this one |
+  | ⌘] / ⌘[ | **Indent** / **Outdent** |
+
+- **Brackets and quotes** close themselves as each language wants (a quote does not in prose, nor `'`
+  in Rust). With something selected, typing `(`, `[`, `{`, a quote or a backtick puts the pair round it, and
+  the selection stays. The bracket at the caret and its other half are framed;
+  ⇧⌘\ (**Go to matching bracket**) goes from one to the other. Brackets in strings and comments do not count. Enter indents
+  after an open bracket, and after `:` in Python and YAML.
+- **Expand selection** ⌃⇧⌘→ selects the word, then what is round it in the language (the arguments, the
+  call, the statement, …); **Shrink selection** ⌃⇧⌘← goes back the same way.
+- **Fold** ⌥⌘[ and **Unfold** ⌥⌘] the block at the caret, or click the arrow beside the line's number;
+  **Fold all** and **Unfold all** do it for the whole file. **Show or hide whitespace** draws spaces and tabs.
+- **To search the text of the project's files**, use [**Search in project…**](#the-files-tab) (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
-  then a rename).
-- **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
-  redo ⇧⌘Z, toggle comment ⌘/, indent ⌘] and outdent ⌘[. The toolbar's **Wrap** (⌥Z) toggles
-  soft wrap: Markdown starts wrapped, code does not. The toolbar also shows the file's name, a dot while
-  it is unsaved, its language, and the line and column.
-  When the pane is narrow, **More…** lists the toolbar actions that do not fit.
-  Right-click for Cut, Copy, Paste and more.
-- **To diff a file with git HEAD**, click **Diff** in the toolbar (or right-click → Diff with
-  HEAD, or the palette's "Diff with HEAD"). It opens a read-only diff tab.
+  then a rename). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
+  meanwhile is left for you to choose.
+- **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
+  a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
+  the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),
+  **Restore** (puts it in the editor, unsaved; your next save asks if the file has changed since) and **Discard**. A file that is gone from
+  disk has to be put back first. What nobody restores is kept for 14 days. Of a text over 4 MB only the
+  first 4 MB are compared, here and with the disk, and the bar or the tab says so.
+- **Find** ⌘F, **Find and replace** ⌥⌘F, **Find next** ⌘G and **Find previous** ⇧⌘G (Enter and ⇧Enter in the
+  field too). The buttons beside the field match case, match whole words, take what you type as a
+  **regular expression**, and look **only in the selection**. `^` and `$` are the ends of a line; when
+  replacing, `$1` or `${name}` is a group of the pattern, `$$` a dollar, `\n` a new line and `\t` a tab.
+  Tab goes to **Replace with**; Enter there replaces one match, ⌘Enter all of them, as one undo step. At
+  most 10,000 matches are marked; **Replace all** replaces every one. A Markdown preview has ⌘F for the text of its
+  page, and a diff for the lines it shows.
+- **Go to line** ⌘L (or ⌃G). Undo ⌘Z, redo ⇧⌘Z.
+- **The toolbar** has icons for undo, redo, find, replace, **Wrap** (⌥Z; Markdown starts wrapped, code does
+  not), Diff with HEAD, and for a `.md` file its preview, then **Save** and **More** (…), which has the rest and
+  all that does not fit a narrow pane. Between them it shows how many cursors there are when there are several, the language,
+  the indentation, the line endings (LF or CRLF) and the caret's line and column. A file that cannot be changed
+  says **Read-only**; point at that to see why.
+- **Right-click** for Cut, Copy, Paste, Select all, comments, indentation, occurrences, Find, Go to line,
+  the file's preview and diff, and where it is: in the Explorer or in Finder.
+- **What changed since the last commit** is marked left of the line numbers, and in the scrollbar:
+  lines you added, changed or removed. The marks follow your typing, and every commit or checkout. A
+  strong mark is what is not staged, a pale one what is; lines that were staged and then changed again
+  have both. Click a mark, or press **⌥F5** (**F7**) for the next change and **⌥⇧F5** (**⇧F7**) for the
+  one before, and a popover shows the lines from before that change, with buttons to put them back
+  (⌘Z undoes that) and to stage or unstage that change alone. Putting back goes to what is staged of
+  these lines, or to the last commit when nothing is; a staged change is unstaged first. A change is
+  staged as you see it, also when the file is not saved yet, and whatever else is staged in the file
+  stays as it is. When something else staged these lines meanwhile, nothing is done and Deckhand says
+  so. **Esc** closes the popover. A new file has no marks.
+- **To compare a file with the last commit**, click its icon in the toolbar, or run **Diff with HEAD** from the
+  Edit menu, the right-click menu or the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
+  your typing. It says so when the file is new or was renamed, and says why when there is nothing to
+  compare: no Git repository, a binary file, a credentials file, or one that Git LFS keeps.
 - **When the file changes on disk**: a file without unsaved changes reloads by itself. With
   unsaved changes, a bar says "*file* changed on disk. You have unsaved changes." with
   **Compare** (a diff with the disk), **Keep mine** (your next save overwrites the file) and
@@ -2517,7 +2568,7 @@ guide).
 - **Toolbar**: In a Markdown tab, turn **Source** on for text or off for preview (⇧⌘V; it
   keeps your place). Below it are **Find** (⌘F; ⌘G next match), **Open in editor** (to edit the file) and **Reveal**.
   The source view is read-only and also has **Go to line** and **Wrap**.
-- **Links**: a click follows a link (⌃-click does not). A web link opens in your browser (when an
+- **Links**: a click follows a link (⌃−click does not). A web link opens in your browser (when an
   agent asks to open one, Deckhand asks you first); a link to another `.md` file opens it in a
   Markdown tab; a link to `#a-heading` scrolls there; other files open in the editor.
 - **Live reload**: when the file changes on disk (you save it in the editor, or pi edits it),
@@ -2538,17 +2589,12 @@ guide).
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
-- **Open in IDE** in the Bridge sidebar opens the same chooser as ⌘O, **File › Open in IDE…**,
-  **New… › Open in IDE…** (⌘N then ⌘5) or **Open in IDE…** in the palette. On a phone,
-  expand the Bridge drawer. Choose a project to return to its IDE, including saved tabs,
-  splits and expanded folders, or choose a standalone folder from **Folders**. As in **Projects**,
-  the name appears above the path. Filter by name or path, use ↑ and ↓ to move, Enter to open
-  and Esc to cancel.
-- **Choose folder…** (Mac): Browse a folder or file without adding a project. Press Enter
-  when the chooser first opens to go straight to the Mac picker.
-  Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
-  on the window outside a dedicated drop target. The Bridge still adds dropped folders as
-  projects, terminals paste paths, and Explorer folders offer Copy.
+- **Open in IDE…** (⌘O, **File › Open in IDE…** or the palette) lists your projects and the folders
+  you opened lately. Type part of a name, use ↑ and ↓ to move, Enter to open and Esc to cancel.
+  **Browse…**, always the last row, opens the Mac's own folder chooser: the folder opens in the IDE
+  without being added as a project. **Open in IDE** in the Bridge sidebar takes a path you type, too.
+- You can also drop a folder or file on the window outside a dedicated drop target. The Bridge still
+  adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
 - `open_workspace` keeps a file or folder in the current session if it belongs there,
   including in a worktree. Otherwise the closest registered project wins, then Atlas for
   its own files and notes. Opening an Atlas file or note shows Home without starting
@@ -2572,26 +2618,44 @@ project when no session is open. Use **Session** to go back.
   are disabled: open, promote or remove a recent folder at your Mac.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
-- **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
-  If **No file matches**, choose **Clear filters**. With nothing open the editor says **No file open**
-  and offers **Open file…**; with no files yet it prompts you to
-  **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
-  When creating or renaming a file, check **File or folder name** for errors before submitting.
-  Press Enter to open the best match across the whole checkout. While **Searching…** shows,
-  visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
-  The match count sits above the results. Each match shows the file and line; Enter opens the first.
+- **Explorer**: type part of a name or path in **Filter files** to find files in the whole
+  checkout. Enter opens the best match; ↓ goes to the list. With no project, **Open a project**
+  is offered.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar. The IDE
   lists only its own files: those open in Atlas, or in a session on another machine, stay in
   that session's own tab strip.
   Use ⌘P or the palette to reach files in other sessions.
-- **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
-  → to expand and ← to collapse. Deckhand remembers open folders per checkout. Click a file to preview it.
-  Double-click a file to keep it open. **Show ignored files** includes gitignored rows, dimmed.
-  Large trees have **Previous** and **Next**. The Explorer doesn't scan your home folder or `/` as a project.
+- **Search** (⇧⌘F, **Search in project…**) finds text in the project's files as you type; what is
+  selected in the editor is looked for at once. Small letters match capitals too, and a capital in
+  the words makes case count; **Match case** always does. **Whole words** and **Regular expression**
+  are beside it. **…** (**Which files**) has the files to look in and to leave out, as globs with
+  commas between them (`src/**`, `*.{rs,toml}`; a name without a slash is found in any folder), and
+  **Look in ignored files**, for those git ignores. Credential files, `.git` and binary files are
+  never searched, nor files over 20 MB.
+  Results are listed by file, and a click opens one at its line and column. ↑ and ↓ move through
+  them from the search field too, Enter opens the selected one or the first, ⌘Enter (or ⌘-click)
+  opens it in the pane beside. ← folds a file's results away and → shows them. **F4** and **⇧F4**
+  open the next and the previous result from anywhere, also with the panel closed; in a terminal
+  or an app tab those keys go to the program. A search stops at 10,000 matches and says so. With
+  the field empty the panel lists your recent searches, until you quit.
+- **Project files**: folders start collapsed and come before files. Click a folder to open or
+  close it. Click a file to look at it; the next one takes its place. Double-click it to keep it
+  open. Names have Git's colours and letters, and a dot marks a folder with changes in it.
+  **⋯** above the list has **Show ignored files** (dimmed rows) and **Follow the open file**, which
+  marks the file on screen as you go from one to another. The Mac keeps the folders of each checkout
+  open until you close the window. The Explorer doesn't scan your home folder or `/` as a project.
+- **Keys in the list.** ⇧⌘E opens the Explorer and puts the keyboard in its list; Escape gives it
+  back to your tab. ↑ ↓ Home End move, → opens a folder and ← closes it, and typing jumps to
+  a name. **Space** looks at a file, **Enter** opens it to stay and **⌘Enter** opens it to the side.
+  **⌘↓** opens too, and **⌘↑** goes to the folder a file is in.
+  **⌘N** makes a new file here (elsewhere it is **New…**), **F2** renames, **⌘D** duplicates and
+  **⌘⌫** moves to the Trash. **Settings › Notifications, Keys & Updates** lists them.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.
-  **Outline** shows the file's symbols beside it; **Go to symbol…** opens the palette.
+- **Outline**, under the Explorer's files, lists the symbols of the file on screen, and the one the
+  cursor is in is marked. Fold it by its title; it stays as you left it. **Go to symbol…** (⇧⌘O)
+  finds one by name.
 - **Opening goes by the file's project**: in the session on screen when it is that project's,
   else in the project's **Files** session, which comes on screen (listed as "Files" under Open):
   file tabs only, no agent, one per project, back after a relaunch (one pane); it closes with its
@@ -2599,48 +2663,31 @@ project when no session is open. Use **Session** to go back.
   file does not open (sign-ins, too large, binary, gone) shows as a toast.
 - **On a phone** the IDE lists the session's open files and **Changes**; editing at length is for a
   larger screen.
-- Choose **File** or **Folder** in the Explorer, enter a name and choose **Create**. This uses
-  the selected folder, a selected file's folder, or the project root if nothing is selected.
-  **Refresh** reloads the project files.
-- **Right-click** a file for **Open**, **Open to the side** (split right when another tab can
-  stay behind) or, for `.md` files, **Open Markdown preview**. Right-click a file or folder
-  for **New file here**, **New folder here**, **Paste** or **Open terminal here** (only in a
-  session that runs terminals, while browsing its own checkout). **Rename** takes a new
-  project-relative path; `..` is refused.
-  **Copy path** copies the full host path. **Copy relative path** omits the checkout
-  folder. In a browser both use that device's clipboard.
-- **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
-  gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
-  Select a row and press **F2** for its actions or **Space** to preview a file. Use ⌘-click to
-  toggle a row, ⇧-click for a range or **Select all** (⌘A) for the visible page. Right-click the
-  selection for actions including **Copy paths**.
-- With Project files focused, **Cut** (⌘X) or **Copy** (⌘C), then select a destination and
-  **Paste** (⌘V) to move or copy items. **Duplicate** (⌘D) copies them in place. ⌘V in the
-  tree never pastes text into a terminal. Use ⌘Z to undo the latest Explorer operation.
-  **Move to Trash** or **Trash** (⌘⌫) can skip confirmation when every item can be restored.
-  On the Mac, **Undo** or **Undo Trash** steps back through up to 20 operations in this window
-  and checkout: create, rename, move, copy, duplicate and Trash. It checks for changes before removing a
-  copy or new item. Switching checkouts clears the history. In a browser, **Undo Trash**
-  only puts trashed items back.
-- **Drag from Project files** on the Mac or in a browser. Drop one or more rows on the IDE
-  editor or Markdown preview to open up to 20 files in that pane. Folders are skipped. A file
-  already open as another pane’s only tab stays there.
-- **Insert paths without leaving the IDE.** Focus a running local shell or agent in **Session**,
-  then go to **IDE**. Drag a row, or any row in a selection, onto the **Session** project tab.
-  A shell gets shell-quoted paths; an agent gets the paths in its prompt. Neither presses
-  Return. You can also right-click and choose **Insert path in** the named tab or **Insert
-  relative path** for names relative to the checkout. Deckhand adds `./` before a leading
-  `-` or `#` and quotes names with spaces or shell punctuation. These choices are disabled
-  without a running local shell or agent in the focused pane.
-- Drop selected rows onto a folder, a file (its folder) or below the rows (the checkout root)
-  and choose **Move here** or **Copy here**. Browser confirmations show paths from the
-  project or workspace name. Hold ⌥ (Alt) to copy only. **Cancel** leaves
-  both folders unchanged. An unreadable folder shows **Retry**.
-- **From Finder** on the Mac, drop a file on the IDE editor to open it, or drop one or more
-  items on the project tree and choose **Copy here** once for the group. Drop folders on the
-  Bridge to add projects. Drop onto a visible local terminal to paste shell-quoted paths
-  without pressing Return. The Inspector ignores Finder drops. You can still drag the window
-  by the empty header areas of the Bridge and Inspector.
+- **New file** and **New folder** are above the list and in its menu. Write the name in its
+  row and press Enter; `sub/name.txt` makes the folder too. It goes in the folder you chose, the
+  folder of the file you chose, or the top of the checkout. Escape makes nothing.
+- **Right-click** a file, a folder or the space under them, or press a row's **⋯**, for **Open**,
+  **Open to the side**, **Compare with HEAD**, **New file**, **New folder**, **Open terminal here**,
+  **Cut**, **Copy**, **Paste**, **Duplicate**, **Copy path**, **Copy relative path**, **Reveal in
+  Finder**, **Add to the prompt**, **Rename** and **Move to Trash**. In a browser, copied paths use
+  that device's clipboard.
+- **Several at once.** ⌘-click adds or removes a row, ⇧-click or ⇧↑ ⇧↓ choose a range and ⌘A
+  chooses all. The menu, the keys and dragging then act on all of them, up to 500 at a time.
+- **Collapse all folders**, **Refresh files**, **Show or hide ignored files** (kept across restarts)
+  and **Reveal active file in Files** are in the palette.
+- **Cut** (⌘X) or **Copy** (⌘C), choose a folder and **Paste** (⌘V) to move or copy. On the Mac
+  this works with Finder both ways, though what you cut is copied there. If a name is taken,
+  Deckhand asks once for all of them: keep both, replace (the old one goes to the Trash) or skip.
+- **⌘Z** in the list undoes the last thing done to files there, and **⇧⌘Z** does it again: up to 20
+  for each checkout while the window is open, of create, rename, move, copy, duplicate and Trash. A file that
+  changed since is left alone, and Deckhand says so. In a browser, **Undo Trash** only puts trashed items back.
+- **Drag rows** onto a folder to move them there, or onto the space under the rows for the top of
+  the checkout. Hold ⌥ (Alt) to copy. In a browser, choose **Move here** or **Copy here**.
+- **Drop rows or Finder files on a pane.** An editor, preview or empty pane opens them, up to 20. A
+  terminal gets their shell-quoted paths, and an agent gets the paths in its prompt; neither presses
+  Return. **Add to the prompt** in the menu does the same for the session's agent. Panes of
+  a session on another machine take no files.
+- **From Finder** onto the list copies files in. The Inspector ignores Finder drops.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates
@@ -2677,18 +2724,33 @@ why switching is disabled; the browser doesn’t list the other checkouts.
 What a session changed in its git checkout, and what to do about it.
 
 In the Mac window, the IDE's **Changes** lists the changed files under **Staged**, **Unstaged** and
-**Untracked**. Click one, or go through them with **↑** / **↓**, and its diff is shown in the big area
-to the right, always in the same Changes tab; **Enter** shows the chosen one again. The keyboard stays
+**Untracked**. Click one, or go through them with **J** / **K**, **↓** / **↑** or the arrows over the list,
+and its diff is shown in the big area to the right, always in the same Changes tab; **Enter** shows the
+chosen one again, and **Space** stages it, or unstages it, and goes on to the next. The keyboard stays
 in the list. A partly staged file is listed twice, once for each half. A binary or credentials file
-says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row, and
-the commit message is under the list.
+says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row; **+** and
+**−** beside a group's title are for all of it, one file at a time, and the same button stops it.
+Conflicts and files that may hold credentials are left out of that and named: stage those one by one.
+**Committed**, folded at first, has the files that the branch's own commits changed since the default
+branch. The commit message is under the list.
 
 With no session of this Mac on screen, choosing a file goes to an open session of that folder. If the
 folder has none, the file also opens in an editor tab, beside the Changes tab, and both stay open. When
 only deleted, binary or credentials files changed, the big area asks you to open one of the folder's
 files in the Explorer or start a session there first.
 
-**Commit** becomes available when files are staged and the message isn't blank. The rest of this
+Under each change in the diff are **Stage** and **Discard**, or **Unstage** when the staged half is
+shown. **F7** / **⇧F7** go from change to change; Stage or unstage change and Revert change in the menus or the
+palette act on the one gone to. Several can be pressed one after the other: they are done in turn, and
+one that no longer is as it was shown is left alone, with a message. Discard asks once more (**Discard
+for good** / **Keep**), takes the lines out of the file and cannot be undone; it does not touch a file
+that is open with unsaved text. A new file is staged whole, in the list.
+
+**Open** over the diff, or **O** in it, opens the file at the change last gone to, or at the lines in
+view. **Wrap** breaks long lines.
+
+**Commit**, or **⌘↩** in the message or the list, becomes available when files are staged and the
+message isn't blank. The rest of this
 section is about the Changes tab in a browser.
 
 - **To open it**, click **Changes** on the IDE's checkout line ([The Files tab](#the-files-tab)),
@@ -4727,10 +4789,9 @@ are checked when opened, not when searching; a missing or disallowed file shows 
 Collapse all folders, Refresh files and Reveal in Finder use the visible Files checkout. If it
 changes while the palette is open, reopen Quick switch to choose the action again.
 
-**⌘P** searches files only. Type a name or relative path to look beyond the initial preview.
-Deckhand lists the project in the background, skips `.git`, `node_modules` and `build`, and shows
-the best 100 project matches as it searches. Open documents also appear. In an editor, use
-`@` for a symbol or `:` followed by a line number.
+**⌘P** goes to a file of the project by its name or path, and to its lines and symbols
+([Editor tabs](#editor-tabs)); open sessions and projects are listed after the files. It lists what git
+does not ignore, never credential files, and shows the best 50 matches: type more to narrow them.
 
 On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
@@ -5437,7 +5498,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | New Workspace… |  | adds a project (the palette: **Add project…**) |
 | New Dry Dock… |  | **Create Dry Dock**: one session with folders from several places ([Dry Docks](#dry-docks)) |
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine); with machines off, the button there that turns them on |
-| Open file… | ⌘P | the current project's files |
+| Open file… | ⌘P | a file of the project, `:line`, `@symbol`, a session or a project |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: closes the active dynamic tab (pinned tabs stay open) |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | asks first |
@@ -5462,7 +5523,10 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Project Search… | ⇧⌘F | find text in project files (the palette: **Search in project…**) |
-| Go to symbol… | ⇧⌘O | the active editor’s outline |
+| Next search result | F4 | open the next match of the project's search |
+| Previous search result | ⇧F4 | open the one before |
+| Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
+| Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
 | Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
@@ -5478,7 +5542,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Sessions |  | the Session work area |
 | Attention view | ⌥⌘. | group open sessions across machines by what needs you, or return to All ([The Attention view](#what-needs-you-everywhere)) |
 | Deck view | ⇧⌘\ | the centre as a grid of cards, one per open session on every machine, or back to the session ([The Deck view](#what-needs-you-everywhere)) |
-| Files, Settings | ⇧⌘E (Files) | Files: the work column's IDE mode, the Files tab (⇧⌘E again: back to Sessions); Settings: the Settings dialog (⌘, is Deckhand › Settings…) |
+| Files, Settings | ⇧⌘E (Files) | Files: the IDE's Explorer, with the keyboard in its list; Settings: the Settings dialog (⌘, is Deckhand › Settings…) |
 | Jobs |  | the project's Jobs mode |
 | Fleet |  | every agent and subagent running, across sessions and machines |
 | Show changes |  | the Changes tab of the session's checkout |
@@ -5553,7 +5617,11 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘F, ⌥⌘F | Find in file, find and replace |
 | ⌘G, ⇧⌘G | Next match, previous match |
 | ⌘L, ⌃G | Go to line… (⌘L in a browser tab: its address field) |
-| ⌘/ | Editor: toggle comment |
+| ⌘P, ⇧⌘O | Open file…, Go to symbol… |
+| ⌃−, ⌃⇧− | Go back, go forward |
+| ⌥F5, ⌥⇧F5 | Next, previous change (F7, ⇧F7 too), in an editor or a diff |
+| F4, ⇧F4 | Next, previous search result, anywhere but in a terminal or an app tab |
+| ⌘/ | Editor: toggle comment (the shortcuts elsewhere) |
 | ⌘D | Editor: select next occurrence (splits panes elsewhere) |
 | ⇧⌘L | Editor: select all occurrences |
 | ⌥⌘↑, ⌥⌘↓ | Editor: add cursor above, below (switches sessions elsewhere) |
@@ -5576,9 +5644,23 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ↑ ↓ | Move between rows |
 | → ← | Open, close a folder |
 | Home, End | The first, the last row |
-| Enter, Space | Open the file |
-| F2 | Files: rename and file actions for the selected tree row |
-| ⌘⌫ | Files: confirm moving the selected tree row to Trash |
+| Space, Enter | Look at the file, open it to stay |
+| ⌘↩ | Open it to the side |
+| ⌘N | New file here (**New…** elsewhere) |
+| F2, ⌘D | Rename, duplicate (⌘D splits the pane elsewhere) |
+| ⌘⌫ | Move to the Trash |
+| ⌥⌘C, ⌥⇧⌘C | Copy path, relative path |
+| ⌘Z, ⇧⌘Z | Undo, redo what was done to files |
+| Esc | Give the keyboard back to the tab |
+
+**Changes**
+
+| Shortcut | Action |
+|---|---|
+| J K, ↓ ↑ | The next, the previous file, and its diff |
+| Space | Stage or unstage it |
+| ⌘↩ | Commit what is staged |
+| O | In the diff: open the file there |
 
 **Atlas's Chat tab**: ⌃L opens pi's model selector.
 
@@ -5723,15 +5805,21 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
-| Go to symbol… | ⇧⌘O | the active editor’s outline |
+| Next search result, Previous search result | F4, ⇧F4 | open the next match of the project's search, or the one before |
+| Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
+| Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
 | Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
 | Add cursor above | ⌥⌘↑ in editor | add a cursor on the line above the topmost cursor |
 | Add cursor below | ⌥⌘↓ in editor | add a cursor on the line below the bottommost cursor |
 | Toggle soft wrap |  | |
-| Diff with HEAD |  | |
-| Files | ⇧⌘E | the Files tab |
+| Diff with HEAD |  | the file on screen against the last commit |
+| Next change | ⌥F5 or F7 in an editor or a diff | the next change since the last commit, in the editor or the diff on screen |
+| Previous change | ⌥⇧F5 or ⇧F7 there | |
+| Revert change at cursor |  | puts the lines back as they are staged, or as in the last commit |
+| Stage or unstage change at cursor |  | |
+| Files | ⇧⌘E | the IDE's Explorer, with the keyboard in its list |
 | Sessions and projects |  | return to Session mode |
 | Project tools, Project settings |  | the current project’s tools, or its session defaults and files |
 | Tool library |  | View → Tool library shows every tool, and where each is on |

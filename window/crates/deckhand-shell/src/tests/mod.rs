@@ -7,6 +7,7 @@ mod inspect;
 mod isolation;
 mod perf;
 mod reload;
+mod undo;
 
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};
 
@@ -29,6 +30,8 @@ struct FakeWindow {
     ran: RefCell<Vec<&'static str>>,
     mounted: RefCell<Vec<SurfaceMount>>,
     choosers: RefCell<Vec<Chosen>>,
+    copied: RefCell<Vec<String>>,
+    looks: RefCell<Vec<(Value, Finds)>>,
 }
 
 impl SurfaceHost for FakeWindow {
@@ -49,6 +52,18 @@ impl HostApi for FakeWindow {
 
     fn pick_folder(&self, chosen: Chosen, _: &mut App) {
         self.choosers.borrow_mut().push(chosen);
+    }
+
+    fn copy_files(&self, paths: Vec<String>, _: &mut App) {
+        *self.copied.borrow_mut() = paths;
+    }
+
+    fn copied_files(&self, heard: Copied, _: &mut App) {
+        heard(self.copied.borrow().clone());
+    }
+
+    fn look(&self, request: Value, found: Finds, _: &mut App) {
+        self.looks.borrow_mut().push((request, found));
     }
 }
 
@@ -508,6 +523,71 @@ fn a_mod_asks_for_no_folder() {
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not ask for a folder"), "{}", rig.pane("tidy", "main"));
     assert_eq!(rig.host.choosers.borrow().len(), 0);
+}
+
+/// What is asked of the files comes bit by bit, ends, and is let go of by whoever asked.
+#[test]
+fn a_panel_looks_something_up_until_it_stops() {
+    let init = "this.said = []; this.read = async (on, name) => { for (let got; (got = await on.next()); ) { this.said.push(`${name}${got.n}`); if (got.n === 9) on.stop(); cx.notify(); } this.said.push(`${name} end`); cx.notify(); };
+        for (const name of ['a', 'b']) void this.read(deckhand.look({ type: 'search', text: name }), name);
+        const never = deckhand.look({ type: 'files' }); never.stop(); void this.read(never, 'c');";
+    let mut rig = Rig::new(&in_slot("own", "work", &panel(init, "div().size_full().child(text(this.said.join()))")), &[]);
+    rig.settle();
+    assert_eq!(rig.problems(), json!({}));
+    let looks = std::mem::take(&mut *rig.host.looks.borrow_mut());
+    let asked: Vec<&Value> = looks.iter().map(|(request, _)| &request["text"]).collect();
+    assert_eq!(asked, ["a", "b"], "what was let go of at once is not asked for");
+    let [(_, a), (_, b)] = <[_; 2]>::try_from(looks).unwrap();
+    a.try_send(json!({ "n": 1 }).to_string()).unwrap();
+    rig.settle();
+    a.try_send(json!({ "n": 2 }).to_string()).unwrap();
+    drop(a);
+    b.try_send(json!({ "n": 9 }).to_string()).unwrap();
+    rig.settle();
+    assert!(b.is_closed(), "nobody waits any more");
+    let tree = rig.tree("own");
+    for said in ["c end", "a1", "a2", "a end", "b9", "b end"] {
+        assert!(tree.contains(said), "{said}: {tree}");
+    }
+}
+
+#[test]
+fn only_the_windows_own_panels_look_into_files() {
+    let init = "this.said = 'nothing'; this.ask = () => { try { deckhand.look({ type: 'files' }); } catch (e) { this.said = String(e); } cx.notify(); };";
+    let source = panel(init, "div().id('all').size_full().on_click(() => this.ask()).child(text(this.said))");
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.pane("tidy", "main").contains("only Deckhand's own panels"), "{}", rig.pane("tidy", "main"));
+    let mut rig = Rig::new(&[], &in_slot("mine", "work", &source));
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.tree("mine").contains("only Deckhand's own panels"), "{}", rig.tree("mine"));
+    assert_eq!(rig.host.looks.borrow().len(), 0);
+}
+
+#[test]
+fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
+    let folder = TempDir::new().unwrap();
+    let file = folder.path().join("a.txt");
+    fs::write(&file, "one").unwrap();
+    let file = file.to_str().unwrap();
+    let init = format!(
+        "this.said = ''; this.ask = async () => {{ try {{ deckhand.copyFiles(['{file}']); const files = await deckhand.copiedFiles(); const [stamp, none] = await deckhand.fileStamps([...files, '/no/such']); this.said = `${{files}} ${{typeof stamp.file}} ${{stamp.empty}} ${{none}}`; }} catch (e) {{ this.said = String(e); }} cx.notify(); }};"
+    );
+    let source = panel(&init, "div().id('all').size_full().on_click(() => void this.ask()).child(text(this.said))");
+    let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.tree("own").contains(&format!("{file} string false null")), "{}", rig.tree("own"));
+
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.pane("tidy", "main").contains("the mod tidy may not see or copy files"), "{}", rig.pane("tidy", "main"));
+    assert!(rig.host.copied.borrow().is_empty());
 }
 
 #[test]

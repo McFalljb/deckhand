@@ -3,7 +3,7 @@
 /** What an item does besides the window's own actions: a change of `ui`. */
 export const OPENS = {
   open_file: { quick_open: true },
-  find_file: { find_open: true },
+  open_folder: { folder_open: true },
   new_menu: { new_menu_open: true },
   new_session: { new_menu_open: true },
   show_files: { ide_open: true, ide_tab: "explorer" },
@@ -51,20 +51,63 @@ export const COMMANDS = {
     ["prev_tab", "Previous tab", "", "shift-cmd-["],
   ],
   "IDE and files": [
-    ["open_file", "Quick open…", "A session, a project or a file by its name", "cmd-p"],
-    ["find_file", "Go to file…", "Any file of the project by its name, and a line of it", ""],
+    ["open_file", "Open file…", "By its name, with a line of it; or a session or a project", "cmd-p"],
+    ["goto_symbol", "Go to symbol…", "In the file on screen", "shift-cmd-o"],
+    ["go_back", "Go back", "To where you were in the files", "ctrl--"],
+    ["go_forward", "Go forward", "", "ctrl-shift--"],
+    ["open_folder", "Open in IDE…", "A project, or any folder of this Mac", "cmd-o"],
     ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
+    ["search_next", "Next search result", "", "f4"],
+    ["search_prev", "Previous search result", "", "shift-f4"],
     ["files_reveal_active", "Reveal active file in Files", "", ""],
+    ["files_collapse_all", "Collapse all folders", "", ""],
+    ["files_refresh", "Refresh files", "", ""],
     ["files_toggle_ignored", "Show or hide ignored files", "", ""],
     ["save_file", "Save", "", "cmd-s"],
+    ["save_all", "Save all", "", "alt-cmd-s"],
+    ["recovered_files", "Show recovered files", "Unsaved text from before Deckhand stopped", ""],
     ["goto_line", "Go to line…", "", "cmd-l"],
     ["ide_close", "Close the IDE", "", ""],
+  ],
+  // of the file on screen; the keys are the editor's own, with the caret in it
+  Editor: [
+    ["find_in_file", "Find in file", "", "cmd-f"],
+    ["find_replace", "Find and replace…", "", "alt-cmd-f"],
+    ["find_next", "Find next", "", "cmd-g"],
+    ["find_prev", "Find previous", "", "shift-cmd-g"],
+    ["select_next_occurrence", "Select next occurrence", "", "cmd-d"],
+    ["select_all_occurrences", "Select all occurrences", "", "shift-cmd-l"],
+    ["add_cursor_above", "Add cursor above", "", "alt-cmd-up"],
+    ["add_cursor_below", "Add cursor below", "", "alt-cmd-down"],
+    ["toggle_wrap", "Toggle soft wrap", "Long lines go on in the next row", "alt-z"],
+    ["toggle_whitespace", "Show or hide whitespace", "Spaces and tabs as marks", ""],
+    ["toggle_comment", "Toggle comment", "", "cmd-/"],
+    ["toggle_block_comment", "Toggle block comment", "", "alt-cmd-/"],
+    ["move_line_up", "Move line up", "", "alt-up"],
+    ["move_line_down", "Move line down", "", "alt-down"],
+    ["duplicate_line_up", "Duplicate line up", "", "alt-shift-up"],
+    ["duplicate_line_down", "Duplicate line down", "", "alt-shift-down"],
+    ["delete_line", "Delete line", "", "shift-cmd-k"],
+    ["join_lines", "Join lines", "The next line goes on in this one", "ctrl-j"],
+    ["indent_lines", "Indent", "", "cmd-]"],
+    ["outdent_lines", "Outdent", "", "cmd-["],
+    ["expand_selection", "Expand selection", "To the word, the brackets, the statement round it", "ctrl-shift-cmd-right"],
+    ["shrink_selection", "Shrink selection", "", "ctrl-shift-cmd-left"],
+    ["goto_bracket", "Go to matching bracket", "", "shift-cmd-\\"],
+    ["fold", "Fold", "", "alt-cmd-["],
+    ["unfold", "Unfold", "", "alt-cmd-]"],
+    ["fold_all", "Fold all", "", ""],
+    ["unfold_all", "Unfold all", "", ""],
   ],
   "Git and changes": [
     ["ide_changes", "Review changes", "Stage, revert and commit", ""],
     ["changes_open", "Open the Changes tab", "", ""],
     ["diff_head", "Diff with HEAD", "The file on screen", ""],
+    ["next_change", "Next change", "In the editor or the diff on screen", "alt-f5"],
+    ["prev_change", "Previous change", "", "alt-shift-f5"],
+    ["revert_change", "Revert change", "The one at the cursor", ""],
+    ["stage_change", "Stage or unstage change", "The one at the cursor", ""],
   ],
   Layout: [
     ["toggle_left", "Toggle left column", "", "cmd-b"],
@@ -123,44 +166,57 @@ export const paletteItems = (state) => [
   ...sessionItems(state),
 ];
 
-/** What Quick Open jumps to: open sessions, projects, open files, and the files the core lists. */
-export function quickItems(state) {
-  const { files = {}, docs = {}, workspaces } = state;
-  const listed = new Map([...(files.visible ?? []), ...(files.entries ?? [])].filter((file) => !file.dir && file.rel).map((file) => [file.path, file.rel]));
+const projectItems = ({ workspaces }) => projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd));
+
+/** What ⌘P lists for `text`: the files that were found, best first, then sessions and projects. For nothing typed, the files the user was in last come first. */
+export function foundItems(state, text, files) {
+  const others = [...sessionItems(state), ...projectItems(state)];
+  const row = ({ path, name, folder, at, recent }) => ({ ...item(`file:${path}`, name, recent ? "Recent files" : "Files", folder), ...(text && { at: at.flat() }) });
+  if (text) return [...files.map(row), ...others];
+  return [...files.filter((one) => one.recent).map(row), ...others, ...files.filter((one) => !one.recent).map(row)];
+}
+
+/** For `:120` alone: the line in the file on screen, whose tab this is. */
+export function lineItems(tab, { line, col }) {
+  return [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab }];
+}
+
+/** The symbols of the file on screen, in its order. */
+export const symbolItems = (symbols) => symbols.map(({ name, kind, line, detail }, i) => item(`symbol:${i}`, name, "Symbols", [kind, detail, `line ${line}`].filter(Boolean).join(" · ")));
+
+/** What "Open in IDE…" opens: the projects, the folders opened lately, and any other. */
+export function folderItems({ workspaces }) {
+  const projects = projectsOf(workspaces).filter((one) => one.cwd);
+  const known = new Set(projects.map((one) => one.cwd));
   return [
-    ...sessionItems(state),
-    ...projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd)),
-    ...(docs.items ?? []).filter((doc) => doc.kind !== "changes").map((doc) => item(`tab:${doc.tab}`, doc.name || doc.title, "Open files", doc.dirty ? "Unsaved" : "")),
-    // the folder is in the label: the palette finds by the label
-    ...[...listed].map(([path, rel]) => item(`file:${path}`, rel, "Files")),
-    // what this list, which ends at 500 files, does not have
-    item("find_file", "Go to file…", "Files", "Any file of the project by its name, and a line of it"),
+    ...projects.map((one) => item(`browse:${one.cwd}`, nameOf(one), "Projects", one.cwd)),
+    ...(workspaces.recent_folders ?? []).filter((one) => one.path && !one.missing && !known.has(one.path)).map((one) => item(`folder:${one.path}`, one.label, "Recent folders", one.path)),
+    { ...item(BROWSE, "Browse…", "Another folder", "Choose it in the Mac's own window"), always: true },
   ];
 }
 
-/** What choosing an item of either list asks the core for; `null`: it is an action's or `OPENS`'. */
+/** The row that opens the Mac's own chooser. */
+export const BROWSE = "browse";
+
+/** What choosing a session or a project asks the core for; `null`: it is an action's or `OPENS`'. */
 export function jump(id) {
-  const [, kind, target] = /^(session|project|tab|file):(.*)$/s.exec(id) ?? [];
+  const [, kind, target] = /^(session|project):(.*)$/s.exec(id) ?? [];
   if (kind === "session") return { type: "focus_session", session: Number(target) };
   if (kind === "project") return { type: "select_project", project_id: Number(target) };
-  if (kind === "tab") return { type: "focus_tab", tab_id: Number(target) };
-  if (kind === "file") return { type: "open_file", path: target };
   return null;
 }
 
-/** What is typed to go to a file: its words and a line, `main.rs:120`; `:120` is a line alone. */
+/** What is typed to go to a file: its words, a line and a column, `main.rs:120:5`; `:120` is a line alone. */
 export function findPlan(typed) {
-  const [, text, line] = /^(.*?)(?::(\d{1,9}))?$/s.exec(typed.trim());
-  return { text: text.trim(), line: Number(line ?? 0) };
+  const [, text, line, col] = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?:?$/s.exec(typed.trim());
+  return { text: text.trim(), line: Number(line ?? 0), col: Number(col ?? 0) };
 }
-
-/** The editor on screen, for a line in it; 0: there is none. @param {any} state */
-export const lineTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab.id === desk.active_tab && tab.kind === "editor")?.id ?? 0;
 
 /** What the core's focus, moved by a shortcut or a menu, opens here. */
 export function opensFor(widget, target = "") {
   if (widget === "palette") return { "": "palette_open", open_file: "quick_open" }[target] ?? "";
-  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "open_folder", "add_project"].includes(target)) return "new_menu_open";
+  if (widget === "picker" && target === "open_folder") return "folder_open";
+  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "add_project"].includes(target)) return "new_menu_open";
   return "";
 }
 

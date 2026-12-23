@@ -5,6 +5,8 @@
 //! the arguments of an action's command depend on what is on screen, and the core still decides
 //! who may run it.
 
+use gpui_kit::Action;
+
 /// Where an action is listed: a palette section and a menu.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ActionCategory {
@@ -59,6 +61,27 @@ pub struct ActionSpec {
     pub command_type: Option<&'static str>,
     /// The `docs/GUIDE.md` heading that covers it.
     pub docs_section: &'static str,
+}
+
+/// Runs one entry of [`ACTIONS`]: the window does it. Not registered, so no script can name or build one.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = deckhand, no_json, no_register)]
+pub struct RunAction {
+    id: &'static str,
+}
+
+impl RunAction {
+    pub fn new(id: &str) -> Option<Self> {
+        action(id).map(Self::of)
+    }
+
+    pub fn of(spec: &'static ActionSpec) -> Self {
+        Self { id: spec.id }
+    }
+
+    pub fn spec(&self) -> &'static ActionSpec {
+        action(self.id).expect("made from ACTIONS")
+    }
 }
 
 /// An action by id.
@@ -298,17 +321,48 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("files_collapse_all", "Collapse all folders", C::Files, "", "", "The Files tab"),
     a("files_refresh", "Refresh files", C::Files, "", "", "The Files tab"),
     a("search_project", "Search in project…", C::Files, "shift-cmd-f", "set_focus", "The Files tab"),
+    a("search_next", "Next search result", C::Files, "f4", "", "The Files tab"),
+    a("search_prev", "Previous search result", C::Files, "shift-f4", "", "The Files tab"),
     a("user_guide", "Deckhand user guide", C::View, "", "markdown_open", "The window"),
     a("save_file", "Save", C::Editor, "cmd-s", "doc_save", "Editor tabs"),
+    a("save_all", "Save all", C::Editor, "alt-cmd-s", "doc_save", "Editor tabs"),
+    a("recovered_files", "Show recovered files", C::Editor, "", "doc_recover", "Editor tabs"),
     a("find_in_file", "Find in file", C::Editor, "cmd-f", "", "Editor tabs"),
+    a("find_replace", "Find and replace…", C::Editor, "alt-cmd-f", "", "Editor tabs"),
+    a("find_next", "Find next", C::Editor, "cmd-g", "", "Editor tabs"),
+    a("find_prev", "Find previous", C::Editor, "shift-cmd-g", "", "Editor tabs"),
     a("goto_symbol", "Go to symbol…", C::Editor, "shift-cmd-o", "", "Editor tabs"),
+    a("go_back", "Go back", C::Editor, "ctrl--", "", "Editor tabs"),
+    a("go_forward", "Go forward", C::Editor, "ctrl-shift--", "", "Editor tabs"),
     a("goto_line", "Go to line…", C::Editor, "cmd-l", "", "Editor tabs"),
     a("select_next_occurrence", "Select next occurrence", C::Editor, "", "", "Editor tabs"),
     a("select_all_occurrences", "Select all occurrences", C::Editor, "shift-cmd-l", "", "Editor tabs"),
     a("add_cursor_above", "Add cursor above", C::Editor, "", "", "Editor tabs"),
     a("add_cursor_below", "Add cursor below", C::Editor, "", "", "Editor tabs"),
     a("toggle_wrap", "Toggle soft wrap", C::Editor, "", "", "Editor tabs"),
+    a("toggle_whitespace", "Show or hide whitespace", C::Editor, "", "", "Editor tabs"),
+    a("toggle_comment", "Toggle comment", C::Editor, "", "", "Editor tabs"),
+    a("toggle_block_comment", "Toggle block comment", C::Editor, "", "", "Editor tabs"),
+    a("move_line_up", "Move line up", C::Editor, "", "", "Editor tabs"),
+    a("move_line_down", "Move line down", C::Editor, "", "", "Editor tabs"),
+    a("duplicate_line_up", "Duplicate line up", C::Editor, "", "", "Editor tabs"),
+    a("duplicate_line_down", "Duplicate line down", C::Editor, "", "", "Editor tabs"),
+    a("delete_line", "Delete line", C::Editor, "", "", "Editor tabs"),
+    a("join_lines", "Join lines", C::Editor, "", "", "Editor tabs"),
+    a("indent_lines", "Indent", C::Editor, "", "", "Editor tabs"),
+    a("outdent_lines", "Outdent", C::Editor, "", "", "Editor tabs"),
+    a("expand_selection", "Expand selection", C::Editor, "", "", "Editor tabs"),
+    a("shrink_selection", "Shrink selection", C::Editor, "", "", "Editor tabs"),
+    a("goto_bracket", "Go to matching bracket", C::Editor, "", "", "Editor tabs"),
+    a("fold", "Fold", C::Editor, "", "", "Editor tabs"),
+    a("unfold", "Unfold", C::Editor, "", "", "Editor tabs"),
+    a("fold_all", "Fold all", C::Editor, "", "", "Editor tabs"),
+    a("unfold_all", "Unfold all", C::Editor, "", "", "Editor tabs"),
     a("diff_head", "Diff with HEAD", C::Files, "", "diff_file", "The Changes tab"),
+    a("next_change", "Next change", C::Editor, "", "", "Editor tabs"),
+    a("prev_change", "Previous change", C::Editor, "", "", "Editor tabs"),
+    a("revert_change", "Revert change at cursor", C::Editor, "", "", "Editor tabs"),
+    a("stage_change", "Stage or unstage change at cursor", C::Editor, "", "", "Editor tabs"),
     a("term_find", "Find in terminal", C::Terminal, "", "", "The terminal"),
     a("term_prev_prompt", "Previous prompt", C::Terminal, "shift-cmd-up", "", "The terminal"),
     a("term_next_prompt", "Next prompt", C::Terminal, "shift-cmd-down", "", "The terminal"),
@@ -353,7 +407,9 @@ mod tests {
             assert_eq!(action(a.id), Some(a));
             if let Some(shortcut) = a.default_shortcut {
                 let stroke = Keystroke::parse(shortcut).unwrap_or_else(|e| panic!("{}: {e}", a.id));
-                assert!(stroke.modifiers.platform, "{}: {shortcut} would swallow typing in a terminal", a.id);
+                // (a terminal keeps these for its program: `key_bindings` in window/src/menubar.rs)
+                let is_programs = stroke.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) || stroke.modifiers.control;
+                assert!(stroke.modifiers.platform || is_programs, "{}: {shortcut} would swallow typing in a terminal", a.id);
                 assert!(keys.insert(stroke.unparse(gpui_kit::OperatingSystem::Mac)), "{} reuses {shortcut}", a.id);
             }
         }

@@ -8,11 +8,50 @@ use std::time::Instant;
 use deckhand_wire::doc::DocPatch;
 use deckhand_wire::result::CommandResult;
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use serde::Deserialize;
 
 use crate::doc_sync::{Batch, DocRow, DocSink, DocSync, SyncEvent, ViewId};
 
 /// Message ids of document commands: "doc:<n>".
 const ID_PREFIX: &str = "doc:";
+
+/// A row of State's `docs_recoverable`: unsaved text of a file, which the core found when it started.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Recoverable {
+    pub journal_id: String,
+    pub path: String,
+    /// Unix seconds.
+    pub created: i64,
+    /// The file is another than the one that was edited.
+    pub diverged: bool,
+    pub missing: bool,
+}
+
+/// What the user wants done with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recover {
+    Restore,
+    Compare,
+    Discard,
+}
+
+/// How the recoverable text differs from the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub patch: Rc<str>,
+    /// Both texts are compared to their ends: the core gives no more than [`COMPARE_MAX`] of each.
+    pub whole: bool,
+}
+
+/// `DOC_COMPARE_MAX` (src/core/doc_service.odin): of a text to compare the core gives so much.
+pub const COMPARE_MAX: usize = 4 << 20;
+
+/// Whether `text` is all there is, as the core gave it to compare. (One cut within a character is up to
+/// three bytes shorter.)
+pub fn is_whole(text: &str) -> bool {
+    text.len() + 3 < COMPARE_MAX
+}
 
 pub struct Document {
     sync: Rc<RefCell<DocSync>>,
@@ -21,13 +60,17 @@ pub struct Document {
     /// The core said this path is a file open already (a link to it): that document has the one
     /// state of both and does the work, and this is another name for it.
     same_as: Option<(Entity<Document>, [Subscription; 2])>,
+    recoverable: Option<Recoverable>,
+    /// How [`Self::recoverable`] differs from the file, while the user looks at that.
+    comparison: Option<Comparison>,
 }
 
 impl EventEmitter<SyncEvent> for Document {}
+impl EventEmitter<Recover> for Document {}
 
 impl Document {
     fn new(sync: DocSync, sink: Rc<dyn DocSink>) -> Self {
-        Self { sync: Rc::new(RefCell::new(sync)), sink, retry: None, same_as: None }
+        Self { sync: Rc::new(RefCell::new(sync)), sink, retry: None, same_as: None, recoverable: None, comparison: None }
     }
 
     pub fn sync(&self) -> Ref<'_, DocSync> {
@@ -46,6 +89,8 @@ impl Document {
             cx.subscribe(&first, |_, _, event: &SyncEvent, cx| cx.emit(event.clone())),
             cx.observe(&first, |this, first, cx| {
                 this.sync = first.read(cx).sync.clone(); // it may have joined another in turn
+                let found = first.read(cx).recoverable.clone();
+                this.set_recoverable(found.as_ref(), cx);
                 cx.notify();
             }),
         ];
@@ -59,6 +104,28 @@ impl Document {
         let out = change(&mut self.sync.borrow_mut());
         self.pump(cx);
         out
+    }
+
+    /// The file's unsaved text from before the core stopped.
+    pub fn recoverable(&self) -> Option<&Recoverable> {
+        self.recoverable.as_ref()
+    }
+
+    pub fn comparison(&self) -> Option<&Comparison> {
+        self.comparison.as_ref()
+    }
+
+    /// What the recoverable text changes in the file; None: the user has seen it.
+    pub fn set_comparison(&mut self, comparison: Option<Comparison>, cx: &mut Context<Self>) {
+        self.comparison = comparison.filter(|_| self.recoverable.is_some());
+        cx.notify();
+    }
+
+    fn set_recoverable(&mut self, found: Option<&Recoverable>, cx: &mut Context<Self>) {
+        if self.recoverable.as_ref() != found {
+            (self.recoverable, self.comparison) = (found.cloned(), None);
+            cx.notify();
+        }
     }
 
     /// Batches a view has not taken: nothing to send or to tell.
@@ -95,6 +162,8 @@ impl Document {
 pub enum StoreEvent {
     /// The files with unsaved changes are now these (window.facts' `unsaved`).
     Unsaved(Vec<String>),
+    /// The user chose what becomes of a document's recoverable text.
+    Recover(Entity<Document>, Recover),
 }
 
 pub struct DocStore {
@@ -106,6 +175,7 @@ pub struct DocStore {
     rows: Vec<DocRow>,
     /// `rows` are from before the link was lost.
     rows_old: bool,
+    recoverable: Vec<Recoverable>,
 }
 
 impl EventEmitter<StoreEvent> for DocStore {}
@@ -113,7 +183,7 @@ impl EventEmitter<StoreEvent> for DocStore {}
 impl DocStore {
     /// With no link yet: [`Self::link_up`] when there is one.
     pub fn new(sink: impl DocSink + 'static) -> Self {
-        Self { sink: Rc::new(sink), docs: Vec::new(), online: false, unsaved: Vec::new(), rows: Vec::new(), rows_old: false }
+        Self { sink: Rc::new(sink), docs: Vec::new(), online: false, unsaved: Vec::new(), rows: Vec::new(), rows_old: false, recoverable: Vec::new() }
     }
 
     /// The document of the file at `path` for editor tab `tab` (0: not a tab's), opened if need be.
@@ -128,14 +198,16 @@ impl DocStore {
         }
         let doc = cx.new(|_| Document::new(sync, self.sink.clone()));
         cx.observe(&doc, |this, _, cx| this.recount(cx)).detach();
-        cx.subscribe(&doc, |this, doc, event, cx| {
+        cx.subscribe(&doc, |this, doc, event: &SyncEvent, cx| {
             if *event == SyncEvent::Closed {
                 this.docs.retain(|d| *d != doc);
                 this.recount(cx);
             }
         })
         .detach();
+        cx.subscribe(&doc, |_, doc, what: &Recover, cx| cx.emit(StoreEvent::Recover(doc, *what))).detach();
         self.docs.push(doc.clone());
+        self.tell_recoverable(cx);
         doc.update(cx, |d, cx| d.pump(cx));
         doc
     }
@@ -173,6 +245,7 @@ impl DocStore {
                 if let Some(row) = self.rows.iter().find(|r| r.id == now) {
                     doc.update(cx, |d, _| d.sync.borrow_mut().on_row(row));
                 }
+                self.tell_recoverable(cx); // (its row has the path the core knows it by)
             }
             doc.update(cx, |d, cx| d.pump(cx));
             return true;
@@ -198,6 +271,29 @@ impl DocStore {
         });
     }
 
+    /// State.docs_recoverable, when it changed.
+    pub fn on_recoverable(&mut self, rows: &[Recoverable], cx: &mut Context<Self>) {
+        self.recoverable = rows.to_vec();
+        self.tell_recoverable(cx);
+        cx.notify();
+    }
+
+    pub fn recoverable(&self) -> &[Recoverable] {
+        &self.recoverable
+    }
+
+    fn tell_recoverable(&self, cx: &mut Context<Self>) {
+        for doc in &self.docs {
+            let found = {
+                let sync = doc.read(cx).sync();
+                let row = self.rows.iter().find(|r| r.id == sync.live_id() && !r.path.is_empty());
+                let path = row.map_or(sync.path(), |r| &r.path);
+                self.recoverable.iter().filter(|r| r.path == path).max_by_key(|r| r.created)
+            };
+            doc.update(cx, |d, cx| d.set_recoverable(found, cx));
+        }
+    }
+
     pub fn link_lost(&mut self, cx: &mut Context<Self>) {
         (self.online, self.rows_old) = (false, true);
         self.each(cx, DocSync::link_lost);
@@ -215,6 +311,26 @@ impl DocStore {
     /// The files with unsaved changes, for window.facts.
     pub fn unsaved(&self) -> &[String] {
         &self.unsaved
+    }
+
+    /// The files with unsaved changes in any window, a browser's or one nobody has open now: by the paths
+    /// they have here and by the core's, which may be another name of the same file.
+    pub fn unsaved_anywhere(&self, cx: &App) -> Vec<String> {
+        let here = |id: u64| self.docs.iter().map(|d| d.read(cx).sync()).find(|s| s.live_id() == id);
+        let dirty = |r: &&DocRow| here(r.id).map_or(r.dirty, |s| s.dirty() && !s.discarding());
+        self.unsaved.iter().chain(self.rows.iter().filter(dirty).map(|r| &r.path)).cloned().collect()
+    }
+
+    /// Every open document with unsaved changes.
+    pub fn dirty(&self, cx: &App) -> Vec<Entity<Document>> {
+        let dirty = |s: Ref<DocSync>| s.dirty() && !s.discarding() && !s.closing();
+        self.docs.iter().filter(|d| dirty(d.read(cx).sync())).cloned().collect()
+    }
+
+    /// The ids of the ones that are unsaved in a tab nobody has looked at here yet.
+    pub fn dirty_unseen(&self, cx: &App) -> Vec<u64> {
+        let here = |id: u64| self.docs.iter().any(|d| d.read(cx).sync().live_id() == id);
+        self.rows.iter().filter(|r| r.dirty && !r.tabs.is_empty() && !self.rows_old && !here(r.id)).map(|r| r.id).collect()
     }
 
     fn recount(&mut self, cx: &mut Context<Self>) {

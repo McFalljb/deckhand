@@ -8,41 +8,22 @@
 
 use std::{collections::HashSet, rc::Rc};
 
+pub use deckhand_kit::RunAction;
 use deckhand_kit::{ACTIONS, ActionSpec, action};
 use gpui_kit::{
-    Action, App, Global, KeyBinding, Menu, MenuItem, OsAction, Unbind, actions,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, NoAction, OsAction, Unbind, actions,
     component::{global_state::GlobalState, input},
 };
 
-/// Runs one entry of `ACTIONS`. Not registered, so no script can name or build one.
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = deckhand, no_json, no_register)]
-pub struct RunAction {
-    id: &'static str,
-}
-
-impl RunAction {
-    pub fn new(id: &str) -> Option<Self> {
-        action(id).map(|a| Self { id: a.id })
-    }
-
-    pub fn spec(&self) -> &'static ActionSpec {
-        action(self.id).expect("made from ACTIONS")
-    }
-}
-
-actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, FindReplace, FindNext, FindPrevious, ShowSettingsTab]);
+actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, ShowSettingsTab]);
 
 /// What a menu or a shortcut asks of the window. The rest is done here.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuCommand {
     Run(&'static ActionSpec),
-    /// "Find and replace…" in the file on screen.
-    FindReplace,
-    /// The next match of the file's or the terminal's search, and the one before.
-    FindNext,
-    FindPrevious,
     About,
+    /// The keyboard goes from a list back to the tab on screen.
+    LeaveList,
     /// `ProtectedHostLayer::emergency_reset`.
     EmergencyReset,
 }
@@ -106,16 +87,14 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
             cx.propagate();
         }
     }
-    cx.on_action(|action: &RunAction, cx| ask(cx, action.id, MenuCommand::Run(action.spec())));
+    cx.on_action(|action: &RunAction, cx| ask(cx, action.spec().id, MenuCommand::Run(action.spec())));
     // the window's commands, which wait as the actions do
     fn on_window_command<A: Action>(cx: &mut App, id: &'static str, run: MenuCommand) {
         cx.on_action(move |_: &A, cx| ask(cx, id, run));
     }
-    on_window_command::<FindReplace>(cx, "find_replace", MenuCommand::FindReplace);
-    on_window_command::<FindNext>(cx, "find_next", MenuCommand::FindNext);
-    on_window_command::<FindPrevious>(cx, "find_prev", MenuCommand::FindPrevious);
     on_window_command::<ShowSettingsTab>(cx, "settings_tab", MenuCommand::Run(action("settings").expect("it is in ACTIONS")));
     cx.on_action(|_: &About, cx| command(cx, MenuCommand::About));
+    cx.on_action(|_: &deckhand_kit::LeaveList, cx| command(cx, MenuCommand::LeaveList));
     cx.on_action(|_: &EmergencyUiReset, cx| command(cx, MenuCommand::EmergencyReset));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -130,11 +109,12 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
 /// Binds the actions' shortcuts as they are now, in place of those before.
 pub fn rebind(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>) {
     let new = action_keys(shortcut);
+    let programs = programs_keys(&new, cx);
     let old = std::mem::replace(&mut cx.global_mut::<MenuBar>().keys, new.iter().map(|(keys, _)| keys.clone()).collect());
-    let name = RunAction { id: ACTIONS[0].id }.name();
+    let name = RunAction::of(&ACTIONS[0]).name();
     // later bindings win: the old keys run nothing here (another action's binding on them stays), then the new
     let gone = old.into_iter().map(|keys| (keys, Box::new(Unbind(name.into())) as Box<dyn Action>));
-    let bindings: Vec<_> = gone.chain(new.into_iter().map(|(keys, run)| (keys, Box::new(run) as Box<dyn Action>))).filter_map(|(keys, action)| binding(&keys, action, cx)).collect();
+    let bindings: Vec<_> = gone.chain(new.into_iter().map(|(keys, run)| (keys, Box::new(run) as Box<dyn Action>))).filter_map(|(keys, action)| binding(&keys, action, cx)).chain(programs).collect();
     cx.bind_keys(bindings);
     show(cx);
 }
@@ -183,24 +163,26 @@ fn action_keys(shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<(String,
     for spec in ACTIONS {
         let Some(keys) = shortcut(spec) else { continue };
         let typed = as_typed(&keys);
-        all.extend([Some(keys), typed].into_iter().flatten().map(|keys| (keys, RunAction { id: spec.id })));
+        all.extend([Some(keys), typed].into_iter().flatten().map(|keys| (keys, RunAction::of(spec))));
     }
     all
+}
+
+/// A key without ⌘ or ⌥ is for the program in a terminal or an app tab. These go behind the actions' own:
+/// of two bindings the later one wins.
+fn programs_keys(keys: &[(String, RunAction)], cx: &App) -> Vec<KeyBinding> {
+    let theirs = |keys: &str| KeyBinding::load(keys, Box::new(NoAction), KeyBindingContextPredicate::parse("Terminal || AppTab").ok().map(Rc::new), false, None, cx).ok();
+    keys.iter().filter(|(keys, _)| !["cmd", "alt"].iter().any(|held| keys.contains(held))).filter_map(|(keys, _)| theirs(keys)).collect()
 }
 
 /// Every action's shortcut, in the menus or not, and the platform items'. One that does not parse
 /// is left out.
 pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<KeyBinding> {
-    let mut bindings: Vec<_> = action_keys(shortcut).into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
-    let own: [(&str, Box<dyn Action>); 7] = [
-        ("cmd-h", Box::new(Hide)),
-        ("alt-cmd-h", Box::new(HideOthers)),
-        ("cmd-m", Box::new(Minimize)),
-        ("ctrl-cmd-f", Box::new(FullScreen)),
-        ("alt-cmd-f", Box::new(FindReplace)),
-        ("cmd-g", Box::new(FindNext)),
-        ("shift-cmd-g", Box::new(FindPrevious)),
-    ];
+    let keys = action_keys(shortcut);
+    let programs = programs_keys(&keys, cx);
+    let mut bindings: Vec<_> = keys.into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
+    bindings.extend(programs);
+    let own: [(&str, Box<dyn Action>); 4] = [("cmd-h", Box::new(Hide)), ("alt-cmd-h", Box::new(HideOthers)), ("cmd-m", Box::new(Minimize)), ("ctrl-cmd-f", Box::new(FullScreen))];
     bindings.extend(own.into_iter().filter_map(|(keys, action)| binding(keys, action, cx)));
     bindings
 }
@@ -297,6 +279,8 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("open_file"),
             Run("open_folder"),
             Run("save_file"),
+            Run("save_all"),
+            Run("recovered_files"),
             Separator,
             Run("close_tab"),
             Run("reopen_closed_tab"),
@@ -312,19 +296,59 @@ const MENUS: &[(&str, &[Item])] = &[
             Edit("copy", "Copy", || Box::new(input::Copy), OsAction::Copy),
             Edit("paste", "Paste", || Box::new(input::Paste), OsAction::Paste),
             Edit("select_all", "Select All", || Box::new(input::SelectAll), OsAction::SelectAll),
-            Run("select_all_occurrences"),
+            Sub(
+                "Selection",
+                &[
+                    Run("select_next_occurrence"),
+                    Run("select_all_occurrences"),
+                    Run("add_cursor_above"),
+                    Run("add_cursor_below"),
+                    Separator,
+                    Run("expand_selection"),
+                    Run("shrink_selection"),
+                    Run("goto_bracket"),
+                ],
+            ),
+            Sub(
+                "Lines",
+                &[
+                    Run("toggle_comment"),
+                    Run("toggle_block_comment"),
+                    Separator,
+                    Run("move_line_up"),
+                    Run("move_line_down"),
+                    Run("duplicate_line_up"),
+                    Run("duplicate_line_down"),
+                    Run("delete_line"),
+                    Run("join_lines"),
+                    Separator,
+                    Run("indent_lines"),
+                    Run("outdent_lines"),
+                ],
+            ),
+            Sub("Code view", &[Run("toggle_wrap"), Run("toggle_whitespace"), Separator, Run("fold"), Run("unfold"), Run("fold_all"), Run("unfold_all")]),
             Separator,
             Titled("find_in_file", "Find…"),
-            Window("find_replace", "Find and replace…", || Box::new(FindReplace)),
-            Window("find_next", "Find next", || Box::new(FindNext)),
-            Window("find_prev", "Find previous", || Box::new(FindPrevious)),
+            Run("find_replace"),
+            Run("find_next"),
+            Run("find_prev"),
             Titled("search_project", "Project Search…"),
+            Run("search_next"),
+            Run("search_prev"),
             Titled("browser_find", "Find in page"),
             Run("term_find"),
             Run("term_prev_prompt"),
             Run("term_next_prompt"),
             Run("goto_line"),
             Run("goto_symbol"),
+            Run("go_back"),
+            Run("go_forward"),
+            Separator,
+            Run("diff_head"),
+            Run("next_change"),
+            Run("prev_change"),
+            Run("revert_change"),
+            Run("stage_change"),
             Separator,
             Run("filter"),
         ],
@@ -484,7 +508,7 @@ mod tests {
     }
 
     fn run_id(action: &dyn Action) -> Option<&'static str> {
-        action.as_any().downcast_ref::<RunAction>().map(|run| run.id)
+        action.as_any().downcast_ref::<RunAction>().map(|run| run.spec().id)
     }
 
     fn defaults(spec: &ActionSpec) -> Option<String> {
@@ -557,7 +581,7 @@ mod tests {
         let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
         let bindings = cx.update(|cx| key_bindings(cx, defaults));
         let mut keys: HashMap<String, String> = HashMap::new();
-        for b in &bindings {
+        for b in bindings.iter().filter(|b| b.predicate().is_none()) {
             let [stroke] = b.keystrokes() else { panic!("a menu shows single keys only") };
             let runs = run_id(b.action()).unwrap_or(b.action().name()).to_string();
             if let Some(other) = keys.insert(stroke.inner().unparse(OperatingSystem::Mac), runs.clone()) {
@@ -573,10 +597,9 @@ mod tests {
             let press = Keystroke::parse(typed).unwrap();
             assert!(bindings.iter().any(|b| run_id(b.action()) == Some(id) && press.should_match(&b.keystrokes()[0])), "{typed} does not run {id}");
         }
-        for (keys, action) in [("alt-cmd-f", &FindReplace as &dyn Action), ("cmd-g", &FindNext), ("shift-cmd-g", &FindPrevious)] {
-            let press = Keystroke::parse(keys).unwrap();
-            assert!(bindings.iter().any(|b| b.action().partial_eq(action) && press.should_match(&b.keystrokes()[0])), "{keys} does not run {}", action.name());
-        }
+        // and a key without ⌘ or ⌥ is the terminal's while it has the keyboard
+        let in_terminal: Vec<_> = bindings.iter().filter(|b| b.predicate().is_some()).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect();
+        assert_eq!(in_terminal, ["f4", "shift-f4", "ctrl--", "ctrl-shift--", "ctrl-_"]);
         // the user's keys.json: another key, none, and one that does not parse
         let users = |spec: &ActionSpec| match spec.id {
             "palette" => Some("cmd-shift-p".into()),
@@ -620,7 +643,7 @@ mod tests {
             install(cx, defaults, move |command, _| ran.borrow_mut().push(command));
         });
         let mut click = |id: &'static str| {
-            cx.update(|cx| cx.dispatch_action(&RunAction { id }));
+            cx.update(|cx| cx.dispatch_action(&RunAction::new(id).unwrap()));
             ran.take()
         };
         assert_eq!(click("palette"), [MenuCommand::Run(action("palette").unwrap())]);
@@ -635,15 +658,8 @@ mod tests {
         cx.update(|cx| update(cx, state.clone()));
         let item = |cx: &mut HeadlessAppContext, id: &str| cx.update(|cx| item_state(cx, id));
         assert_eq!(["toggle_left", "save_file", "find_next", "undo", "nope"].map(|id| item(&mut cx, id)), [Some((true, true)), Some((false, false)), Some((true, false)), Some((true, false)), None]);
-        for (action, want) in [
-            (Box::new(FindReplace) as Box<dyn Action>, MenuCommand::FindReplace),
-            (Box::new(FindNext), MenuCommand::FindNext),
-            (Box::new(FindPrevious), MenuCommand::FindPrevious),
-            (Box::new(ShowSettingsTab), MenuCommand::Run(action("settings").unwrap())),
-        ] {
-            cx.update(|cx| cx.dispatch_action(action.as_ref()));
-            assert_eq!(ran.take(), [want]);
-        }
+        cx.update(|cx| cx.dispatch_action(&ShowSettingsTab));
+        assert_eq!(ran.take(), [MenuCommand::Run(action("settings").unwrap())]);
         let no_match = MenuState { disabled: HashSet::from(["find_next", "undo"]), ..Default::default() };
         cx.update(|cx| update(cx, no_match));
         assert_eq!(["find_next", "undo", "find_prev"].map(|id| item(&mut cx, id)), [Some((false, false)), Some((false, false)), Some((true, false))]);
@@ -651,9 +667,9 @@ mod tests {
         cx.update(|cx| update(cx, blocked.clone()));
         assert_eq!(["find_prev", "settings_tab", "undo", "about"].map(|id| item(&mut cx, id).unwrap().0), [false, false, true, true]);
         for (action, want) in [
-            (Box::new(RunAction { id: "palette" }) as Box<dyn Action>, vec![]),
-            (Box::new(FindNext), vec![]),
-            (Box::new(RunAction { id: "quit" }), vec![MenuCommand::Run(action("quit").unwrap())]),
+            (Box::new(RunAction::new("palette").unwrap()) as Box<dyn Action>, vec![]),
+            (Box::new(ShowSettingsTab), vec![]),
+            (Box::new(RunAction::new("quit").unwrap()), vec![MenuCommand::Run(action("quit").unwrap())]),
             (Box::new(About), vec![MenuCommand::About]),
             (Box::new(EmergencyUiReset), vec![MenuCommand::EmergencyReset]),
         ] {
@@ -716,6 +732,167 @@ mod tests {
         assert_eq!(press(&off), [(0, 1); 3]);
         assert_eq!(press(&MenuState { blocked: true, ..off }), [(0, 0); 3]);
         assert_eq!(press(&MenuState { blocked: true, ..Default::default() }), [(0, 0); 3]);
+    }
+
+    /// All of an editor's keys, with the menus installed: in the text each is the editor's, whatever the
+    /// menus have it for, and elsewhere it is what the menus say. For a file's editor and the kit's own.
+    #[test]
+    fn an_editors_keys_are_its_own_before_the_menus() {
+        use deckhand_editor::{code_editor::CodeEditorView, doc_store::DocStore, doc_sync::DocCommand};
+        use deckhand_kit::{
+            CodeCommand, CodeEditor, RunCode,
+            code::{COMMANDS, Place},
+        };
+        use gpui_kit::{AnyView, Focusable as _};
+
+        struct Page {
+            editor: AnyView,
+            elsewhere: gpui_kit::FocusHandle,
+            did: Rc<RefCell<Vec<CodeCommand>>>,
+        }
+        struct Own(gpui_kit::Entity<gpui_kit::component::input::EditorState>);
+        impl Render for Own {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                CodeEditor::new(&self.0).fill()
+            }
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                let did = self.did.clone();
+                // (what the editor would do is in its own tests)
+                let editor = gpui_kit::div().size_full().child(self.editor.clone()).capture_action(move |RunCode(command): &RunCode, _, cx| {
+                    did.borrow_mut().push(*command);
+                    cx.stop_propagation();
+                });
+                gpui_kit::div().size_full().child(gpui_kit::div().track_focus(&self.elsewhere)).child(editor)
+            }
+        }
+
+        for of_file in [true, false] {
+            let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+            let (ran, did) = (Rc::new(RefCell::new(Vec::new())), Rc::<RefCell<Vec<CodeCommand>>>::default());
+            let opening = cx.update(|cx| {
+                gpui_kit::init(cx);
+                deckhand_kit::init(cx);
+                deckhand_editor::init(cx);
+                let (ran, did) = (ran.clone(), did.clone());
+                install(cx, defaults, move |command, _| ran.borrow_mut().push(command));
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let (editor, focus) = if of_file {
+                        let store = cx.new(|_| DocStore::new(|_: &str, _: &DocCommand| true));
+                        let doc = store.update(cx, |store, cx| store.open("/p/a.rs", 1, cx));
+                        let view = cx.new(|cx| CodeEditorView::new(doc, window, cx));
+                        (AnyView::from(view.clone()), view.focus_handle(cx))
+                    } else {
+                        let state = CodeEditor::state("", "a (b)", false, window, cx);
+                        (AnyView::from(cx.new(|_| Own(state.clone()))), state.focus_handle(cx))
+                    };
+                    cx.set_global(Caret(focus));
+                    cx.new(|cx| Page { editor, elsewhere: cx.focus_handle(), did })
+                })
+            });
+            struct Caret(gpui_kit::FocusHandle);
+            impl Global for Caret {}
+            cx.run_until_parked();
+            let (window, page) = crate::app::ready(opening).unwrap();
+            let mut press = |keys: &'static str, in_text: bool| {
+                cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let focus = if in_text { cx.global::<Caret>().0.clone() } else { page.read(cx).elsewhere.clone() };
+                    window.focus(&focus, cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+                })
+                .unwrap();
+                (did.take(), ran.take().len())
+            };
+            let mut shared = 0;
+            for row in COMMANDS {
+                for keys in row.keys {
+                    let menus = press(keys, false);
+                    assert_eq!(menus.0, [], "{keys} away from the editor");
+                    shared += menus.1;
+                    let editors = if of_file || row.place != Place::File { (vec![row.command], 0) } else { (vec![], menus.1) };
+                    assert_eq!(press(keys, true), editors, "{keys} in the editor (of a file: {of_file})");
+                }
+            }
+            assert!(shared >= 12, "only {shared} keys are the menus' too");
+
+            // and of the component's other keys the menus have only these, on purpose: ⇧⌘F is the project's search
+            let taken: Vec<String> = cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                let components = keymap.bindings().filter(|b| b.predicate().is_some_and(|p| p.to_string() == "Input")).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac));
+                let menus: HashSet<String> = keymap.bindings().filter(|b| b.predicate().is_none()).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect();
+                let editors: HashSet<String> = COMMANDS.iter().flat_map(|row| row.keys).map(|k| Keystroke::parse(k).unwrap().unparse(OperatingSystem::Mac)).collect();
+                components.filter(|k| menus.contains(k) && !editors.contains(k)).collect()
+            });
+            assert_eq!(taken, ["shift-cmd-f"].map(|k| Keystroke::parse(k).unwrap().unparse(OperatingSystem::Mac)));
+        }
+    }
+
+    /// Whatever `keys.json` says and however often it is read: in a terminal and in an app a key without ⌘ or
+    /// ⌥ is the program's, and elsewhere it is what the menus say.
+    #[test]
+    fn a_programs_keys_stay_its_own_when_keys_json_is_read_again() {
+        struct Page(Vec<(&'static str, gpui_kit::FocusHandle)>, Rc<RefCell<Vec<String>>>);
+        impl Render for Page {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                gpui_kit::div().size_full().children(self.0.iter().map(|(place, focus)| {
+                    let heard = self.1.clone();
+                    gpui_kit::div().key_context(*place).track_focus(focus).on_key_down(move |e, _, _| heard.borrow_mut().push(e.keystroke.unparse(OperatingSystem::Mac)))
+                }))
+            }
+        }
+        const PLACES: [&str; 3] = ["Terminal", "AppTab", "Page"];
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        let (ran, heard) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let opening = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let (ran, heard) = (ran.clone(), heard.clone());
+            install(cx, defaults, move |command, _| {
+                if let MenuCommand::Run(spec) = command {
+                    ran.borrow_mut().push(spec.id);
+                }
+            });
+            gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|cx| Page(PLACES.map(|place| (place, cx.focus_handle())).into(), heard)))
+        });
+        cx.run_until_parked();
+        let (window, page) = crate::app::ready(opening).unwrap();
+        // what a key runs in each place; None: the program there has it
+        let press = |cx: &mut HeadlessAppContext, keys: &'static str| {
+            PLACES.map(|place| {
+                cx.update_window(window, |_, window, cx| {
+                    let focus = page.read(cx).0.iter().find(|(of, _)| *of == place).unwrap().1.clone();
+                    window.focus(&focus, cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+                })
+                .unwrap();
+                let (ran, heard) = (ran.take(), heard.take());
+                assert_eq!(ran.len() + heard.len(), 1, "{keys} in {place}: {ran:?} {heard:?}");
+                ran.first().copied()
+            })
+        };
+        let theirs = |id| [None, None, Some(id)];
+        let as_shipped = [("f4", theirs("search_next")), ("ctrl--", theirs("go_back")), ("cmd-k", [Some("palette"); 3])];
+        for (keys, runs) in as_shipped {
+            assert_eq!(press(&mut cx, keys), runs, "{keys} as the window opens");
+        }
+        // one that has nothing to do with them, a key of the program's for another, and as it was
+        let users = |spec: &ActionSpec| match spec.id {
+            "palette" => Some("ctrl-p".into()),
+            "go_back" => Some("cmd-f4".into()),
+            _ => defaults(spec),
+        };
+        cx.update(|cx| rebind(cx, users));
+        for (keys, runs) in [("f4", theirs("search_next")), ("ctrl--", [None; 3]), ("cmd-f4", [Some("go_back"); 3]), ("ctrl-p", theirs("palette")), ("cmd-k", [None; 3])] {
+            assert_eq!(press(&mut cx, keys), runs, "{keys} as the user has it");
+        }
+        cx.update(|cx| rebind(cx, defaults));
+        for (keys, runs) in as_shipped.into_iter().chain([("ctrl-p", [None; 3])]) {
+            assert_eq!(press(&mut cx, keys), runs, "{keys} as it was");
+        }
     }
 
     #[test]
@@ -817,7 +994,7 @@ mod tests {
                 *ivar.load_ptr::<*mut c_void>(&delegate) = Rc::as_ptr(&platform).cast::<c_void>().cast_mut();
                 let _: () = msg_send![app, setDelegate: &*delegate];
             }
-            let keymap = Keymap::new(ACTIONS.iter().filter_map(|a| Some(KeyBinding::new(a.default_shortcut?, RunAction { id: a.id }, None))).collect());
+            let keymap = Keymap::new(ACTIONS.iter().filter_map(|a| Some(KeyBinding::new(a.default_shortcut?, RunAction::of(a), None))).collect());
             let shown = |state: &MenuState| {
                 platform.set_menus(menus(state), &keymap);
                 let mut out = Vec::new();

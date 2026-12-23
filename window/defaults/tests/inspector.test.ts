@@ -476,30 +476,21 @@ describe("the session on screen", () => {
     expect(form().args[1]).toBe("This question is gone");
   });
 
-  test("a document: its name and state, how many are open, its headings, and the project's tools", async () => {
+  test("a document: its name and state, how many are open, and the project's tools", async () => {
     const page = { id: 90, session: 7, kind: "markdown", set: "ide", title: "README.md", dirty: true };
     open(Inspector, {
       desk: { active_tab: 90 },
       tabs: { items: [...TABS, page, { id: 91, session: 7, kind: "editor", set: "ide", title: "a.js" }] },
       agents: { items: [{ ...AGENT, panels: [{ id: "todos", rows: [{ id: "1", text: "Mine" }] }] }] },
-      files: { outline_symbols: [{ name: "Install", line: 12, depth: 0 }, { name: "On a Mac", line: 20, depth: 1 }] },
     });
     change({ tools: { catalog: { items: [{ id: "t", name: "Search", here: { on: true } }, { id: "u", name: "Off", here: { on: false } }] } } });
-    expect(said()).toEqual(expect.arrayContaining(["README.md", "Modified", "2 open · 1 unsaved", "Outline", "Install", "Project tools", "Search"]));
+    expect(said()).toEqual(expect.arrayContaining(["README.md", "Modified", "2 open · 1 unsaved", "Project tools", "Search"]));
     expect(said()).not.toContain("Off");
     expect(said()).not.toContain("Mine"); // an agent's workers are not a file's
     change({ tabs: { items: [...views.tabs.items, { id: 92, session: 7, kind: "changes", set: "ide", title: "Changes" }] }, desk: { active_tab: 92 } });
     expect(said()).toContain("Mine"); // but its changes are looked at while it works
     change({ desk: { active_tab: 90 } });
-    told = [];
-    pick("On a Mac, line 20");
-    expect(told[0].args).toEqual([{ type: "goto", tab_id: 90, line: 20 }]);
     expect(await ran("tools-manage")).toEqual(["show_tools"]);
-    // the core reads the outline of an editor's document, and one of a file is not a terminal's
-    change({ desk: { active_tab: 91 } });
-    expect(said()).toContain("Install");
-    change({ desk: { active_tab: TABS[0].id } });
-    expect(said()).not.toContain("Install");
   });
 
   test("the panes of mods that go beside the work are under it", () => {

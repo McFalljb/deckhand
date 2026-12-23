@@ -2421,6 +2421,10 @@ impl DeckhandApp {
             self.machine.badge(0);
         }
         self.approved = 0; // (another core counts from the start)
+        // its answer went with the link: add_project finds the project if it was added
+        if let Launch::Adding { dir, claude, .. } = &self.launch {
+            self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
+        }
         self.draft_counts(cx);
         // an answer about a mod that the core may never have read is asked for again
         for after in std::mem::take(&mut self.asked).into_values() {
@@ -2490,10 +2494,6 @@ impl DeckhandApp {
 
     fn on_waiting(&mut self, connection: ConnectionState, cx: &mut Context<Self>) {
         self.link_lost(cx);
-        // its answer went with the link: add_project finds the project if it was added
-        if let Launch::Adding { dir, claude, .. } = &self.launch {
-            self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
-        }
         self.set_connection(connection, cx);
     }
 
@@ -6776,8 +6776,14 @@ mod link_tests {
         let (mut cx, _, view) = open_app(launch_at("/p", false));
         let link = AppLink::connect(&mut cx, &view);
         assert_eq!(commands(&link.sent()).len(), 1);
-        // the link went before the answer: asked again on the next one
-        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        // the link went before the answer, for now or for good, or to another viewer: asked again on the next one
+        let viewed = r#"{"type":"window.request","id":"","request":{"op":"viewed_from","text":"studio"}}"#;
+        let ends: [fn(&mut DeckhandApp, &mut Context<DeckhandApp>); 2] = [|v, cx| v.on_reconnecting("lost".into(), cx), |v, cx| v.on_disconnected("no state".into(), cx)];
+        for end in ends {
+            cx.update(|cx| view.update(cx, end));
+            assert_eq!(commands(&AppLink::connect(&mut cx, &view).sent()), [json!({"type": "add_project", "cwd": "/p"})]);
+        }
+        hear(&mut cx, &view, &[viewed]);
         let link = AppLink::connect(&mut cx, &view);
         let sent = link.sent();
         assert_eq!(commands(&sent), [json!({"type": "add_project", "cwd": "/p"})]);

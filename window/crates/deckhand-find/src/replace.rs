@@ -164,8 +164,11 @@ impl Plan {
         let at = self.files.binary_search_by(|file| file.rel.cmp(&job.rel));
         let Some(file) = at.ok().map(|at| &mut self.files[at]).filter(|file| file.was == job.was) else { return Vec::new() };
         file.was = back.was;
+        let (mut before, mut by) = (job.edits.iter().peekable(), 0);
         for put in &mut file.put {
-            let by = job.edits.iter().take_while(|edit| edit.at < put.start).map(Edit::grows).sum();
+            while let Some(edit) = before.next_if(|edit| edit.at < put.start) {
+                by += edit.grows();
+            }
             *put = put.start.saturating_add_signed(by)..put.end.saturating_add_signed(by);
         }
         file.put.extend(back.edits.iter().map(|edit| edit.at..edit.end()));
@@ -724,9 +727,34 @@ mod tests {
             assert!(plan.jobs(&HashSet::new(), None).is_empty());
             took
         };
-        let least = |count| (0..3).map(|_| took(count)).min().unwrap();
-        let (few, many) = (least(1_000), least(10_000));
-        assert!(many < few * 50, "{few} ns, then {many}");
+        // and a second replace in one file, which has as many places of the first
+        let again = |count: usize| {
+            let text = "xy".repeat(count);
+            let found = |old: &str, from: usize, text: &str| {
+                let edit = |n| Edit { at: from + n * (text.len() / count), old: old.into(), new: "".into() };
+                let hits = (0..count).map(|n| crate::Hit { line: 1 + n as u64, column: 1, text: old.into(), at: [0, 1], with: None, edit: Some(edit(n)) }).collect();
+                [Found { path: PathBuf::new(), rel: "a".into(), hits, stays: None, digest: digest(text.as_bytes()) }]
+            };
+            let done = |plan: &mut Plan, text: &str| {
+                let job = plan.jobs(&HashSet::new(), None).remove(0);
+                let (text, back) = job.run(text.as_bytes()).unwrap();
+                let since = now();
+                plan.did(&job, &back);
+                (String::from_utf8(text).unwrap(), now() - since)
+            };
+            let mut first = plan(Path::new(""), &found("y", 1, &text));
+            let (text, _) = done(&mut first, &text);
+            let mut second = Plan::new(PathBuf::new());
+            second.add(&found("x", 0, &text), &first.put_in());
+            let (text, took) = done(&mut second, &text);
+            assert_eq!((&*text, second.put_in()["a"].1.iter().all(|put| *put == (0..0))), ("", true));
+            took
+        };
+        for took in [&took as &dyn Fn(usize) -> _, &again] {
+            let least = |count| (0..3).map(|_| took(count)).min().unwrap();
+            let (few, many) = (least(1_000), least(10_000));
+            assert!(many < few * 50, "{few} ns, then {many}");
+        }
     }
 
     /// What is unsaved is looked in, and is what its edits are of.

@@ -115,6 +115,8 @@ errors! {
     OutOfReach = "out_of_reach" AskUser "The user can widen the reach in Settings. Say what for." [];
     /// Only the user can do it, whatever the settings say.
     UserOnly = "user_only" Stop "Only the user can do this, in Deckhand's window. Tell them what is needed; don't look for another way." [];
+    /// The settings allow it, and the agent that started this one gave it less.
+    GivenLess = "given_less" Change "Leave it to the agent that started you, and tell it: {0}." [AgentSend];
     /// It needs the user's yes, and a job has nobody to ask.
     Unattended = "unattended" Stop "Finish without it, and write in the job's report what the user has to do." [];
     /// The feature is switched off.
@@ -327,7 +329,7 @@ mod tests {
     use super::*;
     use crate::{
         caller::AgentRole,
-        policy::{Capability, CapabilitySetting, Reach, SettingRef},
+        policy::{Capability, CapabilitySetting, Decision, Reach, ReachSetting, SettingRef},
         sample::{Sample, Source},
     };
 
@@ -368,9 +370,9 @@ mod tests {
 
     fn lift() -> Lift {
         Lift {
-            setting: SettingRef::Capability(CapabilitySetting { role: AgentRole::TabAgent, capability: Capability::AppTabs }),
+            setting: SettingRef::Capability(CapabilitySetting { role: AgentRole::TabAgent, capability: Capability::AppTabs, needed: Decision::Ask }),
+            also: vec![SettingRef::Reach(ReachSetting { role: AgentRole::TabAgent, needed: Reach::LinkedProjects })],
             capability: Some(Capability::AppTabs),
-            reach_needed: Some(Reach::LinkedProjects),
         }
     }
 
@@ -381,7 +383,8 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({ "code": "not_permitted", "message": "App tabs are off for agents here.",
-                "lift": { "setting": { "kind": "capability", "role": "tab_agent", "capability": "app_tabs" }, "capability": "app_tabs", "reach_needed": "linked_projects" } })
+                "lift": { "setting": { "kind": "capability", "role": "tab_agent", "capability": "app_tabs", "needed": "ask" },
+                    "also": [{ "kind": "reach", "role": "tab_agent", "needed": "linked_projects" }], "capability": "app_tabs" } })
         );
         for code in ErrorCode::ALL.iter().filter(|code| **code != ErrorCode::Unrecognised) {
             let read = |lift: bool| {
@@ -394,7 +397,7 @@ mod tests {
             };
             assert_eq!((read(true), read(false)), (code.liftable(), !code.liftable()), "{code}");
         }
-        let gone = serde_json::json!({ "code": "not_permitted", "message": "", "lift": { "setting": { "kind": "setting", "name": "no_such" } } });
+        let gone = serde_json::json!({ "code": "not_permitted", "message": "", "lift": { "setting": { "kind": "setting", "name": "no_such" }, "also": [] } });
         assert!(serde_json::from_value::<Refusal>(gone).is_err(), "a setting that isn't there");
     }
 

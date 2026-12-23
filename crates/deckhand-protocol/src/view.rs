@@ -22,7 +22,7 @@ use crate::{
     id::{AgentId, AskId, ConversationId, DeviceId, DocId, DockId, DownloadId, HasIds, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, SeeId, ServiceId, SessionId, SplitId, TabId, no_ids},
     macros::{args, choice, names, union, wire},
     plugin::{PluginShown, StoredValue},
-    policy::{AgentRights, Preset},
+    policy::{Policies, Policy, Preset},
     settings::{Setting, TabKind},
     table::{OutOfStep, Part, Place, Table, whole},
     text::{AccountName, FileArg, HarnessId, Line, Secret, Text, Wall},
@@ -471,9 +471,10 @@ wire! {
     pub struct UsageSum { tokens: u64, turns: u64, usd: f64 }
 
     pub struct SettingsView { settings: Vec<Setting>, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool ; job_pi: FileArg }
-    pub struct PolicyView { preset: Preset, roles: Vec<AgentRights>, projects: Vec<ProjectPolicy> }
-    /// Where a project chose otherwise.
-    pub struct ProjectPolicy { project: ProjectId, preset: Preset, roles: Vec<AgentRights> }
+    /// `name`: what to call `set.everywhere`.
+    pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
+    /// What it comes to in a project that chose otherwise.
+    pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
     pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool ; signed_in: bool, problem: Line }
     /// `pairing`: until when a code is good. Never the code.
     pub struct WebView { on: bool, listening: bool, address: Line, browsers: Vec<BrowserRow> ; pairing: Wall, problem: Line }

@@ -61,6 +61,57 @@
       ],
       "type": "object"
     },
+    "Act": {
+      "description": "A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.",
+      "oneOf": [
+        {
+          "enum": [
+            "close_tab",
+            "restart_agent",
+            "change_settings",
+            "quit",
+            "write_files",
+            "write_skill"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "To the Trash, or for good.",
+          "type": "string"
+        },
+        {
+          "const": "open_link",
+          "description": "Follow a link out of a document.",
+          "type": "string"
+        },
+        {
+          "const": "write_library",
+          "description": "Skills, subagents, tools, templates and jobs, where it can be undone.",
+          "type": "string"
+        },
+        {
+          "const": "write_note",
+          "description": "Save a note, or replace one.",
+          "type": "string"
+        },
+        {
+          "const": "curate_notes",
+          "description": "Pin, move or forget a note.",
+          "type": "string"
+        },
+        {
+          "const": "customise",
+          "description": "Change what every agent is told, and which skills are offered where.",
+          "type": "string"
+        },
+        {
+          "const": "message_agent",
+          "description": "Write to an agent it didn't start.",
+          "type": "string"
+        }
+      ]
+    },
     "ActionItem": {
       "additionalProperties": false,
       "properties": {
@@ -1159,25 +1210,56 @@
     },
     "AgentRights": {
       "additionalProperties": false,
-      "description": "What an agent may do, as the machine it runs on worked it out. A capability that isn't there is\ndenied.",
+      "description": "What one running agent may do, as the machine it runs on worked it out. A capability or act that isn't\nthere is denied. `opens_tabs`: it wasn't itself opened by an agent. `shell`: it has one. `given_less`: than\nthe settings allow, by whoever started it.",
       "properties": {
+        "acts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "object"
+        },
         "capabilities": {
           "additionalProperties": {
             "$ref": "#/$defs/Decision"
           },
           "type": "object"
         },
+        "confinement": {
+          "$ref": "#/$defs/Confinement"
+        },
+        "control": {
+          "$ref": "#/$defs/Control"
+        },
+        "given_less": {
+          "type": "boolean"
+        },
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "opens_tabs": {
+          "type": "boolean"
+        },
         "reach": {
           "$ref": "#/$defs/Reach"
         },
         "role": {
           "$ref": "#/$defs/AgentRole"
+        },
+        "shell": {
+          "type": "boolean"
         }
       },
       "required": [
         "role",
+        "level",
+        "control",
+        "reach",
         "capabilities",
-        "reach"
+        "acts",
+        "confinement",
+        "shell",
+        "opens_tabs",
+        "given_less"
       ],
       "type": "object"
     },
@@ -17683,6 +17765,15 @@
       ],
       "type": "object"
     },
+    "Control": {
+      "description": "What an agent may handle. In order: each includes those before it.",
+      "enum": [
+        "own_work",
+        "workspace",
+        "deckhand"
+      ],
+      "type": "string"
+    },
     "ConversationId": {
       "pattern": "^conv_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
       "type": "string"
@@ -19564,6 +19655,11 @@
         {
           "const": "user_only",
           "description": "Only the user can do it, whatever the settings say.",
+          "type": "string"
+        },
+        {
+          "const": "given_less",
+          "description": "The settings allow it, and the agent that started this one gave it less.",
           "type": "string"
         },
         {
@@ -23590,6 +23686,15 @@
       ],
       "type": "string"
     },
+    "Level": {
+      "description": "How careful Deckhand is. In order: a later one allows more. It holds beside a matrix that was changed\nby hand, for the rules that no matrix loosens.",
+      "enum": [
+        "strict",
+        "balanced",
+        "free"
+      ],
+      "type": "string"
+    },
     "LibraryAdoptionPurge": {
       "additionalProperties": false,
       "properties": {
@@ -24048,22 +24153,18 @@
       "type": "object"
     },
     "Lift": {
-      "description": "What it would take to allow what was refused.",
+      "description": "What it would take to allow what was refused: `setting` and every one in `also`, in this order, since a\npreset sets the others anew.",
       "properties": {
+        "also": {
+          "items": {
+            "$ref": "#/$defs/SettingRef"
+          },
+          "type": "array"
+        },
         "capability": {
           "anyOf": [
             {
               "$ref": "#/$defs/Capability"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "reach_needed": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Reach"
             },
             {
               "type": "null"
@@ -24075,7 +24176,8 @@
         }
       },
       "required": [
-        "setting"
+        "setting",
+        "also"
       ],
       "type": "object"
     },
@@ -28381,6 +28483,62 @@
       ],
       "type": "object"
     },
+    "Policies": {
+      "description": "Everything the user set. What holds in a project: `within`.",
+      "properties": {
+        "approvals": {
+          "items": {
+            "$ref": "#/$defs/StandingApproval"
+          },
+          "type": "array"
+        },
+        "everywhere": {
+          "$ref": "#/$defs/Policy"
+        },
+        "next_approval": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ProjectPolicy"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "everywhere",
+        "projects",
+        "approvals",
+        "next_approval"
+      ],
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "description": "A role that isn't there may nothing.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RolePolicy"
+          },
+          "type": "object"
+        },
+        "scripts": {
+          "$ref": "#/$defs/ScriptPolicy"
+        }
+      },
+      "required": [
+        "level",
+        "roles",
+        "scripts"
+      ],
+      "type": "object"
+    },
     "PolicyChange": {
       "description": "One change of what agents may do: everywhere, or in the project the command names.",
       "oneOf": [
@@ -28392,7 +28550,7 @@
               "type": "string"
             },
             "preset": {
-              "$ref": "#/$defs/Preset"
+              "$ref": "#/$defs/Level"
             }
           },
           "required": [
@@ -28429,6 +28587,52 @@
         {
           "additionalProperties": false,
           "properties": {
+            "act": {
+              "$ref": "#/$defs/Act"
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "kind": {
+              "const": "act",
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/AgentRole"
+            }
+          },
+          "required": [
+            "kind",
+            "role",
+            "act",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "control": {
+              "$ref": "#/$defs/Control"
+            },
+            "kind": {
+              "const": "control",
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/AgentRole"
+            }
+          },
+          "required": [
+            "kind",
+            "role",
+            "control"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "kind": {
               "const": "reach",
               "type": "string"
@@ -28444,6 +28648,89 @@
             "kind",
             "role",
             "reach"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Scripts belong to no project.",
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/Act"
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            },
+            "kind": {
+              "const": "script",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "act",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The project follows what holds everywhere again.",
+          "properties": {
+            "kind": {
+              "const": "follow",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Give a standing approval. It is for one project.",
+          "properties": {
+            "kind": {
+              "const": "approve",
+              "type": "string"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "$ref": "#/$defs/Line"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "approval": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "revoke",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approval"
           ],
           "type": "object"
         }
@@ -28472,27 +28759,45 @@
       "type": "object"
     },
     "PolicyView": {
+      "description": "`name`: what to call `set.everywhere`.",
       "properties": {
-        "preset": {
+        "name": {
           "$ref": "#/$defs/Preset"
         },
-        "projects": {
-          "items": {
-            "$ref": "#/$defs/ProjectPolicy"
-          },
-          "type": "array"
+        "set": {
+          "$ref": "#/$defs/Policies"
         },
-        "roles": {
+        "within": {
           "items": {
-            "$ref": "#/$defs/AgentRights"
+            "$ref": "#/$defs/PolicyWithin"
           },
           "type": "array"
         }
       },
       "required": [
-        "preset",
-        "roles",
-        "projects"
+        "name",
+        "set",
+        "within"
+      ],
+      "type": "object"
+    },
+    "PolicyWithin": {
+      "description": "What it comes to in a project that chose otherwise.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Preset"
+        },
+        "policy": {
+          "$ref": "#/$defs/Policy"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "project",
+        "name",
+        "policy"
       ],
       "type": "object"
     },
@@ -28522,7 +28827,7 @@
       "type": "object"
     },
     "Preset": {
-      "description": "A set of decisions with a name. `Custom` is what is left once one was changed by hand.",
+      "description": "The name of a policy as it is now. `Custom` is what a level is called once something was changed.",
       "enum": [
         "strict",
         "balanced",
@@ -28850,25 +29155,21 @@
       "type": "string"
     },
     "ProjectPolicy": {
-      "description": "Where a project chose otherwise.",
+      "description": "Where a project chose otherwise: the changes, in order, on top of what holds everywhere.",
       "properties": {
-        "preset": {
-          "$ref": "#/$defs/Preset"
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/PolicyChange"
+          },
+          "type": "array"
         },
         "project": {
           "$ref": "#/$defs/ProjectId"
-        },
-        "roles": {
-          "items": {
-            "$ref": "#/$defs/AgentRights"
-          },
-          "type": "array"
         }
       },
       "required": [
         "project",
-        "preset",
-        "roles"
+        "changes"
       ],
       "type": "object"
     },
@@ -29782,6 +30083,37 @@
       ],
       "type": "object"
     },
+    "RolePolicy": {
+      "additionalProperties": false,
+      "description": "What agents of one role may do. A capability or act that isn't there is denied.",
+      "properties": {
+        "acts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "object"
+        },
+        "capabilities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "object"
+        },
+        "control": {
+          "$ref": "#/$defs/Control"
+        },
+        "reach": {
+          "$ref": "#/$defs/Reach"
+        }
+      },
+      "required": [
+        "control",
+        "reach",
+        "capabilities",
+        "acts"
+      ],
+      "type": "object"
+    },
     "RoomDetail": {
       "description": "How much there is, how much this would make it, and how much there may be.",
       "properties": {
@@ -29989,6 +30321,22 @@
         "bytes",
         "scale",
         "on_screen"
+      ],
+      "type": "object"
+    },
+    "ScriptPolicy": {
+      "additionalProperties": false,
+      "description": "What a script with a control token may do besides the commands for scripts. An act that isn't there is denied.",
+      "properties": {
+        "acts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "acts"
       ],
       "type": "object"
     },
@@ -31301,10 +31649,11 @@
       ]
     },
     "SettingRef": {
-      "description": "A setting that can lift a refusal. Each names something that exists, so a client can offer it as a\nbutton.",
+      "description": "A setting that can lift a refusal. Each names something that exists, so a client can offer it as a\nbutton. All but the last two are changed by `policy.set`.",
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "`needed`, here and below: the least that would do.",
           "properties": {
             "capability": {
               "$ref": "#/$defs/Capability"
@@ -31313,6 +31662,9 @@
               "const": "capability",
               "type": "string"
             },
+            "needed": {
+              "$ref": "#/$defs/Decision"
+            },
             "role": {
               "$ref": "#/$defs/AgentRole"
             }
@@ -31320,7 +31672,54 @@
           "required": [
             "kind",
             "role",
-            "capability"
+            "capability",
+            "needed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/Act"
+            },
+            "kind": {
+              "const": "act",
+              "type": "string"
+            },
+            "needed": {
+              "$ref": "#/$defs/Decision"
+            },
+            "role": {
+              "$ref": "#/$defs/AgentRole"
+            }
+          },
+          "required": [
+            "kind",
+            "role",
+            "act",
+            "needed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "control",
+              "type": "string"
+            },
+            "needed": {
+              "$ref": "#/$defs/Control"
+            },
+            "role": {
+              "$ref": "#/$defs/AgentRole"
+            }
+          },
+          "required": [
+            "kind",
+            "role",
+            "needed"
           ],
           "type": "object"
         },
@@ -31331,13 +31730,56 @@
               "const": "reach",
               "type": "string"
             },
+            "needed": {
+              "$ref": "#/$defs/Reach"
+            },
             "role": {
               "$ref": "#/$defs/AgentRole"
             }
           },
           "required": [
             "kind",
-            "role"
+            "role",
+            "needed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The preset, for what no matrix loosens.",
+          "properties": {
+            "kind": {
+              "const": "level",
+              "type": "string"
+            },
+            "needed": {
+              "$ref": "#/$defs/Level"
+            }
+          },
+          "required": [
+            "kind",
+            "needed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/Act"
+            },
+            "kind": {
+              "const": "script",
+              "type": "string"
+            },
+            "needed": {
+              "$ref": "#/$defs/Decision"
+            }
+          },
+          "required": [
+            "kind",
+            "act",
+            "needed"
           ],
           "type": "object"
         },
@@ -32377,6 +32819,42 @@
         "all"
       ],
       "type": "string"
+    },
+    "StandingApproval": {
+      "description": "Something the user allowed once and for all in a project, in their own words: \"merge and push without\nasking\". Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it.",
+      "properties": {
+        "granted_at": {
+          "$ref": "#/$defs/Wall"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "text",
+        "granted_at"
+      ],
+      "type": "object"
     },
     "StartPolicy": {
       "oneOf": [
@@ -39625,6 +40103,13 @@
       "commands": [],
       "say": "The user removed this. Don't save it again.",
       "then": "stop"
+    },
+    "given_less": {
+      "commands": [
+        "agent.send"
+      ],
+      "say": "Leave it to the agent that started you, and tell it: {0}.",
+      "then": "change"
     },
     "gone": {
       "commands": [

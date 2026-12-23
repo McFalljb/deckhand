@@ -170,17 +170,20 @@ fn the_limits_are_where_they_say() {
 fn an_agents_command_is_never_read_as_the_users() {
     let id = "req_0000000000000001_1";
     let command = json!({ "type": "tab.close", "tab": "tab_1" });
-    let rights = json!({ "role": "tab_agent", "capabilities": { "workspace": "ask" }, "reach": "own_session" });
+    let rights_of = |role: &str, capability: &str| {
+        json!({
+            "role": role, "level": "balanced", "control": "own_work", "reach": "own_session", "capabilities": { capability: "ask" }, "acts": {},
+            "confinement": "none", "shell": true, "opens_tabs": true, "given_less": false
+        })
+    };
+    let rights = rights_of("tab_agent", "workspace");
     let read = |message: Value| read_client(&write(&message));
     assert!(matches!(read(json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights, "command": command })), Ok(ClientMessage::AgentCommand(_))));
     for (what, message) in [
         ("rights on the user's own", json!({ "type": "command", "id": id, "rights": rights, "command": command })),
         ("no rights", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "command": command })),
-        ("rights nobody knows", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": { "role": "user", "capabilities": {}, "reach": "own_session" }, "command": command })),
-        (
-            "a capability nobody knows",
-            json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": { "role": "job", "capabilities": { "root": "allow" }, "reach": "own_session" }, "command": command }),
-        ),
+        ("rights nobody knows", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights_of("user", "workspace"), "command": command })),
+        ("a capability nobody knows", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights_of("job", "root"), "command": command })),
     ] {
         assert!(read(message).is_err(), "{what}");
     }

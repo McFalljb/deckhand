@@ -8,13 +8,15 @@
 //! | every command, with its arguments and reply | [`command`] |
 //! | why something is refused, and what to do then | [`error`] |
 //! | what a client is shown | [`view`], [`table`] |
-//! | who asks, and what agents may | [`caller`], [`policy`] |
+//! | who asks, what they may, and who decides | [`caller`], [`policy`], [`authority`] |
+//! | what confines a program | [`sandbox`] |
 //! | what agents do and report | [`activity`], [`agent`] |
 //!
 //! `deckhand-gen` writes the schema, TypeScript and the plugin SDK's types from these types.
 
 pub mod activity;
 pub mod agent;
+pub mod authority;
 pub mod caller;
 pub mod command;
 pub mod error;
@@ -33,6 +35,7 @@ pub mod plugin;
 pub mod policy;
 #[cfg(test)]
 mod sample;
+pub mod sandbox;
 pub mod settings;
 pub mod table;
 pub mod text;

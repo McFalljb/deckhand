@@ -54,6 +54,10 @@ declare module "deckhand" {
 
   export type AccountName = string;
   export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, problem?: Line, };
+  /**
+   * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
+   */
+  export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   export type ActionItem = { id: Line, rev: number, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, answered?: Text, };
   export type ActionsView = { can: Array<CommandName>, };
   /**
@@ -64,11 +68,6 @@ declare module "deckhand" {
   export type AgentChanged = { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState, tab?: TabId, session?: SessionId, };
   export type AgentId = `agt_${number}` | `agt_${number}@${string}`;
   export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
-  /**
-   * What an agent may do, as the machine it runs on worked it out. A capability that isn't there is
-   * denied.
-   */
-  export type AgentRights = { role: AgentRole, capabilities: { [key in Capability]?: Decision }, reach: Reach, };
   /**
    * What an agent is here for. Each has a policy of its own.
    */
@@ -127,6 +126,10 @@ declare module "deckhand" {
    * `estimated`: Deckhand counted, the harness didn't say.
    */
   export type ContextUse = { used: number, window: number, estimated: boolean, at: Wall, };
+  /**
+   * What an agent may handle. In order: each includes those before it.
+   */
+  export type Control = "own_work" | "workspace" | "deckhand";
   export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
   export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
   /**
@@ -157,7 +160,7 @@ declare module "deckhand" {
   /**
    * Why something was refused.
    */
-  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
   /**
    * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
    */
@@ -195,6 +198,11 @@ declare module "deckhand" {
   export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: number, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
   export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
   export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
+  /**
+   * How careful Deckhand is. In order: a later one allows more. It holds beside a matrix that was changed
+   * by hand, for the rules that no matrix loosens.
+   */
+  export type Level = "strict" | "balanced" | "free";
   export type LimitUse = { percent: number, resets?: Wall, };
   export type Line = string;
   export type LineEnd = "lf" | "crlf";
@@ -281,16 +289,53 @@ declare module "deckhand" {
    */
   export type PluginShown = { bars: Array<PluginBar>, styles: Array<PluginStyle>, actions: Array<ManifestAction>, };
   export type PluginStyle = { on: StyledRow, color?: Line, icon?: Line, order?: number, hidden?: boolean, };
-  export type PolicyView = { preset: Preset, roles: Array<AgentRights>, projects: Array<ProjectPolicy>, };
   /**
-   * A set of decisions with a name. `Custom` is what is left once one was changed by hand.
+   * Everything the user set. What holds in a project: `within`.
+   */
+  export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, approvals: Array<StandingApproval>, next_approval: number, };
+  /**
+   * A role that isn't there may nothing.
+   */
+  export type Policy = { level: Level, roles: { [key in AgentRole]?: RolePolicy }, scripts: ScriptPolicy, };
+  export type PolicyAct = { role: AgentRole, act: Act, decision: Decision, };
+  /**
+   * `role`: only for agents of that role.
+   */
+  export type PolicyApprove = { text: Line, role?: AgentRole, };
+  export type PolicyCapability = { role: AgentRole, capability: Capability, decision: Decision, };
+  /**
+   * One change of what agents may do: everywhere, or in the project the command names.
+   */
+  export type PolicyChange = { "kind": "preset" } & PolicyPreset | { "kind": "capability" } & PolicyCapability | { "kind": "act" } & PolicyAct | { "kind": "control" } & PolicyControl | { "kind": "reach" } & PolicyReach | { "kind": "script" } & PolicyScript | { "kind": "follow" } & PolicyFollow | { "kind": "approve" } & PolicyApprove | { "kind": "revoke" } & PolicyRevoke;
+  export type PolicyControl = { role: AgentRole, control: Control, };
+  /**
+   * The project follows what holds everywhere again.
+   */
+  export type PolicyFollow = Record<symbol, never>;
+  export type PolicyPreset = { preset: Level, };
+  export type PolicyReach = { role: AgentRole, reach: Reach, };
+  export type PolicyRevoke = { approval: number, };
+  /**
+   * Scripts belong to no project.
+   */
+  export type PolicyScript = { act: Act, decision: Decision, };
+  /**
+   * `name`: what to call `set.everywhere`.
+   */
+  export type PolicyView = { name: Preset, set: Policies, within: Array<PolicyWithin>, };
+  /**
+   * What it comes to in a project that chose otherwise.
+   */
+  export type PolicyWithin = { project: ProjectId, name: Preset, policy: Policy, };
+  /**
+   * The name of a policy as it is now. `Custom` is what a level is called once something was changed.
    */
   export type Preset = "strict" | "balanced" | "free" | "custom";
   export type ProjectId = `prj_${number}` | `prj_${number}@${string}`;
   /**
-   * Where a project chose otherwise.
+   * Where a project chose otherwise: the changes, in order, on top of what holds everywhere.
    */
-  export type ProjectPolicy = { project: ProjectId, preset: Preset, roles: Array<AgentRights>, };
+  export type ProjectPolicy = { project: ProjectId, changes: Array<PolicyChange>, };
   export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
   /**
    * Where a project chose otherwise.
@@ -312,6 +357,10 @@ declare module "deckhand" {
    */
   export type RemoteUiApproved = { package: Sha256, at: Wall, };
   export type RestartPolicy = "always" | "on_failure" | "never";
+  /**
+   * What agents of one role may do. A capability or act that isn't there is denied.
+   */
+  export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, };
   export type RunId = `run_${string}` | `run_${string}@${string}`;
   export type RunRow = { run: RunId, status: RunStatus, started: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, exit_code?: number, };
   export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown";
@@ -319,6 +368,10 @@ declare module "deckhand" {
    * A sandbox. No launch makes one yet.
    */
   export type SandboxId = number;
+  /**
+   * What a script with a control token may do besides the commands for scripts. An act that isn't there is denied.
+   */
+  export type ScriptPolicy = { acts: { [key in Act]?: Decision }, };
   export type SearchHit = { path: string, line: number, text: string, };
   export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: number, };
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
@@ -354,6 +407,12 @@ declare module "deckhand" {
   export type SortBy = "recent" | "name" | "created" | "attention";
   export type SplitId = `split_${number}` | `split_${number}@${string}`;
   export type Staged = "none" | "partly" | "all";
+  /**
+   * Something the user allowed once and for all in a project, in their own words: "merge and push without
+   * asking". Every session of the project is told when it starts and after a compaction. It is an
+   * instruction to agents and no permission: nothing that decides about a command ever reads it.
+   */
+  export type StandingApproval = { id: number, project: ProjectId, text: Line, granted_at: Wall, role?: AgentRole, };
   export type StartPolicy = "login" | "deckhand" | "manual";
   /**
    * `needs`: what is missing before it can start.

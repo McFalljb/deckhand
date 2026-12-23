@@ -4,12 +4,11 @@ use std::num::NonZeroU16;
 
 use crate::{
     agent::AgentRow,
-    caller::AgentRole,
     frame::Grid,
     id::{AskId, ConversationId, DeviceId, DocId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, TabId},
     macros::{args, choice, union, wire},
     message::Final,
-    policy::{Capability, Decision, Preset, Reach},
+    policy::PolicyChange,
     settings::Setting,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     view::{ProjectRow, SessionRow, TabRow, UsageRow},
@@ -256,19 +255,6 @@ args! {
     pub struct PolicySet { change: PolicyChange ; project: ProjectId }
     pub struct SetupOpen { open: bool }
     pub struct SetupRefreshShellEnv {}
-
-    pub struct PolicyPreset { preset: Preset }
-    pub struct PolicyCapability { role: AgentRole, capability: Capability, decision: Decision }
-    pub struct PolicyReach { role: AgentRole, reach: Reach }
-}
-union! {
-    "kind"
-    /// One change of what agents may do: everywhere, or in the project the command names.
-    pub enum PolicyChange {
-        Preset(PolicyPreset) = "preset",
-        Capability(PolicyCapability) = "capability",
-        Reach(PolicyReach) = "reach",
-    }
 }
 
 // ---- Deckhand itself

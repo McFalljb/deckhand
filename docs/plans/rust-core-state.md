@@ -15,7 +15,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   names its default machine, each report where its heavy runs ran. Each
   result names its system and commit. How to reach it is in the file outside the repository.
 - **`main` is merged in:** faster tests and CI at the first quiet point after they land there, without waiting for a v1 release. In so far: `v0.32.0`, #711, #712
-  (the faster CI, which W0-A builds on), #713 (Chromium), #714 (the window's tests in half the time), #717 (`v0.32.2`, the app opens on Macs without nix) and #718.
+  (the faster CI, which W0-A builds on), #713 (Chromium), #714 (the window's tests in half the time), #717 (`v0.32.2`, the app opens on Macs without nix), #718, #715 (fewer Macs for a pull request), #720, #721 (a smaller window) and #722 (the git tests on Windows).
 - **The baseline follows v1** (user, 2026-12-23). At each new v1 release, compare it with the baseline. If something that ships from `src/`, `window/`, `web/` or
   `integrations/` changed what a user or an agent can do, the baseline moves to that tag: inventory again, settle the new and changed rows only, rebuild the v1
   source worktree and the kept test-hook builds, record again only the v1 passes it touches. If only tests or CI changed, the name moves and one line says so.

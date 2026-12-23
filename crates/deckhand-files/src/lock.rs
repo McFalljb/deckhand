@@ -1,0 +1,165 @@
+//! A lock file that programs in different languages share: `integrations/pi/lib/agy-lock.ts` is its other half, and
+//! neither can change alone.
+//!
+//! The lock says `{"pid":N}`. It is written beside its place and hard-linked into it, so it is there whole or not
+//! at all, and only one program gets it. One whose program is gone is moved aside first. If what was moved isn't
+//! the lock that was looked at, somebody else was faster, and it is put back.
+//!
+//! **Its limit:** for the moment until it is put back, a third program can take the lock while the second one still
+//! has it. No side can prevent that alone, so whoever has a lock asks [`Lock::is_held`] before it writes. And a lock
+//! may be put back when its program has just finished with it. So one of this process's that is old is taken over.
+
+use crate::{
+    read::{Links, Of, Over, ReadError, open},
+    write::nonce,
+};
+use std::{
+    ffi::OsString,
+    fmt,
+    io::{self, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// A lock is only held for one write of a small file. After this time, one without a text isn't being written any
+/// more, and one of this very process was put back too late, or is from before the machine started again.
+const OLD: Duration = Duration::from_secs(2);
+
+/// Larger than any lock.
+const MOST: usize = 4096;
+
+#[derive(Debug)]
+pub enum LockError {
+    /// Another program has it, or another part of this one: its process, if the lock says it. Try again.
+    Held(Option<u32>),
+    Io(io::Error),
+}
+
+impl fmt::Display for LockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Held(Some(pid)) => write!(f, "process {pid} is changing it: try again"),
+            Self::Held(None) => f.write_str("another program is changing it: try again"),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LockError {}
+
+impl From<io::Error> for LockError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// A lock that this process has, until this is dropped. Keep it for one write only.
+#[derive(Debug)]
+pub struct Lock {
+    path: PathBuf,
+    ino: u64,
+}
+
+/// What a lock file says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    pid: Option<u32>,
+    ino: u64,
+    written: SystemTime,
+}
+
+impl Lock {
+    /// Takes the lock at `path`, whose folder has to exist. It never waits.
+    pub fn take(path: &Path, now: SystemTime) -> Result<Self, LockError> {
+        Self::take_with(path, now, &mut || {})
+    }
+
+    /// `looked` runs between the look at a lock whose program is gone and moving it aside.
+    fn take_with(path: &Path, now: SystemTime, looked: &mut dyn FnMut()) -> Result<Self, LockError> {
+        let mine = Litter(beside(path, "new"));
+        let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&mine.0)?;
+        write!(file, "{{\"pid\":{}}}", std::process::id())?;
+        let ino = file.metadata()?.ino();
+        for _ in 0..4 {
+            match std::fs::hard_link(&mine.0, path) {
+                Ok(()) => return Ok(Self { path: path.into(), ino }),
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+                Err(_) => {}
+            }
+            let Some(seen) = look(path)? else { continue }; // gone meanwhile
+            let is_gone = match seen.pid {
+                Some(pid) if pid != std::process::id() => !is_alive(pid),
+                _ => now.duration_since(seen.written).is_ok_and(|age| age > OLD),
+            };
+            if !is_gone {
+                return Err(LockError::Held(seen.pid));
+            }
+            looked();
+            let aside = Litter(beside(path, "stale"));
+            if std::fs::rename(path, &aside.0).is_err() {
+                continue; // somebody else has moved it
+            }
+            let moved = look(&aside.0)?;
+            // (all of it: a new file may get the number of one that is gone)
+            if moved != Some(seen) {
+                let _ = std::fs::hard_link(&aside.0, path);
+                return Err(LockError::Held(moved.and_then(|moved| moved.pid)));
+            }
+        }
+        Err(LockError::Held(None))
+    }
+
+    /// Whether it is still this process's. Ask before the write that it is for.
+    pub fn is_held(&self) -> bool {
+        matches!(look(&self.path), Ok(Some(seen)) if seen.ino == self.ino && seen.pid == Some(std::process::id()))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if self.is_held() {
+            // (one that stays is taken over when this process has ended)
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct Litter(PathBuf);
+
+impl Drop for Litter {
+    fn drop(&mut self) {
+        // (a name of its own, which nothing reads)
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn beside(path: &Path, what: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(format!(".{what}-{}-{}", std::process::id(), nonce()));
+    name.into()
+}
+
+fn look(path: &Path) -> Result<Option<Seen>, LockError> {
+    let mut file = match open(path, Links::Refuse, Of::Deckhand) {
+        Err(ReadError::Missing) => return Ok(None),
+        file => file.map_err(io::Error::other)?,
+    };
+    let stamp = file.stamp();
+    let text = file.read(MOST, Over::Head).map_err(io::Error::other)?.bytes;
+    let pid = serde_json::from_slice::<serde_json::Value>(&text).ok().and_then(|lock| lock.get("pid")?.as_u64());
+    Ok(Some(Seen {
+        pid: pid.and_then(|pid| u32::try_from(pid).ok()).filter(|pid| (1..=i32::MAX as u32).contains(pid)),
+        ino: stamp.ino,
+        written: SystemTime::UNIX_EPOCH + Duration::from_nanos(u64::try_from(stamp.written).unwrap_or(0)),
+    }))
+}
+
+fn is_alive(pid: u32) -> bool {
+    let pid = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw);
+    // (another user's can't be signalled, but it is there)
+    pid.is_some_and(|pid| !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH)))
+}
+
+#[cfg(test)]
+mod tests;

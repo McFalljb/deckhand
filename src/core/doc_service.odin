@@ -19,6 +19,7 @@ package core
 // or refused whole (doc_edit_apply validates everything before it changes anything).
 
 import "core:crypto/sha2"
+import "../fsio"
 import jg "../jsonguard"
 import "core:fmt"
 import "core:os"
@@ -745,10 +746,138 @@ doc_journal_flush_all :: proc() {
 
 // ---- save, reload, keep, conflicts ----
 
+// What a path holds, as lstat says: what a save found there, or the file it wrote.
+@(private = "file")
+Save_File :: struct {
+	kind: Path_Kind,
+	link: bool,
+	st:   Disk_Stamp,
+	ctim: posix.timespec, // no program can put it back
+	hash: [32]u8, // its text's
+}
+
+@(private = "file")
+save_look :: proc(path: string) -> (f: Save_File) {
+	sb: posix.stat_t
+	if posix.lstat(fsio.note_io_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return
+	return {kind = fsio.kind_of_stat(&sb), link = posix.S_ISLNK(sb.st_mode), st = stamp_of_stat(&sb), ctim = sb.st_ctim}
+}
+
+// Whether path still holds f: untouched since, or a file with the same text and permissions.
+// swapped: f may have been swapped since, which changes the ctime.
+@(private = "file")
+save_holds :: proc(path: string, f: Save_File, swapped := false) -> bool {
+	now := save_look(path)
+	if now.kind == .Missing do return false
+	if now.kind == f.kind && now.link == f.link && now.st == f.st && (swapped || now.ctim == f.ctim) do return true
+	if now.kind != .File || now.st.mode != f.st.mode do return false
+	data, base, refused := doc_disk_read(path)
+	defer delete(data)
+	return refused == "" && base.hash == f.hash
+}
+
+// Whether path names the very file f (f held open: its inode is no other file's).
+@(private = "file")
+save_is :: proc(path: string, f: Save_File) -> bool {
+	now := save_look(path)
+	return now.kind != .Missing && now.st.dev == f.st.dev && now.st.inode == f.st.inode
+}
+
+// Whether tmp is the file this save wrote, with what it wrote in it.
+@(private = "file")
+save_ready :: proc(tmp: string, ours: Save_File) -> bool {return save_is(tmp, ours) && save_holds(tmp, ours)}
+
+// Where a save stands when another program can act (tests: doc_save_step_hook).
+Doc_Save_Step :: enum u8 {
+	Looked, // what is there is what the document stands on; nothing written yet
+	Syncing, // ours is written beside it, and goes to the disk
+	Written,
+	Again, // looked again, right before the swap or rename
+	Swapped, // ours is in place, what was there is beside it
+	Other, // what was there is another program's: about to go back
+	Back, // swapped back
+}
+doc_save_step_hook: proc(step: Doc_Save_Step)
+
+@(private = "file")
+save_step :: proc(step: Doc_Save_Step) {
+	when ODIN_TEST do if doc_save_step_hook != nil do doc_save_step_hook(step)
+}
+
+// Tests: a disk that cannot swap, or cannot rename without replacing.
+doc_save_swap: proc(a, b: string) -> bool = swap_paths
+doc_save_exclusive : proc(dir: posix.FD, from, to: cstring, destination: posix.FD = -1) -> Trash_Rename = fsio.rename_exclusive_at
+
+// Puts ours (at tmp) at target, where was is (missing: nothing is), and never over anything else:
+// the two swap names, and what comes out is looked at; if another program saved there since the
+// last look, it goes back. Where the disk cannot swap (some network disks, Linux): a look, then a
+// rename, and what is written between those two is lost. On every disk so is what a program writes
+// through a handle it opened before the save, after the last look: it has the old file open.
+// kept: tmp holds a version of another program's, or what was there while another file than ours is in
+// its place now; else tmp is ours, gone, was (looked at last), or not ours to touch.
+@(private = "file")
+save_commit :: proc(tmp, target: string, was, ours: Save_File, missing: bool) -> (done, kept: bool) {
+	ctmp, ctarget := strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(target, context.temp_allocator)
+	save_step(.Written)
+	if !save_ready(tmp, ours) do return false, false
+	if missing {
+		#partial switch doc_save_exclusive(posix.AT_FDCWD, ctmp, ctarget) {
+		case .Ok:     return true, false
+		case .Exists: return false, false
+		}
+		if kind, _, _ := path_lstat(target); kind != .Missing do return false, false // a disk without an exclusive rename
+		return posix.rename(ctmp, ctarget) == 0, false
+	}
+	if !save_holds(target, was) do return false, false
+	save_step(.Again)
+	if !doc_save_swap(tmp, target) {
+		if !save_holds(target, was) || !save_ready(tmp, ours) do return false, false
+		return posix.rename(ctmp, ctarget) == 0, false
+	}
+	save_step(.Swapped)
+	if !save_is(target, ours) && save_look(target).kind != .Missing do return false, true // another program's took its place, before the swap or after it
+	if save_holds(tmp, was, swapped = true) do return true, false
+	save_step(.Other)
+	if !doc_save_swap(tmp, target) do return false, true // ours is gone from there already
+	save_step(.Back)
+	mine := ours
+	if save_is(tmp, ours) do mine.st.mode = save_look(tmp).st.mode
+	if save_holds(tmp, mine, swapped = true) {
+		// permissions another program narrowed while ours was there are for the file that is back
+		if back := save_look(target); mine.st.mode != ours.st.mode && back.kind == .File && !back.link {
+			posix.fchmodat(posix.AT_FDCWD, ctarget, transmute(posix.mode_t)posix._mode_t(back.st.mode & mine.st.mode), {.SYMLINK_NOFOLLOW})
+		}
+		return false, false
+	}
+	doc_save_swap(tmp, target) // saved over ours meanwhile: the newest stays in place
+	return false, true
+}
+
+// Whether a save may go ahead over what is on disk now ("" = yes): it is the document's base, or the
+// version overwrite_disk names.
+@(private = "file")
+save_refusal :: proc(d: ^Doc, overwrite_disk: string) -> (now: Disk_Base, err: string) {
+	text: []u8
+	ok: bool
+	now, text, ok = doc_disk_now(d)
+	delete(text)
+	if !ok do return now, "not saved: the file on disk cannot be read now"
+	if now.missing {
+		if overwrite_disk != "missing" do return now, DOC_MISSING
+	} else if now.hash != d.base.hash || d.conflict != nil {
+		if overwrite_disk != doc_hash_hex(now.hash) {
+			if d.conflict == nil do d.conflict = Doc_Conflict{disk = now, detected_ts = time.now()._nsec}
+			return now, DOC_CONFLICT
+		}
+	}
+	return now, ""
+}
+
 // Writes the document to its file (atomically: a temporary file beside it, synced, the file's
-// permissions, renamed over it). Refused while the file changed on disk since its base unless
-// overwrite_disk is the disk's sha256 now (an explicit Overwrite after Compare), or "missing" for a
-// file that is gone. A refused save keeps the text (dirty, journaled).
+// permissions, put in its place). Refused while the file changed on disk since its base, up to the
+// moment it is replaced (save_commit), unless overwrite_disk is the disk's sha256 now (an explicit
+// Overwrite after Compare), or "missing" for a file that is gone. A refused save keeps the text
+// (dirty, journaled).
 doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: string) {
 	if rev != 0 && rev != d.rev do return fmt.tprintf("rev %d is not the document's (%d)", rev, d.rev)
 	if d.readonly do return fmt.tprintf("not saved: %s", d.readonly_why)
@@ -759,24 +888,19 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 	if kind := settings_json_kind(d.key.path); kind != .None {
 		if jerr := json_check(tb_text(&d.buf, context.temp_allocator), comments = kind == .Comments); jerr != "" do return fmt.tprintf("not saved: invalid JSON at %s", jerr)
 	}
-	now, _, ok := doc_disk_now(d)
-	if !ok do return "not saved: the file on disk cannot be read now"
-	if now.missing {
-		if overwrite_disk != "missing" do return DOC_MISSING
-	} else if now.hash != d.base.hash || d.conflict != nil {
-		if overwrite_disk != doc_hash_hex(now.hash) {
-			if d.conflict == nil do d.conflict = Doc_Conflict{disk = now, detected_ts = time.now()._nsec}
-			return DOC_CONFLICT
-		}
-	}
 	target := d.key.path
+	was := save_look(target) // before it is read: a change since shows
+	now: Disk_Base
+	if now, err = save_refusal(d, overwrite_disk); err != "" do return
+	was.hash = now.hash
+	save_step(.Looked)
 	mode := u32(0o644)
 	if k, st := path_stat(target); k == .File {
 		mode = st.mode
 		if posix.access(strings.clone_to_cstring(target, context.temp_allocator), {.W_OK}) != .OK do return fmt.tprintf("%s is read-only (no write permission): not saved", filepath.base(target))
 	}
 	dir, base := filepath.split(target)
-	tmp := fmt.tprintf("%s.%s.deckhand-%d.tmp", dir, base, time.now()._nsec)
+	tmp := fmt.tprintf("%s/.%s.deckhand-%d.tmp", dir, base, time.now()._nsec) // (split leaves dir without its slash)
 	fd := posix.open(strings.clone_to_cstring(tmp, context.temp_allocator), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
 	if fd < 0 do return fmt.tprintf("cannot write %s: %s", dir, string(posix.strerror(posix.errno())))
 	wrote := true
@@ -794,17 +918,29 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 			c = c[n:]
 		}
 	}
-	wrote = wrote && posix.fsync(fd) == .OK
 	wrote = wrote && posix.fchmod(fd, transmute(posix.mode_t)posix._mode_t(mode)) == .OK // the file's permissions (the umask may narrow a new one)
 	sb: posix.stat_t
-	wrote = wrote && posix.fstat(fd, &sb) == .OK
-	posix.close(fd)
-	if !wrote || posix.rename(strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(target, context.temp_allocator)) != 0 {
-		posix.unlink(strings.clone_to_cstring(tmp, context.temp_allocator))
-		return fmt.tprintf("could not save %s", target)
-	}
+	wrote = posix.fstat(fd, &sb) == .OK && wrote // before the sync, which takes long: what is written into it since shows
+	save_step(.Syncing)
+	wrote = wrote && posix.fsync(fd) == .OK
+	defer posix.close(fd)
 	st := stamp_of_stat(&sb)
-	d.base = {hash = doc_hash_buffer(&d.buf), size = st.size, mtime_ns = st.mtime, dev = st.dev, ino = st.inode}
+	ours := Save_File{kind = .File, st = st, ctim = sb.st_ctim, hash = doc_hash_buffer(&d.buf)}
+	done, kept := false, false
+	if wrote do done, kept = save_commit(tmp, target, was, ours, now.missing)
+	if done || !kept && save_is(tmp, ours) do posix.unlink(strings.clone_to_cstring(tmp, context.temp_allocator))
+	if !done {
+		if wrote {
+			// what is there may be another text under the stamp of the base: it is read, now and when Save is
+			// pressed again
+			d.base.size = -1
+			now, err = save_refusal(d, overwrite_disk)
+			if err == "" && !now.missing && now.hash == d.base.hash do d.base = now
+		}
+		if kept do return fmt.tprintf("not saved: the file changed while it was being saved; another version of it is now %s", tmp)
+		return err != "" ? err : fmt.tprintf("could not save %s", target)
+	}
+	d.base = {hash = ours.hash, size = st.size, mtime_ns = st.mtime, dev = st.dev, ino = st.inode}
 	d.key.dev, d.key.ino = st.dev, st.inode
 	d.saved_rev = d.rev
 	d.saved_is_base = true

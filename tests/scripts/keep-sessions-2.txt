@@ -4,7 +4,7 @@
 # screen_hashes has logged.
 wait 300
 waitstate 5000 open_sessions.0.tabs.6.status running
-assert_state open_sessions.0.tabs.6.held 7
+assert_state open_sessions.0.tabs.6.holder_term 7
 assert_state open_sessions.0.tabs.0.status running
 # the palette's Restart session holder (a development build): the holder upgrades in place to the
 # same build; the sessions must not notice (keep-sessions.sh: same pids, running, exact, counting)

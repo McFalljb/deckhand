@@ -2476,8 +2476,10 @@ Deckhand has a small code editor with syntax highlighting.
 - **Fold** ⌥⌘[ and **Unfold** ⌥⌘] the block at the caret, or click the arrow beside the line's number;
   **Fold all** and **Unfold all** do it for the whole file. **Show or hide whitespace** draws spaces and tabs.
 - **To search the text of the project's files**, use [**Search in project…**](#the-files-tab) (⇧⌘F).
-- **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
-  then a rename). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
+- **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file
+  that takes the file's place). If another program saves the file in the same moment, its version
+  stays on disk, yours stays unsaved in the editor, and you choose as when the file changes on disk
+  (below). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
   meanwhile is left for you to choose.
 - **Autosave** is off until you choose it in **Settings › Editor**: **After a pause** saves a second after you stop
   typing, **On leaving the file** when the keyboard goes to another tab, panel or app. It saves the text just as it is,

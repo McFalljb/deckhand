@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SET_EDITOR, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
+use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
@@ -90,12 +91,21 @@ impl Host {
     pub fn forward(&self, id: u64, origin: Origin, command: &Value, cx: &mut App) {
         let message = format!("{ID_PREFIX}{id}");
         let app = self.app.borrow().clone();
-        if !self.link.send(&out::command(&message, &command.to_string(), true, "")) {
+        let said = match as_the_windows(&origin, command) {
+            Some(own) => out::window_command(&message, &own, true),
+            None => out::command(&message, &command.to_string(), true, ""),
+        };
+        if !self.link.send(&said) {
             return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, NOT_CONNECTED))));
         }
         self.asks(&message, origin.clone(), command);
         let command = command.clone();
-        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(Some(&message), &origin, &command, cx))));
+        cx.defer(move |cx| {
+            drop(app.update(cx, |app, cx| {
+                app.note_close(Some(&message), &origin, &command, cx);
+                app.note_start(Some(&message), &origin, &command);
+            }))
+        });
     }
 
     /// A rename, once no unsaved text is in its way ([`rename`]). `save`: once that is saved.
@@ -139,7 +149,8 @@ fn may_be_parked_as(asked: &Value, parked: &Value) -> bool {
 /// `ProtectedHostLayer` is that layer's alone to send: an approval's token, and the commands of its
 /// buttons that approve a mod or drop a question. `mod_propose` is one of them because the core takes a
 /// mod from this window as the user's own, and approved. A browser tab's own bars answer what its page
-/// asks (they send by the link), and `holder_replace` is an answer to Deckhand too.
+/// asks (they send by the link), and `holder_replace` is an answer to Deckhand too, as is `core_handover`, which leaves the core
+/// that this app came with.
 pub(crate) fn refusal(command: &Value) -> Option<String> {
     let kind = command["type"].as_str().unwrap_or_default();
     if matches!(
@@ -154,11 +165,26 @@ pub(crate) fn refusal(command: &Value) -> Option<String> {
             | "browser_popup"
             | "browser_download"
             | "holder_replace"
+            | "core_handover"
     ) {
         return Some(format!("a script may not send `{kind}`: the user answers in Deckhand's own prompt"));
     }
     let token = ["confirm", "confirm_token"].into_iter().find(|key| command.get(key).is_some())?;
     Some(format!("a script may not send `{token}`: the user confirms in Deckhand's own prompt"))
+}
+
+/// What a panel may ask that the core takes from the window alone: it is sent as the window's own.
+/// Never for a mod, which the core refuses.
+fn as_the_windows(origin: &Origin, command: &Value) -> Option<WindowCommand> {
+    match command["type"].as_str().filter(|_| !matches!(origin, Origin::Mod(_)))? {
+        "claude_status_dismiss" => Some(WindowCommand::ClaudeStatusDismiss { tab_id: command["tab_id"].as_u64()? }),
+        // Setup's own press (`by_hand`). The core runs it only when its list says the same of the same item.
+        "harness_install" if *origin == Origin::Bundled => {
+            let text = |key: &str| command[key].as_str().unwrap_or_default().to_owned();
+            Some(WindowCommand::HarnessInstall { item: text("item"), command: text("command"), dismiss: command["dismiss"] == true })
+        }
+        _ => None,
+    }
 }
 
 /// A result as the script that asked gets it: that the user is asked, never the token of the answer.
@@ -189,6 +215,20 @@ impl HostApi for Host {
                     };
                     app.shell().read(cx).reply(id, &said.to_string());
                 });
+            });
+        }
+        if command["type"] == SET_EDITOR {
+            // the window's own too: it keeps them
+            let app = self.app.borrow().clone();
+            return cx.defer(move |cx| {
+                let over = move |app: &mut DeckhandApp, done, cx: &mut Context<DeckhandApp>| {
+                    let said = match done {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(why) => json!({ "ok": false, "error": why }),
+                    };
+                    app.shell().read(cx).reply(id, &said.to_string());
+                };
+                let _ = app.update(cx, |app, cx| app.set_editor(&command, over, cx));
             });
         }
         let Some(why) = refusal(&command) else {
@@ -326,7 +366,7 @@ impl Places {
 
     fn tell(&self, cx: &mut App) {
         let surfaces = self.surfaces.clone();
-        cx.defer(move |cx| surfaces.update(cx, |_, cx| cx.emit(SurfacesEvent::Moved))); // not in the middle of a draw
+        cx.defer(move |cx| surfaces.update(cx, |_, cx| cx.emit(SurfacesEvent::Placed))); // not in the middle of a draw
     }
 
     /// A tab in a hidden window is not on screen.
@@ -970,7 +1010,7 @@ mod tests {
         // the prompt's own button, and what app.rs does itself
         assert_eq!(
             never,
-            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
+            ["cancel_pending", "browser_find", "quit", "show_files", "show_tools", "recent_tab", "use_previous_core", "files_reveal_active", "save_file", "save_all", "recovered_files", "edit_ui"],
             "an action that names a command, and never gets one"
         );
     }
@@ -997,6 +1037,7 @@ mod tests {
         assert_eq!((step(20, "text_reset"), step(0, "text_reset")), (Some(0), None));
     }
 
+    #[cfg(unix)] // (its paths are whole ones there)
     #[test]
     fn the_users_files_are_where_the_core_looks() {
         let at = |env: &[(&str, &str)], id| UserFiles::new(&Env::fixed(false, env), "/data".into()).path(id, &AtlasFolder::default()).unwrap();

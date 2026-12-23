@@ -54,6 +54,7 @@ export const COMMANDS = {
     ["close_tab", "Close tab", "", "cmd-w"],
     ["next_tab", "Next tab", "", "shift-cmd-]"],
     ["prev_tab", "Previous tab", "", "shift-cmd-["],
+    ["recent_tab", "Last used tab", "Hold ⌃ to go further back", "ctrl-tab"],
   ],
   "IDE and files": [
     ["open_file", "Open file…", "By its name, with a line of it; or a session or a project", "cmd-p"],
@@ -155,7 +156,16 @@ export const COMMANDS = {
     ["kit_gallery", "Kit gallery", "Every component a panel can use", ""],
     ["rescan", "Rescan sessions", "", ""],
     ["restart_without_mods", "Restart without mods", "", ""],
+    ["use_previous_core", "Use previous core", "The background core from before the last update", ""],
+    ["restart_session_holder", "Restart session holder", "As you built it; every session keeps running", ""],
+    ["take_back", "Take back the view", "", ""],
   ],
+};
+
+/** What is in the palette only while it can be done. */
+const ONLY_WHEN = {
+  restart_session_holder: (ui) => ui.holder_restart === true,
+  take_back: (ui) => ui.core?.state === "viewed_elsewhere",
 };
 
 const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, section, ...(detail && { detail }), ...(shortcut && { shortcut }) });
@@ -176,7 +186,7 @@ export function sessionItems({ sessions, workspaces }) {
 
 /** Everything the palette runs. */
 export const paletteItems = (state) => [
-  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
+  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.filter(([id]) => ONLY_WHEN[id]?.(state.ui) ?? true).map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
   ...sessionItems(state),
 ];
 
@@ -316,6 +326,3 @@ export function launch(state, project, harness, address) {
  * before that, so `transcript`, which only one in the history has, says it.
  */
 export const canName = (harness, session) => (harness === "pi" ? session.pi_rename === true : Boolean(session.pi_session_id) && (harness !== "copilot" || session.transcript !== undefined));
-
-/** Nothing to work on yet: the core has spoken and has no project. The Chats folder is always listed. */
-export const isFirstRun = ({ rev, workspaces, ui }) => rev !== null && Array.isArray(workspaces.items) && workspaces.items.every((one) => one.group === "chats") && !ui.welcome_dismissed;

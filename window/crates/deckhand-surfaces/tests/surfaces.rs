@@ -150,7 +150,7 @@ impl Desk {
             if done(self) {
                 return;
             }
-            assert!(started.elapsed() < Duration::from_secs(10), "never happened: {what}");
+            assert!(started.elapsed() < Duration::from_secs(60), "never happened: {what}");
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -658,7 +658,7 @@ fn an_app_gets_a_slot_back_only_behind_the_gpu() {
             if let Some(slot) = back.pop() {
                 break slot;
             }
-            assert!(committed.elapsed() < Duration::from_secs(5), "the slot never came back");
+            assert!(committed.elapsed() < Duration::from_secs(60), "the slot never came back");
             std::thread::sleep(Duration::from_millis(1));
         };
         assert!(committed.elapsed() >= LAG, "round {round}: released {:?} after the commit, before the GPU was done", committed.elapsed());

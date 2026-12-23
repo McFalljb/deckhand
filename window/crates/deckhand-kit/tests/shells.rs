@@ -15,8 +15,8 @@ use std::{
 
 use deckhand_kit::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
     component::input::{EditorState, InputState, TextareaState},
     div, point, px, size,
 };
@@ -165,7 +165,7 @@ impl Gallery {
             input: cx.new(|cx| InputState::new(window, cx).default_value("deckhand")),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             text: cx.new(|cx| TextareaState::new(window, cx).default_value("Check the build\nand say what broke.")),
-            code: CodeEditor::state("markdown", "# Steps\n\nCheck the build and say what broke.", true, window, cx),
+            code: CodeEditor::state("markdown", "# Steps\n\nCheck the build and say what broke.", Some(true), window, cx),
             select: Select::state(vec![SelectOption::new("opus", "Opus"), SelectOption::new("sonnet", "Sonnet")], Some("opus"), window, cx),
             table: DataTable::state(columns, rows, window, cx),
             rename: cx.new(|cx| InlineEditRow::new("Name", "Nightly check", &overlays, window, cx)),
@@ -364,7 +364,7 @@ struct FormPage {
     form: Option<OverlayId>,
     row: Option<Entity<InlineEditRow>>,
     field: Entity<InputState>,
-    no_field: bool,
+    fieldless: bool,
     submitted: Rc<Cell<usize>>,
     saved: Rc<RefCell<Vec<String>>>,
     _saved: Subscription,
@@ -377,7 +377,7 @@ impl FormPage {
         let saved = Rc::new(RefCell::new(Vec::new()));
         let log = saved.clone();
         let _saved = cx.subscribe(&row, move |_, _, InlineEditEvent::Saved(value): &InlineEditEvent, _| log.borrow_mut().push(value.to_string()));
-        Self { overlays, form: None, row: Some(row), field: cx.new(|cx| InputState::new(window, cx)), no_field: false, submitted: Rc::default(), saved, _saved }
+        Self { overlays, form: None, row: Some(row), field: cx.new(|cx| InputState::new(window, cx)), fieldless: false, submitted: Rc::default(), saved, _saved }
     }
 
     fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,7 +401,7 @@ impl Render for FormPage {
             FormModal::new(&self.overlays, id, "Job")
                 .on_submit(move |_, _| submitted.set(submitted.get() + 1))
                 .children(self.row.clone())
-                .children((!self.no_field).then(|| Input::new(&self.field).accessibility_label("Folder")))
+                .children((!self.fieldless).then(|| Input::new(&self.field).accessibility_label("Folder")))
         }))
     }
 }
@@ -422,16 +422,15 @@ fn escape_leaves_the_inline_edit_then_the_form() {
 }
 
 #[test]
-fn escape_closes_a_form_that_lost_what_had_the_keyboard() {
+fn escape_closes_a_form_whose_focused_field_is_gone() {
     let mut h = Harness::open(FormPage::new);
     h.update(FormPage::open_form);
     h.update(|p, window, cx| p.field.update(cx, |field, cx| field.focus(window, cx)));
-    h.settle();
+    h.keys("x");
     h.update(|p, _, cx| {
-        p.no_field = true;
+        p.fieldless = true;
         cx.notify();
     });
-    h.settle();
     h.keys("escape");
     assert!(!h.update(|p, _, cx| p.form_is_open(cx)));
 }
@@ -471,6 +470,62 @@ fn a_dirty_form_asks_before_escape_closes_it() {
     // The question is a dialog of its own: Tab to "Discard", Enter.
     h.keys("escape tab tab enter");
     assert_eq!(asked(&mut h), (false, false));
+}
+
+/// A form over something that takes keys, as a terminal does.
+struct HeldPage {
+    overlays: Entity<Overlays>,
+    form: OverlayId,
+    held: bool,
+    focus: FocusHandle,
+    keys: Vec<String>,
+}
+
+impl Render for HeldPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = div().h(px(100.)).track_focus(&self.focus).on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| this.keys.push(event.keystroke.key.clone())));
+        div().relative().size_full().child(FormModal::new(&self.overlays, self.form, "Job").height(px(400.)).held(self.held).child(terminal))
+    }
+}
+
+#[test]
+fn a_form_that_is_held_has_no_way_out_and_leaves_escape_to_what_has_the_keyboard() {
+    let mut h = Harness::open(|window, cx| {
+        let overlays = cx.new(Overlays::new);
+        let form = overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        HeldPage { overlays, form, held: true, focus, keys: Vec::new() }
+    });
+    // The window is 1100 by 720, and the form 520 by 400: beside it, its × and its Cancel.
+    let ways_out = [point(px(20.), px(700.)), point(px(790.), px(185.)), point(px(715.), px(535.))];
+    let is_open = |h: &mut Harness<HeldPage>| h.update(|p, _, cx| p.overlays.read(cx).is_open(p.form));
+    let click = |h: &mut Harness<HeldPage>, at: Point<Pixels>| h.mouse(at, at, |_, _, _| {});
+    h.keys("escape a");
+    assert_eq!((is_open(&mut h), h.update(|p, _, _| p.keys.join(" "))), (true, "escape a".into()));
+    for at in ways_out {
+        click(&mut h, at);
+        assert!(is_open(&mut h), "{at:?}");
+    }
+    // let go, each of them leaves it again
+    h.update(|p, _, cx| {
+        p.held = false;
+        cx.notify();
+    });
+    for way in [None, Some(ways_out[0]), Some(ways_out[1]), Some(ways_out[2])] {
+        h.update(|p, window, cx| {
+            p.form = p.overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx));
+            window.focus(&p.focus, cx);
+            cx.notify();
+        });
+        assert!(is_open(&mut h));
+        match way {
+            Some(at) => click(&mut h, at),
+            None => h.keys("escape"),
+        }
+        assert!(!is_open(&mut h), "{way:?}");
+    }
+    assert_eq!(h.update(|p, _, _| p.keys.join(" ")), "escape a", "Escape was the form's");
 }
 
 /// Marks where its parent, which must be `relative`, is drawn.
@@ -1170,7 +1225,7 @@ impl Render for CodePage {
 #[test]
 fn a_code_editor_edits_wraps_and_finds() {
     let long = format!("one two one\n{}", "word ".repeat(400));
-    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, true, window, cx), readonly: false, disabled: false });
+    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, Some(true), window, cx), readonly: false, disabled: false });
     let rows = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).content_height_f64());
     let wraps = |h: &mut Harness<CodePage>| h.update(|p, _, cx| CodeEditor::soft_wrap(&p.code, cx));
     let first = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value().lines().next().unwrap().to_owned());
@@ -1189,7 +1244,7 @@ fn a_code_editor_edits_wraps_and_finds() {
     h.keys("cmd-z");
     assert_eq!(first(&mut h), "one two one");
     h.keys("escape cmd-up tab");
-    assert_eq!(first(&mut h), "  one two one");
+    assert_eq!(first(&mut h), "    one two one");
     h.keys("shift-tab");
     assert_eq!(first(&mut h), "one two one");
     h.keys("cmd-f");
@@ -1199,9 +1254,62 @@ fn a_code_editor_edits_wraps_and_finds() {
     assert_eq!(h.update(|p, _, cx| p.code.read(cx).language_name()), "toml");
 }
 
+/// One that is open follows the settings at once, and one that opens later has them.
+#[test]
+fn a_code_editor_is_as_the_settings_have_the_editors() {
+    use code::settings::EditorSettings;
+    const TEXT: &str = "a:\n  b:\n    c\n";
+    for opened_before in [true, false] {
+        for wrap in [None, Some(true), Some(false)] {
+            let told = format!("opened before: {opened_before}, wrap: {wrap:?}");
+            let set = |h: &mut Harness<CodePage>, change: &dyn Fn(&mut EditorSettings)| {
+                h.update(|_, _, cx| {
+                    let mut settings = EditorSettings::of(cx).clone();
+                    change(&mut settings);
+                    cx.set_global(settings);
+                });
+                h.settle();
+            };
+            let mut h = Harness::open(move |window, cx| {
+                if !opened_before {
+                    cx.set_global(EditorSettings { line_numbers: false, indent_guides: false, wrap_code: true, tab_size: 8, hard_tabs: true, ..Default::default() });
+                }
+                CodePage { code: CodeEditor::state("", TEXT, wrap, window, cx), readonly: false, disabled: false }
+            });
+            h.settle();
+            let look = |h: &mut Harness<CodePage>| {
+                let (tab, wraps) = h.update(|p, _, cx| (p.code.read(cx).indent_tab_size(), CodeEditor::soft_wrap(&p.code, cx)));
+                (h.cx.capture_screenshot(h.window).unwrap().into_raw(), (tab.tab_size, tab.hard_tabs, wraps))
+            };
+            let shipped = |h: &mut Harness<CodePage>| set(h, &|s| *s = EditorSettings::default());
+            let (first, was) = look(&mut h);
+            assert_eq!(was, (2, false, wrap.unwrap_or(!opened_before)), "{told}: its text says how it indents");
+            shipped(&mut h);
+            let (plain, _) = look(&mut h);
+            assert_eq!(first == plain, opened_before, "{told}: with numbers and guides");
+            for change in [(|s| s.line_numbers = false) as fn(&mut EditorSettings), |s| s.indent_guides = false] {
+                set(&mut h, &change);
+                assert!(look(&mut h).0 != plain, "{told}");
+                shipped(&mut h);
+                assert!(look(&mut h).0 == plain, "{told}");
+            }
+            // another text has its own word, or none
+            h.update(|p, window, cx| CodeEditor::set_value(&p.code, "a", window, cx));
+            set(&mut h, &|s| (s.tab_size, s.hard_tabs, s.wrap_code) = (8, true, true));
+            assert_eq!(look(&mut h).1, (8, true, wrap.unwrap_or(true)), "{told}");
+            // one that was turned over here stays until that is what changes
+            if wrap.is_none() {
+                h.update(|p, window, cx| CodeEditor::set_soft_wrap(&p.code, false, window, cx));
+                set(&mut h, &|s| s.tab_size = 2);
+                assert_eq!(look(&mut h).1, (2, true, false));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_code_editor_to_read_takes_no_edit() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", false, window, cx), readonly: true, disabled: false });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", Some(false), window, cx), readonly: true, disabled: false });
     h.settle();
     h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
     h.keys("x");
@@ -1231,7 +1339,7 @@ fn menu_keys(h: &mut Harness<CodePage>) -> Rc<RefCell<Vec<&'static str>>> {
 
 #[test]
 fn a_code_editors_keys_are_its_own_before_the_menus() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", true, window, cx), readonly: false, disabled: false });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", Some(true), window, cx), readonly: false, disabled: false });
     let ran = menu_keys(&mut h);
     let text = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value());
     let search = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).search_session().clone());
@@ -1279,7 +1387,7 @@ fn a_code_editors_keys_are_its_own_before_the_menus() {
 
 #[test]
 fn a_disabled_code_editor_has_no_find_and_no_wrap() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", true, window, cx), readonly: false, disabled: false });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", Some(true), window, cx), readonly: false, disabled: false });
     let now = |h: &mut Harness<CodePage>| {
         h.update(|p, _, cx| {
             let code = p.code.read(cx);

@@ -29,6 +29,9 @@ pub mod login;
 pub mod login_env;
 #[cfg(unix)]
 pub mod paths;
+#[cfg(all(test, unix))]
+#[path = "../../tests/program.rs"]
+mod program;
 #[cfg(unix)]
 pub mod successor;
 #[cfg(unix)]

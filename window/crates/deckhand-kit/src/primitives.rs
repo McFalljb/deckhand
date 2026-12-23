@@ -4,6 +4,7 @@
 //! `Checkbox`, `Switch` and `Tooltip` need no opinion beyond the theme and are the library's own.
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     ops::Range,
     rc::Rc,
@@ -13,7 +14,7 @@ use std::{
 pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hitbox, Hsla, IntoElement, Keystroke, ParentElement, Pixels,
-    RenderOnce, ScrollHandle, SharedString, Styled, StyledText, Window,
+    RenderOnce, ScrollHandle, SharedString, Styled, StyledText, Subscription, Window,
     base::{self as gc_base, TestSupportExt as _, TestTextExt as _},
     component::{
         self as gc, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
@@ -31,7 +32,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    code::{CODE_CONTEXT, CodeCommand, CodeTools, RunCode, TEXT_CONTEXT},
+    code::{
+        CODE_CONTEXT, CodeCommand, CodeTools, RunCode, TEXT_CONTEXT,
+        settings::{EditorSettings, indent_of},
+    },
     theme::{Color, KitThemeExt as _, StatusTokens},
 };
 
@@ -464,9 +468,10 @@ impl RenderOnce for TextArea {
     }
 }
 
-/// Whether each code editor wraps: the library sets that and does not say it.
+/// Whether each code editor wraps: the library sets that and does not say it. And what has it follow
+/// [`EditorSettings`] as long as it is there.
 #[derive(Default)]
-struct SoftWraps(HashMap<EntityId, bool>);
+struct SoftWraps(HashMap<EntityId, (bool, Option<Subscription>)>);
 
 impl Global for SoftWraps {}
 
@@ -488,12 +493,51 @@ impl CodeEditor {
         Self { state: state.clone(), label: None, height: Some(px(240.)), toolbar: true, disabled: false, readonly: false }
     }
 
-    /// The state of a text in `language`, by the name of its grammar ("markdown", "toml"; "": plain text).
-    pub fn state(language: &str, value: impl Into<SharedString>, wrap: bool, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
+    /// The state of a text in `language`, by the name of its grammar ("markdown", "toml"; "": plain text). It
+    /// is shown as [`EditorSettings`] has it, now and when that changes; `wrap`: but for this, which the place says.
+    pub fn state(language: &str, value: impl Into<SharedString>, wrap: Option<bool>, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
         let (language, value) = (grammar(language), value.into());
-        let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).folding(true).indent_guides(true).soft_wrap(wrap).default_value(value));
-        Self::note_wrap(&state, wrap, cx);
+        let own = EditorSettings::of(cx).clone();
+        let on = wrap.unwrap_or(own.wraps(&language));
+        let state = cx.new(|cx| {
+            let state = EditorState::new(window, cx).language(language).line_number(own.line_numbers).folding(true).indent_guides(own.indent_guides);
+            state.soft_wrap(on).tab_size(own.indent(indent_of(&value))).default_value(value)
+        });
+        Self::note_wrap(&state, on, cx);
+        let (editor, was) = (state.downgrade(), RefCell::new(own));
+        let follows = window.observe_global::<EditorSettings>(cx, move |window, cx| {
+            let now = EditorSettings::of(cx).clone();
+            let was = was.replace(now.clone());
+            if let Some(state) = editor.upgrade() {
+                let language = state.read(cx).language_name();
+                // (one that was turned over here stays, unless that is what changed)
+                if wrap.is_none() && now.wraps(&language) != was.wraps(&language) {
+                    Self::set_soft_wrap(&state, now.wraps(&language), window, cx);
+                }
+                state.update(cx, |state, cx| {
+                    state.set_line_number(now.line_numbers, window, cx);
+                    state.set_indent_guides(now.indent_guides, window, cx);
+                });
+                Self::follow_indent(&state, cx);
+            }
+        });
+        if let Some(noted) = cx.default_global::<SoftWraps>().0.get_mut(&state.entity_id()) {
+            noted.1 = Some(follows);
+        }
         state
+    }
+
+    /// Puts another text in its place.
+    pub fn set_value(state: &Entity<EditorState>, value: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        let value: SharedString = value.into();
+        state.update(cx, |state, cx| state.set_value(value, window, cx));
+        Self::follow_indent(state, cx);
+    }
+
+    /// It indents as its text does, else as the settings say.
+    fn follow_indent(state: &Entity<EditorState>, cx: &mut App) {
+        let indent = EditorSettings::of(cx).indent(indent_of(&state.read(cx).value()));
+        state.update(cx, |state, cx| state.set_tab_size(indent, cx));
     }
 
     /// Colours the text as another language.
@@ -504,7 +548,7 @@ impl CodeEditor {
 
     pub fn soft_wrap(state: &Entity<EditorState>, cx: &App) -> bool {
         // (the library's default is to wrap)
-        cx.try_global::<SoftWraps>().and_then(|all| all.0.get(&state.entity_id())).copied().unwrap_or(true)
+        cx.try_global::<SoftWraps>().and_then(|all| all.0.get(&state.entity_id())).is_none_or(|(on, _)| *on)
     }
 
     pub fn set_soft_wrap(state: &Entity<EditorState>, on: bool, window: &mut Window, cx: &mut App) {
@@ -536,7 +580,11 @@ impl CodeEditor {
 
     fn note_wrap(state: &Entity<EditorState>, on: bool, cx: &mut App) {
         let id = state.entity_id();
-        if cx.default_global::<SoftWraps>().0.insert(id, on).is_none() {
+        let noted = &mut cx.default_global::<SoftWraps>().0;
+        if let Some(noted) = noted.get_mut(&id) {
+            noted.0 = on;
+        } else {
+            noted.insert(id, (on, None));
             cx.observe_release(state, move |_, cx| {
                 cx.default_global::<SoftWraps>().0.remove(&id);
             })

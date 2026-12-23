@@ -7,8 +7,8 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui_kit::{
-    Action, AnyElement, App, Bounds, Div, ElementId, FocusHandle, IntoElement, KeyContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, OperatingSystem, ParentElement, Pixels, Point,
-    RenderOnce, Role, ScrollHandle, SharedString, Stateful, Styled, Window, actions, canvas,
+    Action, AnyElement, App, Bounds, Div, ElementId, FocusHandle, IntoElement, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, MouseButton, MouseDownEvent, OperatingSystem, ParentElement,
+    Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString, Stateful, Styled, Window, actions, canvas,
     component::{Icon, IconName, Sizable as _, h_flex, input, scroll::ScrollableElement as _, spinner::Spinner, v_flex},
     div, point,
     prelude::*,
@@ -43,21 +43,18 @@ pub(crate) fn same_key(written: &str, stroke: &Keystroke) -> bool {
     Keystroke::parse_with_os(&here, os).is_ok_and(|key| key.modifiers == stroke.modifiers && key.key == stroke.key)
 }
 
+/// The key as the tree that has the keyboard names it. (Not what is typed in a field in it: that is the last
+/// context then.)
+pub(crate) fn key_at(event: &KeystrokeEvent) -> Option<SharedString> {
+    let keys = event.context_stack.last().filter(|context| context.contains(CONTEXT))?.get("keys")?;
+    keys.split_whitespace().find(|key| same_key(key, &event.keystroke)).map(|key| key.to_string().into())
+}
+
 /// The window's menus bind their shortcuts to no context, which the keymap puts before any binding of a
-/// context: what is a tree's while it has the keyboard is taken before the keymap is asked. (Not what is
-/// typed in a field in it: that is the last context then.)
-pub(crate) fn init(cx: &mut App) {
-    cx.intercept_keystrokes(|event, window, cx| {
-        let Some(keys) = event.context_stack.last().filter(|context| context.contains(CONTEXT)).and_then(|context| context.get("keys")) else { return };
-        if window.has_active_prompt() {
-            return;
-        }
-        if let Some(key) = keys.split_whitespace().find(|key| same_key(key, &event.keystroke)) {
-            window.dispatch_action(Box::new(TreeKey(key.to_string().into())), cx);
-            cx.stop_propagation();
-        }
-    })
-    .detach();
+/// context: what is a tree's while it has the keyboard is taken before the keymap is asked.
+pub(crate) fn take_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) -> bool {
+    let key = key_at(event);
+    key.map(|key| window.dispatch_action(Box::new(TreeKey(key)), cx)).is_some()
 }
 
 /// Whether a list, not the work, has the keyboard.

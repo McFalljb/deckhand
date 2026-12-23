@@ -2037,14 +2037,16 @@ dependencies = [
  "deckhand-find",
  "deckhand-kit",
  "deckhand-wire",
+ "ec4rs",
  "gpui-fast-apple",
  "gpui-kit",
  "image",
- "libc",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar",
+ "tempfile",
  "tree-sitter-language",
  "usvg",
 ]
@@ -2143,6 +2145,7 @@ dependencies = [
  "image",
  "libc",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -2389,6 +2392,12 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "ec4rs"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b31a881d38439026e3d5dd938ab20328d36e23caca8fd5981c42e4b677f5842"
 
 [[package]]
 name = "ecdsa"

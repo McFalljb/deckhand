@@ -104,14 +104,6 @@ struct Frame {
     ran: Duration,
 }
 
-/// The processor time of this thread.
-fn ran() -> Duration {
-    #[cfg(unix)]
-    return rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime).try_into().unwrap();
-    #[cfg(not(unix))]
-    std::time::UNIX_EPOCH.elapsed().unwrap()
-}
-
 /// Prints the times and gives their 99th percentile.
 fn shown(what: &str, times: impl Iterator<Item = Duration>) -> Duration {
     let mut times: Vec<Duration> = times.collect();
@@ -125,7 +117,7 @@ fn shown(what: &str, times: impl Iterator<Item = Duration>) -> Duration {
 fn change(rig: &mut Rig, tick: usize) -> Frame {
     let text = json!({ "v": 1, "type": "view.delta", "rev": tick + 1, "views": moved(tick) }).to_string();
     let shell = rig.shell.clone();
-    let (started, cpu) = (Instant::now(), ran());
+    let (started, cpu) = (Instant::now(), time_budget::ran());
     // GPUI's test build draws a changed window before `update_window` returns: the message is timed
     // inside it, and the scripts of that draw by the runtime
     let (told, before) = rig
@@ -139,7 +131,7 @@ fn change(rig: &mut Rig, tick: usize) -> Frame {
             })
         })
         .unwrap();
-    let (whole, ran) = (started.elapsed(), ran() - cpu);
+    let (whole, ran) = (started.elapsed(), time_budget::ran() - cpu);
     let after = rig.cx.update(|cx| shell.read(cx).script_time());
     assert!(after > before, "the change was drawn in the time that was taken");
     debug_assert!(rig.tree("inspector").contains(&format!("\"{}\"", tick % 101)), "every panel followed");

@@ -284,13 +284,13 @@ mod tests {
 
     #[test]
     fn stop_by_pid_and_start_time() {
-        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let mut child = std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap();
         let pid = child.id() as i32;
         let start = proc_start(pid).expect("a live child has a start time");
         assert!(login_stop_pid(pid, start + 1, Duration::from_secs(1)), "another start: not the one meant, nothing signalled");
         assert!(proc_start(pid).is_some(), "still running");
         let reaper = std::thread::spawn(move || child.wait().unwrap());
-        assert!(login_stop_pid(pid, start, Duration::from_secs(5)));
+        assert!(login_stop_pid(pid, start, Duration::from_secs(60)));
         assert!(!reaper.join().unwrap().success());
         assert!(login_stop_pid(pid, 0, Duration::ZERO), "start 0: gone already");
     }

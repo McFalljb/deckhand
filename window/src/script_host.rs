@@ -25,12 +25,12 @@ use serde_json::{Value, json};
 mod markdown;
 mod panes;
 
-use crate::app::{BridgeQueue, DeckhandApp};
+use crate::app::{BridgeQueue, DeckhandApp, Links};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
 
 const ID_PREFIX: &str = "autotest:";
 /// How long a step waits for the core's answer (SCRIPT_CORE_WAIT, src/autotest.odin).
-const CORE_WAIT: Duration = Duration::from_secs(20);
+pub const CORE_WAIT: Duration = Duration::from_secs(20);
 /// Between two looks at the bridge's queue.
 const LOOK: Duration = Duration::from_millis(1);
 
@@ -83,16 +83,17 @@ impl Script {
 }
 
 /// Plays the script the environment names, if it names one.
-pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, queue: Arc<BridgeQueue>, cx: &mut App) {
+pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, links: Links, cx: &mut App) {
     let Some(driver) = Driver::from_env(env) else { return };
     deckhand_kit::show_scripts();
     deckhand_shell::observe_named_elements();
     let data_dir = env.hook(Hook::DataDir);
     if let Some(app) = app.upgrade() {
-        Desk { cx, window, app, queue: queue.clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
+        Desk { cx, window, app, queue: links.borrow().clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
     }
     draw_covered(window, app.clone(), cx);
     autotest::spawn(driver, cx, move |driver, cx| {
+        let queue = links.borrow().clone();
         let next = tick(driver, window, &app, &queue, &data_dir, cx);
         if let Next::Quit { status, .. } = next {
             queue.close();

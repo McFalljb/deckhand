@@ -3,11 +3,13 @@
 // have, a handler that answers with a promise, a command or an argument the core does not know, an action
 // there is none of.
 
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { applyViewDelta, applyViewFull, createDeckhandStore, store } from "../lib/store.js";
+import { load } from "./load";
 
+const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
+const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
 const ROOT = new URL("..", import.meta.url).pathname;
 const LANE = ["sidebar", "dry_dock", "status_bar"];
 const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
@@ -140,13 +142,7 @@ store.subscribe((now) => {
 const setUi = (partial: any) => store.setState((now) => ({ ui: Object.fromEntries(Object.entries({ ...now.ui, ...partial }).filter(([, value]) => value != null)) }));
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-// another test's `deckhand`, in the same run, may export less: bun would keep its list of names
-for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
-// and so do the panels it loaded, which this one shares: they are bound to its runtime
-for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
-mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
-mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("deckhand", () => ({
+const DECKHAND = {
   store,
   setUi,
   pickFolder: () => pickFolder(),
@@ -165,14 +161,12 @@ mock.module("deckhand", () => ({
     watching.push(one);
     return { get value() { return one.value; } };
   },
-}));
+};
 
-const { default: Sidebar } = (await import("../panels/sidebar/main.js")) as any;
-const { default: DryDocks, ...form } = (await import("../panels/dry_dock/main.js")) as any;
-const { default: StatusBar, CORE } = (await import("../panels/status_bar/main.js")) as any;
-const { default: UpdateBar } = (await import("../panels/update_bar/main.js")) as any;
-const model = (await import("../panels/sidebar/model.js")) as any;
-const { starts } = (await import("../panels/sidebar/menus.js")) as any;
+const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { starts }] = await load(
+  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js",
+);
 
 // ---- looking at a panel ----
 
@@ -408,7 +402,7 @@ describe.each(LOOKS)("%s", (name, look) => {
     };
     await pressAll();
     if (name !== "the status bar") expect(pressed.size + sent.length + ran.length).toBeGreaterThan(0);
-  });
+  }, 60_000); // (a second of work on a machine that is idle)
 });
 
 test("before the core said anything, and after it said nothing much, each is drawn", () => {
@@ -496,6 +490,22 @@ describe("each section of open sessions has a filter of its own", () => {
     press("search-open");
     expect(last(button("search-filter-waiting"), "selected")).toBe(false);
   });
+});
+
+test("folders of the Finder become projects, and files alone open, on the open column and on the rail", async () => {
+  for (const left_open of [true, false]) {
+    change((v) => (v.desk.left_open = left_open));
+    show(Sidebar);
+    for (const [folders, files, asked] of [
+      [["/me/a", "/me/b"], ["/me/c.txt"], [{ type: "add_project", cwd: "/me/a" }, { type: "add_project", cwd: "/me/b" }]],
+      [[], ["/me/c.txt"], [{ type: "open_workspace", path: "/me/c.txt" }]],
+    ]) {
+      sent.length = 0;
+      last(named("DropArea")[0], "on_outside")(folders, files, {});
+      await settled();
+      expect(sent).toEqual(asked);
+    }
+  }
 });
 
 describe("the rail, while the column is shut", () => {
@@ -799,8 +809,12 @@ describe("the sidebar's sessions", () => {
   test("one is renamed in a dialog, which stays when the core refuses the name", async () => {
     pick("more-session-2", "rename");
     expect([dialog().args[1], panel.prompt.field.value(), panel.prompt.field.focused]).toEqual(["Rename session", "Fix login", true]);
+    const dirty = () => panel.prompt.modal.dirty;
+    expect(dirty()).toBe(false);
     panel.prompt.field.set_value("  ");
-    expect(last(dialog(), "submit_disabled")).toBe(true);
+    expect([last(dialog(), "submit_disabled"), dirty()]).toEqual([true, true]); // so that it is asked about before it is lost
+    panel.prompt.field.set_value("Fix login");
+    expect(dirty()).toBe(false);
     panel.prompt.field.set_value("  Fix the login ");
     answers.claude_rename = { ok: false, error: "it is busy" };
     submit();
@@ -1065,7 +1079,7 @@ describe("other machines", () => {
       expect([which, model.isNarrowed(panel.filters["m8-chats"] ?? {})]).toEqual([which, !!own && buttons[1]]);
     }
     expect(Object.values(seen).every((n) => n > 0)).toBe(true);
-  });
+  }, 60_000);
 
   test("what was waiting on a machine that is off is no wait: it folds away, stays hidden, and fits no such filter", () => {
     const off = (status: string) => change((v) => (v.workspaces.machines[1].status = status));

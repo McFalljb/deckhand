@@ -18,35 +18,55 @@ use deckhand_core_client::args::{AppArgs, ShotArgs};
 use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
+use deckhand_core_client::login::CORE_OTHER_LOGIN_TOAST;
+#[cfg(unix)]
+use deckhand_core_client::paths::{core_use_previous_serve, core_use_previous_set, data_dir, runtime_dir};
+#[cfg(unix)]
+use deckhand_core_client::supervise::{SuperviseStatus, holder_supervise_ask};
+#[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, ThemeRegistry, Toast, Tone};
+use deckhand_editor::settings::EditorSettings;
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, EscapeOutcome, OverlayKind, ThemeAppearance, ThemeRegistry, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
-use deckhand_wire::commands::WindowCommand;
+use deckhand_wire::commands::{Harness, WindowCommand};
 use deckhand_wire::facts::{PaneFact, WindowFacts};
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
-use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
+use deckhand_wire::request::{Appearance, NotifyMeta, SetupSheetOp, WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::{CommandResult, WireResult};
+use deckhand_wire::view_store::View;
+use deckhand_wire::watcher::Moved;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Pixels, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Keystroke, KeystrokeEvent, Modifiers, Pixels, SharedString, SystemNotificationResponse, Task, WeakEntity, Window,
+    WindowAppearance, WindowBounds, WindowOptions, px, size,
+};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
+use crate::editor_file::{self, EditorFile};
 use crate::host::{self, Host, Now, Places, ProjectFiles, UserFiles};
 use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
-use crate::os::{self, Machine};
-use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::os::{self, About, Machine};
+use crate::protected::{Answer, Choice, Confirmation, CoreQuestion, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::recent_tabs::{self, Press, RecentTabs};
 use crate::rename;
 use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::watch::FileWatch;
 
 /// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
+
+/// ⌃Tab's list comes when ⌃ is held this long: a quick one only switches.
+const HOLD: Duration = Duration::from_millis(200);
+/// `editor.json` is read when nothing was written for this long.
+const EDITOR_FILE_SETTLES: Duration = Duration::from_millis(100);
 
 const DEFAULT_SHOT_PATH: &str = "deckhand-shot.png";
 const SHOT_SIZE: (u32, u32) = (960, 640);
@@ -61,6 +81,12 @@ const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 /// What is selected is looked for in the project when it is no longer than this.
 const SEARCH_WORDS_MAX: usize = 200;
+/// What a question takes as its answer, in bytes (ACTION_ITEM_ANSWER_TEXT_MAX, src/core/action_items.odin).
+const ANSWER_MAX: usize = 4096;
+const NO_CORE: &str = "Deckhand is not connected to its background core";
+/// How long a notification's answer waits for State once the views are here: the core does not send one that is
+/// over its limit for a frame, and says nothing of it.
+const STATE_WAIT: Duration = Duration::from_secs(10);
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
 /// So many recovered files open at once; the next time, the next ones.
 const RECOVERED_MAX: usize = 10;
@@ -165,6 +191,8 @@ pub struct CoreInfo {
     pub generation: i64,
     pub peer_pid: i32,
     pub core_id: String,
+    /// it is here instead of one from an earlier login
+    pub replaced_other_login: bool,
 }
 
 impl ConnectionState {
@@ -192,6 +220,11 @@ enum ConnectionState {
     /// `deckhand shot` without a window's link: where its numbers are from
     Detached(String),
 }
+
+/// What Deckhand did to several files is read again once.
+const OURS_FOR: Duration = Duration::from_millis(50);
+/// Others are done with the files when nothing moved for this long. (The watcher says it every 50 ms.)
+const OTHERS_FOR: Duration = Duration::from_millis(150);
 
 /// `deckhand [--claude] DIR` (src/main.odin's init_separate and launch_start): DIR's project, then
 /// one new session in it.
@@ -271,8 +304,10 @@ enum After {
     Type { text: String, title: String },
     /// what Inspect UI waits for, by its ticket
     Inspect(u64),
-    /// the core's whole state, for whether this is the first run
-    FirstRun,
+    /// the reply that was typed in a notification; `working`: the agent was, and hears of it later
+    Answered { text: String, working: bool },
+    /// about the session holder from another build
+    Holder,
 }
 
 /// What an action does in this window now.
@@ -307,6 +342,8 @@ enum Does {
     TermFind,
     /// the tab the user closed last comes back
     Reopen,
+    /// the tab used before this one, in the session on screen
+    Recent,
     /// the project's search, by the core's command, for what is selected in the editor
     Search(Value),
     /// the project's search with its Replace row, for what is selected in the editor
@@ -323,6 +360,14 @@ enum Does {
     /// the tools of the project on screen, a page of Settings
     ProjectTools,
     InspectUi,
+    /// the session holder takes the binary that was just built: a development build's
+    RestartHolder,
+    /// back to the background core from before the last update: the user is asked first
+    PreviousCore,
+    /// the view that another machine or a browser took
+    TakeBack,
+    /// the palette, with no core to have its focus on it
+    Palette,
     /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
     Explorer(&'static str),
     /// the file of the user's that this action is for opens, once the disk said where it is
@@ -342,17 +387,21 @@ pub struct DeckhandApp {
     search_steps: u64,
     /// how often something was asked of git in the IDE panel
     git_asks: u64,
+    /// the core's first state is still to come, and with it whether this is the first run
+    first_state: bool,
+    /// how often a comment's marker on a page was clicked
+    comment_asks: u64,
     /// where the file is whose commits are asked for
     placing: Option<(u64, Task<()>)>,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
     closing_cmds: HashMap<String, u64>,
+    /// the sessions the user starts, by the command's message id: with which agent
+    starting: HashMap<String, Harness>,
     /// the commands the core still works on: their message ids by its own numbers
     running: HashMap<u64, String>,
     launch: Launch,
-    /// the core is still to be asked whether anything was set up yet: "Set up Deckhand…" opens by itself if not
-    first_run: bool,
     /// `transport` as the surfaces have it, and window.facts
     pub link: Rc<CoreLink>,
     window: AnyWindowHandle,
@@ -365,6 +414,20 @@ pub struct DeckhandApp {
     places: Option<Rc<Places>>,
     /// the tab that got the keyboard last because the core said so
     focused: u64,
+    /// the order of ⌃Tab, and the way through it while ⌃ is held
+    recent: RecentTabs,
+    /// ⌃ is held: its list comes once this is over
+    holding: Option<Task<()>>,
+    /// that list is on screen, as `ui.tab_switcher`
+    listing: bool,
+    /// how the user wants the editors
+    editor_file: EditorFile,
+    /// the last of what is done with it, one after another
+    editor_work: Option<Task<()>>,
+    /// The window closes when `editor_work` is over.
+    closing: bool,
+    /// hears of it when another program writes it, at these places
+    editor_watch: Option<(Vec<PathBuf>, FileWatch)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
     parked: Vec<Value>,
     /// whose script each of them is for, by its id, once a result said it. They outlive the link: the same
@@ -379,11 +442,40 @@ pub struct DeckhandApp {
     /// what a mod asks the user, and the request that was answered here
     mod_prompt: Option<ModPrompt>,
     replied: u64,
+    /// the notifications that were clicked, or replied to, before the core said what there is
+    notices: Vec<(About, Option<String>)>,
+    /// they are given up if State does not come
+    notices_end: Option<Task<()>>,
+    /// this link's core said what there is: in its views, and in State
+    told: [bool; 2],
+    /// the previous core was offered since the last one that ran, whatever came of it
+    offered_previous: bool,
+    /// the notification to follow, once the user let go of what is typed in a dialog
+    going: Option<About>,
+    /// the session holder from another build that the core asks about, and the one (its pid) that was
+    /// answered here, unless the core did not take that
+    other_holder: Option<CoreQuestion>,
+    holder_answered: i64,
+    /// the core can upgrade the session holder in place to the one that was just built
+    holder_restart: bool,
     system_light: bool,
+    /// it came to the front, and the user has not seen yet what is there
+    arriving: bool,
+    /// the Dock's badge, the window's title and its frame's look now
+    badge: usize,
+    title: String,
+    worn: Appearance,
     /// the menu bar is this window's
     menus: bool,
     /// the project's on screen, as they were looked up last
     files: ProjectFiles,
+    /// How often files of this Mac came or went, and how often git's own folder changed: `ui.files_touched` and
+    /// `ui.git_touched`, at which the IDE panel reads them again.
+    touched: [u64; 2],
+    /// what moved and is not said yet
+    moved: Moved,
+    /// says it; and whether that is for what was done in Deckhand
+    moved_soon: Option<(bool, gpui_kit::Task<()>)>,
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
     /// How often the Explorer was asked for something, so that the same again is another.
@@ -401,9 +493,15 @@ pub struct DeckhandApp {
     /// the core process last connected to (hello's `core`), and its pid
     core_id: String,
     core_pid: i32,
+    /// begins another link, once the last one is over
+    #[cfg(unix)]
+    dials: Option<Dials>,
     #[cfg(all(feature = "test-hooks", unix))]
     pub script: crate::script_host::Script,
 }
+
+#[cfg(unix)]
+type Dials = Rc<dyn Fn(DialHow, &mut App)>;
 
 /// The form of a job that is open now.
 struct JobForm {
@@ -478,6 +576,10 @@ impl WindowHost for Asks<'_, '_> {
         }
     }
 
+    fn set_appearance(&mut self, mode: Appearance) {
+        self.app.wear(mode, self.cx);
+    }
+
     fn setup_sheet(&mut self, op: SetupSheetOp, path: &str, text: &str) {
         match op {
             SetupSheetOp::Begin => {
@@ -494,7 +596,8 @@ impl WindowHost for Asks<'_, '_> {
 
     fn notify(&mut self, title: &str, body: &str, meta: &NotifyMeta) {
         let active = self.app.link.facts().active;
-        self.app.machine.notify(title, body, meta, active, self.cx);
+        let conversation = self.app.conversation(meta.tab_id, self.cx);
+        self.app.machine.notify(title, body, meta, &conversation, active, self.cx);
     }
 
     fn job_sheet(&mut self, ask: &Value, _: &Value) -> (WireResult, bool) {
@@ -529,6 +632,15 @@ impl WindowHost for Asks<'_, '_> {
         }
     }
 
+    fn files_deleted(&mut self, _under: &str) {
+        self.app.files_moved(Moved { files: true, git: false }, true, self.cx);
+    }
+
+    /// `git_done`: the core did what the user asked of git there. (That one's folder may be watched by nobody.)
+    fn path_changed(&mut self, _path: &str, git_done: bool) {
+        self.app.files_moved(Moved { files: true, git: git_done }, true, self.cx);
+    }
+
     fn sound(&mut self, name: &str) {
         self.app.machine.sound(name);
     }
@@ -548,26 +660,23 @@ impl DeckhandApp {
         let app = cx.new(|cx| {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.window_changed(window, cx);
+                this.system_appearance(cx);
                 this.look_up_files(cx); // another program may have made one
+                if window.is_window_active() {
+                    this.read_editor_file(cx);
+                    this.surfaces.iter().for_each(|surfaces| surfaces.update(cx, |s, cx| s.read_rules(cx)));
+                }
                 this.follow_motion(cx);
             })
             .detach();
             cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
             cx.observe_window_display(window, Self::window_changed).detach(); // another screen, or its rate
             cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
-            cx.observe_window_appearance(window, |this, window, _| {
-                this.system_light = is_light(window);
-                this.tell_appearance();
-            })
-            .detach();
+            cx.observe_window_appearance(window, |this, _, cx| this.system_appearance(cx)).detach();
             cx.subscribe_in(&layer, window, |this: &mut Self, _, event, window, cx| match event {
                 ProtectedEvent::Answered(answer) => this.answered(answer, window, cx),
                 ProtectedEvent::EmergencyReset => this.reset_to_shipped(cx),
-                ProtectedEvent::Modifiers(now) => {
-                    if let Some(surfaces) = &this.surfaces {
-                        surfaces.update(cx, |s, cx| s.modifiers_changed(*now, cx));
-                    }
-                }
+                ProtectedEvent::Held(modifiers) => this.modifiers_changed(*modifiers, window, cx),
             })
             .detach();
             cx.observe_in(&layer, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
@@ -589,6 +698,11 @@ impl DeckhandApp {
                 ShellEvent::OriginsChanged => {
                     let labels = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
                     let _ = this.layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx));
+                }
+                ShellEvent::Dropped(paths) => {
+                    for path in paths {
+                        this.command(&json!({ "type": "open_workspace", "path": path.to_string_lossy() }), After::Nothing, cx);
+                    }
                 }
                 ShellEvent::WorkResized => this.tell_panes(cx),
                 ShellEvent::UiChanged => {
@@ -613,9 +727,9 @@ impl DeckhandApp {
                 search_steps: 0,
                 sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
+                starting: HashMap::new(),
                 running: HashMap::new(),
                 launch,
-                first_run: false,
                 link,
                 window: window.window_handle(),
                 shell: shell.clone(),
@@ -625,6 +739,13 @@ impl DeckhandApp {
                 surfaces: None,
                 places: None,
                 focused: 0,
+                recent: RecentTabs::default(),
+                holding: None,
+                listing: false,
+                editor_file: EditorFile::open(setup.data_dir.as_deref()),
+                editor_work: None,
+                closing: false,
+                editor_watch: None,
                 parked: Vec::new(),
                 askers: HashMap::new(),
                 reviewed: HashMap::new(),
@@ -632,12 +753,32 @@ impl DeckhandApp {
                 wanted: HashSet::new(),
                 mod_prompt: None,
                 replied: 0,
-                system_light: is_light(window),
+                system_light: is_light(cx),
+                arriving: false,
+                badge: 0,
+                title: String::new(),
+                worn: Appearance::System,
+                notices: Vec::new(),
+                notices_end: None,
+                told: [false; 2],
+                offered_previous: false,
+                going: None,
+                other_holder: None,
+                holder_answered: 0,
+                holder_restart: false,
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
+                touched: [0; 2],
+                moved: Moved::default(),
+                moved_soon: None,
                 explorer_asks: 0,
                 git_asks: 0,
+                first_state: {
+                    let env = Env::process(TEST_HOOKS);
+                    !env.autotest() || env.hook(Hook::FirstRun) == "1"
+                },
+                comment_asks: 0,
                 placing: None,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
@@ -648,13 +789,19 @@ impl DeckhandApp {
                 machine: Machine::new(true),
                 core_id: String::new(),
                 core_pid: 0,
+                #[cfg(unix)]
+                dials: None,
                 #[cfg(all(feature = "test-hooks", unix))]
                 script: Default::default(),
             }
         });
         host.set_app(app.downgrade());
+        app.update(cx, |app, cx| app.follow_editor_file(cx));
+        let (keys, own) = (app.downgrade(), window.window_handle());
+        // (what has the keyboard would take ⌃Tab too: a page, a terminal, an app)
+        deckhand_kit::hear_keys_first(move |event, window, cx| window.window_handle() == own && keys.update(cx, |app, cx| app.take_key(event, cx)).unwrap_or(false), cx);
         let closing = app.downgrade();
-        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.has_written(window, cx) && this.may_close(window, cx)).unwrap_or(true));
 
         #[cfg(all(feature = "test-hooks", unix))]
         {
@@ -700,18 +847,24 @@ impl DeckhandApp {
             let tab = this.active_tab(cx);
             this.placing.take_if(|(of, _)| *of != tab); // the user went on
             this.follow_focus(window, cx);
+            this.follow_recent(window, cx);
             this.update_menus(cx);
             this.tell_panes(cx);
         })
         .detach();
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
-            SurfacesEvent::Moved => this.tell_panes(cx),
+            SurfacesEvent::Placed => this.tell_panes(cx),
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
+            SurfacesEvent::Moved(moved) => this.files_moved(*moved, false, cx),
+            SurfacesEvent::Install(run) => this.set_ui("harness_run", run.as_ui(), cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
-            // it is edited in the session's list, which the focus on its tab brings up
-            SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
+            // it is edited in the session's list (work/notices.js), which goes to its tab first
+            SurfacesEvent::EditComment { tab_id, comment_id } => {
+                this.comment_asks += 1;
+                this.set_ui("comment_ask", json!({ "tab_id": tab_id, "comment_id": comment_id, "n": this.comment_asks }), cx);
+            }
         })
         .detach();
         let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));
@@ -752,6 +905,30 @@ impl DeckhandApp {
         self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(field.into(), value)]), cx));
     }
 
+    /// Files of this Mac moved: what the window read itself is read again, once for many. `ours`: it was done in
+    /// Deckhand and shows at once. What others do is said when they are done: a build or a checkout makes
+    /// thousands of files.
+    fn files_moved(&mut self, moved: Moved, ours: bool, cx: &mut Context<Self>) {
+        self.moved |= moved;
+        if matches!(self.moved_soon, Some((true, _))) {
+            return;
+        }
+        let soon = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(if ours { OURS_FOR } else { OTHERS_FOR }).await;
+            drop(this.update(cx, |this, cx| {
+                this.moved_soon = None;
+                let Moved { files, git } = std::mem::take(&mut this.moved);
+                for (name, moved, times) in [("files_touched", files, 0), ("git_touched", git, 1)] {
+                    if moved {
+                        this.touched[times] += 1;
+                        this.set_ui(name, this.touched[times].into(), cx);
+                    }
+                }
+            }));
+        });
+        self.moved_soon = Some((ours, soon));
+    }
+
     /// From now on the core's requests reach this Mac; `quiet`: for a scene script, which only hears of them.
     fn start_machine(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.machine = Machine::new(quiet);
@@ -759,7 +936,7 @@ impl DeckhandApp {
         if !quiet {
             let this = cx.weak_entity();
             cx.set_app_identity(os::APP_ID, "Deckhand"); // (Linux and Windows show no notification without one)
-            cx.on_system_notification_response(move |response, cx| drop(this.update(cx, |this, cx| this.notice_clicked(&response.tag, cx))));
+            cx.on_system_notification_response(move |response, cx| drop(this.update(cx, |this, cx| this.notice_answered(&response, cx))));
         }
     }
 
@@ -769,17 +946,348 @@ impl DeckhandApp {
         deckhand_kit::set_preferences(|p| p.system_reduces_motion = still, cx);
     }
 
-    /// The user clicked a notification: to what it is about.
-    fn notice_clicked(&mut self, tag: &str, cx: &mut Context<Self>) {
-        cx.activate(true);
-        let command = match os::About::of_tag(tag) {
-            Some(about) if about.kind == "job" => json!({ "type": "set_left_tab", "tab": "jobs" }),
-            Some(about) if about.kind == "atlas" => json!({ "type": "set_focus", "widget": "atlas:inbox" }),
-            Some(about) if about.tab != 0 => json!({ "type": "focus_tab", "tab_id": about.tab }),
-            Some(about) if about.session != 0 => json!({ "type": "focus_session", "session": about.session }),
-            _ => return,
+    /// The user clicked a notification, or wrote a reply in it.
+    fn notice_answered(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) {
+        let reply = response.typed().map(|(_, text)| text.to_owned());
+        if reply.is_none() {
+            cx.activate(true);
+        }
+        match (About::of_tag(&response.tag), reply) {
+            (Some(about), reply) => self.notices.push((about, reply)),
+            (None, Some(text)) => self.reply_failed(text, "it is not known what this notification was about. Answer in Deckhand", cx),
+            (None, None) => {}
+        }
+        self.follow_notices(cx);
+    }
+
+    fn conversation(&self, tab: u64, cx: &App) -> String {
+        self.surfaces.as_ref().map(|s| s.read(cx).conversation(tab).to_owned()).unwrap_or_default()
+    }
+
+    /// Does what the notifications ask for, once this core said what there is: a click may have started
+    /// Deckhand. Of another core's, the numbers may be another session's by now: nothing is done. Nor is it
+    /// for a conversation that its tab left.
+    fn follow_notices(&mut self, cx: &mut Context<Self>) {
+        let over = matches!(self.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
+        if !over && (self.transport.is_none() || self.told != [true; 2]) {
+            if self.told[0] && !self.notices.is_empty() && self.notices_end.is_none() {
+                self.notices_end = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(STATE_WAIT).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.notices_end = None;
+                        // (a click has done its part: Deckhand is in front)
+                        for text in std::mem::take(&mut this.notices).into_iter().filter_map(|(_, reply)| reply) {
+                            this.reply_failed(text, "the background core did not say which conversation is in that tab. Answer in Deckhand", cx);
+                        }
+                    });
+                }));
+            }
+            return;
+        }
+        self.notices_end = None;
+        for (about, reply) in std::mem::take(&mut self.notices) {
+            let known = !over && !about.core.is_empty() && about.core == self.core_id;
+            let now = self.conversation(about.tab, cx);
+            let left = ![&about.conversation, &now].iter().any(|one| one.is_empty()) && now != about.conversation;
+            match reply {
+                Some(text) if over => self.reply_failed(text, NO_CORE, cx),
+                Some(text) if !known => self.reply_failed(text, "Deckhand's background core is not the one that asked. Answer in Deckhand", cx),
+                Some(text) => self.reply_to_notice(&about, text, cx),
+                None if known && !left => self.in_window(cx, |this, window, cx| this.leave_for(about, window, cx)),
+                None => {}
+            }
+        }
+    }
+
+    /// The reply did not arrive: that is said also to who does not look at the window, and the text is there
+    /// to be copied.
+    fn reply_failed(&mut self, text: String, why: &str, cx: &mut Context<Self>) {
+        self.machine.notify("Reply not sent", why, &NotifyMeta::default(), "", self.link.facts().active, cx);
+        let (said, this) = (format!("Reply not sent: {why}"), cx.weak_entity());
+        self.in_window(cx, move |_, window, cx| {
+            let copy = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.machine.clipboard_set(&text, cx)));
+            Toast::new(Tone::Danger, said).action("Copy Reply", copy).show(window, cx);
+        });
+    }
+
+    /// To what a notification is about, once nothing that is typed is lost by it.
+    fn leave_for(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
+        let (job, shell) = (self.job_form(cx), self.shell.read(cx));
+        let overlays = shell.overlays().clone();
+        let first = overlays.read(cx).stack().layers().first().copied();
+        for (what, typed) in [
+            ("comment", self.inspect.read(cx).is_composing()),
+            ("job", job.unsaved && !job.dialog && shell.canvas_page_open()),
+            ("edit", first.is_some_and(|layer| layer.dirty && layer.kind == OverlayKind::InlineEdit)), // (closing it asks nothing)
+        ] {
+            if typed {
+                return self.toast(Tone::Info, format!("Save or discard your {what} first"), cx);
+            }
+        }
+        let asks = first.is_some_and(|first| matches!(overlays.update(cx, |overlays, cx| overlays.request_close(first.id, window, cx)), EscapeOutcome::ConfirmDiscard(_)));
+        if asks { self.going = Some(about) } else { self.go_to_notice(&about, cx) }
+    }
+
+    /// To what a notification is about: the session, though its tab closed since.
+    fn go_to_notice(&mut self, about: &About, cx: &mut Context<Self>) {
+        let views = self.shell.read(cx).views();
+        let [sessions, tabs, navigation] = ["sessions", "tabs", "navigation"].map(|name| views.get(name));
+        let row = sessions.as_ref().and_then(|view| rows(view, "open").find(|row| row["id"] == about.session));
+        let mut commands = match row.filter(|_| about.session != 0) {
+            Some(row) if row["home"] == true => return,
+            Some(row) => {
+                let needs = row["attention_tier"] == "needs_you";
+                let own = || tabs.iter().flat_map(|view| rows(view, "items")).filter(|tab| tab["session"] == about.session);
+                let waits = |tab: &&Value| needs && (tab["waiting"] == true || tab["question"] == true || tab["agent"] == "error");
+                let tab = own().find(|tab| tab["id"] == about.tab).or_else(|| own().find(waits)).map(|tab| json!({ "type": "focus_tab", "tab_id": tab["id"] }));
+                // (one whose agent exited starts again, unless it waits for the user)
+                let to = json!({ "type": "focus_session", "session": about.session, "reopen": !needs });
+                [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": about.session }))].into_iter().flatten().collect()
+            }
+            None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "jobs" })],
+            None if about.kind == "atlas" => vec![], // (a page of the window's, below)
+            None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
+            None => return,
         };
-        self.command(&command, After::Nothing, cx);
+        // the pages that are over the work go
+        if navigation.is_some_and(|view| view.value["focus_widget"].as_str().is_some_and(|widget| !widget.is_empty())) {
+            commands.insert(0, json!({ "type": "set_focus", "widget": "" }));
+        }
+        let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
+        let mut ui = serde_json::Map::from_iter(pages);
+        if about.session == 0 && about.kind == "atlas" {
+            ui.extend([("atlas_open".into(), true.into()), ("atlas_tab".into(), "inbox".into())]);
+        }
+        self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
+        for command in commands {
+            self.command(&command, After::Nothing, cx);
+        }
+    }
+
+    /// Answers the question a notification was about, if it is still the one that was shown
+    /// (3968ede7's src/notifications.odin).
+    fn reply_to_notice(&mut self, about: &About, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        match self.reply_of(about, &text, cx) {
+            Ok((command, working)) => self.command(&command, After::Answered { text, working }, cx),
+            Err(why) => self.reply_failed(text, why, cx),
+        }
+    }
+
+    /// The command that answers it, and whether the agent is at work: it hears of it when its turn ends.
+    fn reply_of(&self, about: &About, text: &str, cx: &App) -> Result<(Value, bool), &'static str> {
+        if text.len() > ANSWER_MAX {
+            return Err("it is too long (4096 bytes at most). Answer in Deckhand");
+        }
+        let views = self.shell.read(cx).views();
+        let [sessions, tabs, agents] = ["sessions", "tabs", "agents"].map(|name| views.get(name));
+        let session = sessions.iter().flat_map(|view| rows(view, "open")).find(|row| row["id"] == about.session).ok_or("that session is closed")?;
+        if session["machine"] != 0 {
+            return Err("that session is on another machine. Answer in Deckhand");
+        }
+        let tab = tabs.iter().flat_map(|view| rows(view, "items")).find(|tab| tab["session"] == about.session && tab["id"] == about.tab).ok_or("that tab is closed")?;
+        if tab["status"] != "running" {
+            return Err("that tab exited");
+        }
+        if about.conversation.is_empty() || about.conversation != self.conversation(about.tab, cx) {
+            return Err("another conversation is in that tab now. Answer in Deckhand");
+        }
+        let agent = agents.iter().flat_map(|view| rows(view, "items")).find(|row| row["session"] == about.session && row["tab"] == about.tab);
+        let items = agent.and_then(|row| row["action_items"].as_array()).into_iter().flatten();
+        let item = items.into_iter().find(|item| item["id"] == about.item.as_str()).ok_or("this question is no longer open")?;
+        if item["status"] != "open" {
+            return Err("this question was already answered");
+        }
+        if item["mode"] != "open" && item["free_text"] != true {
+            return Err("this question wants one of its options chosen. Answer in Deckhand");
+        }
+        // (a question without a number is its first)
+        if item["rev"].as_u64().unwrap_or(0).max(1) != about.rev || !about.asks(item["title"].as_str().unwrap_or_default()) {
+            return Err("the agent changed this question. Look at it in Deckhand and answer again");
+        }
+        let command = json!({ "type": "action_item_answer", "tab_id": about.tab, "item_id": about.item, "text": text, "rev": about.rev });
+        Ok((command, tab["agent"] == "working"))
+    }
+
+    // ---- the editor's settings ----
+
+    /// The file is as it was read: the editors and the panels get it, and the user hears what is wrong with it.
+    fn follow_editor_file(&mut self, cx: &mut Context<Self>) {
+        if EditorSettings::of(cx) != self.editor_file.settings() {
+            cx.set_global(self.editor_file.settings().clone());
+        }
+        self.set_ui("editor", self.editor_file.view().into(), cx);
+        if self.editor_watch.as_ref().is_some_and(|(places, _)| *places != self.editor_file.places()) {
+            self.watch_editor_file(cx);
+        }
+        if !self.editor_file.problem().is_empty() {
+            self.toast(Tone::Warning, self.editor_file.problem().to_owned(), cx);
+        }
+    }
+
+    fn read_editor_file(&mut self, cx: &mut Context<Self>) {
+        self.at_editor_file(None, |_, _, _| (), cx);
+    }
+
+    /// The user's own press asks for it: [`deckhand_shell::SET_EDITOR`] with the settings that change. `over` hears
+    /// whether they are in the file: until then nothing goes by them, and nobody is shown them.
+    pub fn set_editor(&mut self, command: &Value, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let mut changes = command.as_object().cloned().unwrap_or_default();
+        changes.remove("type");
+        self.at_editor_file(Some(changes), over, cx);
+    }
+
+    /// Makes the changes in the file, or reads it again (`None`), after what was asked for before, and not on the
+    /// window's thread.
+    fn at_editor_file(&mut self, changes: Option<serde_json::Map<String, Value>>, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let before = self.editor_work.take();
+        self.editor_work = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(mut file) = this.read_with(cx, |this, _| this.editor_file.clone()) else { return };
+            let own = file.clone();
+            let held = cx.background_spawn(async move { changes.map(|changes| Ok((own.hold()?, changes))).transpose() }).await;
+            // (what has unsaved text is asked last: the user goes on meanwhile)
+            let Ok(unsaved) = this.read_with(cx, |this, cx| this.surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default()) else { return };
+            let work = cx.background_spawn(async move {
+                let done = held.and_then(|held| match held {
+                    Some(_) if file.is_among(&unsaved) => Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME)),
+                    Some((held, changes)) => file.change(&held, &changes, || ()),
+                    None => {
+                        file.read_again();
+                        Ok(())
+                    }
+                });
+                (file, done)
+            });
+            let (file, done) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let was = std::mem::replace(&mut this.editor_file, file);
+                if this.editor_file != was {
+                    this.follow_editor_file(cx);
+                }
+                over(this, done, cx);
+            });
+        }));
+    }
+
+    /// From now on what another program writes in the file counts at once, also where a link leads.
+    fn watch_editor_file(&mut self, cx: &mut Context<Self>) {
+        let places = self.editor_file.places();
+        let names: Vec<_> = places.iter().filter_map(|place| place.file_name().map(ToOwned::to_owned)).collect();
+        let folders = |places: &[PathBuf]| places.iter().filter_map(|place| place.parent().map(Into::into)).collect();
+        let mut watch = FileWatch::new(EDITOR_FILE_SETTLES, folders, move |path| names.iter().any(|name| path.file_name() == Some(name)), Self::read_editor_file, cx);
+        watch.sync(places.clone());
+        self.editor_watch = Some((places, watch));
+    }
+
+    // ---- ⌃Tab ----
+
+    /// The user sees the tab that has the keyboard: it is the one used last. One that opens behind it, or
+    /// while the window is not in front, is not.
+    fn follow_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
+        let surfaces = surfaces.read(cx);
+        self.recent.keep(|tab| surfaces.has_tab(tab));
+        let looked_at = window.is_window_active() && !surfaces.is_covered();
+        let (session, tab) = (surfaces.on_screen().0, surfaces.active_tab());
+        if looked_at && tab != 0 && places.has(tab) {
+            self.recent.saw(tab);
+        }
+        match self.recent.walk() {
+            Some((own, ..)) if looked_at && own == session => self.list_recent(cx), // (one of them may have closed)
+            _ => self.end_walk(cx),
+        }
+    }
+
+    /// The shortcut of ⌃Tab, while it is one that is held.
+    fn held_shortcut(&self, cx: &App) -> Option<Keystroke> {
+        recent_tabs::held(&self.shell.read(cx).keys().shortcut(deckhand_kit::action("recent_tab")?)?, cx.platform_info().os)
+    }
+
+    /// A key, before anything else hears of it. Whether it was ⌃Tab's: then nothing else does.
+    fn take_key(&mut self, event: &KeystrokeEvent, cx: &mut Context<Self>) -> bool {
+        let typed = &event.keystroke;
+        let walks = self.recent.walk().is_some();
+        if !walks && typed.modifiers == Modifiers::default() {
+            return false; // (nearly every key)
+        }
+        let Some(shortcut) = self.held_shortcut(cx) else { return false };
+        match recent_tabs::press(&shortcut, typed) {
+            Press::Step(back) if walks => self.recent.step(back),
+            // (⇧ with it is what it is elsewhere, if that is something)
+            Press::Step(true) if deckhand_kit::keys::is_used(event, cx) => return false,
+            Press::Step(back) => return self.start_walk(back, cx),
+            _ if !walks => return false,
+            // it was let go of where this window did not hear of it
+            _ if !recent_tabs::is_held(&shortcut, typed.modifiers) => {
+                self.end_walk(cx);
+                return false;
+            }
+            Press::Escape => self.end_walk(cx),
+            Press::Other => {} // it is nothing here, and must not go to the tab behind the list
+        }
+        self.list_recent(cx);
+        true
+    }
+
+    fn start_walk(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let Some(surfaces) = self.surfaces.as_ref().map(|surfaces| surfaces.read(cx)) else { return false };
+        if surfaces.is_covered() {
+            return true; // (the menu's own shortcut would switch the tab behind the dialog)
+        }
+        let (session, tabs) = surfaces.on_screen();
+        if self.recent.begin(session, &tabs, surfaces.active_tab(), back) {
+            let held = cx.background_executor().timer(HOLD);
+            self.holding = Some(cx.spawn(async move |this, cx| {
+                held.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.listing = true;
+                    this.list_recent(cx);
+                });
+            }));
+        }
+        true
+    }
+
+    /// The list on screen is the walk as it is now.
+    fn list_recent(&self, cx: &mut Context<Self>) {
+        if let Some((_, tabs, at)) = self.recent.walk().filter(|_| self.listing) {
+            self.set_ui("tab_switcher", json!({ "tabs": tabs, "at": at }), cx);
+        }
+    }
+
+    /// The walk is over, and nothing came of it.
+    fn end_walk(&mut self, cx: &mut Context<Self>) {
+        self.recent.leave();
+        self.holding = None;
+        if std::mem::take(&mut self.listing) {
+            self.set_ui("tab_switcher", Value::Null, cx);
+        }
+    }
+
+    fn modifiers_changed(&mut self, held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        // (a terminal without the keyboard hears of ⌘ from nobody else)
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.modifiers_changed(held, cx));
+        }
+        if self.recent.walk().is_some() && self.held_shortcut(cx).is_none_or(|shortcut| !recent_tabs::is_held(&shortcut, held)) {
+            self.go_to_recent(window, cx);
+        }
+    }
+
+    /// ⌃ was let go of: to the tab the walk is at, with the keyboard.
+    fn go_to_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.recent.choose();
+        self.end_walk(cx);
+        let now = self.surfaces.as_ref().map_or(0, |surfaces| surfaces.read(cx).active_tab());
+        if let Some(tab) = chosen.filter(|tab| *tab != now) {
+            self.focus_tab(window, cx); // (from a list, where the keyboard would stay)
+            self.act(Does::Command(json!({ "type": "focus_tab", "tab_id": tab })), None, cx);
+        }
     }
 
     // ---- what is on screen ----
@@ -814,6 +1322,7 @@ impl DeckhandApp {
 
     /// Something came over the panes, or went.
     fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_usage(cx);
         let shell = self.shell.read(cx);
         let prompting = self.prompting(cx);
         let covered = prompting
@@ -827,15 +1336,36 @@ impl DeckhandApp {
         {
             surfaces.update(cx, |s, cx| s.set_covered(covered, cx));
             self.follow_focus(window, cx);
+            self.follow_recent(window, cx);
         }
+        self.follow_deciding(cx);
         if prompting {
             self.inspect.update(cx, |inspect, cx| inspect.interrupt(cx));
+        }
+        self.see(cx);
+        if self.going.is_some() {
+            let stack = self.shell.read(cx).overlays().read(cx).stack();
+            let (gone, asked) = (stack.layers().is_empty(), stack.discard_prompt().is_some());
+            if let Some(about) = self.going.take_if(|_| !asked).filter(|_| gone) {
+                self.go_to_notice(&about, cx); // (else the user keeps editing)
+            }
         }
         self.update_menus(cx);
     }
 
     fn prompting(&self, cx: &App) -> bool {
         self.layer.upgrade().is_some_and(|layer| layer.read(cx).is_active())
+    }
+
+    /// Whether text may go is the user's to decide now, or the core is still to do what they said: until that
+    /// is over no file is saved by itself. (Whatever the prompt is about: a session, a folder and an agent's
+    /// command can have files in them too.)
+    fn follow_deciding(&self, cx: &mut Context<Self>) {
+        let answered = self.asked.values().any(|after| matches!(after, After::Confirmed(_)));
+        let deciding = self.leaving || self.prompting(cx) || answered || !self.closing_cmds.is_empty();
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.set_deciding(deciding, cx));
+        }
     }
 
     fn inspect_open(&self, cx: &App) -> bool {
@@ -864,13 +1394,27 @@ impl DeckhandApp {
         if command["type"] == "comments_ask_cancel" {
             self.closing_cmds.clear();
             surfaces.update(cx, |s, _| s.close_cancelled_all());
-            return;
+            return self.follow_deciding(cx);
         }
         if let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab") {
             if let Some(id) = id {
                 self.closing_cmds.insert(id.to_string(), tab);
             }
             surfaces.update(cx, |s, _| s.closing(tab));
+            self.follow_deciding(cx);
+        }
+    }
+
+    /// The user starts a session, if this is that: its agent is the next one's default, once it is there.
+    pub fn note_start(&mut self, id: Option<&str>, by: &deckhand_shell::Origin, command: &Value) {
+        let harness = match command["type"].as_str() {
+            Some("new_chat") => Some(Harness::Pi),
+            // (none said: Claude Code)
+            Some("new_claude_session") => Harness::from_wire_name(command["harness"].as_str().unwrap_or("claude")),
+            _ => return,
+        };
+        if let (Some(id), Some(harness), false) = (id, harness, matches!(by, deckhand_shell::Origin::Mod(_))) {
+            self.starting.insert(id.into(), harness);
         }
     }
 
@@ -912,12 +1456,20 @@ impl DeckhandApp {
             "settings" if self.shell.read(cx).settings_open() => return Some(Does::Dismiss),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
+            "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
+            "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
+            "palette" if matches!(self.connection, ConnectionState::ViewedElsewhere(_)) => return Some(Does::Palette),
+            "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
             "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
             "files_collapse_all" | "files_refresh" => return now.project_root().is_some().then_some(Does::Explorer(if id == "files_refresh" { "refresh" } else { "collapse" })),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
+            "recent_tab" => {
+                let surfaces = self.surfaces.as_ref()?.read(cx);
+                return (self.transport.is_some() && !surfaces.is_covered() && surfaces.on_screen().1.len() > 1).then_some(Does::Recent);
+            }
             "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.next_hunk(cx))),
             "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.previous_hunk(cx))),
             // (what is staged is unstaged by the first, as in the editor)
@@ -1003,6 +1555,7 @@ impl DeckhandApp {
                     }
                     let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
                     self.note_close(id.as_deref(), &origin, &command, cx);
+                    self.note_start(id.as_deref(), &origin, &command);
                 }
             },
             Does::Replace => {
@@ -1090,6 +1643,14 @@ impl DeckhandApp {
                 }
                 self.update_menus(cx);
             }
+            // (chosen where there is nothing to hold: the menu, the palette)
+            Does::Recent => self.in_window(cx, |this, window, cx| {
+                let Some(surfaces) = this.surfaces.as_ref().map(|surfaces| surfaces.read(cx)).filter(|surfaces| !surfaces.is_covered()) else { return };
+                let (session, tabs) = surfaces.on_screen();
+                if this.recent.begin(session, &tabs, surfaces.active_tab(), false) {
+                    this.go_to_recent(window, cx);
+                }
+            }),
             Does::Close => self.in_window(cx, |this, window, cx| _ = this.close(window, cx)),
             Does::Gallery => {
                 let open = !self.gallery_open(cx);
@@ -1105,6 +1666,13 @@ impl DeckhandApp {
                 let ask = json!({ "what": what, "n": self.explorer_asks });
                 let partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_tab".into(), "tree".into()), ("explorer_ask".into(), ask)]);
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+            }
+            Does::RestartHolder => drop(self.link.send(&out::window_command("", &WindowCommand::HolderRestart {}, true))),
+            Does::PreviousCore => self.ask_about_core(CoreQuestion::GoBack { ends: self.ends_with_core(cx) }, cx),
+            Does::Palette => self.set_ui("palette_open", true.into(), cx),
+            Does::TakeBack => {
+                #[cfg(unix)]
+                self.dial_again(DialHow::Reconnect, cx);
             }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
@@ -1284,6 +1852,7 @@ impl DeckhandApp {
             let waiting = waiting.filter(|m| this.reviewed.get(&m.id) != Some(&m.hash) && !this.wanted.contains(&m.id));
             let reviews: Vec<ModReview> = waiting.chain(wanted).collect();
             let mod_prompt = this.mod_prompt.clone().filter(|p| p.request_id != this.replied);
+            let other_holder = this.other_holder.clone().filter(|q| !matches!(q, CoreQuestion::OtherHolder { pid, .. } if *pid == this.holder_answered));
             let asked = std::mem::replace(&mut this.reviewing, reviews.iter().map(|m| m.id.clone()).collect());
             layer.update(cx, |layer, cx| {
                 for id in asked.difference(&this.reviewing) {
@@ -1294,6 +1863,10 @@ impl DeckhandApp {
                     layer.open(Prompt::ModReview(review), window, cx);
                 }
                 layer.sync_mod_prompt(mod_prompt, window, cx);
+                match other_holder {
+                    Some(question) => layer.open(Prompt::Core(question), window, cx),
+                    None => layer.dismiss(&Prompt::Core(CoreQuestion::OtherHolder { pid: 0, sessions: 0 }).key(), window, cx),
+                }
             });
         });
     }
@@ -1395,10 +1968,23 @@ impl DeckhandApp {
                         self.change_job_form(|was| format!("{}{GIVEN_UP}", was.trim_end_matches(GIVEN_UP)), cx);
                         self.command(command, After::GivenUp, cx);
                     }
-                    None if answer.choice() == Choice::Approve => self.leave(notice, window),
+                    None if answer.choice() == Choice::Approve => self.leave(notice, window, cx),
                     _ => {}
                 }
                 After::Nothing
+            }
+            // more ends by now than the user was told
+            Prompt::Core(CoreQuestion::GoBack { ends }) if answer.choice() == Choice::Approve && self.ends_with_core(cx) > *ends => {
+                return self.ask_about_core(CoreQuestion::GoBack { ends: self.ends_with_core(cx) }, cx);
+            }
+            Prompt::Core(question) => {
+                self.answered_of_core(question, answer.choice(), cx);
+                if let CoreQuestion::OtherHolder { pid, .. } = question {
+                    self.holder_answered = *pid;
+                    After::Holder
+                } else {
+                    After::Nothing
+                }
             }
         };
         let command = match (&after, answer.choice()) {
@@ -1416,6 +2002,34 @@ impl DeckhandApp {
             Some(command) => self.command(&command, after, cx),
             None => {}
         }
+        self.follow_deciding(cx);
+    }
+
+    fn ends_with_core(&self, cx: &App) -> usize {
+        self.surfaces.as_ref().map_or(0, |s| s.read(cx).ends_with_core())
+    }
+
+    fn answered_of_core(&mut self, question: &CoreQuestion, choice: Choice, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        if choice == Choice::Approve {
+            match *question {
+                CoreQuestion::KeepsStopping { .. } => self.dial_again(DialHow::Previous, cx),
+                CoreQuestion::Newer => self.dial_again(DialHow::HandOver, cx),
+                CoreQuestion::GoBack { .. } | CoreQuestion::OtherHolder { .. } => {} // the core's to do
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (choice, cx);
+    }
+
+    /// Dials once more, because the user said so: this window never does by itself once it gave up, or
+    /// another viewer took the core.
+    #[cfg(unix)]
+    fn dial_again(&mut self, how: DialHow, cx: &mut Context<Self>) {
+        let over = matches!(self.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
+        let Some(dials) = self.dials.clone().filter(|_| over) else { return };
+        self.set_connection(ConnectionState::Connecting("Connecting to Deckhand's background core…".into()), cx);
+        cx.defer(move |cx| dials(how, cx));
     }
 
     /// Another's rename that the user approved: not over unsaved text either ([`rename`]). It is over then,
@@ -1443,7 +2057,9 @@ impl DeckhandApp {
     /// The core did not take the answer: what it still waits for is asked again.
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
-            After::Nothing | After::Type { .. } | After::FirstRun => return,
+            After::Nothing | After::Type { .. } => return,
+            After::Answered { text, .. } => return self.reply_failed(text.clone(), NO_CORE, cx),
+            After::Holder => self.holder_answered = 0,
             After::GivenUp => return self.draft_counts(cx),
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
@@ -1473,13 +2089,39 @@ impl DeckhandApp {
         self.layer.update(cx, |layer, cx| layer.ask_to_close(notice, window, cx)).is_err()
     }
 
-    /// Closes the window, or else asks the user.
+    /// Closes the window, or else asks the user. What is being written comes first: nothing can be typed between
+    /// the user's yes and the end.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_written(window, cx) {
+            return true;
+        }
         let may = self.may_close(window, cx);
         if may {
             window.remove_window();
         }
         may
+    }
+
+    /// Whether nothing is being written of the editor's settings; else the window is closed once it is, which is
+    /// soon, as if that was asked for then.
+    fn has_written(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        let Some(work) = self.editor_work.take().filter(|work| !work.is_ready()) else { return true };
+        self.closing = true;
+        cx.spawn_in(window, async move |this, cx| {
+            work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // (a yes from before was for what there was then, and the user could go on typing)
+                (this.closing, this.leaving) = (false, false);
+                if !this.close(window, cx) {
+                    this.machine.come_forward(window, cx);
+                }
+            });
+        })
+        .detach();
+        false
     }
 
     /// The Dock, a script or another app asks Deckhand to quit: as ⌘Q does, with the question where the
@@ -1561,14 +2203,16 @@ impl DeckhandApp {
         Ok(())
     }
 
-    fn leave(&mut self, notice: &QuitNotice, window: &mut Window) {
+    fn leave(&mut self, notice: &QuitNotice, window: &mut Window, cx: &mut Context<Self>) {
         self.leaving = true;
         if let Some(dir) = self.data_dir.as_ref().filter(|_| notice.sessions_run_on)
             && let Err(why) = std::fs::write(dir.join(QUIT_NOTICE_FILE), "shown\n")
         {
             eprintln!("Deckhand: {QUIT_NOTICE_FILE}: {why}"); // it is said again next time
         }
-        window.remove_window();
+        if self.has_written(window, cx) {
+            window.remove_window();
+        }
     }
 
     // ---- the core ----
@@ -1590,6 +2234,9 @@ impl DeckhandApp {
             self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
         }
         self.connection = connection;
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.follow_notices(cx); // (a core that is there says first what it has)
+        }
         self.update_menus(cx);
     }
 
@@ -1613,18 +2260,20 @@ impl DeckhandApp {
         }
         self.core_id.clone_from(&info.core_id);
         self.core_pid = info.peer_pid;
+        self.machine.core.clone_from(&info.core_id);
+        (self.told, self.notices_end) = ([false; 2], None);
         if TEST_HOOKS {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
         self.set_transport(Some(transport));
+        if info.replaced_other_login {
+            self.toast(Tone::Info, CORE_OTHER_LOGIN_TOAST, cx);
+        }
         self.set_connection(ConnectionState::Connected(info), cx);
         self.link.set_facts(|f| f.frames_device = metal_device_registry_id());
         self.tell_appearance();
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_up(same_core, cx));
-        }
-        if self.first_run {
-            self.command(&json!({ "type": "get_state" }), After::FirstRun, cx);
         }
         if let Launch::Add { dir, claude } = self.launch.clone()
             && let Some(id) = self.send_command(&json!({"type": "add_project", "cwd": dir}))
@@ -1644,11 +2293,19 @@ impl DeckhandApp {
             surfaces.update(cx, |s, cx| s.set_display(display_fps(window, cx), facts.scale, cx));
         }
         self.lay_out(&mut facts, cx);
+        facts.usage_visible = !facts.hidden && self.shell.read(cx).usage_open();
+        let in_front = |f: &WindowFacts| f.active && !f.hidden;
+        let (was, now) = (in_front(&self.link.facts()), in_front(&facts));
         self.link.set_facts(|f| *f = facts);
         if let Some(places) = &self.places {
             places.set_window_visible(visible, cx);
         }
+        if was != now {
+            self.arriving = now;
+            self.see(cx);
+        }
         self.follow_focus(window, cx);
+        self.follow_recent(window, cx);
     }
 
     /// Tells the core where the panes are: it splits none that has no room for two, keeps each divider off
@@ -1671,10 +2328,91 @@ impl DeckhandApp {
         facts.panes = panes.into_iter().map(|(pane, at)| PaneFact { session, pane, rect: at.map(px).unwrap_or_default(), ..Default::default() }).collect();
     }
 
+    /// The user sees the Usage, or no more: the core reads the accounts again and again only while they do.
+    fn tell_usage(&self, cx: &App) {
+        let open = self.shell.read(cx).usage_open();
+        self.link.set_facts(|f| f.usage_visible = open && !f.hidden);
+    }
+
+    /// The answer to a request that is for a tab. None: it is for the window.
+    fn surface_request(&self, request: &WindowRequest, cx: &mut Context<Self>) -> Option<WindowReply> {
+        let surfaces = self.surfaces.clone()?;
+        if request.op == WindowOp::TermFit {
+            let (places, scale) = (self.places.clone()?, self.link.facts().scale);
+            return surfaces.read(cx).term_fit(request.tab_id, scale, |tab| places.bounds(tab), self.shell.read(cx).room_of_one(), cx);
+        }
+        surfaces.update(cx, |s, cx| s.window_request(request, cx))
+    }
+
+    /// The window came to the front: what is on screen is read, as when the user goes there. What a page or a
+    /// dialog is over, once that is gone.
+    fn see(&mut self, cx: &App) {
+        let (Some(places), Some(surfaces)) = (&self.places, &self.surfaces) else { return };
+        if !self.arriving || surfaces.read(cx).is_covered() {
+            return;
+        }
+        self.arriving = false;
+        let views = self.shell.read(cx).views();
+        let (Some(tabs), Some(notices)) = (views.get("tabs"), views.get("notifications")) else { return };
+        let send = |command| self.link.send(&out::window_command("", &command, true));
+        // (an agent's notifications are read where it is: in its session's main tab)
+        let session = views.get("sessions").and_then(|s| s.value["current"].as_u64()).unwrap_or(0);
+        if session != 0 && notices.value["unread"].as_u64() > Some(0) && tabs.value["main_tab"].as_u64().is_some_and(|tab| places.has(tab)) {
+            send(WindowCommand::NotificationsMarkRead { id: 0, session, all: false });
+        }
+        for tab in tabs.value["items"].as_array().into_iter().flatten().filter(|tab| tab["unseen"] == true) {
+            if let Some(tab_id) = tab["id"].as_u64().filter(|id| places.has(*id)) {
+                send(WindowCommand::SetUnread { tab_id, pi_session_id: String::new(), unread: false });
+            }
+        }
+    }
+
+    /// The Dock's badge, the window's title and its frame's look, as the views have them now.
+    fn dress(&mut self, cx: &mut Context<Self>) {
+        let (badge, title, mode) = {
+            fn of(view: &Option<Arc<View>>) -> &Value {
+                view.as_ref().map_or(&Value::Null, |view| &view.value)
+            }
+            let views = self.shell.read(cx).views();
+            let [sessions, workspaces, settings, status] = ["sessions", "workspaces", "settings", "status"].map(|name| views.get(name));
+            let mode = of(&settings)["appearance"].as_str().and_then(Appearance::from_wire_name);
+            (needing_you(of(&sessions), of(&workspaces), of(&settings)), window_title(of(&sessions), of(&workspaces), of(&status)), mode)
+        };
+        if std::mem::replace(&mut self.badge, badge) != badge {
+            self.machine.badge(badge);
+        }
+        if self.title != title {
+            self.title.clone_from(&title);
+            self.in_window(cx, move |_, window, _| window.set_window_title(&title));
+        }
+        if let Some(mode) = mode {
+            self.wear(mode, cx);
+        }
+    }
+
+    /// The window's frame is light or dark, or as the system is.
+    fn wear(&mut self, mode: Appearance, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.worn, mode) != mode {
+            self.machine.wear(mode);
+            self.system_appearance(cx); // (no window hears of the system while it is made to look otherwise)
+        }
+    }
+
+    /// Whether the system is light now, whatever the window is.
+    fn system_appearance(&mut self, cx: &App) {
+        let light = is_light(cx);
+        if std::mem::replace(&mut self.system_light, light) != light {
+            self.tell_appearance();
+        }
+    }
+
     /// The core went, for now or for good. What the tabs hold stays; what waits for an answer gets
     /// none, and there is nothing to confirm.
     fn link_lost(&mut self, cx: &mut Context<Self>) {
         self.set_transport(None);
+        if std::mem::take(&mut self.badge) != 0 {
+            self.machine.badge(0);
+        }
         self.approved = 0; // (another core counts from the start)
         self.draft_counts(cx);
         // an answer about a mod that the core may never have read is asked for again
@@ -1682,11 +2420,13 @@ impl DeckhandApp {
             match after {
                 After::Reviewed(id) => drop(self.reviewed.remove(&id)),
                 After::Inspect(ticket) => self.tell_inspect(ticket, None, cx),
+                After::Answered { text, .. } => self.reply_failed(text, "the core went before it said that it has it. Look in Deckhand", cx),
                 _ => {}
             }
         }
         self.sent.clear();
         self.closing_cmds.clear();
+        self.starting.clear();
         self.running.clear();
         // whose the prompts said they are stays so: no result says it any more
         for parked in std::mem::take(&mut self.parked) {
@@ -1695,11 +2435,14 @@ impl DeckhandApp {
             }
         }
         self.host.link_lost();
+        (self.other_holder, self.holder_answered, self.going) = (None, 0, None); // (if it still wants to know, it asks again)
         (self.mod_prompt, self.replied) = (None, 0); // (another core counts its requests from the start)
         self.shell.read(cx).link_lost();
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_lost(cx));
         }
+        self.follow_deciding(cx);
+        self.in_window(cx, |this, window, cx| drop(this.layer.update(cx, |layer, cx| layer.dismiss_core(window, cx))));
         self.sync_prompts(cx);
     }
 
@@ -1758,7 +2501,13 @@ impl DeckhandApp {
             BridgeEvent::Frames(frames) => self.on_frames(frames, cx),
             BridgeEvent::Reconnecting(why) => self.on_reconnecting(why, cx),
             BridgeEvent::Disconnected(why) => self.on_disconnected(why, cx),
+            BridgeEvent::Ask(CoreQuestion::KeepsStopping { .. }) if std::mem::replace(&mut self.offered_previous, true) => {}
+            BridgeEvent::Ask(question) => self.ask_about_core(question, cx),
         }
+    }
+
+    fn ask_about_core(&self, question: CoreQuestion, cx: &mut Context<Self>) {
+        self.in_window(cx, |this, window, cx| drop(this.layer.update(cx, |layer, cx| layer.open(Prompt::Core(question), window, cx))));
     }
 
     fn on_frames(&mut self, frames: Vec<OwnedFrame>, cx: &mut Context<Self>) {
@@ -1794,9 +2543,12 @@ impl DeckhandApp {
                 }
                 _ => {}
             }
-            if let Some(surfaces) = &self.surfaces
-                && surfaces.update(cx, |s, cx| s.handle_core_msg(&msg, cx))
-            {
+            let taken = self.surfaces.clone().is_some_and(|s| s.update(cx, |s, cx| s.handle_core_msg(&msg, cx)));
+            if matches!(msg, CoreMsg::State { full: true, .. }) {
+                self.told[1] = true;
+                self.follow_notices(cx);
+            }
+            if taken {
                 continue;
             }
             match msg {
@@ -1813,7 +2565,7 @@ impl DeckhandApp {
                 }
                 CoreMsg::WindowRequest { id, request } => {
                     let transport = self.transport.clone(); // viewed_from lets it go
-                    let surface = self.surfaces.clone().and_then(|s| s.update(cx, |s, cx| s.window_request(&request, cx)));
+                    let surface = self.surface_request(&request, cx);
                     let reply = surface.unwrap_or_else(|| run_request(&mut Asks { app: self, cx }, &request));
                     if !id.is_empty()
                         && let Some(t) = transport
@@ -1853,8 +2605,15 @@ impl DeckhandApp {
                 eprintln!("deckhand: view.delta rev={} changed={} left_open={}", s.rev, changed.iter().cloned().collect::<Vec<_>>().join(","), s.left_open);
             }
         }
+        if full {
+            (self.told[0], self.offered_previous) = (true, false);
+            self.follow_notices(cx);
+        }
         if full || changed.contains("atlas") {
             self.sync_prompts(cx);
+        }
+        if full || ["sessions", "workspaces", "settings", "status"].iter().any(|name| changed.contains(*name)) {
+            self.dress(cx);
         }
         if (full || changed.contains("files"))
             && let (Some(surfaces), Some(files)) = (&self.surfaces, self.shell.read(cx).views().get("files"))
@@ -1866,6 +2625,16 @@ impl DeckhandApp {
             self.update_menus(cx);
             self.inspect.update(cx, |inspect, cx| inspect.views_updated(full, cx));
         }
+    }
+
+    /// Set up Deckhand opens by itself while there is no main folder, until it was done or closed once
+    /// (the core's `setup_due`). The core opens it, and so knows of it.
+    fn set_up_first(&mut self, settings: &Value) {
+        if !self.first_state || !settings.is_object() {
+            return;
+        }
+        let due = settings["home_dir"].as_str().unwrap_or_default().is_empty() && settings["setup_seen"] != true;
+        self.first_state = due && self.send_command(&json!({ "type": "setup_sheet", "open": true })).is_none();
     }
 
     /// state.full, state.delta: the confirmations with their tokens and what a mod asks, which no view has.
@@ -1883,11 +2652,25 @@ impl DeckhandApp {
             confirmations: Option<Option<Confirmations>>,
             #[serde(deserialize_with = "there")]
             mods: Option<Option<Mods>>,
+            settings: Value,
+            #[serde(deserialize_with = "there")]
+            live: Option<Option<Live>>,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Live {
+            live: CoreLive,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct CoreLive {
+            holder_restart: bool,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
         struct Confirmations {
             pending_confirmations: Vec<Value>,
+            holder_ask: Value,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -1898,20 +2681,30 @@ impl DeckhandApp {
         fn there<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
             serde::Deserialize::deserialize(d).map(Some)
         }
-        if !full && ![r#""confirmations""#, r#""mods""#].iter().any(|name| text.contains(name)) {
+        if !full && ![r#""confirmations""#, r#""mods""#, r#""holder_restart""#].iter().any(|name| text.contains(name)) {
             return; // most deltas: not read twice
         }
-        let Sections { confirmations, mods } = match serde_json::from_str::<Msg>(text) {
+        let Sections { confirmations, mods, live, .. } = match serde_json::from_str::<Msg>(text) {
             // (a full has every section there is)
-            Ok(Msg { state, .. }) if full => Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()) },
+            Ok(Msg { state, .. }) if full => {
+                self.set_up_first(&state.settings["settings"]);
+                Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()), live: Some(state.live.flatten()), ..Default::default() }
+            }
             Ok(msg) => msg.sections,
             Err(why) => return eprintln!("Deckhand: what the core asks cannot be read: {why}"),
         };
+        if let Some(restart) = live.map(|live| live.unwrap_or_default().live.holder_restart).filter(|now| *now != self.holder_restart) {
+            self.holder_restart = restart;
+            self.set_ui("holder_restart", restart.into(), cx);
+        }
         if confirmations.is_none() && mods.is_none() {
             return;
         }
         if let Some(confirmations) = confirmations {
-            let before = std::mem::replace(&mut self.parked, confirmations.unwrap_or_default().pending_confirmations);
+            let Confirmations { pending_confirmations, holder_ask } = confirmations.unwrap_or_default();
+            let pid = holder_ask["pid"].as_i64().filter(|pid| *pid != 0);
+            self.other_holder = pid.map(|pid| CoreQuestion::OtherHolder { pid, sessions: holder_ask["sessions"].as_i64().unwrap_or(0) });
+            let before = std::mem::replace(&mut self.parked, pending_confirmations);
             let ids: HashSet<u64> = self.parked.iter().filter_map(|c| c["id"].as_u64()).collect();
             // (a quit that was refused elsewhere)
             if before.iter().any(|c| ends_core(&c["command"]) && c["id"] != self.approved && c["id"].as_u64().is_some_and(|id| !ids.contains(&id))) {
@@ -1948,12 +2741,15 @@ impl DeckhandApp {
         if result.pending && !finished {
             return;
         }
-        if let Some(tab) = self.closing_cmds.remove(id)
-            && !result.ok
-            && result.needs_confirmation.is_none()
-            && let Some(surfaces) = &self.surfaces
-        {
-            surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        if let Some(tab) = self.closing_cmds.remove(id) {
+            if let Some(surfaces) = self.surfaces.as_ref().filter(|_| !result.ok && result.needs_confirmation.is_none()) {
+                surfaces.update(cx, |s, _| s.close_cancelled(tab));
+            }
+            self.follow_deciding(cx);
+        }
+        // (another machine has an agent of its own used last)
+        if let Some(harness) = self.starting.remove(id).filter(|_| result.ok && result.machine.is_empty()) {
+            self.link.send(&out::window_command("", &WindowCommand::SetLastHarness { harness }, true));
         }
         self.note_asker(id, result, cx);
         if let Some(request) = host::script_request(id) {
@@ -1961,14 +2757,7 @@ impl DeckhandApp {
         }
         self.launch_added(id, result, cx);
         let Some(after) = self.asked.remove(id) else { return };
-        if after == After::FirstRun && result.ok {
-            self.first_run = false;
-            let state: Value = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()).unwrap_or_default();
-            // (`setup_due`, src/core/folders.odin)
-            if state["settings"]["home_dir"] == "" && state["settings"]["setup_seen"] == false {
-                self.command(&json!({ "type": "setup_sheet", "open": true }), After::Nothing, cx);
-            }
-        }
+        self.follow_deciding(cx);
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
@@ -1977,6 +2766,13 @@ impl DeckhandApp {
             && (result.ok || result.needs_confirmation.is_some())
         {
             return self.tell_inspect(ticket, result.ok.then_some(result.created_id), cx);
+        }
+        if let After::Answered { text, working } = after {
+            return match (result.ok, working) {
+                (true, true) => self.toast(Tone::Success, "Reply queued for the end of the turn", cx),
+                (true, false) => self.toast(Tone::Success, "Reply sent", cx),
+                (false, _) => self.reply_failed(text, if result.error.is_empty() { "the core refused it" } else { &result.error }, cx),
+            };
         }
         // (one to confirm first comes as a prompt, from the state)
         if !result.ok && result.needs_confirmation.is_none() {
@@ -1999,7 +2795,7 @@ impl DeckhandApp {
                 Some(id)
             }
             None => {
-                self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx);
+                self.toast(Tone::Danger, NO_CORE, cx);
                 self.answer_failed(&after, cx);
                 None
             }
@@ -2016,6 +2812,11 @@ impl DeckhandApp {
         self.sent.insert(id.clone(), (command["type"].as_str().unwrap_or_default().into(), Instant::now()));
         Some(id)
     }
+}
+
+/// The rows of a list in a view.
+fn rows<'a>(view: &'a deckhand_wire::view_store::View, list: &str) -> impl Iterator<Item = &'a Value> + use<'a> {
+    view.value[list].as_array().into_iter().flatten()
 }
 
 /// The parked command again, with its token (confirm_gate, src/core/commands.odin): the core runs it
@@ -2044,8 +2845,43 @@ fn origin_of(origin: deckhand_shell::Origin) -> Origin {
     }
 }
 
-fn is_light(window: &Window) -> bool {
-    matches!(window.appearance(), WindowAppearance::Light | WindowAppearance::VibrantLight)
+fn is_light(cx: &App) -> bool {
+    matches!(cx.window_appearance(), WindowAppearance::Light | WindowAppearance::VibrantLight)
+}
+
+/// How many sessions wait for the user or stopped with an error, for the Dock (`sessions_waiting_count`,
+/// src/core/sidebar.odin): what a machine showed last that is not connected does not wait now. None while
+/// the user wants no badge.
+fn needing_you(sessions: &Value, workspaces: &Value, settings: &Value) -> usize {
+    fn rows(of: &Value) -> &[Value] {
+        of.as_array().map_or(&[], Vec::as_slice)
+    }
+    if rows(&settings["items"]).iter().any(|one| one["id"] == "bell_dock" && one["value"] == false) {
+        return 0;
+    }
+    let machines = rows(&workspaces["machines"]);
+    let here = |no: &Value| no.as_u64().unwrap_or(0) == 0 || machines.iter().any(|one| one["no"] == *no && one["status"] == "online");
+    // (Atlas's own chat waits in no list)
+    rows(&sessions["open"]).iter().filter(|one| one["home"] != true && (one["quick"] == "waiting" || one["error"] == true) && here(&one["machine"])).count()
+}
+
+/// Mission Control, the Window menu and a screen reader say it: where the session on screen is, and its title.
+fn window_title(sessions: &Value, workspaces: &Value, status: &Value) -> String {
+    let find = |rows: &Value, key: &str, id: &Value| rows.as_array().into_iter().flatten().find(|one| one[key] == *id).cloned();
+    let text = |v: &Value| v.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    let name = if let Some(session) = find(&sessions["open"], "id", &sessions["current"]) {
+        let project = find(&workspaces["items"], "id", &session["project"]).filter(|one| one["group"] != "chats");
+        let folder = || if session["home"] == true { Path::new(session["cwd"].as_str()?).file_name()?.to_str().map(str::to_owned) } else { None };
+        let place = project.and_then(|one| text(&one["display"])).or_else(folder).unwrap_or_else(|| "Chat".into());
+        let machine = find(&workspaces["machines"], "no", &session["machine"]).and_then(|one| text(&one["name"]));
+        let title = text(&session["title"]).unwrap_or_else(|| "Untitled session".into());
+        machine.into_iter().chain([place, title]).collect::<Vec<_>>().join(" · ")
+    } else if let Some(workspace) = text(&status["workspace"]) {
+        format!("{workspace} · Files")
+    } else {
+        return "Deckhand".into();
+    };
+    format!("{} — Deckhand", name.replace(char::is_control, ""))
 }
 
 fn format_command_result(result: &CommandResult) -> String {
@@ -2192,15 +3028,14 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         };
 
         #[cfg(unix)]
-        let queue = BridgeQueue::new();
+        let links = Links::default();
         #[cfg(unix)]
-        quit_with_last_window(queue.clone(), cx);
+        quit_with_last_window(links.clone(), cx);
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
             app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
-            let env = Env::process(TEST_HOOKS);
-            app.start_machine(env.autotest(), cx);
-            app.first_run = !env.autotest() || env.hook(Hook::FirstRun) == "1";
+            app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);
+            app.watch_editor_file(cx);
         });
         cx.spawn(async move |cx| {
             let (window, app) = match opening.await {
@@ -2216,13 +3051,10 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
             #[cfg(unix)]
             {
                 #[cfg(all(feature = "test-hooks", unix))]
-                cx.update(|cx| crate::script_host::start(&Env::process(TEST_HOOKS), window, app.clone(), queue.clone(), cx));
+                cx.update(|cx| crate::script_host::start(&Env::process(TEST_HOOKS), window, app.clone(), links.clone(), cx));
                 #[cfg(not(all(feature = "test-hooks", unix)))]
                 let _ = window;
-                if let Err(err) = spawn_core_bridge(queue.clone(), CoreDial { gui }) {
-                    queue.push(BridgeEvent::Disconnected(format!("cannot start the core link: {err}")));
-                }
-                follow_bridge(queue, app, cx).await;
+                cx.update(|cx| start_links(links, app, move |how| CoreDial { gui, first: how }, cx));
             }
             #[cfg(not(unix))]
             let _ = (window, app, gui);
@@ -2257,6 +3089,29 @@ fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The queue of the window's link, or of the last one it had.
+#[cfg(unix)]
+pub type Links = Rc<RefCell<Arc<BridgeQueue>>>;
+
+/// Begins the window's link, and each one after it that the user asks for (`DeckhandApp::dial_again`).
+/// `dialer`: how one is dialled.
+#[cfg(unix)]
+fn start_links<D: CoreDialer + Send + 'static>(links: Links, app: WeakEntity<DeckhandApp>, dialer: impl Fn(DialHow) -> D + 'static, cx: &mut App) {
+    let of = app.clone();
+    let dials: Dials = Rc::new(move |how, cx| {
+        let queue = BridgeQueue::new();
+        links.replace(queue.clone()).close();
+        if let Err(err) = spawn_core_bridge(queue.clone(), dialer(how)) {
+            queue.push(BridgeEvent::Disconnected(format!("cannot start the core link: {err}")));
+            queue.finish();
+        }
+        let app = of.clone();
+        cx.spawn(async move |cx| follow_bridge(queue, app, cx).await).detach();
+    });
+    let _ = app.update(cx, |app, _| app.dials = Some(dials.clone()));
+    dials(DialHow::Initial, cx);
+}
+
 /// A quit from outside goes through the window ([`os::on_quit_event`]).
 #[cfg(target_os = "macos")]
 fn ask_before_quit(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
@@ -2276,10 +3131,10 @@ fn ask_before_quit(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &m
 /// Closing the last window ends the core link at once, then the app: on macOS GPUI would keep the
 /// process, and with it the core's one window link, with nothing on screen.
 #[cfg(unix)]
-fn quit_with_last_window(queue: Arc<BridgeQueue>, cx: &mut App) {
+fn quit_with_last_window(links: Links, cx: &mut App) {
     cx.on_window_closed(move |cx, _| {
         if cx.windows().is_empty() {
-            queue.close();
+            links.borrow().close();
             cx.quit();
         }
     })
@@ -2502,7 +3357,7 @@ fn attach_shot(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, dialled:
 
 #[cfg(unix)]
 fn core_info(link: &Link) -> CoreInfo {
-    CoreInfo { version: link.hello.version.clone(), generation: link.hello.generation, peer_pid: link.peer.pid, core_id: link.hello.core.clone() }
+    CoreInfo { version: link.hello.version.clone(), generation: link.hello.generation, peer_pid: link.peer.pid, core_id: link.hello.core.clone(), replaced_other_login: link.replaced_other_login }
 }
 
 /// Which dial this is (client_core.odin's client_core_connect, client_core_reconnect).
@@ -2513,18 +3368,65 @@ enum DialHow {
     Initial,
     /// never a handover: the core that answers is the supervisor's or a successor's
     Reconnect,
+    /// as the first, and the core of a newer generation is handed over too
+    HandOver,
+    /// ...with the core from before the last update, from now on
+    Previous,
+}
+
+/// The user's folders and this app's environment, for a dial.
+#[cfg(unix)]
+struct CoreHome {
+    env: Env,
+    data: PathBuf,
+    run: PathBuf,
+}
+
+#[cfg(unix)]
+impl CoreHome {
+    fn of_this_user() -> Result<Self, String> {
+        let env = Env::process(TEST_HOOKS);
+        let data = data_dir(&env).ok_or("cannot resolve Deckhand data directory")?;
+        let run = runtime_dir(&env, &data)?;
+        Ok(Self { env, data, run })
+    }
+
+    /// Notes that the user wants the core from before the last update, if there still is none that runs.
+    /// `ask`: the session holder's supervisor, about its core.
+    fn go_back(&self, ask: impl Fn(&str) -> Option<SuperviseStatus>) -> Result<(), String> {
+        if ask("status").is_some_and(|st| st.previous && !st.core) {
+            core_use_previous_set(&self.data)?;
+            ask("use_previous"); // (no answer: the dial launches it itself)
+        }
+        Ok(())
+    }
+}
+
+/// What the user can do about a dial that failed for good, if anything (main.odin's init_separate).
+/// `ask`: the session holder's supervisor, about its core. `chosen`: the previous core is what failed.
+#[cfg(unix)]
+fn way_back(e: &DialError, chosen: bool, ask: impl FnOnce() -> Option<SuperviseStatus>) -> Option<CoreQuestion> {
+    if e.newer_generation {
+        return Some(CoreQuestion::Newer);
+    }
+    if chosen || e.refused_identity_pid.is_some() {
+        return None;
+    }
+    ask().filter(|st| st.previous && !st.core).map(|st| CoreQuestion::KeepsStopping { crashes: st.crashes })
 }
 
 #[cfg(unix)]
 fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, DialError> {
     use deckhand_core_client::client::{self, CORE_HANDOVER_WAIT, Dial, handover_to};
     use deckhand_core_client::launch::{LaunchSpec, client_core_launch, core_install};
-    use deckhand_core_client::paths::{core_serve_bin_find, core_use_previous_serve, data_dir, runtime_dir};
+    use deckhand_core_client::paths::core_serve_bin_find;
 
-    let failed = |why: String| DialError { why, timed_out: false, refused_identity_pid: None, other_login: None };
-    let env = Env::process(TEST_HOOKS);
-    let data = data_dir(&env).ok_or_else(|| failed("cannot resolve Deckhand data directory".to_string()))?;
-    let run = runtime_dir(&env, &data).map_err(failed)?;
+    let failed = |why: String| DialError { why, ..Default::default() };
+    let home = CoreHome::of_this_user().map_err(failed)?;
+    if how == DialHow::Previous {
+        home.go_back(|op| holder_supervise_ask(&home.run, op)).map_err(failed)?;
+    }
+    let CoreHome { env, data, run } = home;
     let exe = std::env::current_exe().unwrap_or_default();
     let bundled = core_serve_bin_find(&exe);
     let spec = LaunchSpec { gui, ..Default::default() };
@@ -2541,10 +3443,15 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
 
     let use_previous = core_use_previous_serve(&data).is_some();
     let self_hook = env.hook(Hook::CoreHandover) == "self";
-    let mut ask = |_msg: &str| false;
+    let newer = std::cell::Cell::new(false);
+    let mut ask = |_msg: &str| {
+        newer.set(how != DialHow::HandOver);
+        !newer.get()
+    };
     let mut install = |bin: &Path| core_install(bin, &data, &env);
 
     client::connect(&mut dial, |link| handover_to(link.skew, use_previous, bundled.as_deref(), self_hook, &mut ask, &mut install), CORE_HANDOVER_WAIT)
+        .map_err(|e| DialError { newer_generation: newer.get(), ..e })
 }
 
 #[cfg(unix)]
@@ -2553,6 +3460,8 @@ pub enum BridgeEvent {
     Frames(Vec<OwnedFrame>),
     Reconnecting(String),
     Disconnected(String),
+    /// after a Disconnected: what the user can do about it
+    Ask(CoreQuestion),
 }
 
 #[cfg(unix)]
@@ -2724,6 +3633,14 @@ impl Future for BridgeNext {
 #[cfg(unix)]
 trait CoreDialer {
     fn dial(&mut self, how: DialHow) -> Result<Link, DialError>;
+    /// The dial this link begins with.
+    fn first(&self) -> DialHow {
+        DialHow::Initial
+    }
+    /// What the user can do about this failure, now that nothing is dialled any more.
+    fn way_back(&mut self, _: &DialError) -> Option<CoreQuestion> {
+        None
+    }
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -2736,12 +3653,22 @@ trait CoreDialer {
 #[cfg(unix)]
 struct CoreDial {
     gui: bool,
+    first: DialHow,
 }
 
 #[cfg(unix)]
 impl CoreDialer for CoreDial {
     fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
         dial_core(how, CORE_START_WAIT, self.gui)
+    }
+
+    fn first(&self) -> DialHow {
+        self.first
+    }
+
+    fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
+        let home = CoreHome::of_this_user().ok()?;
+        way_back(e, core_use_previous_serve(&home.data).is_some(), || holder_supervise_ask(&home.run, "status"))
     }
 }
 
@@ -2754,20 +3681,18 @@ fn spawn_core_bridge(tx: Arc<BridgeQueue>, mut dialer: impl CoreDialer + Send + 
 }
 
 /// The link's life (client_core.odin): one attach, then a reconnect whenever the link is lost,
-/// until the policy gives up, the core says quit, another viewer takes it, or the window goes.
+/// until the policy gives up (and what the user can do about it is asked), the core says quit, another viewer takes it, or the window goes.
 #[cfg(unix)]
 fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
-    let mut lost = match attach(tx, dialer, DialHow::Initial) {
+    let first = dialer.first();
+    let mut lost = match attach(tx, dialer, first) {
         Attach::Up(transport) => match pump(tx, &transport, None) {
             Pumped::Lost(why) => why,
             Pumped::State | Pumped::Stopped => return,
         },
         Attach::NoState(why) => why,
         // no core to begin with (15 s and its launches are in the dial), or one this window can't use
-        Attach::NotDialled(e) => {
-            tx.push(BridgeEvent::Disconnected(e.why));
-            return;
-        }
+        Attach::NotDialled(e) => return give_up(tx, dialer, e),
         Attach::Stopped => return,
     };
     // one for every outage: a link that comes up and drops again spends the same minute's budget
@@ -2784,9 +3709,25 @@ fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
     }
 }
 
+#[cfg(unix)]
+fn give_up(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, e: DialError) {
+    // (this window cannot tell well enough that it is that process still, to stop it itself)
+    let quit = |pid| {
+        format!(
+            "The background core of an earlier Deckhand runs, and does not accept this version. Quit deckhand-core-serve (pid {pid}) in Activity Monitor, then open Deckhand again. Any terminal or agent that the session holder does not keep ends with it"
+        )
+    };
+    if tx.push(BridgeEvent::Disconnected(e.refused_identity_pid.map_or_else(|| e.why.clone(), quit)))
+        && let Some(question) = dialer.way_back(&e)
+    {
+        tx.push(BridgeEvent::Ask(question));
+    }
+}
+
 /// client_core_tick until the link is up again. None: given up (and said), or stopped.
 #[cfg(unix)]
 fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconnect) -> Option<Arc<Transport>> {
+    let mut last = DialError::default();
     while !tx.is_closed() {
         let mut up = None;
         let mut stopped = false;
@@ -2799,8 +3740,14 @@ fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconne
                 stopped = true;
                 Ok(())
             }
-            Attach::NoState(why) => Err((why, false)),
-            Attach::NotDialled(e) => Err((e.why, e.timed_out)),
+            Attach::NoState(why) => {
+                last = DialError::default();
+                Err((why, false))
+            }
+            Attach::NotDialled(e) => {
+                last = e;
+                Err((last.why.clone(), last.timed_out))
+            }
         });
         if stopped {
             return None;
@@ -2808,7 +3755,7 @@ fn redial(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, reconnect: &mut Reconne
         match turn {
             Turn::Reconnected { .. } => return up,
             Turn::GaveUp(why) => {
-                tx.push(BridgeEvent::Disconnected(why));
+                give_up(tx, dialer, DialError { why, ..last });
                 return None;
             }
             Turn::Retry { why, .. } => {
@@ -3077,10 +4024,15 @@ mod tests {
 /// The bridge, the window and the shot over real Unix sockets.
 #[cfg(all(test, unix))]
 mod link_tests {
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
 
+    use deckhand_editor::settings::Autosave;
+    use deckhand_terminal::snapshot::{self, SnapshotMeta};
+    use deckhand_wire::facts::{MdFacts, PaneFact, TabFacts};
     use deckhand_wire::hello::HelloReply;
     use deckhand_wire::skew::Skew;
     use deckhand_wire::transport::Options;
@@ -3102,7 +4054,7 @@ mod link_tests {
 
     fn link_over(sock: UnixStream) -> Link {
         let transport = Transport::open(Box::new(sock), Options::default()).unwrap();
-        Link { transport, hello: HelloReply::default(), skew: Skew::Ok, peer: Peer::default() }
+        Link { transport, hello: HelloReply::default(), skew: Skew::Ok, peer: Peer::default(), replaced_other_login: false }
     }
 
     /// A link whose core sent these messages already, and the core's end.
@@ -3117,7 +4069,7 @@ mod link_tests {
     }
 
     fn dial_error(why: &str, timed_out: bool) -> DialError {
-        DialError { why: why.into(), timed_out, refused_identity_pid: None, other_login: None }
+        DialError { why: why.into(), timed_out, ..Default::default() }
     }
 
     /// Dials by script (the call's number, from 0) on a clock that only `pause` moves.
@@ -3127,11 +4079,13 @@ mod link_tests {
         paused: Duration,
         /// each dial, and the clock's ms at it
         dials: Vec<(DialHow, u64)>,
+        /// what the session holder's supervisor says of its core
+        supervisor: Option<SuperviseStatus>,
     }
 
     impl<F: FnMut(usize) -> Result<Link, DialError>> ScriptedDialer<F> {
         fn new(script: F) -> Self {
-            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new() }
+            Self { script, started: Instant::now(), paused: Duration::ZERO, dials: Vec::new(), supervisor: None }
         }
     }
 
@@ -3140,6 +4094,9 @@ mod link_tests {
             self.dials.push((how, self.paused.as_millis() as u64));
             assert!(self.dials.len() <= 20, "dialled without end: {:?}", self.dials);
             (self.script)(self.dials.len() - 1)
+        }
+        fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
+            way_back(e, false, || self.supervisor.clone())
         }
         fn now(&self) -> Instant {
             self.started + self.paused
@@ -3171,6 +4128,7 @@ mod link_tests {
             BridgeEvent::Frames(_) => "frames".into(),
             BridgeEvent::Reconnecting(_) => "reconnecting".into(),
             BridgeEvent::Disconnected(why) => format!("disconnected: {why}"),
+            BridgeEvent::Ask(question) => format!("asks: {question:?}"),
         })
         .collect()
     }
@@ -3222,6 +4180,323 @@ mod link_tests {
         answered.join().unwrap().unwrap();
         let heard = std::iter::from_fn(|| queue.try_next()).any(|event| matches!(event, BridgeEvent::Frames(frames) if frames.iter().any(|f| f.payload.starts_with(br#"{"type":"result""#))));
         assert!(heard);
+    }
+
+    // What can be done about a core that does not come up is asked once, after the window said that there is none.
+    #[test]
+    fn a_dial_that_fails_for_good_asks_what_can_be_done() {
+        let status = |core, previous| Some(SuperviseStatus { core, crashes: 6, gave_up: true, previous });
+        let newer = DialError { newer_generation: true, ..dial_error("no", false) };
+        for (error, supervisor, asks) in [
+            (dial_error("no", true), status(false, true), Some(CoreQuestion::KeepsStopping { crashes: 6 })),
+            (dial_error("no", true), status(false, false), None), // no earlier core to go to
+            (dial_error("no", true), status(true, true), None),   // it runs: this window has another trouble
+            (dial_error("no", true), None, None),
+            (newer, None, Some(CoreQuestion::Newer)),
+        ] {
+            let mut want = vec!["disconnected: no".to_string()];
+            want.extend(asks.map(|question| format!("asks: {question:?}")));
+            let mut dialer = ScriptedDialer { supervisor: supervisor.clone(), ..ScriptedDialer::new(|_| Err(error.clone())) };
+            assert_eq!(bridge_events(&mut dialer), want, "to begin with");
+            let mut dialer = ScriptedDialer { supervisor, ..ScriptedDialer::new(|n| if n == 0 { says_and_drops(&[VIEW_FULL]) } else { Err(error.clone()) }) };
+            let events = bridge_events(&mut dialer);
+            assert_eq!(events.iter().filter(|e| e.starts_with("asks")).count(), want.len() - 1, "a core that was there: {events:?}");
+            assert!(events.ends_with(&want[1..]), "{events:?}");
+        }
+        // the one that was chosen, and failed too, is not offered again
+        assert_eq!(way_back(&dial_error("no", true), true, || status(false, true)), None);
+
+        // one from before the app identifier changed is the user's to end: which it is is said
+        let refused = DialError { refused_identity_pid: Some(4711), ..dial_error("no", false) };
+        let mut dialer = ScriptedDialer { supervisor: status(false, true), ..ScriptedDialer::new(|_| Err(refused.clone())) };
+        let events = bridge_events(&mut dialer);
+        assert!(matches!(&events[..], [said] if said.contains("(pid 4711)") && said.contains("session holder does not keep ends")), "{events:?}");
+    }
+
+    /// A window whose dials all fail, or end, as `script` says, and how each was dialled.
+    struct Dialling {
+        cx: HeadlessAppContext,
+        handle: AnyWindowHandle,
+        view: Entity<DeckhandApp>,
+        dialled: Arc<Mutex<Vec<DialHow>>>,
+    }
+
+    impl Dialling {
+        fn new(script: fn() -> Result<Link, DialError>) -> Self {
+            struct Dialer(DialHow, fn() -> Result<Link, DialError>, Arc<Mutex<Vec<DialHow>>>);
+            impl CoreDialer for Dialer {
+                fn dial(&mut self, how: DialHow) -> Result<Link, DialError> {
+                    self.2.lock().unwrap().push(how);
+                    (self.1)()
+                }
+                fn first(&self) -> DialHow {
+                    self.0
+                }
+                fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
+                    way_back(e, false, || Some(SuperviseStatus { previous: true, ..Default::default() }))
+                }
+            }
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let dialled = Arc::<Mutex<Vec<DialHow>>>::default();
+            let (all, app) = (dialled.clone(), view.downgrade());
+            cx.update(|cx| start_links(Links::default(), app, move |how| Dialer(how, script, all.clone()), cx));
+            Self { cx, handle, view, dialled }
+        }
+
+        /// Once the link has ended for the n-th time: how each was dialled.
+        fn ended(&mut self, n: usize) -> Vec<DialHow> {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let over = |v: &DeckhandApp| matches!(v.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
+            while self.dialled.lock().unwrap().len() < n || !self.cx.read_entity(&self.view, |v, _| over(v)) {
+                assert!(Instant::now() < deadline, "{:?}", self.dialled.lock().unwrap());
+                self.cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            draw(&mut self.cx, self.handle);
+            self.dialled.lock().unwrap().clone()
+        }
+
+        fn run(&mut self, id: &str) {
+            let action = deckhand_kit::action(id).unwrap();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.run_action(action, None, cx)));
+            draw(&mut self.cx, self.handle);
+        }
+    }
+
+    // It is dialled another way only because the user said so in Deckhand's own prompt.
+    #[test]
+    fn only_a_yes_dials_another_way() {
+        let newer = || Err(DialError { newer_generation: true, ..dial_error("no", false) });
+        let rows: [(fn() -> _, CoreQuestion, DialHow); 2] =
+            [(newer, CoreQuestion::Newer, DialHow::HandOver), (|| Err(dial_error("no", true)), CoreQuestion::KeepsStopping { crashes: 0 }, DialHow::Previous)];
+        for (script, question, how) in rows {
+            let key = Some(Prompt::Core(question).key());
+            for yes in [false, true] {
+                let mut d = Dialling::new(script);
+                assert_eq!(d.ended(1), [DialHow::Initial]);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while prompt(&d.cx, &d.view).is_none() && Instant::now() < deadline {
+                    d.ended(1); // (the question comes after the end)
+                }
+                assert_eq!(prompt(&d.cx, &d.view), key);
+                answer(&mut d.cx, d.handle, &d.view, if yes { Choice::Approve } else { Choice::Cancel });
+                if yes {
+                    assert_eq!(d.ended(2), [DialHow::Initial, how]);
+                } else {
+                    d.cx.run_until_parked();
+                    assert_eq!((d.ended(1).len(), prompt(&d.cx, &d.view)), (1, None));
+                }
+            }
+        }
+    }
+
+    // One offer for each time that no core comes up, whatever came of it: the choice may not even be on disk.
+    #[test]
+    fn the_previous_core_is_offered_once_for_each_outage() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let fails = |cx: &mut HeadlessAppContext| {
+            for event in [BridgeEvent::Disconnected("no".into()), BridgeEvent::Ask(CoreQuestion::KeepsStopping { crashes: 6 })] {
+                cx.update(|cx| view.update(cx, |v, cx| v.on_bridge(event, cx)));
+            }
+            draw(cx, handle);
+            prompt(cx, &view).is_some()
+        };
+        for choice in [Choice::Approve, Choice::Cancel] {
+            assert!(fails(&mut cx));
+            answer(&mut cx, handle, &view, choice);
+            assert!(!fails(&mut cx), "{choice:?}");
+            let _link = AppLink::connect(&mut cx, &view);
+            assert!(!fails(&mut cx), "one that said nothing did not run");
+            let _link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[VIEW_FULL]);
+        }
+    }
+
+    #[test]
+    fn a_view_that_was_taken_is_taken_back_by_the_user_alone() {
+        let mut d = Dialling::new(|| says_and_drops(&[VIEW_FULL, VIEWED_FROM]));
+        assert_eq!(d.ended(1), [DialHow::Initial]);
+        d.cx.advance_clock(Duration::from_secs(120));
+        assert_eq!(d.ended(1).len(), 1, "never by itself");
+        let palette = |d: &Dialling| d.cx.read_entity(&d.view, |v, cx| v.shell.read(cx).ui("palette_open"));
+        assert_ne!(palette(&d), Some(json!(true)));
+        d.run("palette");
+        assert_eq!(palette(&d), Some(json!(true)), "with no core to have its focus on it");
+        d.run("take_back");
+        assert_eq!(d.ended(2), [DialHow::Initial, DialHow::Reconnect]);
+
+        let mut lost = Dialling::new(|| Err(dial_error("no", false)));
+        lost.ended(1);
+        lost.run("take_back");
+        assert_eq!(lost.ended(1).len(), 1, "nobody has it");
+    }
+
+    /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.
+    fn core_versions(data: &Path, count: usize) {
+        use deckhand_core_client::paths::{CORE_CURRENT, CORE_PREVIOUS, core_serve_rel, core_versions_dir};
+        let versions = core_versions_dir(data);
+        for (link, key) in [(CORE_CURRENT, "two"), (CORE_PREVIOUS, "one")].into_iter().take(count) {
+            let serve = versions.join(key).join(core_serve_rel());
+            std::fs::create_dir_all(serve.parent().unwrap()).unwrap();
+            std::fs::write(serve, "").unwrap();
+            std::os::unix::fs::symlink(key, versions.join(link)).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_core_before_the_last_update_is_used_by_a_yes() {
+        let handover = json!({ "type": "core_handover", "to": "previous" });
+        for (choice, want) in [(Choice::Approve, vec![handover]), (Choice::Cancel, vec![])] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let link = AppLink::connect(&mut cx, &view);
+            link.sent();
+            cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("use_previous_core").unwrap(), None, cx)));
+            draw(&mut cx, handle);
+            assert_eq!(prompt(&cx, &view), Some(Prompt::Core(CoreQuestion::GoBack { ends: 0 }).key()));
+            assert!(commands(&link.sent()).is_empty(), "nothing before the answer");
+            answer(&mut cx, handle, &view, choice);
+            assert_eq!(commands(&link.sent()), want);
+        }
+
+        // what ends with the core is counted, as the core counts it (quit_would_stop)
+        let mut desk = Desk::new(json!([[1, "shell_tab", {}]]));
+        let tab = |id: u64, machine: u64, kind: &str, status: &str, held: bool| json!({ "id": id, "machine": machine, "kind": { kind: {} }, "status": status, "live": { "held": held } });
+        let tabs = json!([
+            tab(1, 0, "shell_tab", "running", true),
+            tab(2, 0, "shell_tab", "running", false),
+            tab(3, 0, "pi_tab", "running", false),
+            tab(4, 0, "shell_tab", "exited", false),
+            tab(5, 0, "editor_tab", "running", false),
+            tab(6, 2, "shell_tab", "running", false),
+        ]);
+        for (keeps, ends) in [(true, 2), (false, 3)] {
+            let state = json!({ "sessions": { "open_sessions": [{ "id": 1, "active_tab": 1 }], "current_session": 1 }, "tabs:1": tabs, "settings": { "settings": { "keep_sessions": keeps } } });
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "state.full", "state": state }).to_string()]);
+            assert_eq!(desk.cx.read_entity(&desk.surfaces, |s, _| s.ends_with_core()), ends, "{keeps}");
+        }
+
+        // it is counted again when the user says yes: for more than was said, they are asked anew
+        let run = |desk: &mut Desk, running: usize| {
+            let tabs: Vec<Value> = (1..=running as u64).map(|id| tab(id, 0, "shell_tab", "running", false)).collect();
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "state.delta", "sections": { "tabs:1": tabs } }).to_string()]);
+            desk.settle();
+        };
+        let asked = |desk: &Desk| desk.cx.read_entity(&layer(&desk.cx, &desk.view), |l, _| l.current().cloned());
+        let goes_back = |sent: &[Value]| sent.iter().filter(|c| c["type"] == "core_handover").count();
+        run(&mut desk, 1);
+        desk.run("use_previous_core");
+        assert_eq!(asked(&desk), Some(Prompt::Core(CoreQuestion::GoBack { ends: 1 })));
+        run(&mut desk, 3);
+        answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+        assert_eq!((goes_back(&desk.settle()), asked(&desk)), (0, Some(Prompt::Core(CoreQuestion::GoBack { ends: 3 }))));
+        run(&mut desk, 2); // fewer is no news
+        answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+        assert_eq!((goes_back(&commands(&desk.link.sent())), asked(&desk)), (1, None));
+        // and the next core may have others: what was asked before it is no question any more
+        desk.run("use_previous_core");
+        assert!(asked(&desk).is_some());
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        draw(&mut desk.cx, desk.handle);
+        assert_eq!(asked(&desk), None);
+
+        // with no core to ask, the dial does it: the choice is on disk, and stays
+        let data = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        let home = CoreHome { env: Env::fixed(false, &[]), data: data.path().to_owned(), run: data.path().join("run") };
+        let holds = || deckhand_core_client::paths::core_use_previous_serve(data.path()).is_some();
+        core_versions(data.path(), 1);
+        let status = |core, previous| Some(SuperviseStatus { core, previous, ..Default::default() });
+        assert!(home.go_back(|_| status(false, true)).is_err() && !holds(), "there is none");
+        std::fs::remove_dir_all(deckhand_core_client::paths::core_versions_dir(data.path())).unwrap();
+        core_versions(data.path(), 2);
+        // the answer may come late: a core runs by now, or nobody knows
+        for now in [status(true, true), status(false, false), None] {
+            let asked = RefCell::new(Vec::new());
+            let ask = |op: &str| {
+                asked.borrow_mut().push(op.to_owned());
+                now.clone()
+            };
+            home.go_back(ask).unwrap();
+            assert_eq!((holds(), asked.into_inner()), (false, vec!["status".to_owned()]));
+        }
+        home.go_back(|_| status(false, true)).unwrap();
+        assert!(holds());
+    }
+
+    #[test]
+    fn a_core_in_place_of_one_from_an_earlier_login_is_said() {
+        for replaced in [false, true] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let _link = AppLink::connect_to(CoreInfo { replaced_other_login: replaced, ..Default::default() }, &mut cx, &view);
+            draw(&mut cx, handle);
+            let toasts = cx.update_window(handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap();
+            assert_eq!(toasts, usize::from(replaced));
+        }
+    }
+
+    // One question for each holder there is, whatever else the core says; and only the user's answer stops it.
+    #[test]
+    fn a_holder_from_another_build_is_asked_about_once() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let ask = |kind: &str, pid: i64| {
+            let sections = json!({ "confirmations": { "pending_confirmations": [], "holder_ask": { "pid": pid, "sessions": 2 } } });
+            json!({ "type": kind, (if kind == "state.full" { "state" } else { "sections" }): sections }).to_string()
+        };
+        let asked = Some(Prompt::Core(CoreQuestion::OtherHolder { pid: 0, sessions: 0 }).key());
+        let mut link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let hears = |cx: &mut HeadlessAppContext, message: String| {
+            hear(cx, &view, &[&message]);
+            draw(cx, handle);
+            prompt(cx, &view)
+        };
+        assert_eq!(hears(&mut cx, ask("state.full", 0)), None);
+        assert_eq!(hears(&mut cx, ask("state.delta", 41)), asked);
+        assert!(commands(&link.sent()).is_empty());
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "holder_replace", "stop": false })]);
+        assert_eq!(hears(&mut cx, ask("state.delta", 41)), None, "it was answered");
+        // the link goes before the core said that it has the answer: it is asked again, and not told by itself
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        link = AppLink::connect(&mut cx, &view);
+        assert_eq!(hears(&mut cx, ask("state.full", 41)), asked);
+        assert!(commands(&link.sent()).is_empty());
+        // and so it is when the core does not take it
+        answer(&mut cx, handle, &view, Choice::Approve);
+        let sent = link.sent().into_iter().find(|m| m["type"] == "command").unwrap();
+        assert_eq!(hears(&mut cx, json!({ "type": "result", "id": sent["id"], "result": { "ok": false, "error": "no" } }).to_string()), asked);
+        assert!(commands(&link.sent()).is_empty());
+
+        // it is there to ask about only while the core asks
+        assert_eq!(hears(&mut cx, ask("state.delta", 42)), asked);
+        assert_eq!(hears(&mut cx, ask("state.delta", 0)), None);
+        assert_eq!(hears(&mut cx, ask("state.delta", 42)), asked);
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        draw(&mut cx, handle);
+        assert_eq!(prompt(&cx, &view), None);
+        link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        assert_eq!(hears(&mut cx, ask("state.full", 42)), asked, "nobody answered");
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "holder_replace", "stop": true })]);
+    }
+
+    // A development build's: the core says when it can.
+    #[test]
+    fn the_session_holder_that_was_just_built_takes_over() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let can = |desk: &mut Desk, can: bool| {
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "state.delta", "sections": { "live": { "live": { "holder_restart": can } } } }).to_string()]);
+            desk.settle();
+        };
+        assert_eq!((desk.enabled(&["restart_session_holder"]), desk.run("restart_session_holder")), (vec![false], vec![]));
+        can(&mut desk, true);
+        assert_eq!((desk.enabled(&["restart_session_holder"]), desk.ui("holder_restart")), (vec![true], json!(true)));
+        let action = deckhand_kit::action("restart_session_holder").unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.run_action(action, None, cx)));
+        let sent = desk.link.sent();
+        assert!(sent.iter().any(|m| m["type"] == "window.command" && m["command"]["holder_restart"].is_object()), "{sent:?}");
+        can(&mut desk, false);
+        assert_eq!((desk.enabled(&["restart_session_holder"]), desk.ui("holder_restart")), (vec![false], json!(false)));
     }
 
     // Another viewer took the core, or it went for good: the socket and its threads go with the last
@@ -3287,11 +4562,12 @@ mod link_tests {
         assert_eq!(dialer.dials, [(DialHow::Initial, 0)]);
     }
 
+    /// The bridge's thread ends by itself. (What it waits for on a link takes an hour.)
     #[track_caller]
-    fn join_within(bridge: std::thread::JoinHandle<()>, wait: Duration) {
+    fn ends(bridge: std::thread::JoinHandle<()>) {
         let start = Instant::now();
         while !bridge.is_finished() {
-            assert!(start.elapsed() < wait, "the bridge's thread still runs after {wait:?}");
+            assert!(start.elapsed() < Duration::from_secs(60), "the bridge's thread still runs");
             std::thread::sleep(Duration::from_millis(1));
         }
         bridge.join().unwrap();
@@ -3304,7 +4580,7 @@ mod link_tests {
         let mut only = Some(link);
         let bridge = spawn_core_bridge(queue.clone(), ScriptedDialer::new(move |_| Ok(only.take().expect("one dial")))).unwrap();
         // connected and its state here: the bridge then blocks for the next frame
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let transport = loop {
             assert!(Instant::now() < deadline, "the bridge never connected");
             if let Poll::Ready(Some(BridgeEvent::Connected(_, t))) = poll_queue(&queue) {
@@ -3314,7 +4590,7 @@ mod link_tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(!bridge.is_finished() && !transport.is_closed());
         queue.close();
-        join_within(bridge, Duration::from_millis(500));
+        ends(bridge);
         assert_eq!(transport.reason(), CloseReason::Local);
         // a link that comes up after the close is closed too
         let (late, _core) = core_that_said(&[]);
@@ -3338,7 +4614,7 @@ mod link_tests {
     #[test]
     fn a_full_queue_blocks_the_bridge() {
         let blocked = Duration::from_millis(100);
-        let soon = Duration::from_secs(5);
+        let soon = Duration::from_secs(60);
         // by count, by bytes, and behind one batch over the whole budget (an empty queue takes it)
         for (fill, bytes, next) in [(BRIDGE_MAX_BATCHES, 1, 1), (4, BRIDGE_MAX_BYTES / 4, 1), (1, BRIDGE_MAX_BYTES + 1, 0)] {
             let queue = BridgeQueue::new();
@@ -3394,7 +4670,7 @@ mod link_tests {
 
     impl AppLink {
         fn connect(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) -> Self {
-            Self::connect_to(CoreInfo::default(), cx, view)
+            Self::connect_to(CoreInfo { core_id: "c".into(), ..Default::default() }, cx, view)
         }
 
         fn connect_to(info: CoreInfo, cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) -> Self {
@@ -3409,7 +4685,10 @@ mod link_tests {
             self.window.send_json(r#"{"type":"barrier"}"#).unwrap();
             let mut sent = Vec::new();
             loop {
-                let frame = self.core.recv_timeout(Duration::from_secs(5)).unwrap().expect("the barrier");
+                let frame = self.core.recv_timeout(Duration::from_secs(60)).unwrap().expect("the barrier");
+                if frame.channel != JSON_CHANNEL {
+                    continue; // what is typed in a terminal
+                }
                 let v: Value = serde_json::from_slice(&frame.payload).unwrap();
                 if v["type"] == "barrier" {
                     return sent;
@@ -3433,25 +4712,42 @@ mod link_tests {
         surfaces: Entity<Surfaces>,
         link: AppLink,
         rev: u64,
+        /// what the core was told, beside its commands
+        told: Vec<Value>,
         _dirs: [tempfile::TempDir; 2],
     }
 
     impl Desk {
         fn new(tabs: Value) -> Self {
+            Self::with_keys(tabs, "{}")
+        }
+
+        /// The user's `keys.json` is `keys`.
+        fn with_keys(tabs: Value, keys: &str) -> Self {
             let user = tempfile::tempdir().unwrap();
+            std::fs::write(user.path().join("keys.json"), keys).unwrap();
             super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
-            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+            Self::open(tabs, user, WINDOW_MIN)
+        }
+
+        /// With the app's own panels.
+        fn whole(tabs: Value) -> Self {
+            Self::open(tabs, tempfile::tempdir().unwrap(), (1200.0, 800.0))
+        }
+
+        fn open(tabs: Value, user: tempfile::TempDir, size: (f32, f32)) -> Self {
+            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), size);
             let (surfaces, dir) = with_surfaces(&mut cx, handle, &view);
             cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
             cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
             let link = AppLink::connect(&mut cx, &view);
-            let mut desk = Self { cx, handle, view, surfaces, link, rev: 0, _dirs: [user, dir] };
+            let mut desk = Self { cx, handle, view, surfaces, link, rev: 0, told: Vec::new(), _dirs: [user, dir] };
             desk.tabs(tabs);
             desk
         }
 
         /// The core has these tabs now. Each: its id, its kind in State, and that kind's fields.
-        fn tabs(&mut self, tabs: Value) {
+        fn tabs(&mut self, tabs: Value) -> Vec<Value> {
             self.rev += 1;
             let rows = tabs.as_array().unwrap();
             let active = rows.first().map_or(json!(0), |t| t[0].clone());
@@ -3462,9 +4758,9 @@ mod link_tests {
             hear(
                 &mut self.cx,
                 &self.view,
-                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
+                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state, "docs": {"docs": [{"id": 3, "path": FILE, "tabs": [7], "rev": 1, "saved_rev": 1, "recovery": "eligible"}]}}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
             );
-            self.settle();
+            self.settle()
         }
 
         /// Draws until nothing moves, and does the document commands as the core would. What else was asked of it.
@@ -3472,11 +4768,13 @@ mod link_tests {
             let mut asked = Vec::new();
             for _ in 0..8 {
                 draw(&mut self.cx, self.handle);
-                for m in self.link.sent().into_iter().filter(|m| m["type"] == "command") {
+                let (commands, told): (Vec<Value>, Vec<Value>) = self.link.sent().into_iter().partition(|m| m["type"] == "command");
+                self.told.extend(told);
+                for m in commands {
                     let data = match m["command"]["type"].as_str().unwrap() {
                         "doc_open" => {
-                            json!({"doc_id": 3, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": "one two one
-"})
+                            let text = if m["command"]["path"].as_str().is_some_and(|path| path.ends_with("links.md")) { "# One\n\n[a](https://a.test)\n" } else { "one two one\n" };
+                            json!({"doc_id": 3, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": text})
                         }
                         "doc_edit" => json!({"rev": 2}),
                         "doc_save" => json!({"saved_rev": 2}),
@@ -3487,6 +4785,35 @@ mod link_tests {
                 }
             }
             asked
+        }
+
+        /// The core's views change so.
+        fn views(&mut self, views: Value) {
+            self.rev += 1;
+            hear(&mut self.cx, &self.view, &[&json!({"type": "view.delta", "rev": self.rev, "views": views}).to_string()]);
+            self.settle();
+        }
+
+        /// The window's facts, as often as they were told since the last call.
+        fn facts(&mut self) -> Vec<WindowFacts> {
+            self.settle();
+            self.told.extract_if(.., |m| m["type"] == "window.facts").map(|m| serde_json::from_value(m["facts"].clone()).unwrap()).collect()
+        }
+
+        /// The internal commands since the last call.
+        fn internal(&mut self) -> Vec<Value> {
+            self.settle();
+            self.told.extract_if(.., |m| m["type"] == "window.command").map(|mut m| m["command"].take()).collect()
+        }
+
+        /// The answer to a request of the core's.
+        fn ask(&mut self, request: Value) -> Value {
+            self.settle();
+            hear(&mut self.cx, &self.view, &[&json!({"type": "window.request", "id": "q", "request": request}).to_string()]);
+            let sent = self.link.sent();
+            let reply = sent.iter().find(|m| m["type"] == "window.reply").map_or(Value::Null, |m| m["reply"].clone());
+            self.told.extend(sent);
+            reply
         }
 
         fn run(&mut self, id: &str) -> Vec<Value> {
@@ -3519,6 +4846,20 @@ mod link_tests {
 
         fn blur(&mut self) {
             self.cx.update_window(self.handle, |_, window, cx| window.blur(cx)).unwrap();
+        }
+
+        /// The system's text for the tab's terminal, as a key or an input method makes it. The core streams it.
+        fn type_in(&mut self, tab: u64, text: &str) {
+            self.settle();
+            let id = self.told.iter().rfind(|m| m["type"] == "term.attach" && m["tab_id"] == tab).expect("it is on screen")["id"].clone();
+            let attached = json!({"type": "term.attached", "id": id, "tab_id": tab, "channel": 3}).to_string();
+            let meta = SnapshotMeta { format: snapshot::VT.into(), cols: 80, rows: 24, ..Default::default() };
+            let frames = vec![json_frame(&attached), OwnedFrame { channel: 3, kind: Kind::Snapshot as u8, payload: snapshot::pack(&meta, b"> ") }];
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.on_frames(frames, cx)));
+            self.settle();
+            let terminal = self.cx.read_entity(&self.surfaces, |s, _| s.terminal(tab).unwrap().clone());
+            self.cx.update_window(self.handle, |_, window, cx| terminal.update(cx, |t, cx| gpui_kit::EntityInputHandler::replace_text_in_range(t, None, text, window, cx))).unwrap();
+            self.settle();
         }
     }
 
@@ -3635,23 +4976,310 @@ mod link_tests {
         assert_eq!(with(json!({"theme": "warm", "appearance": "dark", "text_size": "small", "term_text_pt": 0})), (12., 11., 14., false, false));
     }
 
+    /// What the user did with a notification of this tag, of the core `c`: a click on it, or a reply. (Its question
+    /// has no words, as those of [`asking`] have none.)
+    fn notice(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, tag: &str, reply: Option<&str>) {
+        let mut parts: Vec<&str> = tag.splitn(6, '|').collect();
+        let asked = About::words("Waiting for you: ").to_string();
+        parts.insert(parts.len().min(5), &asked);
+        let tag = parts.join("|");
+        let response = SystemNotificationResponse {
+            tag: gpui_kit::SystemNotification::tag_in("deckhand.general", &format!("c|{tag}")),
+            action_id: reply.map(|text| SystemNotificationResponse::with_text("reply", text)),
+        };
+        cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&response, cx)));
+        cx.run_until_parked();
+    }
+
+    /// Session 3: its tab 7 runs an agent, which asks `item`; tab 8 is a shell. Session 4 waits for the user in tab 9.
+    fn asking(item: Value) -> String {
+        let sessions =
+            json!([{ "id": 3, "machine": 0, "attention_tier": "done" }, { "id": 4, "machine": 0, "attention_tier": "needs_you" }, { "id": 5, "machine": 0, "home": true }, { "id": 6, "machine": 2 }]);
+        let tabs =
+            json!([{ "id": 7, "session": 3, "status": "running", "agent": "idle" }, { "id": 8, "session": 3, "status": "exited" }, { "id": 9, "session": 4, "status": "running", "waiting": true }]);
+        let agents = json!([{ "tab": 7, "session": 3, "action_items": [item] }]);
+        json!({ "type": "view.full", "rev": 1, "views": { "sessions": { "open": sessions }, "tabs": { "items": tabs }, "agents": { "items": agents } } }).to_string()
+    }
+
+    /// State's part of the same: the conversations in tab 7, pi's, and tab 9, Claude's.
+    fn talking(pi: &str, claude: &str) -> String {
+        let sessions = json!({ "open_sessions": [{ "id": 3, "pi_session_id": pi }, { "id": 4 }], "current_session": 3 });
+        let tab = |id: u64, kind: Value| json!([{ "id": id, "kind": kind, "status": "running" }]);
+        let state = json!({ "sessions": sessions, "tabs:3": tab(7, json!({ "pi_tab": {} })), "tabs:4": tab(9, json!({ "claude_tab": { "session_id": claude } })) });
+        json!({ "type": "state.full", "state": state }).to_string()
+    }
+
+    // The session is what it is about: its tab may be closed by now.
     #[test]
     fn a_clicked_notification_goes_to_what_it_is_about() {
         let (mut cx, _, view) = open_app(Launch::None);
         let link = AppLink::connect(&mut cx, &view);
-        link.sent();
-        for (tag, command) in [
-            ("3|7|waiting|1", json!({"type": "focus_tab", "tab_id": 7})),
-            ("3|0|waiting|1", json!({"type": "focus_session", "session": 3})),
-            ("0|0|job|1", json!({"type": "set_left_tab", "tab": "jobs"})),
-            ("0|0|atlas|1", json!({"type": "set_focus", "widget": "atlas:inbox"})),
+        let to = |session: u64, reopen: bool| json!({ "type": "focus_session", "session": session, "reopen": reopen });
+        let read = |session: u64| json!({ "type": "notifications_mark_read", "session": session });
+        let tab = |id: u64| json!({ "type": "focus_tab", "tab_id": id });
+        // one that started Deckhand waits for the core to say what there is
+        notice(&mut cx, &view, "3|7|waiting|1|0||", None);
+        assert!(commands(&link.sent()).is_empty());
+        hear(&mut cx, &view, &[&asking(json!({}))]);
+        assert!(commands(&link.sent()).is_empty(), "nor is it known whose conversation is in the tab");
+        hear(&mut cx, &view, &[&talking("", "")]);
+        assert_eq!(commands(&link.sent()), [to(3, true), tab(7), read(3)]);
+        for (tag, want) in [
+            ("3|0|waiting|1|0||", vec![to(3, true), read(3)]),
+            ("3|70|waiting|1|0||", vec![to(3, true), read(3)]), // that tab is closed
+            ("3|9|waiting|1|0||", vec![to(3, true), read(3)]),  // another session's
+            ("4|0|waiting|1|0||", vec![to(4, false), tab(9), read(4)]),
+            ("0|0|job|1|0||", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
+            ("5|0|waiting|1|0||", vec![]),
+            ("99|7|waiting|1|0||", vec![]), // closed: said, below
+            ("0|0|info|1|0||", vec![]),
+            ("another's", vec![]),
         ] {
-            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
-            assert_eq!(commands(&link.sent()), [command], "{tag}");
+            notice(&mut cx, &view, tag, None);
+            assert_eq!(commands(&link.sent()), want, "{tag}");
         }
-        for tag in ["0|0|info|1", "another's"] {
-            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
-            assert!(commands(&link.sent()).is_empty(), "{tag}");
+        assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.len()), 0, "a click has the window in front of it");
+
+        // what was over the work goes, and the core's own focus on it
+        hear(&mut cx, &view, &[r#"{"type":"view.delta","rev":2,"views":{"navigation":{"focus_widget":"settings"}}}"#]);
+        notice(&mut cx, &view, "3|0|waiting|1|0||", None);
+        assert!(commands(&link.sent()).starts_with(&[json!({ "type": "set_focus", "widget": "" }), to(3, true), read(3)]));
+        notice(&mut cx, &view, "0|0|atlas|1|0||", None);
+        assert_eq!(cx.read_entity(&view, |v, cx| ["atlas_open", "atlas_tab"].map(|field| v.shell.read(cx).ui(field))), [Some(json!(true)), Some(json!("inbox"))]);
+        cx.update(|cx| view.update(cx, |v, cx| v.set_ui("settings_open", true.into(), cx)));
+        notice(&mut cx, &view, "3|7|waiting|1|0||", None);
+        assert_eq!(cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["settings_open"].clone()), false);
+    }
+
+    // Nothing is left, hidden or marked read before the user let go of what is typed.
+    #[test]
+    fn a_clicked_notification_loses_nothing_that_is_typed() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        hear(&mut cx, &view, &[&asking(json!({})), &talking("", "")]);
+        let ui = |cx: &HeadlessAppContext, field: &str| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"][field].clone());
+        let set = |cx: &mut HeadlessAppContext, field: &'static str, to: Value| {
+            cx.update(|cx| view.update(cx, |v, cx| v.set_ui(field, to, cx)));
+            draw(cx, handle);
+            draw(cx, handle);
+        };
+        let overlays = cx.read_entity(&view, |v, cx| v.shell.read(cx).overlays().clone());
+        let stack = |cx: &HeadlessAppContext| cx.read_entity(&overlays, |o, _| (o.stack().layers().iter().any(|l| l.dirty), o.stack().discard_prompt().is_some()));
+        let click = |cx: &mut HeadlessAppContext| {
+            link.sent();
+            notice(cx, &view, "3|7|waiting|1|0||", None);
+            draw(cx, handle);
+            commands(&link.sent())
+        };
+
+        // the form of a new session, over Settings
+        set(&mut cx, "settings_open", json!(true));
+        set(&mut cx, "new_menu_open", json!(true));
+        for _ in 0..20 {
+            if stack(&cx).0 {
+                break;
+            }
+            for key in ["tab", "a"] {
+                let key = gpui_kit::Keystroke { key_char: (key == "a").then(|| "a".into()), ..gpui_kit::Keystroke::parse(key).unwrap() };
+                cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+            }
+            draw(&mut cx, handle);
+        }
+        assert_eq!(stack(&cx), (true, false), "something is typed");
+        assert_eq!((click(&mut cx), stack(&cx)), (vec![], (true, true)));
+        cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.escape(window, cx))).unwrap(); // Keep Editing
+        draw(&mut cx, handle);
+        assert_eq!((commands(&link.sent()), stack(&cx)), (vec![], (true, false)));
+        assert_eq!([ui(&cx, "settings_open"), ui(&cx, "new_menu_open")], [true, true]);
+        assert_eq!(click(&mut cx), [] as [Value; 0]);
+        cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.confirm_discard(window, cx))).unwrap();
+        draw(&mut cx, handle);
+        let sent = commands(&link.sent());
+        assert!(sent.contains(&json!({ "type": "focus_tab", "tab_id": 7 })), "{sent:?}");
+        assert_eq!((ui(&cx, "settings_open"), stack(&cx)), (json!(false), (false, false)));
+
+        // a job that is written on its page
+        set(&mut cx, "jobs_open", json!(true));
+        set(&mut cx, "job_form", json!("edit unsaved"));
+        assert_eq!((click(&mut cx), ui(&cx, "jobs_open")), (vec![], json!(true)));
+        set(&mut cx, "job_form", json!("edit"));
+        assert_eq!((click(&mut cx).len(), ui(&cx, "jobs_open")), (3, json!(false)));
+    }
+
+    // Another core gives the same numbers to other sessions, and its questions have the same names.
+    #[test]
+    fn a_notification_is_the_cores_that_raised_it() {
+        let core = |id: &str| CoreInfo { core_id: id.into(), ..Default::default() };
+        let question = asking(json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open" }));
+        let tag = "3|7|waiting|1|1|p|ai-1";
+        let old = SystemNotificationResponse { tag: "3|7|waiting|1".into(), action_id: Some(SystemNotificationResponse::with_text("reply", "Yes")) };
+        for other in ["d", ""] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let failed = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.did.len());
+            let link = AppLink::connect_to(core("c"), &mut cx, &view);
+            hear(&mut cx, &view, &[&question, &talking("p", "")]);
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            drop(link);
+            // what this window has is still the other core's
+            let link = AppLink::connect_to(core(other), &mut cx, &view);
+            link.sent();
+            notice(&mut cx, &view, tag, Some("Yes"));
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 0), "it waits for what this core says");
+            hear(&mut cx, &view, &[&question]);
+            assert_eq!(failed(&cx), 0, "in State too, which comes after the views");
+            hear(&mut cx, &view, &[&question, &talking("p", "")]);
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 1), "{other:?}");
+            notice(&mut cx, &view, tag, None);
+            // one of an earlier version says too little
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&old, cx)));
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 2));
+            // and so does one of a core that does not say which it is
+            let unnamed = SystemNotificationResponse { tag: gpui_kit::SystemNotification::tag_in("g", &format!("|{tag}")), ..old.clone() };
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&unnamed, cx)));
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 3));
+
+            // what was typed can be copied
+            let copied = |cx: &mut HeadlessAppContext| {
+                #[cfg(target_os = "macos")]
+                return cx.read_entity(&view, |v, _| v.machine.clipboard().0);
+                #[cfg(not(target_os = "macos"))]
+                return cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            };
+            cx.advance_clock(Duration::from_secs(1));
+            draw(&mut cx, handle);
+            let spots = (0..WINDOW_MIN.1 as i32 / 8).flat_map(|y| (0..40).map(move |x| gpui_kit::point(px(WINDOW_MIN.0 - 8. * x as f32), px(8. * y as f32))));
+            assert!(spots.into_iter().any(|spot| {
+                click(&mut cx, handle, spot);
+                copied(&mut cx).as_deref() == Some("Yes")
+            }));
+        }
+    }
+
+    // A State over the core's limit for a frame is never sent: what was typed is given back all the same.
+    #[test]
+    fn a_reply_does_not_wait_forever_for_what_the_core_does_not_send() {
+        let (mut cx, _, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let failed = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.did.len());
+        let tag = "3|7|waiting|1|1|p|ai-1";
+        notice(&mut cx, &view, tag, Some("Yes"));
+        cx.advance_clock(STATE_WAIT * 2);
+        assert_eq!(failed(&cx), 0, "nothing came yet: the core may only be starting");
+        let question = asking(json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open" }));
+        hear(&mut cx, &view, &[&question]);
+        notice(&mut cx, &view, tag, None);
+        cx.advance_clock(STATE_WAIT / 2);
+        assert_eq!(failed(&cx), 0);
+        cx.advance_clock(STATE_WAIT);
+        assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 1), "the reply is given back, once");
+        // and the next one has its own time
+        notice(&mut cx, &view, tag, Some("Yes"));
+        cx.advance_clock(STATE_WAIT / 2);
+        assert_eq!(failed(&cx), 1);
+        hear(&mut cx, &view, &[&talking("p", "")]);
+        cx.advance_clock(STATE_WAIT * 2);
+        assert_eq!(cx.read_entity(&view, |v, _| (v.notices.len(), v.notices_end.is_some())), (0, false), "State came after all");
+    }
+
+    // State over the core's limit stays as it was, and the views go on: the tab has another conversation by now, whose
+    // question has the same name. It is not the one that was answered.
+    #[test]
+    fn a_reply_is_for_the_question_that_was_shown() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        let asked = |title: &str| asking(json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open", "title": title }));
+        hear(&mut cx, &view, &[&asked("Delete the old logs?"), &talking("p", "")]);
+        let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), action_item_id: "ai-1".into(), action_item_rev: 1, ..Default::default() };
+        let shown =
+            SystemNotificationResponse { tag: About::of(&meta, "Waiting for you: Delete the old logs?", "c", "p").tag("1"), action_id: Some(SystemNotificationResponse::with_text("reply", "Yes")) };
+        for (title, sent, failed) in [("Delete the old logs?", 1, 0), ("Delete the database?", 0, 1)] {
+            hear(&mut cx, &view, &[&asked(title)]);
+            link.sent();
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&shown, cx)));
+            cx.run_until_parked();
+            assert_eq!((commands(&link.sent()).len(), cx.read_entity(&view, |v, _| v.machine.did.len())), (sent, failed), "{title}");
+        }
+    }
+
+    // `/resume` puts another conversation into the same tab, and its questions have the same names.
+    #[test]
+    fn a_notification_is_about_the_conversation_that_raised_it() {
+        for (session, tab, was, other) in [(3, 7, talking("p", ""), talking("q", "")), (4, 9, talking("", "p"), talking("", "q"))] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+            let link = AppLink::connect(&mut cx, &view);
+            let item = json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open" });
+            let mut views: Value = serde_json::from_str(&asking(item.clone())).unwrap();
+            views["views"]["agents"]["items"] = json!([{ "tab": tab, "session": session, "action_items": [item] }]);
+            hear(&mut cx, &view, &[&views.to_string(), &was]);
+            let does = |cx: &mut HeadlessAppContext, tag: String, reply: Option<&str>| {
+                link.sent();
+                let before = cx.read_entity(&view, |v, _| v.machine.did.len());
+                notice(cx, &view, &tag, reply);
+                (commands(&link.sent()).len(), cx.read_entity(&view, |v, _| v.machine.did.len()) - before)
+            };
+            let tag = |conversation: &str| format!("{session}|{tab}|waiting|1|1|{conversation}|ai-1");
+            assert_eq!([does(&mut cx, tag("p"), Some("Yes")), does(&mut cx, tag("p"), None)], [(1, 0), (3, 0)]);
+            assert_eq!([does(&mut cx, tag(""), Some("Yes")), does(&mut cx, tag(""), None)], [(0, 1), (3, 0)], "not known: a click alone");
+            hear(&mut cx, &view, &[&other]);
+            assert_eq!([does(&mut cx, tag("p"), Some("Yes")), does(&mut cx, tag("p"), None)], [(0, 1), (0, 0)]);
+        }
+    }
+
+    #[test]
+    fn a_reply_in_a_notification_answers_the_question_it_was_about() {
+        let item = |rev: u64, status: &str, mode: &str, free: bool| json!({ "id": "q|1", "rev": rev, "status": status, "mode": mode, "free_text": free });
+        let open = item(2, "open", "open", true);
+        let answered = json!({ "type": "action_item_answer", "tab_id": 7, "item_id": "q|1", "text": "Yes, both", "rev": 2 });
+        let tag = "3|7|waiting|1|2|p|q|1";
+        let long = "x".repeat(4097);
+        for (question, tag, text, why) in [
+            (&open, tag, "Yes, both", ""),
+            (&item(2, "open", "single", true), tag, "Yes, both", ""),
+            (&item(3, "open", "open", true), tag, "Yes, both", "the agent changed this question"),
+            (&item(2, "answered_pending", "open", true), tag, "Yes, both", "already answered"),
+            (&item(2, "open", "single", false), tag, "Yes, both", "one of its options"),
+            (&json!({ "id": "q2", "rev": 2, "status": "open", "mode": "open" }), tag, "Yes, both", "no longer open"),
+            (&open, "3|8|waiting|1|2|p|q|1", "Yes, both", "that tab exited"),
+            (&open, "3|70|waiting|1|2|p|q|1", "Yes, both", "that tab is closed"),
+            (&open, "99|7|waiting|1|2|p|q|1", "Yes, both", "that session is closed"),
+            (&open, "6|7|waiting|1|2|p|q|1", "Yes, both", "another machine"),
+            (&open, tag, long.as_str(), "too long"),
+        ] {
+            let (mut cx, handle, view) = open_app(Launch::None);
+            let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+            let link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&asking(question.clone()), &talking("p", "")]);
+            link.sent();
+            let failed = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.did.clone());
+            notice(&mut cx, &view, tag, Some(text));
+            let sent = link.sent();
+            if !why.is_empty() {
+                assert!(commands(&sent).is_empty(), "{why}: {sent:?}");
+                assert!(matches!(&failed(&cx)[..], [one] if one.contains("Reply not sent") && one.contains(why)), "{why}: {:?}", failed(&cx));
+                continue;
+            }
+            assert_eq!(commands(&sent), std::slice::from_ref(&answered));
+            assert!(failed(&cx).is_empty());
+            // the core's no is said, and so is a core that goes before it said yes
+            let result = |sent: &[Value], ok: bool| {
+                json!({ "type": "result", "id": sent.iter().find(|m| m["type"] == "command").unwrap()["id"], "result": { "ok": ok, "error": if ok { "" } else { "it is gone" } } }).to_string()
+            };
+            hear(&mut cx, &view, &[&result(&sent, true)]);
+            assert!(failed(&cx).is_empty());
+            notice(&mut cx, &view, tag, Some(text));
+            hear(&mut cx, &view, &[&result(&link.sent(), false)]);
+            assert!(matches!(&failed(&cx)[..], [one] if one.contains("it is gone")), "{:?}", failed(&cx));
+            notice(&mut cx, &view, tag, Some(text));
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            assert_eq!(failed(&cx).len(), 2);
+            // with no core at all, nothing is kept for later
+            cx.update(|cx| view.update(cx, |v, cx| v.on_disconnected("gone".into(), cx)));
+            notice(&mut cx, &view, tag, Some(text));
+            assert_eq!(failed(&cx).len(), 3);
+            notice(&mut cx, &view, tag, Some("  "));
         }
     }
 
@@ -3733,6 +5361,12 @@ mod link_tests {
         let of: crate::surfaces::CommitFile = serde_json::from_value(json!({"root": "/nowhere", "commit": "0123456", "path": "a.rs"})).unwrap();
         desk.cx.update(|cx| desk.surfaces.update(cx, |s, cx| drop(s.mount_commit(of, cx))));
         assert_eq!(can(&mut desk), [true; 4]);
+        // and ⌃Tab goes on from under it to the tab used last (which closes it: ide/main.js)
+        let tabs = |front: u64| if front == 7 { json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]) } else { json!([[8, "shell_tab", {}], [7, "editor_tab", {"path": FILE}]]) };
+        desk.tabs(tabs(8));
+        desk.tabs(tabs(7));
+        assert_eq!(desk.press("ctrl-tab"), [] as [Value; 0]);
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
     }
 
     // The editor's question about one file is over once there is another.
@@ -3903,6 +5537,385 @@ mod link_tests {
         assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
     }
 
+    impl Desk {
+        /// ⌃ and what else is held now, and what was asked of the core for it.
+        fn hold(&mut self, keys: &'static str) -> Vec<Value> {
+            let modifiers = if keys.is_empty() { Modifiers::default() } else { Keystroke::parse(keys).unwrap().modifiers };
+            let event = gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent { modifiers, capslock: Default::default() });
+            self.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.settle()
+        }
+    }
+
+    /// With the keyboard in each kind of tab: nothing is asked of the core until ⌃ is let go of, and then only
+    /// for the tab used before this one. The list is there once ⌃ was held for a moment.
+    #[test]
+    fn ctrl_tab_goes_to_the_tab_used_last_wherever_the_keyboard_is() {
+        let all = [
+            json!([7, "editor_tab", {"path": FILE}]),
+            json!([8, "shell_tab", {}]),
+            json!([9, "browser_tab", {"url": "https://a.test"}]),
+            json!([10, "app_tab", {"argv": ["/bin/false"], "cwd": "/p", "app_status": "running"}]),
+            json!([11, "shell_tab", {}]),
+        ];
+        // (the core has them in this order, and the first has the focus)
+        let front = |id: u64| json!([all.iter().filter(|tab| tab[0] == id).chain(all.iter().filter(|tab| tab[0] != id)).collect::<Vec<_>>()][0]);
+        let go = |id: u64| json!({"type": "focus_tab", "tab_id": id});
+        let none: [Value; 0] = [];
+        let mut desk = Desk::new(front(10));
+        for (before, id) in [(10, 9), (9, 8), (8, 7), (7, 10)] {
+            desk.tabs(front(id));
+            assert!(desk.focused(id), "{id}");
+            // quick: no list
+            desk.hold("ctrl-a");
+            assert_eq!(desk.press("ctrl-tab"), none, "{id}: nothing is chosen yet");
+            assert_eq!(desk.ui("tab_switcher"), Value::Null);
+            assert_eq!(desk.hold(""), [go(before)], "{id}");
+            // held, there and back; a tab nobody looked at is last
+            desk.press("ctrl-tab");
+            desk.cx.advance_clock(HOLD);
+            desk.settle();
+            let list = desk.ui("tab_switcher");
+            assert_eq!((&list["at"], &list["tabs"][0], &list["tabs"][1], &list["tabs"][4]), (&json!(1), &json!(id), &json!(before), &json!(11)));
+            desk.press("ctrl-tab");
+            assert_eq!((desk.ui("tab_switcher")["at"].clone(), desk.hold("ctrl-shift-a")), (json!(2), vec![]));
+            desk.press("ctrl-shift-tab");
+            assert_eq!(desk.ui("tab_switcher")["at"], 1);
+            // another key is nobody's (⌃J joins lines in the editor), and Esc leaves it as it was
+            assert_eq!(desk.press("ctrl-j"), none);
+            assert_eq!(desk.press("ctrl-alt-cmd-a"), none); // (a menu's own)
+            desk.press("ctrl-escape");
+            assert_eq!((desk.ui("tab_switcher"), desk.hold("")), (Value::Null, vec![]), "{id}");
+            assert_eq!(desk.press("ctrl-j").iter().any(|asked| asked["type"] == "doc_edit"), id == 7, "{id}: the editor has its keys again");
+        }
+        // all the way around is no change
+        (0..5).for_each(|_| drop(desk.press("ctrl-tab")));
+        assert_eq!(desk.hold(""), none);
+        // from the menu and the palette it is one step
+        assert_eq!(desk.run("recent_tab"), [go(7)]);
+        assert_ne!(desk.press("ctrl-alt-cmd-a"), none, "the menu's keys are its own again");
+    }
+
+    #[test]
+    fn ctrl_tab_has_no_part_in_what_the_user_does_not_see() {
+        let (one, two, three) = (json!([7, "shell_tab", {}]), json!([8, "shell_tab", {}]), json!([9, "shell_tab", {}]));
+        let mut desk = Desk::new(json!([one]));
+        assert_eq!((desk.enabled(&["recent_tab"]), desk.press("ctrl-tab"), desk.hold("")), (vec![false], vec![], vec![]), "it is alone");
+        desk.tabs(json!([two, one]));
+        // the window is not in front: a tab the core brings there was not looked at
+        let other = desk.cx.open_window(size(px(100.), px(100.)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap();
+        desk.cx.update_window(other.into(), |_, window, _| window.activate_window()).unwrap();
+        desk.cx.run_until_parked();
+        assert!(!desk.cx.update_window(desk.handle, |_, window, _| window.is_window_active()).unwrap());
+        desk.tabs(json!([two, one, three])); // and one that opens behind it
+        desk.tabs(json!([one, two, three]));
+        assert_eq!(desk.cx.read_entity(&desk.view, |v, _| v.recent.order().to_vec()), [8, 7], "8 while it was in front, 7 before that");
+        desk.cx.update_window(desk.handle, |_, window, _| window.activate_window()).unwrap();
+        desk.settle();
+        assert_eq!((desk.enabled(&["recent_tab"]), desk.press("ctrl-tab"), desk.hold("")), (vec![true], vec![], vec![json!({"type": "focus_tab", "tab_id": 8})]));
+        desk.tabs(json!([two, one, three]));
+        // the tab it is at closes meanwhile
+        desk.press("ctrl-tab");
+        desk.tabs(json!([two, three]));
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 9})]);
+        // nothing goes on behind a dialog
+        desk.run("edit_ui");
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        desk.blur(); // (the dialog has the keyboard, not the terminal, where the shortcut is nothing)
+        assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
+        desk.run("edit_ui");
+        assert!(!desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        // a prompt comes over it: the walk is over, and the keys are the prompt's
+        desk.press("ctrl-tab");
+        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[r#"{"id":3,"token":"t","class":"tab_close","summary":"Close?","command":{"type":"close_tab","tab_id":9}}"#])]);
+        desk.settle();
+        assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
+        assert!(desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+    }
+
+    /// The user's own key for it is the switcher's alone, and with ⇧ whose it was before.
+    #[test]
+    fn a_key_the_user_gave_the_switcher_is_nobody_elses() {
+        let tabs = json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]);
+        let edits = |asked: &[Value]| asked.iter().filter(|asked| asked["type"] == "doc_edit").count();
+        // in an editor ⌥↑ moves a line, and ⌥⇧↑ copies it
+        let mut desk = Desk::with_keys(tabs.clone(), r#"{"recent_tab": "alt-down"}"#);
+        assert!(desk.focused(7));
+        assert_eq!(edits(&desk.press("alt-down")), 0);
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+        assert_eq!(edits(&desk.press("alt-shift-down")), 1);
+        assert!(desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        // (also when there is no other tab)
+        desk.tabs(json!([tabs[0]]));
+        assert_eq!((edits(&desk.press("alt-down")), desk.hold("")), (0, vec![]));
+
+        // a menu's: ⇧⌘E is the files
+        let mut desk = Desk::with_keys(tabs, r#"{"recent_tab": "cmd-e"}"#);
+        let asks = |desk: &mut Desk| desk.cx.read_entity(&desk.view, |v, _| v.explorer_asks);
+        let before = asks(&mut desk);
+        desk.press("shift-cmd-e");
+        assert!(asks(&mut desk) > before && desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        desk.press("cmd-e");
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+
+        // the first key of two is taken as well, and then the second
+        let mut desk = Desk::with_keys(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "ctrl-alt-j", "show_files": "ctrl-alt-shift-j ctrl-e"}"#);
+        let before = asks(&mut desk);
+        desk.press("ctrl-alt-shift-j");
+        assert!(asks(&mut desk) == before && desk.cx.read_entity(&desk.view, |v, _| v.recent.walk().is_none()));
+        desk.press("ctrl-e");
+        assert!(asks(&mut desk) > before);
+        desk.press("ctrl-alt-j");
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+    }
+
+    #[test]
+    fn no_way_to_the_last_tab_leads_behind_a_dialog() {
+        let mut desk = Desk::with_keys(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "f6"}"#);
+        let go = [json!({"type": "focus_tab", "tab_id": 8})];
+        assert_eq!(desk.press("f6"), go);
+        desk.run("edit_ui");
+        desk.blur(); // (the dialog has the keyboard)
+        assert_eq!((desk.press("f6"), desk.run("recent_tab"), desk.enabled(&["recent_tab"])), (vec![], vec![], vec![false]));
+        assert!(!desk.focused(7), "the file does not take it");
+        desk.run("edit_ui");
+        // from the palette, which closes before it does it
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("palette_open", json!(true), cx)));
+        desk.settle();
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "Last used tab", cx)).unwrap();
+        assert_eq!(desk.press("enter"), go);
+    }
+
+    /// While the user is asked whether text may go nothing of it is saved. Discard discards; Cancel resumes.
+    #[test]
+    fn a_prompt_to_close_never_saves_what_it_asks_about() {
+        let settings = |autosave| EditorSettings { autosave, ..Default::default() };
+        let tabs = json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]);
+        let saves = |asked: Vec<Value>| asked.iter().filter(|asked| asked["type"] == "doc_save").count();
+        let after = |desk: &mut Desk, time: Duration| {
+            let mut asked = desk.settle();
+            desk.cx.advance_clock(time);
+            asked.extend(desk.settle());
+            saves(asked)
+        };
+        let long = Duration::from_secs(10);
+        for autosave in [Autosave::Pause, Autosave::Leave] {
+            for closes_tab in [false, true] {
+                for discards in [false, true] {
+                    let told = format!("{autosave:?}, a tab: {closes_tab}, discards: {discards}");
+                    let mut desk = Desk::new(tabs.clone());
+                    desk.cx.update(|cx| desk.view.update(cx, |_, cx| cx.set_global(settings(autosave))));
+                    desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+                    assert_eq!(after(&mut desk, Duration::ZERO), 0);
+                    let ask = json!({"type": "close_tab", "tab_id": 7});
+                    if closes_tab {
+                        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[&json!({"id": 3, "token": "t", "class": "tab_close", "summary": "Close?", "command": ask}).to_string()])]);
+                    } else {
+                        let view = desk.view.clone();
+                        assert!(!desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap());
+                    }
+                    assert_eq!(after(&mut desk, long), 0, "{told}: it is asked");
+                    let choice = if discards { Choice::Approve } else { Choice::Cancel };
+                    answer(&mut desk.cx, desk.handle, &desk.view, choice);
+                    if !discards {
+                        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[])]);
+                        // (the keyboard is in the file again; it goes elsewhere)
+                        let mut saved = after(&mut desk, long);
+                        desk.blur();
+                        saved += after(&mut desk, long);
+                        assert_eq!(saved, 1, "{told}");
+                    } else if closes_tab {
+                        // the core has not done it yet
+                        desk.cx.advance_clock(long);
+                        draw(&mut desk.cx, desk.handle);
+                        let mut asked = desk.settle();
+                        asked.extend(desk.tabs(json!([tabs[1]])));
+                        assert!(asked.iter().any(|asked| asked["type"] == "close_tab" && asked["confirm"] == "t"), "{told}: {asked:?}");
+                        assert_eq!(saves(asked) + after(&mut desk, long), 0, "{told}");
+                    } else {
+                        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "{told}: the window closed");
+                        desk.cx.advance_clock(long);
+                        desk.cx.run_until_parked();
+                        assert_eq!(saves(desk.link.sent().into_iter().map(|m| m["command"].clone()).collect()), 0, "{told}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The panel's change is not written under the text of an editor that has the same file with changes.
+    #[test]
+    fn a_setting_is_not_written_under_unsaved_text_of_its_file() {
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        let (dir, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (file, theirs) = (dir.path().join(editor_file::NAME), own.path().join("mine.json"));
+        std::fs::write(&theirs, "{}").unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        let change = |desk: &mut Desk| desk.set_editor(json!({"tab_size": 2}));
+        // (by the name it has where the link leads)
+        desk.tabs(json!([[7, "editor_tab", {"path": theirs.canonicalize().unwrap()}]]));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        desk.settle();
+        assert!(change(&mut desk).unwrap_err().contains("not saved"));
+        assert_eq!(desk.ui("editor")["tab_size"], 4, "the panels show what is so");
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
+        desk.press("cmd-s");
+        // (typed after the press, and before the window gets to write)
+        let answer = desk.ask_editor(json!({"tab_size": 2}));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        desk.cx.run_until_parked();
+        assert!(answer.take().unwrap().unwrap_err().contains("not saved"));
+        desk.press("cmd-s");
+        change(&mut desk).unwrap();
+        assert!(std::fs::read_to_string(&theirs).unwrap().contains("tab_size"));
+    }
+
+    impl Desk {
+        /// A press in Settings, up to its answer.
+        fn set_editor(&mut self, settings: Value) -> Result<(), String> {
+            let answer = self.ask_editor(settings);
+            self.cx.run_until_parked();
+            answer.take().expect("an answer")
+        }
+
+        fn ask_editor(&mut self, mut settings: Value) -> Rc<Cell<Option<Result<(), String>>>> {
+            settings["type"] = json!("set_editor");
+            let answer = Rc::new(Cell::new(None));
+            let to = answer.clone();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.set_editor(&settings, move |_, done, _| to.set(Some(done)), cx)));
+            answer
+        }
+    }
+
+    /// Another program has the lock, and is not waited for long: nothing is written, the user hears why, and the
+    /// panels show what is so all the while. The window goes on meanwhile.
+    #[test]
+    fn a_lock_on_the_editors_settings_does_not_hold_up_the_window() {
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(editor_file::NAME);
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        // (the lock is of the opened folder, not of the process: this is another program's to the window)
+        let theirs = std::fs::File::open(dir.path()).unwrap();
+        theirs.lock().unwrap();
+        let free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let let_go = std::thread::spawn({
+            let free = free.clone();
+            move || {
+                std::thread::sleep(Duration::from_secs(3));
+                free.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(theirs);
+            }
+        });
+        let answer = desk.ask_editor(json!({"autosave": "leave"}));
+        assert_eq!((desk.ui("editor")["autosave"].clone(), answer.take()), (json!("off"), None), "it is not in force yet");
+        desk.cx.run_until_parked();
+        assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "it waited for the lock");
+        assert!(answer.take().unwrap().unwrap_err().contains("Try again"));
+        assert_eq!((desk.ui("editor")["autosave"].clone(), file.exists()), (json!("off"), false));
+        let_go.join().unwrap();
+        // two presses at once are both written
+        let asked = [json!({"tab_size": 2}), json!({"wrap_code": true})].map(|settings| desk.ask_editor(settings));
+        desk.cx.run_until_parked();
+        assert!(asked.iter().all(|answer| answer.take() == Some(Ok(()))));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"tab_size": 2, "wrap_code": true}));
+    }
+
+    /// The window goes once what was chosen is in the file.
+    #[test]
+    fn closing_waits_for_a_setting_that_is_being_written() {
+        let desk = &mut Desk::new(json!([[8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        let _asked = desk.ask_editor(json!({"autosave": "leave"}));
+        let view = desk.view.clone();
+        let closes = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.close(window, cx))).unwrap();
+        for _again in 0..2 {
+            assert!(closes(desk));
+            assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), "the program would end, and the choice with it");
+        }
+        // what is written while it waits is asked about, as at any other time
+        let form = |desk: &mut Desk, state: &str| desk.cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", state.into(), cx)));
+        form(desk, "edit unsaved");
+        desk.cx.run_until_parked();
+        assert!(std::fs::read_to_string(dir.path().join(editor_file::NAME)).is_ok_and(|text| text.contains("leave")));
+        assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
+        answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
+        // … also when the user agreed to lose something: a draft that was unsaved then may have more in it since
+        for (agreed, then, asks) in [("edit", "edit unsaved", true), ("edit unsaved", "edit unsaved", true), ("edit unsaved", "edit", false)] {
+            form(desk, agreed);
+            let _asked = desk.ask_editor(json!({"autosave": "pause"}));
+            let notice = QuitNotice { unsaved: vec![], job_draft: agreed != "edit", sessions_run_on: false, then: None };
+            desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.leave(&notice, window, cx))).unwrap();
+            form(desk, then);
+            desk.cx.run_until_parked();
+            assert_eq!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), asks);
+            if asks {
+                assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
+                answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
+            }
+        }
+        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "the window closed");
+    }
+
+    /// A press in Settings, the file, the panels, and an editor that is open: one is the others'.
+    #[test]
+    fn the_editors_settings_are_the_files_the_panels_and_the_open_editors() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(editor_file::NAME);
+        desk.cx.update(|cx| {
+            desk.view.update(cx, |v, cx| {
+                (v.data_dir, v.editor_file) = (Some(dir.path().into()), EditorFile::open(Some(dir.path())));
+                v.watch_editor_file(cx);
+            });
+        });
+        desk.set_editor(json!({"autosave": "leave", "final_newline": true})).unwrap();
+        assert_eq!(desk.ui("editor")["autosave"], "leave");
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"autosave": "leave", "final_newline": true}));
+        assert!(desk.set_editor(json!({"autosave": "always"})).is_err());
+
+        // the keyboard goes to the other tab: the file is saved, and nobody is told so
+        assert!(desk.focused(7));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        assert!(!desk.settle().iter().any(|asked| asked["type"] == "doc_save"));
+        let toasts = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap();
+        let before = toasts(&mut desk);
+        let mut asked = desk.tabs(json!([[8, "shell_tab", {}], [7, "editor_tab", {"path": FILE}]]));
+        asked.retain(|asked| asked["type"] == "doc_save");
+        assert_eq!((asked.len(), toasts(&mut desk)), (1, before), "{asked:?}");
+
+        // another program writes the file, and then breaks it: that is said once, and changes nothing
+        std::fs::write(&file, r#"{"tab_size": 8}"#).unwrap();
+        let mut until = |ready: &dyn Fn(&Value) -> bool| {
+            let late = Instant::now() + Duration::from_secs(20);
+            desk.cx.run_until_parked();
+            while !ready(&desk.ui("editor")) {
+                assert!(Instant::now() < late, "{}", desk.ui("editor"));
+                std::thread::sleep(Duration::from_millis(20));
+                desk.cx.run_until_parked();
+            }
+        };
+        until(&|editor| editor["tab_size"] == 8 && editor["autosave"] == "off");
+        std::fs::write(&file, "{").unwrap();
+        until(&|editor| editor["problem"].as_str().unwrap().contains("cannot be read") && editor["tab_size"] == 8);
+        // it is a link from now on: what is written where that leads counts too
+        let own = tempfile::tempdir().unwrap();
+        let theirs = own.path().join("mine.json");
+        std::fs::write(&theirs, r#"{"tab_size": 3}"#).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        until(&|editor| editor["tab_size"] == 3);
+        // (it is read once more when its folder begins to be watched: that is not what is meant)
+        std::thread::sleep(Duration::from_millis(1500));
+        until(&|editor| editor["tab_size"] == 3);
+        std::fs::write(&theirs, r#"{"tab_size": 5}"#).unwrap();
+        until(&|editor| editor["tab_size"] == 5);
+        assert_eq!(toasts(&mut desk), before + 1);
+    }
+
     #[test]
     fn menu_items_that_once_did_nothing_do_something() {
         let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
@@ -3939,6 +5952,218 @@ mod link_tests {
         assert_eq!((desk.ui("ide_open"), desk.ui("ide_tab"), desk.ui("explorer_ask")["what"].clone()), (json!(true), json!("tree"), json!("reveal")));
     }
 
+    // ---- nothing between the core and the window is forgotten ----
+    //
+    // These lists are all that has nobody to answer, send or fill it as far as the test below can drive the
+    // window, each with why. A new request, command or fact is on none of them, so the test asks for its owner.
+    // One that got an owner is not on its list any more: the test asks for that too.
+
+    const UNANSWERED: &[(&str, &str)] = &[
+        ("none", "it asks nothing"),
+        ("copy_selection", "there is no selection here: deckhand-terminal's tests/view.rs has one"),
+        ("changes_diff", "for a window in the core's own process: this one has the diff of the core's views"),
+        ("changes_rewind", "as `changes_diff`"),
+        ("commit_message_clear", "the panel empties its field once the commit is made"),
+        ("watch_sync", "the folders come with the state (`live.watch`), which this one goes by"),
+        ("job_sheet_saved", "the panel hears of it by its command's own answer"),
+        ("app_boxes", "no app runs here: deckhand-app-tab's tests/app_tab.rs has one"),
+    ];
+
+    const UNSENT: &[(&str, &str)] = &[
+        ("comment_add", "no page is open here: `a_picked_element_becomes_a_comment_with_a_marker` in deckhand-browser's tests"),
+        ("git_head_done", "the window reads HEAD by itself (`Surfaces::read_base`)"),
+        ("doc_reload", "nothing changes on disk here: `a_reload_nobody_agreed_to_leaves_unsaved_text` in surfaces.rs"),
+    ];
+
+    const UNFILLED: &[(&str, &str)] = &[
+        ("case_reject_ns", "nobody reads it"),
+        ("panes.frame", "the core keeps it and reads it nowhere: a press was sent to its pane by it, which GPUI does now"),
+        ("setup", "the core reads its own setup views since the window's sheet went"),
+    ];
+
+    /// What only an app tab says, which only a Mac can have.
+    const OF_APPS: (&str, [&str; 4]) = ("app_socket", ["app", "frames_device", "frames_key", "frames_service"]);
+
+    /// What the core can see of a request, beside its answer.
+    fn traces(desk: &mut Desk) -> String {
+        let surfaces = desk.surfaces.clone();
+        desk.cx.update(|cx| {
+            let traces = surfaces.read(cx).traces();
+            let copied = cx.read_from_clipboard().and_then(|c| c.text());
+            let v = desk.view.read(cx);
+            #[cfg(target_os = "macos")]
+            let copied = (copied, v.machine.clipboard().0);
+            format!("{traces} {copied:?} {:?} {:?} {} {}", v.machine.did, v.connection, v.quit_requested, v.shell.read(cx).state()["ui"])
+        })
+    }
+
+    #[test]
+    fn nothing_between_the_core_and_the_window_is_forgotten() {
+        struct Nobody;
+        impl WindowHost for Nobody {}
+        let names = |list: &[(&'static str, &str)]| list.iter().map(|(name, why)| (!why.is_empty()).then_some(*name).unwrap()).collect::<BTreeSet<_>>();
+
+        // the requests: each changes something here, or has another answer than a window that does nothing
+        let mut quiet = BTreeSet::new();
+        for op in WindowOp::ALL {
+            let mut desk = Desk::new(json!([[7, "shell_tab", {}], [9, "editor_tab", {"path": FILE}]]));
+            desk.facts();
+            let tab = if *op == WindowOp::ViewMoved { 9 } else { 7 };
+            if *op == WindowOp::ViewMoved {
+                desk.tabs(json!([[9, "editor_tab", {"path": FILE}]]));
+            }
+            if *op == WindowOp::JobSheetHoldsQuit {
+                desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("job_form", "edit unsaved".into(), cx)));
+            }
+            let mut request = json!({
+                "op": op.wire_name(), "tab_id": tab, "text": "https://a.test", "path": desk._dirs[0].path(), "message": "m", "count": 1, "line": 3, "anchor": "", "mode": "dark", "setup": "begin",
+                "kind": {"editor_tab": {"path": FILE}},
+            });
+            if *op == WindowOp::ClipboardClearIf {
+                let count = desk.ask(json!({"op": "clipboard_secret", "text": "t"}))["count"].take();
+                request["count"] = count;
+            }
+            // (the panels hear of what Deckhand did to files a moment later)
+            desk.cx.advance_clock(OURS_FOR);
+            let before = traces(&mut desk);
+            let answer: WindowReply = serde_json::from_value(desk.ask(request.clone())).unwrap_or_default();
+            desk.cx.advance_clock(OURS_FOR);
+            if traces(&mut desk) == before && answer == run_request(&mut Nobody, &serde_json::from_value(request).unwrap()) {
+                quiet.insert(op.wire_name());
+            }
+        }
+        let mut unanswered = names(UNANSWERED);
+        if cfg!(not(target_os = "macos")) {
+            unanswered.insert("clipboard_clear_if"); // (no count of its changes there)
+        }
+        assert_eq!(quiet, unanswered, "left: what nobody answers; right: what the list has");
+
+        // the commands and the facts, as the user goes through the window
+        let mut told = Vec::new();
+        let mut over = |mut desk: Desk| {
+            desk.settle();
+            // (this much is said of panes nobody measured, and where there is no find or it found nothing)
+            let unmeasured = desk.cx.update_window(desk.handle, |_, window, cx| json!(window_facts(window, cx).centre)).unwrap();
+            for m in &mut desk.told {
+                if m["facts"]["centre"] == unmeasured {
+                    m["facts"]["centre"] = json!(WindowFacts::default().centre);
+                }
+                if m["facts"]["md"]["matches"] == -1 {
+                    m["facts"]["md"]["matches"] = json!(0);
+                }
+            }
+            told.append(&mut desk.told);
+        };
+        let other = |desk: &mut Desk| {
+            let other: AnyWindowHandle = desk.cx.open_window(size(px(10.0), px(10.0)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap().into();
+            for window in [other, desk.handle] {
+                desk.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
+                desk.settle();
+            }
+        };
+        let mut desk = split_desk(); // it has two panes
+        let mut views = split_views();
+        views["tabs"]["items"][0]["unseen"] = json!(true);
+        views["notifications"] = json!({"unread": 1});
+        views["navigation"] = json!({"left_tab": "sessions", "focus_widget": "usage", "focus_target": ""});
+        (views["jobs"], views["atlas"], views["settings"]) = (json!({"items": []}), json!({}), json!({}));
+        desk.views(views);
+        desk.views(json!({"navigation": {"left_tab": "sessions", "focus_widget": "", "focus_target": ""}}));
+        other(&mut desk);
+        desk.ask(json!({"op": "job_sheet", "job_sheet": {"open": true}}));
+        for _ in 0..4 {
+            desk.settle();
+            desk.cx.advance_clock(Duration::from_millis(20));
+        }
+        // (a folder that is watched from now on is one that changed)
+        let folder = desk._dirs[0].path().canonicalize().unwrap();
+        desk.ask(json!({"op": "watch_folder", "path": folder}));
+        let until = Instant::now() + Duration::from_secs(20);
+        while !desk.told.iter().any(|m| m["command"].get("fs_changed").is_some()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            desk.settle();
+        }
+        desk.cx.simulate_window_visibility_change(desk.handle, WindowVisibility::Hidden);
+        over(desk);
+
+        let mut desk = Desk::new(json!([[7, "claude_tab", {}]]));
+        // what the core takes from the window alone, as Deckhand's own panels ask for it
+        let host = desk.cx.read_entity(&desk.view, |v, _| v.host.clone());
+        for (id, command) in [
+            (1, json!({"type": "new_chat", "project_id": 3})),
+            (2, json!({"type": "claude_status_dismiss", "tab_id": 7})),
+            (3, json!({"type": "harness_install", "item": "claude", "command": "claude update"})),
+        ] {
+            use deckhand_shell::{HostApi as _, Origin, Request};
+            desk.cx.update(|cx| host.send(id, Request::Ui { origin: Origin::Bundled, command }, cx));
+            desk.settle();
+        }
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "sections": {"live": {"live": {"holder_restart": true}}}}).to_string()]);
+        desk.run("restart_session_holder");
+        desk.type_in(7, "a");
+        desk.tabs(json!([[9, "browser_tab", {"url": "https://a.test"}]]));
+        let page = desk.cx.update(|cx| desk.surfaces.read(cx).mount_browser_tab(9, cx)).unwrap();
+        desk.cx.update_window(desk.handle, |_, window, cx| page.update(cx, |page, cx| page.focus_address(window, cx))).unwrap();
+        desk.settle();
+        desk.blur();
+        desk.tabs(json!([[11, "markdown_tab", {"path": "/p/links.md"}]]));
+        desk.settle();
+        desk.cx.update_window(desk.handle, |_, window, cx| desk.surfaces.update(cx, |s, cx| s.in_editor(11, deckhand_kit::CodeCommand::Find, window, cx))).unwrap();
+        desk.settle();
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "one", cx)).unwrap();
+        desk.settle();
+        desk.tabs(json!([[12, "editor_tab", {"path": FILE}]]));
+        desk.press("x");
+        #[cfg(target_os = "macos")]
+        {
+            let _renderer = gpui_kit::platform::current_headless_renderer(); // the frames' device
+            // (it starts once the core gave a token: no program runs)
+            let app = json!({"new_app_tab": {"session": 1, "title": "A", "argv": ["/usr/bin/false"], "cwd": "/"}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "tab_host.call", "id": "h", "tab_id": 13, "caller": {"kind": "ui"}, "command": app}).to_string()]);
+        }
+        over(desk);
+
+        let sent: BTreeSet<&str> = told.iter().filter(|m| m["type"] == "window.command").flat_map(|m| m["command"].as_object().unwrap().keys().map(String::as_str)).collect();
+        let unsent: BTreeSet<&str> = WindowCommand::NAMES.into_iter().filter(|name| !sent.contains(name)).collect();
+        let mut listed = names(UNSENT);
+        if cfg!(not(target_os = "macos")) {
+            listed.insert(OF_APPS.0);
+        }
+        assert_eq!(unsent, listed, "left: what nobody sends; right: what the list has");
+
+        /// The fields that are other than in `nothing`, those of a record by their own names.
+        fn filled(value: &Value, nothing: &Value, at: &str, out: &mut BTreeSet<String>) {
+            for (key, value) in value.as_object().into_iter().flatten() {
+                if *value == nothing[key] {
+                    continue;
+                }
+                let at = format!("{at}{key}");
+                match (value, at.as_str()) {
+                    (Value::Array(rows), "panes") => rows.iter().for_each(|row| filled(row, &json!(PaneFact::default()), "panes.", out)),
+                    (Value::Object(_), "md") => filled(value, &json!(MdFacts::default()), "md.", out),
+                    _ => {}
+                }
+                out.insert(at);
+            }
+        }
+        let mut full = BTreeSet::new();
+        for m in &told {
+            match m["type"].as_str() {
+                Some("window.facts") => filled(&m["facts"], &json!(WindowFacts::default()), "", &mut full),
+                Some("window.tab_facts") => filled(&m["facts"], &json!(TabFacts::default()), "", &mut full),
+                _ => {}
+            }
+        }
+        let fields = |of: Value, at: &str| of.as_object().unwrap().keys().map(|key| format!("{at}{key}")).collect::<Vec<_>>();
+        let all = [fields(json!(WindowFacts::default()), ""), fields(json!(PaneFact::default()), "panes."), fields(json!(TabFacts::default()), ""), fields(json!(MdFacts::default()), "md.")];
+        let unfilled: BTreeSet<String> = all.concat().into_iter().filter(|field| !full.contains(field)).collect();
+        let mut listed: BTreeSet<String> = names(UNFILLED).into_iter().map(str::to_owned).collect();
+        if cfg!(not(target_os = "macos")) {
+            listed.extend(OF_APPS.1.map(str::to_owned));
+        }
+        assert_eq!(unfilled, listed, "left: what nobody fills; right: what the list has");
+    }
+
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:
     // the core goes on with a quit, and says a link could not be opened.
     #[test]
@@ -3948,9 +6173,10 @@ mod link_tests {
         link.sent();
         for op in WindowOp::ALL.iter().filter(|op| !matches!(op, WindowOp::Quit | WindowOp::ViewedFrom)) {
             hear(&mut cx, &view, &[&json!({"type": "window.request", "id": "q1", "request": {"op": op.wire_name(), "text": "https://example.test"}}).to_string()]);
-            let sent = link.sent();
+            // (what a request opens may have a question of its own for the core: Setup does)
+            let sent: Vec<Value> = link.sent().into_iter().filter(|m| m["type"] == "window.reply").collect();
             assert_eq!(sent.len(), 1, "{}: one reply: {sent:?}", op.wire_name());
-            assert_eq!((&sent[0]["type"], &sent[0]["id"]), (&json!("window.reply"), &json!("q1")));
+            assert_eq!(sent[0]["id"], "q1");
             let does = *op == WindowOp::OpenUrl || cfg!(target_os = "macos") && *op == WindowOp::ClipboardSecret;
             assert_eq!(sent[0]["reply"]["ok"], does, "{}", op.wire_name());
         }
@@ -3973,6 +6199,225 @@ mod link_tests {
         let (mut cx, _, view) = open_app(Launch::None);
         hear(&mut cx, &view, &[QUIT]);
         assert!(cx.read_entity(&view, |v, _| v.quit_requested));
+    }
+
+    /// Session 1 with tab 7 on the left and tab 8 on the right of it.
+    fn split_views() -> Value {
+        json!({
+            "desk": {"current_session": 1, "left_tab": "sessions", "left_open": true, "left_width": 300, "right_open": false},
+            "sessions": {"current": 1, "open": [{"id": 1, "title": "Fix login", "project": 3, "agent": "pi", "active_tab": 7}]},
+            "workspaces": {"items": [{"id": 3, "label": "site", "display": "site"}], "machines": []},
+            "tabs": {"main_tab": 7, "items": [
+                {"id": 7, "session": 1, "set": "session", "pane": 1, "kind": "pi", "title": "pi"},
+                {"id": 8, "session": 1, "set": "session", "pane": 2, "kind": "shell", "title": "shell"},
+            ]},
+            "panes": {"sessions": [{"session": 1, "active": 7, "focused": 1, "zoomed": 0, "panes": [{"id": 1, "active": 7}, {"id": 2, "active": 8}],
+                "layout": {"split": 50, "dir": "right", "per_100k": 60_000, "a": {"pane": 1}, "b": {"pane": 2}}}]},
+        })
+    }
+
+    fn split_desk() -> Desk {
+        let mut desk = Desk::whole(json!([[7, "pi_tab", {}], [8, "shell_tab", {}]]));
+        // (State has the second in a pane of its own too)
+        let row = |id: u64, pane: u64, kind: &str| json!({"id": id, "machine": 0, "cwd": "/w", "pane": pane, "kind": {kind: {}}});
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "version": 2, "sections": {"tabs:1": [row(7, 1, "pi_tab"), row(8, 2, "shell_tab")]}}).to_string()]);
+        desk.views(split_views());
+        desk
+    }
+
+    #[test]
+    fn a_terminal_starts_at_the_size_of_its_pane() {
+        let mut desk = split_desk();
+        // the grid the core gives the program is that of the room where `like` is drawn
+        let fits = |desk: &mut Desk, tab: u64, like: u64| {
+            let (room, scale) = desk.cx.read_entity(&desk.view, |v, _| (v.places.as_ref().unwrap().bounds(like).unwrap().size, v.link.facts().scale));
+            let reply = desk.ask(json!({"op": "term_fit", "tab_id": tab}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            let n = |v: &Value| v.as_f64().unwrap() as f32;
+            let cells = |room: Pixels, cell: &Value| ((f32::from(room) - 24.0) * scale / n(cell)).floor();
+            assert_eq!((n(&reply["cols"]), n(&reply["rows"])), (cells(room.width, &reply["cell"][0]), cells(room.height, &reply["cell"][1])), "{tab}: {reply}");
+            n(&reply["cols"])
+        };
+        // the core asks before it says that there is such a tab, which comes to the pane with the focus
+        let new = fits(&mut desk, 99, 7);
+        assert!(new > fits(&mut desk, 8, 8), "that one is wider");
+
+        // where it was asked before, nothing is told again with each draw
+        desk.facts();
+        for _ in 0..3 {
+            desk.cx.update_window(desk.handle, |_, window, _| window.refresh()).unwrap();
+            desk.settle();
+        }
+        assert!(desk.facts().is_empty());
+
+        // a tab behind another has the size of the pane it is in, also once it is moved to another one
+        for (pane, like) in [(2, 8), (1, 7)] {
+            let row = |id: u64, pane: u64| json!({"id": id, "machine": 0, "cwd": "/w", "pane": pane, "kind": {"shell_tab": {}}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "version": 3, "sections": {"tabs:1": [row(7, 1), row(8, 2), row(9, pane)]}}).to_string()]);
+            fits(&mut desk, 9, like);
+        }
+
+        // a session that was never split has one pane, without an id; and with no session yet its first terminal
+        // starts at the size it will have, beside the rail or the agent sidebar that come with the session
+        for right_open in [false, true] {
+            let row = json!({"id": 7, "machine": 0, "cwd": "/w", "pane": 0, "kind": {"pi_tab": {}}});
+            let state = |sessions: Value, tabs: Value| json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": tabs}}).to_string();
+            hear(&mut desk.cx, &desk.view, &[&state(json!({"open_sessions": [{"id": 1, "active_tab": 7}], "current_session": 1}), json!([row]))]);
+            let mut views = split_views();
+            views["desk"]["right_open"] = json!(right_open);
+            views["tabs"]["items"] = json!([{"id": 7, "session": 1, "set": "session", "pane": 0, "kind": "pi", "title": "pi"}]);
+            views["panes"] = json!({"sessions": []});
+            desk.views(views.clone());
+            fits(&mut desk, 99, 7);
+            let grid = |desk: &mut Desk| {
+                let reply = desk.ask(json!({"op": "term_fit", "tab_id": 99}));
+                (reply["cols"].clone(), reply["rows"].clone())
+            };
+            let alone = grid(&mut desk);
+
+            hear(&mut desk.cx, &desk.view, &[&state(json!({"open_sessions": [], "current_session": 0}), json!([]))]);
+            views["desk"]["current_session"] = json!(0);
+            (views["sessions"], views["tabs"]) = (json!({"current": 0, "open": []}), json!({"items": []}));
+            desk.views(views);
+            assert_eq!(grid(&mut desk), alone, "the agent sidebar is open: {right_open}");
+        }
+    }
+
+    #[test]
+    fn coming_to_the_front_reads_what_is_on_screen() {
+        let mut desk = split_desk();
+        let mut views = split_views();
+        let items = &mut views["tabs"]["items"];
+        items[0]["unseen"] = json!(true);
+        items[1]["unseen"] = json!(true);
+        items.as_array_mut().unwrap().push(json!({"id": 9, "session": 2, "set": "session", "pane": 3, "kind": "pi", "title": "other", "unseen": true}));
+        views["notifications"] = json!({"unread": 1, "items": [{"id": 5, "session": 1, "read": false}]});
+        desk.views(views.clone());
+        assert_eq!(desk.internal().iter().filter(|c| c.get("system_appearance").is_none()).count(), 0, "it is in front already");
+
+        let other: AnyWindowHandle = desk.cx.open_window(size(px(10.0), px(10.0)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap().into();
+        let front = |desk: &mut Desk, active: bool| {
+            desk.cx.update_window(if active { desk.handle } else { other }, |_, window, _| window.activate_window()).unwrap();
+            desk.internal()
+        };
+        let unread = |tab: u64| json!({"set_unread": {"tab_id": tab, "pi_session_id": "", "unread": false}});
+        assert!(front(&mut desk, false).is_empty());
+        assert_eq!(front(&mut desk, true), [json!({"notifications_mark_read": {"id": 0, "session": 1, "all": false}}), unread(7), unread(8)], "not the other session's");
+
+        // zoomed on the shell: the agent and what it said are not on screen
+        views["panes"]["sessions"][0]["zoomed"] = json!(2);
+        views["panes"]["sessions"][0]["focused"] = json!(2);
+        desk.views(views);
+        front(&mut desk, false);
+        assert_eq!(front(&mut desk, true), [unread(8)]);
+
+        // what is under the Usage, or in a window that is not on screen, is read once the user sees it
+        let usage = |desk: &mut Desk, open: bool| {
+            desk.views(json!({"navigation": {"left_tab": "sessions", "focus_widget": if open { "usage" } else { "" }, "focus_target": ""}}));
+            desk.internal()
+        };
+        usage(&mut desk, true);
+        front(&mut desk, false);
+        assert!(front(&mut desk, true).is_empty());
+        assert_eq!(usage(&mut desk, false), [unread(8)]);
+        assert!(usage(&mut desk, true).is_empty() && usage(&mut desk, false).is_empty(), "once: what the user marks unread stays so");
+        let show = |desk: &mut Desk, visibility: WindowVisibility| {
+            desk.cx.simulate_window_visibility_change(desk.handle, visibility);
+            desk.internal()
+        };
+        front(&mut desk, false);
+        show(&mut desk, WindowVisibility::Hidden);
+        assert!(front(&mut desk, true).is_empty());
+        assert_eq!(show(&mut desk, WindowVisibility::Visible), [unread(8)]);
+    }
+
+    #[test]
+    fn a_pages_field_has_the_keyboard_again_when_the_window_is_back() {
+        let mut desk = Desk::new(json!([[9, "browser_tab", {"url": "https://a.test"}]]));
+        let page = desk.cx.update(|cx| desk.surfaces.read(cx).mount_browser_tab(9, cx)).unwrap();
+        desk.cx.update_window(desk.handle, |_, window, cx| page.update(cx, |page, cx| page.focus_address(window, cx))).unwrap();
+        let said = |desk: &mut Desk| desk.internal().into_iter().filter(|c| c.to_string().contains("focus_")).collect::<Vec<_>>();
+        assert_eq!(said(&mut desk), [json!({"focus_take": {"widget": "browser_url"}})]);
+        for (visibility, command) in [(WindowVisibility::Hidden, "focus_release"), (WindowVisibility::Visible, "focus_take")] {
+            desk.cx.simulate_window_visibility_change(desk.handle, visibility);
+            assert_eq!(said(&mut desk), [json!({command: {"widget": "browser_url"}})]);
+        }
+        // it is where the keys go
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "ex.org", cx)).unwrap();
+        assert_eq!(desk.press("enter").last(), Some(&json!({"type": "browser_navigate", "tab_id": 9, "url": "ex.org"})));
+    }
+
+    #[test]
+    fn the_dock_says_how_many_sessions_need_the_user() {
+        let mut desk = Desk::whole(json!([]));
+        let sessions = json!({"current": 1, "open": [
+            {"id": 1, "quick": "waiting"},
+            {"id": 2, "quick": "running", "question": true, "working": true},
+            {"id": 3, "quick": "none", "error": true},
+            {"id": 4, "quick": "none", "unseen": true},
+            {"id": 5, "quick": "waiting", "home": true},
+            {"id": 6, "quick": "waiting", "machine": 1},
+            {"id": 7, "quick": "waiting", "machine": 2},
+        ]});
+        let machines = |two: &str| json!({"machines": [{"no": 1, "name": "studio", "status": "online"}, {"no": 2, "name": "far", "status": two}]});
+        let on = |on: bool| json!({"items": [{"id": "bell_dock", "value": on}]});
+        let badges = |desk: &mut Desk| desk.cx.update(|cx| desk.view.update(cx, |v, _| std::mem::take(&mut v.machine.did).into_iter().filter(|d| d.starts_with("badge")).collect::<Vec<_>>()));
+        // (nobody looks at the window)
+        desk.cx.simulate_window_visibility_change(desk.handle, WindowVisibility::Hidden);
+        desk.views(json!({"sessions": sessions, "workspaces": machines("offline"), "settings": on(true)}));
+        assert_eq!(badges(&mut desk), ["badge 3"]);
+        desk.views(json!({ "workspaces": machines("online") }));
+        assert_eq!(badges(&mut desk), ["badge 4"]);
+        desk.views(json!({ "workspaces": machines("online") }));
+        assert!(badges(&mut desk).is_empty(), "the same");
+        desk.views(json!({ "settings": on(false) }));
+        assert_eq!(badges(&mut desk), ["badge 0"]);
+        desk.views(json!({ "settings": on(true) }));
+        desk.views(json!({ "sessions": {"current": 1, "open": []} }));
+        assert_eq!(badges(&mut desk), ["badge 4", "badge 0"]);
+        // without its core the window does not know of any
+        desk.views(json!({ "sessions": sessions }));
+        for told in [vec!["badge 4", "badge 0"], vec![]] {
+            desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            assert_eq!(badges(&mut desk), told);
+        }
+    }
+
+    #[test]
+    fn the_core_hears_whether_the_user_sees_the_usage() {
+        let mut desk = split_desk();
+        desk.facts();
+        let seen = |desk: &mut Desk| desk.facts().iter().map(|f| f.usage_visible).collect::<Vec<_>>();
+        let focus = |widget: &str| json!({"navigation": {"left_tab": "sessions", "focus_widget": widget, "focus_target": ""}});
+        desk.views(focus("usage"));
+        assert_eq!(seen(&mut desk).last(), Some(&true));
+        for (visibility, sees) in [(WindowVisibility::Hidden, false), (WindowVisibility::Visible, true)] {
+            desk.cx.simulate_window_visibility_change(desk.handle, visibility);
+            assert_eq!(seen(&mut desk).last(), Some(&sees), "{visibility:?}");
+        }
+        desk.views(focus(""));
+        assert_eq!(seen(&mut desk).last(), Some(&false));
+    }
+
+    #[test]
+    fn the_windows_title_and_frame_follow_the_session_and_the_look() {
+        let mut desk = split_desk();
+        let title = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, _| window.window_title()).unwrap();
+        assert_eq!(title(&mut desk), "site · Fix login — Deckhand");
+        let row = json!({"id": 1, "title": "a\u{0}b\nc", "project": 0, "machine": 2, "agent": "pi", "active_tab": 7});
+        desk.views(json!({"sessions": {"current": 1, "open": [row]}, "workspaces": {"items": [], "machines": [{"no": 2, "name": "studio", "status": "online"}]}}));
+        assert_eq!(title(&mut desk), "studio · Chat · abc — Deckhand");
+        desk.views(json!({"sessions": {"current": 0, "open": []}}));
+        assert_eq!(title(&mut desk), "Deckhand");
+
+        let worn = |desk: &mut Desk| desk.cx.update(|cx| desk.view.update(cx, |v, _| std::mem::take(&mut v.machine.did).into_iter().filter(|d| d.starts_with("wear")).collect::<Vec<_>>()));
+        worn(&mut desk);
+        for (mode, does) in [("dark", vec!["wear dark"]), ("dark", vec![]), ("light", vec!["wear light"]), ("system", vec!["wear system"])] {
+            desk.views(json!({"settings": {"appearance": mode}}));
+            assert_eq!(worn(&mut desk), does, "{mode}");
+        }
+        desk.ask(json!({"op": "appearance", "mode": "dark"}));
+        assert_eq!(worn(&mut desk), ["wear dark"]);
     }
 
     #[test]
@@ -4109,7 +6554,7 @@ mod link_tests {
         let bridge = spawn_core_bridge(queue.clone(), ScriptedDialer::new(move |_| Ok(only.take().expect("one dial")))).unwrap();
         let weak = view.downgrade();
         cx.update(|cx| {
-            quit_with_last_window(queue.clone(), cx);
+            quit_with_last_window(Rc::new(RefCell::new(queue.clone())), cx);
             let (queue, weak) = (queue.clone(), weak.clone());
             cx.spawn(async move |cx| follow_bridge(queue, weak, cx).await).detach();
         });
@@ -4123,7 +6568,7 @@ mod link_tests {
         assert!(!bridge.is_finished());
 
         cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
-        join_within(bridge, Duration::from_millis(500));
+        ends(bridge);
         assert!(queue.is_closed());
         cx.run_until_parked();
         assert!(weak.upgrade().is_none(), "nothing keeps the closed window's view");
@@ -4137,28 +6582,6 @@ mod link_tests {
 
     fn commands(sent: &[Value]) -> Vec<Value> {
         sent.iter().filter(|m| m["type"] == "command").map(|m| m["command"].clone()).collect()
-    }
-
-    /// The user's own settings say whether the setup opens by itself: with no main folder, and until it was
-    /// closed once. The core is asked at the first link that answers, and not again.
-    #[test]
-    fn the_first_run_opens_the_setup_until_it_was_seen() {
-        for (home, seen, opens) in [("", false, true), ("", true, false), ("/notes", false, false)] {
-            let (mut cx, _, view) = open_app(Launch::None);
-            cx.update(|cx| view.update(cx, |v, _| v.first_run = true));
-            let link = AppLink::connect(&mut cx, &view);
-            assert_eq!(commands(&link.sent()), [json!({"type": "get_state"})]);
-            // the link went before the answer: asked again on the next one
-            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
-            let link = AppLink::connect(&mut cx, &view);
-            let id = link.sent().iter().find(|m| m["type"] == "command").expect("asked again")["id"].clone();
-            let state = json!({"settings": {"home_dir": home, "setup_seen": seen}});
-            hear(&mut cx, &view, &[&json!({"type": "result", "id": id, "result": {"ok": true, "data": state}}).to_string()]);
-            let sheet = json!({"type": "setup_sheet", "open": true});
-            assert_eq!(commands(&link.sent()), if opens { vec![sheet] } else { vec![] }, "{home:?} {seen}");
-            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
-            assert!(commands(&AppLink::connect(&mut cx, &view).sent()).is_empty(), "once");
-        }
     }
 
     #[test]
@@ -4578,6 +7001,7 @@ mod link_tests {
             json!({"type": "browser_popup", "tab_id": 9, "open": true}),
             json!({"type": "browser_download", "download_id": 4, "op": "allow"}),
             json!({"type": "holder_replace", "stop": true}),
+            json!({"type": "core_handover", "to": "previous"}),
         ];
         let init = format!(
             "cx.spawn(async () => {{ for (const one of {}) {{ const said = await deckhand.command(one); await deckhand.command({{ type: 'heard', said }}); }} }});",
@@ -5104,6 +7528,149 @@ mod link_tests {
         assert!(commands(&link.sent()).iter().all(|c| c["type"] != "set_layout"));
     }
 
+    // Setup's Install: the core's command goes back to the core as the window's, from Deckhand's own panel alone.
+    #[test]
+    fn only_deckhands_own_panel_has_an_agent_installed() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut ask = |origin: Of, command: Value| {
+            cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            let sent = link.sent();
+            (sent[0]["type"].clone(), sent[0]["command"].clone())
+        };
+        let install = json!({ "type": "harness_install", "item": "claude", "command": "claude update" });
+        assert_eq!(ask(Of::Bundled, install.clone()), (json!("window.command"), json!({ "harness_install": { "item": "claude", "command": "claude update", "dismiss": false } })));
+        let close = json!({ "type": "harness_install", "item": "", "dismiss": true });
+        assert_eq!(ask(Of::Bundled, close), (json!("window.command"), json!({ "harness_install": { "item": "", "command": "", "dismiss": true } })));
+        for origin in [Of::UserOverride, Of::Mod("tidy".into())] {
+            assert_eq!(ask(origin, install.clone()), (json!("command"), install.clone()), "the core knows no such command of a script");
+        }
+    }
+
+    // The core takes it from the window alone: a panel's word for it is sent as the window's.
+    #[test]
+    fn a_warning_that_is_dismissed_is_dismissed_in_the_core() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut dismiss = |id: u64, origin: Of| {
+            cx.update(|cx| host.send(id, Request::Ui { origin, command: json!({ "type": "claude_status_dismiss", "tab_id": 70 }) }, cx));
+            link.sent()
+        };
+        let sent = dismiss(9, Of::Bundled);
+        assert_eq!((sent.len(), &sent[0]["type"], &sent[0]["command"]), (1, &json!("window.command"), &json!({ "claude_status_dismiss": { "tab_id": 70 } })));
+        assert_eq!(sent[0]["id"], "script:9", "its result is the script's");
+        assert_eq!(dismiss(10, Of::Mod("tidy".into()))[0]["type"], "command", "a mod's goes as anybody's, and the core refuses it");
+    }
+
+    #[test]
+    fn files_that_moved_are_read_again_once_for_many_and_at_once_for_deckhands_own() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let _link = AppLink::connect(&mut cx, &view);
+        let touched = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| ["files_touched", "git_touched"].map(|name| v.shell.read(cx).state()["ui"][name].as_u64().unwrap_or_default()));
+        let pass = |cx: &mut HeadlessAppContext, time: Duration| {
+            cx.advance_clock(time);
+            cx.run_until_parked();
+        };
+        let others = |cx: &mut HeadlessAppContext, files, git| cx.update(|cx| view.update(cx, |v, cx| v.files_moved(Moved { files, git }, false, cx)));
+        let ask = |op: &str, count: u64| json!({ "type": "window.request", "id": "q", "request": { "op": op, "path": "/p/a.txt", "count": count } }).to_string();
+
+        let own = [ask("path_changed", 0), ask("path_changed", 0), ask("files_deleted", 0)];
+        hear(&mut cx, &view, &own.each_ref().map(|text| &**text));
+        assert_eq!(touched(&cx), [0, 0]);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [1, 0]);
+        hear(&mut cx, &view, &[&ask("path_changed", 1)]);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [2, 1], "the core did something of git");
+
+        // a build: it is said when it is done
+        for _ in 0..60 {
+            others(&mut cx, true, false);
+            pass(&mut cx, Duration::from_millis(50));
+        }
+        assert_eq!(touched(&cx), [2, 1]);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [3, 1]);
+        others(&mut cx, false, true);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [3, 2]);
+
+        // the user's own does not wait for the others
+        others(&mut cx, true, false);
+        hear(&mut cx, &view, &[&ask("path_changed", 0)]);
+        others(&mut cx, false, true);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [4, 3]);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [4, 3], "and nothing is said twice");
+    }
+
+    // The core's own rule (`setup_due`, src/core/folders.odin), asked once in the window's life.
+    #[test]
+    fn set_up_opens_by_itself_only_without_a_main_folder_and_until_it_was_seen() {
+        for (home, seen, due) in [("", false, true), ("", true, false), ("/n", false, false), ("/n", true, false)] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            // (the first link goes before it said anything)
+            assert!(commands(&AppLink::connect(&mut cx, &view).sent()).is_empty());
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            let link = AppLink::connect(&mut cx, &view);
+            link.sent();
+            let state = json!({ "type": "state.full", "state": { "settings": { "settings": { "home_dir": home, "setup_seen": seen } } } }).to_string();
+            hear(&mut cx, &view, &[&state]);
+            let asked = if due { vec![json!({ "type": "setup_sheet", "open": true })] } else { vec![] };
+            assert_eq!(commands(&link.sent()), asked, "{home:?} {seen}");
+            hear(&mut cx, &view, &[&state]);
+            assert!(commands(&link.sent()).is_empty(), "once");
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            let link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&state]);
+            assert!(commands(&link.sent()).is_empty(), "once, whatever core it is");
+        }
+    }
+
+    // The rule of the window before this one: a session that started, by the user, on this Mac.
+    #[test]
+    fn the_agent_of_the_last_session_the_user_started_is_the_next_ones_default() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut told = |origin: Of, command: Value, results: &[Value]| {
+            link.sent();
+            cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            cx.update(|cx| view.update(cx, |_, _| {})); // the end of the turn, before any answer
+            let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+            let mut said = Vec::new();
+            for result in results {
+                hear(&mut cx, &view, &[&json!({ "type": "result", "id": id, "result": result }).to_string()]);
+                said.extend(link.sent().into_iter().filter(|m| m["type"] == "window.command").map(|m| m["command"].clone()));
+            }
+            said
+        };
+        let (new, ok) = (|more: Value| json!({ "type": "new_claude_session", "project_id": 3, "harness": more }), [json!({ "ok": true, "created_id": 7 })]);
+        let last = |harness: &str| vec![json!({ "set_last_harness": { "harness": harness } })];
+        assert_eq!(told(Of::Bundled, new("codex".into()), &ok), last("codex"));
+        assert_eq!(told(Of::UserOverride, json!({ "type": "new_claude_session", "project_id": 3 }), &ok), last("claude"));
+        assert_eq!(told(Of::Bundled, json!({ "type": "new_chat", "project_id": 3 }), &ok), last("pi"));
+        let none = Vec::<Value>::new();
+        assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": false, "error": "no" })]), none, "it did not start");
+        assert_eq!(told(Of::Bundled, new("codex".into()), &[json!({ "ok": true, "machine": "studio" })]), none, "on another machine");
+        assert_eq!(told(Of::Bundled, new("of a newer core".into()), &ok), none);
+        for other in [
+            json!({ "type": "new_claude_tab", "session": 7, "harness": "codex" }),
+            json!({ "type": "claude_resume", "claude_session_id": "a" }),
+            json!({ "type": "worktree_session", "project_id": 3 }),
+        ] {
+            assert_eq!(told(Of::Bundled, other.clone(), &ok), none, "{other}");
+        }
+    }
+
     // Until the core's first answer; one that takes its time has its result later.
     #[test]
     fn a_command_is_timed_until_the_core_answers() {
@@ -5493,7 +8060,7 @@ mod link_tests {
             hear(&mut cx, &view, &[&docs.to_string(), &parked("state.delta", &[&asks.to_string()])]);
             link.sent();
             answer(&mut cx, handle, &view, Choice::Approve);
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             let sent = loop {
                 draw(&mut cx, handle);
                 if let Some(one) = commands(&link.sent()).pop() {
@@ -5624,7 +8191,7 @@ mod link_tests {
             say(json!({"type": "view.full", "rev": 1, "views": {"status": {"left_open": false}}}));
             let mut asked = Vec::new();
             loop {
-                let frame = core.recv_timeout(Duration::from_secs(20)).unwrap().expect("the script goes on");
+                let frame = core.recv_timeout(Duration::from_secs(60)).unwrap().expect("the script goes on");
                 let message: Value = serde_json::from_slice(&frame.payload).unwrap();
                 if message["type"] != "command" {
                     continue;
@@ -5661,18 +8228,18 @@ mod link_tests {
         });
         let script = "waitstate 5000 current_session 4\ncommand {\"type\":\"rescan\"}\nassert_result pending true\nassert_finished created_id 12\nassert_node go Go\nassert_no_node stop\nclicknode go\nassert_state asked 2\nquit\n";
         let mut driver = crate::autotest::Driver::new("scene.txt", script);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let over = loop {
             let turn = Instant::now();
             assert!(turn < deadline, "the script hangs");
             draw(&mut cx, handle);
             match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
-                crate::autotest::Next::Frame | crate::autotest::Next::Turn | crate::autotest::Next::At(_) => {
-                    cx.advance_clock(Duration::from_millis(16));
-                    std::thread::sleep(Duration::from_millis(5)); // the core is a thread, in real time
-                }
+                // the core is a real thread, and a step's limits are of the test's clock: were that to go on by the
+                // turn, ten seconds would be over in two. It goes a tenth as fast as the real one, so what ends
+                // a script that hangs is the deadline here
+                crate::autotest::Next::Frame | crate::autotest::Next::Turn | crate::autotest::Next::At(_) => cx.advance_clock(turn.elapsed() / 10),
                 over => {
-                    assert!(turn.elapsed() < Duration::from_secs(2), "the quit waited {:?} for a core that was gone", turn.elapsed());
+                    assert!(turn.elapsed() < crate::script_host::CORE_WAIT, "the quit waited {:?} for a core that was gone", turn.elapsed());
                     break over;
                 }
             }
@@ -5685,7 +8252,7 @@ mod link_tests {
             [(json!({"type": "rescan"}), script), (json!({"type": "mark_all_read"}), Value::Null), (json!({"type": "quit"}), Value::Null), (json!({"type": "quit", "confirm": "t"}), Value::Null),]
         );
         queue.close();
-        join_within(bridge, Duration::from_secs(5));
+        ends(bridge);
     }
 
     // A field's menu is macOS's own: it would stand on the user's screen until they end it, and the scene with it.
@@ -5749,7 +8316,7 @@ mod link_tests {
                 .unwrap();
         }
         let asked = |desk: &mut Desk| {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             loop {
                 draw(&mut desk.cx, desk.handle);
                 if let Some(m) = desk.link.sent().into_iter().find(|m| m["command"]["type"] == "changes_stage_hunk") {

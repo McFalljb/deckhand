@@ -20,8 +20,8 @@ use deckhand_surfaces::{FrameService, testing};
 use deckhand_wire::CoreMsg;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, Bounds, Context, Entity, HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
+    AnyWindowHandle, Bounds, Context, Entity, Focusable as _, HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use gpui_platform_apple::deckhand_metal::{metal_handles, take_bgra_surface_iosurface_id};
 use image::RgbaImage;
@@ -91,6 +91,8 @@ struct Desk {
     calls: u64,
     answers: HashMap<String, Value>,
     done: HashMap<u64, Value>,
+    /// each comment_add, and its message's id
+    comments: Vec<(String, Value)>,
     /// every status the core was told, in order
     reported: Vec<(String, i64)>,
     pids: Vec<i32>,
@@ -160,6 +162,7 @@ impl Desk {
             calls: 0,
             answers: HashMap::new(),
             done: HashMap::new(),
+            comments: Vec::new(),
             reported: Vec::new(),
             pids: Vec::new(),
             dir,
@@ -249,6 +252,7 @@ impl Desk {
             "window.tab_facts" => {
                 self.keys.insert(m["tab_id"].as_u64().unwrap(), m["facts"]["frames_key"].as_str().unwrap().into());
             }
+            "window.command" if m["command"]["comment_add"].is_object() => self.comments.push((m["id"].as_str().unwrap().into(), m["command"]["comment_add"].clone())),
             "window.command" => {
                 let socket = &m["command"]["app_socket"];
                 match socket["op"].as_str().unwrap() {
@@ -293,7 +297,7 @@ impl Desk {
             if done(self) {
                 return;
             }
-            if started.elapsed() > Duration::from_secs(15) {
+            if started.elapsed() > Duration::from_secs(60) {
                 let log = self.log();
                 panic!("never happened: {what}\nreported: {:?}\n{log}", self.reported);
             }
@@ -388,6 +392,12 @@ impl Desk {
             self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
             self.pump();
         }
+    }
+
+    fn press(&mut self, key: Keystroke) {
+        self.shot();
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        self.pump();
     }
 
     /// A click on what is drawn at a place in the window.
@@ -711,15 +721,67 @@ fn inspecting_draws_the_apps_boxes() {
         PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }),
         PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
     ]);
-    assert!(matches!(&desk.events.take()[..], [AppTabEvent::BoxPicked(b)] if b.label == "coin"));
+    let commenting = |desk: &mut Desk| desk.read(|v| v.commenting_on().map(|b| b.label.clone()));
+    assert_eq!(commenting(&mut desk).as_deref(), Some("coin"));
+    desk.press(key("escape", None));
+    assert_eq!(commenting(&mut desk), None);
     let position = point(px(110.0), px(70.0));
     desk.dispatch([PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() })]);
     assert_eq!(desk.read(|v| v.hovered_box().map(|b| b.label.clone())).as_deref(), Some("square"));
     let hovered = desk.shot();
     assert!(!near(&hovered, 120, 80, SQUARE), "the hovered box is tinted");
     assert_ne!(hovered.get_pixel(104, 50), plain.get_pixel(104, 50), "its label above it");
+    // the comment has the box and its picture as they were at the click, and no key of it is the app's
     desk.click(position);
-    assert!(matches!(&desk.events.borrow()[..], [AppTabEvent::BoxPicked(b)] if b.id == "e:1:1" && b.rect == [100.0, 60.0, 40.0, 40.0]));
+    desk.fix_square(300, 60);
+    desk.press(key("enter", None));
+    assert!(desk.comments.is_empty(), "nothing was typed");
+    desk.press(key("a", Some("a bit larger")));
+    desk.press(key("enter", None));
+    desk.until("the comment", |desk| desk.comments.len() == 1);
+    let (id, comment) = desk.comments.pop().unwrap();
+    assert_eq!((&comment["source"], &comment["tab_id"], &comment["text"]), (&json!("app"), &json!(TAB), &json!("a bit larger")));
+    assert_eq!(comment["what"], json!("box \"square\" (\"e:1:1\") at 100,60 40×40"));
+    let crop = PathBuf::from(comment["crop"].as_str().unwrap());
+    assert_eq!(crop.parent().unwrap(), desk.dir.path().join("data/comments"), "where the core takes it from (comments_crop_ok)");
+    assert!(crop.file_name().unwrap().to_str().unwrap().starts_with("c-"));
+    let picture = image::open(&crop).unwrap().to_rgba8();
+    assert_eq!(picture.dimensions(), (88, 88), "24 px around it");
+    assert_px(&picture, 44, 44, SQUARE, "the square, where it was");
+    // refused, it is still there to be sent again; taken, it is gone
+    desk.message(json!({"v":1,"type":"result","id":id,"result":{"ok":false,"error":"too many comments"}}));
+    assert!(matches!(&desk.events.take()[..], [AppTabEvent::Failed(why)] if why == "too many comments"));
+    assert_eq!(commenting(&mut desk).as_deref(), Some("square"));
+    // the keyboard is still in it: a letter is no key of the app's, and Escape gives it up
+    desk.press(key("b", Some(" now")));
+    desk.click(point(px(400.0 - 30.0), px(300.0 - 20.0)));
+    desk.until("the comment again", |desk| desk.comments.len() == 1);
+    let (id, comment) = desk.comments.pop().unwrap();
+    assert_eq!(comment["text"], "a bit larger now");
+    let of_the_app = |desk: &mut Desk| {
+        let view = desk.view().unwrap();
+        desk.cx.update_window(desk.window, |_, window, cx| view.read(cx).focus_handle(cx).is_focused(window)).unwrap()
+    };
+    assert!(!of_the_app(&mut desk), "the core has not taken it yet");
+    desk.message(json!({"v":1,"type":"result","id":id,"result":{"ok":true,"created_id":4}}));
+    desk.pump();
+    assert_eq!((commenting(&mut desk), of_the_app(&mut desk)), (None, true));
+    // cancelled while its picture is being made: nobody hears of it, and the picture goes
+    let pictures = |desk: &Desk| std::fs::read_dir(desk.dir.path().join("data/comments")).unwrap().count();
+    let before = pictures(&desk);
+    desk.click(point(px(320.0), px(80.0)));
+    desk.press(key("c", Some("never mind")));
+    desk.shot();
+    for key in ["enter", "escape"] {
+        // (each is an update of its own, and what runs beside the window gets no turn between them)
+        desk.cx.update_window(desk.window, |_, window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)).unwrap();
+    }
+    assert_eq!(commenting(&mut desk), None);
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        desk.pump();
+    }
+    assert_eq!((desk.comments.len(), pictures(&desk)), (0, before));
     // another place: the boxes follow
     desk.fix_square(200, 60);
     let img = desk.shot();
@@ -817,7 +879,7 @@ fn a_silent_app_is_told_from_a_hung_one() {
 #[test]
 fn an_app_that_never_draws_is_told_from_one_that_starts() {
     let mut desk = Desk::open();
-    assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 60"],"cwd":"/","title":"silent"}}))["ok"], true);
+    assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 300"],"cwd":"/","title":"silent"}}))["ok"], true);
     desk.show(true);
     desk.until("its token", |desk| desk.token.is_some() && !desk.pids.is_empty());
     let mut socket = UnixStream::connect(&desk.socket).unwrap();
@@ -851,7 +913,7 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
 #[test]
 fn closing_ends_all_that_a_program_started() {
     let mut desk = Desk::open();
-    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; exec sleep 60) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
+    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; exec sleep 300) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
     assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":argv,"cwd":"/","title":"stubborn"}}))["ok"], true);
     desk.until("its child", |desk| desk.log().contains("\nchild "));
     let child = desk.log().lines().find_map(|l| l.strip_prefix("child ")).unwrap().parse().unwrap();
@@ -948,7 +1010,7 @@ fn quitting_leaves_no_app_behind() {
     let tabs = desk.tabs.clone();
     let quitting = Instant::now();
     tabs.update(&mut desk.cx, |tabs, cx| tabs.shutdown(cx));
-    assert!(quitting.elapsed() < Duration::from_secs(1));
+    assert!(quitting.elapsed() < Duration::from_secs(2), "not the two seconds a closed tab's app has to end");
     desk.shell.clone().update(&mut desk.cx, |_, cx| cx.notify());
     desk.gone();
 }

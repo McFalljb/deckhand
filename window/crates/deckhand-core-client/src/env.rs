@@ -9,6 +9,7 @@ pub enum Hook {
     DataDir,
     RuntimeDir,
     Script,
+    FirstRun,
     HolderDirect,
     CoreHandover,
     AskAnswer,
@@ -16,7 +17,6 @@ pub enum Hook {
     TestAsid,
     SeparateCore,
     Quiet,
-    FirstRun,
 }
 
 impl Hook {
@@ -25,6 +25,7 @@ impl Hook {
             Hook::DataDir => "DECKHAND_DATA_DIR",
             Hook::RuntimeDir => "DECKHAND_RUNTIME_DIR",
             Hook::Script => "DECKHAND_SCRIPT",
+            Hook::FirstRun => "DECKHAND_FIRST_RUN",
             Hook::HolderDirect => "DECKHAND_HOLDER_DIRECT",
             Hook::CoreHandover => "DECKHAND_CORE_HANDOVER",
             Hook::AskAnswer => "DECKHAND_ASK_ANSWER",
@@ -32,7 +33,6 @@ impl Hook {
             Hook::TestAsid => "DECKHAND_TEST_ASID",
             Hook::SeparateCore => "DECKHAND_SEPARATE_CORE",
             Hook::Quiet => "DECKHAND_QUIET",
-            Hook::FirstRun => "DECKHAND_FIRST_RUN",
         }
     }
 }

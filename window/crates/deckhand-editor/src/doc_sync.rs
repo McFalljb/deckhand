@@ -34,6 +34,7 @@ use gpui_kit::component::input::Rope;
 use serde::{Deserialize, Serialize};
 
 use crate::ops::{self, Op};
+use crate::settings::{Tidied, Tidy, tidied};
 
 /// doc_edit's limits as the core has them (DOC_BATCH_OPS_MAX) and as doc_client.odin sends them
 /// (DOC_PART_MAX: half of DOC_BATCH_BYTES_MAX).
@@ -150,6 +151,15 @@ pub struct DocRow {
     pub dirty: bool,
     pub conflict: bool,
     pub missing: bool,
+    /// Whether the core keeps its unsaved text (Doc_Recovery); "excluded_sensitive": it may hold a secret.
+    pub recovery: String,
+}
+
+impl DocRow {
+    /// The core's word that the file may hold a secret; so too one that this window does not know.
+    fn is_secret(&self) -> bool {
+        !matches!(self.recovery.as_str(), "eligible" | "excluded_size" | "excluded_readonly" | "off_storage")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,6 +169,9 @@ pub enum SyncEvent {
     /// The views have batches to take ([`DocSync::take_remote`]).
     Remote,
     Saved,
+    /// The user's save left the text as it is: tidying it could not have been undone in one step.
+    /// Said once of a document.
+    Untidied,
     /// What became of the save, reload or keep that [`DocSync::save_op`], [`DocSync::reload_op`] or
     /// [`DocSync::keep_op`] gave this number: said once of each, however often the core was asked,
     /// and of one that never went to it too.
@@ -209,9 +222,13 @@ enum Item {
     },
     Undo,
     Redo,
+    /// `auto`: nobody asked for it. It never waits here: it goes at once ([`DocSync::autosave`]), and one
+    /// that has to go again is asked for again. And a file that is gone stays gone.
     Save {
         op: u64,
         overwrite: &'static str,
+        auto: bool,
+        tidying: Tidying,
     },
     /// `over`: the text it gives up, when it was asked for while the document was held, and what
     /// was typed into it since.
@@ -227,6 +244,24 @@ enum Item {
         tab: u64,
         discard: bool,
     },
+}
+
+/// What a save changes in the text first, as far as it is done. The change is a batch of its own on the very
+/// text it was made for, or it is not made: a batch moved over another's edit could take what is no space at
+/// a line's end any more. Until the core has it, it is in no text here.
+#[derive(Clone, Debug, PartialEq)]
+enum Tidying {
+    /// The save waits to be told ([`DocSync::tidy_saves`]).
+    Unknown,
+    /// Once everything before the save is answered.
+    Asked(Tidy),
+    /// The batch is out.
+    Sent(Vec<Op>),
+    /// The core has it, but the text was another by then: it is taken back, and the text here is not the
+    /// core's until it is opened again.
+    Moved,
+    /// Done, or it is not to be: the file is written.
+    Over,
 }
 
 impl Item {
@@ -297,6 +332,8 @@ pub struct DocSync {
     readonly: bool,
     conflict: bool,
     missing: bool,
+    /// The core's word on whether the file may hold a secret (None: it has not said yet).
+    secret: Option<bool>,
     /// The file had changed when a core that knows nothing of our unsaved text opened it, or a
     /// snapshot was too different to move our edits over: `text` is that text, apart from `conf`,
     /// and the queue has only items that [`Item::passes_hold`].
@@ -324,6 +361,13 @@ pub struct DocSync {
     refused: Option<String>,
     burst: Option<Burst>,
     last_group: u64,
+    /// How often the user changed the text here.
+    changes: u64,
+    /// A save was given up ([`DocSync::give_up_save`]), and nothing was typed since the text was read back from
+    /// the core: nobody has seen what it is now.
+    gave_up: bool,
+    /// [`SyncEvent::Untidied`] was said.
+    untidied: bool,
     events: Vec<SyncEvent>,
     pub counts: Counts,
     /// What a difference of two texts may take ([`ops::changes_within`]). Tests have it give up at any
@@ -398,6 +442,7 @@ impl DocSync {
             readonly: false,
             conflict: false,
             missing: false,
+            secret: None,
             held: false,
             disk: None,
             row: None,
@@ -416,6 +461,9 @@ impl DocSync {
             refused: None,
             burst: None,
             last_group: 0,
+            changes: 0,
+            gave_up: false,
+            untidied: false,
             events: Vec::new(),
             counts: Counts::default(),
             diff_steps: ops::DIFF_STEPS,
@@ -483,10 +531,26 @@ impl DocSync {
     pub fn tabs(&self) -> impl Iterator<Item = u64> + '_ {
         self.tabs.iter().map(|t| t.0)
     }
+    /// How often the user changed the text here: another number, another change.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+    /// Whether the core says that the file may hold a secret. None: it has not said yet.
+    pub fn secret(&self) -> Option<bool> {
+        self.secret
+    }
+    /// Whether the text is unsaved, and could be written with nobody asked: nothing waits for the user to decide.
+    pub fn may_autosave(&self) -> bool {
+        self.dirty() && !(self.readonly || self.conflict() || self.missing || self.refused_edit || self.closing() || self.gave_up)
+    }
+    /// Whether what is asked for now goes at once: nothing is on its way, and nothing waits.
+    pub fn idle(&self) -> bool {
+        self.online && self.settled() && self.tabs.iter().all(|t| t.1)
+    }
     fn has_edits(&self) -> bool {
         self.queue.iter().any(|i| matches!(i, Item::Edit { .. }))
     }
-    fn changes(&self, a: &Rope, b: &Rope) -> Vec<Op> {
+    fn difference(&self, a: &Rope, b: &Rope) -> Vec<Op> {
         ops::changes_within(a, b, self.diff_steps).0
     }
     fn front_out(&self) -> bool {
@@ -514,7 +578,7 @@ impl DocSync {
     /// The text is to be the document's: it goes as one edit of the core's, before anything that is
     /// not out yet (a close must not go without it).
     fn release_hold(&mut self) {
-        self.release(self.changes(&self.conf, &self.text));
+        self.release(self.difference(&self.conf, &self.text));
     }
 
     /// [`Self::release_hold`], when it is known what the text has that the core's has not.
@@ -576,6 +640,8 @@ impl DocSync {
         }
         self.text.apply(&mine);
         self.deliver(&mine, Some(view), false);
+        self.changes += 1;
+        self.gave_up &= self.need_open;
         if self.held {
             for item in &mut self.queue {
                 if let Item::Reload { over: Some((_, since)), .. } = item {
@@ -586,6 +652,20 @@ impl DocSync {
         }
         let group = self.undo_group(&mine, now);
         self.refused_edit = false;
+        self.queue_edit(mine, group);
+        true
+    }
+
+    /// An edit that a command makes, not the user in a text they see: nothing follows from it for the autosave.
+    pub fn replace_edit(&mut self, view: ViewId, ops: Vec<Op>, now: Instant) -> bool {
+        let gave_up = self.gave_up;
+        let took = self.local_edit(view, ops, now);
+        self.gave_up = gave_up;
+        took
+    }
+
+    /// The user's edit on [`Self::text`], which has it, waits to go.
+    fn queue_edit(&mut self, mine: Vec<Op>, group: u64) {
         let front_out = self.front_out() || self.unsure;
         let joins = self.queue.len() > usize::from(front_out);
         match self.queue.back_mut() {
@@ -594,7 +674,13 @@ impl DocSync {
         }
         self.drop_empty_edits(); // typed and deleted again
         self.assert_len();
-        true
+    }
+
+    /// The core joins a group only by its id: never one an earlier window used.
+    fn new_group(&mut self) -> u64 {
+        let micros = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+        self.last_group = micros.max(self.last_group + 1);
+        self.last_group
     }
 
     /// A run of typing, or of deleting, at the same carets is one undo step.
@@ -611,14 +697,7 @@ impl DocSync {
             let here = ops.iter().map(|o| o.at).eq(carets()) || (kind == Kind::Delete && ops.iter().map(Op::end).eq(carets()));
             kind != Kind::Other && kind == b.kind && here && now.duration_since(b.at) < UNDO_BURST
         });
-        let group = if joins {
-            self.last_group
-        } else {
-            // the core joins a group only by its id: never one an earlier window used
-            let micros = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
-            micros.max(self.last_group + 1)
-        };
-        self.last_group = group;
+        let group = if joins { self.last_group } else { self.new_group() };
         let mut shift = 0isize;
         let carets = ops
             .iter()
@@ -668,18 +747,41 @@ impl DocSync {
         }
     }
     pub fn save(&mut self) {
-        self.save_op();
+        self.save_op(Some(Tidy::default()));
     }
     /// [`Self::save`], and the number [`SyncEvent::OpOver`] tells its end by. None: held, so there
-    /// is no save.
-    pub fn save_op(&mut self) -> Option<u64> {
+    /// is no save. `tidy`: what it does to the text first; None: that is not known yet, and it waits
+    /// for [`Self::tidy_saves`].
+    pub fn save_op(&mut self, tidy: Option<Tidy>) -> Option<u64> {
         if self.held {
             self.events.push(SyncEvent::Conflict); // as the core answers one
             return None;
         }
         self.refused_edit = false;
         let op = next_op();
-        self.ask(Item::Save { op, overwrite: "" });
+        self.ask(Item::Save { op, overwrite: "", auto: false, tidying: tidy.map_or(Tidying::Unknown, Tidying::Asked) });
+        Some(op)
+    }
+    /// Whether a save waits to be told what it does to the text.
+    pub fn waits_for_tidy(&self) -> bool {
+        self.queue.iter().any(|i| matches!(i, Item::Save { tidying: Tidying::Unknown, .. }))
+    }
+    pub fn tidy_saves(&mut self, tidy: Tidy) {
+        for item in &mut self.queue {
+            if let Item::Save { tidying: tidying @ Tidying::Unknown, .. } = item {
+                *tidying = Tidying::Asked(tidy);
+            }
+        }
+    }
+    /// A save nobody asked for, of the text as it is. Whoever asks has looked whether it may go
+    /// ([`Self::may_autosave`]) and goes ([`Self::idle`]): None if not. The core refuses it over a file that is
+    /// another by now, as it does any, and this one makes no file that is gone.
+    pub fn autosave(&mut self) -> Option<u64> {
+        if !(self.idle() && self.may_autosave()) {
+            return None;
+        }
+        let op = next_op();
+        self.ask(Item::Save { op, overwrite: "", auto: true, tidying: Tidying::Over });
         Some(op)
     }
     /// The file's text replaces the document's; the user chose it. Text that is held stays until the
@@ -797,8 +899,12 @@ impl DocSync {
     fn lose_reply(&mut self) {
         let Some((_, Sent::Front { .. })) = self.sent.take() else { return };
         self.need_open = true;
+        if let Some(Tidying::Sent(_) | Tidying::Moved) = self.tidying() {
+            return self.give_up_save();
+        }
         match self.queue.front() {
             Some(Item::Edit { .. }) => self.unsure = true,
+            Some(Item::Save { auto: true, .. }) => drop(self.queue.pop_front()),
             Some(Item::Save { .. } | Item::Close { .. }) => {} // done again: neither does harm twice
             _ => {
                 // an undo or a reload may have run: never twice
@@ -806,6 +912,44 @@ impl DocSync {
                 self.events.extend(op.map(|op| SyncEvent::OpOver { op, end: OpEnd::Failed("the core did not answer".into()) }));
             }
         }
+    }
+
+    /// The save's own batch may be in the core's text, where nobody meant it: nothing is written, neither by
+    /// this save nor by those behind it nor by itself, until the user goes on in the text as it was read back.
+    fn give_up_save(&mut self) {
+        let why = "The file was not saved: Deckhand could not make sure of the text while tidying it. Look at it, and save it again";
+        self.drop_queued(|i| !matches!(i, Item::Save { .. }), &OpEnd::Failed(why.into()));
+        self.events.push(SyncEvent::Failed(why.into()));
+        (self.need_open, self.gave_up) = (true, true);
+    }
+
+    /// How far the save at the queue's front is with the text.
+    fn tidying(&mut self) -> Option<&mut Tidying> {
+        match self.queue.front_mut() {
+            Some(Item::Save { tidying, .. }) => Some(tidying),
+            _ => None,
+        }
+    }
+
+    /// The batch a save sends first, on the text as the core has it now. None: the text is as it should be,
+    /// or cannot be tidied in one step that can be undone, or the user went on typing, or the core has not said
+    /// that the file holds no secret.
+    fn tidy_front(&mut self) -> Option<DocCommand> {
+        let Some(Tidying::Asked(tidy)) = self.tidying().cloned() else { return None };
+        let ops = match tidied(&self.conf, tidy, &self.eol) {
+            _ if self.has_edits() || self.secret != Some(false) => Vec::new(),
+            Tidied::Ops(ops) => ops,
+            Tidied::TooMuch => {
+                if !std::mem::replace(&mut self.untidied, true) {
+                    self.events.push(SyncEvent::Untidied);
+                }
+                Vec::new()
+            }
+        };
+        let wire: Vec<DocOp> = ops.iter().map(Op::to_wire).collect();
+        *self.tidying()? = if ops.is_empty() { Tidying::Over } else { Tidying::Sent(ops) };
+        // (always a step of its own: one undo gives the text back as it was)
+        (!wire.is_empty()).then(|| DocCommand::DocEdit { doc_id: self.doc_id, base_rev: self.rev, ops: wire, group: self.new_group() })
     }
 
     /// When [`Self::poll`] has something to send only later (a doc_open that failed).
@@ -830,7 +974,9 @@ impl DocSync {
         }
         let first = self.tabs.first()?.0;
         let fresh = self.tabs.iter().find(|t| !t.1).map(|t| t.0);
-        let (sent, cmd) = if self.need_open || fresh.is_some() {
+        let (sent, cmd) = if let Some(Tidying::Moved) = self.tidying() {
+            (Sent::Front { rev: self.rev, all: false }, DocCommand::DocUndo { doc_id: self.doc_id })
+        } else if self.need_open || fresh.is_some() {
             if self.retry_at.is_some_and(|t| now < t) {
                 return None;
             }
@@ -876,6 +1022,12 @@ impl DocSync {
             }
             self.counts.sent += 1;
             return Some(DocCommand::DocEdit { doc_id, base_rev: self.rev, ops: wire, group });
+        }
+        if let Some(Tidying::Unknown) = self.tidying() {
+            return None;
+        }
+        if let Some(edit) = self.tidy_front() {
+            return Some(edit);
         }
         Some(match self.queue.front()? {
             Item::Edit { .. } => unreachable!("taken above"),
@@ -936,11 +1088,38 @@ impl DocSync {
 
     fn on_front(&mut self, sent_rev: u64, all: bool, r: &CommandResult) {
         let ack: Ack = serde_json::from_str(r.data_text()).unwrap_or_default();
-        let front = self.queue.pop_front().expect("the front is out");
+        let mut front = self.queue.pop_front().expect("the front is out");
         if !r.ok && r.error == "no such document" && !matches!(front, Item::Close { .. }) {
             // the core let it go: open it again, then this
-            self.queue.push_front(front);
+            if !matches!(front, Item::Save { auto: true, .. }) {
+                self.queue.push_front(front);
+            }
             self.need_open = true;
+            if let Some(Tidying::Sent(_) | Tidying::Moved) = self.tidying() {
+                self.give_up_save();
+            }
+            return;
+        }
+        if let Item::Save { tidying: tidying @ (Tidying::Sent(_) | Tidying::Moved), .. } = &mut front {
+            let stays = *tidying == Tidying::Moved && !r.ok;
+            match std::mem::replace(tidying, Tidying::Over) {
+                Tidying::Sent(ops) if r.ok && self.rev == sent_rev && ack.rev == self.rev + 1 && !self.has_edits() => {
+                    ops::apply(&mut self.conf, &ops);
+                    (self.rev, self.core_dirty) = (ack.rev, true);
+                    self.rebase_queue(ops, false, false);
+                }
+                // another's edit came before it, or the user went on typing
+                Tidying::Sent(_) if r.ok => {
+                    *tidying = Tidying::Moved;
+                    self.need_open = true;
+                }
+                Tidying::Sent(_) => self.need_open |= r.error == STALE_BASE,
+                _ => {} // it is taken back, and the text comes with the snapshot
+            }
+            self.queue.push_front(front);
+            if stays {
+                self.give_up_save();
+            }
             return;
         }
         match front {
@@ -978,9 +1157,18 @@ impl DocSync {
                 self.disk = (self.rev == ack.saved_rev).then(|| self.conf.clone());
                 self.events.extend([SyncEvent::Saved, SyncEvent::OpOver { op, end: OpEnd::Done(self.rev) }]);
             }
-            Item::Save { op, overwrite: "" } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { op, overwrite: "missing" }),
-            Item::Save { .. } if r.error.contains("is not the document's") => {
-                self.queue.push_front(front); // a patch came meanwhile, or never did
+            Item::Save { op, auto: true, .. } if r.error.starts_with(MISSING) => {
+                self.missing = true;
+                self.events.push(SyncEvent::OpOver { op, end: OpEnd::Failed(r.error.clone()) });
+            }
+            Item::Save { overwrite: ref mut overwrite @ "", .. } if r.error.starts_with(MISSING) => {
+                *overwrite = "missing";
+                self.queue.push_front(front);
+            }
+            Item::Save { auto, .. } if r.error.contains("is not the document's") => {
+                if !auto {
+                    self.queue.push_front(front); // a patch came meanwhile, or never did
+                }
                 self.counts.retries += 1;
                 self.need_open |= self.rev == sent_rev;
             }
@@ -1025,6 +1213,8 @@ impl DocSync {
         if !self.is_open() || p.doc_id != self.doc_id || self.need_open || p.rev <= self.rev {
             return; // a snapshot on its way holds it, or we have it
         }
+        // (an edit of ours is answered, not told: this is our undo or redo, and it did change the text)
+        self.changes += u64::from(p.origin_serial == self.serial);
         let theirs = ops::from_wire(&p.ops).filter(|o| p.rev == self.rev + 1 && !p.resnap && ops::valid(&self.conf, o));
         let Some(theirs) = theirs else {
             self.need_open = true;
@@ -1076,10 +1266,11 @@ impl DocSync {
             true => (self.queued_as_one(), true),
             false => ops::changes_within(&other.conf, &self.text, self.diff_steps),
         };
-        let mine = if other.held { self.changes(&other.conf, &other.text) } else { other.queued_as_one() };
+        let mine = if other.held { self.difference(&other.conf, &other.text) } else { other.queued_as_one() };
         // (both may have the file's own text in what they put there; coarse, what one took out may be back)
         let held = self.held || other.held || ops::overlap(&mine, &ours, exact);
         let (mine, ahead) = ops::cross(&mine, &ours, true);
+        self.gave_up |= other.gave_up;
         if !mine.is_empty() {
             self.text.apply(&mine);
             self.deliver(&mine, None, false);
@@ -1095,7 +1286,8 @@ impl DocSync {
             }
             self.outboxes.insert(view, outbox);
         }
-        self.queue.extend(other.queue.into_iter().filter(|i| !matches!(i, Item::Edit { .. })));
+        // (no save of it has gone further than to wait: it was only just opened)
+        self.queue.extend(other.queue.into_iter().filter(|item| !matches!(item, Item::Edit { .. } | Item::Save { auto: true, .. })));
         if held {
             self.hold();
         }
@@ -1175,7 +1367,7 @@ impl DocSync {
                 self.release_hold(); // as text that was held and is kept
             }
         } else {
-            let theirs = self.changes(&self.text, &new);
+            let theirs = self.difference(&self.text, &new);
             self.conf = new;
             self.rebase_queue(theirs, false, false); // no edits queued: nothing of ours to keep
         }
@@ -1202,6 +1394,9 @@ impl DocSync {
     /// State.docs' row: a save, a conflict or a "keep" that made no batch. One that is ahead of the
     /// text here (a snapshot, a patch or a reply is on its way) waits for it.
     pub fn on_row(&mut self, row: &DocRow) {
+        if row.id == self.doc_id {
+            self.secret = Some(self.secret == Some(true) || row.is_secret());
+        }
         self.row = Some(row.clone());
         self.take_row();
     }
@@ -1269,6 +1464,13 @@ impl DocSync {
         }
         if self.front_out() && self.queue.is_empty() {
             return Err("a command is out, but the queue is empty".into());
+        }
+        let out = usize::from(self.front_out());
+        if self.queue.iter().skip(out).any(|i| matches!(i, Item::Save { auto: true, .. })) {
+            return Err("a save nobody asked for waits".into());
+        }
+        if self.queue.iter().skip(1).any(|i| matches!(i, Item::Save { tidying: Tidying::Sent(_) | Tidying::Moved, .. })) {
+            return Err("a save behind others is with the text already".into());
         }
         if self.unsure && !(self.need_open && matches!(self.queue.front(), Some(Item::Edit { .. }))) {
             return Err("unsure of an edit that is not the front, or with no snapshot asked for".into());

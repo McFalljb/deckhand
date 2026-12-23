@@ -70,7 +70,8 @@ window_hooks_tab_host_commands_need_a_window :: proc(t: ^testing.T) {
 	tk_window_off()
 	r := run_command(Browser_Tabs{}, {kind = .Script})
 	testing.expect(t, !r.ok)
-	testing.expect_value(t, json_path(r.data, "code"), "no_window")
+	// on a Mac one may attach; no other OS has one, so nothing will ever answer there (tab_host_absent)
+	testing.expect_value(t, json_path(r.data, "code"), ODIN_OS == .Darwin ? "no_window" : "browser_not_here")
 	// with one, the window's host answers
 	tk_window_on()
 	r = run_command(Browser_Tabs{}, {kind = .Script})

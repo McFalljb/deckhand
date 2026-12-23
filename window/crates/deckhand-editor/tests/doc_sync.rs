@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::{Core, Rng, slow_transform, str_apply, str_boundary};
 use deckhand_editor::doc_sync::{Counts, DocCommand, DocRow, DocSync, OpEnd, SyncEvent, ViewId};
 use deckhand_editor::ops::{self, Op};
+use deckhand_editor::settings::Tidy;
 use deckhand_wire::doc::DocPatch;
 use deckhand_wire::result::CommandResult;
 use gpui_kit::component::input::Rope;
@@ -218,6 +219,22 @@ struct Sim {
     lost_replies: usize,
     lost_patches: usize,
     held: usize,
+    /// The core says what its document is once it is open.
+    tells: bool,
+    /// Only words are typed: a batch of the window's with none in it is what a save tidies.
+    words: bool,
+    tidied: Tidied,
+}
+
+/// What became of the saves' own batches, by the core's real answers.
+#[derive(Default)]
+struct Tidied {
+    all: usize,
+    moved: usize,
+    back: usize,
+    refused: usize,
+    /// The core has one that it moved over another's edit, and the user was not told: that is never written.
+    wrong: bool,
 }
 
 const AGENT_LOW: u64 = 5; // orders before the window's inserts
@@ -227,7 +244,22 @@ impl Sim {
     fn new(text: &str, views: usize) -> Self {
         let mut sync = DocSync::new("/p/a.txt", 1);
         let views = (0..views).map(|_| (sync.add_view(), String::new())).collect();
-        Self { core: Core::new(text), search: Search::Whole, sync, views, up: VecDeque::new(), down: VecDeque::new(), now: Instant::now(), linked: true, lost_replies: 0, lost_patches: 0, held: 0 }
+        Self {
+            core: Core::new(text),
+            search: Search::Whole,
+            sync,
+            views,
+            up: VecDeque::new(),
+            down: VecDeque::new(),
+            now: Instant::now(),
+            linked: true,
+            lost_replies: 0,
+            lost_patches: 0,
+            held: 0,
+            tells: true,
+            words: false,
+            tidied: Tidied::default(),
+        }
     }
 
     fn poll(&mut self) {
@@ -242,7 +274,18 @@ impl Sim {
 
     fn core_step(&mut self) {
         if let Some((id, cmd)) = self.up.pop_front() {
+            let was = self.core.rev;
             let r = self.core.run(&cmd);
+            match (&cmd, &mut self.tidied) {
+                (DocCommand::DocEdit { ops, base_rev, .. }, t) if self.words && r.ok && ops.iter().all(|o| o.ins.trim().is_empty()) => {
+                    let moved = *base_rev != was;
+                    (t.all, t.moved, t.wrong) = (t.all + 1, t.moved + usize::from(moved), t.wrong || moved);
+                }
+                (DocCommand::DocUndo { .. }, t) if r.ok => (t.back, t.wrong) = (t.back + 1, false),
+                (DocCommand::DocUndo { .. }, t) => t.refused += 1,
+                (DocCommand::DocSave { .. }, t) if r.ok => assert!(!t.wrong, "{:?} is written", self.core.text),
+                _ => {}
+            }
             self.flush_patches(); // the core sends a batch before the command's own reply
             self.down.push_back(Down::Reply(id, r));
         }
@@ -267,7 +310,12 @@ impl Sim {
                 self.sync.on_patch(&p);
                 assert_eq!(again, (self.sync.rev(), self.sync.text().clone()), "a patch taken twice");
             }
-            Some(Down::Reply(id, r)) => assert!(self.sync.on_reply(id, Some(&r), self.now), "a reply nobody asked for"),
+            Some(Down::Reply(id, r)) => {
+                assert!(self.sync.on_reply(id, Some(&r), self.now), "a reply nobody asked for");
+                if self.tells && self.sync.is_open() && self.sync.secret().is_none() {
+                    self.sync.on_row(&self.core.row());
+                }
+            }
             None => {}
         }
     }
@@ -408,7 +456,7 @@ fn any_interleaving_ends_with_the_cores_bytes() {
                 65..82 => s.window_step(),
                 82..86 => s.sync.undo(),
                 86..88 => s.sync.redo(),
-                88..90 => asked.extend(s.sync.save_op()),
+                88..90 => asked.extend(s.sync.save_op(Some(Tidy { trim: rng.chance(50), newline: rng.chance(50) }))),
                 90 => asked.extend([s.sync.reload_op()]),
                 91 => asked.extend(s.sync.keep_op()),
                 92 => s.core.resnap_next = true,
@@ -516,6 +564,318 @@ fn opened(text: &str) -> Sim {
 
 fn type_at(s: &mut Sim, at: usize, text: &str) {
     s.edit(0, vec![Op::new(at, 0, text)]);
+}
+
+/// What the user's save does first here: all there is.
+const TIDY: Tidy = Tidy { trim: true, newline: true };
+
+/// [`TIDY`] done to a text of a file whose lines end with `eol`, written another way.
+fn tidy_text(text: &str, eol: &str) -> String {
+    let lines: Vec<String> =
+        text.split('\n').map(|line| line.strip_suffix('\r').map_or_else(|| line.trim_end_matches([' ', '\t']).to_owned(), |line| format!("{}\r", line.trim_end_matches([' ', '\t'])))).collect();
+    let text = lines.join("\n");
+    if text.is_empty() || text.ends_with('\n') { text } else { text + eol }
+}
+
+/// Whether the save's own batch is on its way to the core.
+fn tidy_is_out(s: &mut Sim) -> bool {
+    s.poll();
+    matches!(s.up.front(), Some((_, DocCommand::DocEdit { ops, .. })) if ops.iter().all(|o| o.ins.is_empty() || o.ins == "\n"))
+}
+
+#[test]
+fn a_save_takes_no_space_that_somebody_put_a_word_behind() {
+    // another client's word comes before the save's own batch, or after it
+    for (serial, late) in [(AGENT_LOW, false), (AGENT_HIGH, false), (AGENT_HIGH, true)] {
+        let mut s = opened("hello  \nother\n");
+        type_at(&mut s, 8, "an");
+        s.sync.save_op(Some(TIDY));
+        while !tidy_is_out(&mut s) {
+            s.core_step();
+            s.window_step();
+        }
+        let agents = |s: &mut Sim, at| s.agent(serial, vec![Op::new(at, 0, "world")]);
+        if late {
+            s.core_step();
+            agents(&mut s, 5); // it has seen the text without them
+        } else {
+            agents(&mut s, 7);
+        }
+        s.settle();
+        let want = if late { "helloworld\nanother\n" } else { "hello  world\nanother\n" };
+        assert_eq!((s.core.disk.as_deref(), s.core.text.as_str(), s.sync.dirty()), (Some(want), want, false));
+    }
+    // what the user types or takes away meanwhile
+    for (op, text) in [(Op::new(5, 0, "x"), "foo  x"), (Op::new(4, 1, ""), "foo ")] {
+        let mut s = opened("foo  ");
+        s.sync.save_op(Some(TIDY));
+        assert!(tidy_is_out(&mut s));
+        s.edit(0, vec![op]);
+        s.settle();
+        assert_eq!((s.core.disk.as_deref(), s.core.text.as_str()), (Some("foo  "), text));
+    }
+    // and what was typed since, when the save's turn comes
+    let mut s = opened("foo  ");
+    type_at(&mut s, 0, "a");
+    s.sync.save_op(Some(TIDY));
+    type_at(&mut s, 6, "x");
+    s.settle();
+    assert_eq!((s.core.disk.as_deref(), s.core.text.as_str()), (Some("afoo  "), "afoo  x"));
+}
+
+/// Words go in anywhere, often behind spaces, while saves tidy, links are lost and answers too: no file is ever
+/// written while the core has a tidying that it moved over another's edit, and no word is lost.
+#[test]
+fn a_save_never_writes_what_was_tidied_on_another_text() {
+    let (mut total, mut lost, mut told) = (Tidied::default(), 0, 0);
+    for (seed, search) in (0..3000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+        let mut rng = Rng(seed ^ 0x71D7);
+        let mut s = Sim { search, ..Sim::new("one  \ntwo \n  \nthree", 1) };
+        s.words = true;
+        // what is older cannot be taken back (and over a lost link the core could not say what it has of the window's)
+        let short = seed % 5 == 0;
+        if short {
+            s.core.history_max = 2;
+        }
+        let mut words = Vec::new();
+        for i in 0..60 {
+            let word = char::from_u32(0xE000 + i).unwrap().to_string();
+            match rng.below(100) {
+                0..15 if s.sync.is_open() => {
+                    let ops = random_ops(&mut rng, &s.views[0].1, true, Some(&word));
+                    s.edit(0, ops);
+                    words.push(word);
+                }
+                15..30 => {
+                    let ops = random_ops(&mut rng, &s.core.text.clone(), true, Some(&word));
+                    s.agent(if rng.chance(50) { AGENT_LOW } else { AGENT_HIGH }, ops);
+                    words.push(word);
+                }
+                30..35 => s.agent(AGENT_LOW, vec![Op::new(0, 0, " \n")]),
+                35..45 => drop(s.sync.save_op(Some(TIDY))),
+                45..50 => s.take(0),
+                50..72 => s.core_step(),
+                72..94 => s.window_step(),
+                94..96 if s.linked && !short => s.drop_link(),
+                _ if !s.linked => s.link(true),
+                _ => {}
+            }
+            s.poll();
+            s.check();
+            // the user hears that it was not saved, sees the text, and may save that
+            if s.tidied.wrong && ends(&s.sync.take_events()).iter().any(|(_, end)| matches!(end, OpEnd::Failed(_))) {
+                (s.tidied.wrong, told) = (false, told + 1);
+            }
+        }
+        lost += s.lost_replies;
+        s.settle();
+        for word in &words {
+            assert_eq!(s.core.text.matches(word.as_str()).count(), 1, "seed {seed}: {:?}", s.core.text);
+        }
+        let t = s.tidied;
+        total = Tidied { all: total.all + t.all, moved: total.moved + t.moved, back: total.back + t.back, refused: total.refused + t.refused, wrong: false };
+    }
+    let Tidied { all, moved, back, refused, .. } = total;
+    assert!(all > 1000 && moved > 100 && back > 100 && refused > 5 && told > 20 && lost > 100, "{all} {moved} {back} {refused} {told} {lost}");
+}
+
+/// The core may have the save's own batch where another's word is behind the spaces by now, and it is not known
+/// or not to be mended: nothing is written, that is said once, and the user saves what they see, or not.
+#[test]
+fn a_save_that_is_not_sure_of_the_text_writes_nothing() {
+    for (lost, history) in [("the batch's answer", 4096), ("the undo's answer", 4096), ("no answer: it is refused", 1)] {
+        let mut s = opened("hello  \nother\n");
+        s.core.history_max = history;
+        let asked: Vec<u64> = (0..2).filter_map(|_| s.sync.save_op(Some(TIDY))).collect();
+        assert!(tidy_is_out(&mut s));
+        s.agent(AGENT_HIGH, vec![Op::new(7, 0, "world")]);
+        s.window_step();
+        s.core_step();
+        if lost != "the batch's answer" {
+            s.window_step();
+            s.poll();
+            assert!(matches!(s.up.front(), Some((_, DocCommand::DocUndo { .. }))), "{lost}");
+            (0..2).for_each(|_| s.agent(AGENT_HIGH, vec![Op::new(0, 0, "A")]));
+            s.core_step();
+        }
+        if history > 1 {
+            s.drop_link();
+            type_at(&mut s, 0, "b"); // (not of the text as it is: nobody here has seen that)
+        }
+        s.settle();
+        assert_eq!((s.core.disk.as_deref(), s.sync.dirty(), s.sync.may_autosave()), (Some("hello  \nother\n"), true, false), "{lost}");
+        let events = s.sync.take_events();
+        assert_eq!(events.iter().filter(|e| matches!(e, SyncEvent::Failed(_))).count(), 1, "{lost}: {events:?}");
+        assert!(ends(&events).iter().map(|(op, end)| (*op, matches!(end, OpEnd::Failed(_)))).eq(asked.iter().map(|op| (*op, true))), "{lost}: {events:?}");
+        // a replace across files is not the user's look at it
+        let view = s.sync.add_view();
+        assert!(s.sync.replace_edit(view, vec![Op::new(0, 0, "r")], s.now));
+        s.sync.remove_view(view);
+        s.settle();
+        assert_eq!((s.core.disk.as_deref(), s.sync.may_autosave()), (Some("hello  \nother\n"), false), "{lost}");
+        // what is typed now is typed in the text as it is, and the next save is as any
+        type_at(&mut s, 0, "c");
+        assert!(s.sync.may_autosave(), "{lost}");
+        s.sync.save_op(Some(TIDY));
+        s.settle();
+        assert_eq!((s.core.disk.as_ref(), s.sync.dirty()), (Some(&s.core.text), false), "{lost}");
+    }
+}
+
+/// What the user's save changes is always a step of its own: one undo after it gives the text back as it was.
+///
+/// Going on to the end gives the text the file had, but only when the save took nothing that was typed or
+/// pasted since. That is a fault of the core's: `doc_undo_apply` (src/core/doc_service.odin) moves the undo of
+/// the older step over the deletion and then over the undo of that, and takes the text it brought back for
+/// somebody's new one. (Type "abc", delete "c", undo twice: "c" stays, with no save at all.) Once it is mended
+/// the second check holds for every text.
+#[test]
+fn one_undo_after_a_save_is_the_text_before_it() {
+    const PIECES: [&str; 9] = ["a", " ", "  ", "\t", "\n", " \n", "é", "日本", "b\n"];
+    let (mut tidied, mut to_the_end) = (0, 0);
+    for seed in 0..4000u64 {
+        let mut rng = Rng(seed ^ 0xDEED);
+        let crlf = rng.chance(25);
+        let mut random = |most: usize| {
+            let text: String = (0..rng.below(most + 1)).map(|_| PIECES[rng.below(PIECES.len())]).collect();
+            if crlf { text.replace('\n', "\r\n") } else { text }
+        };
+        let first = random(8);
+        let mut s = opened(&first);
+        // in its place in the text: a paste, and typing one by one, sent as it goes
+        let pieces: Vec<String> = [random(5)].into_iter().chain(random(3).split_inclusive(|_| true).map(Into::into)).filter(|piece| !piece.is_empty()).collect();
+        let mut rng = Rng(seed);
+        let places: Vec<usize> = (0..=first.len()).filter(|at| str_boundary(&first, *at)).collect();
+        let mut at = places[rng.below(places.len())];
+        let mut own = vec![false; first.len()]; // the bytes that are the user's
+        for piece in pieces {
+            if !str_boundary(&s.core.text, at) || piece == "\r" {
+                break;
+            }
+            type_at(&mut s, at, &piece);
+            own.splice(at..at, vec![true; piece.len()]);
+            at += piece.len();
+            if rng.chance(50) {
+                s.settle();
+            }
+            if rng.chance(30) {
+                s.now += Duration::from_secs(2); // the next is another step
+            }
+        }
+        s.sync.save_op(Some(TIDY));
+        let before = s.sync.text().to_string();
+        assert_eq!(before.len(), own.len());
+        s.settle();
+        assert_eq!(s.core.disk.as_deref(), Some(tidy_text(&before, s.sync.eol()).as_str()), "{before:?}");
+        assert_eq!((s.sync.dirty(), &s.core.text), (false, s.core.disk.as_ref().unwrap()));
+        if s.core.text == before {
+            continue;
+        }
+        tidied += 1;
+        s.sync.undo();
+        s.settle();
+        assert_eq!(s.core.text, before, "seed {seed}");
+        s.sync.redo();
+        s.settle();
+        assert_eq!(Some(&s.core.text), s.core.disk.as_ref(), "seed {seed}: and again");
+        // of what the user put there only spaces at a line's end can have gone
+        let spaces = |i: usize| before[i..].trim_start_matches([' ', '\t']);
+        let took_own = own.iter().enumerate().any(|(i, own)| *own && matches!(before.as_bytes()[i], b' ' | b'\t') && (spaces(i).is_empty() || spaces(i).starts_with(['\r', '\n'])));
+        if !took_own {
+            to_the_end += 1;
+            while !matches!(s.core.undo_steps(), 0) {
+                s.sync.undo();
+                s.settle();
+            }
+            assert_eq!(s.core.text, first, "seed {seed}");
+        }
+    }
+    assert!(tidied > 1000 && to_the_end > 200, "{tidied} {to_the_end}");
+}
+
+#[test]
+fn a_text_that_cannot_be_tidied_in_one_step_is_saved_as_it_is_and_that_is_said_once() {
+    let text = "a \n".repeat(ops_max() + 1);
+    let mut s = opened(&text);
+    for _ in 0..2 {
+        type_at(&mut s, 0, "x");
+        s.sync.save_op(Some(TIDY));
+        s.settle();
+    }
+    assert_eq!(s.core.disk, Some(format!("xx{text}")));
+    assert_eq!(s.sync.take_events().iter().filter(|e| matches!(e, SyncEvent::Untidied)).count(), 1);
+}
+
+fn ops_max() -> usize {
+    deckhand_editor::doc_sync::BATCH_OPS_MAX
+}
+
+/// Whoever asks for the save: only the core's word that the file holds no secret lets it be tidied.
+#[test]
+fn nothing_is_tidied_before_the_core_said_whether_the_file_is_sensitive() {
+    for (word, tidied) in [(None, false), (Some("sensitive"), false), (Some("eligible"), true)] {
+        let mut s = Sim::new("a \n", 1);
+        s.sync.save_op(Some(TIDY)); // (before the core has said anything)
+        s.core.recovery = word.unwrap_or_default();
+        s.tells = word.is_some();
+        s.settle();
+        assert_eq!(s.core.text, if tidied { "a\n" } else { "a \n" }, "{word:?}");
+        assert_eq!((s.core.disk.as_ref(), s.sync.dirty()), (Some(&s.core.text), false), "{word:?}");
+    }
+}
+
+#[test]
+fn a_save_waits_until_it_is_told_what_to_tidy() {
+    let mut s = opened("a \n");
+    type_at(&mut s, 0, "x");
+    let op = s.sync.save_op(None).unwrap();
+    for _ in 0..5 {
+        s.poll();
+        s.core_step();
+        s.window_step();
+    }
+    assert_eq!((s.core.text.as_str(), s.core.disk.as_deref(), s.sync.waits_for_tidy()), ("xa \n", Some("a \n"), true));
+    s.sync.tidy_saves(TIDY);
+    s.settle();
+    assert_eq!(s.core.disk.as_deref(), Some("xa\n"));
+    assert_eq!(ends(&s.sync.take_events()), [(op, OpEnd::Done(s.core.rev))]);
+}
+
+#[test]
+fn only_an_undo_that_did_something_is_the_users_change() {
+    let mut s = opened("a\n");
+    s.agent(AGENT_HIGH, vec![Op::new(0, 0, "theirs ")]);
+    s.settle();
+    let was = s.sync.changes();
+    s.sync.undo(); // there is nothing of the user's to undo
+    s.sync.redo();
+    s.settle();
+    assert_eq!((s.sync.changes(), s.sync.dirty()), (was, true));
+    type_at(&mut s, 7, "x");
+    s.sync.undo();
+    s.settle();
+    assert_eq!((s.sync.changes(), s.core.text.as_str()), (was + 2, "theirs a\n"));
+}
+
+/// A save nobody asked for is of the text it was asked for, or is not done; whoever asks decides again.
+#[test]
+fn an_autosave_goes_at_once_or_not_at_all() {
+    let auto = |act: &dyn Fn(&mut Sim)| {
+        let mut s = opened("a\n");
+        type_at(&mut s, 0, "x");
+        s.poll();
+        assert_eq!(s.sync.autosave(), None, "the edit is not answered");
+        s.settle();
+        assert!(s.sync.autosave().is_some());
+        s.poll();
+        assert_eq!((s.up.len(), s.sync.autosave()), (1, None), "one at a time");
+        act(&mut s);
+        s.settle();
+        s.core.disk.clone().unwrap()
+    };
+    assert_eq!(auto(&|_| {}), "xa\n");
+    assert_eq!(auto(&|s| s.agent(AGENT_HIGH, vec![Op::new(0, 0, "y")])), "a\n", "another revision");
+    assert_eq!(auto(&|s| s.drop_link()), "a\n");
 }
 
 #[test]

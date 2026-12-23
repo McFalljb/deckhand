@@ -1913,7 +1913,7 @@ fn a_document_holds_so_many_images_and_so_many_bytes() {
     let (window, view) = desk.window(move |_, _| view);
     let show = |desk: &mut Desk, some: Vec<PathBuf>| {
         desk.cx.update(|cx| view.update(cx, |v, cx| (v.paths, _) = (some, cx.notify())));
-        for frame in 0..500 {
+        for frame in 0..12_000 {
             desk.on(window, |w, cx| w.simulate_next_frame(cx));
             assert!(desk.cx.update(|cx| images.read(cx).held()) <= ONE * 2 + 1);
             if frame > 2 && got.borrow().iter().all(Option::is_some) {

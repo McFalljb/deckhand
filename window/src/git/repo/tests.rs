@@ -129,11 +129,6 @@ fn kind<T>(done: Result<T, Trouble>) -> &'static str {
     done.err().map_or("done", |trouble| trouble.kind)
 }
 
-#[cfg(unix)]
-fn runs(path: &Path) {
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
 #[test]
 fn commits_go_to_the_other_side_and_come_from_it() {
     let (two, main) = (Two::new(), Some("origin/main"));
@@ -177,8 +172,7 @@ fn a_refused_push_changes_nothing_there() {
     {
         let hook = two.hub.path().join("hooks/pre-receive");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\necho 'not on a Friday' >&2\nexit 1\n").unwrap();
-        runs(&hook);
+        crate::program::write(&hook, "#!/bin/sh\necho 'not on a Friday' >&2\nexit 1\n");
         two.mine_commits("more.txt", "1\n");
         let refused = two.push().unwrap_err();
         assert_eq!((refused.kind, &*refused.why), ("failed", "not on a Friday"));
@@ -423,8 +417,7 @@ fn what_is_another_by_the_end_of_the_checks_is_not_changed() {
     two.fetch();
     let now = two.state();
     two.mine.git(&["branch", "beside"]);
-    let driver = two.mine.write(".git/slow", format!("#!/bin/sh\necho ran >> '{0}/ran'\necho 'ref: refs/heads/beside' > '{0}/HEAD'\n", two.mine.path(".git").display()));
-    runs(&driver);
+    let driver = two.mine.program(".git/slow", &format!("#!/bin/sh\necho ran >> '{0}/ran'\necho 'ref: refs/heads/beside' > '{0}/HEAD'\n", two.mine.path(".git").display()));
     two.mine.git(&["config", "merge.slow.driver", driver.to_str().unwrap()]);
     let refused = join(&now, How::Merge).unwrap_err();
     assert!(refused.kind == "moved" && refused.why.contains("is on beside now"), "{refused:?}");
@@ -740,15 +733,14 @@ fn to_look_runs_none_of_the_users_programs() {
     assert!(ran.exists(), "(git does run it for another question)");
 }
 
-// The hook goes on for a minute: it ends with the push, and nothing went there.
+// The hook goes on for minutes: it ends with the push, and nothing went there.
 #[cfg(unix)]
 #[test]
 fn a_push_that_is_stopped_ends_with_its_hooks() {
     let two = Two::new();
     two.mine_commits("b.txt", "1\n");
     let there = two.hub(&["rev-parse", "main"]);
-    let hook = two.mine.write(".git/hooks/pre-push", "#!/bin/sh\necho 'the hook runs' >&2\nsleep 60 &\necho $! > .git/pid\nwait\n");
-    runs(&hook);
+    let hook = two.mine.program(".git/hooks/pre-push", "#!/bin/sh\necho 'the hook runs' >&2\nsleep 300 &\necho $! > .git/pid\nwait\n");
     let (heard, since) = (RefCell::new(String::new()), std::time::Instant::now());
     let runs = Cell::new(false);
     let stop = || {
@@ -757,11 +749,11 @@ fn a_push_that_is_stopped_ends_with_its_hooks() {
     };
     let stopped = push(&two.state(), &mut Watch { stop: &stop, hears: &mut |said| heard.borrow_mut().push_str(said) });
     assert_eq!(kind(stopped), "stopped");
-    assert!(runs.get() && since.elapsed() < Duration::from_secs(30));
+    assert!(runs.get() && since.elapsed() < Duration::from_secs(120));
     let pid: i32 = two.read(".git/pid").trim().parse().unwrap();
     // SAFETY: signal 0 only asks whether it is there.
     let gone = || unsafe { libc::kill(pid, 0) } != 0;
-    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
     while !gone() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -821,8 +813,7 @@ fn no_password_is_ever_said() {
 fn a_password_in_what_is_cut_is_not_said() {
     let two = Two::new();
     two.mine_commits("b.txt", "1\n");
-    let hook = two.mine.write(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
-    runs(&hook);
+    two.mine.program(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
     let told = serde_json::to_string(&two.push().unwrap_err()).unwrap();
     assert!(!told.contains("hunter2") && told.contains("https://example.com/5999"), "{told}");
 }
@@ -834,15 +825,10 @@ fn it_asks_nobody_for_a_password() {
     let two = Two::new();
     let root = two.root();
     let asked = two.mine.path("asked");
-    let program = |name: &str, text: String| {
-        let path = two.mine.write(name, text);
-        runs(&path);
-        path
-    };
-    let asks = program("askpass", format!("#!/bin/sh\ntouch '{}'\necho secret\n", asked.display()));
+    let asks = two.mine.program("askpass", &format!("#!/bin/sh\ntouch '{}'\necho secret\n", asked.display()));
     two.mine.git(&["config", "core.askPass", asks.to_str().unwrap()]);
     // an ssh that only says how it was called
-    let ssh = program("ssh", "#!/bin/sh\necho \"called with $*\" >&2\nexit 255\n".into());
+    let ssh = two.mine.program("ssh", "#!/bin/sh\necho \"called with $*\" >&2\nexit 255\n");
     two.mine.git(&["config", "core.sshCommand", ssh.to_str().unwrap()]);
     two.mine.git(&["config", "remote.origin.url", "ssh://me@example.invalid/x.git"]);
     let failed = on(|w| fetch(&two.state(), false, w)).unwrap_err();

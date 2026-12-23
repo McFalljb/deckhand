@@ -272,7 +272,7 @@ agy_accounts_commands :: proc(t: ^testing.T) {
 	state.settings.home_dir = strings.clone(fmt.tprintf("%s/inner", main_dir))
 	refused(t, Add_Antigravity_Account{dir = main_dir}, "main folder")
 	state.settings.home_dir = ""
-	refused(t, Add_Antigravity_Account{dir = fmt.tprintf("%s/Library", env.home)}, "data folder")
+	refused(t, Add_Antigravity_Account{dir = fmt.tprintf("%s/%s", env.home, ODIN_OS == .Darwin ? "Library" : ".local")}, "data folder")
 	cl := fmt.tprintf("%s/.claude", env.home)
 	os.make_directory_all(cl)
 	refused(t, Add_Antigravity_Account{dir = cl}, "Claude Code config folder")

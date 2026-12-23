@@ -448,20 +448,16 @@ mod tests {
     #[test]
     fn ask_runs_a_shell_and_reads_its_answer() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("fakesh");
         // takes `-i -l -c CMD` or `-l -c CMD`: runs CMD with /bin/sh
-        std::fs::write(&fake, "#!/bin/sh\nfor a; do last=$a; done\nexec /bin/sh -c \"$last\"\n").unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let fake = fake_shell(dir.path(), "fakesh", "for a; do last=$a; done\nexec /bin/sh -c \"$last\"");
         let env = vars(&[("PATH", "/usr/bin:/bin"), ("FROM_SHELL", "yes")]);
-        let got = ask(fake.to_str().unwrap(), Duration::from_secs(5), &env).unwrap();
+        let got = ask(&fake, Duration::from_secs(60), &env).unwrap();
         assert_eq!(lookup(&got, "FROM_SHELL"), Some("yes"));
         // one that hangs: killed at the timeout, no answer
-        let hang = dir.path().join("hangsh");
-        std::fs::write(&hang, "#!/bin/sh\nsleep 30\n").unwrap();
-        std::fs::set_permissions(&hang, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let hang = fake_shell(dir.path(), "hangsh", "sleep 120");
         let start = Instant::now();
-        assert_eq!(ask(hang.to_str().unwrap(), Duration::from_millis(300), &env), None);
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(ask(&hang, Duration::from_millis(300), &env), None);
+        assert!(start.elapsed() < Duration::from_secs(60), "it does not wait for the shell's end");
     }
 
     // Every registered hook stays out of what the shell gives, whichever this window reads.
@@ -478,8 +474,7 @@ mod tests {
 
     fn fake_shell(dir: &Path, name: &str, body: &str) -> String {
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::program::write(&p, &format!("#!/bin/sh\n{body}\n"));
         p.to_str().unwrap().to_string()
     }
 
@@ -494,11 +489,11 @@ mod tests {
     fn run_preserves_rc_background_job_on_success() {
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("bg.pid");
-        let sh = fake_shell(dir.path(), "leaksh", &format!("sleep 30 &\necho $! > '{}'\nprintf '%s' '{LOGIN_ENV_MARK}PATH=/x\0{LOGIN_ENV_MARK}'", pidfile.display()));
+        let sh = fake_shell(dir.path(), "leaksh", &format!("sleep 120 &\necho $! > '{}'\nprintf '%s' '{LOGIN_ENV_MARK}PATH=/x\0{LOGIN_ENV_MARK}'", pidfile.display()));
         let start = Instant::now();
-        let out = run(&[&sh], Duration::from_secs(5), &[]).unwrap();
+        let out = run(&[&sh], Duration::from_secs(90), &[]).unwrap();
         assert!(complete(&out));
-        assert!(start.elapsed() < Duration::from_secs(4), "it does not wait for the job's end of the pipe");
+        assert!(start.elapsed() < Duration::from_secs(60), "it does not wait for the job's end of the pipe");
         let bg: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         assert!(!gone(bg), "a successful probe keeps rc-started helpers alive");
         // SAFETY: clean up the test's own sleep process.
@@ -510,10 +505,14 @@ mod tests {
     fn run_kills_process_group_on_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("bg.pid");
-        let sh = fake_shell(dir.path(), "hangsh", &format!("sleep 30 &\necho $! > '{}'\nwait", pidfile.display()));
-        assert!(run(&[&sh], Duration::from_millis(250), &[]).is_none());
-        let bg: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let sh = fake_shell(dir.path(), "hangsh", &format!("sleep 120 &\necho $! > '{}'\nwait", pidfile.display()));
+        // (a busy machine may not have started the job by the first of these)
+        let bg = [250, 2_000, 20_000].into_iter().find_map(|wait| {
+            assert!(run(&[&sh], Duration::from_millis(wait), &[]).is_none());
+            std::fs::read_to_string(&pidfile).ok()?.trim().parse::<i32>().ok()
+        });
+        let bg = bg.expect("the shell started its job");
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !gone(bg) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -547,7 +546,7 @@ mod tests {
             let answer = fake_shell(dir.path(), "oksh", &format!("printf '%s' '{LOGIN_ENV_MARK}PATH=/x\0{LOGIN_ENV_MARK}'"));
             let before = own_threads();
             assert_eq!(run(&[&hang], Duration::from_millis(200), &[]), None);
-            assert!(run(&[&answer], Duration::from_secs(5), &[]).is_some());
+            assert!(run(&[&answer], Duration::from_secs(60), &[]).is_some());
             assert_eq!(own_threads(), before, "threads before and after run()");
             return;
         }

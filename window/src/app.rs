@@ -268,6 +268,8 @@ enum After {
     Type { text: String, title: String },
     /// what Inspect UI waits for, by its ticket
     Inspect(u64),
+    /// the core's whole state, for whether this is the first run
+    FirstRun,
 }
 
 /// What an action does in this window now.
@@ -344,6 +346,8 @@ pub struct DeckhandApp {
     /// the commands the core still works on: their message ids by its own numbers
     running: HashMap<u64, String>,
     launch: Launch,
+    /// the core is still to be asked whether anything was set up yet: "Set up Deckhand…" opens by itself if not
+    first_run: bool,
     /// `transport` as the surfaces have it, and window.facts
     pub link: Rc<CoreLink>,
     window: AnyWindowHandle,
@@ -513,6 +517,7 @@ impl DeckhandApp {
                 closing_cmds: HashMap::new(),
                 running: HashMap::new(),
                 launch,
+                first_run: false,
                 link,
                 window: window.window_handle(),
                 shell: shell.clone(),
@@ -1272,7 +1277,7 @@ impl DeckhandApp {
     /// The core did not take the answer: what it still waits for is asked again.
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
-            After::Nothing | After::Type { .. } => return,
+            After::Nothing | After::Type { .. } | After::FirstRun => return,
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
                 if self.replied == *id {
@@ -1359,6 +1364,9 @@ impl DeckhandApp {
         self.tell_appearance();
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_up(same_core, cx));
+        }
+        if self.first_run {
+            self.command(&json!({ "type": "get_state" }), After::FirstRun, cx);
         }
         if let Launch::Add { dir, claude } = self.launch.clone()
             && let Some(id) = self.send_command(&json!({"type": "add_project", "cwd": dir}))
@@ -1662,6 +1670,14 @@ impl DeckhandApp {
         }
         self.launch_added(id, result, cx);
         let Some(after) = self.asked.remove(id) else { return };
+        if after == After::FirstRun && result.ok {
+            self.first_run = false;
+            let state: Value = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()).unwrap_or_default();
+            // (`setup_due`, src/core/folders.odin)
+            if state["settings"]["home_dir"] == "" && state["settings"]["setup_seen"] == false {
+                self.command(&json!({ "type": "setup_sheet", "open": true }), After::Nothing, cx);
+            }
+        }
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
@@ -1891,7 +1907,9 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
             app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
-            app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);
+            let env = Env::process(TEST_HOOKS);
+            app.start_machine(env.autotest(), cx);
+            app.first_run = !env.autotest() || env.hook(Hook::FirstRun) == "1";
         });
         cx.spawn(async move |cx| {
             let (window, app) = match opening.await {
@@ -3757,6 +3775,28 @@ mod link_tests {
 
     fn commands(sent: &[Value]) -> Vec<Value> {
         sent.iter().filter(|m| m["type"] == "command").map(|m| m["command"].clone()).collect()
+    }
+
+    /// The user's own settings say whether the setup opens by itself: with no main folder, and until it was
+    /// closed once. The core is asked at the first link that answers, and not again.
+    #[test]
+    fn the_first_run_opens_the_setup_until_it_was_seen() {
+        for (home, seen, opens) in [("", false, true), ("", true, false), ("/notes", false, false)] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            cx.update(|cx| view.update(cx, |v, _| v.first_run = true));
+            let link = AppLink::connect(&mut cx, &view);
+            assert_eq!(commands(&link.sent()), [json!({"type": "get_state"})]);
+            // the link went before the answer: asked again on the next one
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            let link = AppLink::connect(&mut cx, &view);
+            let id = link.sent().iter().find(|m| m["type"] == "command").expect("asked again")["id"].clone();
+            let state = json!({"settings": {"home_dir": home, "setup_seen": seen}});
+            hear(&mut cx, &view, &[&json!({"type": "result", "id": id, "result": {"ok": true, "data": state}}).to_string()]);
+            let sheet = json!({"type": "setup_sheet", "open": true});
+            assert_eq!(commands(&link.sent()), if opens { vec![sheet] } else { vec![] }, "{home:?} {seen}");
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            assert!(commands(&AppLink::connect(&mut cx, &view).sent()).is_empty(), "once");
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ only needed to [rebuild that library](#rebuilding-libghostty-vt).
 ```sh
 git clone --recursive https://github.com/McFalljb/deckhand.git
 cd deckhand
-./build.sh            # release build: build/Deckhand.app and build/deckhand (first build downloads CEF, ~135 MB)
+./build.sh            # release build: build/Deckhand.app and build/deckhand (first build downloads CEF, ~106 MB)
 ./build.sh run        # build and run
 ./build.sh test       # every unit layer (TESTING.md)
 build/deckhand [DIR]  # optional DIR: open a new pi chat there on start

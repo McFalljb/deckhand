@@ -1,0 +1,28 @@
+# The embedded Chromium stays fresh: agents open any site in browser tabs. Every week, and by hand,
+# scripts/check-cef-pin.py compares vendor/cef/VERSION with CEF's public build index. A red run means:
+# update it (docs/BROWSER.md §1.6). It changes nothing and opens no issue.
+name: CEF pin
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cef-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: The check's own tests
+        run: python3 -I tests/check-cef-pin-test.py
+      - name: The pinned Chromium is fresh
+        run: python3 -I scripts/check-cef-pin.py | tee -a "$GITHUB_STEP_SUMMARY"

@@ -74,7 +74,7 @@ fi
 echo "fetch-cef: unpacking into $DEST" >&2
 rm -rf "$DEST"
 mkdir -p "$DEST.tmp.$$"
-tar -xjf "$ARCHIVE" -C "$DEST.tmp.$$" --strip-components 1
+tar -xf "$ARCHIVE" -C "$DEST.tmp.$$" --strip-components 1
 touch "$DEST.tmp.$$/.ok"
 mv "$DEST.tmp.$$" "$DEST"
 echo "$DEST"

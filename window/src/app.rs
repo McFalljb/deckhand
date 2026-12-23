@@ -1380,6 +1380,16 @@ impl DeckhandApp {
         may
     }
 
+    /// The Dock, a script or another app asks Deckhand to quit: as ⌘Q does, with the question where the
+    /// user sees it.
+    #[cfg(any(target_os = "macos", test))]
+    fn quit_from_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close(window, cx) {
+            cx.activate(true);
+            window.activate_window();
+        }
+    }
+
     /// What the user has open and unsaved, by path.
     fn unsaved(&self) -> Vec<String> {
         self.link.facts().unsaved.iter().map(|path| if path.is_empty() { "A file with no name yet".into() } else { path.clone() }).collect()
@@ -2033,6 +2043,8 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
                     return;
                 }
             };
+            #[cfg(target_os = "macos")]
+            ask_before_quit(window, app.clone(), cx);
             #[cfg(unix)]
             {
                 #[cfg(all(feature = "test-hooks", unix))]
@@ -2070,6 +2082,22 @@ fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
         },
         _ => None,
     }
+}
+
+/// A quit from outside goes through the window ([`os::on_quit_event`]).
+#[cfg(target_os = "macos")]
+fn ask_before_quit(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
+    let (ask, asked) = async_channel::unbounded();
+    os::on_quit_event(move || drop(ask.try_send(())));
+    cx.spawn(async move |cx| {
+        while asked.recv().await.is_ok() {
+            let heard = window.update(cx, |_, window, cx| app.update(cx, |app, cx| app.quit_from_outside(window, cx)));
+            if !heard.is_ok_and(|heard| heard.is_ok()) {
+                cx.update(|cx| cx.quit()); // there is no window to ask in
+            }
+        }
+    })
+    .detach();
 }
 
 /// Closing the last window ends the core link at once, then the app: on macOS GPUI would keep the
@@ -5057,12 +5085,16 @@ mod link_tests {
         cx.read_entity(&view, |v, _| assert!(!v.quit_requested && matches!(v.connection, ConnectionState::Disconnected(_))));
         assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
         answer(&mut cx, handle, &view, Choice::Cancel);
-        run(&mut cx, "quit");
-        assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
-        answer(&mut cx, handle, &view, Choice::Cancel);
+        // ⌘Q, and the Dock's Quit
+        let dock = |cx: &mut HeadlessAppContext| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap();
+        for quit in [&|cx: &mut HeadlessAppContext| run(cx, "quit"), &dock as &dyn Fn(&mut HeadlessAppContext)] {
+            quit(&mut cx);
+            draw(&mut cx, handle);
+            assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
+            answer(&mut cx, handle, &view, Choice::Cancel);
+        }
         form(&mut cx, Value::Null);
-        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("quit").unwrap(), None, cx)));
-        cx.run_until_parked();
+        dock(&mut cx);
         assert!(cx.update_window(handle, |_, _, _| ()).is_err(), "with nothing to lose it closes");
     }
 

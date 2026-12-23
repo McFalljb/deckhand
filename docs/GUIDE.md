@@ -545,7 +545,8 @@ buttons: **Close Window** (or press ⌘Q again) closes it, and the bar doesn't c
 below; **Cancel** keeps the window. If Deckhand's background core has stopped, the window just
 closes. Open Deckhand again and everything is as you left it, a turn that went on meanwhile
 included. With unsaved files, or a job you are writing that is not saved, Deckhand asks before it
-closes.
+closes, also when you quit it from the Dock or by a script. Logging out, restarting and shutting down
+your Mac do not wait for that.
 
 **Quit Deckhand and Stop All Sessions…** (the Deckhand menu) stops everything: the window,
 Deckhand Core, the holder, every tab's program and every [service](#services). It asks first while

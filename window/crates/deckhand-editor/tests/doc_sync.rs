@@ -1196,8 +1196,10 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
     let (from, to) = (Rope::from_str(&ours), Rope::from_str(&theirs));
     let (ops, exact) = ops::changes_within(&from, &to, ops::DIFF_STEPS);
     assert!(!exact && str_apply(&ours, &ops) == theirs);
-    for typed in [false, true] {
+    // (one that gives up after so many steps does after fewer: the longest once is enough)
+    for (typed, steps) in [(false, ops::DIFF_STEPS / 10), (true, ops::DIFF_STEPS)] {
         let mut s = opened(&ours);
+        s.search = Search::After(steps);
         s.sync.take_events();
         s.drop_link();
         let mine = format!("{}{}", &ours[..100_000], &ours[100_001..]);
@@ -1207,6 +1209,7 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
         s.agent(AGENT_HIGH, vec![Op::new(0, ours.len(), theirs.clone())]);
         s.link(true);
         s.steps();
+        assert!(s.sync.gave_up_searches.get() > 0);
         // with nothing unsent there is nothing to ask
         assert_eq!((s.sync.conflict(), s.sync.take_events().contains(&SyncEvent::Conflict)), (typed, typed));
         assert!(s.sync.text() == if typed { mine.as_str() } else { theirs.as_str() });
@@ -1366,6 +1369,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     assert!(!ops::changes_within(&Rope::from_str(&held), &Rope::from_str(&disk), ops::DIFF_STEPS).1);
     // Put held unsaved edits into the restarted-core conflict state
     let mut s = opened("base");
+    s.search = Search::After(ops::DIFF_STEPS / 10); // (it gives up then too)
     s.edit(0, vec![Op::new(0, 4, held.clone())]);
     s.settle();
     s.drop_link();
@@ -1382,6 +1386,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     assert!(s.sync.text() == without_x.as_str());
     s.steps();
     s.check();
+    assert!(s.sync.gave_up_searches.get() > 0);
     // Must stay held (Conflict) rather than silently absorbing the deletion and restoring X
     assert!(s.sync.conflict(), "should stay held when the search gives up");
     assert!(s.sync.take_events().contains(&SyncEvent::Conflict));

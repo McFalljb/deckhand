@@ -20,8 +20,8 @@ use deckhand_surfaces::{FrameService, testing};
 use deckhand_wire::CoreMsg;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, Bounds, Context, Entity, HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
+    AnyWindowHandle, Bounds, Context, Entity, Focusable as _, HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use gpui_platform_apple::deckhand_metal::{metal_handles, take_bgra_surface_iosurface_id};
 use image::RgbaImage;
@@ -752,12 +752,38 @@ fn inspecting_draws_the_apps_boxes() {
     desk.message(json!({"v":1,"type":"result","id":id,"result":{"ok":false,"error":"too many comments"}}));
     assert!(matches!(&desk.events.take()[..], [AppTabEvent::Failed(why)] if why == "too many comments"));
     assert_eq!(commenting(&mut desk).as_deref(), Some("square"));
-    desk.shot();
+    // the keyboard is still in it: a letter is no key of the app's, and Escape gives it up
+    desk.press(key("b", Some(" now")));
     desk.click(point(px(400.0 - 30.0), px(300.0 - 20.0)));
     desk.until("the comment again", |desk| desk.comments.len() == 1);
-    let id = desk.comments.pop().unwrap().0;
+    let (id, comment) = desk.comments.pop().unwrap();
+    assert_eq!(comment["text"], "a bit larger now");
+    let of_the_app = |desk: &mut Desk| {
+        let view = desk.view().unwrap();
+        desk.cx.update_window(desk.window, |_, window, cx| view.read(cx).focus_handle(cx).is_focused(window)).unwrap()
+    };
+    assert!(!of_the_app(&mut desk), "the core has not taken it yet");
     desk.message(json!({"v":1,"type":"result","id":id,"result":{"ok":true,"created_id":4}}));
+    desk.pump();
+    assert_eq!((commenting(&mut desk), of_the_app(&mut desk)), (None, true));
+    // cancelled while its picture is being made: nobody hears of it, and the picture goes
+    let pictures = |desk: &Desk| std::fs::read_dir(desk.dir.path().join("data/comments")).unwrap().count();
+    let before = pictures(&desk);
+    desk.click(point(px(320.0), px(80.0)));
+    desk.press(key("c", Some("never mind")));
+    desk.cx
+        .update_window(desk.window, |_, window, cx| {
+            for key in ["enter", "escape"] {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            }
+        })
+        .unwrap();
     assert_eq!(commenting(&mut desk), None);
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        desk.pump();
+    }
+    assert_eq!((desk.comments.len(), pictures(&desk)), (0, before));
     // another place: the boxes follow
     desk.fix_square(200, 60);
     let img = desk.shot();

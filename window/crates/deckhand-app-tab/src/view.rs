@@ -16,8 +16,8 @@ use deckhand_wire::result::CommandResult;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Subscription, Task, Window, canvas, div, fill, px, relative,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Subscription, Task, Window, canvas, div, fill, px, relative,
 };
 use serde_json::{Value, json};
 
@@ -146,6 +146,9 @@ struct Draft {
     _enter: Subscription,
     /// the comment_add on its way
     sent: Option<String>,
+    /// where it is written, with its buttons
+    focus: FocusHandle,
+    window: AnyWindowHandle,
 }
 
 pub struct AppTabView {
@@ -393,8 +396,17 @@ impl AppTabView {
             } else {
                 self.not_started(&format!("no token from Deckhand's background core: {}", result.error), cx);
             }
-        } else if result.ok && self.draft.as_ref().is_some_and(|draft| draft.sent.as_deref() == Some(id)) {
-            self.draft = None;
+        } else if result.ok && self.is_sending(id) {
+            // the keyboard goes on to the app, unless the user took it elsewhere meanwhile
+            let draft = self.draft.take().expect("it is being sent");
+            let focus = self.focus.clone();
+            cx.defer(move |cx| {
+                let _ = draft.window.update(cx, |_, window, cx| {
+                    if draft.focus.contains_focused(window, cx) {
+                        window.focus(&focus, cx);
+                    }
+                });
+            });
             cx.notify();
         } else if !result.ok && result.needs_confirmation.is_none() {
             // (what was typed is still there, to be sent again)
@@ -963,18 +975,18 @@ impl AppTabView {
             Some((Arc::new(ring.read(crop)?), (crop[2], crop[3])))
         });
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("What should the agent know about it?"));
-        let _enter = cx.subscribe_in(&field, window, |tab, _, event: &InputEvent, window, cx| {
+        let _enter = cx.subscribe_in(&field, window, |tab, _, event: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
-                tab.add_comment(window, cx);
+                tab.add_comment(cx);
             }
         });
         field.update(cx, |field, cx| field.focus(window, cx));
-        self.draft = Some(Draft { on, picture, field, _enter, sent: None });
+        self.draft = Some(Draft { on, picture, field, _enter, sent: None, focus: cx.focus_handle(), window: window.window_handle() });
         cx.notify();
     }
 
     /// Has the core keep it for the session's agent. The draft stays until the core has it.
-    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_comment(&mut self, cx: &mut Context<Self>) {
         let id = self.id();
         let Some(draft) = self.draft.as_mut().filter(|draft| draft.sent.is_none()) else { return };
         let text = draft.field.read(cx).value().trim().to_string();
@@ -990,14 +1002,26 @@ impl AppTabView {
             shot::write_crop(&data, n, pixels.to_vec(), size).inspect_err(|e| eprintln!("[app] a comment's picture could not be written: {e}")).ok()
         });
         let shared = self.shared.clone();
-        cx.spawn(async move |_, _| {
-            let crop = written.await.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let crop = written.await;
+            // cancelled meanwhile, or its tab closed: the core has not heard of it, nor of its picture
+            if !this.read_with(cx, |tab, _| tab.is_sending(&id)).unwrap_or_default() {
+                if let Some(path) = crop {
+                    cx.background_spawn(async move { drop(std::fs::remove_file(path)) }).await;
+                }
+                return;
+            }
+            let crop = crop.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
             let command = WindowCommand::CommentAdd { source: CommentSource::App, tab_id, what, text, crop, file: String::new(), line: 0, end_line: 0, hunk: String::new() };
             shared.send(out::window_command(&id, &command, true));
         })
         .detach();
-        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Whether the comment being written is on its way to the core in this message.
+    fn is_sending(&self, id: &str) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.sent.as_deref() == Some(id))
     }
 
     fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1014,6 +1038,7 @@ impl AppTabView {
         Some(
             div()
                 .id("app-comment")
+                .track_focus(&draft.focus)
                 .absolute()
                 .left_0()
                 .right_0()
@@ -1032,9 +1057,9 @@ impl AppTabView {
                 .on_action(cx.listener(|tab, _: &Escape, window, cx| tab.drop_comment(window, cx)))
                 .child(div().flex_none().size(px(spacing.sm)).rounded_full().bg(Tone::Accent.colors(cx).0.hsla()))
                 .child(div().flex_none().max_w(relative(0.3)).truncate().child(format!("Comment on {}:", draft.on.label)))
-                .child(div().flex_1().min_w_0().child(Input::new(&draft.field).accessibility_label("Comment")))
+                .child(div().flex_1().min_w_0().child(Input::new(&draft.field).disabled(draft.sent.is_some()).accessibility_label("Comment")))
                 .child(Button::new("app-comment-cancel").label("Cancel").on_click(cx.listener(|tab, _, window, cx| tab.drop_comment(window, cx))))
-                .child(Button::new("app-comment-add").label("Add").primary().disabled(draft.sent.is_some()).on_click(cx.listener(|tab, _, window, cx| tab.add_comment(window, cx)))),
+                .child(Button::new("app-comment-add").label("Add").primary().disabled(draft.sent.is_some()).on_click(cx.listener(|tab, _, _, cx| tab.add_comment(cx)))),
         )
     }
 

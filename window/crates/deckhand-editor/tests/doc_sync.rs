@@ -193,6 +193,20 @@ struct Sim {
     lost_replies: usize,
     lost_patches: usize,
     held: usize,
+    /// Only words are typed: a batch of the window's with none in it is what a save tidies.
+    words: bool,
+    tidied: Tidied,
+}
+
+/// What became of the saves' own batches, by the core's real answers.
+#[derive(Default)]
+struct Tidied {
+    all: usize,
+    moved: usize,
+    back: usize,
+    refused: usize,
+    /// The core has one that it moved over another's edit, and the user was not told: that is never written.
+    wrong: bool,
 }
 
 const AGENT_LOW: u64 = 5; // orders before the window's inserts
@@ -202,7 +216,20 @@ impl Sim {
     fn new(text: &str, views: usize) -> Self {
         let mut sync = DocSync::new("/p/a.txt", 1);
         let views = (0..views).map(|_| (sync.add_view(), String::new())).collect();
-        Self { core: Core::new(text), sync, views, up: VecDeque::new(), down: VecDeque::new(), now: Instant::now(), linked: true, lost_replies: 0, lost_patches: 0, held: 0 }
+        Self {
+            core: Core::new(text),
+            sync,
+            views,
+            up: VecDeque::new(),
+            down: VecDeque::new(),
+            now: Instant::now(),
+            linked: true,
+            lost_replies: 0,
+            lost_patches: 0,
+            held: 0,
+            words: false,
+            tidied: Tidied::default(),
+        }
     }
 
     fn poll(&mut self) {
@@ -216,7 +243,18 @@ impl Sim {
 
     fn core_step(&mut self) {
         if let Some((id, cmd)) = self.up.pop_front() {
+            let was = self.core.rev;
             let r = self.core.run(&cmd);
+            match (&cmd, &mut self.tidied) {
+                (DocCommand::DocEdit { ops, base_rev, .. }, t) if self.words && r.ok && ops.iter().all(|o| o.ins.trim().is_empty()) => {
+                    let moved = *base_rev != was;
+                    (t.all, t.moved, t.wrong) = (t.all + 1, t.moved + usize::from(moved), t.wrong || moved);
+                }
+                (DocCommand::DocUndo { .. }, t) if r.ok => (t.back, t.wrong) = (t.back + 1, false),
+                (DocCommand::DocUndo { .. }, t) => t.refused += 1,
+                (DocCommand::DocSave { .. }, t) if r.ok => assert!(!t.wrong, "{:?} is written", self.core.text),
+                _ => {}
+            }
             self.flush_patches(); // the core sends a batch before the command's own reply
             self.down.push_back(Down::Reply(id, r));
         }
@@ -550,12 +588,16 @@ fn a_save_takes_no_space_that_somebody_put_a_word_behind() {
 /// written while the core has a tidying that it moved over another's edit, and no word is lost.
 #[test]
 fn a_save_never_writes_what_was_tidied_on_another_text() {
-    let (mut tidied, mut moved, mut back, mut lost) = (0, 0, 0, 0);
+    let (mut total, mut lost, mut told) = (Tidied::default(), 0, 0);
     for seed in 0..3000u64 {
         let mut rng = Rng(seed ^ 0x71D7);
         let mut s = Sim::new("one  \ntwo \n  \nthree", 1);
-        // a batch of the window's that only a save makes, and where the core put it
-        let mut wrong = false;
+        s.words = true;
+        // what is older cannot be taken back (and over a lost link the core could not say what it has of the window's)
+        let short = seed % 5 == 0;
+        if short {
+            s.core.history_max = 2;
+        }
         let mut words = Vec::new();
         for i in 0..60 {
             let word = char::from_u32(0xE000 + i).unwrap().to_string();
@@ -573,39 +615,63 @@ fn a_save_never_writes_what_was_tidied_on_another_text() {
                 30..35 => s.agent(AGENT_LOW, vec![Op::new(0, 0, " \n")]),
                 35..45 => drop(s.sync.save_op(Some(TIDY))),
                 45..50 => s.take(0),
-                50..72 => {
-                    let own = match s.up.front() {
-                        Some((_, DocCommand::DocEdit { ops, base_rev, .. })) if ops.iter().all(|o| o.ins.trim().is_empty()) => Some(*base_rev == s.core.rev),
-                        Some((_, DocCommand::DocUndo { .. })) => {
-                            (wrong, back) = (false, back + 1);
-                            None
-                        }
-                        Some((_, DocCommand::DocSave { .. })) => {
-                            assert!(!wrong, "seed {seed}: {:?} is written", s.core.text);
-                            None
-                        }
-                        _ => None,
-                    };
-                    if let Some(exact) = own {
-                        (wrong, tidied, moved) = (!exact, tidied + 1, moved + usize::from(!exact));
-                    }
-                    s.core_step();
-                }
+                50..72 => s.core_step(),
                 72..94 => s.window_step(),
-                94..96 if s.linked => s.drop_link(),
+                94..96 if s.linked && !short => s.drop_link(),
                 _ if !s.linked => s.link(true),
                 _ => {}
             }
             s.poll();
             s.check();
+            // the user hears that it was not saved, sees the text, and may save that
+            if s.tidied.wrong && ends(&s.sync.take_events()).iter().any(|(_, end)| matches!(end, OpEnd::Failed(_))) {
+                (s.tidied.wrong, told) = (false, told + 1);
+            }
         }
         lost += s.lost_replies;
         s.settle();
         for word in &words {
             assert_eq!(s.core.text.matches(word.as_str()).count(), 1, "seed {seed}: {:?}", s.core.text);
         }
+        let t = s.tidied;
+        total = Tidied { all: total.all + t.all, moved: total.moved + t.moved, back: total.back + t.back, refused: total.refused + t.refused, wrong: false };
     }
-    assert!(tidied > 1000 && moved > 100 && back > 100 && lost > 100, "{tidied} {moved} {back} {lost}");
+    let Tidied { all, moved, back, refused, .. } = total;
+    assert!(all > 1000 && moved > 100 && back > 100 && refused > 5 && told > 20 && lost > 100, "{all} {moved} {back} {refused} {told} {lost}");
+}
+
+/// The core may have the save's own batch where another's word is behind the spaces by now, and it is not known
+/// or not to be mended: nothing is written, that is said once, and the user saves what they see, or not.
+#[test]
+fn a_save_that_is_not_sure_of_the_text_writes_nothing() {
+    for (lost, history) in [("the batch's answer", 4096), ("the undo's answer", 4096), ("no answer: it is refused", 1)] {
+        let mut s = opened("hello  \nother\n");
+        s.core.history_max = history;
+        let asked: Vec<u64> = (0..2).filter_map(|_| s.sync.save_op(Some(TIDY))).collect();
+        assert!(tidy_is_out(&mut s));
+        s.agent(AGENT_HIGH, vec![Op::new(7, 0, "world")]);
+        s.window_step();
+        s.core_step();
+        if lost != "the batch's answer" {
+            s.window_step();
+            s.poll();
+            assert!(matches!(s.up.front(), Some((_, DocCommand::DocUndo { .. }))), "{lost}");
+            (0..2).for_each(|_| s.agent(AGENT_HIGH, vec![Op::new(0, 0, "A")]));
+            s.core_step();
+        }
+        if history > 1 {
+            s.drop_link();
+        }
+        s.settle();
+        assert_eq!((s.core.disk.as_deref(), s.sync.dirty(), s.sync.may_autosave()), (Some("hello  \nother\n"), true, false), "{lost}");
+        let events = s.sync.take_events();
+        assert_eq!(events.iter().filter(|e| matches!(e, SyncEvent::Failed(_))).count(), 1, "{lost}: {events:?}");
+        assert!(ends(&events).iter().map(|(op, end)| (*op, matches!(end, OpEnd::Failed(_)))).eq(asked.iter().map(|op| (*op, true))), "{lost}: {events:?}");
+        // the next is as any
+        s.sync.save_op(Some(TIDY));
+        s.settle();
+        assert_eq!((s.core.disk.as_ref(), s.sync.dirty()), (Some(&s.core.text), false), "{lost}");
+    }
 }
 
 /// What the user's save changes is always a step of its own: one undo after it gives the text back as it was.

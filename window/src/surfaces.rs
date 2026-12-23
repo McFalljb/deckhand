@@ -3056,6 +3056,8 @@ pub mod tests {
         /// this window's tabs that show it (0: it is open here for no tab), and another's
         tabs: Vec<u64>,
         pub elsewhere: Vec<u64>,
+        /// what another writes at its end when a save is refused, once, and whether this window hears of that
+        pub typed_when_refused: Option<(&'static str, bool)>,
     }
 
     impl Text {
@@ -3071,6 +3073,7 @@ pub mod tests {
                 conflict: false,
                 tabs: Vec::new(),
                 elsewhere: Vec::new(),
+                typed_when_refused: None,
             }
         }
     }
@@ -3242,6 +3245,14 @@ pub mod tests {
                 }
                 "doc_save" => {
                     if d.path.ends_with("settings.json") && serde_json::from_str::<Value>(&d.text.to_string()).is_err() {
+                        if let Some((ins, heard)) = d.typed_when_refused.take() {
+                            let at = d.text.len();
+                            deckhand_editor::ops::apply(&mut d.text, &[Op::new(at, 0, ins)]);
+                            d.rev += 1;
+                            let patch =
+                                json!({"v": 1, "type": "doc.patch", "doc_id": id, "rev": d.rev, "saved_rev": d.saved, "dirty": true, "origin_serial": "9", "ops": [{"at": at, "del": 0, "ins": ins}]});
+                            assert!(!heard || self.hear(patch));
+                        }
                         return json!({"ok": false, "error": "not saved: invalid JSON"});
                     }
                     // (a file that is there is written, as the core does it)

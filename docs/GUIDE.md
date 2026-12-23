@@ -2809,7 +2809,7 @@ does run the repository's configured clean filters (for example git-lfs) on chan
 
 In the Mac window's IDE, click the branch in the header, or run **Switch branch…**. Type to search.
 
-- **Switch to a branch** goes to one here. One of a remote gets a branch of its own that follows it.
+- Choose a branch to switch to it. The newest are first. One of a remote gets a branch of its own that follows it.
   A branch that another checkout is on is under **Other checkouts**: choosing it takes the IDE there.
 - **New branch…** starts here or at another branch, and Git says at once whether it takes the name.
   **Delete a merged branch…** lists only those whose commits are all in the branch you are on.

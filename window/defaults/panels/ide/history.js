@@ -16,8 +16,10 @@ const PAGE = 200;
 const FILES_AT_ONCE = 200;
 /** The row that has the next ones come. */
 const MORE = "/more";
-/** A message higher than this scrolls. */
+/** A message of more lines than this scrolls, in this height; and so many letters are a line. */
+const MESSAGE_LINES = 7;
 const MESSAGE_HEIGHT = 140;
+const LINE = 45;
 
 /** @typedef {{ hash: string, short: string, author: string, at: number, subject: string, refs: string[], path?: string }} Commit */
 /** @typedef {{ hash: string, short: string, author: string, email: string, at: number, message: string, merge: boolean, count: number, files: { path: string, from?: string, status: string, added: number | null, removed: number | null }[] }} Whole */
@@ -206,6 +208,13 @@ export class History {
     const [subject, ...rest] = commit.message.split("\n");
     const body = rest.join("\n").trim();
     const { count, files } = commit;
+    const lines = commit.message.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / LINE)), 0);
+    const message = Stack.new()
+      .spacing("xs")
+      .inset("md", "none")
+      .child(Text.new(subject || "No message").size("sm").weight("semibold").wrap())
+      .child(Text.new(commit.author).size("sm").ink("muted").truncate())
+      .when(body !== "", (stack) => stack.child(Text.new(body).size("sm").ink("secondary").wrap()));
     return [
       Divider.new(),
       Stack.new()
@@ -217,7 +226,7 @@ export class History {
             .spacing("xs")
             .inset("md", "xs")
             .child(Text.new(commit.short).size("sm").ink("secondary").mono().flex_none())
-            .child(Text.new(`${commit.author} · ${dateOf(commit.at)}`).size("sm").ink("muted").flex_1().min_w_0().truncate())
+            .child(Text.new(dateOf(commit.at)).size("sm").ink("muted").flex_1().min_w_0().truncate())
             .child(
               small("copy", "copy", "Copy the hash").on_click((_, cx) => {
                 cx.write_to_clipboard(commit.hash);
@@ -226,18 +235,7 @@ export class History {
             )
             .child(small("close", "close", "Close the commit (Esc)").on_click((_, cx) => this.close(cx))),
         )
-        .child(
-          ScrollArea.new(`message:${commit.hash}`)
-            .flex_none()
-            .max_h(MESSAGE_HEIGHT)
-            .child(
-              Stack.new()
-                .spacing("xs")
-                .inset("md", "none")
-                .child(Text.new(subject || "No message").size("sm").weight("semibold").wrap())
-                .when(body !== "", (stack) => stack.child(Text.new(body).size("sm").ink("secondary").wrap())),
-            ),
-        )
+        .child(lines > MESSAGE_LINES ? ScrollArea.new(`message:${commit.hash}`).flex_none().h(MESSAGE_HEIGHT).child(message) : message.flex_none())
         .child(Row.new().flex_none().inset("md", "xs").child(Text.new(`${counted(count, "file")}${count > files.length ? `, the first ${files.length} are listed` : ""}${commit.merge ? ", against its first parent" : ""}`).size("xs").ink("muted")))
         .child(Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.files).flex_1().min_h_0().on_open((path) => this.compare(path)))),
     ];

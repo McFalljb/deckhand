@@ -1005,7 +1005,7 @@ describe("the branch, and the other side", () => {
     const { menu } = (await ask(), view.checkouts);
     const ids = menu.items.map((one: any) => one.id);
     // one that is checked out elsewhere is gone to there, and one of the other side's that is here already is not offered again
-    expect(ids.filter((id: string) => /^(switch|branch|remote):(?!old)/.test(id))).toEqual(["switch:/work/fix", "branch:--odd", "branch:wip", "remote:origin/feat/new"]);
+    expect(ids.filter((id: string) => /^(switch|branch|remote):(?!old)/.test(id))).toEqual(["branch:--odd", "branch:wip", "switch:/work/fix", "remote:origin/feat/new"]);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain("branch:old/299");
     await choose(menu, "branch:wip");

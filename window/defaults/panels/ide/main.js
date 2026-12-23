@@ -553,6 +553,7 @@ export default class Ide extends View {
     // a file of another checkout: the drawer goes there
     if (root && root !== (await this.branch.top())) setUi({ ide_root: root });
     this.commits.of(path);
+    this.commits.words.focus(); // its arrow keys go through the list
     if (hash) await this.commits.show(hash, path);
   }
 
@@ -573,16 +574,25 @@ export default class Ide extends View {
           .flex_none()
           .spacing("sm")
           .inset("md", "sm")
-          .child(Text.new(name || "IDE").weight("semibold").min_w_0().truncate())
-          .child(
-            Row.new()
-              .flex_1()
-              .min_w_0()
-              .overflow_hidden()
-              .when(branch !== "", (row) => row.child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Branches, other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name)))),
-          )
-          .children(this.branch.bar())
+          .child(Text.new(name || "IDE").weight("semibold").flex_1().min_w_0().truncate())
           .child(IconButton.new("ide-close", "close", "Close the IDE").size("sm").on_click(() => setUi({ ide_open: false }))),
+      )
+      .when(branch !== "", (panel) =>
+        // (a row of its own: a branch's name is long, and the drawer may be narrow)
+        panel.child(
+          Row.new()
+            .flex_none()
+            .spacing("xs")
+            .inset("sm", "none")
+            .child(
+              Row.new()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Branches, other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
+            )
+            .children(this.branch.bar()),
+        ),
       )
       .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "History", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())

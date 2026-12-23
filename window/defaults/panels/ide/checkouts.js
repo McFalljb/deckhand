@@ -8,8 +8,9 @@ import { baseName, branchOf, checkoutState } from "./model.js";
 
 /** gpui-shell takes 1024 keys of objects in one call; an item has up to six. */
 const AT_ONCE = 150;
-/** So many branches are listed, the newest first. */
+/** So many branches are listed, the newest first; and so many of them at the top, over what else there is. */
 const BRANCHES_MAX = 2000;
+const NEWEST = 5;
 const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
 
 /** @typedef {{ id: string, label: string, section: string, detail?: string, disabled?: boolean, on: (cx: any) => void }} Item */
@@ -19,7 +20,7 @@ export class Checkouts {
   constructor(send, git) {
     this.send = send;
     this.git = git;
-    this.menu = PaletteState.new();
+    this.menu = PaletteState.new("Go to a branch or a checkout, or do something here");
     /** What is done in a checkout that is not the one shown: a menu of its own, as the first closes. */
     this.more = PaletteState.new();
     /** @type {Item[]} */
@@ -54,11 +55,13 @@ export class Checkouts {
 
   async open(root, name) {
     const gen = ++this.gen;
-    const { trees, switchable } = await this.list(root);
+    const [{ trees, switchable }, branches] = await Promise.all([this.list(root), this.git.branches(root)]);
     if (gen !== this.gen) return;
     const here = trees.find((tree) => tree.current) ?? { path: root, branch: "", current: true };
     const others = trees.filter((tree) => !tree.current && !tree.bare);
+    const { newest, own, rest } = this.branchItems(branches, `In ${here.branch || name}`);
     this.items = [
+      ...newest,
       ...others.map((tree) => ({
         id: `switch:${tree.path}`,
         label: branchOf(tree),
@@ -67,31 +70,31 @@ export class Checkouts {
         disabled: !switchable || tree.missing === true,
         on: () => void this.switchTo(tree.path),
       })),
+      ...own,
       ...this.actionsOf(here, `In ${here.branch || name}`),
       ...others.filter((tree) => !tree.missing).map((tree) => ({ id: `more:${tree.path}`, label: `${branchOf(tree)}…`, section: "In another checkout", detail: tree.path, on: () => this.ask(tree) })),
+      ...rest,
     ];
     offer(this.menu, this.items);
-    const branches = await this.git.branches(root);
-    if (gen !== this.gen) return;
-    const more = this.branchItems(branches, `In ${here.branch || name}`);
-    this.items.push(...more);
-    add(this.menu, more);
   }
 
-  /** @param {import("./git_model.js").Branch[]} branches @returns {Item[]} */
+  /** The newest branches, what is done with them, and the others. @param {import("./git_model.js").Branch[]} branches @returns {{ newest: Item[], own: Item[], rest: Item[] }} */
   branchItems(branches, section) {
-    if (branches.length === 0 && !this.git.state) return [];
+    if (branches.length === 0 && !this.git.state) return { newest: [], own: [], rest: [] };
     const { here, there, merged } = branchesOf(branches);
     const of = (id, title, list, on) => [
       ...list.slice(0, BRANCHES_MAX).map((one) => ({ id: `${id}:${one.name}`, label: one.name, section: title, detail: `${age(one.at)} · ${one.subject}`, on: () => on(one) })),
       ...(list.length > BRANCHES_MAX ? [{ id: `${id}/more`, label: `${list.length - BRANCHES_MAX} older ones are not listed`, section: title, disabled: true, on() {} }] : []),
     ];
-    return [
-      { id: "branch-new", label: "New branch…", section, on: () => this.git.startNew(branches) },
-      ...(merged.length > 0 ? [{ id: "branch-delete", label: "Delete a merged branch…", section, on: () => this.git.offerMerged(merged) }] : []),
-      ...of("branch", "Switch to a branch", here, (one) => this.git.switchTo(one)),
-      ...of("remote", "Switch to a branch of a remote", there, (one) => this.git.switchToRemote(one)),
-    ];
+    const to = (one) => this.git.switchTo(one);
+    return {
+      newest: of("branch", "Switch to a branch", here.slice(0, NEWEST), to),
+      own: [
+        { id: "branch-new", label: "New branch…", section, on: () => this.git.startNew(branches) },
+        ...(merged.length > 0 ? [{ id: "branch-delete", label: "Delete a merged branch…", section, on: () => this.git.offerMerged(merged) }] : []),
+      ],
+      rest: [...of("branch", "Older branches", here.slice(NEWEST), to), ...of("remote", "Branches of a remote", there, (one) => this.git.switchToRemote(one))],
+    };
   }
 
   ask(tree) {
@@ -129,15 +132,10 @@ export class Checkouts {
   }
 }
 
-/** Offers items in a palette, after those there are. @param {Item[]} items */
-function add(palette, items) {
-  const plain = items.map(({ on, detail, disabled, ...item }) => ({ ...item, ...(detail && { detail }), ...(disabled && { disabled }) }));
-  for (let i = 0; i < plain.length; i += AT_ONCE) palette.append(plain.slice(i, i + AT_ONCE));
-}
-
 /** Opens a palette with these. @param {Item[]} items */
 export function offer(palette, items) {
   palette.set_items([]);
-  add(palette, items);
+  const plain = items.map(({ on, detail, disabled, ...item }) => ({ ...item, ...(detail && { detail }), ...(disabled && { disabled }) }));
+  for (let i = 0; i < plain.length; i += AT_ONCE) palette.append(plain.slice(i, i + AT_ONCE));
   palette.open();
 }

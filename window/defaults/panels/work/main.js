@@ -451,8 +451,8 @@ export default class Work extends View {
           .flex_none()
           .spacing("sm")
           .inset("md", "none")
-          .child(Text.new(path).size("sm").weight("medium").min_w_0().truncate())
-          .child(Text.new(`${short} · ${subject}`).size("sm").ink("muted").flex_1().min_w_0().truncate())
+          .child(Text.new(short).size("sm").ink("muted").mono().flex_none())
+          .child(Text.new(subject).size("sm").flex_1().min_w_0().truncate())
           .child(IconButton.new("commit-close", "close", "Back to the tabs (Esc)").size("sm").variant("ghost").on_click(close)),
       )
       .child(Divider.new())

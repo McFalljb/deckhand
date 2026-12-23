@@ -44,7 +44,7 @@ export function waysOf(state, pullFirst = false) {
   const own = Boolean(branch && head);
   const pull = own && upstream ? [{ way: /** @type {const} */ ("pull"), count: behind, tip: behind > 0 ? `Pull ${counted(behind, "commit")} from ${upstream}` : `Fetch ${upstream}, and take what is new` }] : [];
   const push = !own || !target ? [] : unpushed === null ? [{ way: /** @type {const} */ ("publish"), count: 0, tip: `Push it to ${target}, a new branch there` }] : unpushed > 0 ? [{ way: /** @type {const} */ ("push"), count: unpushed, tip: `Push ${counted(unpushed, "commit")} to ${target}` }] : [];
-  const fetch = remotes.length > 0 ? [{ way: /** @type {const} */ ("fetch"), count: 0, tip: "Fetch: see what is new, and change nothing here" }] : [];
+  const fetch = remotes.length > 0 ? [{ way: /** @type {const} */ ("fetch"), count: 0, tip: "See what is new, and change nothing here" }] : [];
   if (behind > 0 || pullFirst) return [...pull, ...push, ...fetch];
   // (one that follows another branch is published once it has something of its own, or follows none)
   if (push.length > 0) return [...push, ...pull, ...fetch];

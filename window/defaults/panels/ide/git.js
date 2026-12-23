@@ -52,7 +52,7 @@ export class Git {
 
     this.naming = OverlayState.new("modal");
     this.name = InputState.new("feat/name");
-    this.from = SelectState.new([HERE], ["Here"], HERE);
+    this.from = SelectState.new([HERE], ["Start here"], HERE);
     this.problem = "";
     this.checking = null;
     this.reading = null;
@@ -247,7 +247,7 @@ export class Git {
     const { state } = this;
     if (!state) return;
     const starts = branches.filter((one) => !one.here).slice(0, STARTS_MAX).map((one) => one.name);
-    this.from.set_options([{ value: HERE, label: `Here (${headOf(state)})` }, ...starts.map((name) => ({ value: `from:${name}`, label: name }))]);
+    this.from.set_options([{ value: HERE, label: `Start here (${headOf(state)})` }, ...starts.map((name) => ({ value: `from:${name}`, label: `Start at ${name}` }))]);
     this.from.set_value(HERE);
     this.name.set_value("");
     this.problem = "";
@@ -260,7 +260,6 @@ export class Git {
   async checkName(cx) {
     this.checking?.stop();
     const name = this.name.value().trim();
-    this.naming.set_dirty(name !== "");
     this.problem = "";
     cx.notify();
     this.checking = null;
@@ -318,7 +317,7 @@ export class Git {
   step(next) {
     const { icon, label } = WAYS[next.way];
     const go = () => this.goWay(next);
-    if (next.way === "fetch") return IconButton.new("git-next", icon, next.tip).size("sm").variant("ghost").on_click(go);
+    if (next.way === "fetch") return IconButton.new("git-next", icon, `Fetch: ${next.tip[0].toLowerCase()}${next.tip.slice(1)}`).size("sm").variant("ghost").on_click(go);
     return Button.new("git-next").label(next.count > 0 ? `${label} ${next.count}` : label).icon(icon).tooltip(next.tip).size("sm").variant("secondary").on_click(go);
   }
 
@@ -389,9 +388,9 @@ export class Git {
         .submit_label("Show changes")
         .on_submit(() => (close(), setUi({ ide_open: true, ide_tab: "changes" })));
     const signs = kind === "sign_in";
-    const here = signs && sessionHere(store.getState());
-    return form(signs ? "Git needs to sign in" : title, signs ? "The other side wants a password or a key that git does not have here. Sign in once in a terminal: git keeps it for the next time." : why)
-      .when(said !== "" && said !== why, (it) => it.child(list(said.split("\n"))))
+    const here = sessionHere(store.getState());
+    return form(signs ? "Git needs to sign in" : title, signs ? "The other side wants a password or a key that git does not have here. Sign in once in a terminal: git keeps it for the next time." : said.includes(why) ? "Git says:" : why)
+      .when(said !== "", (it) => it.child(list(said.split("\n"))))
       .submit_label(here ? "Open a terminal" : "Close")
       .on_submit(() => (close(), here && this.terminal(state.root)));
   }

@@ -1165,6 +1165,13 @@ fn what_was_taken_out_and_typed_again_during_a_reload_is_no_edit() {
     type_at(&mut s, end - 1, "\n");
     s.settle();
     assert_eq!((s.core.text.as_str(), s.sync.dirty()), ("theirs\n", false));
+    // … but one that puts back what the reload takes away is
+    let mut s = moved_on();
+    s.sync.reload();
+    s.edit(0, vec![Op::new(0, 1, "")]);
+    type_at(&mut s, 0, "m");
+    s.settle();
+    assert_eq!((s.core.text.matches('m').count(), s.core.text.replace('m', "").as_str(), s.sync.dirty()), (1, "theirs\n", true));
 }
 
 /// What others did in a core nobody had seen is not what the user gave up.

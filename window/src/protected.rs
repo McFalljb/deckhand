@@ -1470,11 +1470,11 @@ fn on_prepaint(f: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) 
 
 fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoElement + use<> {
     let secondary = palette.text.secondary.hsla();
-    let fact = |name: &'static str, value: String| div().flex().gap(px(8.)).child(div().flex_none().w(px(84.)).text_color(secondary).child(name)).child(div().flex_1().min_w_0().child(value));
+    let fact = |name: &'static str, value: String| div().flex().gap(px(8.)).child(div().flex_none().w(px(84.)).text_color(secondary).child(name)).child(div().flex_1().min_w_0().child(deckhand_kit::read(value)));
     let column = div().flex().flex_col().gap(px(8.)).w_full();
     match prompt {
         Prompt::Confirmation(c) => column
-            .child(div().w_full().p(px(10.)).rounded(px(6.)).bg(palette.bg.base.hsla()).child(visible(&c.summary)))
+            .child(div().w_full().p(px(10.)).rounded(px(6.)).bg(palette.bg.base.hsla()).child(deckhand_kit::read(visible(&c.summary))))
             .child(fact("Asked by", c.caller.as_ref().map_or_else(|| "As the question says".into(), Asker::text)))
             .when(!c.class.is_empty(), |el| el.child(fact("Kind", one_line(&c.class).replace('_', " ")))),
         Prompt::ModReview(m) => {
@@ -1492,7 +1492,7 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
                     palette.text.primary
                 };
                 let id = format!("{}{}", one_line(name), if new { " · new" } else { "" });
-                div().w_full().child(div().text_color(ink.hsla()).child(text)).child(div().text_size(px(11.)).text_color(secondary).child(id))
+                div().w_full().child(div().text_color(ink.hsla()).child(deckhand_kit::read(text))).child(div().text_size(px(11.)).text_color(secondary).child(id))
             });
             let version = if m.version.is_empty() { "The one you approved".into() } else { one_line(&m.version) };
             column

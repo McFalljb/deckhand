@@ -1040,9 +1040,12 @@ mod tests {
     fn whatever_another_program_does_meanwhile_no_text_of_its_is_lost() {
         let nobody = Guard::new(&crate::Places::default());
         let acts: Vec<Option<(Act, Step)>> = std::iter::once(None).chain(ACTS.iter().flat_map(|act| STEPS.map(|step| Some((*act, step))))).collect();
+        let at = |act: &Option<(Act, Step)>| act.map(|(_, step)| STEPS.iter().position(|one| *one == step));
         let row = |first: &Option<(Act, Step)>| {
             let (mut done, mut refused, mut kept, mut reached) = (0, 0, 0, Vec::new());
-            for second in &acts {
+            // (two at different steps are the same case whichever is named first)
+            let before = |second: &&Option<(Act, Step)>| at(first) <= at(second);
+            for second in acts.iter().filter(before) {
                 let case = format!("{first:?}, {second:?}");
                 let dir = tempfile::tempdir().unwrap();
                 let top = dir.path().canonicalize().unwrap();
@@ -1094,7 +1097,8 @@ mod tests {
             some.collect::<Vec<_>>().into_iter().flat_map(|some| some.join().unwrap()).collect()
         });
         let (done, refused, kept) = rows.iter().fold((0, 0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1, sum.2 + row.2));
-        assert_eq!(done + refused, 66 * 66);
+        let (steps, all) = (STEPS.len(), ACTS.len() * STEPS.len());
+        assert_eq!(done + refused, 1 + all + all * (all + ACTS.len()) / 2, "none, one, and two at each two of {steps} steps");
         assert!(done > 0 && refused > 0 && kept > 0 && STEPS.iter().all(|step| rows.iter().any(|row| row.3.contains(step))), "{done} {refused} {kept}");
         println!("{done} done, {refused} left, {kept} with a text kept beside");
     }

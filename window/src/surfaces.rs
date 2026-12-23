@@ -2933,8 +2933,16 @@ impl Surfaces {
                     this.command(json!({ "type": "markdown_view", "tab_id": tab_id, "source": source }));
                 }
             }
+            MarkdownEvent::Edit => drop(this.command(json!({ "type": "markdown_open", "tab": tab_id }))),
+            MarkdownEvent::Reveal => {
+                if let Some(path) = this.file_path(tab_id).map(str::to_owned) {
+                    this.command(json!({ "type": "reveal_in_finder", "path": path }));
+                }
+            }
         })
         .detach();
+        let images = view.read(cx).images().clone();
+        cx.observe(&images, |this, _, cx| this.watch_images(cx)).detach();
         self.insert_file(path, tab_id, FileView::Markdown(view.clone()), Some(doc), cx);
         let source = self.state.tab(tab_id).and_then(|t| t.kind().1).is_some_and(|f| f.source);
         self.show_source(tab_id, source, window, cx);

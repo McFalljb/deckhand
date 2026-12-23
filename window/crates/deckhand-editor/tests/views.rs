@@ -1702,7 +1702,7 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
         assert!(shown.contains(part), "{part:?} in {shown:?}");
     }
     assert!(!shown.contains("**") && !shown.contains("```"));
-    // what else is done with the file is the window's to do
+    // what else is done with this very file, whatever the window's own actions are about just now
     let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let runs = ran.clone();
     desk.cx.update(|cx| {
@@ -1711,7 +1711,9 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
     for button in ["markdown-find", "markdown-edit", "markdown-reveal"] {
         desk.on(window, |w, cx| w.click(button, cx));
     }
-    assert_eq!(*ran.borrow(), ["find_in_file", "markdown_edit", "reveal_file"]);
+    assert!(ran.borrow().is_empty(), "{ran:?}");
+    assert!(desk.on(window, |_, cx| view.read(cx).finding().is_some()));
+    assert_eq!(events.take(), [MarkdownEvent::Edit, MarkdownEvent::Reveal]);
 
     // the source is the same document: typed there, seen in the preview, unsaved
     desk.on(window, |w, cx| w.click("source", cx));

@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use deckhand_holder_wire::attach::*;
-use deckhand_holder_wire::launch::Kind;
+use deckhand_holder_wire::frame::{Frame, Type};
+use deckhand_holder_wire::handoff::may_take_over;
+use deckhand_holder_wire::launch::{Kind, Size};
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::{Code, Piece, ToCore};
 use deckhand_holder_wire::record::*;
@@ -34,22 +36,24 @@ fn hello_answer_table() {
     let (right, wrong) = (Some(secret.bytes()), Some(&[8; 32]));
     let rows = [
         // the lower of the two newest
-        (4, None, None, Ok(4)),
-        (3, None, None, Ok(3)),
-        (2, None, None, Ok(2)),
-        (9, None, None, Ok(4)),
-        (1, None, None, Err(Code::Wire)),
+        (speaks(1, 4), None, None, Ok(4)),
+        (speaks(1, 3), None, None, Ok(3)),
+        (speaks(2, 2), None, None, Ok(2)),
+        (speaks(3, 9), None, None, Ok(4)),
+        (speaks(1, 1), None, None, Err(Code::Wire)),
+        // too new for this holder, which only an UPGRADE can change, and only on a link that is welcome
+        (speaks(5, 9), None, None, Ok(4)),
         // a successor is awaited: only the one with the secret
-        (4, None, Some(&secret), Err(Code::Reserved)),
-        (4, wrong, Some(&secret), Err(Code::Reserved)),
-        (4, right, Some(&secret), Ok(4)),
-        (1, right, Some(&secret), Err(Code::Wire)),
+        (speaks(1, 4), None, Some(&secret), Err(Code::Reserved)),
+        (speaks(1, 4), wrong, Some(&secret), Err(Code::Reserved)),
+        (speaks(1, 4), right, Some(&secret), Ok(4)),
+        (speaks(1, 1), right, Some(&secret), Err(Code::Wire)),
         // none is: a secret changes nothing
-        (4, right, None, Ok(4)),
-        (4, wrong, None, Ok(4)),
+        (speaks(1, 4), right, None, Ok(4)),
+        (speaks(1, 4), wrong, None, Ok(4)),
     ];
-    for (i, (wire, brought, reserved, want)) in rows.into_iter().enumerate() {
-        assert_eq!(answer_hello(ours, wire, brought, reserved), want, "row {i}");
+    for (i, (core, brought, reserved, want)) in rows.into_iter().enumerate() {
+        assert_eq!(answer_hello(ours, core, brought, reserved), want, "row {i}");
     }
 }
 
@@ -61,7 +65,9 @@ fn two_versions_speak_the_lower_one() {
     let (mut agreed, mut core_too_old, mut holder_too_old) = (0, 0, 0);
     for core in all.clone() {
         for holder in all.clone() {
-            let Ok(wire) = answer_hello(holder, core.newest, None, None) else {
+            // an UPGRADE to such a holder is granted just when the core could attach to it afterwards
+            assert_eq!(may_take_over(2, holder, 1, core).is_ok(), attaches(core, holder), "{core:?} to {holder:?}");
+            let Ok(wire) = answer_hello(holder, core, None, None) else {
                 assert!(core.newest < holder.oldest);
                 core_too_old += 1;
                 continue;
@@ -82,6 +88,40 @@ fn two_versions_speak_the_lower_one() {
         }
     }
     assert!(agreed > 0 && core_too_old > 0 && holder_too_old > 0);
+}
+
+/// Whether they find a version that both speak.
+fn attaches(core: Versions, holder: Versions) -> bool {
+    answer_hello(holder, core, None, None).is_ok_and(|wire| Attaching::new(core, START).take(welcome(wire), START) == Ok(None))
+}
+
+/// What a holder says of a child is believed only if it can be true, at either end.
+#[test]
+fn a_child_whose_numbers_cannot_be_is_refused() {
+    let key = ChildKey::new(1).unwrap();
+    let ended = |out_end| Process::Ended { code: None, signal: None, out_end };
+    let record = |accepted, written, output_base, process: &Process| {
+        let input = Input { state: InputState::Open, accepted, written };
+        ChildRecord { label: String::new(), process: process.clone(), program: None, input, output_base, age_ms: 0, size: None, adopted: false }
+    };
+    let beyond = OFFSET_MAX + 1;
+    for (record, sound) in [
+        (record(OFFSET_MAX, OFFSET_MAX, OFFSET_MAX, &ended(OFFSET_MAX)), true),
+        (record(5, 4, 9, &ended(9)), true),
+        (record(beyond, 0, 0, &Process::Running), false),
+        (record(beyond, beyond, 0, &Process::Running), false),
+        (record(4, 5, 0, &Process::Running), false),
+        (record(0, 0, beyond, &Process::Running), false),
+        (record(0, 0, 0, &ended(beyond)), false),
+        (record(0, 0, 9, &ended(8)), false),
+        (ChildRecord { size: Some(Size { columns: 80, rows: 0, width: 0, height: 0 }), ..record(0, 0, 0, &Process::Running) }, false),
+    ] {
+        let (json, mut sent) = (serde_json::to_vec(&record).unwrap(), vec![]);
+        let read = ToCore::read(&Frame { number_of_type: Type::Child as u8, key: 1, number: 3, data: &json });
+        assert_eq!(read.is_ok(), sound, "{record:?}");
+        let put = ToCore::Child { key, kind: Kind::Stdio, record: record.clone() }.put(&mut sent);
+        assert_eq!((put.is_ok(), sent.is_empty()), (sound, !sound), "{record:?}");
+    }
 }
 
 #[test]

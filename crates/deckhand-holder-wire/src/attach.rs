@@ -13,15 +13,16 @@ use crate::{ChildKey, Instance, Moment, Versions};
 
 /// Whether this `HELLO` is welcome. A refused one ends nobody's link; a welcome one ends every older link: the attached
 /// one after what it still said was done ([`Drain`]), any other unread, since nobody knows who it is.
-/// `reserved`: the secret of a successor that was named and is still awaited. It is used up by the one that brings
+/// The answer is the version for this link: one that both speak, or, for a core that this holder is too old for, the
+/// newest it has, and then an `UPGRADE` is all that may come. `reserved`: the secret of a successor that was named and is still awaited. It is used up by the one that brings
 /// it, and without one, a secret changes nothing.
-pub fn answer_hello(ours: Versions, wire: u32, secret: Option<&[u8; 32]>, reserved: Option<&Secret>) -> Result<u32, Code> {
-    if wire < ours.oldest {
+pub fn answer_hello(ours: Versions, core: Versions, secret: Option<&[u8; 32]>, reserved: Option<&Secret>) -> Result<u32, Code> {
+    if core.newest < ours.oldest {
         return Err(Code::Wire);
     }
     match reserved {
         Some(wanted) if !secret.is_some_and(|s| wanted.matches(s)) => Err(Code::Reserved),
-        _ => Ok(wire.min(ours.newest)),
+        _ => Ok(core.newest.min(ours.newest)),
     }
 }
 

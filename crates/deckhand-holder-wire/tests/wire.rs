@@ -5,7 +5,7 @@ use deckhand_holder_wire::launch::{Confinement, Kind, Launch, Role, SANDBOX_HELP
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::*;
 use deckhand_holder_wire::record::*;
-use deckhand_holder_wire::{ChildKey, Instance};
+use deckhand_holder_wire::{ChildKey, Instance, Versions};
 use proptest::prelude::*;
 
 fn parsed(bytes: &[u8]) -> Frame<'_> {
@@ -50,10 +50,14 @@ fn record() -> impl Strategy<Value = ChildRecord> {
         (number.clone(), number, offset()).prop_map(|(code, signal, out_end)| Process::Ended { code, signal, out_end }),
     ];
     let state = prop::sample::select(vec![InputState::Open, InputState::Closed, InputState::Broken]);
-    let program = prop::option::of((any::<i32>(), any::<u64>()).prop_map(|(pid, born)| Program { pid, born }));
+    let program =
+        prop::option::of((any::<i32>(), any::<u64>(), any::<Option<(u64, u64)>>()).prop_map(|(pid, born, file)| Program { pid, born, file: file.map(|(device, inode)| File { device, inode }) }));
     (text(), process, program, (state, offset(), offset()), offset(), any::<u64>(), prop::option::of(size()), any::<bool>()).prop_map(
-        |(label, process, program, input, output_base, age_ms, size, adopted)| {
-            let input = Input { state: input.0, accepted: input.1, written: input.2 };
+        |(label, process, program, input, mut output_base, age_ms, size, adopted)| {
+            let input = Input { state: input.0, accepted: input.1.max(input.2), written: input.1.min(input.2) };
+            if let Process::Ended { out_end, .. } = process {
+                output_base = output_base.min(out_end);
+            }
             ChildRecord { label, process, program, input, output_base, age_ms, size, adopted }
         },
     )
@@ -89,7 +93,8 @@ fn parts() -> impl Strategy<Value = Parts> {
 impl Parts {
     fn to_holder(&self) -> Vec<ToHolder<'_>> {
         let Self { key, offset, .. } = *self;
-        let (wire, piece) = (self.number as u32 | 1, Piece { offset, bytes: &self.bytes });
+        let (newest, ask, piece) = (self.number as u32 | 1, self.number, Piece { offset, bytes: &self.bytes });
+        let wire = Versions { oldest: 1 + (self.number >> 32) as u32 % newest, newest };
         vec![
             ToHolder::Hello { wire, secret: self.secret.as_ref() },
             ToHolder::Upgrade { wire, program: &self.path },
@@ -98,8 +103,8 @@ impl Parts {
             ToHolder::Confirm { key, offset },
             ToHolder::Input { key, piece },
             ToHolder::CloseInput { key, offset },
-            ToHolder::InputIfIdle { key, needs: Needs::InFront, piece },
-            ToHolder::InputIfIdle { key, needs: Needs::LineEditing, piece },
+            ToHolder::InputIfIdle { key, ask, needs: Needs::InFront, text: &self.bytes },
+            ToHolder::InputIfIdle { key, ask, needs: Needs::LineEditing, text: &self.bytes },
             ToHolder::Resize { key, size: self.size },
             ToHolder::Signal { key, signal: (self.number % 64 + 1) as u8, whom: Whom::Process },
             ToHolder::Signal { key, signal: 64, whom: Whom::Group },
@@ -132,7 +137,7 @@ impl Parts {
             ToCore::LockHeld,
         ];
         said.extend(Kind::ALL.map(|kind| ToCore::Child { key, kind, record: self.record.clone() }));
-        said.extend([InputResult::Written, InputResult::Busy, InputResult::Gone, InputResult::Again].map(|result| ToCore::InputResult { key, offset, result }));
+        said.extend([InputResult::Written, InputResult::Busy, InputResult::Gone].map(|result| ToCore::InputResult { key, ask: self.number, result }));
         said.extend(Code::all().map(|code| ToCore::Refused { key: (offset % 2 == 0).then_some(key), code, wire, text: &self.path }));
         said
     }
@@ -209,17 +214,23 @@ fn code(t: Type, key: u64, number: u64, data: &[u8]) -> Option<Code> {
 #[test]
 fn numbers_end_where_they_should() {
     let message = Some(Code::Message);
-    for (t, data) in [(Type::Confirm, &b""[..]), (Type::CloseInput, b""), (Type::Input, b""), (Type::InputIfIdle, b"\x01")] {
+    for (t, data) in [(Type::Confirm, &b""[..]), (Type::CloseInput, b""), (Type::Input, b"")] {
         assert_eq!(code(t, 1, OFFSET_MAX, data), None, "{t:?}");
         assert_eq!(code(t, 1, OFFSET_MAX + 1, data), message, "{t:?}");
         assert_eq!(code(t, 0, 0, data), message, "{t:?} for no child");
     }
     assert_eq!(code(Type::Input, 1, OFFSET_MAX - 1, b"ab"), message, "it would end beyond");
-    assert_eq!(code(Type::Hello, 0, 0, b""), message, "no version");
-    assert_eq!(code(Type::Hello, 0, u64::from(u32::MAX) + 1, b""), message);
-    assert_eq!(code(Type::Hello, 7, 1, b""), message, "a HELLO about a child");
+    let versions = |oldest: u64, newest: u64| oldest << 32 | newest;
+    for (oldest, newest, want) in [(1, 1, None), (2, 3, None), (1, u64::from(u32::MAX), None), (0, 0, message), (0, 1, message), (1, 0, message), (3, 2, message)] {
+        assert_eq!(code(Type::Hello, 0, versions(oldest, newest), b""), want, "{oldest} to {newest}");
+        assert_eq!(code(Type::Upgrade, 0, versions(oldest, newest), b"/new"), want, "{oldest} to {newest}");
+    }
+    assert_eq!(code(Type::InputIfIdle, 0, 0, b"\x01"), message, "for no shell");
+    assert_eq!(code(Type::InputIfIdle, 1, u64::MAX, b"\x01"), None, "its number is no offset");
+    assert_eq!(code(Type::InputIfIdle, 1, 0, b"\x03"), message, "on what condition?");
+    assert_eq!(code(Type::Hello, 7, versions(1, 1), b""), message, "a HELLO about a child");
     for length in [1, 31, 33] {
-        assert_eq!(code(Type::Hello, 0, 1, &[0; 40][..length]), message, "a secret of {length} bytes");
+        assert_eq!(code(Type::Hello, 0, versions(1, 1), &[0; 40][..length]), message, "a secret of {length} bytes");
     }
     for (signal, want) in [(0, message), (1, None), (SIGNAL_MAX, None), (SIGNAL_MAX + 1, message)] {
         assert_eq!(code(Type::Signal, 1, signal, &[2]), want, "signal {signal}");
@@ -229,8 +240,8 @@ fn numbers_end_where_they_should() {
     for (sides, want) in [((1, 1), None), ((COLUMNS_MAX, ROWS_MAX), None), ((0, 1), message), ((1, 0), message), ((COLUMNS_MAX + 1, 1), message), ((1, ROWS_MAX + 1), message)] {
         assert_eq!(code(Type::Resize, 1, 0, &size(sides.0, sides.1)), want, "{sides:?}");
     }
-    assert_eq!(code(Type::Upgrade, 0, 1, b"relative"), message);
-    assert_eq!(code(Type::Upgrade, 0, 1, b"/with\0zero"), message);
+    assert_eq!(code(Type::Upgrade, 0, versions(1, 1), b"relative"), message);
+    assert_eq!(code(Type::Upgrade, 0, versions(1, 1), b"/with\0zero"), message);
     assert_eq!(code(Type::Release, 1, 0, b"x"), message, "bytes where none belong");
 }
 
@@ -243,18 +254,19 @@ fn nothing_is_sent_that_would_be_refused() {
     for m in [
         ToHolder::Stored { mark: &long[..MARK_MAX + 1] },
         ToHolder::Input { key, piece: Piece { offset: 0, bytes: &long[..PIECE_MAX + 1] } },
-        ToHolder::InputIfIdle { key, needs: Needs::InFront, piece: Piece { offset: 0, bytes: &long[..DATA_MAX] } },
+        ToHolder::InputIfIdle { key, ask: 0, needs: Needs::InFront, text: &long[..DATA_MAX] },
         ToHolder::Confirm { key, offset: OFFSET_MAX + 1 },
         ToHolder::Resize { key, size: Size { columns: 0, rows: 1, width: 0, height: 0 } },
         ToHolder::Signal { key, signal: 0, whom: Whom::Group },
-        ToHolder::Upgrade { wire: 1, program: "here" },
+        ToHolder::Upgrade { wire: WIRE, program: "here" },
+        ToHolder::Hello { wire: Versions { oldest: 2, newest: 1 }, secret: None },
     ] {
         assert!(m.put(&mut out).is_err(), "{m:?}");
     }
     assert!(ToCore::Output { key, piece: Piece { offset: 0, bytes: &long[..PIECE_MAX + 1] } }.put(&mut out).is_err());
     assert!(out.is_empty());
     // the most there is goes through
-    ToHolder::InputIfIdle { key, needs: Needs::InFront, piece: Piece { offset: 0, bytes: &long[..DATA_MAX - 1] } }.put(&mut out).unwrap();
+    ToHolder::InputIfIdle { key, ask: 0, needs: Needs::InFront, text: &long[..DATA_MAX - 1] }.put(&mut out).unwrap();
     // a refusal is always sent, its text cut between two characters
     let text = "é".repeat(TEXT_MAX);
     out.clear();

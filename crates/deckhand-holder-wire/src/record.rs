@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::launch::Size;
+use crate::limits::end_of;
 
 /// One child. Sent for each when a core attaches, and again on every change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,11 +28,46 @@ pub struct ChildRecord {
     pub adopted: bool,
 }
 
+impl ChildRecord {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if self.size.is_some_and(|s| !s.fits()) {
+            return Err("a size no terminal has");
+        }
+        numbers_fit(&self.process, &self.input, self.output_base, 0)
+    }
+}
+
+/// Whether a child's numbers can be true together. What a holder says about a child and what it hands over are both
+/// asked this. `held`: how many bytes of output are there from `output_base` on. A record doesn't say, so there it is 0.
+pub(crate) fn numbers_fit(process: &Process, input: &Input, output_base: u64, held: usize) -> Result<(), &'static str> {
+    let output_end = end_of(output_base, held).ok_or("output that no stream reaches")?;
+    if end_of(input.accepted, 0).is_none() {
+        return Err("input that no stream reaches");
+    }
+    if input.written > input.accepted {
+        return Err("more input written than accepted");
+    }
+    match *process {
+        Process::Ended { out_end, .. } if out_end < output_end || end_of(out_end, 0).is_none() => Err("an end before the output's"),
+        _ => Ok(()),
+    }
+}
+
 /// A process: its id, and when it was born, as the system counts it. The two together are never used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Program {
     pub pid: i32,
     pub born: u64,
+    /// What it ran when it was started. An `exec` changes neither its id nor its birth, but this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<File>,
+}
+
+/// A program's file, by the numbers of its device and of itself there: a path can name another one by now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub device: u64,
+    pub inode: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +108,8 @@ pub enum Step {
     Time,
 }
 
-/// A child's input. `accepted` bytes will be written, `written` ones are in the pipe; neither means read.
+/// A child's input. `accepted` bytes will be written, `written` ones are in the pipe; neither means read. Text that only
+/// an idle shell gets isn't counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     pub state: InputState,
@@ -136,7 +173,7 @@ pub struct Front {
     pub group: i32,
     /// It is the child's own group, so nothing the child started is in front.
     pub own: bool,
-    /// The child's first process still runs the program it was started with.
+    /// The child's first process still runs the file it was started with ([`Program::file`]). False if that isn't known.
     pub same_program: bool,
     /// Keys come one by one, as a shell wants them at its prompt.
     pub line_editing: bool,

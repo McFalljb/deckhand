@@ -570,6 +570,7 @@ dependencies = [
 name = "deckhand-holder-wire"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "proptest",
  "serde",
  "serde_json",

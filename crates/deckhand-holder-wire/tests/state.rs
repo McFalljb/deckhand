@@ -20,7 +20,7 @@ fn child(n: u64, kind: Kind) -> Child {
         kind,
         label: format!("child {n}"),
         process: Process::Running,
-        program: Some(Program { pid: 100 + n as i32, born: n }),
+        program: Some(Program { pid: 100 + n as i32, born: n, file: Some(File { device: 1 << 40, inode: n }) }),
         launched: Moment(n),
         size: (kind == Kind::Terminal).then_some(Size { columns: 80, rows: 24, width: 0, height: 0 }),
         adopted: false,
@@ -28,6 +28,7 @@ fn child(n: u64, kind: Kind) -> Child {
         input: Input { state, accepted: 0, written: 0 },
         closing: false,
         queued: vec![],
+        queued_if_idle: 0,
         output_base: 0,
         output: vec![],
         errors_base: 0,
@@ -61,6 +62,7 @@ fn owners(children: &[Child]) -> Vec<Owner> {
 fn everything() -> (State, Vec<Owner>) {
     let mut children = vec![child(1, Kind::Terminal), child(2, Kind::Service), child(3, Kind::Stdio), child(4, Kind::Stdio), child(5, Kind::Stdio), child(6, Kind::Stdio)];
     (children[0].output_base, children[0].output) = (1 << 40, b"the screen".to_vec());
+    (children[0].queued, children[0].queued_if_idle) = (b"ls\n".to_vec(), 3);
     (children[2].input, children[2].closing) = (Input { state: InputState::Open, accepted: 10, written: 7 }, true);
     children[2].queued = b"abc".to_vec();
     (children[2].errors_base, children[2].errors) = (4, b"warning".to_vec());
@@ -143,10 +145,10 @@ fn a_malformed_state_is_refused_whole() {
 #[test]
 fn what_cannot_be_is_refused_by_both_ends() {
     type Spoil = fn(&mut State);
-    let rows: [(&str, Spoil); 22] = [
+    let rows: [(&str, Spoil); 27] = [
         ("a child still starting", |s| s.children[0].process = Process::Starting),
         ("running without a process", |s| s.children[0].program = None),
-        ("failed, and yet with a process", |s| s.children[4].program = Some(Program { pid: 9, born: 1 })),
+        ("failed, and yet with a process", |s| s.children[4].program = Some(Program { pid: 9, born: 1, file: None })),
         ("a terminal without a size", |s| s.children[0].size = None),
         ("a service with a size", |s| s.children[1].size = s.children[0].size),
         ("a service with output", |s| s.children[1].output = b"x".to_vec()),
@@ -160,6 +162,11 @@ fn what_cannot_be_is_refused_by_both_ends() {
         ("closed with input left", |s| s.children[2].input.state = InputState::Closed),
         ("an end before the output's", |s| s.children[3].process = Process::Ended { code: None, signal: None, out_end: 8 }),
         ("an offset that overflows", |s| s.children[0].output_base = u64::MAX),
+        ("output that ends beyond any stream", |s| s.children[0].output_base = OFFSET_MAX - 9),
+        ("error output that does", |s| s.children[2].errors_base = OFFSET_MAX - 6),
+        ("input that does", |s| s.children[2].input = Input { state: InputState::Open, accepted: OFFSET_MAX + 3, written: OFFSET_MAX }),
+        ("more text for an idle shell than waits", |s| s.children[0].queued_if_idle = 4),
+        ("text for an idle shell, for an agent", |s| (s.children[2].queued_if_idle, s.children[2].input.accepted) = (1, 9)),
         ("too much output", |s| s.children[0].output = vec![0; OUTPUT_HELD_MAX + 1]),
         ("too much error output", |s| s.children[2].errors = vec![0; ERRORS_HELD_MAX + 1]),
         ("a long mark", |s| s.mark = vec![0; MARK_MAX + 1]),
@@ -179,6 +186,30 @@ fn what_cannot_be_is_refused_by_both_ends() {
         assert!(good.check(&without(gone)).is_err(), "without {gone:?}");
     }
     assert_eq!(good.check(&without(Owner::Lock)), Ok(()));
+}
+
+/// Text for an idle shell moves no offset. Refused, it leaves no trace; taken, it can wait before the numbered input.
+#[test]
+fn text_for_an_idle_shell_and_numbered_input_wait_together() {
+    let waits = |queued: &[u8], queued_if_idle, accepted, written| {
+        let mut c = child(1, Kind::Terminal);
+        (c.queued, c.queued_if_idle, c.input.accepted, c.input.written) = (queued.to_vec(), queued_if_idle, accepted, written);
+        let state = state(vec![c]);
+        let owners = owners(&state.children);
+        state.write(&owners).is_ok_and(|bytes| State::read(&bytes, owners.len()) == Ok((state, owners)))
+    };
+    assert!(waits(b"four", 0, 4, 0), "INPUT_IF_IDLE was refused: these wait");
+    assert!(!waits(b"four", 0, 7, 0), "it was refused, and counted all the same");
+    assert!(waits(b"lsfour", 2, 4, 0), "it was taken, a part was written, and then more input came");
+    assert!(!waits(b"lsfour", 0, 4, 0) && !waits(b"lsfour", 2, 6, 0));
+    // and to the last byte that a stream can have
+    let last = |output_base, output: &[u8]| {
+        let mut c = child(1, Kind::Terminal);
+        (c.output_base, c.output) = (output_base, output.to_vec());
+        let state = state(vec![c]);
+        state.write(&owners(&state.children)).is_ok()
+    };
+    assert!(last(OFFSET_MAX - 1, b"x") && last(OFFSET_MAX, b"") && !last(OFFSET_MAX, b"x"));
 }
 
 /// The bound on each kind, exactly.
@@ -223,8 +254,13 @@ fn any_child(n: u64) -> impl Strategy<Value = Child> {
             }
         }
         c.output = output;
-        if kind == Kind::Stdio {
-            c.errors = errors;
+        match kind {
+            Kind::Stdio => c.errors = errors,
+            // some of what waits is text for an idle shell
+            _ => {
+                c.queued_if_idle = c.queued.len().min(late as usize);
+                c.input.accepted -= c.queued_if_idle as u64;
+            }
         }
         c
     })

@@ -31,8 +31,12 @@ pub const PATH_BYTES_MAX: usize = 4 << 10;
 pub const LABEL_MAX: usize = 256;
 /// Everything the holder says about one child, or about itself.
 pub const RECORD_MAX: usize = 16 << 10;
-/// Offsets stay below this, so that no sum of an offset and a length overflows.
+/// No stream is longer, so no sum of an offset and a length overflows.
 pub const OFFSET_MAX: u64 = 1 << 62;
+/// Where `length` bytes from `offset` on end. `None`: no stream reaches that far.
+pub fn end_of(offset: u64, length: usize) -> Option<u64> {
+    offset.checked_add(length as u64).filter(|end| *end <= OFFSET_MAX)
+}
 /// A signal's number on either system. The holder refuses one its own system lacks.
 pub const SIGNAL_MAX: u64 = 64;
 /// A terminal's size.

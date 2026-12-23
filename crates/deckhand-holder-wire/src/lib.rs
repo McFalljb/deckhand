@@ -59,3 +59,11 @@ pub struct Versions {
     pub oldest: u32,
     pub newest: u32,
 }
+
+impl Versions {
+    /// The version that both speak: the lower of the two newest, if neither has given it up.
+    pub fn shared(self, other: Self) -> Option<u32> {
+        let wire = self.newest.min(other.newest);
+        (wire > 0 && wire >= self.oldest.max(other.oldest)).then_some(wire)
+    }
+}

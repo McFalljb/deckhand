@@ -78,13 +78,14 @@ impl Took {
     }
 }
 
-/// Whether the tried program may take over from a holder of revision `ours`, for a core whose newest wire is
-/// `core`. The same revision may, since a build can be repeated. An older one never does.
-pub fn may_take_over(revision: u32, wire: Versions, ours: u32, core: u32) -> Result<(), Fault> {
+/// Whether the tried program may take over from a holder of revision `ours`, for a core that speaks `core`. The same
+/// revision may, since a build can be repeated. An older one never does, and neither does one that this core couldn't
+/// talk to: nobody could ask that one for the next upgrade.
+pub fn may_take_over(revision: u32, wire: Versions, ours: u32, core: Versions) -> Result<(), Fault> {
     if revision < ours {
         return Err(Fault(Code::Upgrade, "the new program is older: a holder is never downgraded"));
     }
-    if wire.oldest == 0 || wire.oldest > wire.newest || core < wire.oldest {
+    if wire.shared(core).is_none() {
         return Err(Fault(Code::Upgrade, "the new program doesn't speak this core's language"));
     }
     Ok(())
@@ -109,11 +110,9 @@ mod tests {
 
     #[test]
     fn a_holder_is_never_downgraded() {
-        let wire = Versions { oldest: 2, newest: 4 };
-        let may = |revision, wire, core| may_take_over(revision, wire, 7, core).is_ok();
-        assert!(may(7, wire, 4) && may(8, wire, 2) && may(8, wire, 9));
-        assert!(!may(6, wire, 4), "older");
-        assert!(!may(8, wire, 1), "the core speaks only an older wire");
-        assert!(!may(8, Versions { oldest: 0, newest: 4 }, 4) && !may(8, Versions { oldest: 5, newest: 4 }, 5));
+        let (wire, core) = (Versions { oldest: 2, newest: 4 }, Versions { oldest: 1, newest: 3 });
+        let may = |revision, wire| may_take_over(revision, wire, 7, core).is_ok();
+        assert!(may(7, wire) && may(8, wire) && !may(6, wire));
+        assert!(!may(8, Versions { oldest: 0, newest: 0 }) && !may(8, Versions { oldest: 3, newest: 2 }), "no versions");
     }
 }

@@ -12,14 +12,15 @@
 //! ```
 //!
 //! **The world owns every descriptor and process,** under the names the holder gave it. The holder never sees one,
-//! so it can't leak one. A name that isn't there (any more) reads as [`Read::End`] and writes as [`Write::Gone`].
+//! so it can't leak one. All it ever holds is a descriptor that came over a link, as a value of the world's own
+//! ([`Links::Descriptor`]) that is good for one thing, and closed when it is dropped. A name that isn't there (any more) reads as [`Read::End`] and writes as [`Write::Gone`].
 
 use crate::launch::{Launch, Size};
 use crate::message::{Fault, Whom};
 use crate::record::{Front, Program, Step};
 use crate::secret::Secret;
 use crate::state::State;
-use crate::{ChildKey, Moment};
+use crate::{ChildKey, Moment, Versions};
 
 /// All of the world a holder needs.
 pub trait HolderIo: Clock + Links + Children + Machine {}
@@ -53,8 +54,8 @@ pub struct Readiness {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read {
-    /// At least one byte. `lock`: a descriptor came with them, which [`Links::keep_lock`] takes.
-    Bytes { count: usize, lock: bool },
+    /// At least one.
+    Bytes(usize),
     /// Not now.
     Nothing,
     /// Nothing will come any more: closed, or broken.
@@ -88,15 +89,18 @@ pub enum Accept {
 
 /// The connections. Who is at the other end is checked in here: at the start, and with every read.
 pub trait Links {
+    /// Came over a link, and is closed when dropped. It belongs to the frame that began in the read it came with, so it is
+    /// kept until that frame is whole (`deckhand_os::framed::Incoming`): the rest can come much later.
+    type Descriptor;
     fn accept(&mut self) -> Accept;
-    /// Never more than `into`. What a process sent before it died still counts as its words.
-    fn read_link(&mut self, link: LinkId, into: &mut [u8]) -> Read;
+    /// Never more than `into`, and what came with it is added to `along`. What a process sent before it died still counts as its words.
+    fn read_link(&mut self, link: LinkId, into: &mut [u8], along: &mut Vec<Self::Descriptor>) -> Read;
     fn write_link(&mut self, link: LinkId, bytes: &[u8]) -> Write;
     fn close_link(&mut self, link: LinkId);
     /// Whether the other end is Deckhand's window, by its code. Asked before a window's wish is heard.
     fn is_window(&mut self, link: LinkId) -> bool;
-    /// Holds on to the descriptor that came with the link's last read, instead of any other. False: there was none.
-    fn keep_lock(&mut self, link: LinkId) -> bool;
+    /// Holds on to what came with a `KEEP_LOCK`, instead of any other.
+    fn keep_lock(&mut self, lock: Self::Descriptor);
     fn has_lock(&self) -> bool;
     /// Writes bytes with a copy of the lock at the first one. The caller begins a frame there.
     fn write_link_with_lock(&mut self, link: LinkId, bytes: &[u8]) -> Write;
@@ -139,7 +143,8 @@ pub trait Children {
     fn output_waiting(&mut self, key: ChildKey) -> usize;
 
     fn resize(&mut self, key: ChildKey, size: Size);
-    fn front(&mut self, key: ChildKey) -> Front;
+    /// `started`: what it was started as, which the holder keeps, through upgrades too. It is compared with what runs now.
+    fn front(&mut self, key: ChildKey, started: Program) -> Front;
     /// Reaches only a process that is still this child's, never one that got its number since.
     fn signal(&mut self, key: ChildKey, signal: u8, whom: Whom);
     /// Whether its first process has ended, and how; it is reaped by that. Says so once. In doubt it still runs.
@@ -148,6 +153,17 @@ pub trait Children {
     fn close(&mut self, key: ChildKey);
     /// Forgets it, after it was closed and has ended.
     fn forget(&mut self, key: ChildKey);
+}
+
+/// What came of an upgrade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgraded {
+    /// The next holder goes on with the state, in this process and with all it had but the links. This one is over and
+    /// touches nothing any more. Only a simulator can say so, and goes on with the next one: on a real system this
+    /// program is gone by then.
+    Replaced,
+    /// It didn't happen, and nothing changed.
+    Refused(Fault),
 }
 
 /// The rest.
@@ -164,9 +180,8 @@ pub trait Machine {
     /// Starts a core, checked first: the one that is installed, or the previous one if the user asked for that, or
     /// this program. Not as a child. `Err`: it wasn't started, and why.
     fn start_core(&mut self, program: &str) -> Result<(), String>;
-    /// Replaces this holder with another program, which goes on with `state`. Comes back only if that didn't happen,
-    /// with nothing changed. `wire`: the newest the core speaks.
-    fn upgrade(&mut self, program: &str, wire: u32, state: &State) -> Fault;
+    /// Replaces this holder with another program, which goes on with `state`. `core`: what the core speaks.
+    fn upgrade(&mut self, program: &str, core: Versions, state: &State) -> Upgraded;
     /// One line for the holder's log.
     fn log(&mut self, line: std::fmt::Arguments<'_>);
 }

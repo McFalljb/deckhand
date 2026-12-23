@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::launch::{Kind, Size, is_path};
-use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, LABEL_MAX, MARK_MAX, OFFSET_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINALS_MAX};
-use crate::record::{Input, InputState, Process, Program};
+use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, LABEL_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINALS_MAX, end_of};
+use crate::record::{Input, InputState, Process, Program, numbers_fit};
 use crate::secret::Secret;
 use crate::{ChildKey, Instance, Moment};
 
@@ -70,6 +70,9 @@ pub struct Child {
     pub closing: bool,
     /// Accepted and not written.
     pub queued: Vec<u8>,
+    /// So many of the first bytes of `queued` came by `INPUT_IF_IDLE`. They have no offset, and `input` doesn't count
+    /// them.
+    pub queued_if_idle: usize,
     pub output_base: u64,
     pub output: Vec<u8>,
     pub errors_base: u64,
@@ -128,6 +131,7 @@ struct ChildHead {
     input: Input,
     closing: bool,
     queued: usize,
+    queued_if_idle: usize,
     output_base: u64,
     output: usize,
     errors_base: u64,
@@ -255,6 +259,7 @@ impl Child {
             input: self.input,
             closing: self.closing,
             queued: self.queued.len(),
+            queued_if_idle: self.queued_if_idle,
             output_base: self.output_base,
             output: self.output.len(),
             errors_base: self.errors_base,
@@ -270,9 +275,8 @@ impl Child {
         if self.size.is_some_and(|s| !s.fits()) || self.size.is_some() != (*kind == Kind::Terminal) {
             return Err(Refused("a size that isn't a terminal's"));
         }
-        if self.output_base.max(self.errors_base).max(input.accepted) > OFFSET_MAX {
-            return Err(Refused("an offset no stream reaches"));
-        }
+        numbers_fit(&self.process, input, self.output_base, self.output.len()).map_err(Refused)?;
+        end_of(self.errors_base, self.errors.len()).ok_or(Refused("error output that no stream reaches"))?;
         let output_end = self.output_base + self.output.len() as u64;
         let (writes, reads) = match kind {
             Kind::Terminal => (owned.contains(&Owner::Terminal(*key)), owned.contains(&Owner::Terminal(*key))),
@@ -283,17 +287,18 @@ impl Child {
             Process::Running => true,
             Process::Failed { .. } => false,
             // what isn't read yet must still be there to read
-            Process::Ended { out_end, .. } if out_end < output_end || out_end > OFFSET_MAX || (out_end > output_end && !reads) => {
-                return Err(Refused("an end that isn't where the output ends"));
-            }
+            Process::Ended { out_end, .. } if out_end > output_end && !reads => return Err(Refused("output that nobody can read any more")),
             Process::Ended { .. } => false,
         };
         if self.program.is_some_and(|p| p.pid <= 1) || self.program.is_none() != matches!(self.process, Process::Failed { .. }) {
             return Err(Refused("a child without its process"));
         }
-        let left = input.accepted.checked_sub(input.written).ok_or(Refused("more input written than accepted"))?;
+        let left = input.accepted - input.written;
+        if self.queued_if_idle > self.queued.len() || (self.queued_if_idle > 0 && *kind != Kind::Terminal) {
+            return Err(Refused("text for a shell that isn't one's"));
+        }
         let right = match input.state {
-            InputState::Open => runs && writes && left == self.queued.len() as u64,
+            InputState::Open => runs && writes && left == (self.queued.len() - self.queued_if_idle) as u64,
             InputState::Closed => left == 0 && self.queued.is_empty(),
             InputState::Broken => self.queued.is_empty(),
         };
@@ -328,6 +333,7 @@ impl ChildHead {
             input: self.input,
             closing: self.closing,
             queued: bytes(self.queued)?,
+            queued_if_idle: self.queued_if_idle,
             output_base: self.output_base,
             output: bytes(self.output)?,
             errors_base: self.errors_base,

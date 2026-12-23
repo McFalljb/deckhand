@@ -5,9 +5,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::frame::{Frame, Type};
 use crate::launch::{Launch, Size, is_path};
-use crate::limits::{MARK_MAX, OFFSET_MAX, SIGNAL_MAX, TEXT_MAX};
+use crate::limits::{MARK_MAX, SIGNAL_MAX, TEXT_MAX, end_of};
 use crate::record::{ChildRecord, Front, HolderRecord, Supervision};
-use crate::{ChildKey, Instance};
+use crate::{ChildKey, Instance, Versions};
 
 /// Why something was refused, by its number on the wire. A number is never changed or used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,17 +103,15 @@ pub enum Needs {
     LineEditing = 2,
 }
 
-/// What became of it. In each case its bytes count as accepted, so what follows them has its offset already.
+/// What became of such a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum InputResult {
     Written = 1,
-    /// Something else is in front, or it can't be told. Nothing was written.
+    /// Something else is in front, or earlier input still waits, or it can't be told. Nothing was written.
     Busy = 2,
     /// The child has ended or reads no more. Nothing was written.
     Gone = 3,
-    /// Its bytes were accepted before. What became of them was said then.
-    Again = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,16 +149,17 @@ pub enum Supervise<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToHolder<'a> {
     /// The first frame. What the attached core sent before is done first, then every older link ends, then comes the
-    /// answer.
+    /// answer. `wire` is all that the core speaks. A holder that is too old for it welcomes it too, since only then can
+    /// it be asked to upgrade.
     Hello {
-        wire: u32,
+        wire: Versions,
         secret: Option<&'a [u8; 32]>,
     },
     /// From the attached core, as the last frame on its link. The link ends and the core attaches again, or `REFUSED`
     /// comes and the link goes on. A core may also send it after a `WELCOME` in a version it no longer speaks. `wire`
-    /// is the newest it speaks: the new program must speak it, or an older one that it speaks too.
+    /// is all that the core speaks: the holder refuses a program that shares none of it.
     Upgrade {
-        wire: u32,
+        wire: Versions,
         program: &'a str,
     },
     /// The mark of the core's store, which the holder doesn't understand: after `LISTED`, and after every commit
@@ -191,11 +190,13 @@ pub enum ToHolder<'a> {
         key: ChildKey,
         offset: u64,
     },
-    /// Input for a shell at its prompt, all of it or nothing. `INPUT_RESULT` answers.
+    /// Text for a shell at its prompt, all of it or nothing. `INPUT_RESULT` answers, with the same number. It is no part
+    /// of the input that has offsets, whether it was taken or not. If the answer gets lost, nobody knows.
     InputIfIdle {
         key: ChildKey,
+        ask: u64,
         needs: Needs,
-        piece: Piece<'a>,
+        text: &'a [u8],
     },
     Resize {
         key: ChildKey,
@@ -263,10 +264,9 @@ pub enum ToCore<'a> {
         key: ChildKey,
         piece: Piece<'a>,
     },
-    /// `offset`: of the text it was asked to write.
     InputResult {
         key: ChildKey,
-        offset: u64,
+        ask: u64,
         result: InputResult,
     },
     FrontIs {
@@ -295,19 +295,19 @@ impl<'a> ToHolder<'a> {
     pub fn put(&self, out: &mut Vec<u8>) -> Result<(), Fault> {
         let none: &[u8] = &[];
         match self {
-            Self::Hello { wire, secret } => put(out, Type::Hello, 0, u64::from(*wire), secret.map_or(none, |s| s)),
-            Self::Upgrade { wire, program } => put(out, Type::Upgrade, 0, u64::from(*wire), path(program.as_bytes())?.as_bytes()),
+            Self::Hello { wire, secret } => put(out, Type::Hello, 0, put_versions(*wire)?, secret.map_or(none, |s| s)),
+            Self::Upgrade { wire, program } => put(out, Type::Upgrade, 0, put_versions(*wire)?, path(program.as_bytes())?.as_bytes()),
             Self::Stored { mark } => put(out, Type::Stored, 0, 0, bounded_mark(mark)?),
             Self::Spawn { key, launch } => put(out, Type::Spawn, key.get(), launch.kind() as u64, &launch.write()?),
             Self::Confirm { key, offset } => put(out, Type::Confirm, key.get(), bounded(*offset, 0)?, none),
             Self::Input { key, piece } => put_piece(out, Type::Input, *key, piece)?,
             Self::CloseInput { key, offset } => put(out, Type::CloseInput, key.get(), bounded(*offset, 0)?, none),
-            Self::InputIfIdle { key, needs, piece } => {
-                let data = [&[*needs as u8], piece.bytes].concat();
+            Self::InputIfIdle { key, ask, needs, text } => {
+                let data = [&[*needs as u8], *text].concat();
                 if data.len() > crate::frame::data_max(Type::InputIfIdle as u8) {
                     return Err(message("a text that is too long to be written at once"));
                 }
-                put(out, Type::InputIfIdle, key.get(), bounded(piece.offset, piece.bytes.len())?, &data);
+                put(out, Type::InputIfIdle, key.get(), *ask, &data);
             }
             Self::Resize { key, size } => {
                 if !size.fits() {
@@ -345,21 +345,21 @@ impl<'a> ToHolder<'a> {
             return Err(message("a child is named where none belongs"));
         }
         Ok(match t {
-            Type::Hello => Self::Hello { wire: wire(number)?, secret: optional_secret(data)? },
-            Type::Upgrade => Self::Upgrade { wire: wire(number)?, program: path(data)? },
+            Type::Hello => Self::Hello { wire: versions(number)?, secret: optional_secret(data)? },
+            Type::Upgrade => Self::Upgrade { wire: versions(number)?, program: path(data)? },
             Type::Stored => Self::Stored { mark: bounded_mark(data)? },
             Type::Spawn => Self::Spawn { key: child()?, launch: Launch::read(number, data)? },
             Type::Confirm => empty().and(Ok(Self::Confirm { key: child()?, offset: bounded(number, 0)? }))?,
             Type::Input => Self::Input { key: child()?, piece: piece(number, data)? },
             Type::CloseInput => empty().and(Ok(Self::CloseInput { key: child()?, offset: bounded(number, 0)? }))?,
             Type::InputIfIdle => {
-                let (needs, bytes) = data.split_first().ok_or(message("no text"))?;
+                let (needs, text) = data.split_first().ok_or(message("no text"))?;
                 let needs = match needs {
                     1 => Needs::InFront,
                     2 => Needs::LineEditing,
                     _ => return Err(message("a condition this holder doesn't know")),
                 };
-                Self::InputIfIdle { key: child()?, needs, piece: piece(number, bytes)? }
+                Self::InputIfIdle { key: child()?, ask: number, needs, text }
             }
             Type::Resize => {
                 let sides: &[u8; 8] = data.try_into().map_err(|_| message("not a size"))?;
@@ -413,11 +413,14 @@ impl<'a> ToCore<'a> {
                 put(out, Type::Refused, key.map_or(0, ChildKey::get), code.number(), &[&wire.to_le_bytes(), text.as_bytes()].concat());
             }
             Self::Holder(record) => put_json(out, Type::Holder, 0, 0, record)?,
-            Self::Child { key, kind, record } => put_json(out, Type::Child, key.get(), *kind as u64, record)?,
+            Self::Child { key, kind, record } => {
+                record.check().map_err(message)?;
+                put_json(out, Type::Child, key.get(), *kind as u64, record)?;
+            }
             Self::Listed => put(out, Type::Listed, 0, 0, none),
             Self::Output { key, piece } => put_piece(out, Type::Output, *key, piece)?,
             Self::Errors { key, piece } => put_piece(out, Type::Errors, *key, piece)?,
-            Self::InputResult { key, offset, result } => put(out, Type::InputResult, key.get(), bounded(*offset, 0)?, &[*result as u8]),
+            Self::InputResult { key, ask, result } => put(out, Type::InputResult, key.get(), *ask, &[*result as u8]),
             Self::FrontIs { key, ask, front } => put_json(out, Type::FrontIs, key.get(), *ask, front)?,
             Self::Pong { ask } => put(out, Type::Pong, 0, *ask, none),
             Self::Supervision(record) => put_json(out, Type::Supervision, 0, 0, record)?,
@@ -445,7 +448,7 @@ impl<'a> ToCore<'a> {
             Type::Holder => Self::Holder(json(data)?),
             Type::Child => {
                 let record: ChildRecord = json(data)?;
-                bounded(record.output_base, 0)?;
+                record.check().map_err(message)?;
                 Self::Child { key: child()?, kind: crate::launch::Kind::of(number)?, record }
             }
             Type::Listed => Self::Listed,
@@ -456,10 +459,9 @@ impl<'a> ToCore<'a> {
                     [1] => InputResult::Written,
                     [2] => InputResult::Busy,
                     [3] => InputResult::Gone,
-                    [4] => InputResult::Again,
                     _ => return Err(message("a result this core doesn't know")),
                 };
-                Self::InputResult { key: child()?, offset: bounded(number, 0)?, result }
+                Self::InputResult { key: child()?, ask: number, result }
             }
             Type::FrontIs => Self::FrontIs { key: child()?, ask: number, front: json(data)? },
             Type::Pong => Self::Pong { ask: number },
@@ -500,6 +502,17 @@ fn wire(number: u64) -> Result<u32, Fault> {
     u32::try_from(number).ok().filter(|w| *w > 0).ok_or(message("no wire version"))
 }
 
+/// The newest in the lower half, the oldest in the upper one.
+fn versions(number: u64) -> Result<Versions, Fault> {
+    let wire = Versions { oldest: (number >> 32) as u32, newest: number as u32 };
+    if (1..=wire.newest).contains(&wire.oldest) { Ok(wire) } else { Err(message("no wire versions")) }
+}
+
+fn put_versions(wire: Versions) -> Result<u64, Fault> {
+    let number = u64::from(wire.oldest) << 32 | u64::from(wire.newest);
+    versions(number).and(Ok(number))
+}
+
 fn path(data: &[u8]) -> Result<&str, Fault> {
     str::from_utf8(data).ok().filter(|p| is_path(p)).ok_or(message("not an absolute path"))
 }
@@ -517,7 +530,7 @@ fn piece(offset: u64, bytes: &[u8]) -> Result<Piece<'_>, Fault> {
 }
 
 fn bounded(offset: u64, length: usize) -> Result<u64, Fault> {
-    if offset <= OFFSET_MAX - length as u64 { Ok(offset) } else { Err(message("an offset no stream reaches")) }
+    end_of(offset, length).map(|_| offset).ok_or(message("an offset no stream reaches"))
 }
 
 fn signal_number(number: u64) -> Result<u8, Fault> {

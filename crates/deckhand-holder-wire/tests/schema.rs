@@ -7,7 +7,7 @@ use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::*;
 use deckhand_holder_wire::record::*;
 use deckhand_holder_wire::state::{Child, Owner, State, Watch};
-use deckhand_holder_wire::{ChildKey, Instance, Moment, handoff};
+use deckhand_holder_wire::{ChildKey, Instance, Moment, Versions, handoff};
 use serde_json::{Value, json};
 
 const FROZEN: [&str; 4] = ["Hello", "Welcome", "Refused", "Upgrade"];
@@ -29,13 +29,14 @@ fn the_frozen_bytes() {
         m.put(&mut out).unwrap();
         out
     };
+    let wire = Versions { oldest: 2, newest: 3 };
     // length, type, key, number, data
-    let hello = [&[17, 0, 0, 0, 1][..], &[0; 8], &[3, 0, 0, 0, 0, 0, 0, 0]].concat();
-    assert_eq!(to_holder(ToHolder::Hello { wire: 3, secret: None }), hello);
-    let hello = [&[49, 0, 0, 0, 1][..], &[0; 8], &[3, 0, 0, 0, 0, 0, 0, 0], &[9; 32]].concat();
-    assert_eq!(to_holder(ToHolder::Hello { wire: 3, secret: Some(&[9; 32]) }), hello);
-    let upgrade = [&[21, 0, 0, 0, 4][..], &[0; 8], &[3, 0, 0, 0, 0, 0, 0, 0], b"/new"].concat();
-    assert_eq!(to_holder(ToHolder::Upgrade { wire: 3, program: "/new" }), upgrade);
+    let hello = [&[17, 0, 0, 0, 1][..], &[0; 8], &[3, 0, 0, 0, 2, 0, 0, 0]].concat();
+    assert_eq!(to_holder(ToHolder::Hello { wire, secret: None }), hello);
+    let hello = [&[49, 0, 0, 0, 1][..], &[0; 8], &[3, 0, 0, 0, 2, 0, 0, 0], &[9; 32]].concat();
+    assert_eq!(to_holder(ToHolder::Hello { wire, secret: Some(&[9; 32]) }), hello);
+    let upgrade = [&[21, 0, 0, 0, 4][..], &[0; 8], &[3, 0, 0, 0, 2, 0, 0, 0], b"/new"].concat();
+    assert_eq!(to_holder(ToHolder::Upgrade { wire, program: "/new" }), upgrade);
     let welcome = [&[37, 0, 0, 0, 2][..], &[0; 8], &[3, 0, 0, 0, 0, 0, 0, 0], &[7; 16], b"mark"].concat();
     assert_eq!(to_core(ToCore::Welcome { wire: 3, instance: Instance([7; 16]), mark: b"mark" }), welcome);
     // the code, then the newest version the holder speaks, then the text
@@ -86,10 +87,10 @@ fn schema() -> Value {
         "frozen": {
             "header": "length u32 (of what follows it), type u8, child key u64 (0: none), number u64, data; little-endian",
             "types": frozen_types,
-            "HELLO": "number: the newest version the core speaks. data: nothing, or the 32 bytes of a successor's secret",
+            "HELLO": "number: the newest version the core speaks (its lower u32) and the oldest (its upper one). data: nothing, or the 32 bytes of a successor's secret",
             "WELCOME": "number: the version both speak. data: the holder's instance (16 bytes), then the mark it was last told",
             "REFUSED": "key: the child, or 0 for the link. number: the code. data: the newest version the holder speaks (u32), then text for people",
-            "UPGRADE": "number: the newest version the core speaks. data: the path of the new program",
+            "UPGRADE": "number: as in HELLO. data: the path of the new program",
             "messages": frozen,
         },
         "wire": { "oldest": WIRE.oldest, "newest": WIRE.newest },
@@ -121,11 +122,11 @@ fn messages() -> Vec<Value> {
     let service = Service { log: "/run/a.log".into(), run_lock: "/run/a.lock".into(), spec: "1f".into() };
     let input = Input { state: InputState::Open, accepted: 9, written: 4 };
     let record = |process, program| ChildRecord { label: "a".into(), process, program, input, output_base: 3, age_ms: 1000, size: Some(size), adopted: true };
-    let program = Some(Program { pid: 77, born: 12 });
+    let program = Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) });
     let to_holder = [
-        ToHolder::Hello { wire: 1, secret: None },
-        ToHolder::Hello { wire: 1, secret: Some(&[9; 32]) },
-        ToHolder::Upgrade { wire: 1, program: "/new" },
+        ToHolder::Hello { wire: WIRE, secret: None },
+        ToHolder::Hello { wire: WIRE, secret: Some(&[9; 32]) },
+        ToHolder::Upgrade { wire: WIRE, program: "/new" },
         ToHolder::Stored { mark: b"mark" },
         ToHolder::Spawn { key, launch: launch(Role::Terminal(size)) },
         ToHolder::Spawn { key, launch: launch(Role::Service(service)) },
@@ -133,8 +134,8 @@ fn messages() -> Vec<Value> {
         ToHolder::Confirm { key, offset: 258 },
         ToHolder::Input { key, piece },
         ToHolder::CloseInput { key, offset: 262 },
-        ToHolder::InputIfIdle { key, needs: Needs::InFront, piece },
-        ToHolder::InputIfIdle { key, needs: Needs::LineEditing, piece },
+        ToHolder::InputIfIdle { key, ask: 6, needs: Needs::InFront, text: b"text" },
+        ToHolder::InputIfIdle { key, ask: 6, needs: Needs::LineEditing, text: b"text" },
         ToHolder::Resize { key, size },
         ToHolder::Signal { key, signal: 2, whom: Whom::Process },
         ToHolder::Signal { key, signal: 2, whom: Whom::Group },
@@ -163,10 +164,9 @@ fn messages() -> Vec<Value> {
         ToCore::Listed,
         ToCore::Output { key, piece },
         ToCore::Errors { key, piece },
-        ToCore::InputResult { key, offset: 258, result: InputResult::Written },
-        ToCore::InputResult { key, offset: 258, result: InputResult::Busy },
-        ToCore::InputResult { key, offset: 258, result: InputResult::Gone },
-        ToCore::InputResult { key, offset: 258, result: InputResult::Again },
+        ToCore::InputResult { key, ask: 6, result: InputResult::Written },
+        ToCore::InputResult { key, ask: 6, result: InputResult::Busy },
+        ToCore::InputResult { key, ask: 6, result: InputResult::Gone },
         ToCore::FrontIs { key, ask: 6, front: Front { group: 77, own: true, same_program: true, line_editing: true } },
         ToCore::Pong { ask: 6 },
         ToCore::Supervision(Supervision { attached: true, failures: 0, gave_up: false, previous: true }),
@@ -198,7 +198,7 @@ fn state() -> String {
             kind: Kind::Stdio,
             label: "a".into(),
             process: Process::Running,
-            program: Some(Program { pid: 77, born: 12 }),
+            program: Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) }),
             launched: Moment(1),
             size: None,
             adopted: false,
@@ -206,6 +206,7 @@ fn state() -> String {
             input: Input { state: InputState::Open, accepted: 9, written: 6 },
             closing: true,
             queued: b"abc".to_vec(),
+            queued_if_idle: 0,
             output_base: 3,
             output: b"out".to_vec(),
             errors_base: 0,

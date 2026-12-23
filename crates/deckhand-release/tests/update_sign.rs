@@ -72,7 +72,13 @@ fn signs_and_verifies() {
         desk.refuses(&["verify", PUBLIC, "1.2.3", file, "sig"], "BAD signature");
         fs::write(&path, before).expect("a file");
     }
-    // the last .sig is the Mac core's
+    // the last .sig is the Mac core's. Up to the limit, more newlines change nothing
+    let sig = desk.read("sig");
+    fs::write(desk.path("sig"), format!("{sig}{}", "\n".repeat(4096 - sig.len()))).expect("a file");
+    assert_eq!(desk.run(&["verify", PUBLIC, "1.2.3", MAC, "sig"]).0, 0);
+    fs::write(desk.path("sig"), format!("{sig}{}", "\n".repeat(4097 - sig.len()))).expect("a file");
+    desk.refuses(&["verify", PUBLIC, "1.2.3", MAC, "sig"], "longer than 4096 bytes");
+    fs::write(desk.path("sig"), sig).expect("a file");
     desk.refuses(&["verify", PUBLIC, "1.2.3", LINUX, "sig"], "BAD signature");
     desk.refuses(&["verify", PUBLIC, "1.2.3", ZIP, "sig"], "not a Deckhand .sig file for");
     desk.refuses(&["verify", PUBLIC, "1.2.4", MAC, "sig"], "is not named");

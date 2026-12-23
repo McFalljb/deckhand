@@ -10,7 +10,7 @@ mod key;
 mod manifest;
 
 pub use archive::{CoreArchive, Offer};
-pub use key::{BadKey, PrivateKey, PublicKey};
+pub use key::{BadKey, PrivateKey, PublicKey, SIG_FILE_MAX};
 pub use manifest::{Asset, BadCdHash, BadVersion, CdHash, Digest, Manifest, Target, Version, app_name, core_name, parse_core_name};
 
 use std::fmt;

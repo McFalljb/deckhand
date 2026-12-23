@@ -160,6 +160,8 @@ fn links_and_devices_are_refused() {
         let link = Item { kind, mode: 0o777, ..file(&format!("{TOP}/l"), b"") };
         assert!(refusal(&[folder(TOP), program(), link]).contains("is a link"));
     }
+    let target = Item { kind: EntryType::GNULongLink, ..file("././@LongLink", b"deckhand-core-serve\0") };
+    assert!(refusal(&[folder(TOP), program(), target, file(&format!("{TOP}/l"), b"")]).contains("is a link"), "a file with a link's long target");
     for kind in [EntryType::Fifo, EntryType::Char, EntryType::Block, EntryType::Continuous, EntryType::XGlobalHeader, EntryType::new(b'V')] {
         let why = refusal(&[folder(TOP), program(), Item { kind, ..file(&format!("{TOP}/x"), b"") }]);
         assert!(why.contains("is not a file or folder"), "{kind:?}: {why}");
@@ -167,6 +169,52 @@ fn links_and_devices_are_refused() {
     // the tar reader itself refuses this one, for want of a map of its holes
     refusal(&[folder(TOP), program(), Item { kind: EntryType::GNUSparse, ..file(&format!("{TOP}/x"), b"") }]);
     assert!(refusal(&[Item { kind: EntryType::Symlink, ..folder(TOP) }, program()]).contains("is a link"), "the top itself");
+}
+
+/// GNU tar 1.35 made these, in each way it has to write a file with holes:
+///
+/// ```sh
+/// tar -cz --sparse --format=gnu ...
+/// tar -cz --sparse --format=posix --sparse-version=1.0 --pax-option=delete=atime,delete=ctime,delete=mtime ...
+/// ```
+///
+/// Read without knowing about holes, `holes` would be a file of other content.
+#[test]
+fn sparse_files_are_refused() {
+    let (gnu, others) = (include_bytes!("sparse/gnu.tar.gz"), [&include_bytes!("sparse/0.0.tar.gz")[..], include_bytes!("sparse/0.1.tar.gz"), include_bytes!("sparse/1.0.tar.gz")]);
+    let into = tempfile::tempdir().expect("a folder");
+    let why = install(gnu, into.path()).expect_err("holes").to_string();
+    assert!(why.contains("not a file or folder"), "{why}");
+    for archive in others {
+        let why = install(archive, into.path()).expect_err("holes").to_string();
+        assert!(why.contains("GNU.sparse."), "{why}");
+    }
+    assert_eq!(files(into.path()), BTreeMap::new(), "nothing is written");
+}
+
+/// macOS's tar writes `path` for a long or accented name and `mtime` for parts of a second.
+#[test]
+fn only_known_extended_headers_are_read() {
+    let archive = |extended: &[(&str, &[u8])]| {
+        let mut pax = tar::Builder::new(Vec::new());
+        pax.append_pax_extensions(extended.iter().copied()).expect("memory can be written");
+        let pax = pax.into_inner().expect("memory can be written");
+        let start = tar(&[folder(TOP), program()]);
+        gzip(&[&start[..start.len() - 1024], &pax[..pax.len() - 1024], &tar(&[file(&format!("{TOP}/short"), b"x")])].concat())
+    };
+    let into = tempfile::tempdir().expect("a folder");
+    let name = format!("{TOP}/\u{e9}{}", "long".repeat(40));
+    assert_eq!(install(&archive(&[("mtime", b"1.5"), ("path", name.as_bytes())]), into.path()), Ok(()));
+    assert_eq!(files(into.path()).get(&name), Some(&Some((b"x".to_vec(), 0))), "the long name counts");
+
+    let into = tempfile::tempdir().expect("a folder");
+    for key in ["comment", "size", "uid", "linkpath", "hdrcharset", "SCHILY.xattr.user.x", "GNU.sparse.major", "Path", ""] {
+        let why = install(&archive(&[("mtime", b"1.5"), (key, b"1")]), into.path()).expect_err(key).to_string();
+        assert!(why.contains(&format!("an extended header {key:?}")), "{key}: {why}");
+    }
+    let why = install(&archive(&[("path", format!("{TOP}/../x").as_bytes())]), into.path()).expect_err("..").to_string();
+    assert!(why.contains("not plain"), "{why}");
+    assert_eq!(files(into.path()), BTreeMap::new(), "nothing is written");
 }
 
 #[test]
@@ -257,13 +305,18 @@ fn nothing_follows_the_end() {
         let why = install(&[gzip(&good), after].concat(), into.path());
         assert_eq!(why, Err(Refused::Contents("the archive goes on after its gzip data ends".to_owned())));
     }
-    for after in [hidden, b"x".to_vec(), [vec![0; 20_000], b"x".to_vec()].concat()] {
-        let why = install(&gzip(&[good.clone(), after].concat()), into.path());
-        assert_eq!(why, Err(Refused::Contents("the archive goes on after its last entry".to_owned())));
+    let entries = &good[..good.len() - 1024];
+    let zeros = |n| vec![0; n];
+    for end in [zeros(0), zeros(1), zeros(512), zeros(1023), zeros(1025), zeros(20_000), [zeros(1024), hidden].concat(), [zeros(20_480), b"x".to_vec()].concat()] {
+        let why = install(&gzip(&[entries, &end].concat()), into.path());
+        assert!(matches!(why, Err(Refused::Contents(_))), "{why:?}, {} bytes after the entries", end.len());
     }
     assert_eq!(files(into.path()), BTreeMap::new(), "nothing is written");
-    // tar fills its last record with zeros
-    assert_eq!(install(&gzip(&[good, vec![0; 10_240]].concat()), into.path()), Ok(()));
+    // two blocks end a tar, and GNU tar fills up to 20 with more of them
+    for end in [1024, 1536, 10_240] {
+        let into = tempfile::tempdir().expect("a folder");
+        assert_eq!(install(&gzip(&[entries, &zeros(end)].concat()), into.path()), Ok(()), "{end} zeros");
+    }
 }
 
 /// Both limits are v1's.

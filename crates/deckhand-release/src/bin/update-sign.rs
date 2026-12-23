@@ -19,7 +19,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 
-use deckhand_release::{Asset, Digest, Manifest, PrivateKey, PublicKey, Refused, Version, app_name, parse_core_name};
+use deckhand_release::{Asset, Digest, Manifest, PrivateKey, PublicKey, Refused, SIG_FILE_MAX, Version, app_name, parse_core_name};
 use rustix::fs::OFlags;
 
 const USAGE: &str = "usage: update-sign keygen FILE | pubkey KEYFILE | sign [--v3] KEYFILE VERSION FILE CDHASH SIG | verify PUBKEY VERSION FILE SIG | manifest VERSION FILE CDHASH";
@@ -73,7 +73,7 @@ fn sign(key_file: &str, version: &str, file: &str, cdhash: &str, sig: &str) -> R
 
 fn verify(key: &str, version: &str, file: &str, sig: &str) -> Result<(), String> {
     let key: PublicKey = key.parse().map_err(|_| "PUBKEY is not a public key (32 bytes in base64)")?;
-    let text = fs::read_to_string(sig).map_err(|e| format!("cannot read {sig}: {e}"))?;
+    let text = File::open(sig).map_err(|e| format!("cannot read {sig}: {e}")).and_then(|file| read_small(file, sig, SIG_FILE_MAX))?;
     let version = version_of(version)?;
     let checked = match kind_of(file, version)? {
         Kind::App => key.check_app(version, &digest(file)?, &text).map(drop),
@@ -124,6 +124,13 @@ fn base_name(file: &str) -> &str {
     Path::new(file).file_name().and_then(OsStr::to_str).unwrap_or(file)
 }
 
+/// The whole text, or a refusal once it is longer than `max`: it is never cut off, and never read further.
+fn read_small(file: File, path: &str, max: u64) -> Result<String, String> {
+    let mut text = String::new();
+    file.take(max + 1).read_to_string(&mut text).map_err(|e| format!("cannot read {path}: {e}"))?;
+    if text.len() as u64 > max { Err(format!("{path} is longer than {max} bytes")) } else { Ok(text) }
+}
+
 /// The key in a file that only its owner can read. The file is opened once, never through a link, and what is
 /// checked is the open file. Its folder must not be writable by others, who could swap the file.
 fn private_key(path: &str) -> Result<PrivateKey, String> {
@@ -145,10 +152,6 @@ fn private_key(path: &str) -> Result<PrivateKey, String> {
     if its.mode() & 0o077 != 0 {
         return Err(format!("{path} is readable by others: chmod 600 it first"));
     }
-    let mut text = String::new();
-    file.take(KEY_FILE_MAX + 1).read_to_string(&mut text).map_err(|e| format!("cannot read the key file: {e}"))?;
-    if text.len() as u64 > KEY_FILE_MAX {
-        return Err(format!("the key file is not a key: it is longer than {KEY_FILE_MAX} bytes"));
-    }
+    let text = read_small(file, path, KEY_FILE_MAX)?;
     text.parse().map_err(|_| "the private key is not a base64 Ed25519 seed (32 bytes)".to_owned())
 }

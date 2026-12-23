@@ -12,6 +12,10 @@ use tar::EntryType;
 use crate::manifest::{MAX_DEPTH, MAX_ENTRIES};
 use crate::{Digest, PublicKey, Refused, Target, Version, parse_core_name};
 
+/// The extended headers that may come with an entry. GNU tar's own format, which the Linux archive has, needs none; macOS's
+/// tar writes these for a long or accented name and for a time's parts of a second.
+const PAX_KEYS: [&[u8]; 2] = [b"path", b"mtime"];
+
 /// A core archive as it came from somewhere, with nothing about it believed yet.
 #[derive(Clone, Copy)]
 pub struct Offer<'a> {
@@ -102,20 +106,21 @@ impl<'a> CoreArchive<'a> {
         for entry in archive.entries()? {
             let mut entry = entry?;
             let path = entry.path_bytes().into_owned();
-            let kind = kind_of(entry.header(), &String::from_utf8_lossy(&path))?;
+            let kind = kind_of(&mut entry, &String::from_utf8_lossy(&path))?;
             let path = self.place(path, kind, &seen)?;
             each(Entry { path: &path, kind }, &mut entry)?;
             seen.insert(path, kind);
         }
-        // tar fills its last record with zeros; anything else would be entries that were not looked at
-        let (mut rest, mut piece) = (archive.into_inner(), [0; 8192]);
-        loop {
+        // the reader stopped at the first block of zeros. Two or more end a tar, and nothing follows them
+        let (mut rest, mut piece, mut zeros) = (archive.into_inner(), [0; 8192], 0);
+        let ends_as_a_tar = loop {
             match rest.read(&mut piece)? {
-                0 => return Ok(seen),
-                n if piece[..n].iter().all(|b| *b == 0) => {}
-                _ => return Err(refuse("the archive goes on after its last entry".to_owned())),
+                0 => break zeros > 0 && zeros % 512 == 0,
+                n if piece[..n].iter().all(|b| *b == 0) => zeros += n,
+                _ => break false,
             }
-        }
+        };
+        if ends_as_a_tar { Ok(seen) } else { Err(refuse("the archive's entries are not followed by whole blocks of zeros, at least two, and nothing else".to_owned())) }
     }
 
     /// The entry's path, without a folder's last slash. Every folder comes before what is in it and nothing
@@ -159,12 +164,22 @@ enum Kind {
     File { mode: u32 },
 }
 
-fn kind_of(header: &tar::Header, path: &str) -> io::Result<Kind> {
-    let mode = header.mode()? & 0o7777; // some packers put the file's type above these bits
-    let kind = match header.entry_type() {
+/// Plain files and folders, as release archives have them. Whatever else tar can say about an entry is refused, since
+/// it would be unpacked as something other than what was packed: a file with holes, say, as its parts in a row.
+fn kind_of(entry: &mut tar::Entry<impl Read>, path: &str) -> io::Result<Kind> {
+    for extended in entry.pax_extensions()?.into_iter().flatten() {
+        let extended = extended?;
+        if !PAX_KEYS.contains(&extended.key_bytes()) {
+            return Err(refuse(format!("{path:?} in the archive has an extended header {:?}", String::from_utf8_lossy(extended.key_bytes()))));
+        }
+    }
+    if entry.link_name_bytes().is_some() {
+        return Err(refuse(format!("{path:?} in the archive is a link")));
+    }
+    let mode = entry.header().mode()? & 0o7777; // some packers put the file's type above these bits
+    let kind = match entry.header().entry_type() {
         EntryType::Directory => Kind::Folder,
         EntryType::Regular => Kind::File { mode: if mode & 0o100 != 0 { 0o755 } else { 0o644 } },
-        EntryType::Symlink | EntryType::Link => return Err(refuse(format!("{path:?} in the archive is a link"))),
         _ => return Err(refuse(format!("{path:?} in the archive is not a file or folder"))),
     };
     if mode & !0o755 != 0 {

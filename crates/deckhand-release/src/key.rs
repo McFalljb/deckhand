@@ -14,8 +14,8 @@ use crate::{Asset, CdHash, Digest, Manifest, Refused, Target, Version};
 const RELEASE_KEY: &str = "WLmBpaet8DK5313TmDQz0PdG2QDwJI684gSeYrcFyLI=";
 
 const SIG_HEAD: &str = "deckhand-update-sig v3";
-/// Far above the 200 bytes that a `.sig` file has.
-const SIG_FILE_MAX: usize = 4096;
+/// The most bytes a `.sig` file may have, far above the 200 it has. Read no more than one byte beyond it.
+pub const SIG_FILE_MAX: u64 = 4096;
 /// Stands where an app has its CDHash.
 pub(crate) const NO_CDHASH: &str = "none";
 
@@ -82,7 +82,7 @@ impl PublicKey {
 
 /// The CDHash as written, in lower case, and the signature.
 fn parse_sig(text: &str) -> Option<(String, Signature)> {
-    if text.len() > SIG_FILE_MAX {
+    if text.len() as u64 > SIG_FILE_MAX {
         return None;
     }
     let mut lines = text.trim_end_matches('\n').lines();

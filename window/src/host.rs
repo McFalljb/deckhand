@@ -15,11 +15,11 @@ use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, anchored, deferred, div, px};
+use gpui_kit::{AnyElement, AnyView, App, Bounds, Context, Entity, PathPromptOptions, Pixels, SharedString, WeakEntity, Window, anchored, canvas, deferred, div, px};
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
-use crate::surfaces::{CommitFile, CoreLink, Surfaces};
+use crate::surfaces::{CommitFile, CoreLink, Surfaces, SurfacesEvent};
 
 /// The ids of the commands scripts send.
 const ID_PREFIX: &str = "script:";
@@ -262,16 +262,34 @@ pub struct Places {
     surfaces: Entity<Surfaces>,
     /// by tab: in how many
     shown: RefCell<BTreeMap<u64, usize>>,
+    /// where they were last drawn
+    at: RefCell<BTreeMap<u64, Bounds<Pixels>>>,
     window_visible: Cell<bool>,
 }
 
 impl Places {
     pub fn new(surfaces: Entity<Surfaces>, window_visible: bool) -> Self {
-        Self { surfaces, shown: RefCell::default(), window_visible: Cell::new(window_visible) }
+        Self { surfaces, shown: RefCell::default(), at: RefCell::default(), window_visible: Cell::new(window_visible) }
     }
 
     pub fn has(&self, tab: u64) -> bool {
         self.window_visible.get() && self.shown.borrow().contains_key(&tab)
+    }
+
+    /// Where this tab is in the window, while some panel shows it.
+    pub fn bounds(&self, tab: u64) -> Option<Bounds<Pixels>> {
+        self.at.borrow().get(&tab).copied()
+    }
+
+    fn drawn(&self, tab: u64, bounds: Bounds<Pixels>, cx: &mut App) {
+        if self.at.borrow_mut().insert(tab, bounds) != Some(bounds) {
+            self.tell(cx);
+        }
+    }
+
+    fn tell(&self, cx: &mut App) {
+        let surfaces = self.surfaces.clone();
+        cx.defer(move |cx| surfaces.update(cx, |_, cx| cx.emit(SurfacesEvent::Moved))); // not in the middle of a draw
     }
 
     /// A tab in a hidden window is not on screen.
@@ -296,6 +314,10 @@ impl Places {
                 left = *count == 0;
             }
             shown.retain(|_, count| *count > 0);
+        }
+        if left {
+            self.at.borrow_mut().remove(&from);
+            self.tell(cx);
         }
         let visible = self.window_visible.get();
         self.surfaces.update(cx, |s, cx| {
@@ -356,10 +378,14 @@ impl Render for Place {
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
         // (a veil that no click hears of)
         let veil = surfaces.read(cx).is_dimmed(tab).then(|| div().absolute().inset_0().bg(cx.kit().palette().bg.base.hsla().opacity(DIM)));
+        let places = self.places.clone();
+        let place = canvas(move |bounds, _, cx| places.drawn(tab, bounds, cx), |_, _, _, _| {}).absolute().inset_0().size_full();
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .child(place)
             .children(why)
             .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil).children(menu))
             .into_any_element()

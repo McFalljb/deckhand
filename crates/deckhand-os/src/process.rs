@@ -346,11 +346,11 @@ mod macos {
         }
     }
 
-    /// If it lives and is in the group still.
+    /// If it is in the group still, and lives: of one that has ended the kernel doesn't tell this, reaped or not.
     fn cpu(process: Pid, group: Pid) -> Option<Duration> {
         // SAFETY: that is this kind's struct, of numbers only.
         let all: libc::proc_taskallinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTASKALLINFO, 0) }.ok()?;
-        if all.pbsd.pbi_status == libc::SZOMB || all.pbsd.pbi_pgid as i32 != group.as_raw_nonzero().get() {
+        if all.pbsd.pbi_pgid as i32 != group.as_raw_nonzero().get() {
             return None;
         }
         let task = all.ptinfo;

@@ -49,6 +49,10 @@ tree-sitter = "0.27.3"
 ts-rs = "12.0.1"
 zstd = { version = "0.14.6", default-features = false }
 
+# archives (gzip in Rust, no C)
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.47", default-features = false }
+
 # keys, hashes and signatures
 aes-gcm = "0.11.1"
 ed25519-dalek = "3.0.0"

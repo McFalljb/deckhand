@@ -300,7 +300,9 @@ pub fn set_development_mode(enabled: bool) {
 /// [`init_with_components`] instead, so the catalog's own globals are
 /// installed too.
 pub fn init(cx: &mut App) {
-    gpui_base::init(cx);
+    // DECKHAND: not `gpui_base::init`, which `gpui_kit::init` has run: a second one binds every key again, and one
+    // Enter in a field was two.
+    let _ = cx;
     style::init();
 }
 

@@ -128,10 +128,7 @@ fn a_mods_button_and_key_ask_for_its_action_too() {
     rig.press(600., 215.);
     rig.key("enter");
     let own = |id: &str| json!({ "type": "mod.action", "mod_id": "tidy", "action_id": id });
-    // the library's input may say one Enter twice
-    let mut sent = rig.sent();
-    sent.dedup();
-    assert_eq!(sent, [own("button"), own("enter")]);
+    assert_eq!(rig.sent(), [own("button"), own("enter")], "one Enter is one");
 }
 
 #[test]

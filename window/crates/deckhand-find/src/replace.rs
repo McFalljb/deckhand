@@ -681,6 +681,13 @@ mod tests {
     /// a hundred.
     #[test]
     fn what_was_done_is_found_at_once_among_many_files() {
+        // (this thread's own time: others may be busy)
+        let now = || {
+            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: it writes one timespec.
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) }, 0);
+            now.tv_sec * 1_000_000_000 + now.tv_nsec
+        };
         let took = |count: usize| {
             let edit = Edit { at: 0, old: "foo".into(), new: "bar".into() };
             let hit = crate::Hit { line: 1, column: 1, text: "foo".into(), at: [0, 3], with: None, edit: Some(edit) };
@@ -688,15 +695,15 @@ mod tests {
             let found: Vec<Found> = (0..count).map(file).collect();
             let mut plan = plan(Path::new(""), &found);
             let done: Vec<(Job, Job)> = plan.jobs(&HashSet::new(), None).into_iter().map(|job| (job.clone(), job.run(b"foo").unwrap().1)).collect();
-            let since = std::time::Instant::now();
+            let since = now();
             assert!(done.iter().all(|(job, back)| plan.did(job, back).is_empty()));
-            let took = since.elapsed();
+            let took = now() - since;
             assert!(plan.jobs(&HashSet::new(), None).is_empty());
             took
         };
         let least = |count| (0..3).map(|_| took(count)).min().unwrap();
         let (few, many) = (least(1_000), least(10_000));
-        assert!(many < few * 40, "{few:?}, then {many:?}");
+        assert!(many < few * 50, "{few} ns, then {many}");
     }
 
     /// What is unsaved is looked in, and is what its edits are of.

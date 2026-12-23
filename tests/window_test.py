@@ -103,6 +103,8 @@ class Window(unittest.TestCase):
         # CI makes some of it look old, so that its cache is used: then the cache's key must have it
         setup = (top / ".github/actions/setup/action.yml").read_text()
         key = re.search(r"key: window-.*", setup)[0]
+        vendored = [re.search(rf"{name}: .*?hashFiles\((.*?)\)", setup[setup.index(key):])[1] for name in ("key", "restore-keys")]
+        self.assertEqual(*vendored, "a branch may begin with a cache of the same vendored code, and finds none: setup/action.yml")
         old = re.search(r"run: find (.*) -exec touch", setup)[1].split()
         self.assertIn("vendor/tree-sitter/rust", old)
         for path in old:

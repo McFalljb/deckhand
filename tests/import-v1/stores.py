@@ -29,10 +29,12 @@ ELSEWHERE = {"deckhand-comments": "a folder in the system's temporary one", "ssh
 
 # Names v1's source has for what is no store. Everything else there, but for what the parity list calls
 # another program's, must be in the fixture.
+# (memory.md: MEMORY.md as v1 compares it, in small letters; extensions/memory: a folder of our own Pi extension)
 NO_STORE = set("""
 . .. Contents Contents/Info.plist Contents/MacOS ../Helpers/Deckhand ../build.sh build.sh build-web.sh Cargo.toml absent default exe info share stat sudo tag ready
 file.sig file.txt new.md out.txt tmp.txt sec-scan.md released-v1.json version.json ci.yml .editorconfig agents.override.md DeckhandEditor applying autostash MERGE_AUTOSTASH deckhand-tests-have-no-home deckhand-mod-host test-asid- test-holder-rev deckhand-shot.png
 .local/share/pi-desk pi-desk pi-desk- pi-desk.app dev.pi-desk.app deckhand-core.service
+memory.md extensions/memory
 """.split())
 # Half a file under its passing name, a socket, a folder in the system's temporary one: nothing an importer can meet and use.
 PASSING = set("""

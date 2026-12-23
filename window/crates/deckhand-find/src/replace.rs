@@ -245,7 +245,10 @@ fn ready(root: &Path, guard: &Guard, job: &Job) -> Result<Ready, String> {
 /// Does `job` to a file of `root` that nobody has open: a file beside it takes its place in one step, with
 /// its mode, its group and its attributes. What undoes it, or why the file is as it was.
 pub fn rewrite(root: &Path, guard: &Guard, job: &Job) -> Result<Job, String> {
-    let Ready { file, before, dir, name, text, back } = ready(root, guard, job)?;
+    put(ready(root, guard, job)?)
+}
+
+fn put(Ready { file, before, dir, name, text, back }: Ready) -> Result<Job, String> {
     let at = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
     let is_still = |before: &Stat| rustix::fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|now| same(before, &now));
     if !is_still(&before) {
@@ -623,6 +626,17 @@ mod tests {
             assert!(rewrite(&root, &guard, &jobs[0]).is_err(), "{what}");
             assert_eq!((on_disk(&root), on_disk(&out)), before, "{what}");
             fs::set_permissions(root.join("in"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // while it is being written: one written to, and one with another in its place
+        for change in [|file: &Path| fs::write(file, "foo?").unwrap(), |file: &Path| fs::rename(file.with_file_name("b.txt"), file).unwrap()] {
+            let (_dir, root, guard) = project(&[("in/a.txt", "foo\n"), ("in/b.txt", "foo\n")]);
+            let (all, _) = found(&root, &guard, &query("foo", "bar"));
+            let jobs = plan(&root, &all).jobs(&HashSet::new(), None);
+            let read = ready(&root, &guard, &jobs[0]).unwrap();
+            change(&root.join("in/a.txt"));
+            let before = on_disk(&root);
+            assert_eq!(put(read), Err(CHANGED.into()));
+            assert_eq!(on_disk(&root), before);
         }
         // what may hold a secret, whoever planned it
         let (_dir, root, guard) = project(&[(".env", "foo"), (".git/config", "foo")]);

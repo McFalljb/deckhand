@@ -312,11 +312,11 @@ fn long_built_ins_are_not_quadratic() {
     assert_eq!(run(sorts).as_deref(), Ok("true"));
 }
 
-/// The sandbox's own table of them. Nothing stops the script while it is searched.
+/// The sandbox's own table of them: it takes a second or two, and more than fifty if each one is searched for.
 #[test]
 fn many_rejections_are_not_quadratic() {
     let source = "const all = Array.from({length: 1e5}, () => Promise.reject()); await Promise.allSettled(all)";
-    let got = run_within(source, Budget { memory_bytes: 256 << 20, time: Duration::from_secs(2), steps: u64::MAX });
+    let got = run_within(source, Budget { memory_bytes: 256 << 20, time: Duration::from_secs(10), steps: u64::MAX });
     assert_eq!(got.as_deref(), Ok("null"));
 }
 

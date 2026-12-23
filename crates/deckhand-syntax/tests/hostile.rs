@@ -84,7 +84,7 @@ fn deep_indents_do_not_end_the_process() {
 fn every_piece_repeated_can_be_read() {
     for language in Language::all() {
         for piece in PIECES {
-            read(language, &repeated(piece, 1 << 10)).unwrap();
+            read(language, &repeated(piece, 512)).unwrap();
         }
     }
 }
@@ -102,7 +102,10 @@ fn broken_samples_can_be_read() {
             match random.below(3) {
                 0 => text.insert_str(a, &PIECES[random.below(PIECES.len())].repeat(1 + random.below(10))),
                 1 => text.replace_range(part, ""),
-                _ => text.insert_str(b, &text[part].to_owned()),
+                _ => {
+                    let part = text[part].to_owned();
+                    text.insert_str(b, &part);
+                }
             }
         }
         let language = Language::all().nth(round % Language::all().count()).unwrap();

@@ -154,6 +154,9 @@ jobs:
       DECKHAND_NO_CEF: "1"
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"
+      # LLVM's linker, which comes with Rust: Microsoft's refuses compiler_rt.obj in libghostty-vt
+      # (LNK1143, a COMDAT section that no symbol names)
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps:
       - name: Line ends as they are committed (tests read sources)
         if: runner.os == 'Windows'

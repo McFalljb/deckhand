@@ -355,7 +355,9 @@ The script builds static libraries for macOS arm64 and x86_64, Linux x86_64 and 
 Windows x86_64 (gnu), then repacks each one: it strips debug info (12–22 MB down to about 3 MB),
 cuts member names to basenames, and makes Zig's bundled compiler_rt weak so it links next to the
 Odin runtime. It uses LLVM's objcopy and ar, found next to `clang`. COFF symbols can't be weakened,
-so the Windows library keeps strong compiler_rt symbols; Windows linking is untested.
+so the Windows library keeps strong compiler_rt symbols. Microsoft's linker refuses it (LNK1143):
+CI links the window there with `rust-lld`, debug builds only (a release build also needs
+`/OPT:NOICF`).
 
 ## Pinned versions
 

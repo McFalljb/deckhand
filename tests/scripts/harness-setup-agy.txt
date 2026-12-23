@@ -1,41 +1,32 @@
-# Install agy… (agy_install.odin; tests/scripts/harness-setup.sh, run 6): pi installed, no agy. The
-# Settings page's Antigravity row offers Install agy…; the click asks first (the bar names what is
+# Install agy… (agy_install.odin; tests/scripts/harness-setup.sh, run 6): pi installed, no agy.
+# Settings' Antigravity offers Install agy…; the click asks first (the prompt names what is
 # fetched, from where, what is checked and where it goes); confirmed, it installs from the scene's
 # file: release into the scene's fake ~/.local/bin (DECKHAND_TEST_AGY_SIGNED stands in for Google's
 # signature: the fixture is a shell script, never run). accounts.json's agyPath already names that
-# path, so the row then shows the version from agy-seen.json, and offers nothing.
-wait 1500
+# path, so the page then shows the version from agy-seen.json, and offers nothing.
+eventually 15000
 assert_state focus.id setup
-assert_node harness:agy/header/state Not installed
-clicknode expand:pi
-eventually
-assert_node item:antigravity/detail Not installed
-assert_no_node item:antigravity/preview
-assert_node item:antigravity/install Install agy…
-key escape
+clicknode welcome-dismiss
 eventually
 assert_state focus.kind terminal
 key comma cmd
 eventually
-assert_state focus.id settings
-assert_focused nav/header/search
-type antigravity checklist
+assert_focused settings/*
+clicknode list/"Harnesses"
+clicknode settings-harnesses-*/"Antigravity, Not installed"
 eventually
-clicknode jump:agy_status
-eventually
-assert_node control:agy_status/state Not installed
-assert_node control:agy_status/install Install agy…
-clicknode control:agy_status/install
+assert_node agy-install-go Install agy…
+clicknode agy-install-go
 eventually
 assert_state pending_confirmations.# 1
-assert_state pending_confirmations.0.summary Install agy, Google's Antigravity CLI? Deckhand asks antigravity-cli-auto-updater-974169037036.us-central1.run.app for the latest version and downloads its .tar.gz from storage.googleapis.com/antigravity-public/antigravity-cli/, checks its SHA-512 against Google's, that agy is signed by Developer ID Application: Google LLC (EQHXZ8M8AV) and notarized by Apple, then puts it at ~/.local/bin/agy. Deckhand does not run agy or change your shell profiles.
+assert_drawn Install agy, Google's Antigravity CLI? Deckhand asks antigravity-cli-auto-updater-974169037036.us-central1.run.app for the latest version and downloads its .tar.gz from storage.googleapis.com/antigravity-public/antigravity-cli/, checks its SHA-512 against Google's, that agy is signed by Developer ID Application: Google LLC (EQHXZ8M8AV) and notarized by Apple, then puts it at ~/.local/bin/agy. Deckhand does not run agy or change your shell profiles.
 shot harness-setup/agy-confirm-dark
-clickid confirm_yes
+clicknode protected-choice-1
 eventually 30000
-assert_toast agy 1.5.25 is at ~/.local/bin/agy
+assert_drawn agy 1.5.25 is at ~/.local/bin/agy
 eventually
-assert_node control:agy_status/state Installed 1.5.25
-assert_no_node control:agy_status/install
-assert_no_node control:agy_status/available
+assert_node settings-harnesses-*/"Antigravity, Installed" Antigravity|Installed
+assert_drawn Version 1.5.25
+assert_no_node agy-install-go
 shot harness-setup/agy-installed-dark
 quit

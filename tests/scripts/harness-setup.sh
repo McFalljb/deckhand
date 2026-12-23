@@ -1,20 +1,19 @@
 #!/bin/sh
-# The coding agents checklist (the setup sheet's first step and the Settings page's Harnesses & Accounts
-# group; harness_manifest.odin, harness_install.odin, ui_harness.odin) in quiet test mode, against
-# fake HOMEs with fake install layouts (stat and package.json only: nothing is ever run but the
-# stand-in tests/scripts/fake-install.sh, checked by its argv). Never the user's ~/.pi or ~/.claude.
+# Which coding agents are here and what each needs (Set up Deckhand's sheet and Settings › Harnesses;
+# harness_manifest.odin, agy_install.odin) in quiet test mode, against fake HOMEs with fake install
+# layouts (stat and package.json only: nothing is ever run). Deckhand installs only agy itself; for
+# the others it shows a command. (The core's own runs of those: harness_run_* in
+# src/core/harness_manifest_test.odin.) Never the user's ~/.pi or ~/.claude.
 #   1. installed: pi (its installer's layout, 1.5.0, all five recommended packages) and Claude Code
-#      (native, 2.1.300): everything ticked, no action; the Settings group.
-#   2. missing: neither installed; both collapsed with Install and the official command; Claude
-#      Code's Install runs the stand-in (Esc is held while it runs), then pi's, then pi-subagents':
-#      each found afterwards and never offered again; sudo inside each run hits Deckhand's refusing shim.
-#   3. too old: pi 1.3.0 (npm) and Claude Code 2.1.100 (native): Update, pi's integration not loaded;
-#      without DECKHAND_INSTALL_CMD test mode refuses the run (exit 127).
-#   4. nix and mise: pi 1.3.0 in a nix store, Claude Code 2.1.100 under mise: shown only, Copy.
-#   5. agy refused: pi installed, no agy; Settings' Install agy… from a fixture release (file:,
+#      (native, 2.1.300): their versions, nothing offered; the Settings page.
+#   2. missing: neither installed; the official commands. Then both are put there, as by a command
+#      in a terminal: Check again finds them.
+#   3. too old: pi 1.3.0 (npm) and Claude Code 2.1.100 (native): each copy's own update command.
+#   4. nix and mise: pi 1.3.0 in a nix store, Claude Code 2.1.100 under mise: whose update it is.
+#   5. agy refused: pi installed, no agy; the sheet's Install agy… from a fixture release (file:,
 #      DECKHAND_TEST_AGY_RELEASE) into a fake ~/.local/bin (DECKHAND_TEST_AGY_BIN_DIR): the real
 #      codesign refuses the fixture; nothing is installed, no private folder is left.
-#   6. agy: the same with DECKHAND_TEST_AGY_SIGNED=1 (the fixture is not Google's): installed, its
+#   6. agy: Settings' Install agy…, with DECKHAND_TEST_AGY_SIGNED=1 (the fixture is not Google's): installed, its
 #      agy-seen.json written as the extension writes it; never run (a script that would say so).
 # Screenshots: build/shots/harness-setup/. Needs ./build.sh.
 # Usage: tests/scripts/harness-setup.sh
@@ -47,7 +46,7 @@ run() { # NAME HOME [VAR=VALUE...]
   shift 2
   mkdir -p "$W/data-$name"
   rt=$(mktemp -d "${TMPDIR:-/tmp}/dkhs.XXXXXX") # a short runtime dir: a socket path in it must fit sun_path
-  env -u PI_KIT_NOTES_DIR -u DECKHAND_CMD -u DECKHAND_INSTALL_CMD HOME="$home" CFFIXED_USER_HOME="$home" SHELL=/bin/sh \
+  env -u PI_KIT_NOTES_DIR -u DECKHAND_CMD HOME="$home" CFFIXED_USER_HOME="$home" SHELL=/bin/sh \
     DECKHAND_SCRIPT="tests/scripts/harness-setup-$name.txt" DECKHAND_DATA_DIR="$W/data-$name" DECKHAND_RUNTIME_DIR="$rt" DECKHAND_FIRST_RUN=1 \
     "$@" build/deckhand > "$W/run-$name.log" 2>&1 || true
   # a separate core (DECKHAND_SEPARATE_CORE=1) logs in its own file: read with the run's
@@ -65,39 +64,33 @@ fake_claude "$H1" "$H1/.local/share/claude/versions/2.1.300"
 cp "$H1/.pi/agent/settings.json" "$W/settings-before.json"
 run installed "$H1"
 chk "pi's settings.json only read" 'cmp -s "$H1/.pi/agent/settings.json" "$W/settings-before.json"'
-chk "nothing ran" '[ ! -e "$H1/install-argv.txt" ]'
 
-# 2. missing: the stand-in installs
+# 2. missing, then installed outside Deckhand once the sheet was seen without them (its dump)
 H2="$W/home-missing"
-mkdir -p "$H2"
-# A lagging checklist view: only the presentation is stale, not the running install.
-cat > "$W/stale.json" <<'EOF'
-{"window":{"setup":{"agents":[{"id":"pi","kind":"harness","name":"pi","state":"missing","action":"install","command":"Install pi","runnable":true},{"id":"claude","kind":"harness","name":"Claude Code","state":"missing"}]}}}
-EOF
-run missing "$H2" DECKHAND_INSTALL_CMD="$ROOT/tests/scripts/fake-install.sh" FAKE_INSTALL_SLOW=4
-P="curl --proto '=https' --proto-redir '=https' -fsSL"
-printf 'claude\t%s https://claude.ai/install.sh | bash\npi\t%s https://pi.dev/install.sh | sh\npi-subagents\t%s install npm:pi-subagents@0.84.0\n' "$P" "$P" "$H2/.pi/agent/bin/pi" > "$W/install-argv-want.txt"
-chk "the stand-in got each item's id and its exact command, once each" 'cmp -s "$H2/install-argv.txt" "$W/install-argv-want.txt"'
-chk "sudo refused inside each run (the stand-in tried it)" '[ "$(grep -c "run this yourself:" "$H2/sudo.txt")" = 3 ] && [ "$(grep -c "^sudo exit 1 askpass /usr/bin/false$" "$H2/sudo.txt")" = 3 ]'
+mkdir -p "$H2" build/harness-setup
+SEEN="$ROOT/build/harness-setup/missing.txt"
+(
+  for _ in $(seq 600); do [ -e "$SEEN" ] && break; sleep 0.1; done
+  fake_pi "$H2" "$H2/.pi/agent/lib/node_modules/@earendil-works/pi-coding-agent" 1.5.0
+  fake_claude "$H2" "$H2/.local/share/claude/versions/2.1.300"
+  echo yes > "$H2/installed"
+) &
+run missing "$H2"
+wait
 
-# 3. too old, no stand-in: refused
+# 3. too old
 H3="$W/home-old"
 fake_pi "$H3" "$H3/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent" 1.3.0
-mkdir -p "$H3/.npm-global/bin" # the npm next to that prefix (a stand-in, never run: test mode refuses)
+mkdir -p "$H3/.npm-global/bin" # the npm next to that prefix (a stand-in, never run)
 printf '#!/bin/sh\nexit 1\n' > "$H3/.npm-global/bin/npm"
 chmod 755 "$H3/.npm-global/bin/npm"
 fake_claude "$H3" "$H3/.local/share/claude/versions/2.1.100"
 run old "$H3"
-# (a separate core says it in its own log, read with the run's)
-chk "test mode refused the real update" 'grep -qs "test mode: refusing to run the real install command" "$W/run-old.log"'
-chk "nothing ran" '[ ! -e "$H3/install-argv.txt" ]'
-
 # 4. nix and mise: shown only
 H4="$W/home-nix"
 fake_pi "$H4" "$H4/fake/nix/store/0abc-pi-coding-agent-1.3.0/lib/node_modules/@earendil-works/pi-coding-agent" 1.3.0
 fake_claude "$H4" "$H4/.local/share/mise/installs/claude-code/2.1.100/bin/claude"
-run nix "$H4" DECKHAND_INSTALL_CMD="$ROOT/tests/scripts/fake-install.sh"
-chk "nothing ran" '[ ! -e "$H4/install-argv.txt" ]'
+run nix "$H4"
 
 # 5 and 6. Install agy… from a fixture release: a tarball with the one member `antigravity`, and
 # the manifest naming it with its real SHA-512 (the platform's names as agy_platform's)
@@ -130,6 +123,8 @@ chk "agy: nothing else in ~/.local/bin (no private folder left)" '[ "$(ls -A "$H
 chk "agy: agy-seen.json as the extension writes it" 'grep -qF "{\"path\":\"$H6/.local/bin/agy\",\"size\":$(stat -f %z "$H6/.local/bin/agy"),\"mtime\":$(stat -f %m "$H6/.local/bin/agy"),\"version\":\"1.5.25\"}" "$W/data-agy/antigravity/agy-seen.json" && [ "$(stat -f %Lp "$W/data-agy/antigravity/agy-seen.json")" = 600 ]'
 chk "agy: accounts.json untouched" 'grep -qF "\"agyPath\":\"$H6/.local/bin/agy\"" "$W/data-agy/antigravity/accounts.json"'
 chk "agy: never run" '! grep -qs "fixture agy (tests): never run" "$W/run-agy.log" "$W/run-agy-refused.log"'
+
+chk "no agent was run" '! grep -qs "(tests): never run" "$W"/run-*.log'
 
 if [ $fail = 1 ]; then echo "harness-setup scene failed (logs: $W/run-*.log)"; exit 1; fi
 echo "harness-setup scene ok"

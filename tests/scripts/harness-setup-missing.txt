@@ -1,100 +1,27 @@
-# Setup checklist (tests/scripts/harness-setup.sh, run 2): nothing installed. The
-# guarded terminal should run the stand-in once for Claude Code, pi, then pi-subagents.
-wait 1500
+# Set up Deckhand (tests/scripts/harness-setup.sh, run 2): nothing is installed. Each agent has its official
+# command, which Deckhand does not run. Installed in a terminal (harness-setup.sh does it when it sees the
+# dump), both are found by Check again and offered no more.
+eventually 15000
 assert_state focus.id setup
-assert_node harness:pi/header/state Not installed
-assert_node harness:claude/header/state Not installed
-clicknode expand:pi
-eventually
-assert_node command:pi curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh
-assert_node copy:pi Copy command
-assert_node item:pi-integration/detail Built in
-assert_node item:pi-subagents/detail Needs pi first
-assert_no_node item:pi-subagents/preview
-clicknode expand:pi
-clicknode expand:claude
-eventually
-assert_node command:claude curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash
-assert_node copy:claude Copy command
-assert_no_node checklist/run
+assert_node setup-copy-pi Copy install command
+assert_node setup-copy-claude Copy install command
+assert_drawn curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh
+assert_drawn curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash
+assert_state focus.agents.2.state needs_harness
 shot harness-setup/missing-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot harness-setup/missing-light
 ui_command {"type":"set_appearance","mode":"dark"}
-wait 100
-# The terminal takes over the sheet; neither Skip nor a second run is reachable.
-assert_node run:claude Install
-hovernode run:claude
-eventually
-assert_tip Run `curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash` in a terminal here
-clicknode run:claude
-eventually
-assert_node deckhand.setup/run claude · running
-assert_node deckhand.setup/install-terminal Install terminal
-assert_node deckhand.setup/close Close
-assert_no_node deckhand.setup/buttons/skip
-assert_no_node run:*
-assert_drawn Wait for the install to finish or press ⌃C to stop it before closing Setup.
-shot harness-setup/running-dark
-# A stale Install click must also be refused, independently of hiding the row.
-scene_views build/harness-setup/stale.json
-clicknode expand:pi
-eventually
-assert_node run:pi Install
-clicknode run:pi
-eventually
-assert_ui_diag setup_run: an install is running
-# Restore the expanded checklist item before returning to the live view.
-clicknode expand:claude
-scene_views clear
-eventually
-assert_node deckhand.setup/run claude · running
-# Settings and Escape must not strand the terminal or its interrupt shortcut.
-key comma cmd
-wait 100
-assert_state focus.id setup
-key escape
-wait 100
-assert_state focus.id setup
-assert_node deckhand.setup/run claude · running
+tree_dump harness-setup/missing
 eventually 15000
-assert_node checklist/run claude · done · code 0
-assert_node harness:claude/header/state 2.1.300
-clicknode checklist/show
-eventually
-assert_node deckhand.setup/install-terminal Install terminal
-clicknode deckhand.setup/close
-eventually
-assert_no_node item:claude/preview
-assert_no_node run:claude
-shot harness-setup/claude-installed-dark
-ui_command {"type":"set_appearance","mode":"light"}
-wait 200
-shot harness-setup/claude-installed-light
-ui_command {"type":"set_appearance","mode":"dark"}
-wait 200
-clicknode expand:claude
-eventually
-clicknode expand:pi
-eventually
-clicknode run:pi
+assert_file $homedir/installed yes
+clicknode setup-check
 eventually 15000
-assert_node checklist/run pi · done · code 0
-assert_node harness:pi/header/state 1.5.0
-assert_no_node run:pi
-assert_node item:pi-integration/detail Built in
-assert_node item:pi-subagents/detail Not installed
-assert_node command:pi-subagents $homedir/.pi/agent/bin/pi install npm:pi-subagents@0.84.0
-scrollnode checklist/agents -18
-clicknode run:pi-subagents
-eventually 15000
-assert_node checklist/run pi-subagents · done · code 0
-assert_node item:pi-subagents/detail 0.84.0
-assert_no_node run:pi-subagents
-assert_node item:rpiv-todo/detail Not installed
-clicknode checklist/close
-eventually
-assert_no_node checklist/run
+assert_drawn Installed 1.5.0
+assert_drawn Installed 2.1.300
+assert_no_node setup-copy-pi
+assert_no_node setup-copy-claude
+assert_state focus.agents.2.state missing
 shot harness-setup/missing-done-dark
 quit

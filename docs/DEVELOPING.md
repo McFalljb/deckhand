@@ -626,7 +626,7 @@ The **core** is written in **Odin**. The **window** is **Rust** on **GPUI**
 QuickJS-JIT inside it. **libghostty-vt** emulates the terminals, on both sides, and **CEF** draws
 browser tabs. The app targets macOS; the core and the session holder also build for Linux, as
 another machine's headless core ([Building the Linux core](#building-the-linux-core)), and CI
-builds the window's crates on Linux and Windows too, though Deckhand ships no window there.
+builds the window's crates on Linux and Windows too (nightly), though Deckhand ships no window there.
 On Windows the window refuses, in words, what it cannot do safely there yet: listing, searching and
 replacing in files, comparing with HEAD, blame, a file's history and its diff in a commit, staging by
 lines, undoing a file operation (what went to the Trash comes back), and changing the editor's

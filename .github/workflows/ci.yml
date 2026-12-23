@@ -11,6 +11,8 @@ on:
     paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md"]
   pull_request:
   workflow_dispatch:
+  schedule: # nightly on main: the window on Linux and Windows too
+    - cron: "43 6 * * *"
 
 permissions:
   contents: read
@@ -21,7 +23,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # the nightly run on its own: it and a push to main never stop each other
+  group: ci-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: true
 
 env:
@@ -137,8 +140,8 @@ jobs:
       - name: Every environment read names a known variable
         run: python3 -I scripts/check-env-reads.py && sh tests/check-env-reads-test.sh
 
-  # The window (window/, Rust and GPUI): built and tested on each platform. macOS is what ships
-  # (scenes build makes the signed app bundle); Linux and Windows keep the crates portable.
+  # The window (window/, Rust and GPUI). macOS is what ships (scenes build makes the signed app bundle).
+  # Linux and Windows only keep the crates portable: nightly and by hand, no pull request waits for them.
   # Without CEF (deckhand-browser is its stub): scenes build compiles the browser.
   window:
     needs: paths
@@ -146,7 +149,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["macos-15","ubuntu-latest","windows-latest"]' || '["macos-15"]') }}
     name: window (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -168,7 +171,8 @@ jobs:
       - name: The fake app (deckhand-app-tab's tests drive it)
         if: runner.os == 'macOS'
         run: ./build.sh fake-app
-      - name: Build
+      - name: Build (on macOS scenes build does)
+        if: runner.os != 'macOS'
         run: cd window && cargo build --locked
       - name: Test
         shell: bash # the quotes: a pattern for cargo

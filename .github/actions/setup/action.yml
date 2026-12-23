@@ -89,7 +89,11 @@ runs:
     - name: Rust (window/rust-toolchain.toml)
       if: inputs.rust == 'true'
       shell: bash
-      run: cd window && rustup toolchain install && rustc --version
+      # debug builds without debug information (a panic still names its line) and without what only a next
+      # build of the same checkout uses: both make the build and its cache larger
+      run: |
+        cd window && rustup toolchain install && rustc --version
+        printf 'CARGO_PROFILE_DEV_DEBUG=0\nCARGO_INCREMENTAL=0\n' >> "$GITHUB_ENV"
     - name: Libraries the window links (Linux)
       if: inputs.rust == 'true' && runner.os == 'Linux'
       shell: bash
@@ -106,7 +110,13 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           window/target
-        key: window-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}-${{ hashFiles('window/Cargo.lock', 'window/rust-toolchain.toml', 'window/vendor/**') }}
+        key: window-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}-${{ hashFiles('window/Cargo.lock', 'window/rust-toolchain.toml', 'window/vendor/**') }}
+    # cargo goes by a file's time, and a checkout makes every file new: it compiled the vendored crates,
+    # and all that uses them, again each time. The cache's key has their contents, so they may look old.
+    - name: The vendored crates are as old as the cache
+      if: inputs.rust == 'true'
+      shell: bash
+      run: git ls-files -z window/vendor | xargs -0 touch -t 202001010000
 
     - name: Cache CEF
       if: inputs.cef == 'true'

@@ -7,7 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::desk::Desk;
-use common::{Core, Rng};
+use common::{Core, Rng, side_by_side};
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::doc_store::{Document, PAUSE, RULES_WAIT, Recoverable};
 use deckhand_editor::doc_sync::DocCommand;
@@ -17,7 +17,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, EntityInputHandler as _};
 
 const AGENT: u64 = 3 << 56;
-const FILE: &str = "/p/a.rs";
+const FILE: &str = "/p/a.ini"; // code, whose grammar is made in no time (Rust's takes an eighth of all these tests)
 
 struct Page {
     desk: Desk,
@@ -70,10 +70,10 @@ impl Page {
         self.desk.cx.run_until_parked();
     }
     fn types(&mut self, text: &'static str) {
-        self.desk.on(self.window, |w, cx| w.input(text, cx));
+        self.desk.keys(self.window, |w, cx| w.input(text, cx));
     }
     fn press(&mut self, key: &'static str) {
-        self.desk.on(self.window, |w, cx| w.press(key, cx));
+        self.desk.keys(self.window, |w, cx| w.press(key, cx));
     }
     /// The saves that wait for the core.
     fn saves(&self) -> usize {
@@ -509,70 +509,75 @@ fn while_a_save_is_out_no_other_waits_behind_it() {
 /// nobody's text is written over, one save is out at a time, none changes the text, and in the end the file has it.
 #[test]
 fn any_order_of_typing_and_answers_loses_nothing() {
+    let ends = side_by_side(0..24, any_order);
+    let [conflicts, saved, spaces] = [0, 1, 2].map(|i| ends.iter().filter(|end| end[i]).count());
+    assert!(conflicts > 2 && saved > 6 && spaces > 2, "{conflicts} {saved} {spaces}");
+}
+
+/// Whether it ended in a conflict, saved, and saved with spaces that a user's save would take.
+fn any_order(seed: u64) -> [bool; 3] {
     const PIECES: [&str; 5] = ["a", " ", "\n", "b  \n", "é"];
-    let (mut conflicts, mut saved, mut spaces) = (0, 0, 0);
-    for seed in 0..24u64 {
-        let mut rng = Rng(seed);
-        let kind = if seed % 2 == 0 { Autosave::Pause } else { Autosave::Leave };
-        let mut p = page("one\ntwo\n", |s| (s.autosave, s.trim_spaces, s.final_newline) = (kind, true, true));
-        // what is on disk and who put it there: only another program's, once the core was told, is a save's to replace
-        let mut foreign: Option<String> = None;
-        let mut agents = 0;
-        for step in 0..60 {
-            match rng.below(12) {
-                0..5 => p.types(PIECES[rng.below(5)]),
-                5 => p.press(if rng.chance(70) { "cmd-z" } else { "cmd-shift-z" }),
-                6 => p.press(["up", "down", "left", "cmd-down"][rng.below(4)]),
-                7 if seed % 3 == 0 => {
-                    let at = [0, p.desk.core.text.len()][rng.below(2)];
-                    p.desk.agent(AGENT, vec![Op::new(at, 0, "agent  \n")]);
-                    agents += 1;
-                }
-                8 if rng.chance(15) && foreign.is_none() => {
-                    let text = format!("theirs {step}\n");
-                    p.desk.core.disk = Some(text.clone());
-                    foreign = Some(text);
-                }
-                9 => p.desk.wait(PAUSE / 2),
-                _ => {
-                    p.desk.core_step();
-                }
+    let mut rng = Rng(seed);
+    let kind = if seed % 2 == 0 { Autosave::Pause } else { Autosave::Leave };
+    let mut p = page("one\ntwo\n", |s| (s.autosave, s.trim_spaces, s.final_newline) = (kind, true, true));
+    // what is on disk and who put it there: only another program's, once the core was told, is a save's to replace
+    let mut foreign: Option<String> = None;
+    let mut agents = 0;
+    for step in 0..60 {
+        match rng.below(12) {
+            0..5 => p.types(PIECES[rng.below(5)]),
+            5 => p.press(if rng.chance(70) { "cmd-z" } else { "cmd-shift-z" }),
+            6 => p.press(["up", "down", "left", "cmd-down"][rng.below(4)]),
+            7 if seed % 3 == 0 => {
+                let at = [0, p.desk.core.text.len()][rng.below(2)];
+                p.desk.agent(AGENT, vec![Op::new(at, 0, "agent  \n")]);
+                agents += 1;
             }
-            assert!(p.saves() <= 1, "seed {seed}: two saves at once");
-            let overwrites = p.desk.sent.borrow().iter().any(|(_, c)| matches!(c, DocCommand::DocSave { overwrite_disk, .. } if !overwrite_disk.is_empty()));
-            assert!(!overwrites, "seed {seed}");
-            for (_, command) in p.desk.sent.borrow().iter() {
-                if let DocCommand::DocEdit { ops, .. } = command {
-                    assert!(ops.iter().all(|o| !o.ins.is_empty()), "seed {seed}: only what is typed is sent");
-                }
+            8 if rng.chance(15) && foreign.is_none() => {
+                let text = format!("theirs {step}\n");
+                p.desk.core.disk = Some(text.clone());
+                foreign = Some(text);
             }
-            if let Some(text) = &foreign {
-                assert_eq!(p.disk(), text, "seed {seed}: another program's text was written over");
+            9 => p.desk.wait(PAUSE / 2),
+            _ => {
+                p.desk.core_step();
             }
         }
-        p.desk.settle();
-        p.desk.on(p.window, |w, cx| w.blur(cx));
-        p.desk.on(p.window, |_, _| {});
-        for _ in 0..3 {
-            p.after(PAUSE);
+        assert!(p.saves() <= 1, "seed {seed}: two saves at once");
+        let overwrites = p.desk.sent.borrow().iter().any(|(_, c)| matches!(c, DocCommand::DocSave { overwrite_disk, .. } if !overwrite_disk.is_empty()));
+        assert!(!overwrites, "seed {seed}");
+        for (_, command) in p.desk.sent.borrow().iter() {
+            if let DocCommand::DocEdit { ops, .. } = command {
+                assert!(ops.iter().all(|o| !o.ins.is_empty()), "seed {seed}: only what is typed is sent");
+            }
         }
-        let text = p.desk.core.text.clone();
-        assert_eq!(p.desk.shown(&p.view), text, "seed {seed}");
-        match foreign {
-            Some(theirs) => {
-                assert_eq!(p.disk(), theirs, "seed {seed}");
-                conflicts += usize::from(p.desk.core.conflict);
-            }
-            // (what only an agent wrote is not the user's to save)
-            None if p.desk.core.dirty() => assert!(agents > 0, "seed {seed}: {text:?}"),
-            None => {
-                assert_eq!(p.disk(), text, "seed {seed}");
-                saved += 1;
-                spaces += usize::from(text.contains("b  \n"));
-            }
+        if let Some(text) = &foreign {
+            assert_eq!(p.disk(), text, "seed {seed}: another program's text was written over");
         }
     }
-    assert!(conflicts > 2 && saved > 6 && spaces > 2, "{conflicts} {saved} {spaces}");
+    p.desk.settle();
+    p.desk.on(p.window, |w, cx| w.blur(cx));
+    p.desk.on(p.window, |_, _| {});
+    for _ in 0..3 {
+        p.after(PAUSE);
+    }
+    let text = p.desk.core.text.clone();
+    assert_eq!(p.desk.shown(&p.view), text, "seed {seed}");
+    match foreign {
+        Some(theirs) => {
+            assert_eq!(p.disk(), theirs, "seed {seed}");
+            [p.desk.core.conflict, false, false]
+        }
+        // (what only an agent wrote is not the user's to save)
+        None if p.desk.core.dirty() => {
+            assert!(agents > 0, "seed {seed}: {text:?}");
+            [false; 3]
+        }
+        None => {
+            assert_eq!(p.disk(), text, "seed {seed}");
+            [false, true, text.contains("b  \n")]
+        }
+    }
 }
 
 #[test]

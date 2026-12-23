@@ -115,6 +115,13 @@ impl Desk {
         out
     }
 
+    /// Has the window take keys: `press` and `input` draw a frame before and after themselves.
+    pub fn keys<R>(&mut self, window: AnyWindowHandle, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let out = self.cx.update_window(window, |_, window, cx| act(window, cx)).expect("the window is open");
+        self.cx.run_until_parked();
+        out
+    }
+
     /// One of the core's answers and what it sends the window with it. False: nothing was asked.
     pub fn core_step(&mut self) -> bool {
         let asked = self.sent.borrow_mut().pop_front();

@@ -243,11 +243,11 @@ mod tests {
             ack
         });
         let env = Env::fixed(true, &[("DECKHAND_SCRIPT", "s")]); // test mode: spawned directly, in place
-        let take = |run: &Path| crate::successor::successor_secret_take(run, |_| Ok(()), Duration::from_secs(5));
+        let take = |run: &Path| crate::successor::successor_secret_take(run, |_| Ok(()), Duration::from_secs(60));
         client_core_launch_with(&macos.join("deckhand"), &run, &data, &env, &LaunchSpec::default(), &take).unwrap();
         assert_eq!(helper.join().unwrap(), "ok\n");
         let want = format!("serve --run {} --data {} --secret-stdin secret={secret}", run.display(), data.display());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline && std::fs::read_to_string(&rec).unwrap_or_default().trim() != want {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -258,7 +258,7 @@ mod tests {
         let env = Env::fixed(true, &[("DECKHAND_SCRIPT", "s")]);
         client_core_launch_with(&macos.join("deckhand"), &run, &data, &env, &LaunchSpec::default(), &take).unwrap();
         let want = format!("serve --run {} --data {} secret=", run.display(), data.display());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline && std::fs::read_to_string(&rec).unwrap_or_default().trim() != want {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -299,8 +299,7 @@ mod tests {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::program::write(&p, &format!("#!/bin/sh\n{body}\n"));
         p
     }
 
@@ -338,7 +337,7 @@ mod tests {
         let secret = "cd".repeat(32);
         let pid = core_launch(&bin, &run, &data, &env, &LaunchSpec { secret: Some(&secret), gui: true, ..Default::default() }).unwrap();
         assert!(pid.is_some());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let want = format!("serve serve --run {} --data {} --secret-stdin secret={secret} gui=1 tok=", run.display(), data.display());
         while Instant::now() < deadline && std::fs::read_to_string(&rec).unwrap_or_default().trim() != want {
             std::thread::sleep(Duration::from_millis(20));

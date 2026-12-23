@@ -807,9 +807,10 @@ fn a_crash_shows_the_bar_and_restart_runs_it_again() {
     desk.start(&["--crash-after", "20", "--once", &once]);
     desk.until("the crash", |desk| {
         desk.shot();
-        desk.status() == AppStatus::Exited && desk.log().contains("crashing after")
+        // (the drawing may be what sees it: the core is told at once, and hears of it at the next turn)
+        desk.reported.last().is_some_and(|(status, _)| status == "exited") && desk.log().contains("crashing after")
     });
-    assert_eq!(desk.read(|v| (v.exit_code(), v.pid())), (134, None));
+    assert_eq!(desk.read(|v| (v.status(), v.exit_code(), v.pid())), (AppStatus::Exited, 134, None));
     assert_eq!(desk.reported.last(), Some(&("exited".to_string(), 134)));
     assert_eq!(testing::totals(), (1, 0, 0), "only the last frame's surface is left");
     let img = desk.shot();

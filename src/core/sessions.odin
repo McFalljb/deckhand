@@ -90,6 +90,20 @@ Scan_Result :: struct {
 @(private = "file")
 current_scan: ^Scan_Result
 
+// Those before it that a command may still read a project of: while one waits for the window (a new chat, for
+// its terminal's size) the window's own commands run, and one of them can scan again. Freed once no command runs.
+@(private = "file")
+former_scans: [dynamic]^Scan_Result
+
+// No command is on the stack (inbox_drain).
+former_scans_free :: proc() {
+	for scan in former_scans {
+		virtual.arena_destroy(&scan.arena)
+		free(scan, former_scans.allocator)
+	}
+	clear(&former_scans)
+}
+
 // Lists project dirs that contain at least one .jsonl, newest first, into
 // `scan`. Touches no State: safe on a worker thread (Rescan).
 scan_projects :: proc(scan: ^Scan_Result) {
@@ -201,8 +215,8 @@ apply_scan :: proc(scan: ^Scan_Result, claude := true) {
 	projects_tidy() // temp and missing folders, nested and grouped rows
 	machines_projects_again() // other machines' projects (machine_mirror.odin)
 	if current_scan != nil {
-		virtual.arena_destroy(&current_scan.arena)
-		free(current_scan, heap)
+		if former_scans.allocator.procedure == nil do former_scans.allocator = heap
+		append(&former_scans, current_scan)
 	}
 	current_scan = scan
 	context.allocator = heap

@@ -183,6 +183,29 @@ state_json_public_snapshot :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_path(settings, "confirm_close.shell"), "never")
 }
 
+// While a command waits for the window (a new chat, for its terminal's size), the window's own commands
+// run: one that reads the projects again leaves the ones the chat is opened from as they were.
+@(test)
+projects_read_again_inside_a_new_chat :: proc(t: ^testing.T) {
+	context.allocator = reset()
+	dir := tk_dir(t, "dhx-again")
+	cwd := fmt.tprintf("%s/proj", dir)
+	os.make_directory_all(cwd)
+	fake_home({cwd}, {"a-1"})
+	rescan_now(claude = false)
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+	p := project_by_cwd(cwd)
+	if !testing.expect(t, p != nil) do return
+	id := p.id
+	fw.within = Set_Home_Dir{path = fmt.tprintf("%s/notes", dir), create = true}
+	r := run_command(New_Chat{project_id = id}, {kind = .UI})
+	testing.expect(t, r.ok && fw.within == nil && state.settings.home_dir != "", r.error)
+	s := find_session(r.created_id)
+	testing.expect_value(t, s.project_id, id)
+	testing.expect_value(t, s.cwd, cwd)
+}
+
 // Rows are capped per tab across its panels (a max-size set would overflow
 // the glyph run cache and reshape every frame), row text is short.
 @(test)

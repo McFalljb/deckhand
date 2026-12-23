@@ -52,6 +52,7 @@ use crate::TEST_HOOKS;
 use crate::closed_tabs::{self, Closed, ClosedTabs};
 use crate::git::{self, Half, Head};
 use crate::host::AtlasFolder;
+use crate::look;
 use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 
@@ -1744,6 +1745,17 @@ impl Surfaces {
         self.session_tab(if self.state.home_open { self.state.home } else { self.state.current })
     }
 
+    /// The session on screen and its tabs, those of its IDE too, as they stand; without the pages of Atlas's.
+    pub fn on_screen(&self) -> (u64, Vec<u64>) {
+        let session = if self.state.home_open { self.state.home } else { self.state.current };
+        let tabs = self.state.tabs.get(&session).into_iter().flatten().filter(|tab| tab.kind().0 != "atlas_view_tab");
+        (session, tabs.map(|tab| tab.id).collect())
+    }
+
+    pub fn has_tab(&self, tab_id: u64) -> bool {
+        self.listed.contains(&tab_id)
+    }
+
     /// Whether the tab is in a pane without the keyboard, and such a pane is to look it.
     pub fn is_dimmed(&self, tab_id: u64) -> bool {
         self.dim_panes && self.state.tab(self.active_tab()).zip(self.state.tab(tab_id)).is_some_and(|(active, tab)| active.pane != tab.pane)
@@ -1808,7 +1820,7 @@ impl Surfaces {
         let (dirty, unseen) = (self.docs.read(cx).dirty(cx), self.docs.read(cx).dirty_unseen(cx));
         let (asks, saves): (Vec<_>, Vec<_>) = dirty.into_iter().partition(|doc| doc.read(cx).sync().conflict());
         for doc in saves {
-            doc.update(cx, |d, cx| d.act(cx, |s| s.save()));
+            doc.update(cx, |d, cx| _ = d.save(cx));
         }
         for doc_id in unseen {
             self.command(json!({ "type": "doc_save", "doc_id": doc_id }));
@@ -2087,6 +2099,9 @@ impl Surfaces {
             cx.subscribe(&doc, |this, doc, event, cx| {
                 if let SyncEvent::OpOver { op, end } = event {
                     this.op_over(*op, end, doc.read(cx).sync().rev());
+                    if doc.read(cx).sync().path().ends_with("/.editorconfig") {
+                        this.read_rules(cx);
+                    }
                 }
                 if matches!(event, SyncEvent::Failed(_) | SyncEvent::Conflict)
                     && let Some(asked) = this.replied.take()
@@ -2097,7 +2112,32 @@ impl Surfaces {
             })
             .detach();
         }
+        self.read_rules_of(&doc, tab_id, cx);
         doc
+    }
+
+    /// What the project says of the files on screen may be another by now.
+    pub fn read_rules(&mut self, cx: &mut Context<Self>) {
+        let shown: Vec<_> = self.visible.iter().filter_map(|id| Some((*id, self.files.get(id)?.doc.as_ref()?.0.clone()))).collect();
+        for (tab_id, doc) in shown {
+            self.read_rules_of(&doc, tab_id, cx);
+        }
+    }
+
+    /// (another machine's file has none, and so it is never saved by itself)
+    fn read_rules_of(&self, doc: &Entity<Document>, tab_id: u64, cx: &mut Context<Self>) {
+        if self.state.tab(tab_id).is_some_and(|tab| tab.machine != 0) {
+            return;
+        }
+        let path = PathBuf::from(doc.read(cx).sync().path());
+        let read = cx.background_spawn(async move { look::rules(&path) });
+        doc.update(cx, |_, cx| {
+            cx.spawn(async move |doc, cx| {
+                let rules = read.await;
+                doc.update(cx, |doc, cx| doc.set_rules(rules, cx)).ok();
+            })
+            .detach();
+        });
     }
 
     fn insert_file(&mut self, path: &str, tab_id: u64, view: FileView, doc: Option<Entity<Document>>, cx: &mut Context<Self>) {
@@ -2624,6 +2664,9 @@ impl Surfaces {
         if visible {
             if self.bases.get(&tab_id).is_some_and(|of| of.stale) {
                 self.refresh_git(tab_id, cx);
+            }
+            if let Some(doc) = self.files.get(&tab_id).and_then(|file| Some(file.doc.as_ref()?.0.clone())) {
+                self.read_rules_of(&doc, tab_id, cx);
             }
             self.visible.insert(tab_id)
         } else {

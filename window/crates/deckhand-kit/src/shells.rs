@@ -18,7 +18,7 @@ mod workspace;
 
 pub use form::{ConfirmModal, FormLayer, FormModal, FormSheet};
 pub(crate) use form::{Dock, card, overlay_layer};
-pub use held_list::held_list;
+pub use held_list::{HeldOption, held_list};
 pub use inline_edit::{InlineEditEvent, InlineEditRow};
 pub use inspector::{InspectorPanel, InspectorSection};
 pub use list_detail::ListDetailShell;

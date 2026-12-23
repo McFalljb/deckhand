@@ -85,6 +85,7 @@ export const SHORTCUTS = [
       ["tab_9", "Tab 9", "cmd-9"],
       ["next_tab", "Next tab", "shift-cmd-]"],
       ["prev_tab", "Previous tab", "shift-cmd-["],
+      ["recent_tab", "Last used tab", "ctrl-tab"],
     ],
   ],
   [

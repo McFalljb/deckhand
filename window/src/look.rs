@@ -20,6 +20,7 @@ use std::{
 };
 
 use deckhand_core_client::env::Env;
+use deckhand_editor::settings::FileRules;
 use deckhand_find::{Found, Guard, Places, Query, list, score, search};
 use deckhand_shell::Finds;
 use gpui_kit::{App, Entity};
@@ -64,6 +65,14 @@ fn guard() -> Guard {
         config: env.get("XDG_CONFIG_HOME"),
         data: user_data_dir().unwrap_or_default(),
     })
+}
+
+/// What goes for a file in the editors, whatever their settings say. It reads files: not on the window's thread.
+pub fn rules(path: &Path) -> FileRules {
+    let guard = guard();
+    let real = path.canonicalize().unwrap_or_else(|_| path.into());
+    let secret = [path, &real].iter().any(|path| guard.hides(path)) || std::fs::metadata(path).is_ok_and(|file| guard.is_sign_in(&file));
+    FileRules { secret, ..FileRules::read(path) }
 }
 
 fn say(found: &Finds, what: Value) {
@@ -168,6 +177,21 @@ mod tests {
             told.iter().map(|some| some["files"].as_array().unwrap().iter().map(|f| (f["rel"].as_str().unwrap(), f["rest"] == true, f["hits"].as_array().unwrap().len())).collect()).collect();
         assert_eq!(said, [vec![("a", false, 3)], vec![("b", false, PORTION)], vec![("b", true, PORTION)], vec![("b", true, 1), ("c", false, 1)]]);
         assert_eq!(told[3]["files"][0]["count"], 2 * PORTION + 1);
+    }
+
+    #[test]
+    fn a_secret_by_any_of_its_names_is_no_file_to_save_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*]\nindent_size = 3\n").unwrap();
+        for file in ["a.rs", ".env"] {
+            std::fs::write(dir.path().join(file), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("plain.txt")).unwrap();
+        let of = |file: &str| rules(&dir.path().join(file));
+        assert_eq!((of("a.rs").secret, of("a.rs").tab_size), (false, Some(3)));
+        assert_eq!((of(".env").secret, of("plain.txt").secret), (true, true));
+        assert!(!of("not there yet.rs").secret);
     }
 
     #[test]

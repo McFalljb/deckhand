@@ -52,6 +52,7 @@
   "session_4": "alt-cmd-4",
   "session_5": "alt-cmd-5",
   "session_6": "alt-cmd-6",
+  "recent_tab": "ctrl-tab",
   "recent_session": "alt-cmd-`",
   "least_recent_session": "alt-shift-cmd-`",
   "mark_unread": "shift-cmd-u",

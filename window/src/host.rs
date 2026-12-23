@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SET_EDITOR, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
@@ -151,6 +151,19 @@ impl HostApi for Host {
             return cx.defer(move |cx| {
                 let _ = app.update(cx, |app, cx| {
                     let said = match app.review_mod(command["id"].as_str().unwrap_or_default(), cx) {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(why) => json!({ "ok": false, "error": why }),
+                    };
+                    app.shell().read(cx).reply(id, &said.to_string());
+                });
+            });
+        }
+        if command["type"] == SET_EDITOR {
+            // the window's own too: it keeps them
+            let app = self.app.borrow().clone();
+            return cx.defer(move |cx| {
+                let _ = app.update(cx, |app, cx| {
+                    let said = match app.set_editor(&command, cx) {
                         Ok(()) => json!({ "ok": true }),
                         Err(why) => json!({ "ok": false, "error": why }),
                     };

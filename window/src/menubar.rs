@@ -429,6 +429,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Separator,
             Run("next_tab"),
             Run("prev_tab"),
+            Run("recent_tab"),
             Sub("Go to Tab", &[Run("tab_1"), Run("tab_2"), Run("tab_3"), Run("tab_4"), Run("tab_5"), Run("tab_6"), Run("tab_7"), Run("tab_8"), Run("tab_9")]),
             Separator,
             Run("focus_pane_left"),

@@ -744,9 +744,10 @@ export default class KitGallery extends View {
         .cancel_label("Keep job")
         .danger()
         .on_confirm(() => toast("Job deleted (preview only)", "danger")),
-      HeldList.new("Tabs, the last used first")
+      HeldList.new("Harnesses")
         .open(this.held)
-        .children(HARNESSES[1].map((name, i) => Row.new().spacing("sm").inset("sm", "xs").label(name).selected(i === 1).child(Icon.new(HARNESSES[0][i]).size("sm").ink(i === 1 ? "accent" : "muted")).child(Text.new(name).flex_1()))),
+        .option(HARNESSES[1][0], Text.new(HARNESSES[1][0]), false)
+        .option(HARNESSES[1][1], Text.new(HARNESSES[1][1]), true),
       ContextMenu.new(this.fileMenu).on_run((id) => toast(`Would run “${id}”`, "info")),
       CommandPalette.new(this.palette).on_run((id) => toast(`Would run “${COMMANDS.find((one) => one.id === id).label}”`, "info")),
     ];

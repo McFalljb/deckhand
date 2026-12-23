@@ -141,15 +141,27 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
     all.extend([
         component(
             "HeldList",
-            "What there is to choose from while a key is held, over the window: `Row`s, the chosen one `selected`. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.",
+            "What there is to choose from while a key is held, over the window. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.",
             vec![text("label")],
-            vec![switch("open", "It is there. Without this it is nothing at all.")],
+            vec![
+                switch("open", "It is there. Without this it is nothing at all."),
+                method(
+                    "option",
+                    "The next thing to choose: its name for a screen reader, what is drawn, and whether it is the one chosen.",
+                    vec![text("label"), element("content"), Arg::new("chosen", ArgumentSchema::Boolean)],
+                ),
+            ],
             |mut built| {
                 if !built.on("open") {
                     return built.finish(div().absolute());
                 }
-                let (label, rows) = (built.arg_text(0), built.request.take_children()?);
-                let list = built.request.with_window_app(|window, cx| Ok(held_list(label, rows, window, cx)))?;
+                let mut options = Vec::new();
+                for call in built.said.calls("option") {
+                    let content = built.request.resolve_element(call.get(1).context("an option has no content")?)?;
+                    options.push((as_text(given(call, 0)).unwrap_or_default(), content, matches!(given(call, 2), Some(ComponentArgument::Boolean(true)))));
+                }
+                let label = built.arg_text(0);
+                let list = built.request.with_window_app(|window, cx| Ok(held_list(label, options, window, cx)))?;
                 built.finish(div().absolute().child(list))
             },
         ),

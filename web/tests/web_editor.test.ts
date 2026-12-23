@@ -321,6 +321,7 @@ test("proof: an optimistic edit, a server patch rebased under it, its ack, then 
   // (the core took ours already: simulate theirs arriving against rev 1, before our ack is seen)
   assert.ok(server.edit(2, 1, [{ at: 0, del: 5, ins: "HELLO" }]).ok);
   c.edit("hello brave world!\n", [18, 18]); // more typing while one batch is in flight
+  while (a.deliver()); // (at once: a slow machine's burst timer would send the typing first, and re-snap)
   await settle(a.deliver, b.deliver);
   assert.equal(c.local, "HELLO brave world!\n", "theirs under ours, our typing kept");
   c.flushNow(); // (the 16 ms burst timer, now)

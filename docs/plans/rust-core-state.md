@@ -36,8 +36,8 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
-In work: W1-A (part 1), W1-B, W1-C, W1-D, W1-E and W1-F.
-Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 and 3 and W1-G.
+Merged: W1-E, W1-B. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review), W1-F (waits for CI).
+Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, then W1-A's part 3 (catalogue, `Activity`) and W1-G; their briefs are written.
 
 ## Lanes
 | Lane | Branch | State |
@@ -49,11 +49,11 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-F Chromium | merged to `main` (#713), and from there into this branch | done: Chromium 156.0.8078.149, with a weekly check for newer builds. The other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B) |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
 | W1-A protocol | `rust/w1-a`, `rust/w1-a-fixes` | part 1's first review: blocked, 13 findings, all accepted (v1 arguments and results that got lost, documents, large views, numbers, negotiation); being fixed on `rust/w1-a-fixes` with a check over every argument and result field of v1. Part 2 (authority, policy, Z3) in work on `rust/w1-a`. The orchestrator merges the two; then a second review, then part 3 (agent catalogue, `Activity`) |
-| W1-B trust, holder wire, OS | `rust/w1-b` | both review rounds fixed (`a145f8be0`); the orchestrator planted 14 faults of its own, all caught. Merge when the full CI run 51417404152 is green (Windows included) |
+| W1-B trust, holder wire, OS | merged | done: both review rounds fixed, 14 more planted faults of the orchestrator's all caught, no parity row open. Its CI run was green but for 15 tests of the window's git code on Windows, which #714 broke and this branch corrects (*Found on the way*) |
 | W1-C files and stores | `rust/w1-c` | built (`75c2824f0`). First review round: blocked, 14 findings, all accepted; fix round in work, with git's `safe.directory` and moved submodules kept as in v1. Second round to come, with runs |
 | W1-D syntax | `rust/w1-d` | built (`4ca815e20`), green on GitHub's Mac and Linux. First review: blocked, five findings, all accepted: time and memory of hostile texts aren't really bounded, and four of the Markdown code and its tests. Fix round in work |
 | W1-E release signing | merged (`d637ddabe`) | both review rounds done; green on GitHub's Mac and Linux at `d73220467`; no parity row open. For W6-C: how to pack the archive is in plan §3.6 |
-| W1-F JS sandbox | `rust/w1-f` | approved; the time limit now holds while a regular expression is compiled (`29654d69c`), 34 patterns of the orchestrator's own stop within 111 ms of 100. Merge when the full CI run 51419759237 is green. Known: no test holds the two guards against using a dead engine |
+| W1-F JS sandbox | `rust/w1-f` | approved; the time limit now holds while a regular expression is compiled (`29654d69c`), 34 patterns of the orchestrator's own stop within 111 ms of 100. Merge when a full CI run on top of W1-B is green, Windows included. Known: no test holds the two guards against using a dead engine |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local, `faacd1b2b`) | done: two full runs green with the stricter checker at `6b1a83585`; results are in the plan (§3.4, §9). Keep the branch and its worktree until W2-B has taken over its wire tests and faults |
 | U1 size | in W1-D | answered, plan §9 |
@@ -92,6 +92,12 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 - macOS 15 (GitHub's) refuses what macOS 27 allows: a folder its owner can't write can't be renamed there. A pass on the user's Mac is no proof for older systems.
 - Second reviews are done by a worker with the reviewers' model in a throwaway worktree (`WAVE-breaker.md` in the private working folder): the reviewer role can't change files, so it never planted a fault or ran an attack of its own.
 - For W2-A and W2-B: `Framed::next` gives a message together with its own descriptor, and nothing is read past it. Call `next` after every read; `room` panics otherwise. A dense stream of tiny frames costs 1.5 µs each.
+- **Windows runs only by hand and at night**, on `main` too. So #714's shared pair of test repositories failed there unseen: git doubles each `\` of a path in its configuration, and the copy
+  looked for single ones. Corrected in `window/src/git/repo/tests.rs`; `main` was told.
+- **What a program loads:** the `libc` crate makes every Rust program ask for libiconv, and nix's linker takes nix's. `deckhand-os/build.rs` points at macOS's own. Before a merge
+  run `scripts/check-rust.sh links` on a Mac under devbox: GitHub's Macs have no nix and can't show it. On Linux only CI's build is fit for others; W6-C packs that one.
+- **Syncs:** `File::sync_all` on a Mac flushes the whole drive for every program (about 15 ms, and all others wait). One for each operation at most, counted in the tests; loops with
+  syncs only on Linux or on a RAM disk.
 - For W3-A: syntax runs on a bounded number of background workers; a text that ran out of time stays plain and isn't read again until it changes.
 - A test ends what it starts, also when it fails: a guard right after the spawn, and children that end by themselves. For every lane with real processes (W2-B, W2-E, W4-G, the simulator's real runs).
 - For W2-A and W2-B: call `Links::next` until it is empty before the next read; if the answer to an `INPUT_IF_IDLE` is lost, its outcome is unknown.

@@ -1202,8 +1202,8 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer
   Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Session
   info, [Peek](#peek) (open sessions that can be peeked), Mark as unread
-  (open sessions; Mark as read when it is), Hide, Restart session and Close session. Another
-  machine's open session, while that machine is online, offers Peek, Mark as unread (or read) and
+  (open sessions; Mark as read when it is), **Message…** (its agent, [without opening the tab](#claude-code-tabs)), Hide, Restart session and Close session. Another
+  machine's open session, while that machine is online, offers Peek, **Message…**, Mark as unread (or read) and
   Restart session; its other rows have no menu yet.
 - **To come back to a session later**, use its **…** → **Mark as unread**, or press ⇧⌘U in it
   (Window menu or the palette: the tab you are in, if it is a terminal, else the session's): it
@@ -2023,6 +2023,23 @@ same: **Claude: send the waiting message now** and **Claude: drop the waiting me
 Closing a Claude tab asks first unless Claude is idle with nothing waiting. Its access to Deckhand
 ends when it closes or exits.
 
+**To write to an agent without opening its tab**, choose **Message…** in its session's menu in the
+sidebar or in its tab's menu, or **Message an agent…** in the palette. A small dialog shows who gets
+it (the agent, its session and project, and whether it works or waits) and a field for several
+lines; **Send** or ⌘↩ sends it, as your own prompt. From the palette, or when the session has several
+agents, you choose the agent first: type to search, and Enter takes the first one. Esc or a click
+outside leaves it. What you typed is kept for that agent until it is sent or the window closes, and
+also when it is refused: the dialog says why.
+
+- **pi** gets it at once, or after its turn while it works. While pi waits for your answer it takes no
+  message, and **Send** is off until you have answered.
+- **Claude Code, Codex and Copilot** get it once they are idle and you have typed nothing in their
+  tab, as with the messages of Atlas above (the same rules for `/`, `!` and the like hold). Until
+  then the tab holds it, at most 8 at a time.
+- **Not offered** for Antigravity (Deckhand types nothing into it), for a Codex too old for
+  Deckhand's hooks, for an agent that is not running, and for one on a machine that is offline. The
+  agents of a connected machine take messages like those here.
+
 **Peer messages between live agent tabs** (pi, Claude Code, Codex with hooks, and Copilot) show a
 separate notice bar above the active tab whenever messages or asks are awaiting approval (under
 **Strict** permission level) or queued for delivery. The bar shows only safe headers (sender,
@@ -2030,7 +2047,8 @@ harness, tab, ask or message, byte count, and status—never untrusted message b
 **Approve** (`peer_approve`, under Strict) and **Drop** (`peer_drop`) buttons on your Mac. Live
 local agent tabs also offer **Mute peer messages** / **Unmute peer messages** in the tab's
 right-click menu (`peer_set_mute`), with a **Muted** badge on the tab strip when muted. In a paired
-browser, peer notices and mute state appear read-only (**Manage on Mac**).
+browser, peer notices and mute state appear read-only (**Manage on Mac**). Those of every session are
+listed together in [Notifications](#notifications).
 
 ### Codex tabs
 
@@ -4622,7 +4640,13 @@ what happened while you were looking elsewhere. To see what still needs a respon
 | Jobs | a job's run finished, needs you or failed ([Jobs](#jobs)), named *project · job* (Atlas, Chats; nothing for Other) |
 | Another machine's | its own bell's entries, and its jobs that need you, named with the machine (a job: *machine · project · job*) ([Machines over SSH](#projects-sessions-and-chats)) |
 
-- The bell shows the unread count. Open it for the newest entries first. Choose an entry
+- **Waiting messages** are above the entries, while there are any, from every session of this Mac:
+  what agents wrote to each other (who to whom and how long, never what it says), with **Approve** for
+  one that needs your approval and a button to drop it; and the messages a Claude Code, Codex or
+  Copilot tab holds until it is idle, with **Send now** and a button to drop them. Choose one to show
+  its tab. A message to a muted tab can't be approved: **Unmute** is there instead.
+- The bell shows how many entries are unread plus how many messages need your approval; what is only
+  queued or held does not count. Open it for the newest entries first. Choose an entry
   in the bell to mark it read and jump to its tab or session. An entry with no
   destination can be marked read in place. Reading a notification never answers a question.
 - Open **Notification actions** (the **…** button) for **Mark all read** and **Clear notifications**.

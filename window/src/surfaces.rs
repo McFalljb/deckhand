@@ -328,6 +328,8 @@ struct LiveRow {
     app_connected: bool,
     pid: i64,
     held_term: u64,
+    /// the core knows that the prompt holds text of the user's
+    claude_typed: bool,
 }
 
 /// What shows a tab.
@@ -366,6 +368,11 @@ impl TabRow {
             },
             _ => SurfaceKind::Other,
         }
+    }
+
+    /// An agent's other than pi: one the core types messages for (its `Agent_Tab`).
+    fn takes_messages(&self) -> bool {
+        matches!(self.kind().0, "agent_tab" | "claude_tab" | "agy_tab" | "copilot_tab")
     }
 
     /// The command that opens it again after it closed, without its session. None: nothing does.
@@ -2037,6 +2044,7 @@ impl Surfaces {
         cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| match event {
             TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(tab_id, link, *in_tab, cx),
             TerminalEvent::LinkMenu { link, position } => this.show_link_menu(tab_id, link, *position, window, cx),
+            TerminalEvent::Typed => this.tell_typed(tab_id),
             _ => {}
         })
         .detach();
@@ -2045,6 +2053,15 @@ impl Surfaces {
         }
         self.terminals.insert(tab_id, terminal.clone());
         terminal
+    }
+
+    /// The user writes in an agent's prompt: the core puts no message of its own into it, and no Enter
+    /// after one, until it is sent. Said until State has it, and so again after each prompt.
+    fn tell_typed(&self, tab_id: u64) {
+        let row = self.state.tab(tab_id);
+        if row.is_some_and(|t| t.machine == 0 && t.takes_messages() && !t.live.claude_typed) {
+            self.link.send(&out::window_command("", &WindowCommand::ClaudeTyped { tab_id }, true));
+        }
     }
 
     fn open_terminal_link(&mut self, tab_id: u64, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {
@@ -4492,6 +4509,27 @@ pub mod tests {
         assert!(crate::git::stage(Path::new(&path), text, |_| Ok("x".into())).unwrap_err().contains("binary"));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
+    }
+
+    // The core puts no message, and no Enter, into a prompt the user is writing in: it hears of the writing until
+    // its State says so, and again once that prompt was sent. Of an agent of this Mac's only.
+    #[test]
+    fn the_core_hears_that_an_agents_prompt_is_written_in() {
+        let mut desk = Desk::new();
+        let tab = |id: u64, machine: u64, kind: &str, typed: bool| json!({"id": id, "machine": machine, "kind": {kind: {}}, "has_term": true, "live": {"pid": 100, "claude_typed": typed}});
+        let kinds = [(7, 0, "claude_tab"), (8, 0, "agy_tab"), (9, 0, "copilot_tab"), (11, 0, "agent_tab"), (12, 0, "shell_tab"), (13, 0, "pi_tab"), (14, 2, "claude_tab")];
+        let mut write = |typed: bool| -> Vec<u64> {
+            desk.state(kinds.iter().map(|&(id, machine, kind)| tab(id, machine, kind, typed)).collect());
+            for (id, ..) in kinds {
+                let terminal = desk.with(|s, window, cx| s.mount_terminal(id, window, cx));
+                desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::Typed)));
+            }
+            let sent = desk.sent().into_iter().filter(|m| m["type"] == "window.command");
+            sent.map(|m| m["command"]["claude_typed"]["tab_id"].as_u64().expect("nothing else")).collect()
+        };
+        assert_eq!(write(false), [7, 8, 9, 11]);
+        assert_eq!(write(true), [0; 0], "the core knows");
+        assert_eq!(write(false), [7, 8, 9, 11], "the next prompt");
     }
 
     // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.

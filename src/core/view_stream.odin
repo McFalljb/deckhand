@@ -166,6 +166,11 @@ view_compose_window :: proc(view: ^Ui_Control_Plane, library: ^Ui_Library) {
 		viewer_changes_compose(view, t.id, c.root, web = false)
 		view.changes_view = &viewer.changes
 	}
+	// how many the session's checkout has, for the + menu: only what a scan has read (it asks: changes_list)
+	if s := cur_view(); s != nil && s.machine == 0 && len(changes_repos) > 0 {
+		top := wt_where(s.cwd).top
+		for r in changes_repos do if r.root == top && r.loaded && !r.loading && !r.stale && r.err == "" do view.changes_count = r.count
+	}
 	view.jobs = jobs_view()
 }
 

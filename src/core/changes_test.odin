@@ -230,7 +230,21 @@ changes_scan_groups_and_counts :: proc(t: ^testing.T) {
 	heads := make([dynamic]string, context.temp_allocator)
 	for row in rows do if row.head != "" do append(&heads, row.head)
 	testing.expect_value(t, strings.join(heads[:], " | "), "Uncommitted · 9 | Modified · 3 | Added · 1 | Deleted · 1 | Renamed · 1 | Untracked · 3 | On feature, not on main · 1 commit | Modified · 1 | Added · 1")
-	testing.expect_value(t, changes_count(r), 10) // a.txt once
+	testing.expect_value(t, r.count, 10) // a.txt once
+	// the + menu's number: the session's checkout once it was read, and none while it is read again
+	count :: proc() -> int {
+		cp: Ui_Control_Plane
+		library: Ui_Library
+		view_compose_window(&cp, &library)
+		return cp.changes_count.? or_else -1
+	}
+	testing.expect_value(t, count(), 10)
+	r.stale = true
+	testing.expect_value(t, count(), -1)
+	r.stale = false
+	state.current_session = 0
+	testing.expect_value(t, count(), -1)
+	state.current_session = state.open_sessions[0].id
 	// the first file is selected and its diff shown, without git's headers
 	testing.expect_value(t, v.sel_path, "a.txt")
 	testing.expect_value(t, tk_win.diff.tab_id, f.tab)

@@ -228,8 +228,8 @@ async function submit(form: string, title: string) {
   last(one, "on_submit")(cx);
   await settle();
 }
-/** What was sent since the last look. */
-const took = () => sent.splice(0);
+/** What was sent since the last look, but for the count the + asks for. */
+const took = () => sent.splice(0).filter(({ type }) => type !== "changes_list");
 /** What the menu that was opened last offers, and what of it can be chosen. */
 const items = () => work.menus.palette.options as any[];
 const offered = () => items().filter((one) => !one.disabled).map((one) => one.id);
@@ -849,10 +849,18 @@ describe("the strip", () => {
     expect(toasted).toEqual([["gone", "danger"]]);
   });
 
-  test("the changes say how many files they are", async () => {
-    put({ files: { changes: { count: 3 } } });
+  test("the changes say how many files they are, once the core has counted them for the menu that is open", async () => {
+    const detail = () => items().find((one) => one.id === "changes").detail;
     await press("new-tab-1");
-    expect(items().find((one) => one.id === "changes").detail).toBe("3 changed");
+    expect([sent.at(-1), detail()]).toEqual([{ type: "changes_list" }, undefined]);
+    put({ files: { changes: { count: 3 } } });
+    await settle();
+    expect([detail(), items().length]).toEqual(["3 changed", 6]);
+    // a menu that is shut is left alone
+    work.menus.palette.shown = false;
+    put({ files: { changes: { count: 4 } } });
+    await settle();
+    expect(detail()).toBe("3 changed");
   });
 
   test("an editor and a Markdown page ask for a path first", async () => {

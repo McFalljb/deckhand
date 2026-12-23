@@ -10,7 +10,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 - At most three lanes that build at once. Two review rounds per lane, then a simplifier.
 - Two machines: a Mac (window, signing, Keychain, launchd, Mac processes, Mac speed) and a Linux build machine (everything else by default). Each
   result names its system and commit. How to reach it is in the file outside the repository.
-- `main` is merged in when it matters. In so far: `v0.32.0`, #711. Next: #712 (faster CI), **before W0-A** sets up the Rust jobs.
+- `main` is merged in when it matters. In so far: `v0.32.0`, #711, #712 (the faster CI, which W0-A builds on).
 - Each lane: own worktree and branch `rust/<lane>`; the orchestrator merges, then removes the worktree and its `target`.
 
 ## Baseline
@@ -22,7 +22,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Now
 **Wave 0.** The plan is corrected against the tag. In work: one outside review of it, the reviews of W0-B and W0-D, U10's last run, W0-F.
-Next: W0-A, after #712 is merged in.
+Next: W0-A, after the review of the plan.
 
 ## Lanes
 | Lane | Branch | State |
@@ -32,7 +32,7 @@ Next: W0-A, after #712 is merged in.
 | W0-E parity runner | merged | done: 24 scenarios, all passed twice on v1 at the tag |
 | W0-D fixtures | merged | done: 167 broken variants, 160 judged by v1 itself; corpus of 250 commands. In review |
 | W0-F Chromium | `chore/chromium-update`, from the tag | in work; its own pull request to `main` |
-| W0-A workspace | – | waits for #712 |
+| W0-A workspace | `rust/w0-a` | waits for the review of the plan |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local) | final run |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |

@@ -12,6 +12,8 @@ import { modPane } from "./mods.js";
 /** How many rows of an agent's panel are drawn before the user asks for the rest, and how many runs of its crew. */
 const SHOWN = 6;
 const RUNS_SHOWN = 3;
+/** How many symbols of a file: the others are found by name. */
+const SYMBOLS_SHOWN = 200;
 /** How much of a task or an output is drawn, from its end. */
 export const TEXT_MAX = 4000;
 /** The order of an agent's panels. */
@@ -60,22 +62,25 @@ function document(view, { name, kind, dirty, open, unsaved }) {
 
 /** The outline of the document in front: a click goes to its line. */
 function outline(view) {
-  const symbols = view.outline.value ?? [];
-  const { tab } = view.session.value ?? { tab: view.doc.value?.id };
+  const doc = view.doc.value;
+  const symbols = view.outline.tab === doc?.id ? view.outline.symbols : [];
   if (symbols.length === 0) return [];
+  const to = ({ line, column }) => (doc.kind === "markdown" ? { type: "markdown_scroll", tab_id: doc.id, line } : { type: "goto", tab_id: doc.id, line, col: column });
   return [
     view.group("outline", "Outline", symbols.length, [
       Stack.new().children(
-        symbols.map(({ name, line, depth }) =>
-          Row.new()
+        symbols.slice(0, SYMBOLS_SHOWN).map((symbol) => {
+          const { name, line, depth } = symbol;
+          return Row.new()
             .spacing("sm")
             .inset("xs", "xxs")
             .label(`${name}, line ${line}`)
-            .on_click(() => void view.send({ type: "goto", tab_id: view.doc.value?.id ?? tab, line }))
+            .on_click(() => void view.send(to(symbol)))
             .child(Text.new(name).size("sm").ink(depth > 0 ? "secondary" : "primary").flex_1().min_w_0().pl(12 * Math.min(depth ?? 0, 4)))
-            .child(Text.new(String(line)).size("xs").ink("muted").mono()),
-        ),
+            .child(Text.new(String(line)).size("xs").ink("muted").mono());
+        }),
       ),
+      ...(symbols.length > SYMBOLS_SHOWN ? [Row.new().child(Button.new("outline-find").label("Find a symbol…").size("sm").variant("ghost").on_click(() => run("goto_symbol")))] : []),
     ]),
   ];
 }

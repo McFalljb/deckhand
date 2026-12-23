@@ -13,21 +13,23 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
 use deckhand_core_client::env::Env;
-use deckhand_editor::code_editor::{CodeEditorEvent, CodeEditorView};
+use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
 use deckhand_editor::doc_store::{DocStore, Document, Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::GitBase;
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
+use deckhand_find::{Symbol, symbols};
 use deckhand_kit::{ActiveTheme, CodeCommand, KitThemeExt as _};
+use deckhand_shell::Finds;
 use deckhand_surfaces::FrameService;
-use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
+use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics, link_label};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
@@ -37,8 +39,9 @@ use deckhand_wire::watcher::FsWatcher;
 use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, WeakEntity, Window, px};
+use gpui_kit::{AnyView, AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Subscription, Task, WeakEntity, Window, px};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -50,6 +53,7 @@ use crate::closed_tabs::{self, Closed, ClosedTabs};
 use crate::git::{self, Half, Head};
 use crate::host::AtlasFolder;
 use crate::term_find::TermFind;
+use crate::travel::{Spot, Travel};
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut App) {
@@ -454,6 +458,10 @@ struct Mounted {
     source: bool,
     outline: Outline,
     outlining: Option<Task<()>>,
+    symbols: Rc<[Symbol]>,
+    /// the text they are of
+    symbols_of: Rope,
+    reading: Option<Task<()>>,
     /// window.tab_facts as this link's core has them
     told: Option<TabFacts>,
     unsaved: Unsaved,
@@ -650,6 +658,14 @@ fn show_line(view: &MarkdownView, line: usize, cx: &mut App) {
     });
 }
 
+/// The caret of the source goes there, and what is on screen shows it.
+fn go_to_line(view: &MarkdownView, line: usize, column: usize, cx: &mut App) {
+    view.source().clone().update(cx, |source, cx| source.go_to(line, column, cx));
+    if view.mode() == MarkdownMode::Preview {
+        show_line(view, line, cx);
+    }
+}
+
 /// Where a file is to be shown, until its text is there.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Goto {
@@ -833,8 +849,17 @@ impl SurfacesOptions {
     }
 }
 
+/// The caret stays this long where it is before that is a place to go back to.
+const STAYS: Duration = Duration::from_millis(150);
+/// A file's symbols are read this long after a change of it.
+const READS: Duration = Duration::from_millis(200);
+/// Of a link's address, at the top of its menu.
+const LINK_MENU_MAX: usize = 56;
+
 pub enum SurfacesEvent {
     Toast(String),
+    /// Something in a surface was clicked that stands for this action.
+    Run(&'static str),
     /// A comment's marker on a page was clicked: it is edited in its session's list.
     EditComment {
         tab_id: u64,
@@ -894,6 +919,15 @@ pub struct Surfaces {
     hunks: HunkWishes,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
+    travel: Travel,
+    /// the caret is where it is once it stays there
+    noting: Option<Task<()>>,
+    /// who wants to know a tab's symbols, now and as they change
+    symbols_for: Vec<(u64, Finds)>,
+    /// the menu of a link in this terminal, and where it is
+    link_menu: Option<(u64, Entity<PopupMenu>, Point<Pixels>)>,
+    /// by the command that shows a file: the line and the column in it to go to
+    columns: HashMap<String, (usize, usize)>,
     /// the core's commands that are not answered yet
     calls: Vec<Call>,
     /// the document command whose reply's events are being heard
@@ -959,6 +993,11 @@ impl Surfaces {
             hunks: HunkWishes::default(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
+            travel: Travel::default(),
+            noting: None,
+            symbols_for: Vec::new(),
+            link_menu: None,
+            columns: HashMap::new(),
             calls: Vec::new(),
             replied: None,
             window: None,
@@ -1047,13 +1086,15 @@ impl Surfaces {
     }
 
     /// A clicked link of a tab: the first handler it matches has it, else it is opened by `command`.
-    fn open_link(&mut self, tab_id: u64, link: &str, command: Value, cx: &mut Context<Self>) {
+    /// That command's id then.
+    fn open_link(&mut self, tab_id: u64, link: &str, command: Value, cx: &mut Context<Self>) -> Option<String> {
         let found = self.link_handlers.iter().find(|h| h.pattern.is_in(link)).map(|h| (h.mod_id.clone(), h.opens.clone()));
         match found {
             Some((mod_id, Opens::Action(action))) => drop(self.command(json!({ "type": "mod.action", "mod_id": mod_id, "action_id": action }))),
             Some((mod_id, Opens::Pane(pane))) => cx.emit(SurfacesEvent::OpenModPane { mod_id, pane, session: self.state.session_of(tab_id) }),
-            None => drop(self.command(command)),
+            None => return Some(self.command(command)),
         }
+        None
     }
 
     /// The user's command (a click on a surface). A refusal is a toast. Its message's id.
@@ -1087,6 +1128,11 @@ impl Surfaces {
                 true
             }
             CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } if id.starts_with(ID_PREFIX) => {
+                if let Some((line, column)) = self.columns.remove(id)
+                    && result.ok
+                {
+                    self.go_to(result.created_id, Goto { line, column, anchor: String::new() }, cx);
+                }
                 if let Some(file) = self.files.values_mut().find(|f| f.unsaved == Unsaved::Told(id.clone())) {
                     file.unsaved = Unsaved::Known;
                 } else if let Some(doc) = self.recovering.remove(id).filter(|_| result.ok) {
@@ -1291,7 +1337,7 @@ impl Surfaces {
                 match (anchor.strip_prefix('#').unwrap_or(anchor), args["line"].as_u64().unwrap_or(0)) {
                     ("", 0) => fail("anchor or line is needed"),
                     ("", line) => {
-                        view.update(cx, |v, cx| show_line(v, line as usize, cx));
+                        view.update(cx, |v, cx| go_to_line(v, line as usize, 1, cx));
                         done(false)
                     }
                     (anchor, _) if view.update(cx, |v, cx| v.scroll_to_heading(anchor, cx)) => done(false),
@@ -1378,6 +1424,7 @@ impl Surfaces {
     fn doc_changed(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
+        self.read_symbols(tab_id, cx);
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
         if self.heads.get(&tab_id).is_some_and(|(of, _)| of != doc.read(cx).sync().text()) {
             self.compare_with_head(tab_id, TYPING, cx);
@@ -1622,6 +1669,7 @@ impl Surfaces {
         }
         if tabs {
             self.sync_tabs(&programs, cx);
+            self.note_soon(cx);
         }
         cx.notify();
     }
@@ -1846,6 +1894,11 @@ impl Surfaces {
         }
     }
 
+    /// What is selected in the tab's editor.
+    pub fn selected_text(&self, tab_id: u64, cx: &App) -> String {
+        self.files.get(&tab_id).and_then(|m| m.view.code(cx)).map(|code| code.read(cx).selected_text(cx)).unwrap_or_default()
+    }
+
     /// The find bar over a terminal that is open.
     pub fn term_find(&self, tab_id: u64) -> Option<&Entity<TermFind>> {
         self.finds.get(&tab_id)
@@ -1935,17 +1988,10 @@ impl Surfaces {
         let options = TerminalOptions { local: row.is_none_or(|t| t.machine == 0), cwd: row.map(|t| t.cwd.clone()).filter(|c| !c.is_empty()).map(PathBuf::from), ..self.terminal.clone() };
         let link = self.link.clone();
         let terminal = cx.new(|cx| TerminalView::new(tab_id, options, move |out| link.send_frame(&out), window, cx).expect("memory for a terminal"));
-        cx.subscribe(&terminal, move |this, _, event, cx| {
-            if let TerminalEvent::OpenLink { link, in_tab } = event {
-                let (text, command) = match link {
-                    LinkTarget::Url(url) => (url.as_str().into(), json!({ "type": "terminal_link", "tab_id": tab_id, "url": url, "external": !in_tab })),
-                    LinkTarget::File(f) => (
-                        f.path.to_string_lossy(),
-                        json!({ "type": "show_file", "path": f.path, "line": f.line.unwrap_or(0), "anchor": f.anchor.as_deref().unwrap_or_default(), "session": this.state.session_of(tab_id) }),
-                    ),
-                };
-                this.open_link(tab_id, &text, command, cx);
-            }
+        cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| match event {
+            TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(tab_id, link, *in_tab, cx),
+            TerminalEvent::LinkMenu { link, position } => this.show_link_menu(tab_id, link, *position, window, cx),
+            _ => {}
         })
         .detach();
         if self.visible.contains(&tab_id) {
@@ -1953,6 +1999,77 @@ impl Surfaces {
         }
         self.terminals.insert(tab_id, terminal.clone());
         terminal
+    }
+
+    fn open_terminal_link(&mut self, tab_id: u64, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {
+        match link {
+            LinkTarget::Url(url) => drop(self.open_link(tab_id, url, json!({ "type": "terminal_link", "tab_id": tab_id, "url": url, "external": !in_tab }), cx)),
+            LinkTarget::File(f) => {
+                let show = json!({ "type": "show_file", "path": f.path, "line": f.line.unwrap_or(0), "anchor": f.anchor.as_deref().unwrap_or_default(), "session": self.state.session_of(tab_id) });
+                let asked = self.open_link(tab_id, &f.path.to_string_lossy(), show, cx);
+                // (show_file has no column)
+                if let (Some(id), Some(line), Some(column)) = (asked, f.line, f.column) {
+                    self.columns.insert(id, (line as usize, column as usize));
+                }
+            }
+        }
+    }
+
+    fn show_link_menu(&mut self, tab_id: u64, link: &LinkTarget, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let does = |label: &str, act: fn(&mut Self, u64, &LinkTarget, &mut Context<Self>)| {
+            let (this, link) = (this.clone(), link.clone());
+            PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| drop(this.update(cx, |this, cx| act(this, tab_id, &link, cx))))
+        };
+        let copy: fn(&mut Self, u64, &LinkTarget, &mut Context<Self>) = |_, _, link, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(match link {
+                LinkTarget::Url(url) => url.clone(),
+                LinkTarget::File(f) => f.path.to_string_lossy().into_owned(),
+            }))
+        };
+        // (Atlas has no browser tabs, and another machine's are in its own window)
+        let in_tab = tab_id != 0 && self.state.local().any(|(s, t)| t.id == tab_id && s.id != self.state.home);
+        let (shown, items) = match link {
+            LinkTarget::Url(url) => {
+                let mut items = vec![does("Open link", |this, tab, link, cx| this.open_terminal_link(tab, link, false, cx))];
+                if in_tab && !url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:")) {
+                    items.push(does("Open in browser tab", |this, tab, link, cx| this.open_terminal_link(tab, link, true, cx)));
+                }
+                items.push(does("Copy link", copy));
+                (url.clone(), items)
+            }
+            LinkTarget::File(f) => {
+                let place = [f.line, f.column].into_iter().flatten().map(|n| format!(":{n}")).collect::<String>();
+                let items = vec![
+                    does("Open in Deckhand", |this, tab, link, cx| this.open_terminal_link(tab, link, false, cx)),
+                    does("Reveal in Finder", |this, _, link, _| {
+                        if let LinkTarget::File(f) = link {
+                            this.command(json!({ "type": "reveal_in_finder", "path": f.path }));
+                        }
+                    }),
+                    does("Copy path", copy),
+                ];
+                (format!("{}{place}", f.path.display()), items)
+            }
+        };
+        let menu = PopupMenu::build(window, cx, |menu, _, _| items.into_iter().fold(menu.label(link_label(&shown, LINK_MENU_MAX)).separator(), PopupMenu::item));
+        window.focus(&menu.focus_handle(cx), cx);
+        cx.subscribe_in(&menu, window, move |this, closed, _: &DismissEvent, window, cx| {
+            if this.link_menu.take_if(|(_, menu, _)| menu == closed).is_some()
+                && let Some(focus) = this.focus_handle(tab_id, cx)
+            {
+                window.focus(&focus, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.link_menu = Some((tab_id, menu, position));
+        cx.notify();
+    }
+
+    /// The menu of a link that is open over this terminal, and where, in the window.
+    pub fn link_menu(&self, tab_id: u64) -> Option<(Entity<PopupMenu>, Point<Pixels>)> {
+        self.link_menu.as_ref().filter(|(tab, ..)| *tab == tab_id).map(|(_, menu, at)| (menu.clone(), *at))
     }
 
     fn file(&self, path: &str, tab_id: u64) -> Option<&FileView> {
@@ -1991,11 +2108,25 @@ impl Surfaces {
             }
             (doc, events)
         });
-        if let Some(code) = view.code(cx) {
-            cx.subscribe(&code, move |this, _, CodeEditorEvent::Index { was, now }, cx| this.set_index(tab_id, was.clone(), now.clone(), cx)).detach();
-        }
         let (outline, unsaved) = (Outline::default(), Unsaved::Unknown);
-        self.files.insert(tab_id, Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, told: None, unsaved });
+        if let Some(code) = view.code(cx) {
+            cx.subscribe(&code, move |this, _, event, cx| match event {
+                EditorEvent::Moved => this.note_soon(cx),
+                EditorEvent::Run(action) => cx.emit(SurfacesEvent::Run(action)),
+                EditorEvent::Index { was, now } => this.set_index(tab_id, was.clone(), now.clone(), cx),
+            })
+            .detach();
+            let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+            let cwd = self.state.tab(tab_id).map(|t| t.cwd.clone()).filter(|cwd| !cwd.is_empty());
+            let shown = cwd.and_then(|cwd| folder.strip_prefix(cwd).ok()).unwrap_or(folder).to_string_lossy().into_owned();
+            code.update(cx, |e, cx| {
+                e.set_folder(shown, cx);
+                e.set_travels(self.travel.can_go(true), self.travel.can_go(false), cx);
+            });
+        }
+        self.files
+            .insert(tab_id, Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: Rope::default(), reading: None, told: None, unsaved });
+        self.read_symbols(tab_id, cx);
         self.apply_goto(tab_id, cx);
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
@@ -2007,6 +2138,7 @@ impl Surfaces {
         match event {
             SyncEvent::Opened => {
                 self.apply_goto(tab_id, cx);
+                self.note_soon(cx);
                 self.compare(tab_id, cx);
             }
             SyncEvent::Compared { against, text } => {
@@ -2223,7 +2355,7 @@ impl Surfaces {
         let view = cx.new(|cx| MarkdownView::new(doc.clone(), window, cx));
         cx.subscribe(&view, move |this, _, event, cx| match event {
             // the core asks back what it is (markdown_follow)
-            MarkdownEvent::LinkClicked(url) => this.open_link(tab_id, url, json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }), cx),
+            MarkdownEvent::LinkClicked(url) => drop(this.open_link(tab_id, url, json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }), cx)),
             MarkdownEvent::ModeChanged(mode) => {
                 let source = *mode == MarkdownMode::Source;
                 if let Some(file) = this.files.get_mut(&tab_id)
@@ -2528,6 +2660,7 @@ impl Surfaces {
         self.changes.remove(&tab_id);
         self.app_events.remove(&tab_id);
         self.goto.remove(&tab_id);
+        self.link_menu.take_if(|(tab, ..)| *tab == tab_id);
         self.visible.remove(&tab_id);
         self.apps.update(cx, |a, cx| a.close(tab_id, cx));
         self.browsers.update(cx, |b, cx| b.close(tab_id, cx));
@@ -2574,6 +2707,119 @@ impl Surfaces {
         }
     }
 
+    /// Remembers where the user is, once they are there: a tab comes up before it goes to its line.
+    fn note_soon(&mut self, cx: &mut Context<Self>) {
+        let wait = cx.background_executor().timer(STAYS);
+        self.noting = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |this, cx| this.note_spot(cx));
+        }));
+    }
+
+    fn note_spot(&mut self, cx: &mut Context<Self>) {
+        let tab_id = self.active_tab();
+        let Some(Mounted { path, view, doc: Some((doc, _)), .. }) = self.files.get(&tab_id).filter(|_| !self.goto.contains_key(&tab_id)) else { return };
+        if !doc.read(cx).sync().is_open() {
+            return;
+        }
+        let (markdown, (line, column)) = match view {
+            FileView::Editor(view) => (false, view.read(cx).cursor(cx)),
+            FileView::Markdown(view) if view.read(cx).mode() == MarkdownMode::Source => (true, view.read(cx).source().read(cx).cursor(cx)),
+            FileView::Markdown(_) => (true, (0, 1)),
+            _ => return,
+        };
+        let spot = Spot { tab_id, session: self.state.session_of(tab_id), path: path.clone(), markdown, line, column };
+        self.travel.note(spot, Instant::now());
+        self.show_travels(cx);
+    }
+
+    fn show_travels(&mut self, cx: &mut Context<Self>) {
+        let (back, forward) = (self.travel.can_go(true), self.travel.can_go(false));
+        for code in self.files.values().filter_map(|m| m.view.code(cx)).collect::<Vec<_>>() {
+            code.update(cx, |e, cx| e.set_travels(back, forward, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn can_go(&self, back: bool) -> bool {
+        self.travel.can_go(back)
+    }
+
+    /// Goes to where the user was before, or after; the command that brings that tab up, when it is another.
+    pub fn go(&mut self, back: bool, cx: &mut Context<Self>) -> Option<Value> {
+        let Spot { tab_id, session, path, markdown, line, column } = self.travel.go(back, Instant::now())?;
+        self.show_travels(cx);
+        if self.state.tab(tab_id).is_some() {
+            self.go_to(tab_id, Goto { line, column, anchor: String::new() }, cx);
+            return (tab_id != self.active_tab()).then(|| json!({ "type": "focus_tab", "tab_id": tab_id }));
+        }
+        // its tab closed, and maybe its session
+        let session = if self.state.sessions.iter().any(|s| s.id == session) { session } else { 0 };
+        Some(if markdown {
+            json!({ "type": "markdown_open", "path": path, "session": session })
+        } else {
+            json!({ "type": "open_file", "path": path, "line": line, "col": column, "session": session })
+        })
+    }
+
+    /// The files the user was in, the last first; the one on screen, which is where they are, at the end.
+    pub fn recent_files(&self) -> Vec<String> {
+        let mut recent = self.travel.recent().to_vec();
+        if self.files.get(&self.active_tab()).is_some_and(|f| recent.first() == Some(&f.path)) {
+            recent.rotate_left(1);
+        }
+        recent
+    }
+
+    // ---- symbols ----
+
+    /// Reads the file's symbols again when its text is another: off the window's thread, and once the
+    /// user stops for a moment.
+    fn read_symbols(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&tab_id).filter(|f| f.reading.is_none() && matches!(f.view, FileView::Editor(_) | FileView::Markdown(_))) else { return };
+        let Some((doc, _)) = &file.doc else { return };
+        let (doc, path) = (doc.clone(), file.path.clone());
+        if !doc.read(cx).sync().is_open() || *doc.read(cx).sync().text() == file.symbols_of {
+            return;
+        }
+        // (the first at once: the user may be looking for one)
+        let wait = cx.background_executor().timer(if file.symbols_of.len() == 0 { Duration::ZERO } else { READS });
+        file.reading = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let text = doc.read_with(cx, |doc, _| doc.sync().text().clone());
+            let (of, read) = (text.clone(), cx.background_spawn(async move { symbols(&path, &text.to_string()) }));
+            let found: Rc<[Symbol]> = read.await.into();
+            let _ = this.update(cx, |this, cx| {
+                let Some(file) = this.files.get_mut(&tab_id) else { return };
+                (file.symbols, file.symbols_of, file.reading) = (found.clone(), of, None);
+                if let Some(code) = file.view.code(cx) {
+                    code.update(cx, |e, cx| e.set_symbols(found, cx));
+                }
+                this.tell_symbols(tab_id);
+                this.read_symbols(tab_id, cx); // what was typed meanwhile
+            });
+        }));
+    }
+
+    fn tell_symbols(&mut self, tab_id: u64) {
+        self.symbols_for.retain(|(_, to)| !to.is_closed());
+        let Some(file) = self.files.get(&tab_id) else { return };
+        let mut to = self.symbols_for.iter().filter(|(tab, _)| *tab == tab_id).peekable();
+        if to.peek().is_some() {
+            let said = json!({ "symbols": &file.symbols[..] }).to_string();
+            to.for_each(|(_, to)| drop(to.try_send(said.clone())));
+        }
+    }
+
+    /// Tells `to` what the tab's file has in it, now if that is known and whenever it changes. 0: the tab on screen.
+    pub fn follow_symbols(&mut self, tab_id: u64, to: Finds) {
+        let tab_id = if tab_id == 0 { self.active_tab() } else { tab_id };
+        self.symbols_for.push((tab_id, to));
+        if self.files.get(&tab_id).is_some_and(|f| f.reading.is_none()) {
+            self.tell_symbols(tab_id);
+        }
+    }
+
     /// Goes where the tab was asked to, once its text is there.
     fn apply_goto(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(Mounted { view, doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
@@ -2592,7 +2838,7 @@ impl Surfaces {
             FileView::Markdown(view) if !goto.anchor.is_empty() => {
                 view.update(cx, |v, cx| v.scroll_to_heading(&goto.anchor, cx));
             }
-            FileView::Markdown(view) => view.read(cx).source().clone().update(cx, |v, cx| v.go_to(goto.line, goto.column, cx)),
+            FileView::Markdown(view) => view.update(cx, |v, cx| go_to_line(v, goto.line, goto.column, cx)),
             FileView::Image(_) | FileView::Compare(..) => {}
         }
     }
@@ -4255,7 +4501,7 @@ pub mod tests {
         let (terminal, markdown) = desk.with(|s, window, cx| (s.mount_terminal(7, window, cx), s.mount_markdown("/p/a.md", 11, window, cx)));
         desk.sent();
         let url = LinkTarget::Url("https://a.test".into());
-        let place = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), anchor: None });
+        let place = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), column: Some(7), anchor: None });
         desk.cx.update(|cx| {
             terminal.update(cx, |_, cx| {
                 cx.emit(TerminalEvent::OpenLink { link: url.clone(), in_tab: false });
@@ -4274,6 +4520,121 @@ pub mod tests {
                 json!({"type": "markdown_link", "tab_id": 11, "url": "b.md"}),
             ]
         );
+    }
+
+    #[test]
+    fn a_files_link_goes_to_its_column() {
+        let mut desk = Desk::new();
+        desk.state(json!([shell(7)]));
+        let terminal = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
+        for (column, then) in [(Some(9), Some((4, 9))), (None, None)] {
+            let link = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), column, anchor: None });
+            desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link, in_tab: false })));
+            let show = desk.commands().remove(0);
+            assert_eq!(show["command"]["type"], "show_file");
+            desk.answer(&show, json!({"ok": true, "created_id": 21}));
+            assert_eq!(desk.with(|s, _, _| s.goto.remove(&21).map(|to| (to.line, to.column))), then);
+        }
+    }
+
+    #[test]
+    fn a_link_has_a_menu() {
+        let mut desk = Desk::new();
+        desk.state(json!([shell(7)]));
+        desk.show(7);
+        let terminal = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
+        let url = LinkTarget::Url("https://a.test/x".into());
+        let file = LinkTarget::File(deckhand_terminal::FileLink { path: "/p/x.rs".into(), line: Some(4), column: None, anchor: None });
+        let to_url = |external: bool| json!({"type": "terminal_link", "tab_id": 7, "url": "https://a.test/x", "external": external});
+        let show = json!({"type": "show_file", "path": "/p/x.rs", "line": 4, "anchor": "", "session": 10});
+        // which of its items is chosen: what is sent, or copied
+        for (link, item, sent, copied) in [
+            (&url, 1, Some(to_url(true)), None),
+            (&url, 2, Some(to_url(false)), None),
+            (&url, 3, None, Some("https://a.test/x")),
+            (&file, 1, Some(show), None),
+            (&file, 2, Some(json!({"type": "reveal_in_finder", "path": "/p/x.rs"})), None),
+            (&file, 3, None, Some("/p/x.rs")),
+        ] {
+            desk.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
+            desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::LinkMenu { link: link.clone(), position: Point::default() })));
+            desk.cx.run_until_parked();
+            let (menu, _) = desk.with(|s, _, _| s.link_menu(7)).expect("it is open");
+            desk.root.clone().update(&mut desk.cx, |r, cx| {
+                r.0 = Some(menu.into());
+                cx.notify();
+            });
+            for key in std::iter::once("").chain(std::iter::repeat_n("down", item)).chain(["enter"]) {
+                desk.cx
+                    .update_window(desk.window, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        if !key.is_empty() {
+                            window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                        }
+                    })
+                    .unwrap();
+                desk.cx.run_until_parked();
+            }
+            assert!(desk.with(|s, _, _| s.link_menu(7)).is_none(), "it closed");
+            let commands: Vec<Value> = desk.commands().into_iter().map(|m| m["command"].clone()).collect();
+            let clip = desk.cx.update(|cx| cx.read_from_clipboard()).and_then(|c| c.text()).filter(|text| !text.is_empty());
+            assert_eq!((commands, clip.as_deref()), (sent.into_iter().collect(), copied), "{link:?} {item}");
+        }
+    }
+
+    #[test]
+    fn the_symbols_of_a_file_are_told_as_they_change() {
+        let mut desk = Desk::new();
+        desk.state(json!([markdown(11, "/p/notes.md"), file(12, "/p/a.txt", "file")]));
+        desk.with(|s, window, cx| s.mount_markdown("/p/notes.md", 11, window, cx));
+        let (to, told) = async_channel::unbounded();
+        desk.with(|s, _, _| s.follow_symbols(0, to));
+        let names = |desk: &mut Desk| {
+            desk.serve();
+            desk.cx.advance_clock(READS);
+            desk.serve();
+            let said: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect();
+            let last = said.last()?["symbols"].as_array()?.iter().map(|one| format!("{} {}", one["name"].as_str().unwrap(), one["line"])).collect::<Vec<_>>();
+            Some(last)
+        };
+        assert_eq!(names(&mut desk), Some(vec!["Notes 1".into(), "Later 5".into()]));
+        assert_eq!(names(&mut desk), None, "nothing changed");
+        desk.types_in("/p/notes.md"); // "zero # Notes" is no heading
+        assert_eq!(names(&mut desk), Some(vec!["Later 5".into()]));
+        drop(told);
+        desk.types_in("/p/notes.md");
+        desk.serve();
+        desk.cx.advance_clock(READS);
+        desk.serve();
+        assert!(desk.with(|s, _, _| s.symbols_for.is_empty()), "nobody waits any more");
+    }
+
+    #[test]
+    fn back_goes_through_places_across_tabs() {
+        let mut desk = Desk::new();
+        let (a, b) = (file(11, "/p/a.txt", "file"), file(12, "/p/b.txt", "file"));
+        let on = |desk: &mut Desk, tabs: Value| {
+            desk.state(tabs);
+            let (tab, path) = desk.with(|s, _, _| (s.active_tab(), s.state.tab(s.active_tab()).unwrap().kind().1.unwrap().path.clone()));
+            desk.with(|s, window, cx| s.mount_editor(&path, tab, window, cx));
+            desk.serve();
+            desk.cx.advance_clock(STAYS);
+            desk.cx.run_until_parked();
+        };
+        let go = |desk: &mut Desk, back: bool| desk.with(|s, _, cx| s.go(back, cx));
+        let can = |desk: &mut Desk| desk.with(|s, _, _| (s.can_go(true), s.can_go(false)));
+        on(&mut desk, json!([a, b]));
+        assert_eq!(can(&mut desk), (false, false));
+        on(&mut desk, json!([b, a]));
+        assert_eq!(can(&mut desk), (true, false));
+        assert_eq!(desk.with(|s, _, _| s.recent_files()), ["/p/a.txt", "/p/b.txt"], "the last but the one on screen");
+        assert_eq!(go(&mut desk, true), Some(json!({"type": "focus_tab", "tab_id": 11})));
+        on(&mut desk, json!([a, b]));
+        assert_eq!(can(&mut desk), (false, true), "on the way there nothing is a new place");
+        // its tab closed meanwhile
+        on(&mut desk, json!([a]));
+        assert_eq!(go(&mut desk, false), Some(json!({"type": "open_file", "path": "/p/b.txt", "line": 1, "col": 1, "session": 10})));
+        assert_eq!(go(&mut desk, false), None, "there is no more");
     }
 
     #[test]

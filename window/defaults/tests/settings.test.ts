@@ -242,6 +242,7 @@ const { steps } = (await import("../panels/settings/harnesses.js")) as any;
 const copy = mkdtempSync(`${tmpdir()}/overlays-`);
 for (const name of ["main.js", "model.js", "setup.js"])
   writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"'));
+writeFileSync(`${copy}/find.js`, "export class Find { state = { is_open: () => false }; }"); // ⌘P has no part in this
 mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
 const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
 rmSync(copy, { recursive: true });

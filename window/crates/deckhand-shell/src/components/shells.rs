@@ -9,7 +9,7 @@ use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, DraggedPaths, D
 
 use super::{
     controls::{boxed, spacing_methods},
-    states::{InlineEditSlot, MenuSlot, OverlaySlot, PaletteSlot, TableSlot, TreeSlot},
+    states::{InlineEditSlot, MenuSlot, OverlaySlot, PaletteSlot, RowListSlot, TableSlot, TreeSlot},
     *,
 };
 
@@ -174,6 +174,17 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     this = this.on_select(move |index, window, cx| handler.call(&[ComponentCallbackArgument::Number(*index as f64)], window, cx));
                 }
                 built.finish(div().flex().flex_none().h_full().child(this))
+            },
+        ),
+        component(
+            "RowList",
+            "A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.",
+            vec![state("state", "RowListState")],
+            vec![handler("on_open", "(id: string, aside: boolean, cx: Context) => void", "Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.")],
+            |built| {
+                let slot = built.state::<RowListSlot>(0)?;
+                slot.on_open.replace(built.handler("on_open")?);
+                built.finish(div().size_full().child(slot.list))
             },
         ),
         component(
@@ -366,10 +377,16 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "CommandPalette",
             "Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.",
             vec![state("state", "PaletteState")],
-            vec![handler("on_run", "(id: string, cx: Context) => void", "Runs with the chosen item's id; it has closed. For an action: `run(id)`.")],
+            vec![
+                handler("on_run", "(id: string, cx: Context) => void", "Runs with the chosen item's id; it has closed. For an action: `run(id)`."),
+                handler("on_aside", "(id: string, cx: Context) => void", "Runs instead of `on_run` when the item is chosen with ⌘, to open it beside what is there."),
+                handler("on_type", "(text: string, cx: Context) => void", "Runs with what is typed, at each change by the user."),
+            ],
             |built| {
                 let slot = built.state::<PaletteSlot>(0)?;
                 slot.on_run.replace(built.handler("on_run")?);
+                slot.on_aside.replace(built.handler("on_aside")?);
+                slot.on_type.replace(built.handler("on_type")?);
                 built.finish_in_box(slot.palette)
             },
         ),

@@ -69,6 +69,23 @@ declare module "deckhand" {
   /** What each file or folder is and how it stands now, to tell later whether it is that one still and as it was; `null` where there is nothing. Not for a mod. */
   export function fileStamps(paths: readonly string[]): Promise<Array<FileStamp | null>>;
 
+  /**
+   * Looks something up in the files of this Mac, off the window's thread. Only for the panels Deckhand
+   * ships: not for a mod, nor a panel of the user's own.
+   *
+   *     const found = look({ type: "search", root, text: "needle" });
+   *     for (let some; (some = await found.next()); ) show(some);
+   *
+   * What each answers is in `window/src/look.rs`.
+   */
+  export function look(request: { readonly type: "search" | "files" | "symbols"; readonly [argument: string]: unknown }): Looking;
+  export interface Looking {
+    /** More of what it found, or `null` when that was all, or it was stopped. One at a time. */
+    next(): Promise<any>;
+    /** Nobody waits for it any more. */
+    stop(): void;
+  }
+
   /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
   export interface PerfStats {
     readonly p50_ms: number;
@@ -330,6 +347,8 @@ declare module "deckhand" {
     | "files_collapse_all"
     | "files_refresh"
     | "search_project"
+    | "search_next"
+    | "search_prev"
     | "user_guide"
     | "save_file"
     | "save_all"
@@ -339,6 +358,8 @@ declare module "deckhand" {
     | "find_next"
     | "find_prev"
     | "goto_symbol"
+    | "go_back"
+    | "go_forward"
     | "goto_line"
     | "select_next_occurrence"
     | "select_all_occurrences"

@@ -9,9 +9,9 @@ use deckhand_kit::{Button, ControlSize, IconButton, IconName, KitThemeExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{GutterColumn, GutterDecoration, InputHitArea, OverviewRulerDecoration, OverviewRulerLane, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, Context, EventEmitter, Focusable as _, Hsla, MouseButton, MouseDownEvent, SharedString, Window, anchored, deferred, div, point, px};
+use gpui_kit::{Anchor, AnyElement, Context, Focusable as _, Hsla, MouseButton, MouseDownEvent, SharedString, Window, anchored, deferred, div, point, px};
 
-use super::CodeEditorView;
+use super::{CodeEditorView, EditorEvent};
 use crate::git_marks::{self, GitBase, GitMark, GitMarkKind, git_marks, lines_of};
 
 /// The marks are worked out again this long after the last change (EDITOR_DIFF_DELAY).
@@ -20,14 +20,6 @@ const MARKS_DELAY: Duration = Duration::from_millis(250);
 const OLD_LINES_MAX: usize = 500;
 /// And so many at once.
 const LINES_SEEN: usize = 12;
-
-pub enum CodeEditorEvent {
-    /// The user stages the change at the caret, or takes it out of the index: the file's text there is to
-    /// be `now`, if it is still `was`.
-    Index { was: String, now: String },
-}
-
-impl EventEmitter<CodeEditorEvent> for CodeEditorView {}
 
 impl CodeEditorView {
     /// The file as git has it; None: no marks (it is in no repository, is new, or is no text there).
@@ -158,7 +150,7 @@ impl CodeEditorView {
     pub fn stage_change(&mut self, cx: &mut Context<Self>) {
         let Some((base, ix)) = self.base.clone().zip(self.change_here(cx)) else { return self.no_change(cx) };
         match (&base.index, git_marks::stage(&base, &self.shown.to_string(), &self.marks, ix)) {
-            (Some(was), Some(now)) => cx.emit(CodeEditorEvent::Index { was: was.clone(), now }),
+            (Some(was), Some(now)) => cx.emit(EditorEvent::Index { was: was.clone(), now }),
             _ => {
                 self.note = Some("Git's index does not have this file: stage it in Changes".into());
                 cx.notify();

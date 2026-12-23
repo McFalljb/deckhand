@@ -5,7 +5,7 @@
 import { View } from "gpui-kit";
 import {
   Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
-  InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, MenuState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
+  InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, MenuState, OverlayState, PaletteState, Panel, Row, RowList, RowListState, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
   SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, TreeList, TreeRow, TreeState, WorkspacePage,
 } from "deckhand-ui";
 import { setUi, toast, watch } from "deckhand";
@@ -75,6 +75,7 @@ export const SECTIONS = [
     specimens: [
       ["table", "Table", "datatable rows columns sort sessions duration tokens"],
       ["tree", "File tree", "treelist treerow contextmenu droparea explorer files folder menu right click git keyboard drag drop"],
+      ["list", "Row list", "rowlist search results headings fold virtual long"],
       ["empty", "Empty state", "emptystate nothing call to action"],
     ],
   },
@@ -272,6 +273,14 @@ export default class KitGallery extends View {
     this.sheetTitle.on("change", (_, cx) => this.defaultsChanged(cx));
 
     this.confirm = OverlayState.new("modal");
+    this.found = RowListState.new("Search results");
+    this.found.set_rows([
+      { id: "a", label: "main.rs", detail: "src", icon: "file", heading: true, count: 2 },
+      { id: "a1", label: "let deck = Deck::new();", at: [4, 8], lead: "12" },
+      { id: "a2", label: "deck.open(session)", at: [0, 4], lead: "340" },
+      { id: "b", label: "README.md", icon: "file-text", heading: true, count: 1 },
+      { id: "b1", label: "A deck for coding agents", at: [2, 6], lead: "3" },
+    ]);
     this.palette = PaletteState.new();
     this.palette.set_items(COMMANDS);
   }
@@ -561,6 +570,10 @@ export default class KitGallery extends View {
     return framed(DropArea.new("tree-drop").on_drop((paths) => toast(`Would take ${paths.length} files`, "info")).child(Stack.new().inset("xs").size_full().child(list)))
       .h(216)
       .flex_none();
+  }
+
+  list() {
+    return framed(RowList.new(this.found).on_open((id, aside) => toast(`Would open “${id}”${aside ? " to the side" : ""}`, "info"))).h(140).flex_none();
   }
 
   empty() {

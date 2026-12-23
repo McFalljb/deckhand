@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use deckhand_find::symbols::{self, Symbol};
 use deckhand_kit::code::edits::{Change, Edit};
 use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
 use deckhand_kit::{Button as KitButton, ControlSize, KitThemeExt as _};
@@ -16,9 +17,10 @@ use gpui_kit::component::input::{
     Editor, EditorState, Escape, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecorationCollection, Position, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, Redo, Rope, RopeExt as _, TabSize, Undo,
 };
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
+use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::diff_view::DiffView;
 use crate::doc_store::{Document, Recover};
@@ -29,7 +31,6 @@ use crate::languages;
 use crate::ops::{self, Op};
 
 mod peek;
-pub use peek::CodeEditorEvent;
 
 /// A batch of more ops than this goes into the component as one.
 const APPLY_OPS_MAX: usize = 32;
@@ -47,6 +48,16 @@ struct Finding {
     _events: Subscription,
 }
 
+pub enum EditorEvent {
+    /// The caret went to another line or column.
+    Moved,
+    /// Something in its title row was clicked: the window's action it stands for.
+    Run(&'static str),
+    /// The user stages the change at the caret, or takes it out of the index: the file's text there is to
+    /// be `now`, if it is still `was`.
+    Index { was: String, now: String },
+}
+
 pub struct CodeEditorView {
     doc: Entity<Document>,
     view: ViewId,
@@ -58,6 +69,11 @@ pub struct CodeEditorView {
     /// The component has it, and does not say it.
     soft_wrap: bool,
     show_toolbar: bool,
+    /// Where the file is, as its title row shows it. None: by its path.
+    folder: Option<SharedString>,
+    symbols: Rc<[Symbol]>,
+    /// Whether there is somewhere to go back to, and forward.
+    travels: (bool, bool),
     /// The caret the toolbar shows ([`Self::cursor`]), and how many there are.
     at: ((usize, usize), usize),
     indent: TabSize,
@@ -109,6 +125,7 @@ impl CodeEditorView {
                 }
                 let at = (this.cursor(cx), this.editor.read(cx).selections().len());
                 if std::mem::replace(&mut this.at, at) != at {
+                    cx.emit(EditorEvent::Moved);
                     cx.notify();
                 }
                 cx.defer_in(window, |this, window, cx| this.take_remote(window, cx))
@@ -144,6 +161,9 @@ impl CodeEditorView {
             language,
             soft_wrap,
             show_toolbar: true,
+            folder: None,
+            symbols: Rc::new([]),
+            travels: (false, false),
             at: ((1, 1), 1),
             indent: indent_of(""),
             readonly_why: None,
@@ -212,6 +232,11 @@ impl CodeEditorView {
         (at.line as usize + 1, at.character as usize + 1)
     }
 
+    /// What is selected, by the main caret.
+    pub fn selected_text(&self, cx: &App) -> String {
+        self.editor.read(cx).selected_text().to_string()
+    }
+
     /// What the file is written in: "markdown", "rust", "text" when it is nothing the editor knows.
     pub fn language(&self) -> &SharedString {
         &self.language
@@ -231,6 +256,23 @@ impl CodeEditorView {
     pub fn show_toolbar(mut self, show: bool) -> Self {
         self.show_toolbar = show;
         self
+    }
+
+    pub fn set_folder(&mut self, folder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.folder = Some(folder.into());
+        cx.notify();
+    }
+
+    /// What is in the file: the title row says which of them the caret is in.
+    pub fn set_symbols(&mut self, symbols: Rc<[Symbol]>, cx: &mut Context<Self>) {
+        self.symbols = symbols;
+        cx.notify();
+    }
+
+    pub fn set_travels(&mut self, back: bool, forward: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.travels, (back, forward)) != (back, forward) {
+            cx.notify();
+        }
     }
 
     pub fn marks(&self) -> &[GitMark] {
@@ -625,17 +667,51 @@ impl CodeEditorView {
 
     // ---- drawing ----
 
-    /// The file's name, a dot while it has unsaved changes, and its folder where there is room.
-    pub(crate) fn title(&self, cx: &App) -> impl IntoElement + use<> {
+    /// Back and forward, then where the caret is: folder › file › symbol, each of which can be clicked. A
+    /// dot is at the file's name while it has unsaved changes. `caret`: without it (a preview) there is no symbol.
+    pub(crate) fn title(&self, caret: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let sync = self.doc.read(cx).sync();
         let (folder, name) = sync.path().rsplit_once('/').unwrap_or(("", sync.path()));
+        let folder = self.folder.clone().unwrap_or_else(|| folder.to_owned().into());
+        let (muted, ink, dirty) = (cx.theme().muted_foreground, cx.theme().foreground, sync.dirty());
+        let run = |action: &'static str| cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(EditorEvent::Run(action)));
+        let arrow = |id: &'static str, icon: IconName, tip: &'static str, action: &'static str, on: bool| {
+            Button::new(id).xsmall().ghost().icon(icon).tooltip(tip).accessibility_label(tip).disabled(!on).on_click(run(action))
+        };
+        let crumb = |id: usize, text: SharedString, tip: &'static str, action: &'static str| {
+            div()
+                .id(("crumb", id))
+                .cursor_pointer()
+                .hover(move |style| style.text_color(ink))
+                .role(gpui_kit::Role::Link)
+                .aria_label(text.clone())
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .on_click(run(action))
+                .child(text)
+        };
+        let next = || Icon::new(IconName::ChevronRight).xsmall().flex_none();
+        let inside = if caret { symbols::around(&self.symbols, self.at.0.0) } else { Vec::new() };
+        let inside = inside
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, one)| [next().into_any_element(), crumb(2 + i, one.name.clone().into(), "Go to a symbol of the file", "goto_symbol").min_w_0().truncate().into_any_element()]);
+        let folder = (!folder.is_empty()).then(|| {
+            let mut folder = crumb(0, folder, "Show the project's files", "show_files").min_w_0().truncate();
+            folder.style().flex_shrink = Some(100.);
+            folder
+        });
         h_flex()
             .flex_1()
             .min_w_0()
-            .gap_2()
-            .child(div().flex_none().child(name.to_owned()))
-            .when(sync.dirty(), |title| title.child(div().id("unsaved").flex_none().text_color(cx.theme().warning).role(gpui_kit::Role::Image).aria_label("Unsaved changes").child("●")))
-            .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(folder.to_owned()))
+            .gap_1()
+            .text_color(muted)
+            .child(arrow("editor-back", IconName::ArrowLeft, "Go back (⌃−)", "go_back", self.travels.0))
+            .child(arrow("editor-forward", IconName::ArrowRight, "Go forward (⌃⇧−)", "go_forward", self.travels.1))
+            // (the folder gives way first, the name never)
+            .when_some(folder, |title, folder| title.child(folder).child(next()))
+            .child(crumb(1, name.to_owned().into(), "Open another file", "open_file").flex_none().text_color(ink))
+            .when(dirty, |title| title.child(div().id("unsaved").flex_none().text_color(cx.theme().warning).role(gpui_kit::Role::Image).aria_label("Unsaved changes").child("●")))
+            .children(inside)
     }
 
     // ---- the text the core kept ----
@@ -715,6 +791,8 @@ impl CodeEditorView {
     }
 }
 
+impl EventEmitter<EditorEvent> for CodeEditorView {}
+
 impl Focusable for CodeEditorView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.editor.read(cx).focus_handle(cx)
@@ -767,7 +845,7 @@ impl Render for CodeEditorView {
             }
         }))
         .on_action(cx.listener(|this, RunCode(command): &RunCode, window, cx| this.run(*command, window, cx)))
-        .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.bar_tools(cx))))
+        .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(true, cx)).child(self.bar_tools(cx))))
         .children(self.banner(cx))
         .children(self.recoverable_bar(cx))
         .map(|root| match &self.comparison {

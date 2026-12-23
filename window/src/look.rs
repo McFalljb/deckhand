@@ -1,0 +1,191 @@
+//! What the panels look up in the files of this Mac (`look()` of the `deckhand` module): off the
+//! window's thread, and never what the core hides (`deckhand_find::Guard`).
+//!
+//! - `{type: "search", root, text, case, word, regex, include, exclude, ignored}`: text in the project's
+//!   files ([`deckhand_find::Query`]). It answers `{files: [{path, rel, count, rest, hits: [{line, column, text, at}]}]}`
+//!   as it finds them, no more than [`PORTION`] hits at a time (`rest`: more of the file before), then `{done: true, more}`, or `{error}` for words or globs that are wrong.
+//! - `{type: "files", root, text, most}`: the project's files whose names or paths answer `text` best, or
+//!   for none the ones the user was in last. It answers `{files: [{path, name, folder, at, recent}]}` once;
+//!   `at` is what matched of the name, in bytes.
+//! - `{type: "symbols", tab}`: what the file in a tab has in it, or without `tab` the one on screen
+//!   ([`Surfaces::follow_symbols`]). It answers `{symbols: [{name, kind, line, column, depth, detail}]}` now
+//!   and at each change, until it is stopped.
+
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use deckhand_core_client::env::Env;
+use deckhand_find::{Found, Guard, Places, Query, list, score, search};
+use deckhand_shell::Finds;
+use gpui_kit::{App, Entity};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{TEST_HOOKS, app::user_data_dir, surfaces::Surfaces};
+
+/// The list of a project's files is made again after this: a file may have come.
+const LISTED: Duration = Duration::from_secs(5);
+
+/// A project's files, and when they were listed.
+struct Listed {
+    root: PathBuf,
+    since: Instant,
+    files: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Look {
+    /// of the project that was looked in last
+    listed: Arc<Mutex<Option<Listed>>>,
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    root: PathBuf,
+    #[serde(default)]
+    text: String,
+    most: usize,
+}
+
+/// It is made anew each time: an account may have come since.
+fn guard() -> Guard {
+    let env = Env::process(TEST_HOOKS);
+    Guard::new(&Places {
+        home: env.get("HOME"),
+        pi: env.get("PI_CODING_AGENT_DIR"),
+        claude: env.get("CLAUDE_CONFIG_DIR"),
+        codex: env.get("CODEX_HOME"),
+        copilot: env.get("COPILOT_HOME"),
+        config: env.get("XDG_CONFIG_HOME"),
+        data: user_data_dir().unwrap_or_default(),
+    })
+}
+
+fn say(found: &Finds, what: Value) {
+    found.try_send(what.to_string()).ok();
+}
+
+impl Look {
+    pub fn ask(&self, request: Value, found: Finds, surfaces: Option<Entity<Surfaces>>, cx: &mut App) {
+        match request["type"].as_str() {
+            Some("search") => match serde_json::from_value::<Query>(request) {
+                Ok(query) => cx.background_executor().spawn(async move { look_for(&query, &found) }).detach(),
+                Err(error) => say(&found, json!({ "error": error.to_string() })),
+            },
+            Some("files") => match serde_json::from_value::<Wanted>(request) {
+                Ok(wanted) => {
+                    let recent = surfaces.map(|s| s.read(cx).recent_files()).unwrap_or_default();
+                    let listed = self.listed.clone();
+                    cx.background_executor().spawn(async move { say(&found, files(&wanted, &recent, &listed)) }).detach();
+                }
+                Err(error) => say(&found, json!({ "error": error.to_string() })),
+            },
+            Some("symbols") => match surfaces {
+                Some(surfaces) => surfaces.update(cx, |s, _| s.follow_symbols(request["tab"].as_u64().unwrap_or(0), found)),
+                None => say(&found, json!({ "symbols": [] })),
+            },
+            _ => say(&found, json!({ "error": "there is nothing of that kind to look up" })),
+        }
+    }
+}
+
+/// (Whoever types on meanwhile waits for the one list: another would take as long.)
+fn files(wanted: &Wanted, recent: &[String], listed: &Mutex<Option<Listed>>) -> Value {
+    let Ok(root) = wanted.root.canonicalize() else { return json!({ "files": [] }) };
+    let mut listed = listed.lock().unwrap_or_else(|broken| broken.into_inner());
+    let known = match listed.take().filter(|l| l.root == root && l.since.elapsed() < LISTED) {
+        Some(known) => known,
+        None => {
+            let guard = guard();
+            let files = if guard.refuses_root(&root) { Vec::new() } else { list(&root, &guard, false, &|| false) };
+            Listed { root, since: Instant::now(), files }
+        }
+    };
+    let known = listed.insert(known);
+    // (a recent file is named by the path it was opened by, which may have links in it)
+    let recent: Vec<&str> = recent.iter().filter_map(|path| Path::new(path).strip_prefix(&wanted.root).or_else(|_| Path::new(path).strip_prefix(&known.root)).ok()?.to_str()).collect();
+    let row = |rel: &str, spans: &[Range<usize>], recent: bool| {
+        let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let start = rel.len() - name.len();
+        let at: Vec<[usize; 2]> = spans.iter().filter(|span| span.end > start).map(|span| [span.start.max(start) - start, span.end - start]).collect();
+        json!({ "path": wanted.root.join(rel), "name": name, "folder": folder, "at": at, "recent": recent })
+    };
+    let rows: Vec<Value> = if wanted.text.trim().is_empty() {
+        let others = known.files.iter().map(String::as_str).filter(|rel| !recent.contains(rel)).map(|rel| row(rel, &[], false));
+        recent.iter().filter(|rel| known.files.binary_search_by(|file| file.as_str().cmp(rel)).is_ok()).map(|rel| row(rel, &[], true)).chain(others).take(wanted.most).collect()
+    } else {
+        score::best(&wanted.text, known.files.iter().map(String::as_str), wanted.most).iter().map(|(rel, scored)| row(rel, &scored.spans, false)).collect()
+    };
+    json!({ "files": rows })
+}
+
+/// A panel makes rows of this many and the window draws, before the next: it may pass only so much at once.
+const PORTION: usize = 400;
+
+fn portions(files: Vec<Found>) -> Vec<Value> {
+    let (mut out, mut own, mut size) = (Vec::new(), Vec::new(), 0);
+    for file in files {
+        for (i, hits) in file.hits.chunks(PORTION).enumerate() {
+            if size + hits.len() > PORTION {
+                out.push(json!({ "files": std::mem::take(&mut own) }));
+                size = 0;
+            }
+            size += hits.len();
+            own.push(json!({ "path": file.path, "rel": file.rel, "count": file.hits.len(), "rest": i > 0, "hits": hits }));
+        }
+    }
+    out.push(json!({ "files": own }));
+    out
+}
+
+fn look_for(query: &Query, found: &Finds) {
+    let ended = search(query, &guard(), &|| found.is_closed(), &mut |files| portions(files).into_iter().for_each(|some| say(found, some)));
+    say(
+        found,
+        match ended {
+            Ok(done) => json!({ "done": true, "more": done.more }),
+            Err(why) => json!({ "error": why }),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use deckhand_find::Hit;
+
+    use super::*;
+
+    #[test]
+    fn what_is_found_comes_in_portions() {
+        let file = |rel: &str, hits: usize| Found { path: rel.into(), rel: rel.into(), hits: (0..hits).map(|i| Hit { line: i as u64 + 1, column: 1, text: "x".into(), at: [0, 1] }).collect() };
+        let told = portions(vec![file("a", 3), file("b", 2 * PORTION + 1), file("c", 1)]);
+        let said: Vec<Vec<_>> =
+            told.iter().map(|some| some["files"].as_array().unwrap().iter().map(|f| (f["rel"].as_str().unwrap(), f["rest"] == true, f["hits"].as_array().unwrap().len())).collect()).collect();
+        assert_eq!(said, [vec![("a", false, 3)], vec![("b", false, PORTION)], vec![("b", true, PORTION)], vec![("b", true, 1), ("c", false, 1)]]);
+        assert_eq!(told[3]["files"][0]["count"], 2 * PORTION + 1);
+    }
+
+    #[test]
+    fn files_are_the_recent_ones_and_then_the_best() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["src/main.rs", "src/domain/list.rs", "README.md", ".env"] {
+            std::fs::create_dir_all(dir.path().join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let listed = Mutex::default();
+        let path = |file: &str| dir.path().join(file).to_str().unwrap().to_owned();
+        let recent = [path("src/domain/list.rs"), "/elsewhere/a.rs".into(), path("gone.rs"), path(".env")];
+        let found = |text: &str| files(&Wanted { root: dir.path().into(), text: text.into(), most: 10 }, &recent, &listed)["files"].as_array().unwrap().clone();
+        let told: Vec<_> = found("").iter().map(|f| (f["name"].as_str().unwrap().to_owned(), f["folder"].as_str().unwrap().to_owned(), f["recent"] == true)).collect();
+        assert_eq!(told, [("list.rs".into(), "src/domain".into(), true), ("README.md".into(), String::new(), false), ("main.rs".into(), "src".into(), false)]);
+        let main = &found("main")[0];
+        assert_eq!((&main["name"], &main["at"], main["path"].as_str()), (&json!("main.rs"), &json!([[0, 4]]), Some(&*path("src/main.rs"))));
+        // the folder's part of a match is not the name's
+        assert_eq!(found("src/ma")[0]["at"], json!([[0, 2]]));
+        assert!(found("zzz").is_empty());
+    }
+}

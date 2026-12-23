@@ -28,7 +28,7 @@ KEYS = "window/defaults/keys*.json"
 # Commands of these callers need no docs: queries, a tab's own bridge, Deckhand itself... The rest do.
 DOCUMENTED_WHO = {"User", "User_Here", "Anyone"}
 FOLDER_LABELS = ["Folders", "Open in IDE…", "Recent folders", "Add as project", "Remove from recents", "Reveal in Finder"]
-GUIDE_SENTENCES = ["Browse a folder or file without adding a project"]
+GUIDE_SENTENCES = ["without being added as a project"]
 # Shortcuts that are neither actions nor in the menu bar.
 EXTRA_SHORTCUTS = [
     "J, K", "⌘N then ⌘2", "1–9, ⌘↩, Esc", "⌘⌫, ⌥⌫", "⌘←, ⌘→", "⌥←, ⌥→", "⌘-click, ⇧⌘-click", "⌘/", "⌘D",

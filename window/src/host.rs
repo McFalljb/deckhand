@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, Copied, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, anchored, deferred, div, px};
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
@@ -35,11 +35,12 @@ pub struct Host {
     /// The commands scripts that are not the app's own asked for, and whose result has not come: by their
     /// message ids, whose each is and what it asks.
     asking: RefCell<BTreeMap<String, (Origin, Value)>>,
+    look: crate::look::Look,
 }
 
 impl Host {
     pub fn new(link: Rc<CoreLink>) -> Self {
-        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default() }
+        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default(), look: crate::look::Look::default() }
     }
 
     /// `command` went to the core as message `id`, for a script of `origin`.
@@ -193,6 +194,11 @@ impl HostApi for Host {
         cx.defer(move |cx| heard(app.update(cx, |app, cx| app.machine().clipboard_files(cx)).unwrap_or_default()));
     }
 
+    fn look(&self, request: Value, found: Finds, cx: &mut App) {
+        let places = self.places.borrow().clone();
+        self.look.ask(request, found, places.map(|places| places.surfaces.clone()), cx);
+    }
+
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {
         let app = self.app.borrow().clone();
         cx.defer(move |cx| drop(app.update(cx, |app, cx| app.run_action(action, Some(origin), cx))));
@@ -320,10 +326,17 @@ impl Render for Place {
         };
         let why = surfaces.read(cx).diff_note(tab).map(str::to_owned);
         let find = surfaces.read(cx).term_find(tab).cloned();
+        let menu = surfaces.read(cx).link_menu(tab).map(|(menu, at)| deferred(anchored().position(at).snap_to_window().child(menu)).with_priority(1));
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
         // (a veil that no click hears of)
         let veil = surfaces.read(cx).is_dimmed(tab).then(|| div().absolute().inset_0().bg(cx.kit().palette().bg.base.hsla().opacity(DIM)));
-        div().size_full().flex().flex_col().children(why).child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil)).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(why)
+            .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil).children(menu))
+            .into_any_element()
     }
 }
 

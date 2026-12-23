@@ -220,7 +220,8 @@ impl MarkdownView {
             Button::new(id).xsmall().ghost().label(label).selected(self.mode == mode).on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
         };
         let modes = [button("preview", "Preview", MarkdownMode::Preview, cx), button("source", "Source", MarkdownMode::Source, cx)];
-        let title = self.source.read(cx).title(cx);
+        let caret = self.mode == MarkdownMode::Source;
+        let title = self.source.update(cx, |source, cx| source.title(caret, cx).into_any_element());
         // (the caret, the lines and what is found are the source's)
         let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.bar_tools(cx).into_any_element()));
         bar(cx).children(modes).child(title).children(tools)

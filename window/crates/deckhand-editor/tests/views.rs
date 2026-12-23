@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::desk::Desk;
 use common::{Core, Rng};
-use deckhand_editor::code_editor::{CodeEditorEvent, CodeEditorView};
+use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
 use deckhand_editor::doc_store::{Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::DocCommand;
@@ -610,7 +610,14 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     desk.wait(Duration::from_millis(1));
     let staging = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let heard = staging.clone();
-    desk.cx.update(|cx| cx.subscribe(&view, move |_, CodeEditorEvent::Index { was, now }, _| heard.borrow_mut().push((was.clone(), now.clone()))).detach());
+    desk.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let EditorEvent::Index { was, now } = event {
+                heard.borrow_mut().push((was.clone(), now.clone()));
+            }
+        })
+        .detach()
+    });
     let peeked = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).peeked().map(|m| (m.lines.clone(), m.staged)));
 
     // a press on the mark, left of the second line's number, opens it and moves no caret

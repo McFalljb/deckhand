@@ -69,7 +69,13 @@ pub trait HostApi: SurfaceHost {
     fn copy_files(&self, paths: Vec<String>, cx: &mut App);
     /// Calls `heard` once with the files that are on the clipboard, the Finder's or [`Self::copy_files`]'s; none: other things are.
     fn copied_files(&self, heard: Copied, cx: &mut App);
+    /// Looks something up in the files of this Mac, off the window's thread, and sends what it finds as
+    /// JSON, at once or bit by bit, until it lets go of `found`. Once that is closed nobody waits any more.
+    fn look(&self, request: Value, found: Finds, cx: &mut App);
 }
+
+/// Where [`HostApi::look`] sends what it finds.
+pub type Finds = async_channel::Sender<String>;
 
 /// Hears of the folder the user chose; `None`: they closed the chooser without one.
 pub type Chosen = Box<dyn FnOnce(Result<Option<std::path::PathBuf>, String>)>;

@@ -36,7 +36,6 @@ ALLOWED: dict[str, str] = {
     "atlas_tab_inbox": "Inbox in the bar over Atlas; while something waits there, its number is beside Atlas in the sidebar.",
     "agent_prompt": "Not carried over: the window's host has nothing to do for it. ATLAS.md is a file in the main folder's Atlas folder; open it from the Explorer.",
     "claude_status_dismiss": "Internal to the core (who = .Internal), so no panel may send it. Dismiss in the work notices hides that warning in the panel, until its text changes or the UI reloads.",
-    "goto_symbol": "Not carried over: the core sends a file's symbols to a browser only (doc_syntax_outline). Go to file takes a line, :120.",
     # the Explorer reads, filters and keeps its tree itself, and does these from its list
     "explorer_page": "The Explorer reads each open folder whole (list_dir) and draws the rows in view: there are no pages.",
     "files_expand": "The Explorer keeps its open folders itself, for each checkout, while the window is open.",
@@ -62,7 +61,7 @@ ALLOWED: dict[str, str] = {
     "folder_change": "Settings > Appearance > Folders sends set_folder with a typed path; there is no folder picker.",
     "instructions_finish": "Settings saves instructions in one step, instructions_set with the hash that was read.",
     "open_folder_browse": "The welcome form's and Settings' folder paths are typed (open_workspace); there is no folder picker.",
-    "palette_files": "Go to file sends find_files itself.",
+    "palette_files": "Open file… looks for files in the window itself.",
     "settings_files": "Settings > Harnesses lists the agents' files, each with its edit_* action, which opens what the window's host knows: the project's, so far.",
     "ui_edit_copy": "Lua components are gone: a user's own panel is a file in the UI folder, which Settings opens.",
     "ui_reload": "Automatic: the window reloads a panel, theme, layout or key file when it is saved.",

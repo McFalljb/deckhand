@@ -11,7 +11,7 @@ use std::{collections::HashSet, rc::Rc};
 pub use deckhand_kit::RunAction;
 use deckhand_kit::{ACTIONS, ActionSpec, action};
 use gpui_kit::{
-    Action, App, Global, KeyBinding, Menu, MenuItem, OsAction, Unbind, actions,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, NoAction, OsAction, Unbind, actions,
     component::{global_state::GlobalState, input},
 };
 
@@ -170,7 +170,12 @@ fn action_keys(shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<(String,
 /// Every action's shortcut, in the menus or not, and the platform items'. One that does not parse
 /// is left out.
 pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<KeyBinding> {
-    let mut bindings: Vec<_> = action_keys(shortcut).into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
+    let keys = action_keys(shortcut);
+    // a key without ⌘ or ⌥ is for the program in a terminal or an app tab
+    let theirs = |keys: &str| KeyBinding::load(keys, Box::new(NoAction), KeyBindingContextPredicate::parse("Terminal || AppTab").ok().map(Rc::new), false, None, cx).ok();
+    let programs: Vec<_> = keys.iter().filter(|(keys, _)| !["cmd", "alt"].iter().any(|held| keys.contains(held))).filter_map(|(keys, _)| theirs(keys)).collect();
+    let mut bindings: Vec<_> = keys.into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
+    bindings.extend(programs);
     let own: [(&str, Box<dyn Action>); 4] = [("cmd-h", Box::new(Hide)), ("alt-cmd-h", Box::new(HideOthers)), ("cmd-m", Box::new(Minimize)), ("ctrl-cmd-f", Box::new(FullScreen))];
     bindings.extend(own.into_iter().filter_map(|(keys, action)| binding(keys, action, cx)));
     bindings
@@ -322,12 +327,16 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("find_next"),
             Run("find_prev"),
             Titled("search_project", "Project Search…"),
+            Run("search_next"),
+            Run("search_prev"),
             Titled("browser_find", "Find in page"),
             Run("term_find"),
             Run("term_prev_prompt"),
             Run("term_next_prompt"),
             Run("goto_line"),
             Run("goto_symbol"),
+            Run("go_back"),
+            Run("go_forward"),
             Separator,
             Run("diff_head"),
             Run("next_change"),
@@ -566,7 +575,7 @@ mod tests {
         let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
         let bindings = cx.update(|cx| key_bindings(cx, defaults));
         let mut keys: HashMap<String, String> = HashMap::new();
-        for b in &bindings {
+        for b in bindings.iter().filter(|b| b.predicate().is_none()) {
             let [stroke] = b.keystrokes() else { panic!("a menu shows single keys only") };
             let runs = run_id(b.action()).unwrap_or(b.action().name()).to_string();
             if let Some(other) = keys.insert(stroke.inner().unparse(OperatingSystem::Mac), runs.clone()) {
@@ -582,6 +591,9 @@ mod tests {
             let press = Keystroke::parse(typed).unwrap();
             assert!(bindings.iter().any(|b| run_id(b.action()) == Some(id) && press.should_match(&b.keystrokes()[0])), "{typed} does not run {id}");
         }
+        // and a key without ⌘ or ⌥ is the terminal's while it has the keyboard
+        let in_terminal: Vec<_> = bindings.iter().filter(|b| b.predicate().is_some()).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect();
+        assert_eq!(in_terminal, ["f4", "shift-f4", "ctrl--", "ctrl-shift--", "ctrl-_"]);
         // the user's keys.json: another key, none, and one that does not parse
         let users = |spec: &ActionSpec| match spec.id {
             "palette" => Some("cmd-shift-p".into()),

@@ -99,6 +99,8 @@ export const SHORTCUTS = [
       ["open_file", "Open file…", "cmd-p"],
       ["show_files", "Files", "shift-cmd-e"],
       ["search_project", "Search in project…", "shift-cmd-f"],
+      ["search_next", "Next search result", "f4"],
+      ["search_prev", "Previous search result", "shift-f4"],
     ],
   ],
   [
@@ -112,6 +114,8 @@ export const SHORTCUTS = [
       ["find_next", "Find next", "cmd-g"],
       ["find_prev", "Find previous", "shift-cmd-g"],
       ["goto_symbol", "Go to symbol…", "shift-cmd-o"],
+      ["go_back", "Go back", "ctrl--"],
+      ["go_forward", "Go forward", "ctrl-shift--"],
       ["goto_line", "Go to line…", "cmd-l"],
       ["select_all_occurrences", "Select all occurrences", "shift-cmd-l"],
     ],

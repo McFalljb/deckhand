@@ -8,7 +8,7 @@ export const TABS = ["tree", "changes", "search"];
 
 export const baseName = (path) => path.replace(/[/\\]+$/, "").split(/[/\\]/).pop();
 
-export const folderOf = (path) => path.slice(0, path.lastIndexOf("/"));
+export const folderOf = (path) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 
 /** Why a path that was typed cannot be one inside its folder; `""` when it can. The core checks the rest. */
 export function pathProblem(path) {
@@ -171,77 +171,4 @@ export function statusByPath(files) {
     found.set(parts.join("/"), file.status);
   }
   return found;
-}
-
-// ---- search ----
-//
-// The core's `search_project` finds a literal text, as it is written, in at most 200 lines. A glob and a
-// regular expression narrow what it found.
-
-/** `src/**`, `*.rs, *.toml`: whether a path matches one of them. A glob without a slash is for the name alone. */
-export function globMatcher(globs) {
-  const tests = globs.split(",").map((glob) => glob.trim()).filter(Boolean).map((glob) => {
-    const source = glob.replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (part) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[part] ?? `\\${part}`);
-    const test = new RegExp(`^${source}$`);
-    return (path) => test.test(glob.includes("/") ? path : baseName(path));
-  });
-  return (path) => tests.length === 0 || tests.some((test) => test(path));
-}
-
-/** The longest text every match of a regular expression has to hold; `""` when there is none to be sure of. */
-export function literalOf(pattern) {
-  let best = "";
-  let run = "";
-  let depth = 0;
-  const end = () => {
-    if (run.length > best.length) best = run;
-    run = "";
-  };
-  // (an escape is one token with all that belongs to it: the `41` of `\x41` is no text)
-  for (const [token] of pattern.matchAll(/\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{[^}]*\}|[pP]\{[^}]*\}|k<[^>]*>|c[a-zA-Z]|\d+|.)|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[^]/g)) {
-    if (token === "|" && depth === 0) return "";
-    if (token === "(" || token === ")") {
-      end();
-      depth += token === "(" ? 1 : -1;
-    } else if (/^[*?{]./.test(token) || token === "*" || token === "?") {
-      run = run.slice(0, -1); // the one before it may not be there
-      end();
-    } else if (/^\\\W$/.test(token) || (token.length === 1 && !/[.^$+]/.test(token))) {
-      if (depth === 0) run += token.slice(-1);
-    } else end();
-  }
-  end();
-  return best;
-}
-
-/** What to ask the core for, how to narrow what it finds, and what is wrong with the words. */
-export function searchPlan(text, { regex, glob }) {
-  const inPath = globMatcher(glob);
-  if (!regex) return { ask: text, error: "", keeps: (hit, rel) => inPath(rel) };
-  try {
-    const test = new RegExp(text);
-    const ask = literalOf(text);
-    return { ask, error: text && !ask ? "Add some plain text that every match holds." : "", keeps: (hit, rel) => test.test(hit.text) && inPath(rel) };
-  } catch {
-    return { ask: "", error: "That is not a regular expression.", keeps: () => false };
-  }
-}
-
-/** The core's hits by file, in the order it found them, with paths from the checkout. */
-export function hitsByFile(hits, root, keeps) {
-  const files = new Map();
-  for (const hit of hits) {
-    const rel = hit.path.startsWith(`${root}/`) ? hit.path.slice(root.length + 1) : hit.path;
-    if (!keeps(hit, rel)) continue;
-    if (!files.has(hit.path)) files.set(hit.path, { path: hit.path, rel, hits: [] });
-    files.get(hit.path).hits.push(hit);
-  }
-  return [...files.values()];
-}
-
-/** A line as a narrow list shows it: from a little before the match, which is otherwise out of sight. */
-export function excerpt(line, text) {
-  const trimmed = line.trim();
-  const at = text ? trimmed.indexOf(text) : -1;
-  return at > 24 ? `…${trimmed.slice(at - 16)}` : trimmed;
 }

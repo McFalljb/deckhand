@@ -30,6 +30,7 @@ declare module "deckhand-ui" {
     set_value(value: string): void;
     select_start(length: number): void;
     focus(): void;
+    select_all(): void;
     /** `change`, `submit` (Enter), `focus` or `blur`, as on `gpui-base`'s `InputState`. */
     on(event: "change" | "submit" | "focus" | "blur", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
@@ -97,6 +98,22 @@ declare module "deckhand-ui" {
    */
   export const TableState: { (columns: Array<string>, widths: Array<number>, numeric?: Array<string>): TableState; new: (columns: Array<string>, widths: Array<number>, numeric?: Array<string>) => TableState };
   /**
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.
+   */
+  export interface RowListState { readonly __gpuiComponentState: unique symbol;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void;
+    selected(): string | null;
+    step(by: number, headings?: boolean): string | null;
+    open_selected(aside?: boolean): void;
+    fold_all(folded: boolean): void;
+    /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
+    release(): boolean }
+  /**
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.
+   */
+  export const RowListState: { (label: string): RowListState; new: (label: string) => RowListState };
+  /**
    * A named value that is edited where it is shown, by an `InlineEditRow`. `cancel()` ends the edit, unsaved, and leaves what is open over it.
    */
   export interface InlineEditState { readonly __gpuiComponentState: unique symbol;
@@ -111,18 +128,21 @@ declare module "deckhand-ui" {
    */
   export const InlineEditState: { (label: string, value: string): InlineEditState; new: (label: string, value: string) => InlineEditState };
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.
    */
   export interface PaletteState { readonly __gpuiComponentState: unique symbol;
     open(): void;
     is_open(): boolean;
-    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean }[]): void;
+    set_query(text: string): void;
+    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void;
+    append(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void;
+    settle(): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.
    */
-  export const PaletteState: { (): PaletteState; new: () => PaletteState };
+  export const PaletteState: { (placeholder?: string, items?: "asks"): PaletteState; new: (placeholder?: string, items?: "asks") => PaletteState };
   /**
    * What a `ContextMenu` shows, and where: `open(items, x, y)` with a point of the window, as a press says it.
    */
@@ -813,7 +833,7 @@ declare module "deckhand-ui" {
   /**
    * A single-line field over an `InputState`.
    */
-  export type InputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_down" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type InputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_step" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Something at its start: an icon.
      */
@@ -827,9 +847,9 @@ declare module "deckhand-ui" {
      */
     invalid(on?: boolean): InputElement;
     /**
-     * Runs on ↓ in it: give the keyboard to the list under it.
+     * Takes ↑ (-1) and ↓ (1): of the list the field is for.
      */
-    on_down(handler: (cx: Context) => void): InputElement;
+    on_step(handler: (by: number, cx: Context) => void): InputElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -882,7 +902,7 @@ declare module "deckhand-ui" {
   /**
    * An `Input` that filters what is under it.
    */
-  export type SearchInputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_down" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type SearchInputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_step" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Something at its start: an icon.
      */
@@ -896,9 +916,9 @@ declare module "deckhand-ui" {
      */
     invalid(on?: boolean): SearchInputElement;
     /**
-     * Runs on ↓ in it: give the keyboard to the list under it.
+     * Takes ↑ (-1) and ↓ (1): of the list the field is for.
      */
-    on_down(handler: (cx: Context) => void): SearchInputElement;
+    on_step(handler: (by: number, cx: Context) => void): SearchInputElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -2074,6 +2094,55 @@ declare module "deckhand-ui" {
    */
   export const HeaderTabs: { new(id: string, names: Array<string>, counts?: Array<number>): HeaderTabsElement; new: (id: string, names: Array<string>, counts?: Array<number>) => HeaderTabsElement };
   /**
+   * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
+   */
+  export type RowListElement = Omit<NativeElement, "on_open" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.
+     */
+    on_open(handler: (id: string, aside: boolean, cx: Context) => void): RowListElement;
+    /**
+     * Not available on this component: `RowList` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
+   */
+  export const RowList: { new(state: RowListState): RowListElement; new: (state: RowListState) => RowListElement };
+  /**
    * A page: where you are, its modes and actions, the work, and an optional rail on the right.
    */
   export type WorkspacePageElement = Omit<NativeElement, "top_bar" | "status" | "modes" | "action" | "right_rail" | "on_crumb" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
@@ -2567,11 +2636,19 @@ declare module "deckhand-ui" {
   /**
    * Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.
    */
-  export type CommandPaletteElement = Omit<NativeElement, "on_run" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type CommandPaletteElement = Omit<NativeElement, "on_run" | "on_aside" | "on_type" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs with the chosen item's id; it has closed. For an action: `run(id)`.
      */
     on_run(handler: (id: string, cx: Context) => void): CommandPaletteElement;
+    /**
+     * Runs instead of `on_run` when the item is chosen with ⌘, to open it beside what is there.
+     */
+    on_aside(handler: (id: string, cx: Context) => void): CommandPaletteElement;
+    /**
+     * Runs with what is typed, at each change by the user.
+     */
+    on_type(handler: (text: string, cx: Context) => void): CommandPaletteElement;
     /**
      * Not available on this component: `CommandPalette` does not declare `disabled`, and the runtime refuses it.
      */

@@ -56,6 +56,8 @@ const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
 /// The window's first size, and its least: a prompt that does not fit cannot be approved.
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
+/// What is selected is looked for in the project when it is no longer than this.
+const SEARCH_WORDS_MAX: usize = 200;
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
 /// So many recovered files open at once; the next time, the next ones.
 const RECOVERED_MAX: usize = 10;
@@ -269,6 +271,10 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
+    /// back to where the user was in the files (true), or forward
+    Go(bool),
+    /// ⌘P opens on the symbols of the file on screen
+    Symbols,
     /// something of the editor of the file on screen, wherever the keyboard is
     Editor(CodeCommand),
     SaveAll,
@@ -284,6 +290,10 @@ enum Does {
     TermFind,
     /// the tab the user closed last comes back
     Reopen,
+    /// the project's search, by the core's command, for what is selected in the editor
+    Search(Value),
+    /// the search's next match (1), or the one before (-1): the IDE panel has them
+    Hit(i64),
     /// the terminal scrolls by prompts
     Prompts(isize),
     /// the terminal's next match, or the one before
@@ -308,6 +318,8 @@ pub struct DeckhandApp {
     next_cmd_id: u64,
     /// the window's own commands whose result has not come
     asked: HashMap<String, After>,
+    /// how often the user went through the search's results
+    search_steps: u64,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
@@ -479,6 +491,7 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 next_cmd_id: 1,
                 asked: HashMap::new(),
+                search_steps: 0,
                 sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
                 running: HashMap::new(),
@@ -562,6 +575,7 @@ impl DeckhandApp {
         .detach();
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
+            SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list, which the focus on its tab brings up
             SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
@@ -772,6 +786,11 @@ impl DeckhandApp {
                 let (n, does) = if id == "stage_change" { (0, Does::Diff(|d, window, cx| d.act(0, window, cx))) } else { (1, Does::Diff(|d, window, cx| d.act(1, window, cx))) };
                 return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
             }
+            "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
+            "search_next" => return Some(Does::Hit(1)),
+            "search_prev" => return Some(Does::Hit(-1)),
+            "goto_symbol" => return editor.then_some(Does::Symbols),
+            "go_back" | "go_forward" => return self.surfaces.as_ref()?.read(cx).can_go(id == "go_back").then(|| Does::Go(id == "go_back")),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
@@ -827,6 +846,32 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
+            Does::Search(command) => {
+                let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
+                let words = Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX);
+                self.set_ui("ide_search_text", words.into(), cx);
+                self.act(Does::Command(command), script, cx);
+            }
+            // (counted, so that each press is another one)
+            Does::Hit(by) => {
+                self.search_steps += 1;
+                self.set_ui("ide_search_step", format!("{} {by}", self.search_steps).into(), cx);
+            }
+            Does::Symbols => {
+                let partial = serde_json::Map::from_iter([("quick_open".into(), true.into()), ("quick_open_text".into(), "@".into())]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+            }
+            Does::Go(back) => {
+                let Some(surfaces) = &self.surfaces else { return };
+                match surfaces.update(cx, |s, cx| s.go(back, cx)) {
+                    Some(command) => self.act(Does::Command(command), script, cx),
+                    None => self.in_tab(cx, |surfaces, tab, window, cx| {
+                        if let Some(focus) = surfaces.focus_handle(tab, cx) {
+                            window.focus(&focus, cx);
+                        }
+                    }),
+                }
+            }
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
             Does::Recovered => self.open_recovered(cx),
@@ -1631,7 +1676,7 @@ fn window_facts(window: &Window, cx: &App) -> WindowFacts {
 }
 
 /// The user's data folder. None: there is none to be found (no home).
-fn user_data_dir() -> Option<PathBuf> {
+pub(crate) fn user_data_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
         deckhand_core_client::paths::data_dir(&Env::process(TEST_HOOKS))
@@ -3187,9 +3232,10 @@ mod link_tests {
             let mut desk = Desk::new(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]));
             let all: Vec<&str> = deckhand_kit::code::COMMANDS.iter().map(|row| row.id).filter(|id| deckhand_kit::action(id).is_some()).collect();
             assert_eq!(desk.enabled(&all), vec![true; all.len()], "{kind}");
-            assert_eq!(desk.enabled(&["goto_symbol"]), [false], "{kind}: the core sends a window no outline (`doc_syntax_outline`)");
             // find looks in what is on screen: a preview stays one
             assert!(!desk.run("find_in_file").iter().any(|c| c["type"] == "markdown_view"), "{kind}");
+            desk.press("shift-cmd-o");
+            assert_eq!(desk.ui("quick_open"), true, "{kind}"); // (the panel has taken the `@` that is typed in it)
             // an edit in the source, wherever the user looks at the file
             desk.blur();
             desk.run("select_all_occurrences");
@@ -3231,6 +3277,43 @@ mod link_tests {
         assert_eq!(desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string()), head);
         desk.tabs(json!([[8, "shell_tab", {}]]));
         assert_eq!(desk.enabled(&["next_change", "revert_change"]), [false; 2]);
+    }
+
+    #[test]
+    fn the_projects_search_looks_for_what_is_selected() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
+        let search = json!({"type": "set_focus", "widget": "project_search"});
+        assert_eq!((desk.press("shift-cmd-f"), desk.ui("ide_search_text")), (vec![search.clone()], Value::Null));
+        // (a match of its find is selected)
+        desk.run("select_all_occurrences");
+        let selected = desk.cx.read_entity(&desk.surfaces, |s, cx| s.selected_text(7, cx));
+        assert!(!selected.is_empty());
+        assert_eq!((desk.run("search_project"), desk.ui("ide_search_text")), (vec![search], json!(selected)));
+        // its results, from wherever the keyboard is
+        for (keys, step) in [("f4", "1 1"), ("f4", "2 1"), ("shift-f4", "3 -1")] {
+            desk.press(keys);
+            assert_eq!(desk.ui("ide_search_step"), step);
+        }
+    }
+
+    #[test]
+    fn a_function_key_is_the_terminals_own() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        assert!(desk.focused(7));
+        desk.press("f4");
+        assert_eq!(desk.ui("ide_search_step"), Value::Null);
+        desk.blur();
+        desk.press("f4");
+        assert_eq!(desk.ui("ide_search_step"), "1 1");
+        // ⌃- too: a program undoes with it
+        let bound = |desk: &mut Desk, keys: &'static str| {
+            let keys = gpui_kit::Keystroke::parse(keys).unwrap();
+            desk.cx
+                .update_window(desk.handle, |_, window, _| window.bindings_for_action(&menubar::RunAction::new("go_back").unwrap()).iter().any(|b| b.keystrokes().iter().any(|k| k.inner() == &keys)))
+                .unwrap()
+        };
+        assert!(bound(&mut desk, "ctrl--"));
+        assert_eq!(desk.enabled(&["go_back", "go_forward", "goto_symbol"]), [false; 3]);
     }
 
     #[test]

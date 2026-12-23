@@ -1,24 +1,21 @@
 // The IDE drawer: the files of the checkout on screen, its changes, and a search through it. The core
-// reads the files and runs git; this draws what it says and sends what the user asks for.
+// reads the files and runs git; this draws what it says and sends what the user asks for. The search is
+// the window's own (search.js).
 // `ui.ide_open` shows it (layouts/main.json), `ui.ide_tab` is its tab.
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Button, Checkbox, Divider, EmptyState, HighlightedText, Icon, IconButton, Input, InputState, Panel, Row, ScrollArea, SearchInput, Section, Stack, Tabs, Text, TextArea, TextAreaState,
+  Badge, Button, Divider, EmptyState, IconButton, Panel, Row, ScrollArea, Section, Stack, Tabs, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { Checkouts } from "./checkouts.js";
 import { Explorer, fileTab } from "./explorer.js";
-import {
-  TABS, baseName, changeGroups, changeRows, checkout, committed, excerpt, fileIcon, fileToOpen, findChange, hitsByFile, repoRoot, searchPlan, sessionFor, sessionHere, sessionOn, stagedWithAll,
-  statusBadge, uncommitted,
-} from "./model.js";
+import { TABS, baseName, changeGroups, changeRows, checkout, committed, fileToOpen, findChange, repoRoot, sessionFor, sessionHere, sessionOn, stagedWithAll, statusBadge, uncommitted } from "./model.js";
+import { Search } from "./search.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
 const ASK_EVERY = 4000;
-/** After the last key, before a search or a filter goes to the core. */
-const TYPING = 180;
 /** As wide as the widest of git's letters: the names under each other start at one place. */
 const LETTER = 22;
 /** As high as a row with buttons in it. */
@@ -30,8 +27,7 @@ const NONE_CHOSEN = Object.freeze({ path: "", scope: "uncommitted", staged: fals
 
 /**
  * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
- * The types are of the last released commands; docs/PROTOCOL.md has those since (`changes_select`,
- * `search_project`).
+ * The types are of the last released commands; docs/PROTOCOL.md has those since (`changes_select`).
  * A handler that calls this answers nothing (`void`): the window refuses a promise from one.
  * @param {{ type: string; [argument: string]: unknown }} request
  */
@@ -101,14 +97,16 @@ export default class Ide extends View {
     this.message = TextAreaState.new("Commit message");
     this.message.on("change", (_, cx) => cx.notify());
 
-    this.query = InputState.new("Search in project");
-    this.query.on("change", (_, cx) => this.typed(cx, "search", () => this.search()));
-    this.glob = InputState.new("Only files: src/**, *.rs");
-    this.glob.on("change", (_, cx) => cx.notify());
-    this.regex = false;
-    this.asked = ""; // the text the core searches for now
+    this.search = new Search(cx, send, () => this.at.value.root);
+    // `search_next` and `search_prev`: "3 -1", each press counted. They work while the drawer is closed.
+    let pressed = store.getState().ui.ide_search_step;
+    watch(({ ui }) => {
+      if (ui.ide_search_step === pressed) return;
+      pressed = ui.ide_search_step;
+      const by = Number(String(pressed).split(" ")[1]);
+      Promise.resolve().then(() => this.search.step(by));
+    });
 
-    this.waiting = {};
     this.ask();
     cx.timer.every(ASK_EVERY, () => this.ask());
   }
@@ -127,13 +125,6 @@ export default class Ide extends View {
   /** Takes back what the big area says of a folder without a session. As `letGo`: not from within a selector. */
   unsay(note) {
     Promise.resolve().then(() => store.getState().ui.ide_note === note && setUi({ ide_note: null }));
-  }
-
-  /** Runs `after` once the typing stops. */
-  typed(cx, what, after) {
-    this.waiting[what]?.cancel();
-    this.waiting[what] = cx.timer.after(TYPING, after);
-    cx.notify();
   }
 
   // ---- git ----
@@ -481,89 +472,6 @@ export default class Ide extends View {
     ];
   }
 
-  // ---- search ----
-
-  open(path, line) {
-    void send({ type: "open_file", path, line });
-  }
-
-  plan() {
-    return searchPlan(this.query.value(), { regex: this.regex, glob: this.glob.value() });
-  }
-
-  search() {
-    const { ask } = this.plan();
-    if (ask === this.asked) return;
-    this.asked = ask;
-    send({ type: "search_project", text: ask });
-  }
-
-  hit(file, { line, text }, ask) {
-    return Row.new()
-      .spacing("sm")
-      .inset("lg", "xxs")
-      .label(`${file.rel}, line ${line}`)
-      .on_click(() => this.open(file.path, line))
-      .child(Text.new(String(line)).size("xs").ink("muted").mono().w(32).flex_none())
-      .child(HighlightedText.new(excerpt(text, ask), ask).flex_1().min_w_0());
-  }
-
-  found() {
-    const { ask, error, keeps } = this.plan();
-    const text = this.query.value();
-    const files = ask ? hitsByFile(this.files.value?.search_results ?? [], this.at.value.root, keeps) : [];
-    const count = files.reduce((sum, file) => sum + file.hits.length, 0);
-    const all = (this.files.value?.search_results ?? []).length;
-    return [
-      Stack.new()
-        .flex_none()
-        .spacing("sm")
-        .inset("md", "sm")
-        .child(SearchInput.new(this.query).label("Search in project").clearable().invalid(error !== ""))
-        .child(Input.new(this.glob).label("Files to search").size("sm").prefix(Icon.new("file").size("sm").ink("muted")).clearable())
-        .child(
-          Row.new()
-            .spacing("md")
-            .child(
-              Checkbox.new("search-regex")
-                .label("Regex")
-                .checked(this.regex)
-                .on_change((on, cx) => {
-                  this.regex = on;
-                  this.search();
-                  cx.notify();
-                }),
-            )
-            // the core's search is of the text as it is written: there is no other
-            .child(Checkbox.new("search-case").label("Match case").checked().disabled(true)),
-        )
-        .when(error, (stack) => stack.child(Text.new(error).size("sm").ink("danger").wrap()))
-        .when(count > 0, (stack) => stack.child(muted(`${count} ${count === 1 ? "hit" : "hits"} in ${files.length} ${files.length === 1 ? "file" : "files"}`)))
-        .when(all >= 200, (stack) => stack.child(note("The search stops at 200 lines: use more words to see others."))),
-      files.length > 0
-        ? ScrollArea.new("hits")
-            .flex_1()
-            .min_h_0()
-            .children(
-              files.map((file) =>
-                Stack.new()
-                  .child(
-                    Row.new()
-                      .spacing("xs")
-                      .inset("md", "xs")
-                      .child(Icon.new(fileIcon({ name: file.rel, dir: false, expanded: false })).size("sm"))
-                      .child(Text.new(file.rel).size("sm").weight("medium").flex_1().min_w_0().truncate())
-                      .child(Badge.new(String(file.hits.length))),
-                  )
-                  .children(file.hits.map((hit) => this.hit(file, hit, ask))),
-              ),
-            )
-        : text.trim() === ""
-          ? EmptyState.new("Search this project").icon("search").description("Finds text as it is written, in the files git knows.")
-          : EmptyState.new("No hits").icon("search").description("They show as they are found."),
-    ];
-  }
-
   // ---- the drawer ----
 
   /** What a change of the checkout or of the tab asks for, and being opened or called again. After the draw: a draw sends nothing. */
@@ -579,11 +487,12 @@ export default class Ide extends View {
     // By a timer, which is this view's. What a promise does is done with whichever panel was drawn first, and
     // what an answer draws again is then that one.
     this.cx.timer.after(0, () => {
-      if (tab === "search") this.query.focus();
-      if (moved) {
-        this.asked = ""; // the core let its search go with the checkout
-        this.search();
+      if (tab === "search") {
+        const words = store.getState().ui.ide_search_text;
+        if (words) setUi({ ide_search_text: null });
+        this.search.call(words);
       }
+      if (moved) this.search.start();
       const { what } = JSON.parse(wish);
       if (what && wish !== seen?.wish) {
         setUi({ explorer_ask: null }); // it is asked once
@@ -621,7 +530,7 @@ export default class Ide extends View {
       )
       .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())
-      .children(root ? [() => this.explorer.render(), this.changed, this.found][tab].call(this) : [none])
+      .children(root ? [() => this.explorer.render(), () => this.changed(), () => this.search.render()][tab]() : [none])
       .children(this.checkouts.render())
       .children(this.explorer.layers());
   }

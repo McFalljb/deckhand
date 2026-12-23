@@ -7,6 +7,7 @@
 //! - [`shells`] and [`palette`]: tier 2, whole surfaces. A panel picks one instead of laying out its
 //!   own page, dialog or settings.
 //! - [`menu`]: what can be done with a thing, at the pointer. [`tree`]: the rows of a file tree.
+//! - [`row_list`]: a long list of rows under headings, as a search's results.
 //! - [`overlay`]: what Escape does, and the unsaved-changes guard.
 //! - [`code`]: what a code editor does beyond the component's own.
 //! - [`actions`]: every user-facing action, once.
@@ -26,6 +27,7 @@ pub mod menu;
 pub mod overlay;
 pub mod palette;
 pub mod primitives;
+pub mod row_list;
 pub mod shells;
 pub mod theme;
 pub mod tree;
@@ -39,6 +41,7 @@ pub use menu::{ContextMenu, MenuEvent, MenuItem};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
+pub use row_list::{ListRow, RowList, RowListEvent};
 pub use shells::*;
 pub use theme::{
     ActiveTheme, Area, AreaColors, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, enter_area, installed_mono,

@@ -28,7 +28,7 @@ const SHELLS: &str = r#"(() => {
   const list = ui.ListDetailShell.new("list", "Jobs", this.find).count(2).action(ui.Button.new("n").label("New job")).filter(ui.SegmentedControl.new("f", ["All", "Mine"]).index(0))
     .row(ui.Row.new().inset("md", "sm").child(ui.Text.new("First")).selected(true).on_click(() => {})).row(ui.Row.new().inset("md", "sm").child(ui.Text.new("Second")).on_click(() => {}))
     .detail(ui.DataTable.new(this.table, "Runs").density("compact").on_select(() => {}).on_open(() => {})).list_width(260, 200, 400).empty_list("No jobs").empty_detail("Choose a job");
-  const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.Text.new("Hidden"), null, "closed").on_close(() => {});
+  const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.RowList.new(this.found).h(80).on_open(() => {}), null, "closed").section("c", "Found", ui.RowList.new(this.rows).h(80).on_open(() => {})).on_close(() => {});
   const places = ui.Area.new("atlas").child(ui.HeaderBar.new().h(36).spacing("md").inset("md", "none").child(ui.Icon.new("bot").ink("accent")).child(ui.HeaderTabs.new("places", ["Chat", "Inbox", "Memory"], [0, 2, 0]).index(1).on_select(() => {})));
   return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(ui.Stack.new().size_full().child(ui.Stack.new().h(80).child(ui.WorkspacePage.new("own", []).top_bar(places))).child(ui.Stack.new().flex_1().min_h_0().child(list)));
 })()"#;
@@ -46,7 +46,7 @@ const DIALOGS: &str = r#"[
 
 /// A tree of a thousand files, of which it draws those around the ones in view, and a menu at the pointer.
 const TREE: &str = r#"ui.Stack.new().size_full()
-  .child(ui.SearchInput.new(this.find).on_down(() => this.tree.focus()))
+  .child(ui.SearchInput.new(this.find).on_step(() => this.tree.focus()))
   .child(ui.TreeList.new(this.tree, "Files").keys(["cmd-n"]).rows(1000, this.first)
     .on_range((first, end, cx) => { this.first = Math.max(0, first - 5); this.end = end + 5; cx.notify(); })
     .on_key((key, typed, cx) => { this.said = `${key} ${typed}`; if (key === "end") this.tree.reveal(999); cx.notify(); })
@@ -64,6 +64,7 @@ const INIT: &str = r#"
   this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines"); this.code = ui.CodeEditorState.new("markdown", "What to do", "Two\nlines");
   this.pick = ui.SelectState.new(["a", "b"], ["First", "Second"], "a"); this.edit = ui.InlineEditState.new("Title", "deckhand"); this.said = '';
   this.table = ui.TableState.new(["Run", "Took"], [200, 90], ["Took"]); this.table.set_rows([{ id: "1", cells: ["First", { text: "2 s", sort: 2 }] }, { id: "2", cells: ["Second", { text: "11 s", sort: 11 }] }]);
+  this.found = ui.RowListState.new("None"); this.rows = ui.RowListState.new("Found"); this.rows.set_rows([{ id: "f", label: "a.rs", detail: "src", icon: "file", heading: true, count: 1 }]); this.rows.append([{ id: "h", label: "let é = 1", at: [4, 6], lead: "12" }]);
   this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
   this.tree = ui.TreeState.new(); this.tree.set_dragged(["/p/0", "/p/1"]); this.menu = ui.MenuState.new(); this.first = 0; this.end = 10;
   this.find.on("change", (_, cx) => cx.notify());
@@ -281,6 +282,26 @@ fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
     rig.key("escape");
     assert!(!menu(&mut rig));
     said(&mut rig, "y y");
+}
+
+#[test]
+fn a_palette_that_asks_waits_for_what_is_found() {
+    for (keys, said) in [(["b", "enter"], "typed b, ran b"), (["b", "cmd-enter"], "typed b, beside b")] {
+        let page = panel(
+            "this.palette = ui.PaletteState.new('Any file', 'asks'); this.said = []; this.found = async (text) => { await command({ type: 'close_session', session_id: 3 }); this.palette.set_items([{ id: text, label: `${text}.rs`, section: 'Files', at: [0, 1] }]); this.palette.settle(); this.cx.notify(); }; this.cx = cx; this.palette.open();",
+            "ui.Stack.new().size_full().child(text(`said ${this.said.join(', ')}`))
+            .child(ui.CommandPalette.new(this.palette).on_run((id, cx) => { this.said.push(`ran ${id}`); cx.notify(); }).on_aside((id, cx) => { this.said.push(`beside ${id}`); cx.notify(); }).on_type((text, cx) => { this.said.push(`typed ${text}`); void this.found(text); cx.notify(); }))",
+        );
+        let mut rig = Rig::new(&in_slot("page", "work", &page), &[]);
+        assert_eq!(rig.problems(), json!({}));
+        keys.iter().for_each(|key| rig.key(key));
+        assert!(rig.tree("page").contains("said typed b"), "{}", rig.tree("page"));
+        assert!(!rig.tree("page").contains(said), "what was there before is not run");
+        let asked = rig.host.sent.borrow()[0].0;
+        rig.update(|shell, _, _| shell.reply(asked, r#"{"ok":true}"#));
+        assert!(rig.tree("page").contains(said), "{}", rig.tree("page"));
+        assert_eq!(rig.problems(), json!({}));
+    }
 }
 
 #[test]

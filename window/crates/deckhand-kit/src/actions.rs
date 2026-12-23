@@ -321,6 +321,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("files_collapse_all", "Collapse all folders", C::Files, "", "", "The Files tab"),
     a("files_refresh", "Refresh files", C::Files, "", "", "The Files tab"),
     a("search_project", "Search in project…", C::Files, "shift-cmd-f", "set_focus", "The Files tab"),
+    a("search_next", "Next search result", C::Files, "f4", "", "The Files tab"),
+    a("search_prev", "Previous search result", C::Files, "shift-f4", "", "The Files tab"),
     a("user_guide", "Deckhand user guide", C::View, "", "markdown_open", "The window"),
     a("save_file", "Save", C::Editor, "cmd-s", "doc_save", "Editor tabs"),
     a("save_all", "Save all", C::Editor, "alt-cmd-s", "doc_save", "Editor tabs"),
@@ -330,6 +332,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("find_next", "Find next", C::Editor, "cmd-g", "", "Editor tabs"),
     a("find_prev", "Find previous", C::Editor, "shift-cmd-g", "", "Editor tabs"),
     a("goto_symbol", "Go to symbol…", C::Editor, "shift-cmd-o", "", "Editor tabs"),
+    a("go_back", "Go back", C::Editor, "ctrl--", "", "Editor tabs"),
+    a("go_forward", "Go forward", C::Editor, "ctrl-shift--", "", "Editor tabs"),
     a("goto_line", "Go to line…", C::Editor, "cmd-l", "", "Editor tabs"),
     a("select_next_occurrence", "Select next occurrence", C::Editor, "", "", "Editor tabs"),
     a("select_all_occurrences", "Select all occurrences", C::Editor, "shift-cmd-l", "", "Editor tabs"),
@@ -403,7 +407,9 @@ mod tests {
             assert_eq!(action(a.id), Some(a));
             if let Some(shortcut) = a.default_shortcut {
                 let stroke = Keystroke::parse(shortcut).unwrap_or_else(|e| panic!("{}: {e}", a.id));
-                assert!(stroke.modifiers.platform, "{}: {shortcut} would swallow typing in a terminal", a.id);
+                // (a terminal keeps these for its program: `key_bindings` in window/src/menubar.rs)
+                let is_programs = stroke.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) || stroke.modifiers.control;
+                assert!(stroke.modifiers.platform || is_programs, "{}: {shortcut} would swallow typing in a terminal", a.id);
                 assert!(keys.insert(stroke.unparse(gpui_kit::OperatingSystem::Mac)), "{} reuses {shortcut}", a.id);
             }
         }

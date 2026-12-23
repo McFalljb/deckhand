@@ -752,7 +752,8 @@ export class Explorer {
           .label("Filter files")
           .clearable()
           .size("sm")
-          .on_down(() => {
+          .on_step((by) => {
+            if (by < 0) return;
             this.list.focus();
             if (this.at(this.cursor) < 0) this.step(1, false);
           })

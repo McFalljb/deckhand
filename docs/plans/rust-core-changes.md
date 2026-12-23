@@ -8,6 +8,8 @@ None.
 
 ## For the user's review
 - **Image route of #633:** built as the plan describes, without waiting for a yes (the user's order of 2026-12-22). *(Wave 1 and 3)*
+- **Where v2 keeps its notes:** `<main folder>/agent-notes/`, not `memory/notes/` as in the memory design you approved. v1 indexes everything below `memory/` for every project, so after *Go back* private notes would have been open to all. *(§3.16 B)*
+- **An agent's `--pin` asks you, except on `Free`.** The approved text said notes from web pages can't be pinned, but the core can't know where an agent got a text. *(§3.16 B)*
 
 ## Changes
 | Date | What | Why | Where |
@@ -30,3 +32,17 @@ None.
 | 2026-12-23 | An almost empty `workspace.json` beside one that v1 set aside stops the import and asks | v1 starts empty when it can't read the file, so the import could have lost every project | §4.4, W5-A |
 | 2026-12-23 | `deckhand diagnostics` prints real logs | v1's reads a file that nothing writes | W2-C |
 | 2026-12-23 | A Linux machine does the builds and tests that aren't Mac-only | The build Mac is shared and in use | §7 |
+| 2026-12-23 | Import: everything is staged in one folder, then published by renames in a fixed order, and each can be repeated | Plugins and notes were written outside the staged folder, so a crash could leave half of them | §4.4, W5-A |
+| 2026-12-23 | The data folder is chosen once, before anything is stopped, and the switch record gets a phase `started` | v1's rule asks whether a holder runs, so its answer changes when the switch stops that holder | §4.1, §4.4, W5-A |
+| 2026-12-23 | The switch record watches only what v1 alone writes | v2's own jobs would have looked like v1 activity and paused themselves | §4.4, W5-A |
+| 2026-12-23 | Forgotten notes are taken over from the store that an import replaces, and v1's `FORGOTTEN.md` is read first | Taking over from v1 again would have brought them back; v1 also keeps their text in `ARCHIVE.md` | §3.16 B and F |
+| 2026-12-23 | A note whose scope is unclear, or names several projects, is `unknown` | A private line of `USER.md` would have become a note for everyone | §3.16 F |
+| 2026-12-23 | The importer finds v1's notes by v1's own write rule | The Memory setting points to a second folder to search, not to where v1 writes | §3.16 F, §4.2 |
+| 2026-12-23 | The holder's children are followed after it is stopped, and a conversation isn't resumed beside a living agent | v1's holder only sends `SIGHUP`; two agents could have written to one conversation | §4.5, W5-A |
+| 2026-12-23 | The yes to the switch covers the list shown; new work asks again. A Linux core without its unit is stopped directly | v1 goes on working while the screen is open, and can run without systemd | §4.5, W5-A |
+| 2026-12-23 | Copilot's history is imported. An Undo that v1 left half done keeps its files off. All jobs pause when a cost can't be read and a limit is set | Not covered before | §4.3, §4.4 |
+| 2026-12-23 | Deckhand's two old jobs are skipped by hash at every scan; no job note is rewritten | Leaving them out of the import alone would not have stopped the next scan from finding them | §3.16 F, §4.4 |
+| 2026-12-23 | Memory ids carry a revision; `search` without words lists chats; `open` takes skills, ranges and v1's references | An agent could have overwritten a text it hadn't seen, and four v1 uses had no replacement | §3.16 A, W3-D |
+| 2026-12-23 | The one memory check knows accounts, tool output and callers from other machines; every job run has an identity | The owner alone couldn't keep v1's limits for linked projects and accounts | §3.16 C, W3-D |
+| 2026-12-23 | A shell counts as `AtPrompt` only on evidence, else `Unknown` | Silence would have sent text to a startup file's `read` | §3.2, W2-E |
+| 2026-12-23 | Checks of Wave 2 that needed later lanes use scripted partners and are repeated later; the scene map belongs to the orchestrator | They couldn't have passed in Wave 2 | §7 |

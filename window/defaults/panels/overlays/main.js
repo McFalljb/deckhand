@@ -62,7 +62,8 @@ export default class Overlays extends View {
     this.find = new Find(send);
     this.asking = new Prompt(); // what a machine's row asks for
     this.sure = OverlayState.new("modal");
-    this.loss = null; // what `sure` asks about
+    this.about = null; // what `sure` asks about, as `lossOf` takes it: an action, and a tab
+    this.losing = watch((s) => this.about && lossOf(this.about, s), same); // for a new draw: the question follows it
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -175,6 +176,10 @@ export default class Overlays extends View {
         if (text) setUi({ quick_open_text: null });
       }
     }
+    if (this.about && !(this.sure.is_open() && lossOf(this.about, store.getState()))) {
+      this.about = null;
+      this.sure.dismiss();
+    }
     void this.readPlan();
   }
 
@@ -231,14 +236,28 @@ export default class Overlays extends View {
     if (go) return void (await go());
     if (id === "new_chat") return newChat();
     if (id === "new_session") return newSession();
-    this.loss = lossOf(id, store.getState());
-    if (this.loss) return this.sure.open();
+    if (this.ask([id, store.getState().status.active_tab])) return;
+    if (id === "claude_held_drop") return toast("No message waits for Claude", "info");
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
     const to = machine?.command ?? jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
     else if (!at_once) run(/** @type {import("deckhand").ActionId} */ (id));
+  }
+
+  /** Asks about what is lost, if anything is. */
+  ask(about) {
+    if (!lossOf(about, store.getState())) return false;
+    this.about = about;
+    this.sure.open();
+    return true;
+  }
+
+  /** Yes to `shown`: if it is something else by now, that is asked about instead. */
+  lose(about, shown) {
+    if (same(lossOf(about, store.getState()), shown)) void send(shown.command);
+    else this.ask(about);
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */
@@ -549,10 +568,9 @@ export default class Overlays extends View {
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
       .child(this.asking.draw());
-    if (this.loss) {
-      const { title, message, label, command: request } = this.loss;
-      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(label).danger().on_confirm(() => void send(request)));
-    }
+    const { about } = this;
+    const loss = about && lossOf(about, store.getState());
+    if (loss) all.child(ConfirmModal.new(this.sure, loss.title, loss.message).confirm_label(loss.label).danger().on_confirm(() => this.lose(about, loss)));
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }
 }

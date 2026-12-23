@@ -11,6 +11,8 @@
 //!   ([`Surfaces::follow_symbols`]). It answers `{symbols: [{name, kind, line, column, depth, detail}], at}` now
 //!   and at each change, and `{at}` when the caret goes to another of them, until it is stopped; `at` is the
 //!   place in `symbols` of the one it is in, or null.
+//! - `{type: "git_state" | "git_branches" | "git_name" | "git_log" | "git_commit", root, …}`: what git has of a
+//!   checkout, once ([`git::act::answer`]).
 
 use std::{
     ops::Range,
@@ -26,7 +28,7 @@ use gpui_kit::{App, Entity};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{TEST_HOOKS, app::user_data_dir, surfaces::Surfaces};
+use crate::{TEST_HOOKS, app::user_data_dir, git, surfaces::Surfaces};
 
 /// The list of a project's files is made again after this: a file may have come.
 const LISTED: Duration = Duration::from_secs(5);
@@ -53,7 +55,7 @@ struct Wanted {
 }
 
 /// It is made anew each time: an account may have come since.
-fn guard() -> Guard {
+pub fn guard() -> Guard {
     let env = Env::process(TEST_HOOKS);
     Guard::new(&Places {
         home: env.get("HOME"),
@@ -89,6 +91,9 @@ impl Look {
                 Some(surfaces) => surfaces.update(cx, |s, cx| s.follow_symbols(request["tab"].as_u64().unwrap_or(0), found, cx)),
                 None => say(&found, json!({ "symbols": [] })),
             },
+            Some(kind) if kind.starts_with("git_") => {
+                cx.background_executor().spawn(async move { say(&found, git::act::answer(&request, &|| found.is_closed())) }).detach();
+            }
             _ => say(&found, json!({ "error": "there is nothing of that kind to look up" })),
         }
     }

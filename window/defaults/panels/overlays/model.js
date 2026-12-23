@@ -103,6 +103,13 @@ export const COMMANDS = {
   "Git and changes": [
     ["ide_changes", "Review changes", "Stage, revert and commit", ""],
     ["changes_open", "Open the Changes tab", "", ""],
+    ["git_branches", "Switch branch…", "Or make a new one, or go to another checkout", ""],
+    ["git_sync", "Fetch, pull or push…", "", ""],
+    ["git_history", "Show history", "The commits of the branch", ""],
+    ["file_history", "Show the history of this file", "", ""],
+    ["toggle_blame", "Blame the line at the cursor", "Who wrote it, when and why", ""],
+    ["toggle_blame_all", "Blame every line", "", ""],
+    ["show_commit", "Show the commit of this line", "", ""],
     ["diff_head", "Diff with HEAD", "The file on screen", ""],
     ["next_change", "Next change", "In the editor or the diff on screen", "alt-f5"],
     ["prev_change", "Previous change", "", "alt-shift-f5"],

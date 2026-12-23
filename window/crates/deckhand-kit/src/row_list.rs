@@ -42,6 +42,8 @@ pub struct ListRow {
     pub heading: bool,
     /// How many there are of what it stands for.
     pub count: Option<usize>,
+    /// Muted, at the row's end, and never cut: how long ago it was.
+    pub trail: Option<SharedString>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -255,6 +257,7 @@ impl RowList {
             )
             .children(row.detail.clone().map(|detail| div().flex_1().min_w_0().truncate().text_size(px(t.xs)).font_weight(FontWeight::NORMAL).text_color(muted).child(detail)))
             .children(row.count.map(Badge::count))
+            .children(row.trail.clone().map(|trail| div().flex_none().text_size(px(t.xs)).text_color(muted).child(trail)))
             .into_any_element()
     }
 }

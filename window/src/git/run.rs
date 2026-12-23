@@ -267,14 +267,15 @@ fn has_not_ended(pid: libc::pid_t) -> bool {
 /// The ssh the repository's user has git use, so that it asks for nothing: a passphrase or a new host's key
 /// is a failure to be told of. None: one that is not OpenSSH, which has another way to say it.
 pub fn ssh_command(folder: &Path) -> Option<String> {
-    let own = |key: &str| Git::looks(folder).run(&["config", "--get", key], 1 << 16).ok().and_then(|said| String::from_utf8(said).ok()).map(|said| said.trim().to_owned()).filter(|said| !said.is_empty());
-    let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let variant = env("GIT_SSH_VARIANT").or_else(|| own("ssh.variant"));
+    let own =
+        |key: &str| Git::looks(folder).run(&["config", "--get", key], 1 << 16).ok().and_then(|said| String::from_utf8(said).ok()).map(|said| said.trim().to_owned()).filter(|said| !said.is_empty());
+    let some = |value: Result<String, std::env::VarError>| value.ok().filter(|value| !value.is_empty());
+    let variant = some(std::env::var("GIT_SSH_VARIANT")).or_else(|| own("ssh.variant"));
     if variant.is_some_and(|variant| !matches!(variant.as_str(), "ssh" | "auto")) {
         return None;
     }
     // (in the order git itself has them)
     let program = |path: String| format!("'{}'", path.replace('\'', r"'\''"));
-    let ssh = env("GIT_SSH_COMMAND").or_else(|| own("core.sshCommand")).or_else(|| env("GIT_SSH").map(program)).unwrap_or_else(|| "ssh".into());
+    let ssh = some(std::env::var("GIT_SSH_COMMAND")).or_else(|| own("core.sshCommand")).or_else(|| some(std::env::var("GIT_SSH")).map(program)).unwrap_or_else(|| "ssh".into());
     Some(format!("{ssh} -o BatchMode=yes"))
 }

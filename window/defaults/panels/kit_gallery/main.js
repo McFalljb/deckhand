@@ -283,6 +283,8 @@ export default class KitGallery extends View {
       { id: "c", label: "Outline", heading: true },
       { id: "c1", label: "Deck" },
       { id: "c2", label: "open", depth: 1 },
+      { id: "d", label: "Commits", heading: true },
+      { id: "d1", label: "Keep the deck open while it loads", trail: "3d" },
     ]);
     this.palette = PaletteState.new();
     this.palette.set_items(COMMANDS);

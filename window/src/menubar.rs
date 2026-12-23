@@ -343,6 +343,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("prev_change"),
             Run("revert_change"),
             Run("stage_change"),
+            Sub("Git", &[Run("git_branches"), Run("git_sync"), Separator, Run("git_history"), Run("file_history"), Separator, Run("toggle_blame"), Run("toggle_blame_all"), Run("show_commit")]),
             Separator,
             Run("filter"),
         ],

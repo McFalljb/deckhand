@@ -6,7 +6,7 @@ import { treeOf } from "../work/model.js";
  * `ui.ide_tab` of each tab. The Explorer has another name too, "explorer": with that one the overlays turn
  * the core's Files tab on, which shows the project's files in the place of the session on screen.
  */
-export const TABS = ["tree", "changes", "search"];
+export const TABS = ["tree", "changes", "history", "search"];
 
 export const baseName = (path) => path.replace(/[/\\]+$/, "").split(/[/\\]/).pop();
 

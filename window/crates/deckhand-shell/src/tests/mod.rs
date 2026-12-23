@@ -31,6 +31,7 @@ struct FakeWindow {
     choosers: RefCell<Vec<Chosen>>,
     copied: RefCell<Vec<String>>,
     looks: RefCell<Vec<(Value, Finds)>>,
+    gits: RefCell<Vec<(Value, Finds)>>,
 }
 
 impl SurfaceHost for FakeWindow {
@@ -63,6 +64,10 @@ impl HostApi for FakeWindow {
 
     fn look(&self, request: Value, found: Finds, _: &mut App) {
         self.looks.borrow_mut().push((request, found));
+    }
+
+    fn git(&self, request: Value, found: Finds, _: &mut App) {
+        self.gits.borrow_mut().push((request, found));
     }
 }
 
@@ -564,6 +569,34 @@ fn only_the_windows_own_panels_look_into_files() {
     rig.settle();
     assert!(rig.tree("mine").contains("only Deckhand's own panels"), "{}", rig.tree("mine"));
     assert_eq!(rig.host.looks.borrow().len(), 0);
+}
+
+/// It changes files and reaches the network: the user's own press, in a panel of the window's own, and nothing else.
+#[test]
+fn git_does_only_what_the_user_pressed_in_the_windows_own_panels() {
+    let init = "this.said = []; this.ask = async (when) => { try { const run = deckhand.git({ do: 'push', root: '/r', when }); this.said.push((await run.next()).ok); } catch (e) { this.said.push(`${when}: ${e}`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+    let body = "div().id('all').size_full().on_click(() => { void this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
+    let source = panel(init, body);
+    let asked = |rig: &mut Rig| {
+        rig.cx.advance_clock(std::time::Duration::from_millis(100));
+        rig.settle();
+        rig.press(600., 400.);
+        rig.settle();
+        std::mem::take(&mut *rig.host.gits.borrow_mut())
+    };
+    let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
+    let [(request, found)] = <[_; 1]>::try_from(asked(&mut rig)).unwrap();
+    assert_eq!(request, json!({ "do": "push", "root": "/r", "when": "click" }));
+    found.try_send(json!({ "ok": true }).to_string()).unwrap();
+    rig.settle();
+    let tree = rig.tree("own");
+    assert!(tree.contains("true") && ["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when}: HostError")) || tree.contains(&format!("{when}: Error"))), "{tree}");
+
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    assert!(asked(&mut rig).is_empty() && rig.pane("tidy", "main").contains("only Deckhand's own panels have git do something"), "{}", rig.pane("tidy", "main"));
+    let mut rig = Rig::new(&[], &in_slot("mine", "work", &source));
+    assert!(asked(&mut rig).is_empty() && rig.tree("mine").contains("only Deckhand's own panels have git do something"), "{}", rig.tree("mine"));
 }
 
 #[test]

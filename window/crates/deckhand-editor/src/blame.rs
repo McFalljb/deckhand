@@ -10,6 +10,17 @@ pub struct BlameCommit {
     pub subject: String,
 }
 
+/// Where the editors show it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Blames {
+    #[default]
+    Off,
+    /// Behind the line the caret is in.
+    Line,
+    /// Beside every line.
+    All,
+}
+
 /// Of a whole text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Blame {

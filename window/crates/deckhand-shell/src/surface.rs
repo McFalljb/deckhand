@@ -72,9 +72,12 @@ pub trait HostApi: SurfaceHost {
     /// Looks something up in the files of this Mac, off the window's thread, and sends what it finds as
     /// JSON, at once or bit by bit, until it lets go of `found`. Once that is closed nobody waits any more.
     fn look(&self, request: Value, found: Finds, cx: &mut App);
+    /// Has git do what the user pressed, off the window's thread, and sends how far it is and how it ended to
+    /// `found`. It goes on when nobody waits any more.
+    fn git(&self, request: Value, found: Finds, cx: &mut App);
 }
 
-/// Where [`HostApi::look`] sends what it finds.
+/// Where [`HostApi::look`] sends what it finds, and [`HostApi::git`] what it did.
 pub type Finds = async_channel::Sender<String>;
 
 /// Hears of the folder the user chose; `None`: they closed the chooser without one.

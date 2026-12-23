@@ -101,8 +101,8 @@ declare module "deckhand-ui" {
    * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
    */
   export interface RowListState { readonly __gpuiComponentState: unique symbol;
-    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
-    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; trail?: string }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; trail?: string }[]): void;
     selected(): string | null;
     select(id: string | null): void;
     step(by: number, headings?: boolean): string | null;

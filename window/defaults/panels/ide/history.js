@@ -1,0 +1,245 @@
+// The commits of the branch on screen, or of one file: found by words, an author or a hash, a page at a time. One
+// that is chosen shows its message and its files under the list, and a file its diff in the big area
+// (`ui.ide_commit`, work/main.js). Git is only read here.
+
+import { EmptyState, Divider, IconButton, InputState, Row, RowList, RowListState, ScrollArea, SearchInput, Stack, Text } from "deckhand-ui";
+import { look, setUi, toast } from "deckhand";
+import { store } from "../../lib/store.js";
+import { age, counted, dateOf } from "./git_model.js";
+import { baseName, fileIcon, folderOf } from "./model.js";
+
+/** After the last key, before it looks: git may go through every commit there is. */
+const TYPING = 200;
+/** So many commits come at once: gpui-shell takes 1024 keys of objects in one call, and a row has three. */
+const PAGE = 200;
+/** A row of a file has up to five. */
+const FILES_AT_ONCE = 200;
+/** The row that has the next ones come. */
+const MORE = "/more";
+/** A message higher than this scrolls. */
+const MESSAGE_HEIGHT = 140;
+
+/** @typedef {{ hash: string, short: string, author: string, at: number, subject: string, refs: string[], path?: string }} Commit */
+/** @typedef {{ hash: string, short: string, author: string, email: string, at: number, message: string, merge: boolean, count: number, files: { path: string, from?: string, status: string, added: number | null, removed: number | null }[] }} Whole */
+
+export class History {
+  /** In the view's `init`. @param {any} cx one that is good across an `await` @param {() => string} rootOf the checkout's folder */
+  constructor(cx, rootOf) {
+    this.cx = cx;
+    this.rootOf = rootOf;
+    this.words = InputState.new("Words, an author or a hash");
+    this.words.on("change", (_, cx) => this.typed(cx));
+    this.words.on("submit", () => (this.waiting ? this.start() : this.list.open_selected()));
+    this.list = RowListState.new("Commits");
+    this.files = RowListState.new("Files of the commit");
+    /** The one file whose commits these are, from the top of the checkout; `""`: the branch's. */
+    this.path = "";
+    this.waiting = null; // for the typing to stop
+    this.looking = null;
+    this.reading = null; // of one commit
+    this.asked = ""; // what the list is of, or is about to be
+    /** The commit under the list. @type {Whole | null} */
+    this.commit = null;
+    this.clear();
+  }
+
+  clear() {
+    /** @type {Map<string, Commit>} */
+    this.commits = new Map();
+    this.more = false;
+    this.error = "";
+    this.list.set_rows([]);
+  }
+
+  // ---- the list ----
+
+  typed(cx) {
+    this.waiting?.cancel();
+    this.waiting = cx.timer.after(TYPING, () => this.start());
+    cx.notify();
+  }
+
+  /** What it is of now. */
+  request() {
+    return JSON.stringify([this.rootOf(), this.path, this.words.value().trim()]);
+  }
+
+  /** It came on screen, or another checkout did. What is there stays, if it is of that. */
+  call() {
+    const root = this.rootOf();
+    if (this.asked && JSON.parse(this.asked)[0] !== root) {
+      [this.path, this.commit] = ["", null];
+      this.clear();
+    }
+    if (this.request() !== this.asked) this.start();
+    this.words.focus();
+  }
+
+  /** Reads the first page. The rows there are stay until there are others. */
+  start() {
+    this.waiting?.cancel();
+    this.waiting = null;
+    this.asked = this.request();
+    void this.page(0);
+  }
+
+  async page(skip) {
+    this.looking?.stop();
+    const [root, path, text] = JSON.parse(this.asked);
+    if (!root) return this.clear();
+    const looking = look({ type: "git_log", root, text, skip, most: PAGE, ...(path && { path }) });
+    this.looking = looking;
+    this.cx.notify();
+    const said = await looking.next();
+    if (this.looking !== looking) return;
+    this.looking = null;
+    if (said) this.add(said, skip);
+    this.cx.notify();
+  }
+
+  add({ commits = [], more = false, error = "" }, skip) {
+    const chosen = this.list.selected();
+    const known = skip > 0 ? [...this.commits.values()] : [];
+    this.clear();
+    Object.assign(this, { more, error });
+    for (const one of [...known, ...commits]) this.commits.set(one.hash, one);
+    const rows = [...this.commits.values()].map((one) => ({ id: one.hash, label: one.subject || one.short, trail: age(one.at) }));
+    if (more) rows.push({ id: MORE, label: "More commits…", trail: "" });
+    this.list.set_rows(rows.slice(0, PAGE));
+    for (let i = PAGE; i < rows.length; i += PAGE) this.list.append(rows.slice(i, i + PAGE));
+    this.list.select(chosen === MORE ? (commits[0]?.hash ?? null) : chosen);
+  }
+
+  /** Of one file, or of the whole branch. */
+  of(path) {
+    this.path = path;
+    this.words.set_value("");
+    this.start();
+  }
+
+  // ---- one commit ----
+
+  open(id) {
+    if (id === MORE) return void this.page(this.commits.size);
+    void this.show(id, this.commits.get(id)?.path);
+  }
+
+  /** Shows a commit under the list; `path`: with what it did to this file in the big area. */
+  async show(hash, path = "") {
+    this.reading?.stop();
+    const root = this.rootOf();
+    const reading = look({ type: "git_commit", root, hash });
+    this.reading = reading;
+    const said = await reading.next();
+    if (this.reading !== reading) return;
+    this.reading = null;
+    if (!said?.commit) return void toast(said?.error ?? "This commit cannot be read", "danger");
+    this.commit = said.commit;
+    const rows = this.commit.files.map(({ path, status, added, removed }) => ({
+      id: path,
+      label: baseName(path),
+      detail: folderOf(path),
+      icon: fileIcon({ name: baseName(path), dir: false, expanded: false }),
+      trail: [{ A: "new", D: "deleted", R: "renamed" }[status], added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" "),
+    }));
+    this.files.set_rows(rows.slice(0, FILES_AT_ONCE));
+    for (let i = FILES_AT_ONCE; i < rows.length; i += FILES_AT_ONCE) this.files.append(rows.slice(i, i + FILES_AT_ONCE));
+    this.list.select(this.commits.has(this.commit.hash) ? this.commit.hash : null);
+    if (path && this.commit.files.some((one) => one.path === path)) this.compare(path);
+    this.cx.notify();
+  }
+
+  /** What the commit did to one of its files, in the big area. */
+  compare(path) {
+    const { commit } = this;
+    const file = commit?.files.find((one) => one.path === path);
+    if (!commit || !file) return;
+    this.files.select(path);
+    setUi({ ide_commit: { root: this.rootOf(), hash: commit.hash, short: commit.short, subject: commit.message.split("\n")[0], path, ...(file.from && { from: file.from }) } });
+  }
+
+  close(cx) {
+    this.commit = null;
+    if (store.getState().ui.ide_commit) setUi({ ide_commit: null });
+    cx.notify();
+  }
+
+  /** Escape goes back a step: from the diff, from the commit, from the file. Whether it did. */
+  leave(cx) {
+    if (store.getState().ui.ide_commit) setUi({ ide_commit: null });
+    else if (this.commit) this.close(cx);
+    else if (this.path) this.of("");
+    else return false;
+    return true;
+  }
+
+  // ---- drawing ----
+
+  /** @returns {any[]} */
+  render() {
+    const { commits, error, path } = this;
+    const searched = this.words.value().trim() !== "";
+    const small = (id, icon, label) => IconButton.new(`history-${id}`, icon, label).size("sm").variant("ghost");
+    const none = error
+      ? EmptyState.new("No history to show").icon("git-commit-horizontal").description(error)
+      : EmptyState.new(this.looking || !this.asked ? "Reading the commits…" : searched ? "No matches" : "No commits yet").icon("git-commit-horizontal");
+    return [
+      Stack.new()
+        .flex_none()
+        .spacing("xs")
+        .inset("md", "sm")
+        .child(SearchInput.new(this.words).label("Search the commits").clearable().on_step((by) => void this.list.step(by, true)))
+        .when(path !== "", (stack) =>
+          stack.child(
+            Row.new()
+              .spacing("xs")
+              .child(Text.new(`Only ${path}`).size("sm").ink("muted").flex_1().min_w_0().truncate())
+              .child(small("all", "close", "Show the whole branch's").on_click(() => this.of(""))),
+          ),
+        ),
+      commits.size > 0 ? Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.list).flex_1().min_h_0().on_open((id) => this.open(id))) : none,
+      ...(this.commit ? this.chosen(this.commit, small) : []),
+    ];
+  }
+
+  chosen(commit, small) {
+    const [subject, ...rest] = commit.message.split("\n");
+    const body = rest.join("\n").trim();
+    const { count, files } = commit;
+    return [
+      Divider.new(),
+      Stack.new()
+        .flex_1()
+        .min_h_0()
+        .child(
+          Row.new()
+            .flex_none()
+            .spacing("xs")
+            .inset("md", "xs")
+            .child(Text.new(commit.short).size("sm").ink("secondary").mono().flex_none())
+            .child(Text.new(`${commit.author} · ${dateOf(commit.at)}`).size("sm").ink("muted").flex_1().min_w_0().truncate())
+            .child(
+              small("copy", "copy", "Copy the hash").on_click((_, cx) => {
+                cx.write_to_clipboard(commit.hash);
+                toast("Hash copied", "success");
+              }),
+            )
+            .child(small("close", "close", "Close the commit (Esc)").on_click((_, cx) => this.close(cx))),
+        )
+        .child(
+          ScrollArea.new(`message:${commit.hash}`)
+            .flex_none()
+            .max_h(MESSAGE_HEIGHT)
+            .child(
+              Stack.new()
+                .spacing("xs")
+                .inset("md", "none")
+                .child(Text.new(subject || "No message").size("sm").weight("semibold").wrap())
+                .when(body !== "", (stack) => stack.child(Text.new(body).size("sm").ink("secondary").wrap())),
+            ),
+        )
+        .child(Row.new().flex_none().inset("md", "xs").child(Text.new(`${counted(count, "file")}${count > files.length ? `, the first ${files.length} are listed` : ""}${commit.merge ? ", against its first parent" : ""}`).size("xs").ink("muted")))
+        .child(Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.files).flex_1().min_h_0().on_open((path) => this.compare(path)))),
+    ];
+  }
+}

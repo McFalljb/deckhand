@@ -515,11 +515,13 @@ fn list_row(one: &ComponentDataValue) -> anyhow::Result<ListRow> {
         depth: if let ComponentDataValue::Number(depth) = field(one, "depth") { *depth as usize } else { 0 },
         heading: *field(one, "heading") == ComponentDataValue::Boolean(true),
         count: if let ComponentDataValue::Number(count) = field(one, "count") { Some(*count as usize) } else { None },
+        trail: optional_string(field(one, "trail"), "a row's trail")?,
     })
 }
 
 fn row_list() -> StateDescriptor {
-    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void";
+    const ROWS: &str =
+        "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; trail?: string }[]): void";
     let rows = |args: &[ComponentDataValue]| list(arg(args, 0), "the rows")?.iter().map(list_row).collect::<anyhow::Result<Vec<_>>>();
     let id = |id: Option<&SharedString>| id.map_or(ComponentDataValue::Null, |id| ComponentDataValue::String(id.to_string()));
     StateDescriptor::new("RowListState", "RowListState", vec![text("label")], |arguments, window, cx| {

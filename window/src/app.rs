@@ -19,6 +19,7 @@ use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
+use deckhand_editor::blame::Blames;
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
@@ -280,6 +281,14 @@ enum Does {
     SaveAll,
     /// the files whose unsaved text the core kept
     Recovered,
+    /// something of git in the IDE panel: `ui.ide_git_ask` says what
+    Git(&'static str),
+    /// the commits of a file, and one of them
+    History(PathBuf, Option<String>),
+    /// who wrote the lines shows here, or no more
+    Blame(Blames),
+    /// the commit that wrote the line at the caret
+    ShowCommit,
     /// the file on screen, in the Finder
     Reveal(String),
     /// ...of the page on screen
@@ -320,6 +329,8 @@ pub struct DeckhandApp {
     asked: HashMap<String, After>,
     /// how often the user went through the search's results
     search_steps: u64,
+    /// how often something was asked of git in the IDE panel
+    git_asks: u64,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
@@ -517,6 +528,7 @@ impl DeckhandApp {
                 files: ProjectFiles::default(),
                 files_gen: 0,
                 explorer_asks: 0,
+                git_asks: 0,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
@@ -576,6 +588,7 @@ impl DeckhandApp {
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
+            SurfacesEvent::Commit { path, hash } => this.show_history(path.clone(), Some(hash.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list, which the focus on its tab brings up
             SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
@@ -767,7 +780,8 @@ impl DeckhandApp {
 
     fn does(&self, id: &str, now: &Now, cx: &App) -> Option<Does> {
         let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
-        let kind = shown.as_ref().map(|(_, _, kind)| *kind);
+        let commit = shown.as_ref().is_some_and(|(surfaces, ..)| surfaces.shows_commit());
+        let kind = if commit { Some(SurfaceKind::Diff) } else { shown.as_ref().map(|(_, _, kind)| *kind) };
         let editor = matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown));
         match id {
             "quit" => return Some(Does::Close),
@@ -786,11 +800,25 @@ impl DeckhandApp {
             "stage_change" | "revert_change" if kind == Some(SurfaceKind::Diff) => {
                 let (surfaces, tab, _) = shown?;
                 let (n, does) = if id == "stage_change" { (0, Does::Diff(|d, window, cx| d.act(0, window, cx))) } else { (1, Does::Diff(|d, window, cx| d.act(1, window, cx))) };
-                return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
+                return surfaces.front_diff(tab)?.read(cx).can_act(n).then_some(does);
             }
             "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
             "search_next" => return Some(Does::Hit(1)),
             "search_prev" => return Some(Does::Hit(-1)),
+            "git_branches" | "git_sync" | "git_history" => {
+                return Some(Does::Git(match id {
+                    "git_branches" => "branches",
+                    "git_sync" => "sync",
+                    _ => "history",
+                }));
+            }
+            "file_history" => {
+                let (surfaces, tab, _) = shown?;
+                return surfaces.file_path(tab).map(|path| Does::History(path.into(), None));
+            }
+            "toggle_blame" => return Some(Does::Blame(Blames::Line)),
+            "toggle_blame_all" => return Some(Does::Blame(Blames::All)),
+            "show_commit" => return editor.then_some(Does::ShowCommit),
             "goto_symbol" => return editor.then_some(Does::Symbols),
             "go_back" | "go_forward" => return self.surfaces.as_ref()?.read(cx).can_go(id == "go_back").then(|| Does::Go(id == "go_back")),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
@@ -877,6 +905,15 @@ impl DeckhandApp {
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
             Does::Recovered => self.open_recovered(cx),
+            Does::Git(what) => self.ask_git(json!({ "what": what }), cx),
+            Does::History(path, hash) => self.show_history(path, hash, cx),
+            Does::Blame(blames) => {
+                if let Some(surfaces) = &self.surfaces {
+                    surfaces.update(cx, |s, cx| s.toggle_blame(blames, cx));
+                }
+                self.update_menus(cx);
+            }
+            Does::ShowCommit => self.in_tab(cx, |surfaces, tab, _, cx| surfaces.show_commit(tab, cx)),
             Does::Reveal(path) => {
                 if !self.machine.reveal(&path, cx) {
                     self.toast(Tone::Danger, format!("There is no {path}"), cx);
@@ -888,7 +925,7 @@ impl DeckhandApp {
                 }
             }),
             Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
-                if let Some(diff) = surfaces.diff(tab).cloned() {
+                if let Some(diff) = surfaces.front_diff(tab).cloned() {
                     diff.update(cx, |d, cx| act(d, window, cx));
                 }
             }),
@@ -962,6 +999,30 @@ impl DeckhandApp {
         }
     }
 
+    /// Has the IDE panel do it (`askedOfGit`, ide/main.js).
+    fn ask_git(&mut self, mut ask: Value, cx: &mut Context<Self>) {
+        self.git_asks += 1;
+        ask["n"] = self.git_asks.into();
+        let mut partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_git_ask".into(), ask.clone())]);
+        if ask["what"] == "history" {
+            partial.insert("ide_tab".into(), "history".into());
+        }
+        self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+    }
+
+    /// The commits of the file at `path`, and one of them.
+    fn show_history(&mut self, path: PathBuf, hash: Option<String>, cx: &mut Context<Self>) {
+        let placed = cx.background_spawn(async move { crate::git::repo::place(&path) });
+        cx.spawn(async move |this, cx| {
+            let placed = placed.await;
+            let _ = this.update(cx, |this, cx| match placed {
+                Ok((root, path)) => this.ask_git(json!({ "what": "history", "root": root, "path": path, "hash": hash }), cx),
+                Err(why) => this.toast(Tone::Info, why, cx),
+            });
+        })
+        .detach();
+    }
+
     fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
         self.in_window(cx, move |this, window, cx| {
             if let Some(surfaces) = this.surfaces.clone() {
@@ -988,6 +1049,7 @@ impl DeckhandApp {
             "dim_panes" => settings["dim_panes_off"] == false,
             "edit_ui" => self.gallery_open(cx),
             "inspect_ui" => self.inspect_open(cx),
+            "toggle_blame" | "toggle_blame_all" => self.surfaces.as_ref().is_some_and(|s| s.read(cx).blames() == if *id == "toggle_blame" { Blames::Line } else { Blames::All }),
             "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
             id if now.is_on(id) == Some(true) => true,
             id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
@@ -3401,6 +3463,11 @@ mod link_tests {
         // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
         assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
         assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
+        // git is asked by the IDE panel, each time anew; a file's commits are of its own checkout
+        for (n, (id, what)) in [("git_branches", "branches"), ("git_sync", "sync"), ("git_history", "history")].into_iter().enumerate() {
+            assert_eq!((desk.run(id), desk.ui("ide_git_ask")), (vec![], json!({"what": what, "n": n + 1})));
+        }
+        assert_eq!((desk.ui("ide_open"), desk.ui("ide_tab")), (json!(true), json!("history")));
         // the project's files take the keyboard each time, whether the drawer is open or not
         for n in 1..=2 {
             assert_eq!(desk.press("shift-cmd-e"), [] as [Value; 0]);

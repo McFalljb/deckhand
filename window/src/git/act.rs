@@ -243,7 +243,9 @@ mod tests {
             request
         };
         let dirty = [file.clone(), inner.clone(), "/elsewhere/b.rs".into()];
-        for what in [json!({"do": "switch", "branch": "other"}), json!({"do": "create", "name": "x", "from": "other"}), json!({"do": "pull"}), json!({"do": "join", "how": "rebase"}), json!({"do": "abort"})] {
+        for what in
+            [json!({"do": "switch", "branch": "other"}), json!({"do": "create", "name": "x", "from": "other"}), json!({"do": "pull"}), json!({"do": "join", "how": "rebase"}), json!({"do": "abort"})]
+        {
             let said = end(ask(&acts, asks(what.clone()), &dirty, cx)).await;
             assert_eq!((&said["kind"], &said["files"], &said["state"]["branch"]), (&json!("unsaved"), &json!(["src/a.rs"]), &json!("main")), "{what}");
         }

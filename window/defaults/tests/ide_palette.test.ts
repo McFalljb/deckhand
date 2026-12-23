@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -238,11 +238,20 @@ let stamps: (path: string) => any = () => null;
 /** What the panels looked up in the files, and what each is told: `null` is its end. */
 type Look = { request: any; stopped: boolean; say: (said: any) => void };
 let looks: Look[] = [];
-function look(request: any) {
+/** What git says of a checkout, by the kind of the question; nothing, where a test does not say. */
+let gitSays: Record<string, (request: any) => any> = {};
+/** What the user had git do, and what each is told. */
+let gits: Look[] = [];
+const ofGit = (request: any) => {
+  const said = gitSays[request.type]?.(request);
+  return { next: async () => said ?? null, stop() {} };
+};
+const look = (request: any) => (String(request.type).startsWith("git_") ? ofGit(request) : follow(looks, request));
+function follow(all: Look[], request: any) {
   const [told, heard]: [any[], ((said: any) => void)[]] = [[], []];
   const say = (said: any) => void (heard.shift() ?? ((one: any) => told.push(one)))(said);
   const own: Look = { request, stopped: false, say };
-  looks.push(own);
+  all.push(own);
   return { next: () => new Promise((done) => (own.stopped ? done(null) : told.length > 0 ? done(told.shift()) : heard.push(done))), stop: () => void ((own.stopped = true), heard.splice(0).forEach((one) => one(null))) };
 }
 mock.module("deckhand", () => ({
@@ -251,6 +260,7 @@ mock.module("deckhand", () => ({
   fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
   setUi,
   look,
+  git: (request: any) => follow(gits, request),
   pickFolder: async () => chosen,
   watch,
   run: (id: string) => void ran.push(id),
@@ -367,6 +377,8 @@ beforeEach(() => {
   stamps = () => null;
   keyboard = null;
   looks = [];
+  gits = [];
+  gitSays = {};
 });
 
 describe("the panels' files", () => {
@@ -388,7 +400,7 @@ describe("the panels' files", () => {
   test("every command they name is the core's; what the types lack, the protocol has", () => {
     const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
-    const looked = ["search", "files", "symbols"]; // `look`'s, which are no commands
+    const looked = ["search", "files", "symbols", "git_state", "git_branches", "git_name", "git_log", "git_commit"]; // `look`'s, which are no commands
     expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !looked.includes(type))).toEqual([]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
@@ -410,9 +422,9 @@ describe("the explorer", () => {
     expect(named("Text", "deckhand")).toHaveLength(1);
     expect(last(button("ide-checkout"), "label")).toBe("main");
     const tabs = () => named("Tabs", "ide-tabs")[0];
-    expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "Search"]);
-    last(tabs(), "on_select")(2, cx);
-    expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 2]);
+    expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "History", "Search"]);
+    last(tabs(), "on_select")(3, cx);
+    expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 3]);
     press("ide-close");
     expect(store.getState().ui.ide_open).toBe(false);
   });
@@ -847,6 +859,260 @@ describe("the checkouts", () => {
     expect(sent).toEqual([{ type: "list_worktrees", path: REPO }]);
     expect(ids()).toContain("switch:/work/fix");
     expect(menu().items.some((one: any) => one.id === `switch:${REPO}`)).toBe(false);
+  });
+});
+
+describe("the branch, and the other side", () => {
+  const STATE = { root: REPO, branch: "main", head: "a1b2c3d", upstream: "origin/main", ahead: 0, behind: 0, target: "origin/main", unpushed: 0, remotes: ["origin"], doing: null, conflicts: 0 };
+  const branch = (name: string, more: any = {}) => ({ name, remote: false, here: false, tree: null, upstream: null, at: 1_700_000_000, subject: "a commit", merged: false, ...more });
+  const open = async (state: any = {}, views: any = {}, ui: any = {}) => {
+    gitSays.git_state = () => ({ state: { ...STATE, ...state } });
+    start(Ide, { ide_open: true, ide_tab: "changes", ...ui }, { ...VIEWS, desk: { ...VIEWS.desk, current_session: 7 }, ...views });
+    await settle();
+  };
+  const asked = () => gits.map((one) => one.request);
+  const end = async (said: any) => (gits.at(-1)!.say({ state: STATE, ...said }), gits.at(-1)!.say(null), settle());
+  const choose = async (palette: any, id: string) => {
+    expect([palette.shown, palette.items.filter((one: any) => !one.disabled).map((one: any) => one.id)]).toEqual([true, expect.arrayContaining([id])]);
+    palette.shown = false;
+    last(named("CommandPalette", palette)[0], "on_run")(id, cx);
+    await settle();
+  };
+  const told = () => named("FormModal", view.branch.telling)[0];
+  const words = (one: Drawn) => one.calls.flatMap((call) => call.args).filter((arg) => arg?.drawn).flatMap(all).filter((drawn) => drawn.component === "Text").map((drawn) => drawn.args[0]);
+  /** An agent of the session on screen that works in this checkout. */
+  const AT_WORK = { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => (one.id === 7 ? { ...one, cwd: `${REPO}/src`, working: true } : one)) } };
+
+  test("one button does the next step, and it alone reaches the network", async () => {
+    const step = async (state: any) => {
+      await open(state);
+      for (const tick of ticks) tick();
+      await settle();
+      expect(asked()).toEqual([]); // nothing by itself
+      const next = button("git-next");
+      if (!next) return null;
+      press("git-next");
+      const [request] = asked();
+      gits = [];
+      return [next.component === "Button" ? last(next, "label") : next.args[2], request.do];
+    };
+    expect(await step({})).toEqual(["Fetch: see what is new, and change nothing here", "fetch"]);
+    expect(await step({ behind: 2 })).toEqual(["Pull 2", "pull"]);
+    expect(await step({ ahead: 3, unpushed: 3 })).toEqual(["Push 3", "push"]);
+    expect(await step({ ahead: 3, unpushed: 3, behind: 1 })).toEqual(["Pull 1", "pull"]);
+    expect(await step({ upstream: null, unpushed: null })).toEqual(["Publish", "push"]);
+    expect(await step({ branch: null, upstream: null, target: null, unpushed: null })).toEqual(["Fetch: see what is new, and change nothing here", "fetch"]);
+    expect(await step({ head: null, upstream: null, target: null, unpushed: null, remotes: [] })).toBeNull();
+    expect(await step({ doing: "rebase" })).toBeNull();
+  });
+
+  test("it says how far it is, it stops, and a second thing waits", async () => {
+    await open({ unpushed: 1, ahead: 1 });
+    press("git-next");
+    gits[0].say({ progress: { what: "Writing objects", part: 40 } });
+    await settle();
+    expect([named("Text", "Pushing 40%").length, button("git-next")]).toEqual([1, undefined]);
+    view.branch.start({ do: "fetch" });
+    press("git-stop");
+    expect(asked()).toEqual([{ do: "push", root: REPO }, { do: "stop", root: REPO }]);
+    gits[0].say({ ok: false, kind: "stopped", why: "Stopped", state: { ...STATE, unpushed: 1 } });
+    gits[0].say(null);
+    await settle();
+    expect([toasts.at(-1), last(button("git-next"), "label")]).toEqual([["Stopped", "neutral"], "Push 1"]);
+  });
+
+  test("while an agent works in this checkout, what changes its files is asked about first", async () => {
+    await open({ behind: 1 }, AT_WORK);
+    press("git-next");
+    expect([asked(), view.branch.asking.shown]).toEqual([[], true]);
+    expect(named("ConfirmModal", view.branch.asking)[0].args[2]).toContain("“Port the renderer” is working");
+    last(named("ConfirmModal", view.branch.asking)[0], "on_confirm")(cx);
+    expect(asked()).toEqual([{ do: "pull", root: REPO }]);
+    // a push changes nothing here; nor does one that works in a checkout inside this one matter
+    await open({ unpushed: 1 }, AT_WORK);
+    press("git-next");
+    expect(asked().at(-1)).toEqual({ do: "push", root: REPO });
+    await open({ behind: 1 }, { ...AT_WORK, files: { ...FILES, worktrees: [{ path: REPO, current: true }, { path: `${REPO}/src` }] } });
+    gits = [];
+    press("git-next");
+    expect(asked()).toEqual([{ do: "pull", root: REPO }]);
+  });
+
+  test("when both sides have commits, the user says how they are joined", async () => {
+    const apart = async () => {
+      await open({ behind: 2, ahead: 1 });
+      press("git-next");
+      await end({ ok: false, kind: "apart", why: "Both sides have commits of their own", state: { ...STATE, behind: 2, ahead: 1 } });
+      gits = [];
+    };
+    await apart();
+    expect(words(told()).join()).toContain("main has 1 commit of its own, and origin/main has 2");
+    last(told(), "on_submit")(cx);
+    expect(asked()).toEqual([{ do: "join", root: REPO, how: "merge" }]);
+    await apart();
+    press("git-rebase");
+    expect(asked()).toEqual([{ do: "join", root: REPO, how: "rebase" }]);
+    // one that stops is left as git does, with a way back that is asked about
+    const doing = { ...STATE, doing: "rebase", conflicts: 1 };
+    gitSays.git_state = () => ({ state: doing });
+    await end({ ok: false, kind: "conflict", why: "1 file is in conflict", state: doing });
+    expect(named("Text", "Rebase: 1 file in conflict")).toHaveLength(1);
+    press("git-abort");
+    expect(asked()).toHaveLength(1);
+    last(named("ConfirmModal", view.branch.asking)[0], "on_confirm")(cx);
+    expect(asked().at(-1)).toEqual({ do: "abort", root: REPO });
+  });
+
+  test("each refusal says what gets the user on", async () => {
+    const refused = async (said: any) => {
+      await open({ unpushed: 1, ahead: 1 });
+      sent.length = ran.length = 0;
+      press("git-next");
+      await end({ ok: false, ...said, state: { ...STATE, unpushed: 1, ahead: 1 } });
+    };
+    await refused({ kind: "pull_first", why: "" });
+    expect([toasts.at(-1), last(button("git-next"), "label")]).toEqual([["origin/main has commits that are not here. Pull first.", "warning"], "Pull"]);
+    await refused({ kind: "sign_in", why: "Git needs a password or a key", said: "fatal: could not read Username" });
+    last(told(), "on_submit")(cx);
+    expect([told().args[1], of("new_shell_tab")]).toEqual(["Git needs to sign in", [{ type: "new_shell_tab", session: 7, cwd: REPO }]]);
+    await refused({ kind: "unsaved", why: "", files: ["src/a.rs"] });
+    last(told(), "on_submit")(cx);
+    expect([words(told()).includes("src/a.rs"), ran]).toEqual([true, ["save_all"]]);
+    await refused({ kind: "in_the_way", why: "", files: ["src/a.rs", "b.md"] });
+    expect(words(told())).toEqual(expect.arrayContaining(["src/a.rs", "b.md"]));
+    await refused({ kind: "failed", why: "no such thing", said: "fatal: no such thing\nmore" });
+    expect(words(told())).toEqual(["no such thing", "fatal: no such thing", "more"]);
+  });
+
+  test("the branches are in the menu of the one it is on", async () => {
+    const BRANCHES = [
+      branch("main", { here: true, upstream: "origin/main" }),
+      branch("fix/parser", { tree: "/work/fix" }),
+      branch("--odd", { merged: true }),
+      branch("wip"),
+      branch("origin/main", { remote: true }),
+      branch("origin/feat/new", { remote: true }),
+      ...Array.from({ length: 300 }, (_, i) => branch(`old/${i}`)),
+    ];
+    gitSays.git_branches = () => ({ branches: BRANCHES });
+    const ask = async () => {
+      await open({}, { files: { ...FILES, worktrees: [{ path: REPO, branch: "main", current: true }, { path: "/work/fix", branch: "fix/parser" }] } });
+      gits = [];
+      sent.length = 0;
+      press("ide-checkout");
+      await settle();
+    };
+    const { menu } = (await ask(), view.checkouts);
+    const ids = menu.items.map((one: any) => one.id);
+    // one that is checked out elsewhere is gone to there, and one of the other side's that is here already is not offered again
+    expect(ids.filter((id: string) => /^(switch|branch|remote):(?!old)/.test(id))).toEqual(["switch:/work/fix", "branch:--odd", "branch:wip", "remote:origin/feat/new"]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain("branch:old/299");
+    await choose(menu, "branch:wip");
+    expect(asked()).toEqual([{ do: "switch", root: REPO, branch: "wip" }]);
+    await ask();
+    await choose(view.checkouts.menu, "remote:origin/feat/new");
+    expect(asked()).toEqual([{ do: "create", root: REPO, name: "feat/new", from: "origin/feat/new", follows: true }]);
+    await ask();
+    await choose(view.checkouts.menu, "branch-delete");
+    expect(view.branch.goners.items.map((one: any) => one.id)).toEqual(["--odd"]);
+    await choose(view.branch.goners, "--odd");
+    expect([asked(), sent]).toEqual([[{ do: "delete", root: REPO, branch: "--odd" }], []]);
+  });
+
+  test("git says of a new branch's name whether it takes it, and a late word is not of another name", async () => {
+    await open();
+    view.branch.startNew([branch("wip")]);
+    const { naming, name, from } = view.branch;
+    const form = () => named("FormModal", naming)[0];
+    gitSays.git_name = (request: any) => ({ problem: request.name.includes("..") ? "Git takes no branch of this name" : null });
+    name.set_value("a..b");
+    await settle();
+    last(form(), "on_submit")(cx);
+    expect([words(form()), last(form(), "submit_disabled"), asked()]).toEqual([["Git takes no branch of this name"], true, []]);
+    name.set_value("a..");
+    name.set_value("good"); // before the word on the other came
+    expect(last(form(), "submit_disabled")).toBe(true);
+    await settle();
+    expect(last(form(), "submit_disabled")).toBe(false);
+    from.set_value("from:wip");
+    last(form(), "on_submit")(cx);
+    expect(asked()).toEqual([{ do: "create", root: REPO, name: "good", from: "wip" }]);
+  });
+});
+
+describe("the history", () => {
+  const commit = (n: number) => ({ hash: `hash-${n}`, short: `h${n}`, author: "Ada", at: 1_700_000_000, subject: `step ${n}`, refs: [] });
+  const WHOLE = { hash: "hash-1", short: "h1", author: "Ada", email: "", at: 1, message: "step 1\n\nwhy", merge: false, count: 2, files: [{ path: "src/new.rs", from: "src/old.rs", status: "R", added: 1, removed: 0 }, { path: "b.md", status: "A", added: null, removed: null }] };
+  let log: any[] = [];
+  const open = async (ui: any = {}) => {
+    log = [];
+    gitSays.git_state = () => ({ state: { root: REPO, branch: "main", head: "a", upstream: null, ahead: 0, behind: 0, target: null, unpushed: null, remotes: [], doing: null, conflicts: 0 } });
+    gitSays.git_log = (request) => (log.push(request), { commits: request.text === "none" ? [] : [commit(request.skip + 1), commit(request.skip + 2)], more: request.skip === 0 });
+    gitSays.git_commit = ({ hash }) => (hash === "gone" ? { error: "This repository does not have this commit" } : { commit: { ...WHOLE, hash } });
+    start(Ide, { ide_open: true, ide_tab: "history", ...ui }, VIEWS);
+    await settle();
+  };
+  const rows = () => view.commits.list.rows.map((one: any) => one.id);
+  const choose = async (list: any, id: string) => (last(named("RowList", list)[0], "on_open")(id, false, cx), settle());
+  const shown = () => (store.getState() as any).ui.ide_commit;
+  const escape = async () => {
+    const box = named("div").find((one) => last(one, "on_key_down") && all({ drawn: one } as any).some((inner) => inner.component === "RowList"))!;
+    last(box, "on_key_down")({ keystroke: "escape" }, cx);
+    await settle();
+  };
+
+  test("it comes a page at a time, and is searched when the typing stops", async () => {
+    await open();
+    expect([log.length, log[0], rows()]).toEqual([1, expect.objectContaining({ type: "git_log", root: REPO, text: "", skip: 0 }), ["hash-1", "hash-2", "/more"]]);
+    await choose(view.commits.list, "/more");
+    expect([log[1].skip, rows()]).toEqual([2, ["hash-1", "hash-2", "hash-3", "hash-4"]]);
+    view.commits.words.set_value("no");
+    view.commits.words.set_value("none");
+    expect(log).toHaveLength(2);
+    await typed();
+    expect([log.length, log[2].text, titles()]).toEqual([3, "none", ["No matches"]]);
+  });
+
+  test("a commit shows its message and its files, and a file its diff until the user goes to a tab", async () => {
+    await open();
+    await choose(view.commits.list, "hash-2");
+    expect([named("Text", "step 1").length, named("Text", "why").length, view.commits.files.rows.map((one: any) => one.id)]).toEqual([1, 1, ["src/new.rs", "b.md"]]);
+    await choose(view.commits.files, "src/new.rs");
+    expect(shown()).toEqual({ root: REPO, hash: "hash-2", short: "h1", subject: "step 1", path: "src/new.rs", from: "src/old.rs" });
+    press("history-copy");
+    expect(copied).toBe("hash-2");
+    // Escape goes back a step at a time
+    await escape();
+    expect([shown(), view.commits.commit?.hash]).toEqual([undefined, "hash-2"]);
+    await escape();
+    expect(view.commits.commit).toBeNull();
+    for (const leave of [() => setUi({ ide_tab: "changes" }), () => setUi({ ide_open: false }), () => show({ desk: { ...VIEWS.desk, active_tab: 99 } })]) {
+      await open();
+      await choose(view.commits.list, "hash-1");
+      await choose(view.commits.files, "b.md");
+      expect(shown()?.path).toBe("b.md");
+      leave();
+      await settle();
+      expect(shown()).toBeUndefined();
+    }
+  });
+
+  test("the editor asks for a file's commits and for one of them, in the checkout the file is of", async () => {
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    await open({ ide_tab: "tree" });
+    setUi({ ide_tab: "history", ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 1 } });
+    await settle();
+    expect([log.at(-1).path, shown()?.path, store.getState().ui.ide_git_ask, store.getState().ui.ide_root]).toEqual(["src/new.rs", "src/new.rs", undefined, undefined]);
+    press("history-all");
+    await settle();
+    expect(log.at(-1).path).toBeUndefined();
+    setUi({ ide_git_ask: { what: "history", root: "/work/other", path: "x.rs", hash: null, n: 2 } });
+    await settle();
+    expect([store.getState().ui.ide_root, log.at(-1)]).toEqual(["/work/other", expect.objectContaining({ root: "/work/other", path: "x.rs" })]);
+    // a commit that is not there leaves what is shown
+    await view.commits.show("gone");
+    expect(toasts.at(-1)).toEqual(["This repository does not have this commit", "danger"]);
   });
 });
 
@@ -1994,7 +2260,7 @@ describe("the search", () => {
     setUi({ ide_root: "/work/other" });
     await settle();
     expect(looks.at(-1)!.request).toMatchObject({ root: "/work/other", text: "needle" });
-    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "Search"]);
+    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "History", "Search"]);
     await find("other");
     expect(of("changes_list")).toEqual([{ type: "changes_list", path: "/work/other" }]);
   });

@@ -22,7 +22,7 @@ use crate::{
     components, inspect,
     shell::Shell,
     stamps,
-    surface::{HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
+    surface::{Finds, HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
     telemetry::{Telemetry, Timing},
     trust::{self, Call, Origin, Trust},
 };
@@ -173,15 +173,16 @@ impl Link {
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
     }
 
-    /// Starts to look something up once the script is done: its number, for [`Self::look_next`].
-    fn look(self: &Rc<Self>, request: Value) -> Result<u64, HostError> {
+    /// Starts to look something up once the script is done, or has git do something: its number, for
+    /// [`Self::look_next`].
+    fn look(self: &Rc<Self>, request: Value, start: fn(&dyn HostApi, Value, Finds, &mut App)) -> Result<u64, HostError> {
         let id = self.next.replace(self.next.get() + 1);
         let (found, finds) = async_channel::unbounded();
         let api = self.api.clone();
         later(move |cx| {
             // (it may have been stopped meanwhile)
             if !found.is_closed() {
-                api.look(request, found, cx);
+                start(&*api, request, found, cx);
             }
         })?;
         let mut looking = self.looking.borrow_mut();
@@ -359,14 +360,25 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         Ok(HostValue::Null)
     });
     let own_panels = matches!(trust, Trust::Bundled);
-    let (to, next, stop) = (link.clone(), link.clone(), link.clone());
+    let (to, does, next, stop) = (link.clone(), link.clone(), link.clone(), link.clone());
     let module = module
         .function("look", move |args| {
             if !own_panels {
                 return Err(HostError::new("only Deckhand's own panels look into files"));
             }
             let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
-            Ok(HostValue::Number(to.look(request)? as f64))
+            Ok(HostValue::Number(to.look(request, |api, request, found, cx| api.look(request, found, cx))? as f64))
+        })
+        .function("git", move |args| {
+            if !own_panels {
+                return Err(HostError::new("only Deckhand's own panels have git do something"));
+            }
+            // it changes files, and reaches the network
+            if !gpui_shell::in_user_gesture() {
+                return Err(HostError::new("git() is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
+            }
+            let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
+            Ok(HostValue::Number(does.look(request, |api, request, found, cx| api.git(request, found, cx))? as f64))
         })
         .async_function("look_next", move |args| {
             let id = args.number(0)?;

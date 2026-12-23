@@ -10,9 +10,9 @@ struct Two {
     hub: tempfile::TempDir,
     mine: Repo,
     theirs: Repo,
+    /// The commit that `refs/stash` is at: what the user put away.
+    kept: String,
 }
-
-const STASHED: &str = "what was stashed\n";
 
 impl Two {
     fn new() -> Self {
@@ -22,15 +22,15 @@ impl Two {
         mine.write("a.txt", "one\n");
         mine.commit();
         // (whatever is done after this, it is still there, and alone)
-        mine.write("a.txt", STASHED);
-        mine.git(&["stash", "-q"]);
+        let kept = mine.git(&["commit-tree", "-m", "put away", "HEAD^{tree}"]);
+        mine.git(&["update-ref", "--create-reflog", "refs/stash", kept.trim()]);
         mine.git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
         mine.git(&["push", "-q", "-u", "origin", "main"]);
         let theirs = Repo::new();
         theirs.git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
         theirs.git(&["pull", "-q", "origin", "main"]);
         theirs.git(&["branch", "-q", "--set-upstream-to=origin/main"]);
-        Self { hub, mine, theirs }
+        Self { hub, mine, theirs, kept }
     }
 
     fn root(&self) -> PathBuf {
@@ -61,8 +61,7 @@ impl Two {
 impl Drop for Two {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            assert_eq!(self.mine.git(&["stash", "list", "--format=%gd"]), "stash@{0}\n");
-            assert_eq!(self.mine.git(&["show", "stash@{0}:a.txt"]), STASHED);
+            assert_eq!(self.mine.git(&["log", "-g", "--format=%H", "refs/stash"]), self.kept);
         }
     }
 }
@@ -210,7 +209,11 @@ fn what_is_not_committed_is_never_written_over() {
         assert_eq!((refused.kind, &refused.files), ("in_the_way", &vec![file.to_owned()]), "{refused:?}");
         assert_eq!((std::fs::read_to_string(two.mine.path(file)).unwrap(), two.state()), (text.to_owned(), State { root: root.clone(), ..two.state() }));
         assert_eq!(two.state().branch, main.branch);
-        if file == "a.txt" { two.mine.git(&["checkout", "-q", "a.txt"]) } else { std::fs::remove_file(two.mine.path(file)).map(|()| String::new()).unwrap() };
+        if file == "a.txt" {
+            two.mine.git(&["checkout", "-q", "a.txt"])
+        } else {
+            std::fs::remove_file(two.mine.path(file)).map(|()| String::new()).unwrap()
+        };
     }
     switch(&root, "other").unwrap();
     assert_eq!(two.state().branch.as_deref(), Some("other"));

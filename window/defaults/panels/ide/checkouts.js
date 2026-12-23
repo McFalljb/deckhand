@@ -1,18 +1,24 @@
-// The menu of the drawer's branch: the other checkouts of the repository, and what is done in one.
+// The menu of the drawer's branch: the branches and the other checkouts of the repository, and what is done in one.
 
 import { CommandPalette, PaletteState } from "deckhand-ui";
 import { command, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
+import { age, branchesOf } from "./git_model.js";
 import { baseName, branchOf, checkoutState } from "./model.js";
 
+/** gpui-shell takes 1024 keys of objects in one call; an item has up to six. */
+const AT_ONCE = 150;
+/** So many branches are listed, the newest first. */
+const BRANCHES_MAX = 2000;
 const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
 
 /** @typedef {{ id: string, label: string, section: string, detail?: string, disabled?: boolean, on: (cx: any) => void }} Item */
 
 export class Checkouts {
-  /** In the view's `init`. @param {(request: any) => Promise<any>} send */
-  constructor(send) {
+  /** In the view's `init`. @param {(request: any) => Promise<any>} send @param {import("./git.js").Git} git */
+  constructor(send, git) {
     this.send = send;
+    this.git = git;
     this.menu = PaletteState.new();
     /** What is done in a checkout that is not the one shown: a menu of its own, as the first closes. */
     this.more = PaletteState.new();
@@ -56,7 +62,7 @@ export class Checkouts {
       ...others.map((tree) => ({
         id: `switch:${tree.path}`,
         label: branchOf(tree),
-        section: switchable ? "Switch to" : "Switch to (only a project at its repository's top folder can)",
+        section: switchable ? "Other checkouts" : "Other checkouts (only a project at its repository's top folder goes to one)",
         detail: checkoutState(tree) || baseName(tree.path),
         disabled: !switchable || tree.missing === true,
         on: () => void this.switchTo(tree.path),
@@ -65,6 +71,27 @@ export class Checkouts {
       ...others.filter((tree) => !tree.missing).map((tree) => ({ id: `more:${tree.path}`, label: `${branchOf(tree)}…`, section: "In another checkout", detail: tree.path, on: () => this.ask(tree) })),
     ];
     offer(this.menu, this.items);
+    const branches = await this.git.branches(root);
+    if (gen !== this.gen) return;
+    const more = this.branchItems(branches, `In ${here.branch || name}`);
+    this.items.push(...more);
+    add(this.menu, more);
+  }
+
+  /** @param {import("./git_model.js").Branch[]} branches @returns {Item[]} */
+  branchItems(branches, section) {
+    if (branches.length === 0 && !this.git.state) return [];
+    const { here, there, merged } = branchesOf(branches);
+    const of = (id, title, list, on) => [
+      ...list.slice(0, BRANCHES_MAX).map((one) => ({ id: `${id}:${one.name}`, label: one.name, section: title, detail: `${age(one.at)} · ${one.subject}`, on: () => on(one) })),
+      ...(list.length > BRANCHES_MAX ? [{ id: `${id}/more`, label: `${list.length - BRANCHES_MAX} older ones are not listed`, section: title, disabled: true, on() {} }] : []),
+    ];
+    return [
+      { id: "branch-new", label: "New branch…", section, on: () => this.git.startNew(branches) },
+      ...(merged.length > 0 ? [{ id: "branch-delete", label: "Delete a merged branch…", section, on: () => this.git.offerMerged(merged) }] : []),
+      ...of("branch", "Switch to a branch", here, (one) => this.git.switchTo(one)),
+      ...of("remote", "Switch to a branch of a remote", there, (one) => this.git.switchToRemote(one)),
+    ];
   }
 
   ask(tree) {
@@ -102,7 +129,15 @@ export class Checkouts {
   }
 }
 
-function offer(palette, items) {
-  palette.set_items(items.map(({ on, detail, disabled, ...item }) => ({ ...item, ...(detail && { detail }), ...(disabled && { disabled }) })));
+/** Offers items in a palette, after those there are. @param {Item[]} items */
+function add(palette, items) {
+  const plain = items.map(({ on, detail, disabled, ...item }) => ({ ...item, ...(detail && { detail }), ...(disabled && { disabled }) }));
+  for (let i = 0; i < plain.length; i += AT_ONCE) palette.append(plain.slice(i, i + AT_ONCE));
+}
+
+/** Opens a palette with these. @param {Item[]} items */
+export function offer(palette, items) {
+  palette.set_items([]);
+  add(palette, items);
   palette.open();
 }

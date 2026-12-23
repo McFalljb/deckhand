@@ -28,6 +28,15 @@ pub fn top(folder: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// The checkout the file at `path` is in, and the file's path from the top of it.
+pub fn place(path: &Path) -> Result<(PathBuf, String), String> {
+    let folder = path.parent().and_then(|folder| folder.canonicalize().ok()).ok_or("Its folder is gone")?;
+    let root = top(&folder)?;
+    let file = folder.join(path.file_name().unwrap_or_default());
+    let inside = file.strip_prefix(&root).map_err(|_| "This file is not in the checkout")?.to_string_lossy().into_owned();
+    Ok((root, inside))
+}
+
 /// How a checkout stands.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct State {
@@ -250,7 +259,9 @@ impl From<Failed> for Trouble {
             ("failed", "Not all of its commits are merged: it stays".to_owned())
         } else {
             // what a server says is worth more than that git failed for it, but not how far it is
-            let of = |word: &'static str| said.lines().filter(|line| !line.contains("% (") && !line.trim_end().ends_with("done.")).filter_map(move |line| Some(line.strip_prefix(word)?.trim())).find(|line| !line.is_empty());
+            let of = |word: &'static str| {
+                said.lines().filter(|line| !line.contains("% (") && !line.trim_end().ends_with("done.")).filter_map(move |line| Some(line.strip_prefix(word)?.trim())).find(|line| !line.is_empty())
+            };
             let why = of("remote: ").or_else(|| of("fatal: ")).or_else(|| of("error: ")).or(said.lines().last()).unwrap_or("Git did not say why");
             ("failed", why.trim().to_owned())
         };

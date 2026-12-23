@@ -12,5 +12,8 @@
   "devDependencies": {
     "@informalsystems/quint": "0.35.0",
     "z3-solver": "5.5.0"
+  },
+  "overrides": {
+    "tar": "^8.0.2"
   }
 }

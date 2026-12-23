@@ -56,8 +56,8 @@ pub fn listen_again(listener: impl AsFd) -> io::Result<()> {
     Ok(rustix::net::listen(listener, 16)?)
 }
 
-/// `ConnectionRefused`: nobody listens there any more. `NotFound`: there is no such socket. `WouldBlock`: too many wait
-/// to be let in.
+/// `NotFound`: there is no such socket. `WouldBlock`: too many wait to be let in. `ConnectionRefused`: nobody listens
+/// there any more, or, on macOS, too many wait: it is asked again a few times before it is taken for a dead one's.
 pub fn connect(path: &Path) -> io::Result<OwnedFd> {
     let socket = new()?;
     rustix::net::connect(&socket, &SocketAddrUnix::new(path)?)?;

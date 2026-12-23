@@ -168,8 +168,8 @@ pub enum HolderStart {
     Away,
 }
 
-/// `answered`: some holder's socket took the connection, whatever came after. A socket nobody listens on is a dead
-/// holder's.
+/// `answered`: some holder's socket took the connection, whatever came after. A socket that refused every one
+/// of several tries is a dead holder's.
 pub fn holder_start(answered: bool, keep_sessions: bool) -> HolderStart {
     match (answered, keep_sessions) {
         (true, _) => HolderStart::Away,

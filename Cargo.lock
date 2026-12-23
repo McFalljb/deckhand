@@ -680,6 +680,7 @@ dependencies = [
 name = "deckhand-trust"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "libc",
  "rustix",
  "sha1_smol",

@@ -177,6 +177,11 @@ impl FindBar {
         cx.notify();
     }
 
+    /// Whether the keyboard writes in one of its fields.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        [&self.field, &self.with].iter().any(|field| field.focus_handle(cx).is_focused(window))
+    }
+
     pub fn query(&self, cx: &App) -> Query {
         Query { text: self.field.read(cx).value().to_string(), case: self.case, word: self.word, regex: self.regex }
     }

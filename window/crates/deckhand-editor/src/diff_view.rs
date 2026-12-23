@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffMode, DiffParseOptions, DiffSide, DiffSpanHighlight, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Window, actions, div};
+use gpui_kit::{App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyContext, SharedString, Subscription, Window, actions, div};
 
 use crate::find::{FindBar, FindEvent};
 use crate::languages::language_of;
@@ -27,7 +27,7 @@ pub(crate) fn init(cx: &mut App) {
     let on = Some(CONTEXT);
     cx.bind_keys(["f7", "alt-f5"].map(|keys| KeyBinding::new(keys, NextHunk, on)));
     cx.bind_keys(["shift-f7", "alt-shift-f5"].map(|keys| KeyBinding::new(keys, PreviousHunk, on)));
-    cx.bind_keys([KeyBinding::new("escape", KeepHunk, Some("DeckhandDiffAsks")), KeyBinding::new("o", OpenHere, on)]);
+    cx.bind_keys([KeyBinding::new("escape", KeepHunk, Some("DeckhandDiffAsks")), KeyBinding::new("o", OpenHere, Some("DeckhandDiffReads"))]);
 }
 
 /// One hunk of the patch.
@@ -581,11 +581,20 @@ impl Focusable for DiffView {
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut keys = KeyContext::default();
+        keys.add(CONTEXT);
+        if self.asked.is_some() {
+            keys.add("DeckhandDiffAsks");
+        }
+        // (a letter is no key while the find field has the keyboard)
+        if !self.finding().is_some_and(|bar| bar.read(cx).is_typing(window, cx)) {
+            keys.add("DeckhandDiffReads");
+        }
         let root = v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .key_context(if self.asked.is_some() { "DeckhandDiff DeckhandDiffAsks" } else { CONTEXT })
+            .key_context(keys)
             .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
             .on_action(cx.listener(|this, _: &KeepHunk, _, cx| this.keep(cx)))
             .track_focus(&self.focus)

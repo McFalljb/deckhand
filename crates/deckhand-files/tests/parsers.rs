@@ -1,0 +1,319 @@
+//! The small languages: what is read, what is refused, and that writing and reading give the same.
+
+use deckhand_files::parsers::frontmatter::{self as front, BlankFirst, Split, Value};
+use deckhand_files::parsers::shell::{self, Mode, Unfinished};
+use deckhand_files::parsers::toml;
+use proptest::prelude::*;
+
+fn closed(header: &'static str, inner: &'static str, body: &'static str) -> Split<'static> {
+    Split::Closed { header, front: inner, body }
+}
+
+#[test]
+fn a_block_is_found_byte_for_byte() {
+    use BlankFirst::{Block, Rule};
+    let cases = [
+        ("---\nid: a1\nenabled: true\n---\n# Body\n", Block, closed("---\nid: a1\nenabled: true\n---\n", "id: a1\nenabled: true\n", "# Body\n")),
+        ("\u{feff}---\r\nid: a1\r\n---\r\nBody\r\n", Block, closed("\u{feff}---\r\nid: a1\r\n---\r\n", "id: a1\r\n", "Body\r\n")),
+        ("\u{feff}---\r\n---", Rule, closed("\u{feff}---\r\n---", "", "")),
+        ("--- \t\r\nname: w\r\n---\t\r\nPrompt", Rule, closed("--- \t\r\nname: w\r\n---\t\r\n", "name: w\r\n", "Prompt")),
+        ("---x\nname: s\n---\nBody", Block, Split::None),
+        ("no block", Block, Split::None),
+        ("---", Block, Split::None),
+        // a line across the page, or a block that starts with an empty line
+        ("---\n\n# Heading\n\n---\nAfter", Rule, Split::None),
+        ("---\n  \t \nname: a\n---\nBody", Rule, Split::None),
+        ("---\n\nid: a1\n---\nBody", Block, closed("---\n\nid: a1\n---\n", "\nid: a1\n", "Body")),
+        // dashes within a value don't end it
+        ("---\nd: |-2\n  a\n  ---\n  b\n---\nBody", Block, closed("---\nd: |-2\n  a\n  ---\n  b\n---\n", "d: |-2\n  a\n  ---\n  b\n", "Body")),
+        ("\u{feff}--- \nname: broken\nlocked: true\n", Block, Split::Unclosed { front: "name: broken\nlocked: true\n" }),
+        // only one mark is a mark
+        ("\u{feff}\u{feff}---\nname: a\n---\nBody", Block, Split::None),
+    ];
+    for (raw, blank, wanted) in cases {
+        assert_eq!(front::split(raw, blank), wanted, "{raw:?}");
+    }
+    assert!(front::has_key("id : a\n") && front::has_key("\n_x: 1") && !front::has_key("just plain prose\n") && !front::has_key("  id: a\n"));
+}
+
+#[test]
+fn a_flat_block_is_read_or_refused_by_line_and_key() {
+    let only = "only plain values, quoted strings and [a, b] lists are supported";
+    let refused = [
+        ("  indented: 1\n", "line 1: indented lines are not supported (flat key: value only)"),
+        ("no colon line\n", "line 1: expected key: value"),
+        (": 1\n", "line 1: expected key: value"),
+        ("bad key: 1\n", "line 1: bad key \"bad key\""),
+        ("key:nospace\n", "line 1: expected a space after key:"),
+        ("id: a\n\n# c\nid: b\n", "line 4: id is set twice"),
+        ("x: \"bad\\x\"\n", "line 1 (x): unsupported escape in a quoted string"),
+        ("x: \"unclosed\n", "line 1 (x): a quoted string that never ends"),
+        ("x: \"ok\" trailing\n", "line 1 (x): text after a quoted string"),
+        ("x: \"ok\"#nospace\n", "line 1 (x): text after a quoted string"),
+        ("x: [a, b\n", "line 1 (x): a list that never ends (lists stay on one line)"),
+        ("x: [\"a\"\n", "line 1 (x): a list that never ends (lists stay on one line)"),
+        ("x: [a] extra\n", "line 1 (x): text after a list"),
+        ("x: [\"a\"] extra\n", "line 1 (x): text after a list"),
+        ("x: [a, ]\n", "line 1 (x): an empty list item"),
+        ("x: [,]\n", "line 1 (x): an empty list item"),
+        ("x: [\"a\" extra]\n", "line 1 (x): text after a quoted list item"),
+        ("x: [a:b]\n", "line 1 (x): nested values are not supported"),
+        ("x: |\n", &format!("line 1 (x): {only}")),
+        ("x: {a: 1}\n", &format!("line 1 (x): {only}")),
+        ("x: - a\n", "line 1 (x): block lists are not supported (use [a, b])"),
+    ];
+    for (text, wanted) in refused {
+        assert_eq!(front::parse_flat(text).unwrap_err().to_string(), format!("frontmatter {wanted}"), "{text:?}");
+    }
+
+    let text = "Id: a1 # comment\r\nsummary: \"line1\\r\\n\\t\\\"q\\\"\\\\\" # c\nsingle: 'it''s ok'\nitems: [\"src/a,b\", 'c''d', plain] # list\nnone: []\nempty:\n";
+    let list = |items: &[&str]| Value::List(items.iter().map(|item| (*item).to_owned()).collect());
+    let wanted = [
+        ("Id", Value::Text("a1".into())),
+        ("summary", Value::Text("line1\r\n\t\"q\"\\".into())),
+        ("single", Value::Text("it's ok".into())),
+        ("items", list(&["src/a,b", "c'd", "plain"])),
+        ("none", list(&[])),
+        ("empty", Value::Text(String::new())),
+    ];
+    assert_eq!(front::parse_flat(text).unwrap(), wanted.map(|(key, value)| (key.to_owned(), value)));
+}
+
+#[test]
+fn a_loose_value_loses_its_quotes_and_its_comment() {
+    let cases = [
+        ("fix issue #42", "fix issue"),
+        ("\"fix issue #42\"", "fix issue #42"),
+        ("\"quoted\" # tail", "quoted"),
+        ("'it''s' # tail", "it's"),
+        ("bar#keep", "bar#keep"),
+        ("\"abc\" trailing", "\"abc\" trailing"),
+        ("\"a\\qb\"", "aqb"),
+        ("# all of it", ""),
+    ];
+    for (value, wanted) in cases {
+        assert_eq!(front::unquote(value), wanted, "{value:?}");
+    }
+    assert_eq!((front::parse_bool("Yes"), front::parse_bool("\"false\" # c"), front::parse_bool("on")), (Some(true), Some(false), None));
+    let written = ["plain-1", "a #b", "a: b", "a:", "- a", "Yes", "", " a", "a,b", "#a"].map(front::scalar);
+    assert_eq!(written, ["plain-1", "\"a #b\"", "\"a: b\"", "\"a:\"", "\"- a\"", "\"Yes\"", "\"\"", "\" a\"", "\"a,b\"", "\"#a\""]);
+    assert_eq!(front::list("[a, \"b, c\", 'd', ] # e"), ["a", "b, c", "d"]);
+    assert_eq!(front::list("a, 'b' ,, c"), ["a", "b", "c"]);
+    assert_eq!(front::list("[]"), Vec::<String>::new());
+}
+
+#[test]
+fn values_of_several_lines_keep_their_place() {
+    let read = |text: &str| {
+        let lines = front::lines(text);
+        let (_, value) = lines[0].split_once(':').unwrap();
+        front::block_text(value.trim(), &lines, 1).map(|(text, next)| (text, lines.get(next).map(|line| (*line).to_owned())))
+    };
+    let next = Some("k: v".to_owned());
+    assert_eq!(read("d: |\n  a\n    b\n\n  c\n\nk: v\n"), Some(("a\n  b\n\nc".into(), next.clone())));
+    assert_eq!(read("d: >-\n  a\n  b\n\n  c\nk: v\n"), Some(("a b\nc".into(), next.clone())));
+    assert_eq!(read("d: |2- # why\n    a\nk: v\n"), Some(("  a".into(), next.clone())));
+    assert_eq!(read("d: |\n"), Some((String::new(), None)));
+    assert_eq!(read("d: | a\n  b\n"), None);
+    assert_eq!(read("d: a\n  b\n"), None);
+
+    let lines = front::lines("tools:\n- a\n\n  - 'b' # c\n# d\n-\nk: v\n");
+    assert_eq!(front::block_list(&lines, 1), (vec!["a".into(), "b".into()], 6));
+    // what follows a key that nobody knows is kept with it
+    assert_eq!(front::after_entry(&lines, 0, ""), 4);
+    assert_eq!(front::after_entry(&front::lines("x: 1\n  y\n\nk: v"), 0, "1"), 2);
+}
+
+#[test]
+fn a_toml_text_with_a_nul_is_refused_wherever_it_is() {
+    assert!(toml::parse("a = \"b\"\n[c]\nd = ['e', { f = 1 }]\n").is_ok());
+    for text in ["a = \"\\u0000\"", "a = [\"\\U00000000\"]", "a = { b = \"\\u0000\" }", "[a]\nb = \"\\u0000\"", "[[a]]\nb = \"\\u0000\"", "\"\\u0000\" = 1"] {
+        assert!(toml::parse(text).is_err(), "{text}");
+    }
+    assert!(toml::parse("a = \"\\q\"").is_err());
+}
+
+#[test]
+fn a_table_is_named_without_its_values() {
+    let text = r##"
+model = "o"
+[mcp_servers.one] # [mcp_servers.comment]
+env = { TOKEN = "[mcp_servers.secret]" }
+[mcp_servers.one.env]
+[ mcp_servers . "two.x # y" ]
+note = """
+[mcp_servers.in_text]
+\""" [mcp_servers.still]
+"""
+args = [
+  "[mcp_servers.in_list]", # ]
+  "]",
+]
+[mcp_servers.'three']
+this line is no TOML at all
+[[mcp_servers.list]]
+[mcp_servers]
+[mcp_servers.]
+[other.four]
+[mcp_servers.last]"##;
+    assert_eq!(toml::table_names(text, "mcp_servers"), ["one", "two.x # y", "three", "last"]);
+}
+
+#[test]
+fn a_digest_follows_the_user_and_not_the_program() {
+    let is_own = |table: &[String], key: &str| (table == ["notice"]) || (matches!(table, [first, _] if first == "projects") && key == "trust_level");
+    let digest = |text: &str| toml::digest(text, is_own);
+    let base = digest("model = \"a\"\n[mcp_servers.x]\nargs = [\n  1,\n]\n");
+    let same =
+        ["# hi\nmodel = \"a\"\n\n[mcp_servers.x]\nargs = [\n  1,\n]", "model = \"a\"\n[notice]\nseen = true\n[projects.\"/w\"]\ntrust_level = \"trusted\"\n[mcp_servers.x]\nargs = [\n  1,\n]\n"];
+    for text in same {
+        assert_eq!(digest(text), base, "{text}");
+    }
+    let other = [
+        "model = \"b\"\n[mcp_servers.x]\nargs = [\n  1,\n]\n",
+        "model = \"a\"\n[mcp_servers.y]\nargs = [\n  1,\n]\n",
+        "model = \"a\"\n[mcp_servers.x]\nargs = [\n  2,\n]\n",
+        "model = \"a\"\n[projects.\"/w\"]\nother = 1\n[mcp_servers.x]\nargs = [\n  1,\n]\n",
+        "model = \"a\"\n[mcp_servers.x]\n",
+        "",
+    ];
+    for text in other {
+        assert_ne!(digest(text), base, "{text}");
+    }
+    assert_ne!(digest("a = 1\n2"), digest("a = 12"));
+}
+
+#[test]
+fn a_loosely_read_file_gives_its_first_keys() {
+    let read = |text: &str| toml::root_values(text).map(|values| values.into_iter().map(|(key, value)| (key, value.to_string().trim().to_owned())).collect::<Vec<_>>());
+    let wanted = |pairs: &[(&str, &str)]| Some(pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect::<Vec<_>>());
+    assert_eq!(read("name = \"a\"\r\nmodel = gpt-5 # c\nlist = [\n 'b',\n]\n[x]\nafter ="), wanted(&[("name", "\"a\""), ("model", "\"gpt-5\""), ("list", "[\n 'b',\n]")]));
+    assert_eq!(read("tools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n"), None);
+    assert_eq!(read("a = \"\\q\""), None);
+}
+
+fn meaning(line: &str) -> Vec<String> {
+    shell::commands(line, Mode::Meaning)
+}
+
+fn secrets(line: &str) -> Vec<String> {
+    shell::commands(line, Mode::Secrets)
+}
+
+fn texts(command: &str, mode: Mode) -> Vec<String> {
+    shell::words(command, mode).into_iter().map(|word| word.text).collect()
+}
+
+#[test]
+fn looking_for_secrets_sees_what_looking_for_the_meaning_leaves_out() {
+    let line = "# leading comment\necho \"$(cat .env)\" `printenv` '$(literal)'";
+    assert_eq!(secrets(line), ["# leading comment", "cat .env", "printenv", "echo \"$(cat .env)\" `printenv` '$(literal)'"]);
+    assert_eq!(meaning(line), ["echo \"$(cat .env)\" `printenv` '$(literal)'"]);
+    assert_eq!(secrets("echo hi # ; cat .env").len(), 2);
+    assert_eq!(meaning("echo hi # ; cat .env"), ["echo hi"]);
+    assert_eq!(meaning("cat `echo a; echo b` /R/slug/SKILL.md").len(), 1);
+
+    let words = "FOO=$(git rev-parse HEAD) bar#keep # ~/.ssh/id_rsa";
+    assert_eq!(texts(words, Mode::Meaning), ["FOO=$(git rev-parse HEAD)", "bar#keep"]);
+    assert_eq!(texts(words, Mode::Secrets), ["FOO=$(git", "rev-parse", "HEAD)", "bar#keep", "#", "~/.ssh/id_rsa"]);
+
+    let documents = "cat <<'EOF'\nrm -rf / # inside\nEOF\ncat <<-END\n\t\tinner line\n\tEND\ngrep foo <<< \"bar\"\n";
+    assert_eq!(meaning(documents), ["cat <<'EOF'", "cat <<-END", "grep foo <<< \"bar\""]);
+    assert!(secrets(documents).iter().any(|command| command == "rm -rf / # inside"));
+
+    let nested = secrets("a $(b $(c $(d $(e $(too_deep)))))");
+    assert!(nested.iter().any(|command| command == "e $(too_deep)") && !nested.iter().any(|command| command == "too_deep"));
+}
+
+#[test]
+fn a_line_is_parted_where_a_shell_parts_it() {
+    let line = "cmd1 2>&1 | cmd2 || cmd3 && cmd4 <&0 & cmd5; cmd6\ncmd7";
+    let wanted = ["cmd1 2>&1", "cmd2", "cmd3", "cmd4 <&0", "cmd5", "cmd6", "cmd7"];
+    assert_eq!((meaning(line), secrets(line)), (wanted.map(str::to_owned).to_vec(), wanted.map(str::to_owned).to_vec()));
+    assert_eq!(meaning("a ';' \"&&\" \\; é\\é;b"), ["a ';' \"&&\" \\; é\\é", "b"]);
+}
+
+#[test]
+fn words_are_read_as_a_shell_reads_them() {
+    let words = shell::words("while \"while\" 'until' foo\"bar\" a\\ b", Mode::Meaning);
+    let words: Vec<_> = words.iter().map(|word| (&*word.text, word.quoted)).collect();
+    assert_eq!(words, [("while", false), ("while", true), ("until", true), ("foobar", true), ("a b", false)]);
+    for mode in [Mode::Meaning, Mode::Secrets] {
+        assert_eq!(texts("\"\\\" \\\\ \\$ \\` \\n \\a\"", mode), ["\" \\ $ ` \\n \\a"]);
+        assert_eq!(texts("a\nb\rc", mode), ["a", "b", "c"]);
+        // an unfinished line loses nothing
+        assert_eq!(texts("cat .env \"unclosed\\", mode), ["cat", ".env", "unclosed\\"]);
+        assert_eq!(texts("foo\\", mode), ["foo\\"]);
+    }
+    let refused = [("a 'b", Unfinished::SingleQuote), ("a \"b", Unfinished::DoubleQuote), ("a\\", Unfinished::Backslash)];
+    for (line, why) in refused {
+        assert_eq!(shell::arguments(line), Err(why), "{line}");
+    }
+    assert_eq!(shell::arguments("--model opus -c \"a \\\"b\\\"\" ''").unwrap(), ["--model", "opus", "-c", "a \"b\"", ""]);
+}
+
+#[test]
+fn a_group_loses_its_parentheses_and_a_name_does_not() {
+    let bare = |line| shell::without_group(&shell::words(line, Mode::Meaning));
+    assert_eq!(bare("( (git status) )"), ["git", "status"]);
+    assert_eq!(bare("((git -C \"a b\" status)) # c"), ["git", "-C", "a b", "status"]);
+    assert_eq!(bare("(echo foo(bar))"), ["echo", "foo(bar)"]);
+    assert_eq!(bare("\"(\" \")\""), ["(", ")"]);
+    assert_eq!(bare("( () )"), Vec::<String>::new());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1024, failure_persistence: None, ..Default::default() })]
+
+    #[test]
+    fn frontmatter_reads_what_it_wrote(value in r#"[ a-c#:'"\\\n\r\t,\[\]{}~é-]{0,12}"#) {
+        prop_assert_eq!(&front::unquote(&front::quote(&value)), &value);
+        prop_assert_eq!(&front::unquote(&front::scalar(&value)), &value);
+        let flat = front::parse_flat(&format!("k: {}\n", front::scalar(&value))).unwrap();
+        prop_assert_eq!(flat, vec![("k".to_owned(), Value::Text(value))]);
+    }
+
+    #[test]
+    fn a_block_text_reads_what_it_wrote(lines in prop::collection::vec("|[ -]{0,3}[a:#-][ a:]{0,3}", 0..6), last in "[ -]{0,3}[a:#]") {
+        // (empty lines at the end aren't kept, nor are spaces in an empty line)
+        let value = [lines, vec![last]].concat().join("\n");
+        let text = front::block("k", &value);
+        let lines = front::lines(&text);
+        prop_assert_eq!(front::block_text(&lines[0]["k: ".len()..], &lines, 1), Some((value, lines.len())));
+    }
+
+    #[test]
+    fn toml_and_shell_read_what_they_wrote(value in "[\\x01-\\x7f\u{80}-\u{2ff}😀]{0,12}") {
+        let text = format!("k = {}", toml::quote(&value));
+        let document = toml::parse(&text).unwrap();
+        prop_assert_eq!(document["k"].as_str(), Some(&*value));
+        let word = shell::quote(&value);
+        prop_assert_eq!(shell::arguments(&format!("{word} {word}")).unwrap(), vec![value.clone(), value.clone()]);
+        prop_assert_eq!(texts(&word, Mode::Secrets), vec![value]);
+    }
+
+    /// Whatever a file or a command has in it, all of these answer, and the parts of a block make up the text.
+    #[test]
+    fn nothing_panics(text in "(---\n|\u{feff}|\\$\\(|`|<<-?|'|\"\"\"|\"|\\\\|\\[|\\]|\\||>|#|=|:|\\(|\\)|&|;|,|\n|\r|\t| |a|é|-|2){0,24}") {
+        for blank in [BlankFirst::Block, BlankFirst::Rule] {
+            if let Split::Closed { header, front: inner, body } = front::split(&text, blank) {
+                prop_assert_eq!([header, body].concat(), text.clone());
+                prop_assert!(header.contains(inner));
+            }
+        }
+        let lines = front::lines(&text);
+        for start in 0..=lines.len() + 1 {
+            front::block_list(&lines, start);
+            front::block_text("|", &lines, start);
+            front::block_text(&text, &lines, start);
+            front::after_entry(&lines, start, "");
+        }
+        let _ = (front::parse_flat(&text), front::list(&text), front::has_key(&text));
+        let _ = (toml::table_names(&text, "a"), toml::digest(&text, |_, _| false), toml::root_values(&text));
+        let parted = shell::commands(&text, Mode::Secrets);
+        prop_assert!(parted.iter().all(|command| text.contains(command.as_str())));
+        shell::commands(&text, Mode::Meaning);
+        shell::without_group(&shell::words(&text, Mode::Meaning));
+        shell::words(&text, Mode::Secrets);
+    }
+}

@@ -30,6 +30,7 @@ use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
 use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
+use deckhand_wire::view_store::View;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Pixels, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
@@ -371,6 +372,8 @@ pub struct DeckhandApp {
     mod_prompt: Option<ModPrompt>,
     replied: u64,
     system_light: bool,
+    /// the Dock's now
+    badge: usize,
     /// the menu bar is this window's
     menus: bool,
     /// the project's on screen, as they were looked up last
@@ -531,6 +534,7 @@ impl DeckhandApp {
                 mod_prompt: None,
                 replied: 0,
                 system_light: is_light(window),
+                badge: 0,
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
@@ -1383,7 +1387,11 @@ impl DeckhandApp {
         }
         self.lay_out(&mut facts, cx);
         facts.usage_visible = !facts.hidden && self.shell.read(cx).usage_open();
+        let was_active = self.link.facts().active;
         self.link.set_facts(|f| *f = facts);
+        if !was_active && self.link.facts().active {
+            self.see(cx);
+        }
         if let Some(places) = &self.places {
             places.set_window_visible(visible, cx);
         }
@@ -1424,6 +1432,39 @@ impl DeckhandApp {
             return surfaces.read(cx).term_fit(request.tab_id, scale, |tab| places.bounds(tab), self.shell.read(cx).work_size(), cx);
         }
         surfaces.update(cx, |s, cx| s.window_request(request, cx))
+    }
+
+    /// The window came to the front: what is on screen is read, as when the user goes there.
+    fn see(&self, cx: &App) {
+        let Some(places) = &self.places else { return };
+        let views = self.shell.read(cx).views();
+        let (Some(tabs), Some(notices)) = (views.get("tabs"), views.get("notifications")) else { return };
+        let send = |command| self.link.send(&out::window_command("", &command, true));
+        // (an agent's notifications are read where it is: in its session's main tab)
+        let session = views.get("sessions").and_then(|s| s.value["current"].as_u64()).unwrap_or(0);
+        if session != 0 && notices.value["unread"].as_u64() > Some(0) && tabs.value["main_tab"].as_u64().is_some_and(|tab| places.shows(tab)) {
+            send(WindowCommand::NotificationsMarkRead { id: 0, session, all: false });
+        }
+        for tab in tabs.value["items"].as_array().into_iter().flatten().filter(|tab| tab["unseen"] == true) {
+            if let Some(tab_id) = tab["id"].as_u64().filter(|id| places.shows(*id)) {
+                send(WindowCommand::SetUnread { tab_id, pi_session_id: String::new(), unread: false });
+            }
+        }
+    }
+
+    /// The Dock's badge, as the views have it now.
+    fn dress(&mut self, cx: &App) {
+        let badge = {
+            fn of(view: &Option<Arc<View>>) -> &Value {
+                view.as_ref().map_or(&Value::Null, |view| &view.value)
+            }
+            let views = self.shell.read(cx).views();
+            let [sessions, workspaces, settings] = ["sessions", "workspaces", "settings"].map(|name| views.get(name));
+            needing_you(of(&sessions), of(&workspaces), of(&settings))
+        };
+        if std::mem::replace(&mut self.badge, badge) != badge {
+            self.machine.badge(badge);
+        }
     }
 
     /// The core went, for now or for good. What the tabs hold stays; what waits for an answer gets
@@ -1604,6 +1645,9 @@ impl DeckhandApp {
         if full || changed.contains("atlas") {
             self.sync_prompts(cx);
         }
+        if full || ["sessions", "workspaces", "settings"].iter().any(|name| changed.contains(*name)) {
+            self.dress(cx);
+        }
         if (full || changed.contains("files"))
             && let (Some(surfaces), Some(files)) = (&self.surfaces, self.shell.read(cx).views().get("files"))
         {
@@ -1781,6 +1825,20 @@ fn origin_of(origin: deckhand_shell::Origin) -> Origin {
 
 fn is_light(window: &Window) -> bool {
     matches!(window.appearance(), WindowAppearance::Light | WindowAppearance::VibrantLight)
+}
+
+/// How many sessions wait for the user or stopped with an error, for the Dock (`sessions_waiting_count`,
+/// src/core/sidebar.odin): what a machine showed last that is not connected does not wait now. None while
+/// the user wants no badge.
+fn needing_you(sessions: &Value, workspaces: &Value, settings: &Value) -> usize {
+    let rows = |of: &Value| of.as_array().cloned().unwrap_or_default();
+    if rows(&settings["items"]).iter().any(|one| one["id"] == "bell_dock" && one["value"] == false) {
+        return 0;
+    }
+    let machines = rows(&workspaces["machines"]);
+    let here = |no: &Value| no.as_u64().unwrap_or(0) == 0 || machines.iter().any(|one| one["no"] == *no && one["status"] == "online");
+    // (Atlas's own chat waits in no list)
+    rows(&sessions["open"]).iter().filter(|one| one["home"] != true && (one["quick"] == "waiting" || one["error"] == true) && here(&one["machine"])).count()
 }
 
 fn format_command_result(result: &CommandResult) -> String {
@@ -3220,6 +3278,12 @@ mod link_tests {
             self.told.extract_if(.., |m| m["type"] == "window.facts").map(|m| serde_json::from_value(m["facts"].clone()).unwrap()).collect()
         }
 
+        /// The internal commands since the last call.
+        fn internal(&mut self) -> Vec<Value> {
+            self.settle();
+            self.told.extract_if(.., |m| m["type"] == "window.command").map(|mut m| m["command"].take()).collect()
+        }
+
         /// The answer to a request of the core's.
         fn ask(&mut self, request: Value) -> Value {
             self.settle();
@@ -3762,6 +3826,65 @@ mod link_tests {
         desk.views(json!({"desk": {"current_session": 0}, "sessions": {"current": 0, "open": []}, "tabs": {"items": []}}));
         let cols = desk.ask(json!({"op": "term_fit", "tab_id": 99}))["cols"].as_f64().unwrap() as f32;
         assert!(cols > new, "{cols}");
+    }
+
+    #[test]
+    fn coming_to_the_front_reads_what_is_on_screen() {
+        let mut desk = split_desk();
+        let mut views = split_views();
+        let items = &mut views["tabs"]["items"];
+        items[0]["unseen"] = json!(true);
+        items[1]["unseen"] = json!(true);
+        items.as_array_mut().unwrap().push(json!({"id": 9, "session": 2, "set": "session", "pane": 3, "kind": "pi", "title": "other", "unseen": true}));
+        views["notifications"] = json!({"unread": 1, "items": [{"id": 5, "session": 1, "read": false}]});
+        desk.views(views.clone());
+        assert_eq!(desk.internal().iter().filter(|c| c.get("system_appearance").is_none()).count(), 0, "it is in front already");
+
+        let other: AnyWindowHandle = desk.cx.open_window(size(px(10.0), px(10.0)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap().into();
+        let front = |desk: &mut Desk, active: bool| {
+            desk.cx.update_window(if active { desk.handle } else { other }, |_, window, _| window.activate_window()).unwrap();
+            desk.internal()
+        };
+        let unread = |tab: u64| json!({"set_unread": {"tab_id": tab, "pi_session_id": "", "unread": false}});
+        assert!(front(&mut desk, false).is_empty());
+        assert_eq!(front(&mut desk, true), [json!({"notifications_mark_read": {"id": 0, "session": 1, "all": false}}), unread(7), unread(8)], "not the other session's");
+
+        // zoomed on the shell: the agent and what it said are not on screen
+        views["panes"]["sessions"][0]["zoomed"] = json!(2);
+        views["panes"]["sessions"][0]["focused"] = json!(2);
+        desk.views(views);
+        front(&mut desk, false);
+        assert_eq!(front(&mut desk, true), [unread(8)]);
+    }
+
+    #[test]
+    fn the_dock_says_how_many_sessions_need_the_user() {
+        let mut desk = Desk::whole(json!([]));
+        let sessions = json!({"current": 1, "open": [
+            {"id": 1, "quick": "waiting"},
+            {"id": 2, "quick": "running", "question": true, "working": true},
+            {"id": 3, "quick": "none", "error": true},
+            {"id": 4, "quick": "none", "unseen": true},
+            {"id": 5, "quick": "waiting", "home": true},
+            {"id": 6, "quick": "waiting", "machine": 1},
+            {"id": 7, "quick": "waiting", "machine": 2},
+        ]});
+        let machines = |two: &str| json!({"machines": [{"no": 1, "name": "studio", "status": "online"}, {"no": 2, "name": "far", "status": two}]});
+        let on = |on: bool| json!({"items": [{"id": "bell_dock", "value": on}]});
+        let badges = |desk: &mut Desk| desk.cx.update(|cx| desk.view.update(cx, |v, _| std::mem::take(&mut v.machine.did).into_iter().filter(|d| d.starts_with("badge")).collect::<Vec<_>>()));
+        // (nobody looks at the window)
+        desk.cx.simulate_window_visibility_change(desk.handle, WindowVisibility::Hidden);
+        desk.views(json!({"sessions": sessions, "workspaces": machines("offline"), "settings": on(true)}));
+        assert_eq!(badges(&mut desk), ["badge 3"]);
+        desk.views(json!({ "workspaces": machines("online") }));
+        assert_eq!(badges(&mut desk), ["badge 4"]);
+        desk.views(json!({ "workspaces": machines("online") }));
+        assert!(badges(&mut desk).is_empty(), "the same");
+        desk.views(json!({ "settings": on(false) }));
+        assert_eq!(badges(&mut desk), ["badge 0"]);
+        desk.views(json!({ "settings": on(true) }));
+        desk.views(json!({ "sessions": {"current": 1, "open": []} }));
+        assert_eq!(badges(&mut desk), ["badge 4", "badge 0"]);
     }
 
     #[test]

@@ -273,7 +273,12 @@ impl Places {
     }
 
     pub fn has(&self, tab: u64) -> bool {
-        self.window_visible.get() && self.shown.borrow().contains_key(&tab)
+        self.window_visible.get() && self.shows(tab)
+    }
+
+    /// It is in the window, be that hidden or behind others.
+    pub fn shows(&self, tab: u64) -> bool {
+        self.shown.borrow().contains_key(&tab)
     }
 
     /// Where this tab is in the window, while some panel shows it.

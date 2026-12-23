@@ -11,12 +11,12 @@ use gpui_kit::{App, SystemNotification, SystemNotificationAction};
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths};
 #[cfg(target_os = "macos")]
-use objc2::rc::Retained;
+use objc2::{MainThreadMarker, rc::Retained};
 #[cfg(target_os = "macos")]
 #[expect(deprecated, reason = "the one form of a list of files that GPUI reads too")]
 use objc2_app_kit::NSFilenamesPboardType;
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
+use objc2_app_kit::{NSApplication, NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSArray, NSBundle, NSData, NSString, NSURL};
 
@@ -266,6 +266,17 @@ impl Machine {
                 sound.play();
             }
             None => NSBeep(),
+        }
+    }
+
+    /// The number on the Dock's icon; 0: none.
+    pub fn badge(&mut self, count: usize) {
+        if self.hush("badge", &count.to_string()) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(main) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(main).dockTile().setBadgeLabel((count > 0).then(|| NSString::from_str(&count.to_string())).as_deref());
         }
     }
 

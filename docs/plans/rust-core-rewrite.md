@@ -119,7 +119,7 @@ Versions come from the crates.io index, 2026-12-21. Re-check when pinning in W0-
 | Crypto | `ed25519-dalek` 3.0.0, `sha2` 0.11.3, `p256` 0.14.0, `aes-gcm` 0.11.1, `hkdf` 0.13.0, `sha1_smol` 1.0.1 (names a certificate in a code requirement) | Update signatures and Web Push |
 | macOS trust | `security-framework` 3.7.0 plus small FFI | It lacks `SecCodeCopySigningInformation` |
 | Mod engine | Deckhand's patched QuickJS-NG 0.18.0 | Stock `rquickjs` reopens the escapes that `vendor/quickjs-ng/deckhand.patch` closes. The window's `quickjs-jit` exports the same `JS_*` symbols: **never link both** |
-| Syntax | `tree-sitter` 0.27.3 and the vendored grammars | Highlighting **and** symbol outlines (`src/syntax/symbols.odin`) |
+| Syntax | `tree-sitter` 0.27.3 with one changed line (`vendor/tree-sitter/rust/`), and the vendored grammars | Highlighting **and** symbol outlines (`src/syntax/symbols.odin`) |
 | Base64 | `base64` 0.23.1 | Keys and `.sig` files. Read as v1 reads them: padding may be missing |
 | Archives | `tar` 0.4.47, `flate2` 1.1.11 with its Rust backend | To check and unpack a core archive (W1-E) |
 | TOML, time | `toml_edit` 0.25.22, `jiff` 1.1.1 | Job notes rewrite only the keys Deckhand knows |
@@ -242,7 +242,7 @@ impl Core {
 - **Panics:** `turn` is caught at its boundary. If the turn provably changed and sent nothing, only its request fails. Otherwise the core exits and the holder's supervisor starts a fresh one from the last committed state; terminals are unaffected. `check()` can't decide this, because a half-done change can pass every invariant. The mark *this turn did something* covers the model, runtimes, tokens, used confirmations and anything sent, and is cleared only when the turn is over.
 - **A state file that can't be written is an expected error, not a panic.** Starts and messages leave only after the durable write, so a failed one has nothing outside to take back. On a full disk the durable sections go back to what they were before the turn, its command is refused with a typed error, and no view shows the change. A file the user saved in that turn stays saved, and the error says so. The core keeps running on the last good state and says so in the window. A state file that can't be *read* isn't the same as none: the core never starts empty over it.
 - **How safe a write is, is decided per store in W1-C:** surviving a core crash needs no sync, and surviving a power cut needs `F_FULLFSYNC` on macOS and a sync of the folder. U2 measured 0.2 ms for v1's `fsync` and 4.6 ms for the full one on a small file.
-- **At most one full flush for each operation**, however many files or steps it has: `F_FULLFSYNC` takes about 15 ms and makes every program on the Mac wait. What only has to be in order before a rename gets `F_BARRIERFSYNC`. A counter of syncs, which tests read, holds each operation to its number.
+- **At most one full flush for each operation**, however many files or steps it has: `F_FULLFSYNC` takes about 15 ms and makes every program on the Mac wait. What only has to be in order before a rename gets `F_BARRIERFSYNC`. A counter of syncs, which tests read, holds each operation to its number. (SQLite flushes a second time at a checkpoint, and at the first commit after one. Nothing avoids that.)
 
 **Three deliberate departures from TigerBeetle**
 

@@ -9,6 +9,7 @@ use common::{SYNTAX, read, samples};
 use deckhand_syntax::{Language, Limits, Refused};
 
 /// What opens something, nests, or is looked at again and again.
+#[rustfmt::skip]
 const PIECES: &[&str] = &[
     "(", "[", "{", "<", "<a>", "<a ", "((a)", "{\"a\":", "[1,", "- ", "> ", "* - ", "\"", "'", "`", "``` ", "/*", "*/", "//", "#", "# a\n", "<!--", "**a ", "__a ", "![", "[a](", "<http://", "\\", "|a", "$(", "${",
     "f\"{", "R\"(", "<<A\n", "a:\n ", "a :", "a.", "a,", "a=", "if a ", "fn a(", "\n", "\r\n", "\r", "a", "é", "🎉", " ", "\t", "1", "-", "=", "a b", "@", ";", "::", "\n---\n", "```a\n```\n",

@@ -16,8 +16,8 @@ use std::sync::atomic::AtomicBool;
 
 use tree_sitter::{ParseOptions, Parser, Query, Tree};
 
-pub use languages::Language;
 use languages::GRAMMARS;
+pub use languages::Language;
 use watch::Watch;
 
 /// What a piece of text is, for its colour. The numbers never change: clients know them.

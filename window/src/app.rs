@@ -4791,6 +4791,7 @@ mod link_tests {
         let mut told = |origin: Of, command: Value, results: &[Value]| {
             link.sent();
             cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            cx.update(|cx| view.update(cx, |_, _| {})); // the end of the turn, before any answer
             let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
             let mut said = Vec::new();
             for result in results {

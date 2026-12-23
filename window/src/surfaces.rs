@@ -1763,6 +1763,8 @@ impl Surfaces {
                 }
                 "live" => {
                     let Some(LiveSection { live: CoreLiveRow { harness } }) = read(name, section) else { continue };
+                    // (none is said in words of its own)
+                    let harness = if harness.term_id == 0 { InstallRun::default() } else { harness };
                     if harness.term_id != self.install.term_id {
                         self.terminals.remove(&self.install.term_id);
                     }

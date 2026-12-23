@@ -2150,7 +2150,7 @@ impl Surfaces {
         }
         self.files.insert(
             tab_id,
-            Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: Rope::default(), reading: None, symbol_at: None, told: None, unsaved },
+            Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: None, reading: None, symbol_at: None, told: None, unsaved },
         );
         self.read_symbols(tab_id, cx);
         self.apply_goto(tab_id, cx);
@@ -2703,6 +2703,7 @@ impl Surfaces {
         self.changes.remove(&tab_id);
         self.app_events.remove(&tab_id);
         self.goto.remove(&tab_id);
+        self.symbols_for.retain(|(tab, _)| *tab != tab_id); // (which ends what they wait for)
         self.link_menu.take_if(|(tab, ..)| *tab == tab_id);
         self.visible.remove(&tab_id);
         self.apps.update(cx, |a, cx| a.close(tab_id, cx));
@@ -2822,15 +2823,20 @@ impl Surfaces {
         let Some(file) = self.files.get_mut(&tab_id).filter(|f| f.reading.is_none() && matches!(f.view, FileView::Editor(_) | FileView::Markdown(_))) else { return };
         let Some((doc, _)) = &file.doc else { return };
         let (doc, path) = (doc.clone(), file.path.clone());
-        if !doc.read(cx).sync().is_open() || *doc.read(cx).sync().text() == file.symbols_of {
+        let sync = doc.read(cx).sync();
+        if sync.refused().is_some() && file.symbols_of.is_none() {
+            file.symbols_of = Some(sync.text_id()); // it has none to show
+            return self.tell_symbols(tab_id, cx);
+        }
+        if !sync.is_open() || file.symbols_of == Some(sync.text_id()) {
             return;
         }
         // (the first at once: the user may be looking for one)
-        let wait = cx.background_executor().timer(if file.symbols_of.len() == 0 { Duration::ZERO } else { READS });
+        let wait = cx.background_executor().timer(if file.symbols_of.is_none() { Duration::ZERO } else { READS });
         file.reading = Some(cx.spawn(async move |this, cx| {
             wait.await;
-            let text = doc.read_with(cx, |doc, _| doc.sync().text().clone());
-            let (of, read) = (text.clone(), cx.background_spawn(async move { symbols(&path, &text.to_string()) }));
+            let (text, of) = doc.read_with(cx, |doc, _| (doc.sync().text().clone(), doc.sync().text_id()));
+            let (of, read) = (Some(of), cx.background_spawn(async move { symbols(&path, &text.to_string()) }));
             let found: Rc<[Symbol]> = read.await.into();
             let _ = this.update(cx, |this, cx| {
                 let Some(file) = this.files.get_mut(&tab_id) else { return };
@@ -2886,8 +2892,18 @@ impl Surfaces {
     /// them the caret is in. 0: the tab on screen.
     pub fn follow_symbols(&mut self, tab_id: u64, to: Finds, cx: &App) {
         let tab_id = if tab_id == 0 { self.active_tab() } else { tab_id };
+        let has_text = match self.files.get(&tab_id) {
+            Some(file) => matches!(file.view, FileView::Editor(_) | FileView::Markdown(_)),
+            // (it is not on screen yet)
+            None => self.state.local().any(|(_, t)| t.id == tab_id && matches!(t.surface(), SurfaceKind::Editor | SurfaceKind::Markdown)),
+        };
+        if !has_text {
+            to.try_send(json!({ "symbols": [], "at": null }).to_string()).ok();
+            return; // and nothing more comes
+        }
         self.symbols_for.push((tab_id, to));
-        if self.files.get(&tab_id).is_some_and(|f| f.reading.is_none()) {
+        // (while a file opens, or is read again, what is known is not of the text there is)
+        if self.files.get(&tab_id).is_some_and(|f| f.reading.is_none() && f.symbols_of.is_some()) {
             self.tell_symbols(tab_id, cx);
         }
     }
@@ -4713,6 +4729,49 @@ pub mod tests {
         desk.cx.advance_clock(READS);
         desk.serve();
         assert!(desk.with(|s, _, _| s.symbols_for.is_empty()), "nobody waits any more");
+    }
+
+    /// Who asks takes the first answer: it is the file's, however early they ask, and there is always one.
+    #[test]
+    fn the_first_word_on_a_files_symbols_is_its_own() {
+        let mut desk = Desk::new();
+        let tabs = json!([markdown(11, "/p/notes.md"), file(12, "/p/empty.txt", "file"), file(13, "/p/pic.png", "file"), file(14, "/p/gone.txt", "file")]);
+        desk.state(tabs);
+        desk.texts.insert(90, Text { path: "/p/empty.txt".into(), rev: 1, saved: 1, text: Rope::default(), disk: Rope::default() });
+        let ask = |desk: &mut Desk, tab: u64| {
+            let (to, told) = async_channel::unbounded();
+            desk.with(|s, _, cx| s.follow_symbols(tab, to, cx));
+            told
+        };
+        // what is told, and whether more may come
+        let said = |told: &async_channel::Receiver<String>| {
+            let all: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect();
+            (all.iter().map(|one| one["symbols"].as_array().unwrap().len()).collect::<Vec<_>>(), !told.is_closed())
+        };
+        for (tab, count) in [(11, 2), (12, 0)] {
+            let before = ask(&mut desk, tab); // the tab is not on screen yet
+            desk.with(|s, window, cx| drop(s.mount(tab, window, cx)));
+            let opening = ask(&mut desk, tab);
+            assert_eq!([said(&before), said(&opening)], [(vec![], true), (vec![], true)], "{tab}: its text is on its way");
+            desk.serve();
+            desk.serve();
+            assert_eq!([said(&before), said(&opening)], [(vec![count], true), (vec![count], true)], "{tab}");
+            assert_eq!(said(&ask(&mut desk, tab)), (vec![count], true), "{tab}: it is known");
+        }
+        // no text, no such tab: an answer, and the last one
+        desk.with(|s, window, cx| drop(s.mount(13, window, cx)));
+        assert_eq!([13, 99].map(|tab| said(&ask(&mut desk, tab))), [(vec![0], false), (vec![0], false)]);
+        // one the core does not open, and one that closes while it is asked about
+        let gone = ask(&mut desk, 14);
+        desk.with(|s, window, cx| drop(s.mount(14, window, cx)));
+        let open = desk.commands().into_iter().find(|asked| asked["command"]["type"] == "doc_open" || asked["type"] == "doc_open").unwrap();
+        desk.answer(&open, json!({"ok": false, "error": "is a folder"}));
+        desk.cx.run_until_parked();
+        assert_eq!(said(&gone), (vec![0], true));
+        let waits = ask(&mut desk, 11);
+        said(&waits);
+        desk.state(json!([]));
+        assert_eq!(said(&waits), (vec![], false));
     }
 
     #[test]

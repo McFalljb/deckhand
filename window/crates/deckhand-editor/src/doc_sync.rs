@@ -711,7 +711,9 @@ impl DocSync {
             self.events.push(SyncEvent::Conflict);
             return;
         }
-        let (typed, back) = ops::cross(typed, &back, true);
+        // (what was taken out and typed again is no edit)
+        let typed: Vec<Op> = typed.iter().filter(|o| over.slice(o.at..o.end()) != *o.ins).cloned().collect();
+        let (typed, back) = ops::cross(&typed, &back, true);
         self.text.apply(&back);
         self.deliver(&back, None, false);
         self.release(typed);
@@ -1146,7 +1148,11 @@ impl DocSync {
         if self.held {
             self.conf = new;
         } else if known || new == self.conf {
-            // (a new core with the text our edits are of: they go as they are)
+            // (a new core with the text our edits are of: they go as they are, but what others did there is not
+            // what the user gave up)
+            if !known && unsaved {
+                self.drop_queued(|i| !matches!(i, Item::Reload { .. } | Item::Keep { .. }), &OpEnd::Failed("the document was opened again: try again".into()));
+            }
             let (theirs, exact) = ops::changes_within(&self.conf, &new, self.diff_steps);
             self.conf = new;
             if !exact && ops::overlap(&self.queued_as_one(), &theirs, false) {

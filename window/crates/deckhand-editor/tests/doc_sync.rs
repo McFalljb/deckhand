@@ -1155,6 +1155,35 @@ fn what_was_taken_out_and_typed_again_is_not_one_edit_of_a_new_core() {
     assert_eq!(s.core.text, "ba");
 }
 
+/// The same, typed while the text that is held waits for its reload.
+#[test]
+fn what_was_taken_out_and_typed_again_during_a_reload_is_no_edit() {
+    let mut s = moved_on();
+    s.sync.reload();
+    let end = s.views[0].1.len();
+    s.edit(0, vec![Op::new(end - 1, 1, "")]);
+    type_at(&mut s, end - 1, "\n");
+    s.settle();
+    assert_eq!((s.core.text.as_str(), s.sync.dirty()), ("theirs\n", false));
+}
+
+/// What others did in a core nobody had seen is not what the user gave up.
+#[test]
+fn a_reload_or_a_keep_is_not_asked_of_a_new_core() {
+    for keep in [false, true] {
+        let mut s = opened("ab");
+        s.drop_link();
+        type_at(&mut s, 0, "x");
+        s.sync.take_events();
+        let op = if keep { s.sync.keep_op().unwrap() } else { s.sync.reload_op() };
+        anew(&mut s);
+        s.agent(AGENT_HIGH, vec![Op::new(s.core.text.len(), 0, "!")]);
+        s.settle();
+        assert_eq!(s.core.text, "xab!", "{keep}");
+        assert!(ends(&s.sync.take_events()).iter().any(|(ended, how)| *ended == op && matches!(how, OpEnd::Failed(_))), "{keep}");
+    }
+}
+
 /// None is made anew of all before it, however many there are.
 #[test]
 fn unsent_edits_go_to_a_new_core_as_they_are() {

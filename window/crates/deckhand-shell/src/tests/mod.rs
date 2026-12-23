@@ -590,16 +590,21 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
 }
 
 #[test]
-fn a_panel_asks_for_a_mods_review_only_as_the_user_clicks() {
-    let init = "this.said = []; this.ask = async (when) => { try { await command({ type: 'review_mod', id: 'tidy' }); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+fn a_panel_asks_for_a_mods_review_and_changes_the_editor_only_as_the_user_clicks() {
+    let asked = [json!({ "type": "review_mod", "id": "tidy" }), json!({ "type": "set_editor", "autosave": "pause" })];
+    asked.into_iter().for_each(only_as_the_user_clicks);
+}
+
+fn only_as_the_user_clicks(asked: Value) {
+    let init = "this.said = []; this.ask = async (when) => { try { await command(ASKED); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));".replace("ASKED", &asked.to_string());
     let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
-    let mut rig = Rig::new(&in_slot("own", "work", &panel(init, body)), &[]);
+    let mut rig = Rig::new(&in_slot("own", "work", &panel(&init, body)), &[]);
     rig.cx.advance_clock(std::time::Duration::from_millis(100));
     rig.settle();
     assert_eq!(rig.sent(), Vec::<Value>::new());
     rig.press(600., 400.);
     rig.settle();
-    assert_eq!(rig.sent(), [json!({ "type": "review_mod", "id": "tidy" })]);
+    assert_eq!(rig.sent(), [asked]);
     let tree = rig.tree("own");
     assert!(["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
 }

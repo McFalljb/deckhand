@@ -1936,6 +1936,55 @@ declare module "deckhand-ui" {
    */
   export const DataTable: { new(state: TableState, label: string): DataTableElement; new: (state: TableState, label: string) => DataTableElement };
   /**
+   * What there is to choose from while a key is held, over the window: `Row`s, the chosen one `selected`. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.
+   */
+  export type HeldListElement = Omit<NativeElement, "open" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * It is there. Without this it is nothing at all.
+     */
+    open(on?: boolean): HeldListElement;
+    /**
+     * Not available on this component: `HeldList` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `HeldList` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * What there is to choose from while a key is held, over the window: `Row`s, the chosen one `selected`. It takes neither the keyboard nor the mouse, so whoever hears the key moves the choice.
+   */
+  export const HeldList: { new(label: string): HeldListElement; new: (label: string) => HeldListElement };
+  /**
    * A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. `none` is as if it were not there.
    */
   export type AreaElement = Omit<NativeElement, "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {

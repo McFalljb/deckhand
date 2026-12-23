@@ -36,6 +36,9 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 /// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
 /// ([`crate::HostApi::send`] gets it as any other).
 pub const REVIEW_MOD: &str = "review_mod";
+/// `command({type: "set_editor", ...})`: some of the editor's settings, which the window keeps itself
+/// (`editor.json`; what they are now is `ui.editor`). Only from the user's own press.
+pub const SET_EDITOR: &str = "set_editor";
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
 
 const MOD_HEAP: usize = 64 << 20;
@@ -346,8 +349,11 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
         // the window's own, not the core's: it puts a prompt over everything
-        if command["type"] == REVIEW_MOD && !gpui_shell::in_user_gesture() {
-            return Err(HostError::new("review_mod is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
+        // (the editor's settings say what is written to the user's files without a press)
+        if let Some(own) = [REVIEW_MOD, SET_EDITOR].into_iter().find(|own| command["type"] == *own)
+            && !gpui_shell::in_user_gesture()
+        {
+            return Err(HostError::new(format!("{own} is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`")));
         }
         to.send(request)
     });

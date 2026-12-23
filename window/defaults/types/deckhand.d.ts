@@ -319,6 +319,7 @@ declare module "deckhand" {
     | "tab_8"
     | "tab_9"
     | "next_tab"
+    | "recent_tab"
     | "next_session"
     | "prev_tab"
     | "prev_session"

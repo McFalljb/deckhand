@@ -4,9 +4,11 @@
 //! - Pages: [`WorkspacePage`], [`ListDetailShell`], [`SettingsShell`], [`InspectorPanel`].
 //! - Overlays: [`FormModal`], [`FormSheet`], [`ConfirmModal`], [`InlineEditRow`]. They draw from the
 //!   window's [`Overlays`]: an overlay is on screen exactly while its id is open there.
+//! - [`held_list`], over the window while a key is held.
 //! - [`DataTable`].
 
 mod form;
+mod held_list;
 mod inline_edit;
 mod inspector;
 mod list_detail;
@@ -16,6 +18,7 @@ mod workspace;
 
 pub use form::{ConfirmModal, FormLayer, FormModal, FormSheet};
 pub(crate) use form::{Dock, card, overlay_layer};
+pub use held_list::held_list;
 pub use inline_edit::{InlineEditEvent, InlineEditRow};
 pub use inspector::{InspectorPanel, InspectorSection};
 pub use list_detail::ListDetailShell;

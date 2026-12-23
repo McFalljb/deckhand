@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
+  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HeldList, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
   InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, MenuState, OverlayState, PaletteState, Panel, Row, RowList, RowListState, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
   SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, TreeList, TreeRow, TreeState, WorkspacePage,
 } from "deckhand-ui";
@@ -48,7 +48,7 @@ export const SECTIONS = [
       ["tabs", "Tabs", "tabs view"],
       ["switches", "Switch", "switch toggle on off disabled"],
       ["checks", "Checkbox", "checkbox checked disabled"],
-      ["dialogs", "Overlays", "formmodal formsheet confirmmodal commandpalette dialog button"],
+      ["dialogs", "Overlays", "formmodal formsheet confirmmodal commandpalette heldlist dialog button"],
       ["choice", "Choice", "row list radio select one harness disabled"],
     ],
   },
@@ -284,6 +284,7 @@ export default class KitGallery extends View {
       { id: "c1", label: "Deck" },
       { id: "c2", label: "open", depth: 1 },
     ]);
+    this.held = false;
     this.palette = PaletteState.new();
     this.palette.set_items(COMMANDS);
   }
@@ -450,6 +451,8 @@ export default class KitGallery extends View {
       Button.new("dialog-sheet").label("Sheet").on_click((_, cx) => this.open(cx, this.sheet)),
       Button.new("dialog-confirm").label("Confirm").on_click((_, cx) => this.open(cx, this.confirm)),
       Button.new("dialog-palette").label("Palette").on_click(() => this.palette.open()),
+      // (what a held key shows: here the button does, and takes it away)
+      Button.new("dialog-held").label("Held list").selected(this.held).on_click((_, cx) => this.set(cx, { held: !this.held })),
     );
   }
 
@@ -741,6 +744,9 @@ export default class KitGallery extends View {
         .cancel_label("Keep job")
         .danger()
         .on_confirm(() => toast("Job deleted (preview only)", "danger")),
+      HeldList.new("Tabs, the last used first")
+        .open(this.held)
+        .children(HARNESSES[1].map((name, i) => Row.new().spacing("sm").inset("sm", "xs").label(name).selected(i === 1).child(Icon.new(HARNESSES[0][i]).size("sm").ink(i === 1 ? "accent" : "muted")).child(Text.new(name).flex_1()))),
       ContextMenu.new(this.fileMenu).on_run((id) => toast(`Would run “${id}”`, "info")),
       CommandPalette.new(this.palette).on_run((id) => toast(`Would run “${COMMANDS.find((one) => one.id === id).label}”`, "info")),
     ];

@@ -58,6 +58,7 @@ const TREE: &str = r#"ui.Stack.new().size_full()
         .on_drop((paths, copy, cx) => { this.said = `${paths} on ${at} ${copy}`; cx.notify(); }))))
   .child(ui.ContextMenu.new(this.menu).on_run((id, cx) => { this.said = `ran ${id}`; cx.notify(); }))
   .child(ui.DropArea.new("drop").on_drop((paths, copy, cx) => { this.said = `${paths} in the area`; cx.notify(); }).h(20).child(ui.Button.new("under").label("under it").on_click((_, cx) => { this.said = "pressed"; cx.notify(); })))
+  .child(ui.HeldList.new("Over it, and pressed through").open(true).children([0, 1].map((at) => ui.Row.new().inset("sm", "xs").selected(at === 1).child(ui.Text.new(`held ${at}`)))))
   .child(text(`said ${this.said}. rows ${this.first} to ${this.end}.`))"#;
 
 const INIT: &str = r#"

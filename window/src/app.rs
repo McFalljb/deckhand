@@ -192,6 +192,9 @@ enum ConnectionState {
     Detached(String),
 }
 
+/// So long files may go on changing before what shows them reads them again.
+const TOUCHED_FOR: Duration = Duration::from_millis(50);
+
 /// `deckhand [--claude] DIR` (src/main.odin's init_separate and launch_start): DIR's project, then
 /// one new session in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -381,6 +384,10 @@ pub struct DeckhandApp {
     menus: bool,
     /// the project's on screen, as they were looked up last
     files: ProjectFiles,
+    /// How often files of this Mac changed: `ui.files_touched`, at which the IDE panel reads them again.
+    files_touched: u64,
+    /// said after a moment, for all that changed until then
+    touched_soon: Option<gpui_kit::Task<()>>,
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
     /// How often the Explorer was asked for something, so that the same again is another.
@@ -447,6 +454,14 @@ impl WindowHost for Asks<'_, '_> {
             eprintln!("deckhand: core asked the window to quit: {why}");
         }
         self.app.quit_requested = true;
+    }
+
+    fn files_deleted(&mut self, _under: &str) {
+        self.app.files_touched(self.cx);
+    }
+
+    fn path_changed(&mut self, _path: &str, _changes_refresh: bool) {
+        self.app.files_touched(self.cx);
     }
 
     fn sound(&mut self, name: &str) {
@@ -545,6 +560,8 @@ impl DeckhandApp {
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
+                files_touched: 0,
+                touched_soon: None,
                 explorer_asks: 0,
                 git_asks: 0,
                 first_state: {
@@ -657,6 +674,21 @@ impl DeckhandApp {
 
     fn set_ui(&self, field: &str, value: Value, cx: &mut Context<Self>) {
         self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(field.into(), value)]), cx));
+    }
+
+    /// Files of this Mac changed, by whomever: what the window read itself is read again, once for many.
+    fn files_touched(&mut self, cx: &mut Context<Self>) {
+        if self.touched_soon.is_some() {
+            return;
+        }
+        self.touched_soon = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOUCHED_FOR).await;
+            drop(this.update(cx, |this, cx| {
+                this.touched_soon = None;
+                this.files_touched += 1;
+                this.set_ui("files_touched", this.files_touched.into(), cx);
+            }));
+        }));
     }
 
     /// From now on the core's requests reach this Mac; `quiet`: for a scene script, which only hears of them.
@@ -4692,6 +4724,22 @@ mod link_tests {
         assert_eq!((sent.len(), &sent[0]["type"], &sent[0]["command"]), (1, &json!("window.command"), &json!({ "claude_status_dismiss": { "tab_id": 70 } })));
         assert_eq!(sent[0]["id"], "script:9", "its result is the script's");
         assert_eq!(dismiss(10, Of::Mod("tidy".into()))[0]["type"], "command", "a mod's goes as anybody's, and the core refuses it");
+    }
+
+    #[test]
+    fn files_that_changed_are_read_again_at_once_and_once_for_many() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let _link = AppLink::connect(&mut cx, &view);
+        let touched = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["files_touched"].clone());
+        let ask = |op: &str| json!({ "type": "window.request", "id": "q", "request": { "op": op, "path": "/p/a.txt" } }).to_string();
+        for (n, ops) in [(1, vec!["path_changed", "path_changed", "files_deleted"]), (2, vec!["files_deleted"])] {
+            let before = touched(&cx);
+            hear(&mut cx, &view, &ops.iter().map(|op| ask(op)).collect::<Vec<_>>().iter().map(|text| &**text).collect::<Vec<_>>());
+            assert_eq!(touched(&cx), before);
+            cx.advance_clock(TOUCHED_FOR);
+            cx.run_until_parked();
+            assert_eq!(touched(&cx), n);
+        }
     }
 
     // The core's own rule (`setup_due`, src/core/folders.odin), asked once in the window's life.

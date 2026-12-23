@@ -658,6 +658,16 @@ describe("the explorer's tree", () => {
     expect([timers.size, of("find_files").at(-1).root]).toEqual([0, "/work/site"]);
   });
 
+  test("files that changed are read again at once, and not while the drawer is shut", async () => {
+    await open();
+    for (const [n, ide_open, read] of [[1, true, true], [1, true, false], [2, false, false]] as const) {
+      sent.length = 0;
+      setUi({ files_touched: n, ide_open });
+      await settle();
+      expect([n, of("list_dir").length > 0]).toEqual([n, read]);
+    }
+  });
+
   test("what is found or listed again as it was draws nothing", async () => {
     const again = async () => {
       await settle();

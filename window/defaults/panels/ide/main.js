@@ -133,6 +133,14 @@ export default class Ide extends View {
     });
     this.replacing = store.getState().ui.ide_replace_focus; // `replace_project`, each press counted
 
+    // files changed, as the core or the window saw it: that is not waited for
+    let touched = store.getState().ui.files_touched;
+    watch(({ ui }) => {
+      if (ui.files_touched === touched) return;
+      touched = ui.files_touched;
+      Promise.resolve().then(() => this.ask());
+    });
+
     this.ask();
     cx.timer.every(ASK_EVERY, () => this.ask());
   }

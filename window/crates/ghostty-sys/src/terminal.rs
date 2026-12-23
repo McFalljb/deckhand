@@ -764,6 +764,11 @@ impl Terminal {
         self.format(GhosttyFormatterTerminalOptions { emit: GHOSTTY_FORMATTER_FORMAT_PLAIN, ..formatter_options() })
     }
 
+    /// The same with soft-wrapped rows joined: what the program wrote, however wide the terminal is.
+    pub fn unwrapped_text(&self) -> Result<Vec<u8>, Error> {
+        self.format(GhosttyFormatterTerminalOptions { emit: GHOSTTY_FORMATTER_FORMAT_PLAIN, unwrap: true, ..formatter_options() })
+    }
+
     /// The terminal as escape sequences: the grid, the pen, modes, margins, tab stops, colours.
     /// Not exact (a snapshot is): docs/plans/background-core.md §5.5.
     pub fn vt_replay(&self) -> Result<Vec<u8>, Error> {

@@ -171,6 +171,9 @@ fn soft_wraps() {
     assert!(!at(2).row_wraps() && !at(2).row_continues());
     t.select(Point::new(0, 0), Point::new(3, 1));
     assert_eq!(t.selection_text(), "abcdefg", "a wrapped line is one line");
+    let t = term(5, 4, "ab cdefg\r\nnext");
+    assert!(t.plain_text().unwrap().starts_with(b"ab cd\nefg"));
+    assert_eq!(String::from_utf8(t.unwrapped_text().unwrap()).unwrap().lines().map(str::trim_end).collect::<Vec<_>>()[..2], ["ab cdefg", "next"]);
 }
 
 #[test]

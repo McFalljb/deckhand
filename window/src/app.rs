@@ -73,6 +73,9 @@ const SEARCH_WORDS_MAX: usize = 200;
 /// What a question takes as its answer, in bytes (ACTION_ITEM_ANSWER_TEXT_MAX, src/core/action_items.odin).
 const ANSWER_MAX: usize = 4096;
 const NO_CORE: &str = "Deckhand is not connected to its background core";
+/// How long a notification's answer waits for State once the views are here: the core does not send one that is
+/// over its limit for a frame, and says nothing of it.
+const STATE_WAIT: Duration = Duration::from_secs(10);
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
 /// So many recovered files open at once; the next time, the next ones.
 const RECOVERED_MAX: usize = 10;
@@ -401,6 +404,8 @@ pub struct DeckhandApp {
     replied: u64,
     /// the notifications that were clicked, or replied to, before the core said what there is
     notices: Vec<(About, Option<String>)>,
+    /// they are given up if State does not come
+    notices_end: Option<Task<()>>,
     /// this link's core said what there is: in its views, and in State
     told: [bool; 2],
     /// the previous core was offered since the last one that ran, whatever came of it
@@ -662,6 +667,7 @@ impl DeckhandApp {
                 mod_prompt: None,
                 replied: 0,
                 notices: Vec::new(),
+                notices_end: None,
                 told: [false; 2],
                 offered_previous: false,
                 going: None,
@@ -829,8 +835,21 @@ impl DeckhandApp {
     fn follow_notices(&mut self, cx: &mut Context<Self>) {
         let over = matches!(self.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
         if !over && (self.transport.is_none() || self.told != [true; 2]) {
+            if self.told[0] && !self.notices.is_empty() && self.notices_end.is_none() {
+                self.notices_end = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(STATE_WAIT).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.notices_end = None;
+                        // (a click has done its part: Deckhand is in front)
+                        for text in std::mem::take(&mut this.notices).into_iter().filter_map(|(_, reply)| reply) {
+                            this.reply_failed(text, "the background core did not say which conversation is in that tab. Answer in Deckhand", cx);
+                        }
+                    });
+                }));
+            }
             return;
         }
+        self.notices_end = None;
         for (about, reply) in std::mem::take(&mut self.notices) {
             let known = !over && !about.core.is_empty() && about.core == self.core_id;
             let now = self.conversation(about.tab, cx);
@@ -1849,7 +1868,7 @@ impl DeckhandApp {
         self.core_id.clone_from(&info.core_id);
         self.core_pid = info.peer_pid;
         self.machine.core.clone_from(&info.core_id);
-        self.told = [false; 2];
+        (self.told, self.notices_end) = ([false; 2], None);
         if TEST_HOOKS {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
@@ -4479,6 +4498,33 @@ mod link_tests {
                 copied(&mut cx).as_deref() == Some("Yes")
             }));
         }
+    }
+
+    // A State over the core's limit for a frame is never sent: what was typed is given back all the same.
+    #[test]
+    fn a_reply_does_not_wait_forever_for_what_the_core_does_not_send() {
+        let (mut cx, _, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let failed = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.did.len());
+        let tag = "3|7|waiting|1|1|p|ai-1";
+        notice(&mut cx, &view, tag, Some("Yes"));
+        cx.advance_clock(STATE_WAIT * 2);
+        assert_eq!(failed(&cx), 0, "nothing came yet: the core may only be starting");
+        let question = asking(json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open" }));
+        hear(&mut cx, &view, &[&question]);
+        notice(&mut cx, &view, tag, None);
+        cx.advance_clock(STATE_WAIT / 2);
+        assert_eq!(failed(&cx), 0);
+        cx.advance_clock(STATE_WAIT);
+        assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 1), "the reply is given back, once");
+        // and the next one has its own time
+        notice(&mut cx, &view, tag, Some("Yes"));
+        cx.advance_clock(STATE_WAIT / 2);
+        assert_eq!(failed(&cx), 1);
+        hear(&mut cx, &view, &[&talking("p", "")]);
+        cx.advance_clock(STATE_WAIT * 2);
+        assert_eq!(cx.read_entity(&view, |v, _| (v.notices.len(), v.notices_end.is_some())), (0, false), "State came after all");
     }
 
     // `/resume` puts another conversation into the same tab, and its questions have the same names.

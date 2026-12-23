@@ -302,7 +302,12 @@ impl CoreQuestion {
                 vec![format!("Deckhand's background core keeps stopping{often}. The one from before the last update can take over what the session holder keeps."), ends(0), UNTIL.into()]
             }
             Self::GoBack { ends: n } => {
-                vec!["What the session holder keeps goes to the core from before the last update.".into(), ends(*n), format!("Running jobs get two minutes to end, then they stop. {UNTIL}")]
+                // (the core takes new ones while it waits for its jobs, and nobody can count those before)
+                vec![
+                    "What the session holder keeps goes to the core from before the last update.".into(),
+                    format!("{} So does any other that you start before it switches.", ends(*n)),
+                    format!("Running jobs get two minutes to end, then they stop. {UNTIL}"),
+                ]
             }
             Self::Newer => vec![
                 "Deckhand's background core is newer than this app. Update Deckhand, or give what the session holder keeps to this older app's core.".into(),
@@ -2542,6 +2547,8 @@ mod tests {
         ] {
             let said = question.said().join("\n");
             assert!(said.contains(says) && !said.contains("still running"), "{said}");
+            // a count is of now, and the switch may take two minutes
+            assert_eq!(said.contains("any other that you start before it switches"), matches!(question, CoreQuestion::GoBack { .. }), "{said}");
             assert_eq!(Prompt::Core(question).choices()[0].0, Choice::Cancel);
         }
     }

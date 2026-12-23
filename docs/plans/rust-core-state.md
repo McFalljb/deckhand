@@ -42,10 +42,10 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
 | W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |
 | W1-B trust, holder wire, OS | `rust/w1-b` | built (`11ab1761e`): 69 tests pass on Linux and the Mac's part there; two reviews under way. Six parity rows open, for its fix round |
-| W1-C files and stores | `rust/w1-c` | in work |
+| W1-C files and stores | `rust/w1-c` | built (`75c2824f0`): 115 tests pass on Linux; two reviews and CI under way. 38 parity rows open, for its fix round. Two losses to undo there if it can be done safely: git's `safe.directory`, and submodule changes in status and diff |
 | W1-D syntax | `rust/w1-d` | in work, U1 first |
-| W1-E release signing | `rust/w1-e` | in work |
-| W1-F JS sandbox | `rust/w1-f` | in work |
+| W1-E release signing | `rust/w1-e` | built (`5e578ea20`), all its parity rows closed, signs byte for byte as v1; review and CI under way |
+| W1-F JS sandbox | `rust/w1-f` | built (`e1464efa7`), all its parity rows closed; two reviews and CI under way |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local) | answered; results are in the plan (§3.4, §9). Second review done (Neon, at `be42d2d8b`): approve with fixes; the messages hold, the checker accepted evidence of another child or holder. The last step is in work: evidence per child, then two full runs. Until those are green its numbers are provisional. Keep the branch and its worktree until W2-B has taken over its wire tests |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
@@ -78,6 +78,13 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
   read sockets with `deckhand_os::sock::receive` only. For W2-B: the re-exec that disclaims TCC responsibility isn't in `deckhand-os`. For W2-E: macOS
   also answers *connection refused* when too many wait, so try several times before a holder counts as dead. For W2-F: `peer_dr_check` in the window
   still works without the proof of not being forked; remove it there.
+- From W1-C. For W3-A: stage with `UpdateIndex` (`--add --remove -z --stdin`); the user's own commit doesn't go through the launcher, since it must run their
+  hooks; ask the user when `Found::is_redirected`. For W3-D: an agent's SQL has no `LIKE` or `GLOB`, but `instr()`. `accounts::update` never waits: try again.
+- From W1-E. For W4-G: `newer_than: None` when pairing; choose `max_unpacked` and a limit for the packed size (v1: 128 MB); check the code requirement after
+  unpacking on a Mac; sync before switching. For W4-H: `update_signatures` and `update_sig_file_format` are covered, their rows are yours. For W6-C: the
+  names of release files are in `manifest.rs`.
+- From W1-F. For W2-C: remove `expect(dead_code)` in `sandbox/mod.rs`; load the source again after `is_dead()`. For W1-A and W4-I: `mod_ui_prompt`,
+  `mod.action` and `mod.exec.done` are spelled the same in Rust and in `prelude.js`; a command may nest 64 deep.
 - For W5-A, from W0-D: its test starts the holder in the *old* folder for `both-folders`. The SQLite side files of `timelines-log`, `timelines-log-torn`
   and `timelines-hot-journal` differ from build to build, so build such a tree once and compare it with itself. `ARCHIVE.md`'s form and a note's
   `trigger:` are taken from v1's source, since v1 shows neither.

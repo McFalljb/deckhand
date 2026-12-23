@@ -120,6 +120,7 @@ Versions come from the crates.io index, 2026-12-21. Re-check when pinning in W0-
 | macOS trust | `security-framework` 3.7.0 plus small FFI | It lacks `SecCodeCopySigningInformation` |
 | Mod engine | Deckhand's patched QuickJS-NG 0.18.0 | Stock `rquickjs` reopens the escapes that `vendor/quickjs-ng/deckhand.patch` closes. The window's `quickjs-jit` exports the same `JS_*` symbols: **never link both** |
 | Syntax | `tree-sitter` 0.27.3 and the vendored grammars | Highlighting **and** symbol outlines (`src/syntax/symbols.odin`) |
+| Base64 | `base64` 0.23.1 | Keys and `.sig` files. Read as v1 reads them: padding may be missing |
 | Archives | `tar` 0.4.47, `flate2` 1.1.11 with its Rust backend | To check and unpack a core archive (W1-E) |
 | TOML, time | `toml_edit` 0.25.22, `jiff` 1.1.1 | Job notes rewrite only the keys Deckhand knows |
 | Tests and policy | `trybuild` 1.0.128 for compile-fail tests, because `nextest` runs no doctests; `proptest` 1.12.0, `proptest-state-machine` 0.9.0, `itf` 0.4.0, `cargo-nextest` 0.9.146, `cargo-deny` 0.20.2 (the newest that devbox has), `cargo-fuzz` 0.13.2 | No `turmoil`, no `madsim` |

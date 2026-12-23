@@ -1,6 +1,8 @@
 // What the work area shows of the store: the session on screen, its panes and its tabs. Nothing here
 // draws or sends.
 
+import { messageTo } from "../modals/agents.js";
+
 /** @typedef {import("../../lib/store.js").DeckhandState} State */
 /** @typedef {import("../../lib/store.js").Row} Row */
 /** @typedef {"neutral" | "accent" | "success" | "warning" | "danger" | "info"} Tone */
@@ -234,10 +236,11 @@ export function splitOf(pane, ide, direction, tab) {
 
 /**
  * The menu of a tab in `pane` (one of `panesOf`): each entry with the commands it sends, one after the
- * other. The core has no pin for a tab, but a preview can be kept.
- * @returns {{ id: string, label: string, section: string, disabled: boolean, commands: import("deckhand").Command[] }[]}
+ * other. The core has no pin for a tab, but a preview can be kept. `refused`: why its agent takes no message
+ * (`refusalOf`, modals/agents.js), null without one; what writes one is the window's own, and is in `ui`.
+ * @returns {{ id: string, label: string, section: string, disabled: boolean, detail?: string, ui?: Record<string, unknown>, commands: import("deckhand").Command[] }[]}
  */
-export function tabActionsOf(session, tree, pane, tab, main, ide) {
+export function tabActionsOf(session, tree, pane, tab, main, ide, refused = null) {
   const tab_id = tab.id;
   const at = pane.tabs.indexOf(tab);
   const loose = (one) => one && isLoose(one, main);
@@ -264,6 +267,7 @@ export function tabActionsOf(session, tree, pane, tab, main, ide) {
           entry("Move", "move-right", "Move right", pane.id && loose(tab) && at < pane.tabs.length - 1, step(1)),
         ]
       : []),
+    ...(refused !== null ? [{ ...entry("Tab", "message", "Message…", refused === ""), detail: refused, ui: messageTo({ tab: tab_id }) }] : []),
     ...(tab.preview ? [entry("Tab", "keep", "Keep open", true, { type: "keep_tab", tab_id })] : []),
     // (the user's in src/core/command_table.odin, but newer than the released commands the types are of)
     ...(tab.peer_supported ? [entry("Tab", "mute", tab.peer_muted ? "Unmute peer messages" : "Mute peer messages", true, /** @type {any} */ ({ type: "peer_set_mute", tab_id, muted: !tab.peer_muted }))] : []),

@@ -13,6 +13,7 @@ export const OPENS = {
   dry_dock: { dry_dock_open: true },
   machines: { machines_open: true },
   handoff: { handoff_open: true },
+  message_agent: { message_open: true, message_to: {} },
   kit_gallery: { kit_gallery: true },
 };
 
@@ -35,6 +36,7 @@ export const COMMANDS = {
     ["restart_session", "Restart session", "", ""],
     ["close_session", "Close session", "", ""],
     ["handoff", "Hand off session…", "Go on in another session", ""],
+    ["message_agent", "Message an agent…", "Write to it without opening its tab", ""],
     ["mark_unread", "Mark as unread", "", "shift-cmd-u"],
     ["mark_all_read", "Mark all sessions as read", "", "alt-shift-cmd-u"],
   ],

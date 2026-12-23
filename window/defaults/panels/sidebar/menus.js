@@ -3,6 +3,7 @@
 
 import { setUi, store, toast } from "deckhand";
 import { HARNESSES, defaultHarness, isTab, launch } from "../overlays/model.js";
+import { messageTo, sessionRefusal } from "../modals/agents.js";
 import { browse, send, startIn } from "./act.js";
 import { FILTERS, NO_FILTER, SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
 
@@ -148,10 +149,12 @@ export function sessionMenu(view, { places, may, online }, s) {
   const onDisk = known && (s.agent !== "claude" || s.transcript);
   const moves = s.pinned && s.pin_index !== undefined ? [["up", "Move up", s.pin_index - 1], ["down", "Move down", s.pin_index + 1]] : [];
   const rename = renameOpen(s);
+  const refused = sessionRefusal(store.getState(), s.id); // null: it has no agent
   return [
     ...under(title, [
       ["why", reasonOf(s, online(s)), () => {}, { off: true }],
       ["info", "Session info…", (cx) => view.showInfo(cx, file), { off: !known || !may("session_info") }],
+      refused !== null && ["message", "Message…", () => setUi(messageTo({ session: s.id })), { off: refused !== "", detail: refused }],
       rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
       ["pin", s.pinned ? "Unpin" : "Pin", () => pin({ pi_session_id: sid }, !s.pinned), { off: !sid, detail: sid ? "" : "Not saved yet" }],
       ...moves.filter(([, , to]) => to >= 0 && to < (s.pin_count ?? Infinity)).map(([id, label, to]) => [id, label, () => pin({ pi_session_id: sid }, true, to)]),

@@ -7,6 +7,7 @@ import { ModSlot, Surface, run, setUi, store, toast, watch } from "deckhand";
 import { pathsToType } from "../../lib/paths.js";
 import { shallow } from "../../lib/store.js";
 import { bar, waitsOf } from "../atlas/bar.js";
+import { refusalOf } from "../modals/agents.js";
 import { deck, deckOf } from "./deck.js";
 import { Handoff } from "./handoff.js";
 import { Menus } from "./menu.js";
@@ -572,8 +573,9 @@ export default class Work extends View {
   tabItems(tab_id) {
     const pane = this.paneList().find((one) => one.tabs.some((tab) => tab.id === tab_id));
     if (!pane) return [];
-    const actions = tabActionsOf(this.session.value, this.tree.value, pane, pane.tabs.find((tab) => tab.id === tab_id), this.mainTab.value, this.ide.value);
-    return actions.map(({ commands, ...item }) => ({ ...item, on: () => void this.runAll(commands) }));
+    const tab = pane.tabs.find((tab) => tab.id === tab_id);
+    const actions = tabActionsOf(this.session.value, this.tree.value, pane, tab, this.mainTab.value, this.ide.value, refusalOf(store.getState(), tab));
+    return actions.map(({ commands, ui, ...item }) => ({ ...item, on: () => (ui ? setUi(ui) : void this.runAll(commands)) }));
   }
 
   async runAll(commands) {

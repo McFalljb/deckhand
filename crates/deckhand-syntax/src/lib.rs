@@ -10,6 +10,7 @@ mod markdown;
 mod outline;
 mod watch;
 
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
@@ -120,10 +121,15 @@ pub struct Limits<'a> {
     /// of nothing but brackets took 1.5 KB for each of its bytes.
     pub bytes: usize,
     pub symbols: usize,
+    /// The longest embedded code that is read: a code block or the front matter of a Markdown text. A longer one is plain.
+    pub embedded_bytes: usize,
     /// Set it from another thread to stop the work.
     pub cancelled: &'a AtomicBool,
     /// Whether the time is up. Asked every few milliseconds at most, so it must be quick.
     pub out_of_time: &'a (dyn Fn() -> bool + Sync),
+    /// Whether the time for all embedded code is up, which is less than that for the whole text. What isn't read by
+    /// then is plain.
+    pub embedded_out_of_time: &'a (dyn Fn() -> bool + Sync),
 }
 
 /// Tree-sitter forgets a stack of parsed nodes by recursion, one call for each node, and overflowing the
@@ -138,6 +144,8 @@ pub enum Refused {
     TooLong,
     /// It holds a NUL, so it is no text. Some grammars take that for the end and never come back.
     NotText,
+    /// More things are open at once than in anything written to be read (see `MAX_BRACKETS`).
+    TooDeep,
     OutOfTime,
     Cancelled,
     /// The system has no room for another thread.
@@ -158,7 +166,7 @@ impl Syntax {
 
     /// Reads all of `text`. Lines end with `\n` or `\r\n`; a lone `\r` ends none.
     pub fn read(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
-        if text.len() > limits.bytes.min(u32::MAX as usize) {
+        if text.len() > limits.bytes.min(u32::MAX as usize - 1) {
             return Err(Refused::TooLong);
         }
         if text.contains('\0') {
@@ -174,16 +182,22 @@ impl Syntax {
     fn read_here(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
         let watch = Watch::new(limits);
         watch.check()?;
-        let tree = parse(language, text, &watch)?;
-        let mut colours = vec![Token::Plain; text.len()];
-        self.highlights(language).paint(&tree, text, &mut colours, &watch)?;
-        let (symbols, more_symbols) = if language == Language::MARKDOWN {
-            self.paint_markdown(&tree, text, &mut colours, &watch)?;
-            markdown::headings(&tree, text, limits.symbols, &watch)?
+        // Markdown sees a heading's underline only when its line ends, so every text gets an end, which is cut off below
+        let ended = if text.is_empty() || text.ends_with('\n') { Cow::Borrowed(text) } else { Cow::Owned(format!("{text}\n")) };
+        let tree = parse(language, &ended, &watch)?;
+        let mut colours = vec![Token::Plain; ended.len()];
+        self.highlights(language).paint(&tree, &ended, &mut colours, &watch)?;
+        let (mut symbols, more_symbols) = if language == Language::MARKDOWN {
+            self.paint_markdown(&tree, &ended, &mut colours, &watch)?;
+            markdown::headings(&tree, &ended, limits.symbols, &watch)?
         } else {
-            outline::symbols(language, &tree, text, limits.symbols, &watch)?
+            outline::symbols(language, &tree, &ended, limits.symbols, &watch)?
         };
-        let spans = highlight::spans(&colours, &watch)?;
+        let last_line = 1 + text.matches('\n').count() as u32;
+        for symbol in &mut symbols {
+            symbol.end_line = symbol.end_line.min(last_line);
+        }
+        let spans = highlight::spans(&colours[..text.len()], &watch)?;
         watch.check()?; // what was cancelled at the very end isn't sent either
         let code = Code { spans, symbols, more_symbols };
         debug_assert_eq!(code.check(text, limits), Ok(()));
@@ -220,15 +234,48 @@ impl Code {
     }
 }
 
-/// Some grammars look ahead to the end of the text again and again, and Tree-sitter asks whether to go on only
-/// after a hundred such steps. So the text is handed over in pieces, and asking for one is a question too.
-const PIECE_BYTES: usize = 16 << 10;
+/// At the end of a text Tree-sitter takes everything still open apart, many times over, and never asks whether to go
+/// on; then each step of a query climbs from the innermost node to the outermost. In 198,000 files of packages at most
+/// 381 brackets were open at once.
+const MAX_BRACKETS: usize = 10_000;
+/// Operators in one expression nest too, and backticks, which don't say whether they open or close. The same files had
+/// at most 4,449 operators in one expression (a drawing in minified JavaScript) and 15,760 backticks.
+const MAX_MARKS: usize = 50_000;
+
+/// Whether more is open at once than a parser copes with, whatever the language.
+fn too_deep(text: &str) -> bool {
+    let (mut brackets, mut operators, mut backticks) = (0_usize, 0_usize, 0_usize);
+    for byte in text.bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => brackets += 1,
+            b')' | b']' | b'}' => (brackets, operators) = (brackets.saturating_sub(1), 0),
+            b';' | b',' | b'\n' => operators = 0,
+            b'<' | b'*' | b'-' | b'!' | b'=' | b'.' => operators += 1,
+            b'`' => backticks += 1,
+            _ => {}
+        }
+        if brackets > MAX_BRACKETS || operators > MAX_MARKS || backticks > MAX_MARKS {
+            return true;
+        }
+    }
+    false
+}
+
+/// Some grammars look ahead to the end of the text for each word, and Tree-sitter asks whether to go on only after a
+/// hundred such steps. So the text is handed over in pieces, and asking for one is a question too. Within a piece a
+/// grammar that finds nothing starts again at every character, so the time between two questions grows with its square.
+const PIECE_BYTES: usize = 4096;
 
 fn parse(language: Language, text: &str, watch: &Watch) -> Result<Tree, Refused> {
+    watch.work(text.len())?;
+    if too_deep(text) {
+        return Err(Refused::TooDeep);
+    }
     let mut parser = Parser::new();
     parser.set_language(&language.grammar()).expect("the grammars fit this Tree-sitter: tested");
-    let mut piece = |at: usize, _| match watch.work(PIECE_BYTES) {
-        Ok(()) => text.as_bytes().get(at..text.len().min(at + PIECE_BYTES)).unwrap_or_default(),
+    let mut piece = |at: usize, _| match watch.check() {
+        // never half a character: Tree-sitter would ask for its other half, and an empty answer ends the process
+        Ok(()) => text.as_bytes().get(at..text.floor_char_boundary(at + PIECE_BYTES)).unwrap_or_default(),
         Err(_) => &[], // the end, which stops every look ahead
     };
     let mut go_on = |_: &_| -> ControlFlow<()> { watch.go_on() };

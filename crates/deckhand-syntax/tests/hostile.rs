@@ -2,10 +2,10 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use common::{SYNTAX, read, samples};
+use common::{ROOM, SYNTAX, read, samples};
 use deckhand_syntax::{Language, Limits, Refused};
 
 /// What opens something, nests, or is looked at again and again.
@@ -15,6 +15,8 @@ const PIECES: &[&str] = &[
     "f\"{", "R\"(", "<<A\n", "a:\n ", "a :", "a.", "a,", "a=", "if a ", "fn a(", "\n", "\r\n", "\r", "a", "é", "🎉", " ", "\t", "1", "-", "=", "a b", "@", ";", "::", "\n---\n", "```a\n```\n",
 ];
 
+const WORST: &[(&str, &str)] = &[("cpp", "\r\n/*"), ("css", "__a "), ("json", "["), ("shell", "`")];
+
 fn repeated(piece: &str, bytes: usize) -> String {
     piece.repeat(bytes / piece.len())
 }
@@ -23,29 +25,67 @@ fn language(name: &str) -> Language {
     Language::from_name(name).unwrap()
 }
 
-/// Each took from seconds to forever, or ended the process, before something here bounded it.
+/// The time this process worked: on a busy machine it says the same.
+fn worked() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// The worst found among every piece in every language and thousands of pairs of them, which came back WORST after
+/// their time was up. Both this crate and Tree-sitter are optimised in tests too (the root Cargo.toml).
 #[test]
 fn a_huge_text_ends_soon_after_its_time_is_up() {
     const BYTES: usize = 512 << 10;
-    let budget = Duration::from_millis(300);
-    for (name, piece) in [("odin", "[a]("), ("typescript", "/*"), ("css", "__a "), ("go", "((a)"), ("c", "((a)"), ("json", "["), ("yaml", "[1,"), ("markdown", "`"), ("shell", "``` ")] {
+    let time = Duration::from_millis(500);
+    for (name, piece) in WORST {
         let text = repeated(piece, BYTES);
         read(language(name), "a").unwrap(); // compiles the query
-        let start = Instant::now();
-        let out_of_time = || start.elapsed() > budget;
-        let result = SYNTAX.read(language(name), &text, &Limits { bytes: BYTES, symbols: 2000, cancelled: &AtomicBool::new(false), out_of_time: &out_of_time });
-        let took = start.elapsed();
-        println!("{name} {piece:?}: {took:?}");
-        assert!(took < Duration::from_secs(10), "{name} {piece:?} took {took:?}"); // unoptimised, on a busy machine
-        assert!(result.is_ok() || result == Err(Refused::OutOfTime), "{name} {piece:?}: {:?}", result.err());
+        let start = worked();
+        let result = SYNTAX.read(language(name), &text, &Limits { bytes: BYTES, out_of_time: &|| worked() - start > time, ..ROOM });
+        let late = (worked() - start).saturating_sub(time);
+        println!("{name} {piece:?}: {late:?} late, {:?}", result.as_ref().err());
+        assert!(late < Duration::from_millis(500), "{name} {piece:?}: {late:?} late");
+        assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{name} {piece:?}: {:?}", result.err());
     }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let most: usize = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap().trim_end_matches("kB").trim().parse().unwrap();
+        assert!(most < 300 << 10, "{most} KiB of memory");
+    }
+}
+
+#[test]
+fn what_nests_too_deep_is_refused() {
+    let read = |text: &str| SYNTAX.read(language("ini"), text, &ROOM).map(|_| ());
+    for bracket in ["(", "[", "{"] {
+        assert_eq!(read(&bracket.repeat(10_000)), Ok(()));
+        assert_eq!(read(&bracket.repeat(10_001)), Err(Refused::TooDeep));
+    }
+    assert_eq!(read(&"([{}])\n".repeat(10_000)), Ok(()));
+    for operator in ["<", "*", "-", "!", "=", ".", "`"] {
+        assert_eq!(read(&operator.repeat(50_000)), Ok(()), "{operator}");
+        assert_eq!(read(&operator.repeat(50_001)), Err(Refused::TooDeep), "{operator}");
+    }
+    for end in [";", ",", "\n", ")", "]", "}"] {
+        assert_eq!(read(&format!("{}{end}-", "-".repeat(50_000))), Ok(()), "{end:?}");
+    }
+}
+
+/// A block that nests too deep ends only itself.
+#[test]
+fn a_deep_block_is_plain_and_ends_nothing_else() {
+    let code = read(language("markdown"), &format!("# a\n```json\n{}\n```\n", "[".repeat(5000))).unwrap();
+    assert_eq!(code.symbols.len(), 1);
+    let text = format!("# a\n```json\n{}\n```\n", "[".repeat(10_001));
+    assert_eq!(read(language("markdown"), &text).err(), Some(Refused::TooDeep), "the text itself nests as deep");
 }
 
 /// Reads until the caller was asked `stop` times, and says how often it was asked.
 fn asked(language: Language, text: &str, stop: usize) -> usize {
     let asked = AtomicUsize::new(0);
     let out_of_time = || asked.fetch_add(1, Ordering::Relaxed) + 1 >= stop;
-    let result = SYNTAX.read(language, text, &Limits { bytes: text.len(), symbols: 2000, cancelled: &AtomicBool::new(false), out_of_time: &out_of_time });
+    let result = SYNTAX.read(language, text, &Limits { out_of_time: &out_of_time, ..ROOM });
     assert_eq!(result.err(), (asked.load(Ordering::Relaxed) >= stop).then_some(Refused::OutOfTime));
     asked.into_inner()
 }
@@ -55,19 +95,22 @@ fn asked(language: Language, text: &str, stop: usize) -> usize {
 #[test]
 fn the_caller_is_asked_while_colours_are_found() {
     for (name, piece) in [("yaml", "{"), ("rust", "{")] {
-        let text = repeated(piece, 16 << 10);
+        let text = repeated(piece, 10_000);
         let asked = asked(language(name), &text, usize::MAX);
         assert!(asked > text.len() / 64, "{name}: asked {asked} times for {} bytes", text.len());
     }
 }
 
-/// A parse that is stopped halfway leaves a deep stack behind, which Tree-sitter frees by recursion.
+/// Tree-sitter asks for the rest of a character that a piece of the text ends in, and an empty answer, which is how
+/// a stopped parse ends, made it read the memory at address zero.
 #[test]
-fn stopping_a_deep_parse_does_not_end_the_process() {
-    let text = repeated("[a](", 64 << 10);
-    let all = asked(language("odin"), &text, usize::MAX);
-    for tenths in [3, 5, 7, 9] {
-        asked(language("odin"), &text, all * tenths / 10);
+fn a_parse_can_be_stopped_within_long_foreign_words() {
+    for lead in ["", "x", "xx", "xxx"] {
+        let text = format!("--[[{lead}{}", "\u{1f389}".repeat(20_000));
+        let all = asked(language("lua"), &text, usize::MAX);
+        for stop in 1..all {
+            asked(language("lua"), &text, stop);
+        }
     }
 }
 

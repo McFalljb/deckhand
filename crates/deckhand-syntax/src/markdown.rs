@@ -15,7 +15,7 @@ use crate::{Refused, Symbol, SymbolKind, Syntax, Token, parse};
 const FRONT_MATTER_LINES: usize = 512;
 /// Looking for the ends of links and bold takes time that grows with the square of the line. A longer line
 /// keeps only the colours of its block.
-const LINE_BYTES: usize = 4096;
+const LINE_BYTES: usize = 4096; // without its end
 /// How far the two halves of a link, or of code in several backticks, may reach.
 const PAIR_BYTES: usize = 512;
 
@@ -92,51 +92,95 @@ impl Syntax {
         paint_inline(&text[at..], &mut colours[at..], watch)
     }
 
+    /// Paints embedded code, or leaves it plain.
     fn paint_part(&self, language: Language, part: Range<usize>, text: &str, colours: &mut [Token], watch: &Watch) -> Result<(), Refused> {
-        let text = &text[part.clone()];
-        self.highlights(language).paint(&parse(language, text, watch)?, text, &mut colours[part], watch)
+        if !watch.may_embed(part.len()) {
+            return Ok(());
+        }
+        let (text, colours) = (&text[part.clone()], &mut colours[part]);
+        let painted = watch.embedded(|| self.highlights(language).paint(&parse(language, text, watch)?, text, colours, watch))?;
+        if painted { Ok(()) } else { fill(colours, 0..text.len(), Token::Plain, watch) }
     }
+}
+
+/// Up to where nothing closes what opens before it, for each kind of mark. So the rest of a line, or of a text, is
+/// searched once and not again for every mark in it.
+#[derive(Default)]
+struct Unclosed {
+    comment: usize,
+    address: usize,
+    code: usize,
+    stars: usize,
+    underscores: usize,
 }
 
 /// Paints comments, code, links and bold in text between code blocks. Only a comment may go over a line's end.
 fn paint_inline(text: &str, colours: &mut [Token], watch: &Watch) -> Result<(), Refused> {
     let text = text.as_bytes();
-    let (mut at, mut line) = (0, 0..0);
+    let mut unclosed = Unclosed::default();
+    let (mut at, mut line, mut last_link) = (0, 0..0, None);
     while at < text.len() {
         watch.work(1)?;
-        if at >= line.end {
-            line = at..text[at..].iter().position(|b| *b == b'\n').map_or(text.len(), |n| at + n + 1);
-            watch.work(line.len())?;
+        if at == 0 || at > line.end {
+            line = at..find(&text[at..], b"\n").map_or(text.len(), |n| at + n);
+            watch.work(2 * line.len())?;
             if line.len() > LINE_BYTES {
-                at = line.end;
+                at = line.end + 1;
                 continue;
             }
+            last_link = text[line.clone()].windows(2).rposition(|two| two == b"](").map(|n| at + n);
         }
         let before = (at > line.start).then(|| text[at - 1]);
         let rest = &text[at..line.end];
-        let (length, token) = match rest[0] {
-            b'\\' => (rest.len().min(2), None),
-            b'<' if rest.starts_with(b"<!--") => {
-                let end = find(&text[at + 4..], b"-->");
+        let (length, token) = match rest.first() {
+            None => (1, None),
+            Some(b'\\') => (rest.len().min(2), None),
+            Some(b'<') if at >= unclosed.comment && rest.starts_with(b"<!--") => {
+                let end = find(&text[at + 4..], b"-->").map(|n| 4 + n + 3);
                 watch.work(end.unwrap_or(text.len() - at))?;
-                (end.map_or(1, |n| 4 + n + 3), end.map(|_| Token::Comment))
+                if end.is_none() {
+                    unclosed.comment = text.len();
+                }
+                found(end, Token::Comment)
             }
-            b'<' => found(address(rest), Token::Link),
-            b'`' => {
+            Some(b'<') if at >= unclosed.address && (rest.starts_with(b"<http://") || rest.starts_with(b"<https://")) => {
+                let end = rest.iter().position(|b| matches!(b, b'>' | b' ' | b'\t')).unwrap_or(rest.len());
+                watch.work(end)?;
+                let closed = rest.get(end) == Some(&b'>');
+                if !closed {
+                    unclosed.address = at + end;
+                }
+                found(closed.then_some(end + 1), Token::Link)
+            }
+            Some(b'`') => {
                 let ticks = rest.iter().take_while(|b| **b == b'`').count();
-                watch.work(rest.len())?;
-                let end = code(rest, ticks);
+                let end = if ticks > 1 || at >= unclosed.code { code(rest, ticks) } else { None };
+                watch.work(end.unwrap_or(if ticks > 1 { PAIR_BYTES } else { 1 }))?;
+                if ticks == 1 && end.is_none() {
+                    watch.work(rest.len())?;
+                    unclosed.code = line.end;
+                }
                 (end.unwrap_or(ticks), end.map(|_| Token::String))
             }
-            b'[' | b'!' => {
+            Some(b'[' | b'!') if last_link.is_some_and(|last| at < last) => {
                 watch.work(2 * PAIR_BYTES)?;
                 found(link(rest), Token::Link)
             }
-            b'*' | b'_' => {
-                watch.work(rest.len())?;
-                found(bold(rest, before), Token::Heading)
+            Some(mark @ (b'*' | b'_')) => {
+                let until = if *mark == b'*' { &mut unclosed.stars } else { &mut unclosed.underscores };
+                let end = if at >= *until && opens_bold(rest, before) {
+                    let end = bold(rest);
+                    watch.work(end.unwrap_or(rest.len()))?;
+                    if end.is_none() {
+                        *until = line.end;
+                    }
+                    end
+                } else {
+                    None
+                };
+                found(end, Token::Heading)
             }
-            _ => (1, None),
+            Some(_) => (1, None),
         };
         if let Some(token) = token {
             fill(colours, at..at + length, token, watch)?;
@@ -155,15 +199,6 @@ fn find(text: &[u8], what: &[u8]) -> Option<usize> {
 }
 
 // Each of these takes the rest of a line and gives the length of what it begins with.
-
-/// `<https://…>`
-fn address(rest: &[u8]) -> Option<usize> {
-    if !rest.starts_with(b"<http://") && !rest.starts_with(b"<https://") {
-        return None;
-    }
-    let end = rest.iter().position(|b| matches!(b, b'>' | b' ' | b'\t' | b'\n'))?;
-    (rest[end] == b'>').then_some(end + 1)
-}
 
 /// `` `code` ``, with as many backticks at its end as at its start
 fn code(rest: &[u8], ticks: usize) -> Option<usize> {
@@ -211,19 +246,24 @@ fn closing(rest: &[u8], open: u8, close: u8) -> Option<usize> {
     None
 }
 
-/// `**bold**` or `__bold__`; not the underscores in `a__b__c`
-fn bold(rest: &[u8], before: Option<u8>) -> Option<usize> {
+/// Not the underscores in `a__b__c`.
+fn in_word(mark: u8, beside: Option<&u8>) -> bool {
+    mark == b'_' && beside.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
+fn opens_bold(rest: &[u8], before: Option<u8>) -> bool {
     let mark = rest[0];
-    let in_word = |b: Option<&u8>| mark == b'_' && b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
-    let inner = |b: u8| b != mark && !matches!(b, b' ' | b'\t' | b'\n');
-    if rest.get(1) != Some(&mark) || !inner(*rest.get(2)?) || in_word(before.as_ref()) {
-        return None;
-    }
+    rest.get(1) == Some(&mark) && rest.get(2).is_some_and(|b| *b != mark && !matches!(b, b' ' | b'\t')) && !in_word(mark, before.as_ref())
+}
+
+/// `**bold**` or `__bold__`
+fn bold(rest: &[u8]) -> Option<usize> {
+    let mark = rest[0];
     let mut at = 2;
     while at + 1 < rest.len() {
         if rest[at] == b'\\' {
             at += 2;
-        } else if rest[at] == mark && rest[at + 1] == mark && inner(rest[at - 1]) && !in_word(rest.get(at + 2)) {
+        } else if rest[at] == mark && rest[at + 1] == mark && ![mark, b' ', b'\t'].contains(&rest[at - 1]) && !in_word(mark, rest.get(at + 2)) {
             return Some(at + 2);
         } else {
             at += 1;
@@ -287,4 +327,40 @@ fn heading<'t>(node: Node, text: &'t str) -> Option<(&'t str, u32)> {
     let bare = name.trim_end_matches('#');
     let closed = node.kind() == "atx_heading" && (bare.is_empty() || bare.ends_with([' ', '\t']));
     Some((if closed { bare } else { name }, level))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::Limits;
+
+    /// Steps for each byte, as the watch counts them: the same on every machine.
+    fn steps(text: &str) -> usize {
+        let asked = AtomicUsize::new(0);
+        let limits = Limits {
+            bytes: 0,
+            embedded_bytes: 0,
+            symbols: 0,
+            cancelled: &AtomicBool::new(false),
+            out_of_time: &|| asked.fetch_add(1, Ordering::Relaxed) == usize::MAX,
+            embedded_out_of_time: &|| false,
+        };
+        paint_inline(text, &mut vec![Token::Plain; text.len()], &Watch::new(&limits)).unwrap();
+        asked.into_inner() * Watch::WORK_BETWEEN_CHECKS / text.len()
+    }
+
+    /// The search for what closes a mark goes over the rest of the line or of the text. It must do so once, not again
+    /// for every mark.
+    #[test]
+    fn unclosed_marks_are_searched_once() {
+        for mark in ["<!-- a", "<http://a", "<https://a", "**a ", "__a ", "`a``", "[a ", "![a ", "[a] (b) "] {
+            for line in [40, 4000, 400_000] {
+                let line = format!("{}\n", mark.repeat(line / mark.len()));
+                let steps = steps(&line.repeat(1 + 400_000 / line.len()));
+                assert!(steps < 10, "{steps} steps for each byte of {mark:?} in lines of {}", line.len());
+            }
+        }
+    }
 }

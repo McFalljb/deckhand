@@ -4,8 +4,8 @@ mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use common::{SYNTAX, read, samples};
-use deckhand_syntax::{Code, Language, Limits, Refused, Symbol, Token};
+use common::{ROOM, SYNTAX, read, samples};
+use deckhand_syntax::{Code, Language, Limits, Refused, Token};
 
 fn language(name: &str) -> Language {
     Language::from_name(name).unwrap()
@@ -93,7 +93,7 @@ fn a_stopped_read_gives_nothing() {
                     cancelled.fetch_or(now && stop_by_cancel, Ordering::Relaxed);
                     now && !stop_by_cancel
                 };
-                match SYNTAX.read(language, &sample, &Limits { bytes: sample.len(), symbols: 2000, cancelled: &cancelled, out_of_time: &out_of_time }) {
+                match SYNTAX.read(language, &sample, &Limits { cancelled: &cancelled, out_of_time: &out_of_time, ..ROOM }) {
                     Err(refused) => assert_eq!(refused, why),
                     Ok(code) => {
                         assert_eq!(code, whole, "{name}");
@@ -110,8 +110,7 @@ fn a_stopped_read_gives_nothing() {
 
 #[test]
 fn limits_are_exact() {
-    let (never, go_on) = (AtomicBool::new(false), || false);
-    let limits = |bytes, symbols| Limits { bytes, symbols, cancelled: &never, out_of_time: &go_on };
+    let limits = |bytes, symbols| Limits { bytes, symbols, ..ROOM };
     let text = "a=1\n\nb() { :; }\nc() { :; }\n";
     let read = |bytes, symbols| SYNTAX.read(language("shell"), text, &limits(bytes, symbols));
     assert_eq!(read(text.len() - 1, 2), Err(Refused::TooLong));
@@ -138,11 +137,126 @@ fn an_empty_text_has_nothing() {
     }
 }
 
+/// Clients leave room for 160 bytes.
 #[test]
 fn a_long_name_is_cut_between_characters() {
-    let name = "é".repeat(Symbol::NAME_BYTES);
-    let code = read(language("markdown"), &format!("# x{name}\n")).unwrap();
-    assert_eq!(code.symbols[0].name, format!("x{}", "é".repeat(Symbol::NAME_BYTES / 2 - 1)));
+    let name = |heading: &str| read(language("markdown"), &format!("# {heading}\n")).unwrap().symbols[0].name.clone();
+    let longest = "a".repeat(160);
+    assert_eq!(name(&longest), longest);
+    assert_eq!(name(&format!("{longest}b")), longest);
+    // the 160th byte is in the middle of a character
+    assert_eq!(name(&format!("x{}", "é".repeat(100))), format!("x{}", "é".repeat(79)));
+}
+
+/// The last line counts the same without its end, in each language.
+#[test]
+fn a_text_needs_no_line_end() {
+    for (name, sample) in samples() {
+        let language = language(name.split('.').next().unwrap());
+        let bare = sample.trim_end_matches(['\r', '\n']);
+        let (with, without) = (read(language, &format!("{bare}\n")).unwrap(), read(language, bare).unwrap());
+        let last_line = 1 + bare.matches('\n').count() as u32;
+        let cut = |mut code: Code| {
+            code.spans.iter_mut().for_each(|span| span.end = span.end.min(bare.len() as u32));
+            code.symbols.iter_mut().for_each(|symbol| symbol.end_line = symbol.end_line.min(last_line));
+            code
+        };
+        assert_eq!(cut(with), without, "{name}");
+    }
+}
+
+#[test]
+fn an_underlined_heading_may_be_the_last_line() {
+    for (text, heading) in [("Title\n===", "1-2 heading Title"), ("Title\n---", "1-2 heading Title"), ("a\n\nTitle\n=", "3-4 heading Title")] {
+        assert_eq!(outline("markdown", text), [heading], "{text:?}");
+    }
+}
+
+#[test]
+fn a_long_line_keeps_only_its_block_colours() {
+    let mark = "**b** ";
+    for (bytes, token) in [(4096, Token::Heading), (4097, Token::Plain)] {
+        for end in ["", "\n", "\nmore\n"] {
+            let text = format!("{mark}{}{end}", "x".repeat(bytes - mark.len()));
+            assert_eq!(token_of(&read(language("markdown"), &text).unwrap(), &text, mark), token, "{bytes} bytes and {end:?}");
+        }
+    }
+}
+
+/// A half of a link has 512 bytes with its opening bracket, and as much is between several backticks.
+#[test]
+fn a_pair_of_marks_reaches_so_far() {
+    for (open, longest, close) in [("[", 510, "](a)"), ("[a](", 510, ")"), ("``", 511, "``")] {
+        for (bytes, is_pair) in [(longest, true), (longest + 1, false)] {
+            let code = read(language("markdown"), &format!("{open}{}{close}", "x".repeat(bytes))).unwrap();
+            assert_eq!(!code.spans.is_empty(), is_pair, "{open} and {bytes} bytes");
+        }
+    }
+}
+
+/// The closing line may be the 512th.
+#[test]
+fn front_matter_has_so_many_lines() {
+    for (keys, token) in [(510, Token::Property), (511, Token::Plain)] {
+        let text = format!("---\n{}---\n", "key: 1\n".repeat(keys));
+        assert_eq!(token_of(&read(language("markdown"), &text).unwrap(), &text, "key"), token, "{keys} keys");
+    }
+}
+
+/// `impl`, `mod` and the like in one another: each is two nodes deeper.
+#[test]
+fn an_outline_has_so_many_levels() {
+    let text = format!("{}{}", "mod a {".repeat(40), "}".repeat(40));
+    let symbols = read(language("rust"), &text).unwrap().symbols;
+    assert_eq!((symbols.len(), symbols.last().unwrap().depth), (16, 15));
+}
+
+// ---- embedded code
+
+/// The heading, the code block and the bold words around it, and the colour of the block's first key.
+fn around(limits: &Limits, code: &str) -> (usize, Token, Token) {
+    let text = format!("# a\n\n```json\n{code}```\n\n**b**\n");
+    let read = SYNTAX.read(language("markdown"), &text, limits).unwrap();
+    (read.symbols.len(), token_of(&read, &text, "**b**"), token_of(&read, &text, "\"key\""))
+}
+
+#[test]
+fn embedded_code_has_a_limit_of_its_own() {
+    let code = "{\"key\": 1}\n";
+    let key = token_of(&read(language("json"), code).unwrap(), code, "\"key\"");
+    assert_eq!(around(&Limits { embedded_bytes: code.len(), ..ROOM }, code), (1, Token::Heading, key));
+    assert_eq!(around(&Limits { embedded_bytes: code.len() - 1, ..ROOM }, code), (1, Token::Heading, Token::Plain));
+}
+
+/// Stops the embedded code at every single point where the caller is asked.
+#[test]
+fn slow_embedded_code_is_plain_and_ends_nothing_else() {
+    let code = format!("[{}{{}}]\n", "{\"key\": 1},\n".repeat(10_000));
+    let mut stop = 0;
+    loop {
+        let asked = AtomicUsize::new(0);
+        let (_, bold, key) = around(&Limits { embedded_out_of_time: &|| asked.fetch_add(1, Ordering::Relaxed) >= stop, ..ROOM }, &code);
+        assert_eq!(bold, Token::Heading);
+        if asked.into_inner() <= stop {
+            assert_ne!(key, Token::Plain);
+            break;
+        }
+        assert_eq!(key, Token::Plain, "stopped at {stop}");
+        stop += 1 + stop / 4;
+    }
+    assert!(stop > 10);
+}
+
+/// The time for all of the text, and a wish to cancel, end embedded code and everything with it.
+#[test]
+fn the_whole_time_counts_in_embedded_code_too() {
+    let text = format!("# a\n```json\n[{}{{}}]\n```\n", "{\"key\": 1},\n".repeat(10_000));
+    let embedding = AtomicBool::new(false);
+    let limits = Limits { embedded_out_of_time: &|| embedding.fetch_or(true, Ordering::Relaxed) && false, ..ROOM };
+    let stopped = SYNTAX.read(language("markdown"), &text, &Limits { out_of_time: &|| embedding.load(Ordering::Relaxed), ..limits });
+    assert_eq!(stopped, Err(Refused::OutOfTime));
+    embedding.store(false, Ordering::Relaxed);
+    assert_eq!(SYNTAX.read(language("markdown"), &text, &Limits { cancelled: &embedding, ..limits }), Err(Refused::Cancelled));
 }
 
 // ---- where v1 was wrong
@@ -169,12 +283,4 @@ fn a_function_that_returns_a_reference_is_in_the_outline() {
 #[test]
 fn a_dockerfile_lists_its_arguments_and_variables() {
     assert_eq!(outline("dockerfile", "ARG A=1\nENV B 2\nENV C=3 D=4\n"), ["1-1 const A", "2-2 const B", "3-3 const C", "3-3 const D"]);
-}
-
-/// v1 stopped after 4096 bytes of a line only for what is inside lines, and so does v2.
-#[test]
-fn a_very_long_line_keeps_its_block_colours() {
-    let text = format!("# **a**{}\n\n**b**\n", " x".repeat(3000));
-    let code = read(language("markdown"), &text).unwrap();
-    assert_eq!((token_of(&code, &text, "# "), token_of(&code, &text, "**b**")), (Token::Punctuation, Token::Heading));
 }

@@ -5,11 +5,14 @@ use deckhand_syntax::{Code, Language, Limits, Refused, Syntax};
 
 pub static SYNTAX: LazyLock<Syntax> = LazyLock::new(Syntax::new);
 
-/// Reads with room and time for everything.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+/// Room and time for everything.
+pub static ROOM: Limits<'static> = Limits { bytes: 1 << 24, embedded_bytes: 1 << 24, symbols: 2000, cancelled: &NEVER, out_of_time: &|| false, embedded_out_of_time: &|| false };
+
 pub fn read(language: Language, text: &str) -> Result<Code, Refused> {
-    let limits = Limits { bytes: 1 << 24, symbols: 2000, cancelled: &AtomicBool::new(false), out_of_time: &|| false };
-    let code = SYNTAX.read(language, text, &limits)?;
-    code.check(text, &limits).unwrap();
+    let code = SYNTAX.read(language, text, &ROOM)?;
+    code.check(text, &ROOM).unwrap();
     Ok(code)
 }
 

@@ -673,6 +673,7 @@ name = "deckhand-syntax"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "rustix",
  "tree-sitter",
 ]
 

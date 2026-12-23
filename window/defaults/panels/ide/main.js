@@ -146,6 +146,7 @@ export default class Ide extends View {
     // (a folder that is no repository is refused: that is not worth a message every time)
     const { ok, data, error = "" } = await command({ type: "changes_list", path: root });
     this.asking = false;
+    if (this.at.value.root !== root) return void this.ask(false); // that was of the checkout before
     const changed = ok ? data.files ?? [] : [];
     const listed = { root, top: ok ? data.root ?? "" : "", files: ok && data.loading && changed.length === 0 ? this.of(root) : changed, error: ok ? data.error ?? "" : error, loading: ok && data.loading === true };
     if (JSON.stringify(listed) !== JSON.stringify(this.listed)) {

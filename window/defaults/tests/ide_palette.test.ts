@@ -155,9 +155,11 @@ function rowList(self: any) {
     const shown = self.rows.filter((one: any) => (one.heading && (heading = one.id), one.heading || !self.folded.has(heading)));
     let at = shown.findIndex((one: any) => one.id === self.chosen);
     if (at < 0 && by < 0) at = 0;
-    do at = (at + by + rows.length) % rows.length;
-    while (rows[at].heading && !headings);
-    return (self.chosen = rows[at].id);
+    for (let i = 0; i < shown.length; i++) {
+      at = (at + by + shown.length) % shown.length;
+      if (headings || !shown[at].heading) return (self.chosen = shown[at].id);
+    }
+    return null;
   };
   self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
   self.fold_all = (folded: boolean) => void (self.folded = new Set(folded ? self.rows.filter((one: any) => one.heading).map((one: any) => one.id) : []));
@@ -647,6 +649,19 @@ describe("the explorer's tree", () => {
     expect(await again()).toEqual([["find_files"], 0]);
     paths = ["src/a.rs", "src/b.rs"];
     expect(await again()).toEqual([["find_files"], 1]);
+  });
+
+  test("another checkout is asked about at once, also while git's word on the one before is on its way", async () => {
+    let answer!: (result: any) => void;
+    answers.changes_list = ({ path }) => (path === REPO ? new Promise((done) => (answer = done)) : { ok: true, data: { root: path, files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
+    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, files: NOTHING.files });
+    await settle();
+    setUi({ ide_root: "/work/other" });
+    await settle();
+    answer({ ok: true, data: { root: REPO, files: [] } });
+    await settle();
+    expect(of("changes_list").map((one) => one.path)).toEqual([REPO, "/work/other"]);
+    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "Search"]);
   });
 
   test("git's word that is still being read is asked for again by one timer, without the files", async () => {
@@ -1286,6 +1301,17 @@ describe("the explorer's files", () => {
       }
     });
 
+    test("a name is taken however its letters are written, and one of two alike is no old file to replace", async () => {
+      await open(["docs/", "docs/cafe\u0301.txt"]);
+      const both = async (paths: string[], answer: string) => (await drop(paths, "docs"), press(answer), settle());
+      await both(["/Users/me/caf\u00e9.txt"], "clash-replace");
+      expect(changes()).toEqual([{ type: "delete_path", path: `${REPO}/docs/cafe\u0301.txt`, undoable: true }, { type: "fs_copy", from: "/Users/me/caf\u00e9.txt", to: `${REPO}/docs/caf\u00e9.txt` }]);
+      sent.length = 0;
+      await both(["/a/x.txt", "/b/x.txt"], "clash-replace");
+      expect(changes()).toEqual([{ type: "fs_copy", from: "/a/x.txt", to: `${REPO}/docs/x.txt` }, { type: "fs_copy", from: "/b/x.txt", to: `${REPO}/docs/x.txt`, unique: true }]);
+      expect([disk.has(`${REPO}/docs/x copy.txt`), toasts]).toEqual([true, []]);
+    });
+
     test("rows move to where they are dropped, the Finder's files are copied there", async () => {
       await open();
       await drop([`${REPO}/README.md`, `${REPO}/zoo.txt`], "src");
@@ -1300,17 +1326,6 @@ describe("the explorer's files", () => {
       await drop([`${REPO}/src`], "src/deep");
       await drop(["/deckhand-tab/71/zsh"], "src");
       expect([changes(), toasts]).toEqual([[], [["src cannot go into itself", "warning"]]]);
-    });
-
-    test("a name is taken however its letters are written, and one of two alike is no old file to replace", async () => {
-      await open(["docs/", "docs/cafe\u0301.txt"]);
-      const both = async (paths: string[], answer: string) => (await drop(paths, "docs"), press(answer), settle());
-      await both(["/Users/me/caf\u00e9.txt"], "clash-replace");
-      expect(changes()).toEqual([{ type: "delete_path", path: `${REPO}/docs/cafe\u0301.txt`, undoable: true }, { type: "fs_copy", from: "/Users/me/caf\u00e9.txt", to: `${REPO}/docs/caf\u00e9.txt` }]);
-      sent.length = 0;
-      await both(["/a/x.txt", "/b/x.txt"], "clash-replace");
-      expect(changes()).toEqual([{ type: "fs_copy", from: "/a/x.txt", to: `${REPO}/docs/x.txt` }, { type: "fs_copy", from: "/b/x.txt", to: `${REPO}/docs/x.txt`, unique: true }]);
-      expect([disk.has(`${REPO}/docs/x copy.txt`), toasts]).toEqual([true, []]);
     });
 
     test("paths are typed so that no shell reads more in them", () => {
@@ -1377,6 +1392,19 @@ describe("the explorer's files", () => {
       expect(disk.has(`${REPO}/zoo.txt`)).toBe(true);
     });
 
+    test("each of several is known as it was made, whatever happens to it while the rest are", async () => {
+      await open();
+      const { ops } = view.explorer;
+      const own = answers.fs_copy;
+      answers.fs_copy = async (request: any) => {
+        if (request.to.endsWith("big")) disk.files.get(`${REPO}/small`)!.text = "words"; // saved in an editor
+        return own(request);
+      };
+      await ops.copy(REPO, [{ from: "/a/small", to: `${REPO}/small` }, { from: "/a/big", to: `${REPO}/big` }]);
+      await ops.back(REPO, "undo");
+      expect([disk.has(`${REPO}/small`), toasts]).toEqual([true, [["Not undone: small changed since", "warning"]]]);
+    });
+
     test("twenty of them are kept, for each checkout, and a new one ends what could be done again", async () => {
       await open([]);
       const { ops } = view.explorer;
@@ -1403,19 +1431,6 @@ describe("the explorer's files", () => {
 
   describe("the file in front", () => {
     const FRONT = { desk: { ...DESK, left_tab: "files" }, panes: { sessions: [{ session: 7, ide: { active: 41, focused: 1, panes: [{ id: 1, active: 41 }] } }] } };
-
-    test("each of several is known as it was made, whatever happens to it while the rest are", async () => {
-      await open();
-      const { ops } = view.explorer;
-      const own = answers.fs_copy;
-      answers.fs_copy = async (request: any) => {
-        if (request.to.endsWith("big")) disk.files.get(`${REPO}/small`)!.text = "words"; // saved in an editor
-        return own(request);
-      };
-      await ops.copy(REPO, [{ from: "/a/small", to: `${REPO}/small` }, { from: "/a/big", to: `${REPO}/big` }]);
-      await ops.back(REPO, "undo");
-      expect([disk.has(`${REPO}/small`), toasts]).toEqual([true, [["Not undone: small changed since", "warning"]]]);
-    });
 
     test("is marked when it is asked for, in the folders it is in", async () => {
       await open(undefined, FRONT);
@@ -1954,21 +1969,6 @@ describe("the search", () => {
     expect(store.getState().ui.ide_open).toBe(false);
   });
 
-  test("F4 with nothing found goes to the search", async () => {
-    start(Ide, { ide_open: false });
-    setUi({ ide_search_step: "1 1" });
-    await settle();
-    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "search" });
-  });
-
-  test("⌘ opens it beside the file that is there", async () => {
-    answers.open_file = () => ({ ok: true, created_id: 90 });
-    const aside = async (views: any) => {
-      start(Ide, { ide_open: true, ide_tab: "search" }, { ...VIEWS, ...views });
-      await settle();
-      await find("needle");
-      sent.length = 0;
-      last(named("RowList")[0], "on_open")("docs/b.md:3:3", true, cx);
   test("F4 opens what the files that are folded have, however they were folded", async () => {
     await open();
     await find("needle");
@@ -1996,6 +1996,21 @@ describe("the search", () => {
     expect(search().words.focused).toBe(focused + 1);
   });
 
+  test("F4 with nothing found goes to the search", async () => {
+    start(Ide, { ide_open: false });
+    setUi({ ide_search_step: "1 1" });
+    await settle();
+    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "search" });
+  });
+
+  test("⌘ opens it beside the file that is there", async () => {
+    answers.open_file = () => ({ ok: true, created_id: 90 });
+    const aside = async (views: any) => {
+      start(Ide, { ide_open: true, ide_tab: "search" }, { ...VIEWS, ...views });
+      await settle();
+      await find("needle");
+      sent.length = 0;
+      last(named("RowList")[0], "on_open")("docs/b.md:3:3", true, cx);
       await settle();
       return sent.slice(1);
     };

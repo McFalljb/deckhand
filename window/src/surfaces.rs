@@ -25,7 +25,7 @@ use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, Syn
 use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
-use deckhand_find::{Symbol, symbols};
+use deckhand_find::{Symbol, same_file, symbols};
 use deckhand_kit::{ActiveTheme, CodeCommand, KitThemeExt as _};
 use deckhand_shell::Finds;
 use deckhand_surfaces::FrameService;
@@ -2541,8 +2541,8 @@ impl Surfaces {
         let HunkWish { root, path, verb, hunk, .. } = wish.clone();
         let found = cx.background_spawn(async move {
             if verb == HunkVerb::Discard {
-                let file = root.join(&path).canonicalize().map_err(|why| why.to_string())?;
-                if unsaved.iter().any(|open| Path::new(open).canonicalize().is_ok_and(|open| open == file)) {
+                let file = root.join(&path);
+                if unsaved.iter().any(|open| same_file(Path::new(open), &file)) {
                     return Err("This file has unsaved text: save it first".to_owned());
                 }
             }
@@ -4641,6 +4641,53 @@ pub mod tests {
         tell_changes(&mut desk, &repo, false, json!({"diff_notice": "again"}));
         assert_eq!((press(&mut desk), press(&mut desk)), (was.clone(), was));
         assert!(desk.toasts.borrow().last().unwrap().contains("unsaved text"));
+    }
+
+    // The core has one document for every name of a file, and the path of the one it was opened by.
+    #[test]
+    fn a_hunk_is_not_discarded_under_text_typed_by_another_name_of_the_file() {
+        let (mut desk, repo, view) = two_changes();
+        let (file, link) = (repo.path("a.rs"), repo.path("b.rs"));
+        let was = std::fs::read_to_string(&file).unwrap();
+        std::fs::hard_link(&file, &link).unwrap();
+        let refused = |desk: &mut Desk, how: &str| {
+            tell_changes(desk, &repo, false, json!({"diff_notice": how}));
+            for _ in 0..2 {
+                desk.with(|_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.go_to_hunk(0, cx);
+                        v.act(1, window, cx);
+                    })
+                });
+                desk.with(|_, _, _| ());
+                hunk_commands(desk, false);
+            }
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), was, "{how}");
+            assert!(desk.toasts.borrow_mut().pop().is_some_and(|said| said.contains("unsaved text")), "{how}");
+        };
+        let docs = |desk: &mut Desk, path: &Path, dirty: bool| {
+            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [{"id": 70, "path": path, "tabs": [5], "dirty": dirty}]}}}));
+        };
+        docs(&mut desk, &link, true);
+        refused(&mut desk, "in a browser");
+        // typed here and not sent yet: the core's word is that nothing is unsaved
+        docs(&mut desk, &link, false);
+        let path = link.to_str().unwrap().to_owned();
+        desk.texts.insert(70, Text { path: path.clone(), rev: 1, saved: 1, text: Rope::from("one\n"), disk: Rope::from("one\n") });
+        desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}, {"id": 1, "kind": {"editor_tab": {"path": path}}}]));
+        desk.with(|s, window, cx| drop(s.mount_editor(&path, 1, window, cx)));
+        desk.serve();
+        desk.types_in(&path);
+        refused(&mut desk, "here, by the link");
+        // a save made the file anew: the link is a file of its own, and the document is the first's
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "one\n").unwrap();
+        docs(&mut desk, &file, false);
+        assert!(desk.dirty(&path));
+        refused(&mut desk, "here, by what was the link");
+        // (the core has it all: what is told of a document that is open here is not older than what is here)
+        docs(&mut desk, &file, true);
+        assert_eq!(desk.with(|s, _, cx| s.docs.read(cx).unsaved_anywhere(cx)), [path.as_str(), file.to_str().unwrap()]);
     }
 
     #[test]

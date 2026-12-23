@@ -306,6 +306,12 @@ fn id_of(file: &Metadata) -> Option<(u64, u64)> {
     Some((file.dev(), file.ino()))
 }
 
+/// Whether the two are names of one file, by a link of either kind too.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |path: &Path| std::fs::metadata(path).ok().and_then(|file| id_of(&file));
+    a == b || id(a).is_some_and(|a| Some(a) == id(b))
+}
+
 /// Neither follows a link nor waits for the other end of a pipe.
 #[cfg(unix)]
 fn open_as_it_is(path: &Path) -> Option<File> {

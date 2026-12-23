@@ -313,10 +313,12 @@ impl DocStore {
         &self.unsaved
     }
 
-    /// The files with unsaved changes in any window, a browser's or one nobody has open now.
+    /// The files with unsaved changes in any window, a browser's or one nobody has open now: by the paths
+    /// they have here and by the core's, which may be another name of the same file.
     pub fn unsaved_anywhere(&self, cx: &App) -> Vec<String> {
-        let here = |id: u64| self.docs.iter().any(|d| d.read(cx).sync().live_id() == id);
-        self.unsaved.iter().cloned().chain(self.rows.iter().filter(|r| r.dirty && !here(r.id)).map(|r| r.path.clone())).collect()
+        let here = |id: u64| self.docs.iter().map(|d| d.read(cx).sync()).find(|s| s.live_id() == id);
+        let dirty = |r: &&DocRow| here(r.id).map_or(r.dirty, |s| s.dirty() && !s.discarding());
+        self.unsaved.iter().chain(self.rows.iter().filter(dirty).map(|r| &r.path)).cloned().collect()
     }
 
     /// Every open document with unsaved changes.

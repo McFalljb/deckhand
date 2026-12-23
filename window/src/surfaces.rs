@@ -20,7 +20,7 @@ use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOp
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
-use deckhand_editor::doc_store::{Comparison, DocStore, Document, Recover, Recoverable, StoreEvent, is_whole};
+use deckhand_editor::doc_store::{Comparison, DocStore, Document, OpenDoc, Recover, Recoverable, StoreEvent, is_whole};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
@@ -1834,8 +1834,9 @@ impl Surfaces {
     }
 
     /// The files with unsaved changes here, and their texts.
-    pub fn unsaved_texts(&self, cx: &App) -> Vec<(String, Rope)> {
-        self.docs.read(cx).dirty(cx).iter().map(|doc| doc.read(cx).sync()).map(|sync| (sync.path().to_owned(), sync.text().clone())).collect()
+    pub fn unsaved_texts(&self, cx: &App) -> Vec<(OpenDoc, Rope)> {
+        let docs = self.docs.read(cx);
+        docs.dirty(cx).iter().map(|doc| (docs.file_of(doc, cx), doc.read(cx).sync().text().clone())).collect()
     }
 
     /// Saves every file with unsaved changes, but none that is another on disk by now: its tab asks.
@@ -3039,6 +3040,8 @@ pub mod tests {
         dir: tempfile::TempDir,
         /// [`Desk::serve`]'s documents, by id
         pub texts: BTreeMap<u64, Text>,
+        /// the rows of them it told last
+        told: Vec<Value>,
     }
 
     /// A document as the core has it.
@@ -3049,6 +3052,27 @@ pub mod tests {
         pub text: Rope,
         disk: Rope,
         pub readonly: bool,
+        conflict: bool,
+        /// this window's tabs that show it (0: it is open here for no tab), and another's
+        tabs: Vec<u64>,
+        pub elsewhere: Vec<u64>,
+    }
+
+    impl Text {
+        /// One nobody shows. `text`: what is unsaved in it, if anything is.
+        pub fn new(path: &str, disk: &str, text: Option<&str>) -> Self {
+            Self {
+                path: path.into(),
+                rev: if text.is_some() { 2 } else { 1 },
+                saved: 1,
+                text: text.unwrap_or(disk).into(),
+                disk: disk.into(),
+                readonly: false,
+                conflict: false,
+                tabs: Vec::new(),
+                elsewhere: Vec::new(),
+            }
+        }
     }
 
     impl Desk {
@@ -3077,7 +3101,7 @@ pub mod tests {
                 })
                 .detach();
             });
-            let mut desk = Self { cx, window, root, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new() };
+            let mut desk = Self { cx, window, root, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new(), told: Vec::new() };
             desk.connect(false);
             assert_eq!(types(&desk.sent()), ["state.subscribe"]);
             desk
@@ -3167,25 +3191,42 @@ pub mod tests {
                         c = json!({"type": "doc_reload", "doc_id": c["doc_reload"]["doc_id"]});
                     }
                     let result = self.does(&c);
+                    self.tell_docs(); // (before its answer, as the core does)
                     self.answer(m, result);
                 }
                 all.extend(sent);
             }
         }
 
+        /// State's rows of the documents, when they changed.
+        pub fn tell_docs(&mut self) {
+            let tabs = |d: &Text| d.tabs.iter().chain(&d.elsewhere).copied().filter(|tab| *tab != 0).collect::<Vec<_>>();
+            let row = |(id, d): (&u64, &Text)| json!({"id": id, "path": d.path, "rev": d.rev, "saved_rev": d.saved, "dirty": d.rev != d.saved, "conflict": d.conflict, "tabs": tabs(d)});
+            let rows: Vec<Value> = self.texts.iter().map(row).collect();
+            if rows != self.told {
+                self.told = rows.clone();
+                self.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": rows}}}));
+            }
+        }
+
         fn does(&mut self, c: &Value) -> Value {
-            let id = c["path"].as_str().map_or(c["doc_id"].as_u64(), |path| {
+            // (a link to a file is that file)
+            let real = c["path"].as_str().map(|path| std::fs::canonicalize(path).map_or(path.to_owned(), |real| real.to_str().unwrap().into()));
+            let id = real.as_deref().map_or(c["doc_id"].as_u64(), |path| {
                 let known = self.texts.iter().find(|(_, d)| d.path == path).map(|(id, _)| *id);
                 Some(known.unwrap_or_else(|| {
                     let made = || if path.ends_with(".md") { NOTES } else { "one\ntwo\n" }.to_owned();
-                    let (id, text) = (self.texts.len() as u64 + 3, Rope::from(std::fs::read_to_string(path).unwrap_or_else(|_| made())));
-                    self.texts.insert(id, Text { path: path.into(), rev: 1, saved: 1, text: text.clone(), disk: text, readonly: false });
+                    let id = self.texts.keys().last().map_or(3, |last| last + 1);
+                    self.texts.insert(id, Text::new(path, &std::fs::read_to_string(path).unwrap_or_else(|_| made()), None));
                     id
                 }))
             });
             let Some((id, d)) = id.and_then(|id| Some((id, self.texts.get_mut(&id)?))) else { return json!({"ok": true}) };
             let data = match c["type"].as_str().unwrap() {
                 "doc_open" => {
+                    let tab = c["tab_id"].as_u64().unwrap_or(0);
+                    d.tabs.retain(|one| *one != tab);
+                    d.tabs.push(tab);
                     let mut snapshot = opened(id, &d.text.to_string());
                     let data = &mut snapshot["data"];
                     (data["rev"], data["saved_rev"], data["dirty"], data["mine_rev"]) = (json!(d.rev), json!(d.saved), json!(d.rev != d.saved), json!(d.rev));
@@ -3200,14 +3241,18 @@ pub mod tests {
                     json!({"rev": d.rev})
                 }
                 "doc_save" => {
+                    if d.path.ends_with("settings.json") && serde_json::from_str::<Value>(&d.text.to_string()).is_err() {
+                        return json!({"ok": false, "error": "not saved: invalid JSON"});
+                    }
                     // (a file that is there is written, as the core does it)
                     if let Ok(there) = std::fs::read_to_string(&d.path) {
                         if d.disk != there {
+                            d.conflict = true;
                             return json!({"ok": false, "error": "conflict: the file changed on disk"});
                         }
                         std::fs::write(&d.path, d.text.to_string()).unwrap();
                     }
-                    (d.saved, d.disk) = (d.rev, d.text.clone());
+                    (d.saved, d.disk, d.conflict) = (d.rev, d.text.clone(), false);
                     json!({"saved_rev": d.saved})
                 }
                 "doc_reload" => {
@@ -3215,8 +3260,12 @@ pub mod tests {
                     (d.saved, d.text) = (d.rev, d.disk.clone());
                     json!({"rev": d.rev})
                 }
-                "doc_close" if c["discard"] == true || d.rev == d.saved => {
-                    self.texts.remove(&id);
+                "doc_close" => {
+                    let tab = c["tab_id"].as_u64().unwrap_or(0);
+                    d.tabs.retain(|one| tab != 0 && *one != tab && *one != 0);
+                    if d.tabs.is_empty() && d.elsewhere.is_empty() && (c["discard"] == true || d.rev == d.saved) {
+                        self.texts.remove(&id);
+                    }
                     json!({})
                 }
                 _ => json!({}),
@@ -3948,7 +3997,7 @@ pub mod tests {
         let mut desk = Desk::new();
         desk.state(json!([shell(1), file(7, PATH, "file")]));
         desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
-        desk.texts.insert(3, Text { path: PATH.into(), rev: 2, saved: 1, text: Rope::from(typed.as_str()), disk: Rope::from(NOTES), readonly: false });
+        desk.texts.insert(3, Text::new(PATH, NOTES, Some(&typed)));
         assert_eq!(ask(&mut desk, "control", reload("")), (vec![json!(false)], 0, Some(json!(true))));
         assert_eq!(desk.text(PATH), typed);
     }
@@ -3968,7 +4017,7 @@ pub mod tests {
             let mut desk = Desk::new();
             desk.state(json!([shell(1), markdown(11, PATH)]));
             desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
-            desk.texts.insert(3, Text { path: PATH.into(), rev: 1, saved: 1, text: Rope::from(long.as_str()), disk: Rope::from(long.as_str()), readonly: false });
+            desk.texts.insert(3, Text::new(PATH, &long, None));
             let opens = command["markdown_open"].is_object();
             desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": if opens { 11 } else { 0 }, "caller": {"kind": "ui"}, "command": command}));
             if opens {
@@ -4825,7 +4874,7 @@ pub mod tests {
         let mut desk = Desk::new();
         let tabs = json!([markdown(11, "/p/notes.md"), file(12, "/p/empty.txt", "file"), file(13, "/p/pic.png", "file"), file(14, "/p/gone.txt", "file")]);
         desk.state(tabs);
-        desk.texts.insert(90, Text { path: "/p/empty.txt".into(), rev: 1, saved: 1, text: Rope::default(), disk: Rope::default(), readonly: false });
+        desk.texts.insert(90, Text::new("/p/empty.txt", "", None));
         let ask = |desk: &mut Desk, tab: u64| {
             let (to, told) = async_channel::unbounded();
             desk.with(|s, _, cx| s.follow_symbols(tab, to, cx));

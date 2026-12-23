@@ -59,6 +59,8 @@ pub struct Job {
     pub was: Digest,
     /// In their order, none over another.
     pub edits: Vec<Edit>,
+    /// What it makes was only ever typed, and not saved: it is for the document, never for the disk.
+    pub typed: bool,
 }
 
 impl Job {
@@ -82,7 +84,7 @@ impl Job {
         if out.len() as u64 > FILE_MAX {
             return Err(TOO_LARGE);
         }
-        let back = Self { path: self.path.clone(), rel: self.rel.clone(), was: digest(&out), edits: back };
+        let back = Self { path: self.path.clone(), rel: self.rel.clone(), was: digest(&out), edits: back, typed: self.typed };
         Ok((out, back))
     }
 }
@@ -144,7 +146,7 @@ impl Plan {
                 !place.done && only.is_none_or(|only| only == name || only.strip_prefix('/') == Some(&file.rel)) && (only == Some(&name) || !out.contains(&name))
             };
             let edits: Vec<Edit> = file.places.iter().filter(wanted).map(|place| place.edit.clone()).collect();
-            (!edits.is_empty()).then(|| Job { path: file.path.clone(), rel: file.rel.clone(), was: file.was, edits })
+            (!edits.is_empty()).then(|| Job { path: file.path.clone(), rel: file.rel.clone(), was: file.was, edits, typed: false })
         };
         self.files.iter().filter_map(job).collect()
     }
@@ -750,7 +752,7 @@ mod tests {
         // what may hold a secret, whoever planned it
         let (_dir, root, guard) = project(&[(".env", "foo"), (".git/config", "foo")]);
         for rel in [".env", ".git/config"] {
-            let job = Job { path: root.join(rel), rel: rel.into(), was: digest(b"foo"), edits: vec![Edit { at: 0, old: "foo".into(), new: "bar".into() }] };
+            let job = Job { path: root.join(rel), rel: rel.into(), was: digest(b"foo"), edits: vec![Edit { at: 0, old: "foo".into(), new: "bar".into() }], typed: false };
             assert!(rewrite(&root, &guard, &job).is_err());
             assert_eq!(fs::read(root.join(rel)).unwrap(), b"foo");
         }
@@ -878,7 +880,7 @@ mod tests {
                     fs::write(top.join(file), text).unwrap();
                 }
                 let root = top.join("p");
-                let job = Job { path: root.join("in/a.txt"), rel: "in/a.txt".into(), was: digest(OLD.as_bytes()), edits: vec![Edit { at: 2, old: "foo".into(), new: "bar".into() }] };
+                let job = Job { path: root.join("in/a.txt"), rel: "in/a.txt".into(), was: digest(OLD.as_bytes()), edits: vec![Edit { at: 2, old: "foo".into(), new: "bar".into() }], typed: false };
                 let mut other = Other { own: root.join("in"), top, left: OLD.into(), texts: Vec::new(), early: false, rest: BTreeMap::new(), count: 0 };
                 other.rest = other.rest();
                 let staged = stage(gate(&root, &nobody, &job.path).unwrap(), &job).unwrap();

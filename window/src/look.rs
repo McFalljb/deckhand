@@ -27,7 +27,7 @@ use std::{
 };
 
 use deckhand_core_client::env::Env;
-use deckhand_find::{Found, Guard, Places, Plan, Query, list, real_path, replace::keep_put_in, score, search};
+use deckhand_find::{Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
 use deckhand_shell::Finds;
 use gpui_kit::{App, Entity};
 use serde::Deserialize;
@@ -116,7 +116,7 @@ impl Look {
                     let unsaved = surfaces.map(|s| s.read(cx).unsaved_texts(cx)).unwrap_or_default();
                     let plan = self.plan.clone();
                     let look = async move {
-                        query.unsaved = unsaved.into_iter().filter_map(|(path, text)| Some((real_path(Path::new(&path))?, text.to_string()))).collect();
+                        query.unsaved = unsaved.into_iter().filter_map(|(file, text)| Some((file.place()?, text.to_string()))).collect();
                         look_for(&query, again, &plan, &found);
                     };
                     cx.background_executor().spawn(look).detach();

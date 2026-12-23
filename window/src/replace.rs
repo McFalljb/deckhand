@@ -7,8 +7,9 @@
 //! - `{stop: true}`: what runs stops after the file it is at, and says so in its own answer.
 //!
 //! A file that is open is changed as the user would change it, in one step of its undo: one that was saved
-//! is saved again, one that was not stays unsaved. Any other is written by [`stage`]. Either way only the
-//! very text that was searched is changed, and what cannot be is left as it is and named.
+//! is saved again, one that was not stays unsaved. Any other is written by [`stage`] and [`Staged::commit`].
+//! Either way [`gate`] says whether it may be, only the very text that was searched is changed, and what
+//! cannot be is left as it is and named.
 //!
 //! The Undo is the same the other way round, of the last replace. It keeps the replaced texts and those in
 //! their place, [`deckhand_find::replace::UNDO_MAX`] at most, until the next replace or the window's end.
@@ -26,13 +27,13 @@ use std::{
 };
 
 use deckhand_editor::{
-    doc_store::Document,
+    doc_store::{Document, OpenDoc},
     doc_sync::{OpEnd, SyncEvent},
     ops::Op,
 };
 use deckhand_find::{
-    Job, gate, real_path,
-    replace::{CHANGED, Moved},
+    Job, gate,
+    replace::{CHANGED, Moved, Staged},
     stage,
 };
 use deckhand_kit::Tone;
@@ -46,7 +47,7 @@ use crate::{
     surfaces::Surfaces,
 };
 
-/// So many files are written before it looks again which are open.
+/// So many files are made ready before it looks which are open, and then swapped with the old ones.
 const AT_ONCE: usize = 16;
 /// The core has this long to answer for a document. It does at once, unless it is gone.
 const ANSWERS: Duration = Duration::from_secs(10);
@@ -225,33 +226,83 @@ struct Run {
     done: Vec<(Job, Job)>,
 }
 
+/// What became of a file nobody seems to have open.
+enum Went {
+    Over(Result<Job, String>),
+    /// It is open after all: the window's name for it.
+    Open(String),
+    Stopped,
+}
+
+/// Why a file that is open is as it was.
+struct Left {
+    why: String,
+    /// It has the edit all the same, was opened for it alone, and is to go without it.
+    discard: bool,
+}
+
+impl<T: Into<String>> From<T> for Left {
+    fn from(why: T) -> Self {
+        Self { why: why.into(), discard: false }
+    }
+}
+
+/// The window's name of each file that is open, by where it is. Not on the window's thread.
+fn by_place(open: Vec<OpenDoc>) -> HashMap<PathBuf, String> {
+    open.into_iter().filter_map(|file| Some((file.place()?, file.name))).collect()
+}
+
 impl Run {
-    async fn some(&mut self, jobs: &[Job], cx: &mut AsyncApp) {
-        // what is typed counts, in a file that seems saved too
-        cx.update(|cx| {
+    /// The files that are open now. `None`: nobody knows, and nothing more is done. What is typed counts, in
+    /// a file that seems saved too.
+    fn open_files(&self, cx: &mut AsyncApp) -> Option<Vec<OpenDoc>> {
+        let open = cx.update(|cx| {
             let window = self.surfaces.read(cx).window();
-            window.map(|window| window.update(cx, |_, window, cx| self.surfaces.update(cx, |s, cx| s.absorb_typed(window, cx))))
+            window.map(|window| window.update(cx, |_, window, cx| self.surfaces.update(cx, |s, cx| s.absorb_typed(window, cx))));
+            self.surfaces.read(cx).docs().read(cx).open_files(cx)
         });
-        let open = cx.update(|cx| self.surfaces.read(cx).docs().read(cx).paths(cx));
+        if open.is_none() {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        open
+    }
+
+    async fn some(&mut self, jobs: &[Job], cx: &mut AsyncApp) {
+        let Some(open) = self.open_files(cx) else { return self.unanswered(jobs) };
         let (root, stop, own) = (self.root.clone(), self.stop.clone(), jobs.to_vec());
-        let wrote = cx.background_executor().spawn(async move {
-            let open: HashMap<PathBuf, String> = open.into_iter().filter_map(|path| Some((real_path(Path::new(&path))?, path))).collect();
-            let guard = guard();
-            let write = |job: Job| match real_path(&job.path).and_then(|real| open.get(&real)) {
-                Some(path) => (job, Err(Some(path.clone()))),
-                None if stop.load(Ordering::Relaxed) => (job, Err(None)),
-                None => {
-                    let done = gate(&root, &guard, &job.path).map_err(str::to_owned).and_then(|target| stage(target, &job)?.commit());
-                    (job, Ok(done))
-                }
-            };
-            own.into_iter().map(write).collect::<Vec<_>>()
+        let staged = cx.background_executor().spawn(async move {
+            let (open, guard) = (by_place(open), guard());
+            let stage = |job: &Job| stage(gate(&root, &guard, &job.path)?, job);
+            let wanted = |job: &Job| !job.typed && !open.contains_key(&job.path) && !stop.load(Ordering::Relaxed);
+            own.into_iter().map(|job| (wanted(&job).then(|| stage(&job)), job)).collect::<Vec<_>>()
         });
-        for (job, wrote) in wrote.await {
-            let done = match wrote {
-                Ok(done) => done,
-                Err(Some(path)) if !self.stop.load(Ordering::Relaxed) => self.in_document(&path, &job, cx).await,
-                Err(_) => continue, // it was stopped
+        let staged = staged.await;
+        // whoever opened one since has it: from here to the last of them there are only swaps
+        let open = self.open_files(cx);
+        let (stop, silent) = (self.stop.clone(), open.is_none());
+        let wrote = cx.background_executor().spawn(async move {
+            let open = by_place(open.unwrap_or_default());
+            let commit = |(staged, job): (Option<Result<Staged, String>>, Job)| {
+                let went = match (open.get(&job.path), staged) {
+                    _ if stop.load(Ordering::Relaxed) => Went::Stopped,
+                    (Some(name), _) => Went::Open(name.clone()),
+                    (None, Some(staged)) => Went::Over(staged.and_then(Staged::commit)),
+                    (None, None) if job.typed => Went::Over(Err("its unsaved text is gone".into())),
+                    (None, None) => Went::Over(Err(CHANGED.into())), // it was closed just now
+                };
+                (job, went)
+            };
+            staged.into_iter().map(commit).collect::<Vec<_>>()
+        });
+        let wrote = wrote.await;
+        if silent {
+            return self.unanswered(jobs);
+        }
+        for (job, went) in wrote {
+            let done = match went {
+                Went::Over(done) => done,
+                Went::Open(name) if !self.stop.load(Ordering::Relaxed) => self.in_document(&name, &job, cx).await,
+                _ => continue,
             };
             match done {
                 Ok(back) => self.done.push((job, back)),
@@ -260,31 +311,44 @@ impl Run {
         }
     }
 
-    /// Does `job` to a file that is open: in a tab, or only in the core, which keeps unsaved text.
-    async fn in_document(&mut self, path: &str, job: &Job, cx: &mut AsyncApp) -> Result<Job, String> {
-        let (doc, ours) = cx.update(|cx| {
-            self.surfaces.update(cx, |s, cx| match s.docs().read(cx).get(path, cx) {
-                Some(doc) => (doc, false),
-                None => (s.document(path, 0, cx), true),
-            })
-        });
-        let done = self.change(&doc, job, cx).await;
-        if ours {
-            cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.close_tab(0, false))));
-        }
-        done
+    fn unanswered(&mut self, jobs: &[Job]) {
+        self.outcome.left.extend(jobs.iter().map(|job| (job.rel.clone(), NO_ANSWER.to_owned())));
     }
 
-    async fn change(&mut self, doc: &Entity<Document>, job: &Job, cx: &mut AsyncApp) -> Result<Job, String> {
+    /// Does `job` to a file that is open: in a tab, or only in the core, which keeps unsaved text.
+    async fn in_document(&mut self, name: &str, job: &Job, cx: &mut AsyncApp) -> Result<Job, String> {
+        let (doc, ours) = cx.update(|cx| {
+            self.surfaces.update(cx, |s, cx| match s.docs().read(cx).get(name, cx) {
+                Some(doc) => (doc, false),
+                None => (s.document(name, 0, cx), true),
+            })
+        });
+        let done = self.change(&doc, ours, job, cx).await;
+        if ours {
+            let discard = done.as_ref().is_err_and(|left| left.discard);
+            cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.close_tab(0, discard))));
+        }
+        done.map_err(|left| left.why)
+    }
+
+    async fn change(&mut self, doc: &Entity<Document>, ours: bool, job: &Job, cx: &mut AsyncApp) -> Result<Job, Left> {
         let (tell, heard) = async_channel::unbounded();
         let changed = tell.clone();
         let _events = cx.update(|cx| [cx.subscribe(doc, move |_, event: &SyncEvent, _| drop(tell.try_send(Some(event.clone())))), cx.observe(doc, move |_, _| drop(changed.try_send(None)))]);
-        let look = |cx: &mut AsyncApp| cx.read_entity(doc, |d, _| (d.sync().is_open(), d.sync().refused().map(str::to_owned)));
-        while let (false, refused) = look(cx) {
+        // which file it is the core says: the path it was opened by may lead to another by now
+        let row = |run: &Self, cx: &mut AsyncApp| cx.update(|cx| run.surfaces.read(cx).docs().read(cx).row(doc, cx).cloned());
+        let place = loop {
+            let (open, refused) = cx.read_entity(doc, |d, _| (d.sync().is_open(), d.sync().refused().map(str::to_owned)));
             if let Some(why) = refused {
-                return Err(why);
+                return Err(why.into());
             }
-            self.next(&heard, cx).await.ok_or(NO_ANSWER)?;
+            match row(self, cx) {
+                Some(row) if open => break row.path,
+                _ => drop(self.next(&heard, cx).await.ok_or(NO_ANSWER)?),
+            }
+        };
+        if Path::new(&place) != job.path {
+            return Err(CHANGED.into());
         }
         let (text, dirty) = cx.read_entity(doc, |d, _| {
             let sync = d.sync();
@@ -303,7 +367,10 @@ impl Run {
             }
             own.run(was.to_string().as_bytes()).map(|(_, back)| back)
         });
-        let back = back.await?;
+        let mut back = back.await?;
+        // what was never on the disk does not get there by us, now or when this is undone
+        let saves = !dirty && !job.typed;
+        back.typed = !saves;
         while heard.try_recv().is_ok() {} // of before
         let save = cx.update(|cx| {
             doc.update(cx, |d, cx| {
@@ -317,11 +384,16 @@ impl Run {
                     let took = s.local_edit(view, ops, Instant::now());
                     s.end_burst();
                     s.remove_view(view);
-                    if took { Ok(if dirty { None } else { s.save_op() }) } else { Err("it cannot be edited") }
+                    if took { Ok(if saves { s.save_op() } else { None }) } else { Err("it cannot be edited") }
                 })
             })
         })?;
         if let Some(why) = self.settles(doc, save, &heard, cx).await {
+            // a text that nobody would ever see is not left behind
+            let nobodys = ours && row(self, cx).is_none_or(|row| row.tabs.is_empty()) && cx.read_entity(doc, |d, _| d.sync().tabs().all(|tab| tab == 0));
+            if saves && nobodys && why != NO_ANSWER {
+                return Err(Left { why, discard: true });
+            }
             self.outcome.unsaved.push((job.rel.clone(), why));
         }
         Ok(back)
@@ -360,10 +432,12 @@ impl Run {
 mod tests {
     use std::fs;
 
+    use deckhand_editor::doc_sync::DocSync;
+
     use super::*;
     use crate::{
         look::Look,
-        surfaces::tests::{Desk, file},
+        surfaces::tests::{Desk, Text, file},
     };
 
     /// A project's files, some of them open in tabs, and its search.
@@ -429,6 +503,49 @@ mod tests {
             let (surfaces, ended) = (self.desk.surfaces.clone(), self.ended.clone());
             self.desk.cx.update(|cx| self.replace.undo(surfaces, move |outcome, _| *ended.borrow_mut() = Some(outcome.says()), cx));
             self.desk.serve()
+        }
+
+        /// As [`Self::ask`] does it; the file at `path` is opened once a new file lies beside it.
+        fn opened_when_staged(&mut self, request: Value, path: &str) -> Vec<Value> {
+            let (tell, _told) = async_channel::unbounded();
+            let (surfaces, ended) = (self.desk.surfaces.clone(), self.ended.clone());
+            self.desk.cx.update(|cx| self.replace.ask(request, tell, surfaces, move |outcome, _| *ended.borrow_mut() = Some(outcome.says()), cx));
+            while self.beside() == 0 {
+                assert!(self.desk.cx.background_executor().tick(), "it writes one");
+            }
+            self.desk.cx.update(|cx| self.desk.surfaces.update(cx, |s, cx| drop(s.document(path, 0, cx))));
+            self.desk.serve()
+        }
+
+        /// How many files of ours lie beside the project's.
+        fn beside(&self) -> usize {
+            fs::read_dir(&self.root).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with(".deckhand-replace-")).count()
+        }
+
+        /// What the user does in the file's tab, or in the document that is open for none.
+        fn acts(&mut self, name: &str, act: impl FnOnce(&mut DocSync)) {
+            let path = self.path(name);
+            self.desk.with(|s, _, cx| s.docs().read(cx).get(&path, cx).unwrap().update(cx, |d, cx| d.act(cx, act)));
+            self.desk.serve();
+        }
+
+        fn types(&mut self, name: &str, text: &str) {
+            self.acts(name, |s| {
+                let view = s.add_view();
+                assert!(s.local_edit(view, vec![Op::new(0, s.text().len(), text)], Instant::now()));
+                s.remove_view(view);
+            });
+        }
+
+        fn saves(&mut self, name: &str) {
+            self.acts(name, DocSync::save);
+        }
+
+        fn closes(&mut self, name: &str, discard: bool) {
+            self.acts(name, |s| {
+                let tabs: Vec<u64> = s.tabs().collect();
+                tabs.into_iter().for_each(|tab| s.close_tab(tab, discard));
+            });
         }
 
         fn said(&self) -> String {
@@ -513,6 +630,133 @@ mod tests {
         assert_eq!((told["files"].clone(), bench.disk("b.rs")), (json!(2), "bar\n".into()));
         let of_b: Vec<_> = commands.iter().map(|m| &m["command"]).filter(|c| c["path"] == *b || c["doc_id"] == 4).map(|c| c["type"].as_str().unwrap()).collect();
         assert_eq!(of_b, ["doc_open", "doc_edit", "doc_save", "doc_close"]);
+    }
+
+    /// Where the document of the file is, before the replace and between it and its undo.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Doc {
+        Closed,
+        Clean,
+        Dirty,
+        /// Typed in, and nobody shows it: only the core has it.
+        DirtyInTheCore,
+        /// Another opens it when the new file is written already.
+        OpenedMeanwhile,
+        /// Typed in, and saved by the user before the replace.
+        SavedBefore,
+        /// Typed in, and saved by the user after the replace.
+        SavedAfter,
+        SavedAfterAndClosed,
+        Discarded,
+    }
+
+    /// The disk has `bar`, `foo` is typed or saved, and `bar` takes its place: so the disk may well have the
+    /// very text that the undo is of.
+    #[test]
+    fn what_was_only_typed_never_reaches_the_disk_and_the_rest_is_put_back() {
+        use Doc::*;
+        const GONE: &str = "its unsaved text is gone";
+        // the disk after the replace and after its undo; the document's text and whether it is unsaved, then
+        type Row = (Doc, &'static str, &'static str, Option<(&'static str, bool)>, &'static str);
+        let rows: [Row; 9] = [
+            (Closed, "bar", "foo", None, ""),
+            (Clean, "bar", "foo", Some(("foo", false)), ""),
+            (Dirty, "bar", "bar", Some(("foo", true)), ""),
+            (DirtyInTheCore, "foo", "foo", None, CHANGED),
+            (OpenedMeanwhile, "bar", "foo", None, ""),
+            (SavedBefore, "bar", "foo", Some(("foo", false)), ""),
+            (Discarded, "bar", "bar", None, GONE),
+            (SavedAfter, "bar", "bar", Some(("foo", true)), ""),
+            (SavedAfterAndClosed, "bar", "bar", None, GONE),
+        ];
+        for (state, replaced, undone, doc, left) in rows {
+            let typed = matches!(state, Dirty | SavedBefore | SavedAfter | SavedAfterAndClosed | Discarded);
+            let shown = typed || state == Clean;
+            let disk = if typed { "bar\n" } else { "foo\n" };
+            let mut bench = Bench::new(&[("a.rs", disk), ("b.rs", "none\n")], if shown { &["a.rs"] } else { &[] });
+            let path = bench.path("a.rs");
+            if typed {
+                bench.types("a.rs", "foo\n");
+            }
+            if state == DirtyInTheCore {
+                bench.desk.texts.insert(40, Text::new(&path, "foo\n", Some("typed\n")));
+                bench.desk.tell_docs();
+            }
+            let (plan, places) = bench.search("bar");
+            assert_eq!(places, ["a.rs:1:1"], "{state:?}");
+            if state == SavedBefore {
+                bench.saves("a.rs");
+            }
+            let request = json!({"plan": plan, "out": []});
+            if state == OpenedMeanwhile {
+                let commands = bench.opened_when_staged(request, &path);
+                assert_eq!((sent(&commands, "doc_edit").len(), bench.desk.text(&path)), (1, "bar\n".into()), "it goes through the document");
+            } else {
+                bench.ask(request);
+            }
+            assert_eq!((bench.disk("a.rs"), bench.beside()), (format!("{replaced}\n"), 0), "{state:?}");
+            let said = bench.said();
+            if matches!(state, SavedAfter | SavedAfterAndClosed) {
+                bench.saves("a.rs");
+            }
+            if matches!(state, SavedAfterAndClosed | Discarded | OpenedMeanwhile) {
+                bench.closes("a.rs", state == Discarded);
+            }
+            bench.undo();
+            assert_eq!((bench.disk("a.rs"), bench.beside()), (format!("{undone}\n"), 0), "{state:?}, undone");
+            if let Some((text, dirty)) = doc {
+                assert_eq!((bench.desk.text(&path), bench.desk.dirty(&path)), (format!("{text}\n"), dirty), "{state:?}");
+            }
+            let said = format!("{said} {}", bench.said());
+            assert!(said.contains(left) && left.is_empty() != said.contains("Left as it is"), "{state:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn what_leads_to_another_file_by_now_is_no_way_to_that_one() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = elsewhere.path().canonicalize().unwrap().join("other.rs");
+        fs::write(&other, "none\n").unwrap();
+        let mut bench = Bench::new(&[("a.rs", "foo\n"), ("b.rs", "foo\n")], &["b.rs"]);
+        // unsaved, with the very text that was found
+        bench.desk.texts.insert(40, Text::new(other.to_str().unwrap(), "none\n", Some("foo\n")));
+        bench.desk.tell_docs();
+        let (plan, _) = bench.search("bar");
+        for name in ["a.rs", "b.rs"] {
+            fs::remove_file(bench.root.join(name)).unwrap();
+            std::os::unix::fs::symlink(&other, bench.root.join(name)).unwrap();
+        }
+        let (told, commands) = bench.ask(json!({"plan": plan, "out": []}));
+        assert_eq!((told["files"].clone(), told["left"].as_array().unwrap().len()), (json!(0), 2));
+        assert_eq!((sent(&commands, "doc_edit").len(), bench.desk.texts[&40].text.to_string(), fs::read_to_string(&other).unwrap()), (0, "foo\n".into(), "none\n".into()));
+    }
+
+    #[test]
+    fn what_the_core_does_not_save_for_us_is_not_left_unsaved_where_nobody_sees_it() {
+        // (the core saves no settings that cannot be read)
+        for (elsewhere, said, text) in [
+            (vec![], "Nothing was replaced. Left as it is: settings.json (not saved: invalid JSON).", None),
+            (vec![77], "Replaced 1 place in 1 file. Changed but not saved: settings.json (not saved: invalid JSON).", Some("[bar")),
+        ] {
+            let mut bench = Bench::new(&[("settings.json", "[foo")], &[]);
+            let path = bench.path("settings.json");
+            bench.desk.texts.insert(40, Text::new(&path, "[foo", None));
+            bench.desk.texts.get_mut(&40).unwrap().elsewhere = elsewhere;
+            bench.desk.tell_docs();
+            let (plan, _) = bench.search("bar");
+            bench.ask(json!({"plan": plan, "out": []}));
+            assert_eq!((bench.said(), bench.disk("settings.json")), (said.into(), "[foo".into()));
+            assert_eq!(bench.desk.texts.get(&40).map(|one| one.text.to_string()).as_deref(), text);
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_while_nobody_can_say_what_is_open() {
+        let mut bench = Bench::new(&[("a.rs", "foo\n")], &[]);
+        let (plan, _) = bench.search("bar");
+        bench.desk.with(|s, _, cx| s.on_link_lost(cx));
+        let (told, _) = bench.ask(json!({"plan": plan, "out": []}));
+        assert_eq!((told["left"].clone(), bench.disk("a.rs")), (json!([["a.rs", NO_ANSWER]]), "foo\n".into()));
     }
 
     #[test]

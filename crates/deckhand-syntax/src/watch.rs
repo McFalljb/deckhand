@@ -25,9 +25,10 @@ impl<'a> Watch<'a> {
 
     pub(crate) fn check(&self) -> Result<(), Refused> {
         self.stopped()?;
+        let out_of_time = (self.limits.out_of_time)(); // first, so that a wish to cancel that comes meanwhile is seen
         if self.limits.cancelled.load(Ordering::Relaxed) {
             self.stopped.set(Some(Refused::Cancelled));
-        } else if (self.limits.out_of_time)() {
+        } else if out_of_time {
             self.stopped.set(Some(Refused::OutOfTime));
         } else if self.embedded.get() && (self.limits.embedded_out_of_time)() {
             self.embedded.set(false);

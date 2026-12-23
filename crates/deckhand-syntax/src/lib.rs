@@ -135,10 +135,13 @@ pub struct Limits<'a> {
     pub embedded_out_of_time: &'a (dyn Fn() -> bool + Sync),
 }
 
-/// Tree-sitter forgets a stack of parsed nodes by recursion, one call for each thing that is open, and overflowing the
-/// stack would end the process. So each text is read on a thread of its own, with room for all that may be open. The
-/// system only provides what is touched.
-const STACK_BYTES: usize = 16 << 20;
+/// Tree-sitter goes through what is open by recursion, and overflowing the stack would end the process. So each text is
+/// read on a thread of its own, with room for all that can be open: what is open took a byte of the text to open, and one
+/// call takes at most 160 bytes, in builds with and without optimisation. This is twice that. The system only provides
+/// what is touched.
+const STACK_FOR_A_BYTE: usize = 320;
+/// For everything that doesn't depend on the text.
+const STACK_BASE: usize = 1 << 20;
 
 /// Why there is no [`Code`]. It is never half done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +149,7 @@ pub enum Refused {
     TooLong,
     /// It holds a NUL, so it is no text. Some grammars take that for the end and never come back.
     NotText,
-    /// More things are open at once than in anything written to be read (see `MAX_BRACKETS`).
+    /// It has an expression with more than 20,000 operators, in a language where they nest.
     TooDeep,
     /// Reading the same text again would take as long again: wait until it changes.
     OutOfTime,
@@ -167,7 +170,8 @@ impl Syntax {
         Self::default()
     }
 
-    /// Reads all of `text`. Lines end with `\n` or `\r\n`; a lone `\r` ends none.
+    /// Reads all of `text`. Lines end with `\n` or `\r\n`; a lone `\r` ends none. What is cancelled before this returns
+    /// gives [`Refused::Cancelled`]; whether it was cancelled since then is for the caller to look at.
     pub fn read(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
         if text.len() > limits.bytes.min(u32::MAX as usize - 1) {
             return Err(Refused::TooLong);
@@ -175,32 +179,31 @@ impl Syntax {
         if text.contains('\0') {
             return Err(Refused::NotText);
         }
-        std::thread::scope(|scope| {
-            let reader = std::thread::Builder::new().name("syntax".into()).stack_size(STACK_BYTES).spawn_scoped(scope, || self.read_here(language, text, limits));
+        let code = std::thread::scope(|scope| {
+            let stack = STACK_BASE + STACK_FOR_A_BYTE * text.len();
+            let reader = std::thread::Builder::new().name("syntax".into()).stack_size(stack).spawn_scoped(scope, || self.read_here(language, text, limits));
             reader.map_err(|_| Refused::NoThread)?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
+        })?;
+        Watch::new(limits).check()?; // here, because taking the syntax tree apart takes time as well
+        Ok(code)
     }
 
     fn read_here(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
         let watch = Watch::new(limits);
         watch.check()?;
-        // Markdown sees a heading's underline only when its line ends, so every text gets an end, which is cut off below
-        let ended = if text.is_empty() || text.ends_with('\n') { Cow::Borrowed(text) } else { Cow::Owned(format!("{text}\n")) };
+        // Markdown sees a heading's underline only when its line ends, so it gets an end, which is cut off below
+        let ended = if language == Language::MARKDOWN && !text.ends_with('\n') { Cow::Owned(format!("{text}\n")) } else { Cow::Borrowed(text) };
         let tree = parse(language, &ended, &watch)?;
         let mut colours = vec![Token::Plain; ended.len()];
         self.highlights(language).paint(&tree, &ended, &mut colours, &watch)?;
-        let (mut symbols, more_symbols) = if language == Language::MARKDOWN {
+        let (symbols, more_symbols) = if language == Language::MARKDOWN {
             self.paint_markdown(&tree, &ended, &mut colours, &watch)?;
-            markdown::headings(&tree, &ended, limits.symbols, &watch)?
+            let last_line = 1 + text.matches('\n').count() as u32;
+            markdown::headings(&tree, &ended, last_line, limits.symbols, &watch)?
         } else {
             outline::symbols(language, &tree, &ended, limits.symbols, &watch)?
         };
-        let last_line = 1 + text.matches('\n').count() as u32;
-        for symbol in &mut symbols {
-            symbol.end_line = symbol.end_line.min(last_line);
-        }
         let spans = highlight::spans(&colours[..text.len()], &watch)?;
-        watch.check()?; // what was cancelled at the very end isn't sent either
         let code = Code { spans, symbols, more_symbols };
         debug_assert_eq!(code.check(text, limits), Ok(()));
         Ok(code)
@@ -236,36 +239,56 @@ impl Code {
     }
 }
 
-/// At the end of a text Tree-sitter takes everything still open apart, many times over, and never asks whether to go
-/// on; then each step of a query climbs from the innermost node to the outermost. In 198,000 files of packages at most
-/// 381 brackets were open at once.
-const MAX_BRACKETS: usize = 10_000;
-/// Operators in one expression nest too, and an error after them makes Tree-sitter go through them all many times. The
-/// same files had at most 4,449 in one expression (a drawing in minified JavaScript).
+/// Operators that wait for what follows them nest, and an error after them makes Tree-sitter go through them all many
+/// times without asking whether to go on. In 198,000 files of packages at most 4,449 waited.
 const MAX_OPERATORS: usize = 20_000;
-/// Backticks don't say whether they open or close, so all of a text's count. The same files had at most 15,760.
-const MAX_BACKTICKS: usize = 50_000;
 
-/// Whether more is open at once than a parser copes with, whatever the language.
-fn too_deep(text: &str) -> bool {
-    let (mut brackets, mut operators, mut backticks) = (0_usize, 0_usize, 0_usize);
-    let mut operand = false; // on this line: in many languages an expression goes on over the ends of lines without one
-    for byte in text.bytes() {
-        match byte {
-            b'(' | b'[' | b'{' => (brackets, operand) = (brackets + 1, true),
-            b')' | b']' | b'}' => (brackets, operators) = (brackets.saturating_sub(1), 0),
-            b';' | b',' => operators = 0,
+/// Whether more operators wait at once, in a language of [`Language::operators_nest`]. What is in a comment up to the
+/// line's end, or in a string that ends on its line, is no operator.
+fn too_deep(text: &[u8]) -> bool {
+    let (mut operators, mut operand, mut at) = (0, false, 0);
+    let mut unclosed = 0; // a quote before this isn't closed on its line
+    while at < text.len() {
+        let rest = &text[at..];
+        let mut length = 1;
+        match rest[0] {
             b'\n' => (operators, operand) = (if operand { 0 } else { operators }, false),
-            b'<' | b'*' | b'-' | b'!' | b'=' | b'.' | b':' | b'@' => operators += 1,
             b' ' | b'\t' | b'\r' => {}
-            b'`' => (backticks, operand) = (backticks + 1, true),
+            b'/' if rest.starts_with(b"//") => length = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()),
+            b'"' | b'\'' | b'`' => {
+                operand = true;
+                if at >= unclosed {
+                    match string(rest) {
+                        Ok(string) => length = string,
+                        Err(line) => unclosed = at + line,
+                    }
+                }
+            }
+            b';' | b',' | b')' | b']' | b'}' => (operators, operand) = (0, true),
+            b'(' | b'[' | b'{' | b'_' | b'\\' => operand = true,
+            operator if operator.is_ascii_punctuation() => (operators, operand) = (operators + 1, false),
             _ => operand = true,
         }
-        if brackets > MAX_BRACKETS || operators > MAX_OPERATORS || backticks > MAX_BACKTICKS {
+        if operators > MAX_OPERATORS {
             return true;
         }
+        at += length;
     }
     false
+}
+
+/// The length of the string that `rest` begins with, or that of the rest of the line when it doesn't end there.
+fn string(rest: &[u8]) -> Result<usize, usize> {
+    let mut at = 1;
+    while at < rest.len() && rest[at] != b'\n' {
+        match rest[at] {
+            b'\\' if rest.get(at + 1) != Some(&b'\n') => at += 1,
+            b if b == rest[0] => return Ok(at + 1),
+            _ => {}
+        }
+        at += 1;
+    }
+    Err(at)
 }
 
 /// Some grammars look ahead to the end of the text for each word, and Tree-sitter asks whether to go on only after a
@@ -275,7 +298,7 @@ const PIECE_BYTES: usize = 4096;
 
 fn parse(language: Language, text: &str, watch: &Watch) -> Result<Tree, Refused> {
     watch.work(text.len())?;
-    if too_deep(text) {
+    if language.operators_nest() && too_deep(text.as_bytes()) {
         return Err(Refused::TooDeep);
     }
     let mut parser = Parser::new();

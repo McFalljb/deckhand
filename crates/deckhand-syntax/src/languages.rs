@@ -122,6 +122,11 @@ impl Language {
         Language::from_name(name).or_else(|| Language::for_path(name)).or_else(|| Language::for_path(&format!("x.{name}")))
     }
 
+    /// Whether a long chain of operators costs Tree-sitter seconds: measured for each grammar, with 512 KiB of them.
+    pub(crate) fn operators_nest(self) -> bool {
+        matches!(self.name(), "go" | "javascript" | "rust" | "tsx" | "typescript" | "zig")
+    }
+
     pub(crate) fn index(self) -> usize {
         self.0 as usize
     }

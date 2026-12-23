@@ -97,6 +97,12 @@ fn what_isnt_known_is_refused() {
     let mut more = resolved.clone();
     more["seccomp"] = json!("strict");
     assert!(serde_json::from_value::<ResolvedSandbox>(more).is_err());
+    let mut more = resolved.clone();
+    more["files"][0]["follow"] = json!(true);
+    assert!(serde_json::from_value::<ResolvedSandbox>(more).is_err(), "nor may a single rule say more");
+    let mut long = resolved.clone();
+    long["files"] = (0..=RULES_MAX).map(|n| json!({ "host": format!("/{n:03}"), "guest": format!("/{n:03}"), "access": "read" })).collect();
+    assert!(serde_json::from_value::<ResolvedSandbox>(long).is_err());
     // In another order it would have another hash.
     let mut turned = resolved;
     turned["files"].as_array_mut().unwrap().reverse();
@@ -115,25 +121,48 @@ fn rules_that_disagree_and_crooked_paths_are_refused() {
     assert_eq!(resolve(vec![rule("/a", Access::Read); RULES_MAX]), Err(BadProfile::TooManyRules));
 }
 
+/// Whoever asks about a file has to say where it really is.
+#[test]
+fn a_crooked_path_gets_nothing() {
+    let sandbox = SandboxProfile::read_only().resolve(&places()).unwrap();
+    for crooked in ["/tmp/scratch-1/../../etc/passwd", "/tmp/scratch-1/../../home/me/app/x", "/tmp/scratch-1/./x", "/tmp//scratch-1", "/tmp/scratch-1/", "/etc/.."] {
+        assert_eq!(sandbox.access(&path(crooked)), Access::None, "{crooked}");
+    }
+}
+
 /// What a folder is called inside is kept, even where its rule repeats what is around it.
 #[test]
 fn a_name_inside_isnt_left_out() {
     let named = FileRule { guest: Some(GuestPath::new("/work").unwrap()), ..rule("/a/b", Access::Read) };
     let sandbox = resolve(vec![rule("/a", Access::Read), named, rule("/a/b/c", Access::Read)]).unwrap();
     assert_eq!(sandbox.files().iter().map(|mount| mount.guest.as_str()).collect::<Vec<_>>(), ["/a", "/work", "/a/b/c"]);
+    // What isn't there inside has no name either, so another folder can have it.
+    let hidden = FileRule { guest: Some(GuestPath::new("/work").unwrap()), ..rule("/a/b", Access::None) };
+    assert_eq!(resolve(vec![rule("/a", Access::None), hidden.clone()]).unwrap().files(), []);
+    let work = FileRule { guest: Some(GuestPath::new("/work").unwrap()), ..rule("/c", Access::Read) };
+    assert_eq!(resolve(vec![hidden, work.clone()]).unwrap(), resolve(vec![work]).unwrap());
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
-    /// Whatever is left out as saying nothing: the innermost rule as written still decides for every file.
+    /// Whatever is left out as saying nothing: the innermost rule as written still decides for every file, and what
+    /// it is called inside is still what the innermost rule that says so calls it.
     #[test]
     fn resolving_changes_no_answer(
-        rules in prop::collection::btree_map("(/[ab]){1,4}", prop::sample::select(Access::ALL), 0..8), file in "(/[ab]){1,5}", shift: prop::sample::Index,
+        rules in prop::collection::btree_map("(/[ab]){1,4}", (prop::sample::select(Access::ALL), prop::option::of("(/[xy]){1,3}")), 0..8),
+        file in "(/[ab]){1,5}", shift: prop::sample::Index,
     ) {
-        let written: Vec<_> = rules.iter().map(|(at, access)| rule(at, *access)).collect();
-        let innermost = rules.iter().filter(|(at, _)| file == **at || file.starts_with(&format!("{at}/"))).max_by_key(|(at, _)| at.len());
-        let sandbox = resolve(written.clone()).unwrap();
-        prop_assert_eq!(sandbox.access(&path(&file)), innermost.map_or(Access::None, |(_, access)| *access));
+        let written: Vec<_> = rules.iter().map(|(at, (access, guest))| FileRule { guest: guest.as_ref().map(|at| GuestPath::new(at.as_str()).unwrap()), ..rule(at, *access) }).collect();
+        let around = |file: &str| rules.iter().filter(|(at, _)| file == **at || file.starts_with(&format!("{at}/"))).max_by_key(|(at, _)| at.len()).map(|(_, (access, _))| *access);
+        // (two folders of one name inside are refused, and have a test of their own)
+        let Ok(sandbox) = resolve(written.clone()) else { return Ok(()) };
+        prop_assert_eq!(sandbox.access(&path(&file)), around(&file).unwrap_or(Access::None));
+        for (at, (access, guest)) in &rules {
+            let kept = sandbox.files().iter().find(|mount| mount.host.as_str() == at.as_str());
+            if let (Some(guest), Access::Read | Access::Write) = (guest, access) {
+                prop_assert_eq!(kept.map(|mount| mount.guest.as_str()), Some(guest.as_str()));
+            }
+        }
 
         let mut turned = written;
         if !turned.is_empty() {
@@ -141,7 +170,7 @@ proptest! {
             turned.rotate_left(by);
         }
         prop_assert_eq!(resolve(turned).unwrap().hash(), sandbox.hash());
-        let again: ResolvedSandbox = serde_json::from_value(serde_json::to_value(&sandbox).unwrap()).unwrap();
-        prop_assert_eq!(again, sandbox);
+        let again: Result<ResolvedSandbox, _> = serde_json::from_value(serde_json::to_value(&sandbox).unwrap());
+        prop_assert_eq!(again.ok(), Some(sandbox.clone()), "read back: {:?}", sandbox);
     }
 }

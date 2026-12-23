@@ -149,9 +149,6 @@ impl SandboxProfile {
     }
 
     pub fn resolve(&self, places: &Places) -> Result<ResolvedSandbox, BadProfile> {
-        if self.files.len() + self.sockets.len() > RULES_MAX {
-            return Err(BadProfile::TooManyRules);
-        }
         let mut files = vec![];
         for FileRule { place, access, guest } in &self.files {
             let host = match place {
@@ -173,25 +170,39 @@ impl SandboxProfile {
 
 impl ResolvedSandbox {
     fn new(mut files: Vec<Mount>, mut sockets: Vec<HostPath>, network: Network) -> Result<Self, BadProfile> {
+        if files.len() + sockets.len() > RULES_MAX {
+            return Err(BadProfile::TooManyRules);
+        }
         files.iter().map(|mount| &mount.host).chain(&sockets).try_for_each(plain)?;
         files.iter().try_for_each(|mount| plain(&HostPath::new(mount.guest.as_str()).expect("a whole path, too")))?;
+        // What isn't there inside isn't called anything there.
+        for mount in files.iter_mut().filter(|mount| mount.access == Access::None) {
+            mount.guest = GuestPath::new(mount.host.as_str()).expect("a whole path, too");
+        }
         files.sort();
         files.dedup();
         for (i, one) in files.iter().enumerate() {
-            if let Some(other) = files[i + 1..].iter().find(|other| other.host == one.host || other.guest == one.guest) {
+            let one_name = |other: &Mount| other.guest == one.guest && one.access.min(other.access) > Access::None;
+            if let Some(other) = files[i + 1..].iter().find(|other| other.host == one.host || one_name(other)) {
                 return Err(BadProfile::Conflict(other.host.clone()));
             }
         }
-        // A rule that only repeats what the folder around it says is left out.
-        let says_something = |mount: &Mount| {
-            let around: Vec<Mount> = files.iter().filter(|other| other.host != mount.host).cloned().collect();
-            let same = |outer: &Mount| outer.access == mount.access && outer.guest.as_str() == outer.host.as_str() && mount.guest.as_str() == mount.host.as_str();
-            rule_for(&around, mount.host.as_str()).map_or(mount.access != Access::None, |outer| !same(outer))
-        };
-        let files = files.iter().filter(|mount| says_something(mount)).cloned().collect();
+        // A rule that only repeats what the folder around it says is left out. A folder comes before what is in it, so
+        // each is held against those that stay.
+        let mut kept: Vec<Mount> = vec![];
+        for mount in files {
+            let as_outside = |mount: &Mount| mount.guest.as_str() == mount.host.as_str();
+            let repeats = match rule_for(&kept, mount.host.as_str()) {
+                None => mount.access == Access::None,
+                Some(outer) => outer.access == mount.access && as_outside(outer) && as_outside(&mount),
+            };
+            if !repeats {
+                kept.push(mount);
+            }
+        }
         sockets.sort();
         sockets.dedup();
-        Ok(Self { version: ProfileVersion::One, files, sockets, network })
+        Ok(Self { version: ProfileVersion::One, files: kept, sockets, network })
     }
 
     pub fn files(&self) -> &[Mount] {
@@ -204,8 +215,14 @@ impl ResolvedSandbox {
         self.network
     }
 
-    /// What the program may do with this file.
+    /// What the program may do with this file. Nothing, if the path has a `..` or the like in it.
+    ///
+    /// Whoever asks has followed every link in the path before, and written it as the disk does: this only compares
+    /// texts, and on a Mac `/Tmp/x` is the file `/tmp/x`, too.
     pub fn access(&self, path: &HostPath) -> Access {
+        if plain(path).is_err() {
+            return Access::None;
+        }
         rule_for(&self.files, path.as_str()).map_or(Access::None, |mount| mount.access)
     }
 

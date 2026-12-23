@@ -39,7 +39,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 The branch is green in CI at `eee65455b` (W1-B, W1-C, W1-E, W1-F, `main` up to #722; run 51446065175). Merged: W1-E, W1-B, W1-F, W1-C. In work: W1-A (fixes of part 2 on `rust/w1-a`, where part 1 is being merged in) and W1-D (fixes after its first review).
 Next: W1-D's second review. For W1-A, in this order:
 1. Part 2's worker finished its fixes and merged part 1 into `rust/w1-a` (`d8c81a38b`); its last checks and report are to come. Part 1's second review is through.
-2. **The design review of all commands** (asked for by the user on 2026-12-23), begun at `d8c81a38b` with 349 commands: one fresh reviewer, first without v1's names, then with them (the same run, continued). Its result is judged by the
+2. **The design review of all commands** (asked for by the user on 2026-12-23), begun at `d8c81a38b` with 349 commands: one fresh reviewer, first without v1's names, then with them (the same run, continued). Stage 1 is through: 14 proposals (349 commands become 352), two abilities for the user's list, two gaps (being told once when another session finishes; approving the panel of another machine's plugin). Stage 2 is running. Its result is judged by the
    orchestrator. Same ability with a simpler command: done, with one line for each family in the changes file and the parity rows on `merged`. An ability that may not be
    worth keeping: on the list under *For the user*, built as planned until they answer. It opens no decision again.
 3. One round of changes: those and the fixes of part 1's second review together. Report with numbers: commands before and after, what was joined, what was turned down and why.

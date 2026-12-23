@@ -166,8 +166,6 @@ fn script_results_and_errors() {
             ("return (", "SyntaxError"),
             (r#"Promise.reject(new Error("floating")); return 1"#, "Error: floating"),
             ("for (let i = 0; i < 100; i++) Promise.reject(i); return 1", "0"),
-            // one left out of many is still found
-            ("Array.from({length: 500}, (_, i) => Promise.reject(i)).filter((_, i) => i !== 57 && i !== 90).forEach((p) => p.catch(() => {}))", "57"),
             ("await new Promise(() => {})", "waits for a promise"),
             ("return () => 1", "no JSON form"),
             ("return 1n", "TypeError"),
@@ -186,6 +184,9 @@ fn script_results_and_errors() {
             right(ok, || format!("{source}: {got:?}"))
         }),
     );
+    // one left out of many is still found
+    let two_left = "Array.from({length: 500}, (_, i) => Promise.reject(i)).filter((_, i) => i !== 57 && i !== 90).forEach((p) => p.catch(() => {}))";
+    assert_eq!(run(two_left), Err("57".into()));
 }
 
 #[test]
@@ -194,12 +195,12 @@ fn worker_load_failures() {
     let (brief, ample) = (within(Duration::from_millis(100), u64::MAX), within(AMPLE, u64::MAX));
     all_right(
         [
-            (r#"deck.on("x", () => {}"#, ample, "SyntaxError"),
-            (r#"throw new Error("at load")"#, ample, "Error: at load"),
-            (r#"await null; throw new Error("later")"#, ample, "Error: later"),
-            (r#"import fs from "fs""#, ample, "could not load"),
+            (r#"deck.on("x", () => {}"#, brief, "SyntaxError"),
+            (r#"throw new Error("at load")"#, brief, "Error: at load"),
+            (r#"await null; throw new Error("later")"#, brief, "Error: later"),
+            (r#"import fs from "fs""#, brief, "could not load"),
             ("while (true) {}", brief, "execution deadline exceeded"),
-            ("await new Promise(() => {})", ample, "waits for a promise"),
+            ("await new Promise(() => {})", brief, "waits for a promise"),
             ("const a = []; for (;;) a.push({})", ample, "memory limit exceeded"),
         ]
         .map(|(source, budget, want)| {
@@ -207,8 +208,9 @@ fn worker_load_failures() {
             right(got.as_ref().is_err_and(|error| error.contains(want)), || format!("{source}: {got:?}"))
         }),
     );
-    assert!(check_syntax(r#"import "x"; let = 1"#, "f").is_err());
-    assert!(check_syntax(r#"import "x""#, "f").is_err());
+    for source in [r#"import "x"; let = 1"#, r#"import "x""#] {
+        assert!(check_syntax(source, "f").is_err_and(|error| !error.is_empty()), "{source}");
+    }
     assert_eq!(check_syntax("while (true) {} deck.nothing()", "f"), Ok(()), "parsed, never run");
 }
 
@@ -291,24 +293,31 @@ fn time_limit_has_no_escape() {
     }));
 }
 
-/// The engine's took minutes: they are linear now, or refused at once. The last is the sandbox's own table.
+/// These took minutes: they are linear now, or refused at once.
 #[test]
-fn no_work_is_quadratic() {
+fn long_built_ins_are_not_quadratic() {
     all_right(
         [
             r#""\u0300\u0316".repeat(3e5).normalize("NFC")"#,
             r#"("a" + "\u0316\u0300".repeat(3e5)).normalize("NFD")"#,
             r#"("\u0300".repeat(3e5) + "x").localeCompare("\u0300\u0316".repeat(3e5))"#,
             "try { ((1n << 1000000n) - 1n).toString() } catch {}",
-            "const all = Array.from({length: 1e5}, () => Promise.reject()); await Promise.allSettled(all)",
         ]
         .map(|source| {
-            let got = run_within(source, Budget { memory_bytes: 256 << 20, time: Duration::from_secs(2), steps: u64::MAX });
+            let got = run_within(source, Budget { time: Duration::from_secs(1), steps: u64::MAX, ..Budget::default() });
             right(got.is_ok(), || format!("{source}: {got:?}"))
         }),
     );
     let sorts = r#"const marks = "a" + "\u0300\u0316".repeat(40) + "b"; return marks.normalize("NFD") === "a" + "\u0316".repeat(40) + "\u0300".repeat(40) + "b""#;
     assert_eq!(run(sorts).as_deref(), Ok("true"));
+}
+
+/// The sandbox's own table of them. Nothing stops the script while it is searched.
+#[test]
+fn many_rejections_are_not_quadratic() {
+    let source = "const all = Array.from({length: 1e5}, () => Promise.reject()); await Promise.allSettled(all)";
+    let got = run_within(source, Budget { memory_bytes: 256 << 20, time: Duration::from_secs(2), steps: u64::MAX });
+    assert_eq!(got.as_deref(), Ok("null"));
 }
 
 /// A source with very many variables took seconds before its first instruction.
@@ -332,8 +341,8 @@ fn step_budget_and_prompt_waits() {
 
     // the user's time answering a prompt is not the script's; a command's is
     let slow = |source: &str| {
-        let mut host = Fixture { delay: Duration::from_millis(400), ..Fixture::default() };
-        run_script(source, "test.js", &[], Budget { time: Duration::from_millis(300), ..Budget::default() }, &mut host)
+        let mut host = Fixture { delay: Duration::from_millis(150), ..Fixture::default() };
+        run_script(source, "test.js", &[], Budget { time: Duration::from_millis(100), ..Budget::default() }, &mut host)
     };
     assert_eq!(slow(r#"return await deck.ui.pick({prompt: "?", items: ["a"]})"#).as_deref(), Ok(r#""b""#));
     let got = slow("return await deck.state()");
@@ -344,7 +353,7 @@ fn step_budget_and_prompt_waits() {
 
 #[test]
 fn memory_limit_has_no_escape() {
-    let budget = Budget { time: AMPLE, steps: u64::MAX, ..Budget::default() };
+    let budget = Budget { time: Duration::from_secs(20), steps: u64::MAX, ..Budget::default() };
     all_right(
         [
             "const a = []; while (true) a.push(new Array(1000).fill(1))",
@@ -357,6 +366,9 @@ fn memory_limit_has_no_escape() {
             "let a = []; for (let i = 0; i < 1e7; i++) a = [a]",
             "const f = () => new Promise((r) => a.push(r)); const a = []; for (;;) f()",
             r#""x".repeat(1e6).replaceAll("x", "y".repeat(100))"#,
+            // while the error's text is made
+            "throw {toString() { const a = []; for (;;) a.push({}) }}",
+            "const e = new Error(); Object.defineProperty(e, 'stack', {get() { const a = []; for (;;) a.push({}) }}); throw e",
         ]
         .map(|source| {
             let mut vm = Vm::open(budget).unwrap();
@@ -375,7 +387,7 @@ fn memory_limit_has_no_escape() {
 fn memory_limit_at_every_size() {
     let (mut loaded, mut refused) = (0, 0);
     for memory_bytes in (16 * 1024..2 * 1024 * 1024).step_by(4001) {
-        let budget = Budget { memory_bytes, time: AMPLE, ..Budget::default() };
+        let budget = Budget { memory_bytes, ..Budget::default() };
         match Worker::load(FIXTURE, "f", events(&FIXTURE_EVENTS), budget, &mut Fixture::default()) {
             Ok(_) => loaded += 1,
             Err(error) => {
@@ -404,10 +416,35 @@ fn memory_limit_inside_the_host_functions() {
     assert_eq!(calls, 1, "only the command got to the host");
 }
 
+/// A line over the log's total isn't even read: here reading it would take more memory than there is.
+#[test]
+fn a_full_log_costs_nothing() {
+    let mut host = Fixture::default();
+    let source = r#"for (let i = 0; i < 64; i++) deck.log("x".repeat(4096)); deck.log("é".repeat(4e5)); return 1"#;
+    assert_eq!(run_script(source, "test.js", &[], Budget { memory_bytes: 1024 * 1024, ..Budget::default() }, &mut host).as_deref(), Ok("1"));
+    assert_eq!(host.logs.len(), 63, "with its newline, the 64th is over the total");
+}
+
+#[test]
+fn worker_goes_on_after_the_deadline() {
+    let host = &mut Fixture::default();
+    let source = r#"
+        let n = 0;
+        deck.on("spin", () => { while (true) {} });
+        deck.on("count", () => { if (++n !== 2) throw new Error("n = " + n); });"#;
+    let mut worker = load(source, Budget { time: Duration::from_millis(50), steps: u64::MAX, ..Budget::default() }, host).unwrap();
+    let mut dispatch = |event| worker.dispatch(event, "{}", "", host);
+    let got = dispatch("count");
+    assert!(got.as_ref().is_err_and(|error| error.starts_with("Error: n = 1")), "{got:?}");
+    let got = dispatch("spin");
+    assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{got:?}");
+    assert_eq!(dispatch("count"), Ok(true));
+}
+
 #[test]
 fn worker_recovers_from_a_stop_and_dies_out_of_memory() {
     let host = &mut Fixture::default();
-    let budget = Budget { memory_bytes: 2 * 1024 * 1024, steps: 5_000_000, time: AMPLE };
+    let budget = Budget { steps: 5_000_000, time: Duration::from_secs(20), ..Budget::default() };
     let source = r#"
         let n = 0;
         deck.on("spin", () => { while (true) {} });
@@ -472,22 +509,54 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
+/// Answers a command with itself, and keeps only sizes, so that what is measured is the sandbox's and one reply.
+#[derive(Default)]
+struct Echo {
+    largest_command: usize,
+    lines: usize,
+    longest_line: usize,
+    log_bytes: usize,
+}
+
+impl Host for Echo {
+    fn call(&mut self, command: &str) -> Result<String, String> {
+        self.largest_command = self.largest_command.max(command.len());
+        Ok([r#"{"ok":true,"data":"#, command, "}"].concat())
+    }
+
+    fn log(&mut self, line: &str) {
+        self.lines += 1;
+        self.longest_line = self.longest_line.max(line.len());
+        self.log_bytes += line.len() + 1;
+    }
+}
+
 /// What the sandbox copies out of the engine has the size of its limits, not of the script's strings, and isn't kept until
 /// the run ends. (The engine's own memory is C's, and not counted here.)
 #[test]
 fn host_memory_is_bounded() {
     let most_held = |source: &str| {
-        let mut host = Always(|| Ok(r#"{"ok":true}"#.into()));
+        let mut host = Echo::default();
         let (before, _) = HELD.get();
         HELD.set((before, before));
         let got = run_script(source, "test.js", &[], Budget { time: AMPLE, ..Budget::default() }, &mut host);
-        (HELD.get().1 - before, got)
+        (HELD.get().1 - before, got, host)
     };
-    let (held, got) = most_held(r#"const s = "x".repeat(4 << 20); for (let i = 0; i < 64; i++) console.log(s); return s.length"#);
-    assert!(got.is_ok() && held < 64 * 1024, "{held} bytes for logs: {got:?}");
-    let (held, got) = most_held(r#"const s = "x".repeat(200 * 1024); for (let i = 0; i < 100; i++) await deck.call({type: "echo", s})"#);
-    assert!(got.is_ok() && held < 512 * 1024, "{held} bytes for commands: {got:?}");
-    let (held, got) = most_held(r#"const s = "x".repeat(4 << 20); for (let i = 0; i < 20; i++) Promise.reject(s); throw new Error(s)"#);
+    let (held, got, host) = most_held(r#"const s = "x".repeat(4 << 20); for (let i = 0; i < 64; i++) console.log(s); return s.length"#);
+    assert_eq!(got.as_deref(), Ok("4194304"));
+    assert_eq!((host.lines, host.longest_line), (63, MAX_LOG_LINE));
+    assert!(host.log_bytes <= MAX_LOG_TOTAL && held < 64 * 1024, "{held} bytes for {} of logs", host.log_bytes);
+
+    let source = r#"
+        const s = "x".repeat(200 * 1024);
+        let same = 0;
+        for (let i = 0; i < 100; i++) if ((await deck.call({type: "echo", s})).data.s === s) same++;
+        return same"#;
+    let (held, got, host) = most_held(source);
+    assert_eq!(got.as_deref(), Ok("100"));
+    assert!(host.largest_command > 200 * 1024 && held < 1024 * 1024, "{held} bytes for commands of {}", host.largest_command);
+
+    let (held, got, _) = most_held(r#"const s = "x".repeat(4 << 20); for (let i = 0; i < 20; i++) Promise.reject(s); throw new Error(s)"#);
     assert!(got.is_err_and(|error| error.len() == MAX_ERROR_BYTES) && held < 64 * 1024, "{held} bytes for errors");
 }
 

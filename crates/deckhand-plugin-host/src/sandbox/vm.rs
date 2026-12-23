@@ -149,9 +149,6 @@ impl State {
     }
 
     fn log(&self, line: &[u8]) {
-        if self.log_bytes.get() >= MAX_LOG_TOTAL {
-            return;
-        }
         // one line, with nothing in it that a terminal would act on
         let line: String = clipped(line, MAX_LOG_LINE).chars().map(|c| if c.is_control() && c != '\t' { ' ' } else { c }).collect();
         self.log_bytes.set(self.log_bytes.get() + line.len() + 1);
@@ -263,13 +260,15 @@ fn answer(state: &State, command: &[u8]) -> bool {
 unsafe extern "C" fn on_log(js: *mut Context, _this: Raw, count: c_int, args: *mut Raw) -> Raw {
     // SAFETY: as in `on_call`.
     unsafe {
-        let Some(line) = text_argument(count, args) else { return Raw::UNDEFINED };
+        let state = state_of(js);
+        // before the engine makes a copy of the line: a full log must not cost memory
+        let Some(line) = text_argument(count, args).filter(|_| state.log_bytes.get() < MAX_LOG_TOTAL) else { return Raw::UNDEFINED };
         let mut len = 0;
         let text = ffi::JS_ToCStringLen2(js, &mut len, line, false);
         if text.is_null() {
             return Raw::EXCEPTION;
         }
-        state_of(js).log(std::slice::from_raw_parts(text.cast(), len));
+        state.log(std::slice::from_raw_parts(text.cast(), len));
         ffi::JS_FreeCString(js, text);
         Raw::UNDEFINED
     }
@@ -475,8 +474,9 @@ impl Vm {
     /// "TypeError: message", and the script's own stack frames.
     fn error_text(&self, thrown: &Owned) -> String {
         let mut out = self.text(thrown, MAX_ERROR_BYTES).map_or("uncaught exception".into(), |(text, _)| text);
-        // SAFETY: it only looks at the value.
-        let is_error = unsafe { ffi::JS_IsError(thrown.raw) };
+        let error = thrown.raw;
+        // SAFETY: `thrown` holds the value. Making its text may have ended the engine, which then isn't asked.
+        let is_error = self.engine(move || unsafe { ffi::JS_IsError(error) }).unwrap_or(false);
         let stack = if is_error { self.stack_text(thrown) } else { None };
         for frame in stack.iter().flat_map(|stack| stack.lines()).map(str::trim) {
             if !frame.is_empty() && !frame.contains(PRELUDE_NAME) && !frame.contains("(native)") {

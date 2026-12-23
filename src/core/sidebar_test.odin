@@ -384,6 +384,8 @@ open_group_and_browsing :: proc(t: ^testing.T) {
 // (from anyone, control included) conceals it.
 @(test)
 waiting_is_never_concealed :: proc(t: ^testing.T) {
+	// (letters in a row, not a word: the filter finds scattered ones too, and the folders' names are random)
+	OTHER :: "qqqqqqqq"
 	tk_window(t)
 	data := tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
@@ -391,7 +393,7 @@ waiting_is_never_concealed :: proc(t: ^testing.T) {
 	os.set_env("HOME", home)
 	a, b := tk_dir(t, "pd-sb-wa"), tk_dir(t, "pd-sb-wb")
 	sb_session(store_dir(home, a), a, "w-1", "needs an answer", 1, time.Hour)
-	sb_session(store_dir(home, b), b, "o-1", "other", 2, time.Hour)
+	sb_session(store_dir(home, b), b, "o-1", OTHER, 2, time.Hour)
 	rescan_now()
 	pa := by_cwd(a)
 	run_command(Select_Project{project_id = pa.id})
@@ -402,7 +404,7 @@ waiting_is_never_concealed :: proc(t: ^testing.T) {
 	control := Caller{kind = .Control}
 	testing.expect(t, run_command(Set_Hidden{pi_session_id = "w-1", hidden = true}, control).ok)
 	testing.expect(t, run_command(Set_Hidden{project_id = pa.id, hidden = true}, control).ok)
-	testing.expect(t, run_command(Set_Filter{text = "zzz", running = true}, control).ok)
+	testing.expect(t, run_command(Set_Filter{text = "zzzzzzzz", running = true}, control).ok)
 	testing.expect_value(t, len(sidebar_open()), 1) // still in the Open group
 	testing.expect_value(t, names(sidebar_projects()), project_name(pa^)) // its project row stays
 	testing.expect_value(t, names(sidebar_sessions(.Sessions)), "") // the filter text takes it out of the list
@@ -413,7 +415,7 @@ waiting_is_never_concealed :: proc(t: ^testing.T) {
 	// the filter alone hides it from the session list: counted
 	run_command(Set_Filter{running = false})
 	run_command(Set_Hidden{pi_session_id = "w-1", hidden = false})
-	run_command(Set_Filter{text = "other"})
+	run_command(Set_Filter{text = OTHER})
 	testing.expect_value(t, names(sidebar_sessions(.Sessions)), "") // filtered from the list...
 	testing.expect_value(t, sidebar_waiting_filtered(), 1) // ...and counted ("1 waiting (filtered)")
 	testing.expect_value(t, len(sidebar_open()), 1) // the Open group still has it

@@ -342,7 +342,6 @@ mod_vm_recovers_from_a_stop_and_dies_out_of_memory :: proc(t: ^testing.T) {
 @(test)
 mod_load_failures :: proc(t: ^testing.T) {
 	_, cfg := host_make()
-	cfg.deadline = 100 * time.Millisecond
 	cfg.max_steps = max(i64)
 	for tc in ([][2]string{
 		{`deck.on("x", () => {}`, "SyntaxError"},
@@ -353,6 +352,8 @@ mod_load_failures :: proc(t: ^testing.T) {
 		{`await new Promise(() => {})`, "waits for a promise"},
 		{`const a = []; for (;;) a.push({})`, "memory limit exceeded"},
 	}) {
+		// (one that runs into another limit has the time to, on a busy machine too)
+		cfg.deadline = tc[1] == "memory limit exceeded" ? time.Minute : 100 * time.Millisecond
 		m, err := mod_vm_create(tc[0], "m/worker/main.js", cfg, context.temp_allocator)
 		testing.expectf(t, m == nil && strings.contains(err, tc[1]), "%s: %q", tc[0], err)
 		mod_vm_destroy(m)
@@ -475,6 +476,7 @@ error_text_outlives_a_reentrant_call :: proc(t: ^testing.T) {
 @(test)
 host_memory_is_bounded :: proc(t: ^testing.T) {
 	h, cfg := host_make()
+	cfg.deadline = time.Minute // memory is measured here, not time
 	r := run_js(t, `const s = "x".repeat(4 << 20); for (let i = 0; i < 64; i++) console.log(s); return s.length`, cfg)
 	testing.expect(t, r.ok, r.error)
 	total := 0

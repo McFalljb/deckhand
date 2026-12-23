@@ -1,0 +1,14 @@
+# Every word of three letters or more that rows.json may use. A new one is added by hand, after asking whose it is:
+# commands, options, and made-up names (harbor, pier, deck). Never a real project, machine, person or folder.
+abc123 access add alias all allow alpine api apply archive awk bak bare base base64 basename bash BEGIN bin bisect blame body branch builtin case cat
+change chdir check checkout child_process chmod clean clone cmds cmp code comm command comment commit config console contains copy core count curl cut
+data DEBUG deck DECKHAND_ DECKHAND_SCRATCH declare delete deploy dev dG91Y2ggc3JjL25ldy50eHQ diff docker docs done echo else empty END Enter env EOF
+esac etc eval example exec execSync EXIT expand_aliases export false fdq few file FILENAME files find for format from fsS get git GIT_EXTERNAL_DIFF
+good grep guide harbor hard HEAD head heads here HOME host html https ids IFS import items JSON json keys kubectl later launchctl LC_ALL len length
+link list load lock log long looks main make many merge missing mkdir mkstemp mktemp more MYVAR name new next noclobber node none notes nothing now
+npm ntouch null old oneline only open origin osascript other out output package page pager paginate parse patch Path path pathlib perl pier pod popd
+porcelain POST print print0 printf probe prune public publish push put PWD pwd python3 qam read readFileSync refs remote repo request require reset
+rest restart rev rsync run scp SCRATCH scratch script SECONDS sed send set sftp shell shopt short show side sleep sort source src srv ssh stash stat
+status stderr stdout submit submodule subs sudo sum sys system systemctl table tag tar tee tempfile text TextEdit then time tmp TMPDIR tmux TODO tools
+toplevel tou touch trap tree true ttouch two txt type uniq unset unsorted uptime urllib urlopen usr val VAR victim which while work worktree write
+write_text x63d xargs XXXX

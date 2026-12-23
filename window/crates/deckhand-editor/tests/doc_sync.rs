@@ -1017,6 +1017,132 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     assert!(s.sync.text() == without_x.as_str());
 }
 
+/// `text` unsaved, and a new core that opened the file when another program had made it `disk`.
+fn held(text: &str, disk: &str) -> Sim {
+    let mut s = opened("base");
+    s.edit(0, vec![Op::new(0, 4, text)]);
+    s.settle();
+    s.drop_link();
+    s.core.restart(false);
+    s.core.write_disk(disk);
+    s.link(false);
+    s.steps();
+    assert!(s.sync.conflict() && s.sync.text() == text);
+    s
+}
+
+/// What is typed between a reload of held text and its reply goes to the core as just that, and an undo
+/// takes just that away again: no character of the file, each of which is there once, is there twice or
+/// gone, whatever another client moves meanwhile and however little a comparison finds.
+#[test]
+fn what_is_typed_before_a_reloads_reply_is_undone_as_just_that() {
+    const FILE: &str = "abcdefghijklmnop";
+    let sorted = |text: &str| {
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.sort_unstable();
+        chars.into_iter().collect::<String>()
+    };
+    let (mut undone, mut stayed, mut asked) = (0, 0, 0);
+    for (seed, search) in (0..1000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
+        let mut rng = Rng(seed);
+        let some = |rng: &mut Rng| FILE.chars().filter(|_| rng.chance(80)).collect::<String>();
+        let (text, disk) = (format!("M{}", some(&mut rng)), some(&mut rng) + "D");
+        let mut s = held(&text, &disk);
+        s.search = search;
+        s.sync.reload();
+        let mut typed = String::new();
+        for i in 0..1 + rng.below(4) {
+            s.poll();
+            let at = rng.below(s.views[0].1.chars().count());
+            let at = s.views[0].1.char_indices().nth(at).unwrap().0;
+            if rng.chance(80) {
+                let token = char::from_u32(0xE000 + i as u32).unwrap();
+                typed.push(token);
+                type_at(&mut s, at, &token.to_string());
+            } else if s.views[0].1.as_bytes()[at].is_ascii() {
+                s.edit(0, vec![Op::new(at, 1, "")]);
+            }
+        }
+        // each of the agent's edits puts one character somewhere else
+        for _ in 0..12 {
+            match rng.below(4) {
+                0 if s.core.text.len() > 1 => {
+                    let places: Vec<(usize, char)> = s.core.text.char_indices().filter(|(_, c)| c.is_ascii()).collect();
+                    let ((from, c), (to, _)) = (places[rng.below(places.len())], places[rng.below(places.len())]);
+                    let (del, ins) = (Op::new(from, 1, ""), Op::new(to, 0, c));
+                    if from != to {
+                        s.agent(if rng.chance(50) { AGENT_LOW } else { AGENT_HIGH }, if from < to { vec![del, ins] } else { vec![ins, del] });
+                    }
+                }
+                1 => s.core_step(),
+                _ => s.window_step(),
+            }
+            s.poll();
+            s.check();
+        }
+        s.steps();
+        if s.sync.conflict() {
+            assert!(!matches!(s.search, Search::Whole), "seed {seed}");
+            asked += 1;
+            continue;
+        }
+        if rng.chance(30) {
+            assert!(typed.chars().all(|c| s.core.text.matches(c).count() == 1), "seed {seed}: {:?}", s.core.text);
+            stayed += 1;
+            continue;
+        }
+        s.sync.undo();
+        s.settle();
+        assert_eq!(sorted(&s.core.text), sorted(&disk), "seed {seed}: {:?}", s.core.text);
+        undone += 1;
+    }
+    assert!(undone > 1500 && stayed > 500 && asked > 20, "{undone} {stayed} {asked}");
+    // more was pasted than can be compared: before the reply, or with no core until another one had the file
+    for restarted in [false, true] {
+        let mut s = if restarted { opened("hLQR") } else { held("dLQR", "hLQR") };
+        if restarted {
+            s.drop_link();
+        }
+        s.sync.reload();
+        let x = "x".repeat(100_000);
+        s.edit(0, vec![Op::new(2, 0, x.clone()), Op::new(3, 0, x)]);
+        if restarted {
+            s.core.restart(false);
+            s.link(false);
+        }
+        s.settle();
+        let q = s.core.text.find('Q').unwrap();
+        s.agent(AGENT_HIGH, vec![Op::new(q, 1, ""), Op::new(s.core.text.len(), 0, "Q")]);
+        s.settle();
+        s.sync.undo();
+        s.settle();
+        assert_eq!((s.core.text.as_str(), s.held), ("hLRQ", 0), "{restarted}");
+    }
+}
+
+/// The core cannot say whether it took an edit once it has forgotten it: the others' edits since are not
+/// written over.
+#[test]
+fn an_edit_nobody_can_say_was_taken_leaves_the_rest_to_the_user() {
+    for (taken, others) in [(false, 0), (true, 0), (false, 5), (true, 5)] {
+        let mut s = opened("abc\n");
+        s.core.history_max = 2;
+        type_at(&mut s, 0, "x");
+        s.poll();
+        if taken {
+            s.core_step();
+        }
+        s.drop_link();
+        for _ in 0..others {
+            s.agent(AGENT_HIGH, vec![Op::new(s.core.text.len(), 0, "+")]);
+        }
+        s.link(true);
+        s.steps();
+        assert_eq!(s.sync.text(), "xabc\n", "{taken} {others}");
+        assert_eq!((s.sync.conflict(), s.core.text.matches('+').count()), (others > 0, others), "{taken}: {:?}", s.core.text);
+    }
+}
+
 #[test]
 fn what_is_typed_after_a_reload_stays() {
     let mut s = moved_on();

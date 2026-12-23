@@ -283,6 +283,25 @@ fn a_link_below_the_packages_is_never_followed() {
 }
 
 #[test]
+fn a_link_above_the_packages_is_the_users_own_and_is_followed() {
+    let folder = package();
+    let (data, alias, outside) = (folder.path().join("data"), folder.path().join("alias"), folder.path().join("outside"));
+    fs::create_dir(&data).unwrap();
+    fs::write(&outside, "stays").unwrap();
+    symlink(&data, &alias).unwrap();
+    let packages = alias.join("packages");
+    let package = read(&folder.path().join("p"), LIMITS).unwrap();
+    make_copy(&packages, "p", &package).unwrap();
+    assert!(read_copy(&packages, "p", package.hash(), LIMITS).unwrap().is_some());
+    // what is removed takes links with it, and not what they lead to
+    let litter = data.join("packages/p/.tmp-1/sub");
+    fs::create_dir_all(&litter).unwrap();
+    symlink(&outside, litter.join("link")).unwrap();
+    keep_copies(&packages, "p", &[]).unwrap();
+    assert_eq!((fs::read_dir(data.join("packages/p")).unwrap().count(), fs::read_to_string(&outside).unwrap().as_str()), (0, "stays"));
+}
+
+#[test]
 fn copies_made_at_the_same_time_are_one() {
     let folder = package();
     let packages = folder.path().join("packages");

@@ -71,7 +71,9 @@ fn antigravity_accounts(data: &Path) -> Vec<(PathBuf, bool)> {
 
 /// What is never shown. It is made anew each time: an account may have come since.
 pub fn guard() -> Guard {
-    guard_of(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default(), ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone())
+    // (a test has no user, and does not look at this one's files)
+    let (env, data) = if cfg!(test) { (Env::fixed(true, &[("HOME", "/nobody")]), "/nobody/data".into()) } else { (Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()) };
+    guard_of(&env, data, ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone())
 }
 
 pub fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts]: Accounts) -> Guard {

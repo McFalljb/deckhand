@@ -34,6 +34,7 @@ impl Host for Fixture {
     fn call(&mut self, command: &str) -> Result<String, String> {
         self.commands.push(command.into());
         std::thread::sleep(self.delay);
+        let text = command;
         let command: Value = serde_json::from_str(command).unwrap();
         let data = match command["type"].as_str().unwrap() {
             "get_state" => json!({ "version": 7, "sessions": [{ "id": 1, "name": "é ✓" }] }),
@@ -42,7 +43,7 @@ impl Host for Fixture {
             "mod_exec" => json!({ "exec_id": 41 }),
             "mod_ui_prompt" if command["kind"] == "pick" => json!({ "ok": true, "value": "b" }),
             "mod_ui_prompt" => json!({ "ok": false, "reason": "cancelled" }),
-            "echo" => command,
+            "echo" => return Ok(format!(r#"{{"ok":true,"data":{text}}}"#)),
             "unreachable" => return Err("core closed connection".into()),
             _ => return Ok(json!({ "ok": false, "error": "refused" }).to_string()),
         };
@@ -172,6 +173,8 @@ fn script_results_and_errors() {
             ("return 1n", "TypeError"),
             ("const a = []; a.push(a); return a", "TypeError"),
             (r#"return "x".repeat(300000)"#, "exceeds 256 KiB"),
+            // 300 KB in fewer characters than the limit
+            (r#"await deck.call({type: "echo", s: "✓".repeat(1e5)})"#, "Error: echo: the command exceeds 256 KiB"),
             (r#"await deck.call({type: "unreachable"})"#, "Error: unreachable: core closed connection"),
             (r#"await deck.call({type: "nope"})"#, "Error: nope: refused"),
             (r#"deck.on("tab.opened", () => {})"#, "only in a mod"),
@@ -288,18 +291,19 @@ fn time_limit_has_no_escape() {
     }));
 }
 
-/// These took minutes: they are linear now, or refused at once.
+/// The engine's took minutes: they are linear now, or refused at once. The last is the sandbox's own table.
 #[test]
-fn long_built_ins_are_not_quadratic() {
+fn no_work_is_quadratic() {
     all_right(
         [
             r#""\u0300\u0316".repeat(3e5).normalize("NFC")"#,
             r#"("a" + "\u0316\u0300".repeat(3e5)).normalize("NFD")"#,
             r#"("\u0300".repeat(3e5) + "x").localeCompare("\u0300\u0316".repeat(3e5))"#,
             "try { ((1n << 1000000n) - 1n).toString() } catch {}",
+            "const all = Array.from({length: 1e5}, () => Promise.reject()); await Promise.allSettled(all)",
         ]
         .map(|source| {
-            let got = run_within(source, Budget { time: Duration::from_secs(2), steps: u64::MAX, ..Budget::default() });
+            let got = run_within(source, Budget { memory_bytes: 64 << 20, time: Duration::from_secs(2), steps: u64::MAX });
             right(got.is_ok(), || format!("{source}: {got:?}"))
         }),
     );
@@ -632,7 +636,7 @@ fn undeclared_events_never_reach_the_worker() {
 fn a_panic_of_the_host_goes_on_to_the_caller() {
     let host = &mut Fixture::default();
     let source = r#"
-        deck.on("ask", async () => { try { await deck.call({type: "x"}) } catch {} for (;;) { deck.log("again"); try { await deck.call({type: "y"}) } catch {} } });
+        deck.on("ask", () => { deck.call({type: "x"}).catch(() => {}); for (;;) { try { deck.log("again") } catch {} } });
         deck.on("say", () => deck.log("said"));"#;
     let mut worker = load(source, Budget::default(), host).unwrap();
     let mut calls = 0;

@@ -803,7 +803,7 @@ impl CodeEditorView {
         });
         h_flex()
             .flex_1()
-            .min_w_32() // (a few letters of the name, however many tools there are)
+            .min_w_32() // kit-lint-allow: no-raw-size (room for a few letters of the name, however many tools there are)
             .overflow_hidden()
             .gap_1()
             .text_color(muted)

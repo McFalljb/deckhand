@@ -1437,11 +1437,12 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 - **What the prototype does *not* prove:** that the replacements keep today's behaviour. Its run without waits started every shell at 80×24, could report a save that left out unsent text, and had no owner for a program whose tab closed first. Its checks also missed a client left one view behind and every pending answer thrown away. §3.2 and §3.3 now say what must hold, and W2-A, W2-E, W2-F and W2-I have to show it.
 - **One crate, for now.** After an edit to one domain, `cargo check` took 8.6 CPU seconds for 100,000 lines and 13.4 for 170,000: in proportion, not worse. This is generated code on a busy Mac. Two sizes, no split version timed, so W2-A times both layouts on real code before Wave 3 starts.
 
-**U10 Crashes in the middle of something** (2026-12-23, `rust/spike-u10` at `4a329336d`)
+**U10 Crashes in the middle of something** (2026-12-23, `rust/spike-u10` at `6b1a83585`)
 - **Decision:** §3.4's rule holds, with changes that are now in it: both directions have byte offsets, the core confirms what it has stored, and a new core goes on from its own offset. Messages stay whole in the core, not in the holder.
-- **Measured:** 13,771 runs with 28,578 kills on Linux at 56 points: no message lost or acted on twice, no wrong `unknown`. A short run on macOS agrees, and a full one there of the design before its last simplification had none either. Every planted fault but one is caught; that one is harmless.
-- **Known limit:** if the holder is gone **and** the store is older than what happened (a power cut, a restored copy), work can be repeated unnoticed: 54 of 338 runs. The synced commit and the `restored` mark of §3.4 are the answer; W2-A builds them.
-- **Review:** two rounds, the second by another provider's model after a filter had stopped the first one's. The messages and the simplifier's cuts hold; its corrections are in §3.4. It also found the checker too lenient in two places.
+- **Measured:** two full runs on Linux at one commit, 14,102 and 14,109 runs with 28,946 and 28,681 kills at 56 points: no message lost or acted on twice, and every `unknown` has evidence about its own child or holder. 40,000 more random runs with 151,847 kills had none either. The reviewer's planted faults are caught. On macOS only an earlier commit (`4a329336d`) had a short run, all right.
+- **Known limit:** if the holder is gone **and** the store is older than what happened (a power cut, a restored copy), work can be repeated or misreported unnoticed: 62 and 65 of 338 runs. The synced commit and the new epoch of §3.4 are the answer; W2-A builds them.
+- **Review:** two rounds, the second by another provider's model after a filter had stopped the first one's. The messages and the simplifier's cuts hold; its corrections are in §3.4. It also found the checker too lenient in two places; both runs above are with the stricter one.
+- **For W2-A and W2-B:** a prompt that waits goes out only when all that was read is dealt with, and never to a child known to be over. The prototype has no limit of time or bytes for what `HELLO` still does for an older link, nor for the core's wait for `WELCOME`, and it blocks its loop during an upgrade: the real ones need the limits of §3.4 and mustn't block.
 
 ### Risks
 

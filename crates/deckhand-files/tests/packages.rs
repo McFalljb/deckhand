@@ -266,6 +266,8 @@ fn a_copy_that_was_changed_never_runs() {
         keep_copies(&packages, "p", &[]).unwrap();
         make_copy(&packages, "p", &package).unwrap();
         assert!(read_copy(&packages, "p", package.hash(), LIMITS).unwrap().is_some());
+        // (the folder can't be removed with a sealed copy in it)
+        keep_copies(&packages, "p", &[]).unwrap();
     }
 }
 
@@ -283,6 +285,7 @@ fn a_link_below_the_packages_is_never_followed() {
     symlink(&copy, packages.join("q/.tmp-link")).unwrap();
     keep_copies(&packages, "q", &[package.hash()]).unwrap();
     assert!(copy.join("ui/main.js").exists() && !packages.join("q/.tmp-link").exists());
+    keep_copies(&packages, "q", &[]).unwrap();
 }
 
 #[test]

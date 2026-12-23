@@ -137,6 +137,7 @@ export const COMMANDS = {
     ["reduce_motion", "Reduce motion", "On or off", ""],
     ["dim_panes", "Dim inactive panes", "On or off", ""],
     ["check_updates", "Check for updates…", "", ""],
+    ["refresh_shell_env", "Refresh shell environment", "Asks your login shell again, for new tabs", ""],
     ["user_guide", "Deckhand user guide", "", ""],
   ],
   Developer: [

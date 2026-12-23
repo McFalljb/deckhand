@@ -711,7 +711,7 @@ RAN = """<testsuites><testsuite name="deckhand-core">
 
 
 class Tree:
-    """A small copy of the real files: a few items of each kind, with their real answers, one of them done."""
+    """A small copy of the real files: a few items of each kind, with their real answers, only one of them done."""
 
     def __init__(self, at):
         self.root = at
@@ -731,6 +731,10 @@ class Tree:
         real.rows = [r for r in real.rows if r["id"] in ids or r["id"].startswith("behaviour:")]
         for r in real.rows:
             r.pop("proposed", None)
+        # nothing is done yet: what a lane really closed names tests and v1 cases that aren't in here
+        for r in [*real.rows, *real.groups]:
+            for field in ("progress", "test", "held_by", "no_v1_pass", "v1_cases"):
+                r.pop(field, None)
         for g in real.groups:
             g["seen"] = " ".join(s for s in g["seen"].split() if s in prints)
         real.groups = [g for g in real.groups if g["seen"]]

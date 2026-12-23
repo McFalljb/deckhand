@@ -295,7 +295,7 @@ pub fn changes_within(a: &Rope, b: &Rope, steps: usize) -> (Vec<Op>, bool) {
         let (was, now): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
         let mut look = Look { left: steps, exact: true };
         let (mut i, mut j) = (0, 0);
-        for part in look.diff(&was, &now) {
+        for part in look.lines(&was, &now) {
             let (tag, was, now) = (part.tag(), &was[part.old_range()], &now[part.new_range()]);
             let (i2, j2) = (i + was.iter().map(|l| l.len()).sum::<usize>(), j + now.iter().map(|l| l.len()).sum::<usize>());
             if tag != DiffTag::Equal {
@@ -320,8 +320,21 @@ pub(crate) struct Look {
 type Run = (usize, usize, usize);
 
 impl Look {
-    /// The smallest difference, or one with whole blocks where it gave up.
-    pub fn diff<T: std::hash::Hash + Eq + Ord>(&mut self, old: &[T], new: &[T]) -> Vec<DiffOp> {
+    /// The smallest difference of two texts' lines (or words), or one with whole blocks where it gave up.
+    /// Each line is read once, for its number: a step costs the same however long they are.
+    pub fn lines(&mut self, old: &[&str], new: &[&str]) -> Vec<DiffOp> {
+        let mut numbers = HashMap::new();
+        let [old, new] = [old, new].map(|lines| {
+            let number = |line| {
+                let next = numbers.len();
+                *numbers.entry(line).or_insert(next)
+            };
+            lines.iter().copied().map(number).collect::<Vec<usize>>()
+        });
+        self.diff(&old, &new)
+    }
+
+    fn diff<T: Copy + Eq>(&mut self, old: &[T], new: &[T]) -> Vec<DiffOp> {
         let mut found = Compact::new(Replace::new(Capture::new()), old, new);
         self.search(&mut found, (old, 0), (new, 0));
         let Ok(()) = found.finish();
@@ -427,7 +440,7 @@ impl Look {
         if old.len() + new.len() > WORDS_FROM {
             // the words each has once keep their places, and the bytes between two of them are few
             let (was, now) = words_once(old, new);
-            for part in self.diff(&was.iter().map(|w| w.1).collect::<Vec<_>>(), &now.iter().map(|w| w.1).collect::<Vec<_>>()) {
+            for part in self.lines(&was.iter().map(|w| w.1).collect::<Vec<_>>(), &now.iter().map(|w| w.1).collect::<Vec<_>>()) {
                 if part.tag() != DiffTag::Equal {
                     continue;
                 }
@@ -619,5 +632,15 @@ mod tests {
             }
         }
         assert!(gave_up > 10_000, "{gave_up}");
+    }
+
+    /// Lines that differ only at their ends: were each step to read them, it would be 270 GB.
+    #[test]
+    fn a_step_costs_the_same_however_long_the_lines_are() {
+        let [a, b] = ["a", "b"].map(|end| "a".repeat(64 << 10) + end);
+        let mut look = Look { left: 4 << 20, exact: true };
+        let (found, took) = crate::timed(|| look.lines(&[a.as_str(); 2048], &[b.as_str(); 2048]));
+        assert_eq!(found.len(), 1);
+        assert!(!look.exact && took < std::time::Duration::from_secs(1), "{took:?}");
     }
 }

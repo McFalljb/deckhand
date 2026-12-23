@@ -1,6 +1,6 @@
-//! What changed in a text against the file's in HEAD, line by line, and what is staged of it: the
-//! editor's gutter marks (src/editor_git.odin's git_gutter_update), and the edits that put one change
-//! back or into the index.
+//! What is not staged of a text (the file's in the index -> the text), and what is staged (HEAD's -> the
+//! index's): the editor's gutter marks, and the edits that put one change back or into the index. A mark is
+//! one hunk of one of those two differences, and what is done to it is done to exactly its lines.
 //!
 //! A text is the lines between its "\n"s: one that ends with a line break has an empty last line. A
 //! line's ending is no change, so a file checked out with CRLF has no marks.
@@ -22,23 +22,32 @@ pub struct GitBase {
     pub index: Option<String>,
 }
 
+impl GitBase {
+    /// What a mark's `old` lines are lines of.
+    pub fn before(&self, staged: bool) -> &str {
+        self.index.as_deref().filter(|_| !staged).unwrap_or(&self.head)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitMarkKind {
     Added,
     Modified,
-    /// Lines were removed just above `lines.start` (`lines` is empty).
     Removed,
 }
 
-/// A run of changed lines (0-based) of the edited text.
+/// A run of changed lines (0-based).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitMark {
     pub kind: GitMarkKind,
-    pub lines: Range<usize>,
-    /// The lines of HEAD it stands for.
-    pub old: Range<usize>,
-    /// The index has these lines as the text has them.
     pub staged: bool,
+    /// The lines that were there: of [`GitBase::before`].
+    pub old: Range<usize>,
+    /// Its lines in the index: what is staged, else what it takes the place of (none of it without an index).
+    pub index: Range<usize>,
+    /// Its lines in the edited text; none: they are gone from above `lines.start`. Of what is staged it is
+    /// where that is by now, to be drawn: no edit is made of it.
+    pub lines: Range<usize>,
 }
 
 impl GitMark {
@@ -80,384 +89,341 @@ fn changes(a: &[&str], b: &[&str]) -> Changes {
 
 type Changes = Vec<(Range<usize>, Range<usize>)>;
 
-/// Where the change `ix` from `a` to `b` can as well be said to be: lines that came, or went, may be the
-/// same ones a little above or below, up to the change before and the one after.
-fn slides(a: &[&str], b: &[&str], changes: &Changes, ix: usize) -> Range<usize> {
-    let (old, new) = &changes[ix];
-    let (lines, run) = match (old.is_empty(), new.is_empty()) {
-        (true, false) => (b, new),
-        (false, true) => (a, old),
-        _ => return old.clone(),
-    };
-    let above = old.start - if ix > 0 { changes[ix - 1].0.end } else { 0 };
-    let below = changes.get(ix + 1).map_or(a.len(), |next| next.0.start) - old.end;
-    let up = (1..=above).take_while(|n| lines[run.start - n] == lines[run.end - n]).count();
-    let down = (0..below).take_while(|n| lines[run.start + n] == lines[run.end + n]).count();
-    old.start - up..old.end + down
-}
-
-/// Which lines of `b` stand for the lines `of` of `a`, `changes` being those from `a` to `b`: what is changed
-/// within them is a part of them, what is changed beside them is not. `with` is to come in their place.
-/// None: it cannot be told which.
-fn follow(a: &[&str], b: &[&str], changes: &Changes, of: &Range<usize>, with: &[&str]) -> Option<Range<usize>> {
-    let first = changes.partition_point(|(old, _)| old.end < of.start).saturating_sub(1);
-    let last = changes.len().min(changes.partition_point(|(old, _)| old.start <= of.end) + 1);
-    let shift = changes.get(first).map_or(0, |(old, new)| new.start as isize - old.start as isize);
-    let (mut start, mut end) = (of.start as isize + shift, of.end as isize + shift);
-    for ix in first..last {
-        let (old, new) = &changes[ix];
-        let grown = new.len() as isize - old.len() as isize;
-        let (may, came) = (slides(a, b, changes, ix), old.is_empty());
-        // the lines that came, as they are when they are said to be at `gap`
-        let came_at = |gap: usize| (came && may.start <= gap && gap <= may.end).then(|| &b[new.start + gap - old.start..new.end + gap - old.start]);
-        let part = old == of
-            // right above or below: its own only if it has them too
-            || came_at(of.start).is_some_and(|lines| with.starts_with(lines))
-            || came_at(of.end).is_some_and(|lines| with.ends_with(lines))
-            || of.start <= may.start && may.end <= of.end && !(came && (old.start == of.start || old.start == of.end));
-        // other lines right beside, where some are to come: they may be the same ones, or those before a change.
-        // Only where they are gone, or are one line that became another, is it clear
-        let clear = new.is_empty() || old.len() == 1 && new.len() == 1 && !with.contains(&b[new.start]);
-        let beside = (old.end == of.start || old.start == of.end) && !with.is_empty() && !clear;
-        let same_place = came && of.is_empty();
-        if beside && !part || part && grown > 0 && with.is_empty() {
-            return None; // (or lines that came would go with theirs)
-        } else if part {
-            end += grown;
-        } else if may.end < of.start || may.end == of.start && !same_place {
-            (start, end) = (start + grown, end + grown);
-        } else if !(may.start > of.end || may.start == of.end && !same_place) {
-            return None;
-        }
-    }
-    Some(start as usize..end as usize)
-}
-
-/// The three texts, by their lines, and what is changed: from HEAD to the index, and from the text back to it.
-struct Three<'a> {
-    head: Vec<&'a str>,
-    index: Vec<&'a str>,
-    text: Vec<&'a str>,
-    staged: Changes,
-    open: Changes,
-}
-
-impl<'a> Three<'a> {
-    fn new(head: Vec<&'a str>, index: Vec<&'a str>, text: Vec<&'a str>) -> Self {
-        let staged = changes(&head, &index);
-        let open = changes(&index, &text).into_iter().map(|(from, to)| (to, from)).collect();
-        Self { head, index, text, staged, open }
-    }
-
-    /// The lines of the index that the change `old` -> `lines` is in, or would take the place of, and whether
-    /// they are as the change has them. None: what is staged there cannot be told from it.
-    fn place(&self, old: &Range<usize>, lines: &Range<usize>) -> Option<(Range<usize>, bool)> {
-        let (was, now) = (&self.head[old.clone()], &self.text[lines.clone()]);
-        // most are a change of the index, or one that it is without, exactly
-        let up = self.staged.binary_search_by_key(&old.start, |(from, _)| from.start).ok().map(|ix| &self.staged[ix]);
-        let up = up.filter(|(from, to)| from == old && self.index[to.clone()] == *now).map(|(_, at)| at);
-        let down = self.open.binary_search_by_key(&lines.start, |(from, _)| from.start).ok().map(|ix| &self.open[ix]);
-        let down = down.filter(|(from, to)| from == lines && self.index[to.clone()] == *was).map(|(_, at)| at);
-        match (up, down) {
-            (Some(at), None) => return Some((at.clone(), true)),
-            (None, Some(at)) => return Some((at.clone(), false)),
-            (Some(_), Some(_)) => return None,
-            (None, None) => {}
-        }
-        // else staged and changed again, or beside something else that is staged; by the text it may not be
-        // said to be elsewhere
-        let at = follow(&self.head, &self.index, &self.staged, old, now)?;
-        let by_text = follow(&self.text, &self.index, &self.open, lines, was);
-        let is = self.index[at.clone()] == *now;
-        by_text.is_none_or(|by_text| by_text == at).then_some((at, is))
-    }
-
-    /// Whether the change is staged; where that cannot be told, whether the text has nothing there that the
-    /// index is without.
-    fn is_staged(&self, mark: &GitMark) -> bool {
-        self.place(&mark.old, &mark.lines).map_or_else(
-            || {
-                let next = self.open.partition_point(|(from, _)| from.end < mark.lines.start);
-                self.open.get(next).is_none_or(|(from, _)| from.start > mark.lines.end)
-            },
-            |(_, is)| is,
-        )
-    }
+/// Where the lines `at` are in the text that `by` leads to.
+fn carry(at: &Range<usize>, by: &Changes) -> Range<usize> {
+    // (a line behind the change before `next`)
+    let behind = |next: usize, line: usize| next.checked_sub(1).map_or(line, |ix| by[ix].1.end + line.saturating_sub(by[ix].0.end));
+    let next = by.partition_point(|(old, _)| old.end <= at.start);
+    let start = by.get(next).filter(|(old, _)| old.start < at.start).map_or_else(|| behind(next, at.start), |(_, new)| new.start);
+    let end = behind(by.partition_point(|(old, _)| old.start < at.end), at.end);
+    start..if at.is_empty() { start } else { end.max(start) }
 }
 
 pub fn git_marks(base: &GitBase, text: &str) -> Vec<GitMark> {
     let (head, text) = (lines_of(&base.head), lines_of(text));
-    let changed = changes(&head, &text);
-    let mut marks: Vec<GitMark> = changed
-        .into_iter()
-        .map(|(old, lines)| GitMark {
-            kind: match (old.is_empty(), lines.is_empty()) {
-                (true, _) => GitMarkKind::Added,
-                (_, true) => GitMarkKind::Removed,
-                _ => GitMarkKind::Modified,
-            },
-            lines,
-            old,
-            staged: false,
-        })
-        .collect();
+    let index = base.index.as_deref().map(lines_of);
+    let open = changes(index.as_ref().unwrap_or(&head), &text);
     // most of the time the index is HEAD's own
-    if let Some(index) = base.index.as_ref().filter(|index| **index != base.head && !marks.is_empty()) {
-        let three = Three::new(head, lines_of(index), text);
-        marks.iter_mut().for_each(|m| m.staged = three.is_staged(m));
-    }
+    let staged = index.filter(|_| base.index.as_ref() != Some(&base.head)).map(|index| changes(&head, &index)).unwrap_or_default();
+    let kind = |old: &Range<usize>, new: &Range<usize>| match (old.is_empty(), new.is_empty()) {
+        (true, _) => GitMarkKind::Added,
+        (_, true) => GitMarkKind::Removed,
+        _ => GitMarkKind::Modified,
+    };
+    let mut marks: Vec<GitMark> = staged.iter().map(|(old, index)| GitMark { kind: kind(old, index), staged: true, old: old.clone(), index: index.clone(), lines: carry(index, &open) }).collect();
+    marks.extend(open.into_iter().map(|(old, lines)| GitMark { kind: kind(&old, &lines), staged: false, index: old.clone(), old, lines }));
+    marks.sort_by_key(|m| (m.lines.start, m.staged));
     marks
 }
 
-/// The edit that puts `with` in the place of the lines `at` of `text`, with the text's own line breaks.
-fn splice(text: &str, at: Range<usize>, with: &[&str]) -> Op {
-    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
-    let end_of = |line: usize| match starts.get(line + 1) {
-        Some(next) => next - if text[..*next].ends_with("\r\n") { 2 } else { 1 },
-        None => text.len(),
+/// The edit that puts the lines `of` of `from` in the place of the lines `at` of `text`. They get its line
+/// break if it has one kind only, else they keep their own.
+fn splice(text: &str, at: &Range<usize>, from: &str, of: &Range<usize>) -> Op {
+    let (here, there): (Vec<_>, Vec<_>) = (text.split('\n').collect(), from.split('\n').collect());
+    let own = match text.matches("\r\n").count() {
+        _ if here.len() == 1 => None,
+        0 => Some("\n"),
+        all => (all == here.len() - 1).then_some("\r\n"),
     };
-    let new = with.join(eol);
-    let (from, to, ins) = match (with.is_empty(), at.is_empty()) {
-        (false, false) => (starts[at.start], end_of(at.end - 1), new),
-        (false, true) if at.start < starts.len() => (starts[at.start], starts[at.start], new + eol),
-        (false, true) => (text.len(), text.len(), format!("{eol}{new}")),
-        (true, _) if at.end < starts.len() => (starts[at.start], starts[at.end], new),
-        (true, _) if at.start > 0 => (end_of(at.start - 1), text.len(), new),
-        (true, _) => (0, text.len(), new),
+    // what is between a line and the next
+    let after = |line: usize| (line + 1 < there.len()).then(|| own.unwrap_or(if there[line].ends_with('\r') { "\r\n" } else { "\n" }));
+    let mut new = String::new();
+    for line in of.clone() {
+        let eol = after(line);
+        new += there[line].strip_suffix('\r').filter(|_| eol.is_some()).unwrap_or(there[line]);
+        new += eol.filter(|_| line + 1 < of.end).unwrap_or_default();
+    }
+    let before = of.start.checked_sub(1).and_then(after);
+    let start = |line: usize| here[..line].iter().map(|l| l.len() + 1).sum::<usize>();
+    let end = |line: usize| match here.len() - 1 {
+        last if line == last => text.len(),
+        _ => start(line) + here[line].strip_suffix('\r').unwrap_or(here[line]).len(),
+    };
+    let (from, to, ins) = match (of.is_empty(), at.is_empty()) {
+        (false, false) => (start(at.start), end(at.end - 1), new),
+        (false, true) if at.start < here.len() => (start(at.start), start(at.start), new + after(of.end - 1).or(before).unwrap_or("\n")),
+        (false, true) => (text.len(), text.len(), before.or(after(of.end - 1)).unwrap_or("\n").to_owned() + &new),
+        (true, _) if at.end < here.len() => (start(at.start), start(at.end), new),
+        (true, _) => (at.start.checked_sub(1).map_or(0, end), text.len(), new),
     };
     Op::new(from, to - from, ins)
 }
 
-/// The edit of `text` that makes the change `mark` as it was in HEAD.
+/// The edit of `text` that puts the old lines of `mark`, which is not staged, back.
 pub fn revert(base: &GitBase, text: &str, mark: &GitMark) -> Op {
-    splice(text, mark.lines.clone(), &lines_of(&base.head)[mark.old.clone()])
+    debug_assert!(!mark.staged, "its lines in the text are not its own");
+    splice(text, &mark.lines, base.before(false), &mark.old)
 }
 
-/// The index's text once the change `mark` of `text` is staged, or is no more when it is. Whatever else is
-/// staged stays as it is: when that cannot be told from the change, it is refused, and why.
-pub fn stage(base: &GitBase, text: &str, mark: &GitMark) -> Result<String, &'static str> {
-    let index = base.index.as_ref().ok_or("Git's index does not have this file: stage it in Changes")?;
-    let three = Three::new(lines_of(&base.head), lines_of(index), lines_of(text));
-    let (at, staged) = three.place(&mark.old, &mark.lines).ok_or("Something else is staged at these lines: use Changes for this file")?;
-    if staged != mark.staged {
-        // (since it was drawn)
-        return if staged { Ok(index.clone()) } else { Err("This change is not staged as it is here any more") };
+/// Where the lines `at` of `seen` are in `now`, with the line above and the one below as they were. None:
+/// they are others, or are there twice and nobody can say which are meant.
+fn still(seen: &str, now: &str, at: &Range<usize>) -> Option<Range<usize>> {
+    let (seen, now): (Vec<_>, Vec<_>) = (seen.split('\n').collect(), now.split('\n').collect());
+    let above = seen.iter().zip(&now).take_while(|(a, b)| a == b).count();
+    let below = seen.iter().rev().zip(now.iter().rev()).take_while(|(a, b)| a == b).count();
+    match (at.end < above, seen.len() - at.start < below) {
+        (true, false) => Some(at.clone()),
+        (false, true) => Some(at.start + now.len() - seen.len()..at.end + now.len() - seen.len()),
+        _ => None,
     }
-    let op = splice(index, at, if staged { &three.head[mark.old.clone()] } else { &three.text[mark.lines.clone()] });
-    let mut out = index.clone();
-    out.replace_range(op.at..op.end(), &op.ins);
-    Ok(out)
+}
+
+/// The index's text once the change `mark` of `text` is staged, or is no more when it is. `now`: what the
+/// index has at the time of writing, which may be another than the user saw. Whatever else is staged stays
+/// as it is; where the lines the user saw are not there any more it is refused, and why.
+pub fn stage(base: &GitBase, text: &str, mark: &GitMark, now: &str) -> Result<String, &'static str> {
+    let seen = base.index.as_deref().ok_or("Git's index does not have this file: stage it in Changes")?;
+    let (from, of) = if mark.staged { (&*base.head, &mark.old) } else { (text, &mark.lines) };
+    let put = |index: &str, at: &Range<usize>| {
+        let op = splice(index, at, from, of);
+        let mut out = index.to_owned();
+        out.replace_range(op.at..op.end(), &op.ins);
+        out
+    };
+    let done = put(seen, &mark.index);
+    if now == seen || now == done {
+        return Ok(done); // (pressed twice, it is there already)
+    }
+    let at = still(seen, now, &mark.index).ok_or("What is staged here has changed since: look at the change again")?;
+    Ok(put(now, &at))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A text and what became of it: `alike`, of a few different lines, else of lines that are all
-    /// different, some left out and some new. Either may end, and break its lines, in any way.
-    fn texts(alike: bool, random: &mut impl FnMut(usize) -> usize) -> [String; 2] {
-        let lines: [Vec<String>; 2] = if alike {
-            [0, 0].map(|_| (0..random(7)).map(|_| ["a", "b", "c", ""][random(4)].to_owned()).collect())
-        } else {
-            let head: Vec<String> = (0..random(7)).map(|n| format!("old {n}")).collect();
-            let mut now = Vec::new();
-            for n in 0..7 {
-                now.extend(head.get(n).filter(|_| random(3) > 0).cloned());
-                now.extend((random(3) == 0).then(|| format!("new {n}")));
-            }
-            [head, now]
-        };
-        lines.map(|lines| {
-            let eol = ["\n", "\r\n"][random(2)];
-            lines.join(eol) + ["", eol][random(2)]
-        })
-    }
-
-    // Whatever the texts: each change reverted leaves HEAD's lines, and each one staged the text's in the
-    // index. Unstaged one by one they leave HEAD's again, where no line is like another.
-    #[test]
-    fn changes_go_back_and_into_the_index_one_by_one() {
+    fn random() -> impl FnMut(usize) -> usize {
         let mut seed = 7u64;
-        let mut random = |n: usize| {
+        move |n| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (seed >> 33) as usize % n
-        };
-        let (mut reverted, mut staged, mut refused) = (0, 0, 0);
-        for round in 0..300 {
-            let alike = round % 2 == 0;
-            let [head, now] = texts(alike, &mut random);
-            let case = format!("round {round}: {head:?} -> {now:?}");
-            let base = GitBase { index: Some(head.clone()), head: head.clone() };
-
-            let (mut here, mut steps) = (now.clone(), 0);
-            loop {
-                let marks = git_marks(&base, &here);
-                assert!(marks.windows(2).all(|two| two[0].lines.end <= two[1].lines.start), "{case} {marks:?}");
-                let Some(mark) = marks.first() else { break };
-                let op = revert(&base, &here, mark);
-                here.replace_range(op.at..op.end(), &op.ins);
-                // (where lines are alike the others may be told apart otherwise then)
-                assert!(alike || git_marks(&base, &here).len() == marks.len() - 1, "{case}: {here:?}");
-                reverted += 1;
-                steps += 1;
-                assert!(steps < 50, "{case}: it comes to an end");
-            }
-            assert_eq!(lines_of(&here), lines_of(&head), "{case}");
-
-            let mut base = base;
-            for up in [true, false] {
-                let (mut steps, mut no) = (0, 0);
-                loop {
-                    let marks = git_marks(&base, &now);
-                    let Some(mark) = marks.iter().filter(|m| m.staged != up).nth(no) else { break };
-                    match stage(&base, &now, mark) {
-                        Ok(index) => {
-                            assert_ne!(Some(&index), base.index.as_ref(), "{case}: it does something");
-                            base.index = Some(index);
-                            staged += 1;
-                        }
-                        Err(_) => {
-                            assert!(alike, "{case}");
-                            (refused, no) = (refused + 1, no + 1);
-                        }
-                    }
-                    steps += 1;
-                    assert!(steps < 50, "{case}: it comes to an end {base:?} {marks:?}");
-                }
-                if no == 0 && (up || !alike) {
-                    assert_eq!(lines_of(base.index.as_ref().unwrap()), lines_of(if up { &now } else { &head }), "{case}");
-                }
-            }
-        }
-        assert!(reverted > 300 && staged > 600 && refused < 20, "{reverted} {staged} {refused}");
-    }
-
-    /// What one of three texts has at each line of HEAD, and above each and below the last.
-    #[derive(Clone, PartialEq, Debug)]
-    struct Text {
-        gaps: Vec<Option<String>>,
-        lines: Vec<Option<String>>,
-    }
-
-    impl Text {
-        fn between(&self, from: usize, to: usize) -> Vec<&str> {
-            (from..to).flat_map(|n| [&self.gaps[n], &self.lines[n]]).flatten().map(String::as_str).collect()
-        }
-
-        fn all(&self) -> Vec<&str> {
-            let mut all = self.between(0, self.lines.len());
-            all.extend(self.gaps.last().unwrap().as_deref());
-            all
         }
     }
 
-    // Whatever is staged and whatever is in the text: with a change staged, or taken out, the index is the one
-    // before with that change and nothing else. Or it is refused.
-    #[test]
-    fn what_else_is_staged_stays_as_it_is() {
-        let mut seed = 11u64;
-        let mut random = |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
-        let (mut done, mut undone, mut refused, mut others) = (0, 0, 0, 0);
-        for round in 0..4000 {
-            let n = 1 + random(6);
-            let head = Text { gaps: vec![None; n + 1], lines: (0..n).map(|n| Some(format!("line {n}"))).collect() };
-            let mut other = |by: &str, from: &Text| {
-                let mut text = from.clone();
-                for n in 0..=n {
-                    if random(5) == 0 {
-                        text.gaps[n] = [None, Some(format!("{by} above {n}"))][random(2)].clone();
-                    }
-                    if n < head.lines.len() && random(4) == 0 {
-                        text.lines[n] = [None, Some(format!("{by} {n}")), head.lines[n].clone()][random(3)].clone();
-                    }
-                }
-                text
-            };
-            let index = other("index", &head);
-            let text = other("text", [&head, &index][round % 2]);
-            let base = GitBase { head: head.all().join("\n"), index: Some(index.all().join("\n")) };
-            let here = text.all().join("\n");
-            if [&head, &index, &text].iter().any(|t| t.all().is_empty()) {
-                continue; // (a text of no lines has an empty one)
-            }
-            for mark in git_marks(&base, &here) {
-                let case = format!("round {round}: {:?} {:?} {:?} {mark:?}", head.all(), index.all(), text.all());
-                let (from, to) = (mark.old.start, mark.old.end);
-                let (with, now) = if mark.staged { (&head, lines_of(&base.head)[mark.old.clone()].to_vec()) } else { (&text, lines_of(&here)[mark.lines.clone()].to_vec()) };
-                // whether nothing is staged at its lines or right beside them
-                let alone = (from.saturating_sub(1)..(to + 1).min(n)).all(|n| index.lines[n] == head.lines[n]) && (from.saturating_sub(1)..=(to + 1).min(n)).all(|n| index.gaps[n].is_none());
-                match stage(&base, &here, &mark) {
-                    Err(_) => {
-                        assert!(!alone, "{case}: there is nothing in its way");
-                        refused += 1;
-                    }
-                    Ok(out) => {
-                        // what is staged above and below it stays, but for what is the change's own there
-                        // (one that came with another in the place of a line of the change's: it is that, changed again)
-                        let again = |line: usize| index.lines[line] != head.lines[line];
-                        let edge = |at: usize, line: usize| {
-                            let own = mark.staged && index.gaps[at] == text.gaps[at] || index.gaps[at] == with.gaps[at];
-                            index.gaps[at].as_deref().filter(|_| from != to && !own && !again(line))
-                        };
-                        // (one that stands for a line of HEAD's that is gone beside it is no part of the change)
-                        let gone = |line: usize| from == to && !mark.staged && index.lines.get(line).is_some_and(Option::is_none);
-                        let stood = |is: bool| index.gaps[from].as_deref().filter(|_| is);
-                        let ways = [(None, None), (stood(from > 0 && gone(from.max(1) - 1)), None), (None, stood(gone(from)))].map(|(before, after)| {
-                            let mut wanted = index.between(0, from);
-                            wanted.extend(before.or(edge(from, from)));
-                            wanted.extend(&now);
-                            wanted.extend(after.or(edge(to, to.max(1) - 1)));
-                            if to < n {
-                                wanted.extend(index.lines[to].as_deref());
-                                wanted.extend(index.between(to + 1, n));
-                                wanted.extend(index.gaps[n].as_deref());
-                            }
-                            wanted.join("\n")
-                        });
-                        assert!(ways.contains(&out), "{case}: {out:?}");
-                        others += usize::from(!alone);
-                        if mark.staged { undone += 1 } else { done += 1 }
-                    }
-                }
-            }
+    /// Every text of one to three lines that are "a", "b" or empty.
+    fn small() -> Vec<String> {
+        let mut all: Vec<Vec<&str>> = vec![vec![]];
+        for from in [0, 1, 4] {
+            let longer: Vec<_> = all[from..].iter().flat_map(|t| ["a", "b", ""].map(|l| [&**t, &[l]].concat())).collect();
+            all.extend(longer);
         }
-        assert!(done > 1000 && undone > 500 && refused > 50 && others > 500, "{done} {undone} {refused} {others}");
+        all[1..].iter().map(|t| t.join("\n")).collect()
     }
 
-    #[test]
-    fn what_is_staged_and_is_another_in_the_text_stays_or_nothing_is_done() {
-        let by = |head: &str, index: &str, text: &str, ix: usize| {
-            let base = GitBase { head: head.into(), index: Some(index.into()) };
+    /// One of up to eight lines, that are often alike; they break in one way, or each in its own.
+    fn any(random: &mut impl FnMut(usize) -> usize) -> String {
+        let (lines, eol) = (random(8), random(3));
+        let broken = (0..lines).map(|_| ["a", "b", "c", "", "{"][random(5)].to_owned() + ["\n", "\r\n"][if eol < 2 { eol } else { random(2) }]);
+        broken.collect::<String>() + ["", "", "a", "b"][random(4)]
+    }
+
+    /// The one line break that all of a text's are, if they are.
+    fn eol(text: &str) -> Option<&'static str> {
+        let (all, crlf) = (text.matches('\n').count(), text.matches("\r\n").count());
+        if all == 0 || crlf > 0 && crlf < all { None } else { Some(if crlf > 0 { "\r\n" } else { "\n" }) }
+    }
+
+    /// `text` with the lines `at` as the lines `of` of `from`.
+    fn with<'a>(text: &'a str, at: &Range<usize>, from: &'a str, of: &Range<usize>) -> Vec<&'a str> {
+        let text = lines_of(text);
+        [&text[..at.start], &lines_of(from)[of.clone()], &text[at.end..]].concat()
+    }
+
+    /// `out` has the lines of `text` but for `at`, each byte of them, and `text`'s line break if it is one.
+    fn keeps(text: &str, at: &Range<usize>, out: &str) -> bool {
+        let lines: Vec<_> = text.split('\n').collect();
+        let above = lines[..at.start].join("\n");
+        // (the break above goes with the last lines)
+        out.starts_with(if at.end == lines.len() { above.strip_suffix('\r').unwrap_or(&above) } else { &above })
+            && out.ends_with(&lines[at.end..].join("\n"))
+            && eol(text).is_none_or(|kind| eol(out).is_none_or(|now| now == kind))
+    }
+
+    /// Staged or taken out one after the other, each with the marks made anew, until there are none.
+    fn one_by_one(base: &GitBase, text: &str, staged: bool, last: bool) -> String {
+        let mut base = base.clone();
+        for _ in 0..30 {
             let marks = git_marks(&base, text);
-            stage(&base, text, &marks[ix])
-        };
-        // B was staged and put back in the text since
-        assert_eq!(by("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n", "a\nb\nc\nD\ne\n", 0).as_deref(), Ok("a\nB\nc\nD\ne\n"));
-        // the same lines are there twice: which are HEAD's, nobody can say
-        assert!(by("{\na\n}\n", "{\na\n}\n{\na\n}\n", "{\nb\n}\n", 0).is_err());
-        // a function was staged, and a line comes above the bracket and the empty line that both ends have
-        assert_eq!(by("x\n}\n\nz\n", "x\n}\n\nnew\n}\n\nz\n", "x\ny\n}\n\nnew\n}\n\nz\n", 0).as_deref(), Ok("x\ny\n}\n\nnew\n}\n\nz\n"));
-        // it breaks its lines as it does, and may end without a break
-        assert_eq!(by("a\r\nb", "A\r\nb", "a\nb\nc", 0).as_deref(), Ok("A\r\nb\r\nc"));
+            let mut left = marks.iter().filter(|m| m.staged == staged);
+            let Some(mark) = (if last { left.next_back() } else { left.next() }) else { return base.index.unwrap() };
+            base.index = Some(stage(&base, text, mark, base.index.as_ref().unwrap()).unwrap());
+        }
+        panic!("it comes to no end: {base:?} {text:?}");
+    }
+
+    /// All that is to hold for any three texts. How many marks they have.
+    fn holds(head: &str, index: &str, text: &str) -> usize {
+        let base = GitBase { head: head.into(), index: Some(index.into()) };
+        let marks = git_marks(&base, text);
+        let case = || format!("{head:?} {index:?} {text:?}: {marks:?}");
+        assert!(marks.is_sorted_by_key(|m| (m.lines.start, m.staged)), "{}", case());
+        for m in &marks {
+            // it does what is seen, and to nothing else
+            let (from, of) = if m.staged { (head, &m.old) } else { (text, &m.lines) };
+            let out = stage(&base, text, m, index).unwrap();
+            assert_eq!(lines_of(&out), with(index, &m.index, from, of), "{}", case());
+            assert!(out != index && keeps(index, &m.index, &out), "{} {out:?}", case());
+            assert_eq!(stage(&base, text, m, &out).as_ref(), Ok(&out), "pressed twice: {}", case());
+            if m.staged {
+                // it is drawn at its own lines where they are as they were staged
+                let mut open = marks.iter().filter(|o| !o.staged);
+                let changed = open.any(|o| o.index.start < m.index.end && m.index.start < o.index.end);
+                assert!(changed || lines_of(text)[m.lines.clone()] == lines_of(index)[m.index.clone()], "{}", case());
+            } else {
+                let (op, mut out) = (revert(&base, text, m), text.to_owned());
+                out.replace_range(op.at..op.end(), &op.ins);
+                assert_eq!(lines_of(&out), with(text, &m.lines, index, &m.old), "{}", case());
+                assert!(keeps(text, &m.lines, &out), "{} {out:?}", case());
+            }
+        }
+        // the two kinds are all there is between the three texts
+        for (staged, from, to) in [(false, text, text), (true, head, head)] {
+            let mut all = index.to_owned();
+            for m in marks.iter().filter(|m| m.staged == staged).rev() {
+                let op = splice(&all, &m.index, from, if staged { &m.old } else { &m.lines });
+                all.replace_range(op.at..op.end(), &op.ins);
+            }
+            assert_eq!(lines_of(&all), lines_of(to), "{}", case());
+            assert!(eol(index).is_none() || eol(index) != eol(to) || all == to, "each byte: {} {all:?}", case());
+        }
+        marks.len()
     }
 
     #[test]
-    fn an_index_of_its_own_keeps_what_is_staged_already() {
-        let base = GitBase { head: "a\nb\nc\nd\ne\n".into(), index: Some("a\nB\nc\nd\ne\n".into()) };
-        let text = "a\nB\nc\nD\ne\n";
-        let marks = git_marks(&base, text);
-        assert_eq!(marks.iter().map(|m| (m.lines.clone(), m.staged)).collect::<Vec<_>>(), [(1..2, true), (3..4, false)]);
-        assert_eq!(stage(&base, text, &marks[1]).as_deref(), Ok(text));
-        assert_eq!(stage(&base, text, &marks[0]).as_deref(), Ok(&*base.head));
-        assert!(stage(&GitBase { index: None, ..base.clone() }, text, &marks[1]).is_err());
-        // staged, and changed again since: the lines that are here go in
-        let text = "a\nBB\nc\nd\ne\n";
-        let marks = git_marks(&base, text);
-        assert!(!marks[0].staged);
-        assert_eq!(stage(&base, text, &marks[0]).as_deref(), Ok(text));
+    fn a_change_is_staged_and_put_back_exactly_whatever_the_texts() {
+        let (small, mut random, mut marks) = (small(), random(), 0);
+        assert_eq!(small.len(), 39);
+        for index in &small {
+            for text in &small {
+                marks += small.iter().map(|head| holds(head, index, text)).sum::<usize>();
+                // (what is staged has no part in the one, nor the text in the other)
+                let base = GitBase { head: text.clone(), index: Some(index.clone()) };
+                for last in [false, true] {
+                    assert_eq!(&one_by_one(&base, text, false, last), text, "{index:?}");
+                    assert_eq!(&one_by_one(&base, index, true, last), text, "{index:?}");
+                }
+            }
+        }
+        for _ in 0..4000 {
+            let [head, index, text] = [any(&mut random), any(&mut random), any(&mut random)];
+            marks += holds(&head, &index, &text);
+            let base = GitBase { head: head.clone(), index: Some(index) };
+            for last in [false, true] {
+                assert_eq!(lines_of(&one_by_one(&base, &text, false, last)), lines_of(&text), "{base:?}");
+                assert_eq!(lines_of(&one_by_one(&base, &text, true, last)), lines_of(&head), "{base:?} {text:?}");
+            }
+        }
+        assert!(marks > 150_000, "{marks}");
+    }
+
+    #[test]
+    fn an_index_that_moved_has_the_change_at_the_lines_that_were_seen_or_not_at_all() {
+        let (small, mut random) = (small(), random());
+        let (mut done, mut refused) = (0, 0);
+        // whatever it is now: what is replaced is what was seen, between the lines that were seen
+        let mut any_index = |seen: &str, now: &str, text: &str| {
+            let base = GitBase { head: seen.into(), index: Some(seen.into()) };
+            for m in git_marks(&base, text) {
+                let Ok(out) = stage(&base, text, &m, now) else {
+                    refused += 1;
+                    continue;
+                };
+                done += 1;
+                let (was, is, at) = (seen.split('\n').collect::<Vec<_>>(), now.split('\n').collect::<Vec<_>>(), &m.index);
+                let there = (0..=is.len()).filter(|start| start + at.len() <= is.len()).any(|start| {
+                    let end = start + at.len();
+                    let near = |lines: &[&str], at: Range<usize>| (at.start.checked_sub(1).map(|n| lines[n].to_owned()), lines[at.clone()].join("\n"), lines.get(at.end).map(|l| l.to_string()));
+                    near(&is, start..end) == near(&was, at.clone()) && lines_of(&out) == with(now, &(start..end), text, &m.lines) && keeps(now, &(start..end), &out)
+                });
+                assert!(there || out == now && Ok(out) == stage(&base, text, &m, seen), "{seen:?} is {now:?} by now: {text:?} {m:?}");
+            }
+        };
+        for seen in &small {
+            for now in &small {
+                small.iter().for_each(|text| any_index(seen, now, text));
+            }
+        }
+        for _ in 0..20_000 {
+            any_index(&any(&mut random), &any(&mut random), &any(&mut random));
+        }
+        assert!(done > 5000 && refused > 5000, "{done} {refused}");
+
+        // an edit elsewhere, at a known place, often of lines that are there already: the change goes where its
+        // own lines are now
+        let (mut done, mut refused) = (0, 0);
+        for _ in 0..20_000 {
+            let [seen, other, text] = [any(&mut random), any(&mut random), any(&mut random)];
+            let other = if random(2) == 0 { &seen } else { &other };
+            let base = GitBase { head: seen.clone(), index: Some(seen.clone()) };
+            for m in git_marks(&base, &text) {
+                let (lines, new) = (seen.split('\n').count(), other.split('\n').count());
+                // (up to the line above it, or from the one below)
+                let above = random(2) == 0;
+                let (from, to) = if above { (0, m.index.start.saturating_sub(1)) } else { (m.index.end + 1, lines) };
+                if from >= to {
+                    continue;
+                }
+                let start = from + random(to - from);
+                let gone = start..start + random(to - start + 1);
+                let first = random(new);
+                let of = first..first + random(new - first + 1);
+                let op = splice(&seen, &gone, other, &of);
+                let mut now = seen.clone();
+                now.replace_range(op.at..op.end(), &op.ins);
+                if now == seen || now == stage(&base, &text, &m, &seen).unwrap() {
+                    continue; // (nothing was edited, or it is by now what the user was shown it would be)
+                }
+                match stage(&base, &text, &m, &now) {
+                    Ok(out) => {
+                        let at = if above { m.index.start + of.len() - gone.len()..m.index.end + of.len() - gone.len() } else { m.index.clone() };
+                        assert_eq!(lines_of(&out), with(&now, &at, &text, &m.lines), "{seen:?} is {now:?} by now: {text:?} {m:?}");
+                        done += 1;
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+        assert!(done > 5000 && refused > 100, "{done} {refused}");
+    }
+
+    // What the reviews of it lost: the marks of three texts, by the lines that were there and what they became,
+    // and what pressing one makes of the index.
+    #[test]
+    fn what_was_lost_before() {
+        type Text = &'static str;
+        type Case = (Text, Text, Text, &'static [(bool, Text, Text)], usize, Text);
+        let table: &[Case] = &[
+            // B was staged and put back in the text since: it is there to see, and stays
+            ("a\nb\nc\nd\n", "a\nB\nc\nd\n", "a\nb\nc\nD\n", &[(false, "B", "b"), (true, "b", "B"), (false, "d", "D")], 2, "a\nB\nc\nD\n"),
+            // the text is HEAD's own, and something is staged
+            ("a\nb\n", "a\nB\n", "a\nb\n", &[(false, "B", "b"), (true, "b", "B")], 1, "a\nb\n"),
+            // a staged last line goes only where it is seen to go
+            ("a\nb\n", "a\nb\nindex", "a\nb", &[(false, "index", ""), (true, "", "index")], 0, "a\nb"),
+            ("a\nb\nc\n", "a\nX\nextra\nc\n", "a\nX\nc\n", &[(true, "b", "X|extra"), (false, "extra", "")], 1, "a\nX\nc\n"),
+            // what was pressed is staged then
+            ("a\nb\nc\n", "a\nB\nc\n", "a\nb\nX\nc\n", &[(false, "B", "b|X"), (true, "b", "B")], 0, "a\nb\nX\nc\n"),
+            ("a\n", "", "a", &[(false, "", "a"), (true, "a", "")], 0, "a"),
+            // it breaks its lines as it does, and may end without a break
+            ("a\r\nb", "A\r\nb", "a\nb\nc", &[(false, "A", "a"), (true, "a", "A"), (false, "", "c")], 2, "A\r\nb\r\nc"),
+        ];
+        for (head, index, text, marks, press, out) in table {
+            let base = GitBase { head: (*head).into(), index: Some((*index).into()) };
+            let made = git_marks(&base, text);
+            let lines = |of: &str, at: &Range<usize>| lines_of(of)[at.clone()].join("|");
+            let seen: Vec<_> = made.iter().map(|m| (m.staged, lines(base.before(m.staged), &m.old), if m.staged { lines(index, &m.index) } else { lines(text, &m.lines) })).collect();
+            assert_eq!(seen, marks.iter().map(|m| (m.0, m.1.to_owned(), m.2.to_owned())).collect::<Vec<_>>(), "{head:?} {index:?} {text:?}");
+            assert_eq!(stage(&base, text, &made[*press], index).as_deref(), Ok(*out), "{head:?} {index:?} {text:?}");
+        }
+        // staged elsewhere between the look and the press
+        let base = GitBase { head: "a\nb\nc\n".into(), index: Some("a\nb\nc\n".into()) };
+        let text = "a\neditor\nc\n";
+        let mark = &git_marks(&base, text)[0];
+        assert!(stage(&base, text, mark, "a\nexternal\nc\n").is_err());
+        assert_eq!(stage(&base, text, mark, "a\nb\nc\nd\n").as_deref(), Ok("a\neditor\nc\nd\n"));
+        // the block is there twice: which one was seen, nobody can say
+        let base = GitBase { head: "{\na\n}\n".into(), index: Some("{\na\n}\n".into()) };
+        let text = "{\nb\n}\n";
+        assert!(stage(&base, text, &git_marks(&base, text)[0], "{\na\n}\n{\na\n}\n").is_err());
+        assert!(stage(&GitBase { index: None, ..base.clone() }, text, &git_marks(&base, text)[0], "").is_err());
     }
 }

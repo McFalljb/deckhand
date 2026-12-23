@@ -673,7 +673,9 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     desk.cx.update(|cx| {
         cx.subscribe(&view, move |_, event, _| {
             if let EditorEvent::Stage { base, text, mark } = event {
-                heard.borrow_mut().push((base.index.clone().unwrap(), git_marks::stage(base, &text.to_string(), mark).unwrap()));
+                let index = base.index.clone().unwrap();
+                let made = git_marks::stage(base, &text.to_string(), mark, &index).unwrap();
+                heard.borrow_mut().push((index, made));
             }
         })
         .detach()
@@ -719,6 +721,33 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     assert_eq!(peeked(&mut desk), Some((1..2, true)), "the popover stays, and is of a staged change now");
     desk.on(window, |w, cx| w.click("peek-stage", cx));
     assert_eq!(staging.borrow_mut().pop(), Some((one.into(), HEAD.into())));
+
+    // what is staged is not put back in the text: it would stay in the index, unseen
+    let text = desk.core.text.clone();
+    desk.on(window, |w, cx| w.click("peek-revert", cx));
+    desk.on(window, |w, cx| view.update(cx, |v, cx| v.revert_change(w, cx)));
+    desk.settle();
+    assert_eq!((desk.core.text.clone(), peeked(&mut desk)), (text, Some((1..2, true))));
+
+    // staged and changed again: what is not staged is meant first, and goes back to what is; both are gone to
+    desk.on(window, |w, cx| w.press("escape", cx));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git("one\nTWO\nthree\nfour\nfive\nsix\n"), cx)));
+    desk.wait(Duration::from_millis(1));
+    let at = mark(&mut desk);
+    click(&mut desk, at);
+    assert_eq!(peeked(&mut desk), Some((1..2, false)));
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert_eq!(peeked(&mut desk), Some((1..2, true)));
+    desk.on(window, |w, cx| w.press("shift-f7", cx));
+    desk.on(window, |w, cx| w.click("peek-revert", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "one\nTWO\nthree\nfour\nfive\nsix\nseven\n");
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git(HEAD), cx)));
+    desk.wait(Duration::from_millis(300));
+    let at = mark(&mut desk);
+    click(&mut desk, at);
 
     // the old lines come back as an edit the user can undo; the keyboard is in the text
     desk.on(window, |w, cx| w.click("peek-revert", cx));

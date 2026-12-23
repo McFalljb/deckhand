@@ -1,5 +1,5 @@
-//! The changes since HEAD in the editor: the marks beside the lines, from one to the next, and the
-//! popover on one: what was there before, to put it back or to stage it.
+//! The changes since HEAD in the editor: the marks beside the lines, what is not staged and, paler, what
+//! is; from one to the next, and the popover on one: what was there before, to put it back or to stage it.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -58,8 +58,11 @@ impl CodeEditorView {
             let marks = cx.background_executor().spawn(async move { git_marks(&base, &text.to_string()) }).await;
             let _ = this.update(cx, |this, cx| {
                 // (staged, or committed: the popover is of the same lines, if they are a change still)
-                let open = this.peek.and_then(|ix| this.marks.get(ix)).map(|m| m.lines.clone());
-                this.peek = open.and_then(|lines| marks.iter().position(|m| m.lines == lines));
+                let open = this.peeked().map(|m| (m.lines.clone(), m.staged));
+                this.peek = open.and_then(|(lines, staged)| {
+                    let at = |same: bool| marks.iter().position(|m| m.lines == lines && (m.staged == staged) == same);
+                    at(true).or_else(|| at(false))
+                });
                 (this.marks, this.marked, this.base) = (marks, of, Some(git));
                 this.show_marks(cx);
                 cx.notify();
@@ -78,7 +81,9 @@ impl CodeEditorView {
                 };
                 if mark.staged { color.opacity(0.4) } else { color }
             };
-            self.marks.iter().map(|m| (m.bytes(&self.marked), color(m))).collect()
+            // (the later ones are painted over the others)
+            let of = |staged: bool| self.marks.iter().filter(move |m| m.staged == staged);
+            of(true).chain(of(false)).map(|m| (m.bytes(&self.marked), color(m))).collect()
         };
         self.gutter.set(marks.iter().map(|(r, c)| GutterDecoration::new(r.clone()).with_color(*c)).collect(), cx);
         self.ruler.set(marks.into_iter().map(|(r, c)| OverviewRulerDecoration::new(r).with_lane(OverviewRulerLane::Left).with_color(c)).collect(), cx);
@@ -91,10 +96,17 @@ impl CodeEditorView {
         same_text(&self.marked, &self.shown)
     }
 
+    /// The change that is meant at line `row`: one with a line there before one that only removed some beside
+    /// it, and what is not staged before what is.
+    fn mark_at(&self, row: usize) -> Option<usize> {
+        let at = self.marks.iter().enumerate().filter(|(_, m)| m.is_at(row));
+        at.min_by_key(|(_, m)| (!m.lines.contains(&row), m.staged)).map(|(ix, _)| ix)
+    }
+
     /// The change the popover is on, else the one at the caret.
     fn change_here(&self, cx: &Context<Self>) -> Option<usize> {
         let row = self.cursor(cx).0 - 1;
-        self.marks_hold().then(|| self.peek.or_else(|| self.marks.iter().position(|m| m.is_at(row)))).flatten()
+        self.marks_hold().then(|| self.peek.or_else(|| self.mark_at(row))).flatten()
     }
 
     /// The change whose popover is open.
@@ -130,11 +142,16 @@ impl CodeEditorView {
         open
     }
 
-    /// Puts HEAD's lines back where the change is. An edit like any other: ⌘Z takes it back.
+    /// Puts the index's lines back where the change is, or HEAD's without one. An edit like any other: ⌘Z
+    /// takes it back.
     pub fn revert_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((base, ix)) = self.base.clone().zip(self.change_here(cx)) else { return self.no_change(cx) };
         if self.editor.read(cx).is_composing() || self.doc.read(cx).sync().readonly() {
             return;
+        }
+        if self.marks[ix].staged {
+            self.note = Some("This change is staged: unstage it first".into());
+            return cx.notify();
         }
         let op = git_marks::revert(&base, &self.shown.to_string(), &self.marks[ix]);
         self.close_peek(cx);
@@ -167,9 +184,7 @@ impl CodeEditorView {
     pub(super) fn press_mark(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(hit) = self.editor.read(cx).hit_test(event.position).filter(|_| event.button == MouseButton::Left) else { return };
         let (InputHitArea::Gutter { column: Some(GutterColumn::Decorations), .. }, Some(row)) = (hit.area, hit.row) else { return };
-        // where lines were removed at the end of a change, the change is meant
-        let on = |m: &GitMark| m.lines.contains(&row);
-        let Some(ix) = self.marks.iter().position(on).or_else(|| self.marks.iter().position(|m| m.is_at(row))).filter(|_| self.marks_hold()) else { return };
+        let Some(ix) = self.mark_at(row).filter(|_| self.marks_hold()) else { return };
         cx.stop_propagation();
         self.peek = (self.peek != Some(ix)).then_some(ix);
         cx.notify();
@@ -189,11 +204,11 @@ impl CodeEditorView {
             }
             let text = self.marked.line_start_offset(mark.lines.start.min(self.marked.lines_len() - 1));
             let left = editor.range_to_bounds(&(text..text)).map_or(row.left(), |b| b.left().max(row.left()));
-            let below = if mark.kind == GitMarkKind::Removed && mark.lines.start < self.marked.lines_len() { row.top() } else { row.bottom() };
+            let below = if mark.lines.is_empty() && mark.lines.start < self.marked.lines_len() { row.top() } else { row.bottom() };
             let above = editor.row_bounds(mark.lines.start.max(rows.start)).map_or(below, |first| first.top());
             (left, above, below, row.right() - left)
         };
-        let old = &lines_of(&base.head)[mark.old.clone()];
+        let old = &lines_of(base.before(mark.staged))[mark.old.clone()];
         let kit = cx.kit();
         let (p, spacing, typography, radius) = (kit.palette().clone(), kit.spacing().clone(), kit.typography().clone(), kit.radius_md());
         let what = match mark.kind {
@@ -204,13 +219,15 @@ impl CodeEditorView {
         let n = self.marks.len();
         let place_of: SharedString = if n > 1 { format!("{} of {n}", ix + 1).into() } else { SharedString::default() };
         let staged = mark.staged;
+        let changed_since = staged && self.marks.iter().any(|m| !m.staged && m.index.start < mark.index.end && mark.index.start < m.index.end);
         let tool = |id: &'static str, icon: IconName, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
             IconButton::new(id, icon, label).size(ControlSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle(cx), cx);
                 act(this, window, cx);
             }))
         };
-        let revert = tool("peek-revert", IconName::Undo2, "Put the old lines back", |this, window, cx| this.revert_change(window, cx), cx).disabled(self.doc.read(cx).sync().readonly());
+        let back = if staged { "Unstage it first to put the old lines back" } else { "Put the old lines back" };
+        let revert = tool("peek-revert", IconName::Undo2, back, |this, window, cx| this.revert_change(window, cx), cx).disabled(staged || self.doc.read(cx).sync().readonly());
         let stage: Button = if staged {
             tool("peek-stage", IconName::Minus, "Unstage this change", |this, _, cx| this.stage_change(cx), cx)
         } else {
@@ -225,7 +242,11 @@ impl CodeEditorView {
             .pr(px(spacing.xs))
             .py(px(spacing.xxs))
             .text_size(px(typography.sm))
-            .child(div().text_color(p.text.primary.hsla()).child(if staged { format!("{what}, staged") } else { what.to_owned() }))
+            .child(div().text_color(p.text.primary.hsla()).child(match (staged, changed_since) {
+                (false, _) => what.to_owned(),
+                (_, false) => format!("{what}, staged"),
+                (_, true) => format!("{what}, staged, then changed again"),
+            }))
             .child(div().flex_1().pl(px(spacing.xs)).text_color(p.text.muted.hsla()).child(place_of))
             .child(revert)
             .when(base.index.is_some(), |row| row.child(stage))

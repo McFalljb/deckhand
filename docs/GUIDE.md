@@ -2492,13 +2492,15 @@ Deckhand has a small code editor with syntax highlighting.
 - **Right-click** for Cut, Copy, Paste, Select all, comments, indentation, occurrences, Find, Go to line,
   the file's preview and diff, and where it is: in the Explorer or in Finder.
 - **What changed since the last commit** is marked left of the line numbers, and in the scrollbar:
-  lines you added, changed or removed. The marks follow your typing, and every commit or checkout; a
-  change that is staged has a paler one. Click a mark, or press **⌥F5** (**F7**) for the next change
-  and **⌥⇧F5** (**⇧F7**) for the one before, and a popover shows the old lines, with buttons to put
-  them back (⌘Z undoes that) and to stage or unstage that change alone. A change is staged as you see
-  it, also when the file is not saved yet. Whatever else is staged in the file stays as it is; when the
-  two cannot be told apart, nothing is staged and Deckhand says why. **Esc** closes the popover. A new
-  file has no marks.
+  lines you added, changed or removed. The marks follow your typing, and every commit or checkout. A
+  strong mark is what is not staged, a pale one what is; lines that were staged and then changed again
+  have both. Click a mark, or press **⌥F5** (**F7**) for the next change and **⌥⇧F5** (**⇧F7**) for the
+  one before, and a popover shows the lines from before that change, with buttons to put them back
+  (⌘Z undoes that) and to stage or unstage that change alone. Putting back goes to what is staged of
+  these lines, or to the last commit when nothing is; a staged change is unstaged first. A change is
+  staged as you see it, also when the file is not saved yet, and whatever else is staged in the file
+  stays as it is. When something else staged these lines meanwhile, nothing is done and Deckhand says
+  so. **Esc** closes the popover. A new file has no marks.
 - **To compare a file with the last commit**, click its icon in the toolbar, or run **Diff with HEAD** from the
   Edit menu, the right-click menu or the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
   your typing. It says so when the file is new or was renamed, and says why when there is nothing to
@@ -5815,7 +5817,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Diff with HEAD |  | the file on screen against the last commit |
 | Next change | ⌥F5 or F7 in an editor or a diff | the next change since the last commit, in the editor or the diff on screen |
 | Previous change | ⌥⇧F5 or ⇧F7 there | |
-| Revert change at cursor |  | puts the last commit's lines back |
+| Revert change at cursor |  | puts the lines back as they are staged, or as in the last commit |
 | Stage or unstage change at cursor |  | |
 | Files | ⇧⌘E | the IDE's Explorer, with the keyboard in its list |
 | Sessions and projects |  | return to Session mode |

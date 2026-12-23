@@ -276,9 +276,10 @@ impl std::fmt::Display for Failed {
 fn git() -> Command {
     #[allow(unused_mut)]
     let mut git = Command::new("git");
-    // (devbox, which runs the tests, points Apple's git at a developer folder that has none)
+    // (devbox, which runs the tests, points Apple's git at a developer folder that has none; and nothing of
+    // the user's own is read)
     #[cfg(test)]
-    git.env_remove("DEVELOPER_DIR");
+    git.env_remove("DEVELOPER_DIR").envs(["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"].map(|name| (name, "/dev/null")));
     git
 }
 
@@ -489,8 +490,8 @@ pub mod tests {
         assert_eq!(repo.git(&["status", "--porcelain", "folder/only"]), " D folder/only\n");
     }
 
-    // The whole way, with texts of a few lines that are often alike: what comes into the index is what was
-    // there with the change that was pressed, else it stays; several at once each get their turn.
+    // The whole way: what comes into the index is what was there with the change that was pressed, else it
+    // stays; two at once each get their turn, and all of them once what the index has is read again.
     #[test]
     fn changes_pressed_at_once_all_go_into_the_index_and_nothing_goes_out() {
         use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
@@ -502,21 +503,52 @@ pub mod tests {
         repo.commit();
         repo.stage("a.txt", &lines(&[own]));
         repo.stage("b.txt", "B\n");
-        let changes: Vec<_> = (0..8).map(|n| (n * 5 + 2, ["one", "two", "same", "same", "three", "four", "same", "five"][n])).collect();
-        let text = lines(&changes);
-        // (as the editor saw it before the first press)
-        let base = GitBase { head: was.clone(), index: index(&file) };
-        let marks = git_marks(&base, &text);
-        assert_eq!(marks.len(), 8);
-        std::thread::scope(|all| {
-            for mark in &marks {
-                all.spawn(|| stage(&file, &was, |index| staged(&GitBase { index: Some(index.into()), ..base.clone() }, &text, mark).map_err(Into::into)).unwrap());
-            }
-        });
-        let mut all = changes.clone();
+        let mut all: Vec<_> = (0..8).map(|n| (n * 5 + 2, ["one", "two", "same", "same", "three", "four", "same", "five"][n])).collect();
         all.push(own);
+        let text = lines(&all);
+        for left in [8, 6, 4, 2] {
+            let base = GitBase { head: was.clone(), index: index(&file) };
+            let marks: Vec<_> = git_marks(&base, &text).into_iter().filter(|m| !m.staged).collect();
+            assert_eq!(marks.len(), left);
+            std::thread::scope(|two| {
+                for mark in [&marks[0], &marks[left - 1]] {
+                    two.spawn(|| stage(&file, &was, |now| staged(&base, &text, mark, now).map_err(Into::into)).unwrap());
+                }
+            });
+        }
         assert_eq!(index(&file).unwrap(), lines(&all));
         assert_eq!(index(&repo.path("b.txt")).as_deref(), Some("B\n"));
+    }
+
+    // `git add -N` has the index say that the file is empty, a conflict that it has three texts, and of a file
+    // that git does not know there is nothing to compare.
+    #[test]
+    fn a_file_that_is_half_in_the_index() {
+        use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
+        let repo = Repo::new();
+        let file = repo.write("a.txt", "a\nb\n");
+        repo.commit();
+        repo.git(&["rm", "-q", "--cached", "a.txt"]);
+        assert_eq!(index(&file), None);
+        repo.write("a.txt", "a\nB\n");
+        repo.write("new.txt", "a\n");
+        assert_eq!(head(&repo.path("new.txt")), Head::New);
+        repo.git(&["add", "-N", "a.txt", "new.txt"]);
+        assert_eq!(head(&repo.path("new.txt")), Head::New);
+        for (up, out) in [(false, "a\nB\n"), (true, "a\nb\n")] {
+            let base = GitBase { head: "a\nb\n".into(), index: index(&file) };
+            let mark = git_marks(&base, "a\nB\n").into_iter().find(|m| m.staged == up).unwrap();
+            stage(&file, &base.head, |now| staged(&base, "a\nB\n", &mark, now).map_err(Into::into)).unwrap();
+            assert_eq!(index(&file).as_deref(), Some(out));
+        }
+
+        let entry = repo.git(&["ls-files", "-s", "a.txt"]);
+        let object = entry.split(' ').nth(1).unwrap();
+        repo.git(&["update-index", "--force-remove", "a.txt"]);
+        let sides: String = (1..=3).map(|side| format!("100644 {object} {side}\ta.txt\n")).collect();
+        give(&repo.path(""), &["update-index", "--index-info"].map(OsStr::new), Some(&sides), 1 << 16).unwrap();
+        assert_eq!((repo.git(&["ls-files", "-u"]).lines().count(), index(&file)), (3, None));
+        assert!(stage(&file, "a\nb\n", |_| panic!("which one?")).unwrap_err().contains("in a conflict"));
     }
 
     #[test]

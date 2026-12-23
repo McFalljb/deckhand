@@ -2295,14 +2295,11 @@ impl Surfaces {
         }
     }
 
-    /// The user staged a change in the editor, or took one out: of the index as it is by then.
+    /// The user staged a change in the editor, or took one out: `base` is what they saw it against.
     fn stage(&mut self, tab_id: u64, base: Arc<GitBase>, text: Rope, mark: GitMark, cx: &mut Context<Self>) {
         let Some(Mounted { path, .. }) = self.files.get(&tab_id) else { return };
         let file = PathBuf::from(path);
-        let done = cx.background_spawn(async move {
-            let made = |index: &str| git_marks::stage(&GitBase { head: base.head.clone(), index: Some(index.to_owned()) }, &text.to_string(), &mark);
-            git::stage(&file, &base.head, |index| made(index).map_err(Into::into))
-        });
+        let done = cx.background_spawn(async move { git::stage(&file, &base.head, |now| git_marks::stage(&base, &text.to_string(), &mark, now).map_err(Into::into)) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -4358,15 +4355,14 @@ pub mod tests {
         desk.with(|s, _, cx| s.set_visible(6, true, cx));
         assert_eq!(marks(&mut desk), []);
 
-        // the lines went from the index between the look and the press: nothing is staged, and the user is told
-        repo.write("a.rs", "x\n");
-        repo.git(&["add", "-A"]);
-        let base = GitBase { head: text.into(), index: Some(text.into()) };
-        let mark = git_marks::git_marks(&base, "1\ntwo\nthree\nfour\n").remove(0);
-        desk.with(|s, _, cx| s.stage(6, Arc::new(base), "1\ntwo\nthree\nfour\n".into(), mark, cx));
+        // something else staged that line between the look and the press: it stays, and the user is told
+        repo.stage("a.rs", "1\nexternal\nthree\n4\n");
+        let (base, editor) = (GitBase { head: text.into(), index: Some(text.into()) }, "1\neditor\nthree\n4\n");
+        let mark = git_marks::git_marks(&base, editor).remove(0);
+        desk.with(|s, _, cx| s.stage(6, Arc::new(base), editor.into(), mark, cx));
         desk.cx.run_until_parked();
-        assert_eq!(repo.git(&["show", ":a.rs"]), "x\n");
-        assert!(desk.toasts.borrow()[0].contains("else is staged"));
+        assert_eq!(repo.git(&["show", ":a.rs"]), "1\nexternal\nthree\n4\n");
+        assert!(desk.toasts.borrow()[0].contains("has changed since"));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
     }

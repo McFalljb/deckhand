@@ -134,11 +134,14 @@ struct Held {
     entered: bool,
 }
 
+/// BGRA rows, and their size.
+type Picture = (Arc<Vec<u8>>, (u32, u32));
+
 /// A comment on one of the app's boxes, until the core has it.
 struct Draft {
     on: AppBox,
-    /// the box in the frame that was clicked: BGRA rows, and their size
-    picture: Option<(Arc<Vec<u8>>, (u32, u32))>,
+    /// the box in the frame that was clicked
+    picture: Option<Picture>,
     field: Entity<InputState>,
     _enter: Subscription,
     /// the comment_add on its way

@@ -7347,6 +7347,27 @@ mod link_tests {
         }
     }
 
+    // ⌘K runs its rows as a script does: one that a script may not send would only say no.
+    #[test]
+    fn no_row_of_the_palette_is_refused_for_what_it_sends() {
+        let model = include_str!("../defaults/panels/overlays/model.js");
+        let rows: Vec<&str> = model.lines().filter_map(|line| line.strip_prefix("    [\"")?.split_once("\", \"")).map(|(id, _)| id).filter(|id| deckhand_kit::action(id).is_some()).collect();
+        assert!(rows.len() > 150, "{rows:?}");
+        let mut sent = HashSet::new();
+        for kind in ["browser", "claude", "pi", "shell", "app", "markdown", "editor", "changes"] {
+            let (mut cx, _, view) = open_app(Launch::None);
+            let views = json!({ "status": { "current_session": 1, "active_tab": 11 }, "tabs": { "items": [{ "id": 11, "session": 1, "kind": kind }] } });
+            hear(&mut cx, &view, &[&json!({ "type": "view.full", "rev": 1, "views": views }).to_string()]);
+            let now = cx.read_entity(&view, |v, cx| v.now(cx));
+            for id in &rows {
+                let Some(command) = host::command_of(id, &now) else { continue };
+                assert_eq!(host::refusal(&command), None, "{id}");
+                sent.insert(*id);
+            }
+        }
+        assert!(["browser_back", "claude_held_drop", "jobs_stop_all"].iter().all(|id| sent.contains(id)) && sent.len() > 90, "{}", sent.len());
+    }
+
     // Scripts that ask the same kind of thing at once: each question says whose it is, and one that may
     // be of either says the less trusted.
     #[test]

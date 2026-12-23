@@ -122,8 +122,6 @@ export const COMMANDS = {
     ["browser_zoom_reset", "Browser: actual size", "", ""],
     ["browser_devtools", "Browser: DevTools", "", ""],
     ["browser_external", "Browser: open in default browser", "", ""],
-    ["browser_open_popup", "Browser: open the blocked popup", "", ""],
-    ["browser_downloads", "Browser: show downloads folder", "", ""],
     ["browser_agent_takeover", "Browser: take over from the agent", "", ""],
     ["browser_agent_handback", "Browser: hand back to the agent", "", ""],
     ["browser_agent_stop", "Browser: stop the agent", "", ""],

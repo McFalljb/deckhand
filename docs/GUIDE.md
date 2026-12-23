@@ -1667,8 +1667,9 @@ A browser tab shows a web page (Chromium, inside Deckhand). The bar above the pa
   **Close DevTools**) and **Show downloads folder**.
 - The palette has **Browser: back**, **Browser: forward** and **Browser: reload page** for the
   browser tab on screen, and **Browser: find in page**, **Browser: zoom in**, **Browser: zoom
-  out**, **Browser: actual size**, **Browser: DevTools**, **Browser: open in default browser**,
-  **Browser: open the blocked popup** and **Browser: show downloads folder**.
+  out**, **Browser: actual size**, **Browser: DevTools** and **Browser: open in default browser**.
+  A blocked popup and the downloads folder are the page's own bar's: **Open** beside **Popup blocked**, and
+  **⋯ → Show downloads folder**.
 
 **On the page:**
 
@@ -5791,8 +5792,6 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Browser: zoom in, Browser: zoom out, Browser: actual size | ⌘+, ⌘−, ⌘0 in a browser tab | the page's zoom |
 | Browser: DevTools |  | Chromium's DevTools for the page, in its own window |
 | Browser: open in default browser |  | the page's address in your default browser (web addresses only) |
-| Browser: open the blocked popup |  | the popup the page tried to open, in a new tab of the same session |
-| Browser: show downloads folder |  | the folder downloads go to, in Finder |
 | Browser: take over from the agent, Browser: hand back to the agent, Browser: stop the agent |  | the agent's strip on the browser tab on screen ([Browser tabs](#browser-tabs)) |
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
 | Machines settings… |  | the [Machines window](#work-on-another-machine) |

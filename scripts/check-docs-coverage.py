@@ -28,10 +28,12 @@ KEYS = "window/defaults/keys*.json"
 PALETTE, MACHINES = "window/defaults/panels/overlays/model.js", "window/defaults/panels/overlays/machines.js"
 PALETTE_TABLE = "## All palette actions"
 # The core still has these, and the window has no place for them: the guide does not promise them.
+# (the last two are the page's own bar's, by the user's press alone: `host::refusal` in window/src/host.rs)
 NO_PLACE = {
     "new_session_flags", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab_flags",
     "confirm_pending", "cancel_pending", "settings_refresh", "atlas_inbox_approve", "atlas_inbox_dismiss",
     "atlas_inbox_dismiss_once", "detach_window", "attach_window",
+    "browser_open_popup", "browser_downloads",
 }
 
 # Commands of these callers need no docs: queries, a tab's own bridge, Deckhand itself... The rest do.

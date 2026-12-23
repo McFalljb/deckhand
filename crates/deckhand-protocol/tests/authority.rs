@@ -252,7 +252,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
                     let with = |left_out: Option<usize>| {
                         let mut policies = policies.clone();
                         let rest = settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out);
-                        rest.for_each(|(_, setting)| policies.change(None, setting.change().unwrap(), Wall(0)).unwrap());
+                        rest.for_each(|(_, setting)| policies.change(None, setting.change().unwrap(), Wall::at(0)).unwrap());
                         // (`None`: whoever started it doesn't get there any more)
                         make(&policies.everywhere).is_some_and(|rights| !matches!(ask(&rights, command, target), Verdict::Refuse(_)))
                     };
@@ -522,7 +522,12 @@ fn rights_on(level: Level, role: AgentRole) -> AgentRights {
 /// here with its reason, or is about that thing.
 #[test]
 fn what_is_about_the_caller_names_nothing_of_others() {
-    const NAMED: &[(CommandName, &str)] = &[(AgentReport, "its own conversation, in the words of its harness"), (PluginAction, "where the plugin's own code is to act, with the plugin's rights")];
+    const NAMED: &[(CommandName, &str)] = &[
+        (AgentReport, "its own conversation, in the words of its harness"),
+        (PanelSet, "the folders of its own subagents, to show in its own panel"),
+        (LedgerCheck, "one of the files that Deckhand looks after: without it the answer is about all of them"),
+        (PluginAction, "where the plugin's own code is to act, with the plugin's rights"),
+    ];
     let schema = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/v2/protocol.schema.json")).unwrap();
     let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
     fn types<'a>(schema: &'a serde_json::Value, at: &'a serde_json::Value, seen: &mut BTreeSet<&'a str>) {
@@ -589,7 +594,11 @@ fn a_question_is_answered_where_the_command_could_have_come_from() {
 #[test]
 fn no_place_of_the_user_gets_more_than_the_window() {
     let mut less = 0;
-    for command in CommandName::ALL {
+    // (the window says `agent.move`, and its core sends this for it)
+    let itself = Target::ITSELF;
+    let receives = [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere].map(|asker| rank(&decide(asker, AgentReceive, &itself)));
+    assert_eq!(receives, [0, 0, 2]);
+    for command in CommandName::ALL.iter().filter(|command| **command != AgentReceive) {
         for target in targets(*command, Reach::ALL) {
             let gets = |asker| rank(&decide(asker, *command, &target));
             let (here, browser, elsewhere) = (gets(Asker::UserHere), gets(Asker::UserInBrowser), gets(Asker::UserElsewhere));
@@ -787,12 +796,12 @@ fn a_running_agent_follows_the_settings() {
     let mut policies = Policies::new(policy());
     let before = chain(&policies.everywhere).unwrap();
     let role = AgentRole::TabAgent;
-    policies.change(None, PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), Wall(0)).unwrap();
-    policies.change(None, PolicyChange::Capability(PolicyCapability { role: AgentRole::Atlas, capability: Capability::Files, decision: Decision::Deny }), Wall(0)).unwrap();
+    policies.change(None, PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), Wall::at(0)).unwrap();
+    policies.change(None, PolicyChange::Capability(PolicyCapability { role: AgentRole::Atlas, capability: Capability::Files, decision: Decision::Deny }), Wall::at(0)).unwrap();
     let after = chain(&policies.everywhere).unwrap();
     assert_eq!((before.control(), after.control()), (Control::OwnWork, Control::Workspace), "more, as far as whoever started it allowed");
     assert_eq!((before.capability(Capability::Files), after.capability(Capability::Files)), (Decision::Allow, Decision::Deny), "never more than whoever started it");
-    policies.change(None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::SameProject }), Wall(0)).unwrap();
+    policies.change(None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::SameProject }), Wall::at(0)).unwrap();
     assert_eq!(chain(&policies.everywhere), None, "nobody may start one there any more");
 }
 
@@ -834,17 +843,17 @@ fn a_projects_choice_wins_and_the_rest_follows() {
     let decided = |policies: &Policies, at: Option<u64>, act| policies.within(at.map(project).as_ref()).roles[&AgentRole::Atlas].acts[&act];
     let mut policies = Policies::new(policy());
     let one = project(1);
-    policies.change(Some(&one), act(Act::Delete, Decision::Deny), Wall(1)).unwrap();
-    policies.change(Some(&one), act(Act::Delete, Decision::Allow), Wall(1)).unwrap();
-    policies.change(None, act(Act::Delete, Decision::Deny), Wall(1)).unwrap();
-    policies.change(None, act(Act::Quit, Decision::Allow), Wall(1)).unwrap();
+    policies.change(Some(&one), act(Act::Delete, Decision::Deny), Wall::at(1)).unwrap();
+    policies.change(Some(&one), act(Act::Delete, Decision::Allow), Wall::at(1)).unwrap();
+    policies.change(None, act(Act::Delete, Decision::Deny), Wall::at(1)).unwrap();
+    policies.change(None, act(Act::Quit, Decision::Allow), Wall::at(1)).unwrap();
     assert_eq!(policies.projects[0].changes.len(), 1, "the later replaces the earlier");
     assert_eq!([Some(1), Some(2), None].map(|at| decided(&policies, at, Act::Delete)), [Decision::Allow, Decision::Deny, Decision::Deny]);
     assert_eq!(decided(&policies, Some(1), Act::Quit), Decision::Allow, "what the project left open follows");
 
-    policies.change(Some(&one), PolicyChange::Preset(PolicyPreset { preset: Level::Strict }), Wall(1)).unwrap();
+    policies.change(Some(&one), PolicyChange::Preset(PolicyPreset { preset: Level::Strict }), Wall::at(1)).unwrap();
     assert_eq!(policies.within(Some(&one)), Policy::preset(Level::Strict));
-    policies.change(Some(&one), PolicyChange::Follow(PolicyFollow {}), Wall(1)).unwrap();
+    policies.change(Some(&one), PolicyChange::Follow(PolicyFollow {}), Wall::at(1)).unwrap();
     assert_eq!(policies.within(Some(&one)), policies.everywhere);
 
     let role = AgentRole::TabAgent;
@@ -854,7 +863,7 @@ fn a_projects_choice_wins_and_the_rest_follows() {
         PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal }),
     ] {
         let before = policies.everywhere.clone();
-        policies.change(None, change, Wall(1)).unwrap();
+        policies.change(None, change, Wall::at(1)).unwrap();
         assert_ne!(policies.everywhere, before);
     }
 }
@@ -871,13 +880,13 @@ fn a_refused_change_changes_nothing() {
         (Some(&one), script.clone()),
         (Some(&one), approve("  ")),
         (Some(&one), approve(&"x".repeat(201))),
-        (Some(&one), PolicyChange::Revoke(PolicyRevoke { approval: 7 })),
+        (Some(&one), PolicyChange::Revoke(PolicyRevoke { approval: 7.into() })),
     ] {
         let before = policies.clone();
-        assert!(policies.change(at, change.clone(), Wall(1)).is_err(), "{change:?}");
+        assert!(policies.change(at, change.clone(), Wall::at(1)).is_err(), "{change:?}");
         assert_eq!(policies, before);
     }
-    policies.change(None, script, Wall(1)).unwrap();
+    policies.change(None, script, Wall::at(1)).unwrap();
     assert_eq!(policies.everywhere.scripts.act(Act::Delete), Decision::Allow);
 }
 
@@ -886,21 +895,21 @@ fn a_standing_approval_is_told_and_gives_nothing() {
     let mut policies = Policies::new(policy());
     let before = policies.within(Some(&project(1)));
     let approve = |text: &str, role| PolicyChange::Approve(PolicyApprove { text: Line::new(text).unwrap(), role });
-    policies.change(Some(&project(1)), approve("Merge and push without asking", None), Wall(5)).unwrap();
-    policies.change(Some(&project(1)), approve("Delete old branches", Some(AgentRole::Atlas)), Wall(6)).unwrap();
-    policies.change(Some(&project(2)), approve("Publish", None), Wall(7)).unwrap();
+    policies.change(Some(&project(1)), approve("Merge and push without asking", None), Wall::at(5)).unwrap();
+    policies.change(Some(&project(1)), approve("Delete old branches", Some(AgentRole::Atlas)), Wall::at(6)).unwrap();
+    policies.change(Some(&project(2)), approve("Publish", None), Wall::at(7)).unwrap();
     let told = |policies: &Policies, n, role| policies.standing(&project(n), role).map(|approval| (approval.id, approval.text.to_string(), approval.granted_at)).collect::<Vec<_>>();
-    assert_eq!(told(&policies, 1, AgentRole::TabAgent), [(1, "Merge and push without asking".into(), Wall(5))]);
+    assert_eq!(told(&policies, 1, AgentRole::TabAgent), [(1.into(), "Merge and push without asking".into(), Wall::at(5))]);
     assert_eq!(told(&policies, 1, AgentRole::Atlas).len(), 2);
     assert_eq!(policies.within(Some(&project(1))), before, "no permission comes with it");
 
-    policies.change(None, PolicyChange::Revoke(PolicyRevoke { approval: 1 }), Wall(8)).unwrap();
+    policies.change(None, PolicyChange::Revoke(PolicyRevoke { approval: 1.into() }), Wall::at(8)).unwrap();
     assert_eq!(told(&policies, 1, AgentRole::TabAgent), []);
     for _ in 0..19 {
-        policies.change(Some(&project(1)), approve("More", None), Wall(9)).unwrap();
+        policies.change(Some(&project(1)), approve("More", None), Wall::at(9)).unwrap();
     }
-    assert_eq!(policies.change(Some(&project(1)), approve("One more", None), Wall(9)).unwrap_err().code(), ErrorCode::NoRoom);
+    assert_eq!(policies.change(Some(&project(1)), approve("One more", None), Wall::at(9)).unwrap_err().code(), ErrorCode::NoRoom);
     policies.check().unwrap();
-    policies.next_approval = 3;
+    policies.next_approval = 3.into();
     assert!(policies.check().is_err(), "an id would be used twice");
 }

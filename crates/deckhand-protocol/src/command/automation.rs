@@ -4,9 +4,12 @@ use std::collections::BTreeMap;
 
 use crate::{
     activity::Outcome,
-    id::{ExecId, JobId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
+    caller::Placement,
+    id::{ChangeId, ConversationId, ExecId, GrantId, JobId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
     macros::{args, choice, union, wire},
-    plugin::{LogStream, PluginCall, PluginCapability, PluginStyle, StoredValue, StyledRow},
+    message::StreamPlace,
+    number::Count,
+    plugin::{LogStream, ManifestAction, PluginCall, PluginCapability, PluginStyle, StoredValue, StyledRow},
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
 };
 
@@ -42,7 +45,24 @@ args! {
 }
 choice! {
     pub enum JobPart { Note, Report, RunFolder }
-    pub enum RunStatus { Running, Ok, NeedsYou, Failed, Stopped, OverLimit, Timeout, Looping, Stalled, FolderMissing, Unknown }
+    pub enum RunStatus {
+        Running, Ok, NeedsYou, Failed, Stopped, OverLimit, Timeout, Looping, Stalled, FolderMissing, Unknown,
+        /// It had nothing to say.
+        Quiet,
+        /// What it looks at is as it was the last time.
+        Unchanged,
+        /// Its script found something wrong.
+        CheckFailed,
+        StoppedByPause, StoppedByQuit, StoppedByUpdate,
+    }
+    pub enum StepKind { Script, Prompt, FollowUp, Handoff }
+    pub enum HandoffStatus {
+        Opened,
+        /// The session of an earlier run for the same thing is still open.
+        StillOpen,
+        OverLimit,
+        Failed,
+    }
 }
 union! {
     "kind"
@@ -54,21 +74,38 @@ union! {
 }
 wire! {
     pub struct JobReply { job: JobId ; path: HostPath, run: RunId }
-    pub struct JobListReply { jobs: Vec<JobRow>, paused: bool, unread: u64 ; folder: HostPath }
+    pub struct JobListReply { jobs: Vec<JobRow>, paused: bool, unread: Count ; folder: HostPath }
+    /// `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
+    /// `progress`: the step it is at. `recent`: its last runs, a line each.
     pub struct JobRow {
-        job: JobId, name: Line, schedule: Line, enabled: bool, paused: bool, running: bool, queued: bool, unread: bool
-        ; owner: JobOwner, owner_name: Line, next: Wall, last: RunRow, paused_why: Line, broken: Line, warnings: Vec<Line>, path: HostPath, project: ProjectId
+        job: JobId, name: Line, schedule: Line, enabled: bool, paused: bool, running: bool, queued: bool, unread: Count, placement: Placement
+        ; owner: JobOwner, owner_name: Line, owner_folder: HostPath, owner_unknown: bool, next: Wall, last: RunRow, recent: Vec<Line>, progress: Line, paused_why: Line, broken: Line, warnings: Vec<Line>,
+          path: HostPath, folder: Line, project: ProjectId
     }
-    pub struct RunRow { run: RunId, status: RunStatus, started: Wall ; ended: Wall, headline: Line, needs_you: Vec<Line>, handled: bool, cost_usd: f64, turns: u32, exit_code: i32 }
+    /// `scheduled`: when it was due.
+    pub struct RunRow {
+        run: RunId, status: RunStatus, started: Wall, read: bool
+        ; scheduled: Wall, ended: Wall, headline: Line, needs_you: Vec<Line>, handled: bool, cost_usd: f64, turns: u32, tokens: Count, exit_code: i32,
+          blocked: Vec<BlockedAction>, opened: Vec<OpenedByRun>, handoff: Vec<HandedOff>, steps: Vec<RunStep>
+    }
+    /// What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
+    pub struct BlockedAction { tool: Line, command: Text, folder: HostPath, sha256: Sha256 }
+    /// A project or a session that a run opened.
+    pub struct OpenedByRun { folder: HostPath ; project: ProjectId, session: SessionId, conversation: ConversationId }
+    /// One item handed to a session of its own. `key`: the job's own name for it.
+    pub struct HandedOff { key: Line, status: HandoffStatus, folder: Line ; reason: Line, detail: Text, session: SessionId, conversation: ConversationId }
+    /// Without `status` the run ended before it.
+    pub struct RunStep { kind: StepKind, name: Line, seconds: u32 ; status: RunStatus }
     pub struct JobRunsReply { runs: Vec<RunRow> }
-    pub struct JobReportReply { run: RunRow, text: Text }
+    pub struct JobReportReply { run: RunRow, text: Text, truncated: bool }
 }
 
 // ---- services
 args! {
     pub struct ServiceList { ; service: ServiceId }
-    /// From this byte of the log on, whole lines.
-    pub struct ServiceLogs { service: ServiceId ; from: u64, max_bytes: u32, log: LogStream }
+    /// Whole lines, from where the last answer ended (`after`: its `next`), or the newest of `log`. A log that got
+    /// too long is put aside and another begun, so a place names its log, and the rest of the old one comes first.
+    pub struct ServiceLogs { service: ServiceId ; after: StreamPlace, max_bytes: u32, log: LogStream }
     pub struct ServiceStart { service: ServiceId }
     pub struct ServiceStop { service: ServiceId }
     pub struct ServiceRestart { service: ServiceId }
@@ -84,14 +121,25 @@ choice! {
         Failed, WaitingForReview,
     }
 }
+choice! {
+    pub enum ServiceHealth {
+        /// Its spec names no port to look at.
+        None,
+        Unknown, Ok, Failing,
+    }
+}
 wire! {
     pub struct ServiceListReply { services: Vec<ServiceRow> }
     pub struct ServiceRow {
-        service: ServiceId, name: Line, status: ServiceStatus, restarts: u32, stopped_by_user: bool, spec: crate::plugin::ServiceSpec
-        ; since: Wall, pid: u32, last_exit: Outcome, note: Line, open: Line, plugin: PluginId, changed: crate::plugin::ServiceSpec, every_interface: bool
+        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, spec: crate::plugin::ServiceSpec, hash: Sha256, placement: Placement
+        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit_code: i32, signal: i32, note: Line, open: Line, plugin: PluginId, changed: crate::plugin::ServiceSpec, every_interface: bool
     }
-    pub struct ServiceLogsReply { text: String, next: u64, from_start: bool }
-    pub struct ServiceReply { service: ServiceId, hash: Sha256 ; note: Line }
+    pub struct ServiceStateReply { service: ServiceId, status: ServiceStatus }
+    /// `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
+    /// `path` and `bytes`: of the log's file.
+    pub struct ServiceLogsReply { text: String, from: StreamPlace, next: StreamPlace, gap: bool, bytes: Count, path: HostPath }
+    /// `program`: what its first word was found to be, and what was approved with it.
+    pub struct ServiceReply { service: ServiceId, hash: Sha256 ; program: HostPath, note: Line }
 }
 
 // ---- plugins
@@ -112,9 +160,9 @@ args! {
     pub struct PluginAllowHideRows { on: bool }
     pub struct PluginRegisterAction { action: Line, title: Line ; subtitle: Line }
     pub struct PluginReportError { error: Text ; kind: Line, plugin: PluginId }
-    pub struct PluginPrompt { question: Line ; placeholder: Line, items: Vec<Line>, timeout_ms: u32 }
+    pub struct PluginPrompt { question: Line, kind: PromptKind ; placeholder: Line, items: Vec<Line>, timeout_ms: u32 }
     pub struct PluginPromptReply { prompt: crate::id::AskId, accepted: bool ; value: Line }
-    pub struct PluginExec { command: ExecCommand ; folder: HostPath, stdin: Text, env: BTreeMap<String, String>, timeout_ms: u64 }
+    pub struct PluginExec { command: ExecCommand ; folder: HostPath, stdin: Text, env: BTreeMap<String, String>, timeout_ms: Count }
     pub struct PluginExecStatus { exec: ExecId }
     pub struct PluginExecCancel { exec: ExecId }
     pub struct PluginBarSet { bar: crate::plugin::PluginBar }
@@ -123,7 +171,7 @@ args! {
     /// Without `on`: all of the plugin's.
     pub struct PluginStyleClear { ; on: StyledRow }
     /// The caller's own store. What `set` maps to `null` is removed.
-    pub struct PluginStore { ; set: BTreeMap<String, serde_json::Value>, get: Vec<String> }
+    pub struct PluginStore { ; set: BTreeMap<String, Option<StoredValue>>, get: Vec<String> }
 
     pub struct ExecArgv { argv: Vec<String> }
     pub struct ExecShell { line: Text }
@@ -139,6 +187,9 @@ union! {
 pub type PluginAction = PluginCall;
 
 choice! {
+    pub enum PromptKind { Text, Confirm, Choice }
+    /// What a click on a plugin did.
+    pub enum PluginOpened { Details, Action, Page }
     pub enum PluginState { Running, Approved, WaitingForReview, Changed, Disabled, Quarantined, Paused }
     pub enum ExecState { Queued, Running, Done }
 }
@@ -146,15 +197,20 @@ wire! {
     pub struct PluginListReply { plugins: Vec<PluginRow>, enabled: bool, paused: bool }
     pub struct PluginRow {
         plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Vec<PluginCapability>, errors: u32
-        ; description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, last_error: Line, actions: Vec<Line>, can_revert: bool, by_agent: bool
+        ; description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, last_error: Line, actions: Vec<ManifestAction>, can_revert: bool, by_agent: bool, archived: bool, promise: PluginPromise, used: PluginUse
     }
-    pub struct PluginReply { plugin: PluginId, package: Sha256, state: PluginState }
-    pub struct PluginOpenReply { ; tab: TabId, note: Line }
+    /// What it is meant to make better, by which number, and that number before it and now.
+    pub struct PluginPromise { claim: Line, metric: Line ; before: f64, now: f64 }
+    pub struct PluginUse { runs: Count, errors: Count, ms: Count, first: Wall ; last: Wall }
+    /// `why`: it waits for the user. `current`: the version there is, for `instead_of`. `group`: with others
+    /// changed under the same grant.
+    pub struct PluginReply { plugin: PluginId, package: Sha256, state: PluginState ; why: Line, current: Sha256, grant: GrantId, group: ChangeId }
+    pub struct PluginOpenReply { opened: PluginOpened ; tab: TabId, note: Line }
     pub struct PluginPromptAnswer { accepted: bool ; value: Line }
     pub struct ExecReply { exec: ExecId, state: ExecState }
     pub struct ExecStatusReply {
         exec: ExecId, state: ExecState
-        ; code: i32, signal: i32, timed_out: bool, cancelled: bool, truncated: bool, duration_ms: u64, stdout: String, stderr: String
+        ; code: i32, signal: i32, timed_out: bool, cancelled: bool, truncated: bool, duration_ms: Count, stdout: String, stderr: String
     }
     pub struct StoreReply { values: BTreeMap<String, StoredValue> }
 }

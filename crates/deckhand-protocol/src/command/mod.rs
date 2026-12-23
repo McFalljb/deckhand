@@ -13,7 +13,8 @@ pub mod pages;
 use self::{agents::*, automation::*, desk::*, files::*, library::*, pages::*};
 use crate::{
     id::{HasIds, SeeId},
-    macros::{names, union},
+    json::{BadJson, Fields, Json, Object},
+    macros::{by_fields, names, union},
 };
 
 /// A command's arguments: its name, and what a caller gets back.
@@ -45,14 +46,39 @@ macro_rules! commands {
                 match self { $( Self::$v => $about ),* }
             }
             /// Shows `see` the ids in a reply to this command, for one that comes from another machine.
-            pub fn ids_in_reply(self, reply: &mut serde_json::Value, see: SeeId<'_>) -> serde_json::Result<()> {
-                fn each<R: Wire>(reply: &mut serde_json::Value, see: SeeId<'_>) -> serde_json::Result<()> {
-                    let mut typed: R = serde_json::from_value(reply.take())?;
+            pub fn ids_in_reply(self, reply: &mut Json, see: SeeId<'_>) -> Result<(), BadJson> {
+                fn each<R: Wire>(reply: &mut Json, see: SeeId<'_>) -> Result<(), BadJson> {
+                    let mut typed: R = reply.read()?;
                     typed.each_id(see);
-                    *reply = serde_json::to_value(typed)?;
+                    *reply = Json::of(&typed);
                     Ok(())
                 }
                 match self { $( Self::$v => each::<<$v as CommandArgs>::Reply>(reply, see) ),* }
+            }
+        }
+        /// A reply with the name of its command, for one that travels inside something else: so it is read as
+        /// what it is, and its ids are seen like those of any other answer.
+        #[derive(Debug, Clone, PartialEq)]
+        #[cfg_attr(feature = "export", derive(ts_rs::TS), ts(tag = "command", content = "reply"))]
+        #[allow(clippy::large_enum_variant, reason = "one at a time")]
+        pub enum Replied { $( #[cfg_attr(feature = "export", ts(rename = $name))] $v($reply) ),* }
+        impl Replied {
+            pub fn new(command: CommandName, reply: &Json) -> Result<Self, BadJson> {
+                match command { $( CommandName::$v => reply.read().map(Self::$v) ),* }
+            }
+            fn parts(&self) -> (CommandName, Json) {
+                match self { $( Self::$v(reply) => (CommandName::$v, Json::of(reply)) ),* }
+            }
+        }
+        impl HasIds for Replied {
+            fn each_id(&mut self, see: SeeId<'_>) {
+                match self { $( Self::$v(reply) => reply.each_id(see) ),* }
+            }
+        }
+        #[cfg(test)]
+        impl crate::sample::Sample for Replied {
+            fn sample(from: &mut crate::sample::Source) -> Self {
+                match CommandName::sample(from) { $( CommandName::$v => Self::$v(crate::sample::Sample::sample(from)) ),* }
             }
         }
         $( impl From<$v> for Command {
@@ -71,6 +97,44 @@ macro_rules! commands {
             $( visitor.visit::<$v>(); )*
         }
     };
+}
+
+impl Object for Replied {
+    fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
+        Self::new(fields.needed("command")?, &fields.needed("reply")?).map_err(serde::de::Error::custom)
+    }
+    fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+        let (command, reply) = self.parts();
+        to.serialize_entry("command", &command)?;
+        to.serialize_entry("reply", &reply)
+    }
+}
+by_fields!(Replied);
+/// (The derived one is as much code as all commands' others together.)
+#[cfg(feature = "export")]
+impl schemars::JsonSchema for Replied {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Replied".into()
+    }
+    fn json_schema(types: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        struct Kinds<'g>(&'g mut schemars::SchemaGenerator, Vec<serde_json::Value>);
+        impl EachCommand for Kinds<'_> {
+            fn visit<C: CommandArgs>(&mut self) {
+                let reply = self.0.subschema_for::<C::Reply>().to_value();
+                self.1.push(replied(C::NAME, reply));
+            }
+        }
+        fn replied(command: CommandName, reply: serde_json::Value) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": { "command": { "type": "string", "const": command }, "reply": reply },
+                "required": ["command", "reply"],
+            })
+        }
+        let mut kinds = Kinds(types, vec![]);
+        each_command(&mut kinds);
+        schemars::json_schema!({ "oneOf": kinds.1 })
+    }
 }
 
 /// What every type on the wire can do.
@@ -103,7 +167,7 @@ commands! {
     "state.get" StateGet -> StateGetReply;
     #[doc = "List the commands you may use, or show one with its arguments."]
     "help" Help -> HelpReply;
-    #[doc = "Add a folder as a project and select it."]
+    #[doc = "Add a folder or a Dry Dock as a project and select it."]
     "project.add" ProjectAdd -> ProjectReply;
     #[doc = "Select a project."]
     "project.select" ProjectSelect -> Done;
@@ -207,7 +271,7 @@ commands! {
     #[doc = "Show or hide Atlas."]
     "home.show" HomeShow -> Done;
     #[doc = "Start Atlas without showing it."]
-    "home.start" HomeStart -> Done;
+    "home.start" HomeStart -> SessionReply;
     #[doc = "Open the model chooser of Atlas."]
     "home.pick_model" HomePickModel -> Done;
     #[doc = "Choose the model Atlas starts with."]
@@ -319,6 +383,8 @@ commands! {
     "agent.rename" AgentRename -> Done;
     #[doc = "Go on with a copy of a conversation on another machine."]
     "agent.move" AgentMove -> SessionReply;
+    #[doc = "Take in a conversation that another machine sends, piece by piece."]
+    "agent.receive" AgentReceive -> AgentReceiveReply;
     #[doc = "Close the banner on an agent's tab until there is something new."]
     "agent.dismiss_banner" AgentDismissBanner -> Done;
     #[doc = "Send a message to an agent."]
@@ -374,13 +440,13 @@ commands! {
     "agent.rule_remove" AgentRuleRemove -> Done;
 
     #[doc = "Tell Deckhand what happened in this agent. For integrations."]
-    "agent.report" AgentReport -> Done;
+    "agent.report" AgentReport -> ReportReply;
     #[doc = "Show a panel of this agent beside its tab. For integrations."]
     "panel.set" PanelSet -> Done;
     #[doc = "Take a panel of this agent away. For integrations."]
     "panel.remove" PanelRemove -> Done;
     #[doc = "Use an action of a panel's row."]
-    "panel.action" PanelAction -> Done;
+    "panel.action" PanelAction -> PanelActionReply;
     #[doc = "Leave the user questions without waiting for them."]
     "action_item.set" ActionItemSet -> Done;
     #[doc = "Answer a question an agent left."]
@@ -450,7 +516,7 @@ commands! {
     #[doc = "Change an open document."]
     "doc.edit" DocEdit -> DocEditReply;
     #[doc = "Save a document."]
-    "doc.save" DocSave -> DocRevReply;
+    "doc.save" DocSave -> DocSaveReply;
     #[doc = "Take the file's text from the disk again."]
     "doc.reload" DocReload -> DocRevReply;
     #[doc = "Keep the document's text although the file changed on disk."]
@@ -534,25 +600,25 @@ commands! {
     #[doc = "Take a picture of a page."]
     "browser.screenshot" BrowserScreenshot -> ScreenshotReply;
     #[doc = "Wait until a page has loaded or shows something."]
-    "browser.wait" BrowserWait -> Done;
+    "browser.wait" BrowserWait -> BrowserWaitReply;
     #[doc = "Read what a page wrote to its console."]
     "browser.console" BrowserConsole -> PageLogReply;
     #[doc = "Read which requests a page made."]
     "browser.network" BrowserNetwork -> PageNetworkReply;
     #[doc = "Click in a page."]
-    "browser.click" BrowserClick -> PageActionReply;
+    "browser.click" BrowserClick -> PointerReply;
     #[doc = "Move the pointer over something in a page."]
-    "browser.hover" BrowserHover -> PageActionReply;
+    "browser.hover" BrowserHover -> PointerReply;
     #[doc = "Type text into a field of a page."]
-    "browser.type" BrowserType -> PageActionReply;
+    "browser.type" BrowserType -> TypeReply;
     #[doc = "Press keys in a page."]
-    "browser.press" BrowserPress -> PageActionReply;
+    "browser.press" BrowserPress -> PressReply;
     #[doc = "Scroll a page."]
-    "browser.scroll" BrowserScroll -> PageActionReply;
+    "browser.scroll" BrowserScroll -> ScrollReply;
     #[doc = "Choose an option of a list in a page."]
-    "browser.select" BrowserSelect -> PageActionReply;
+    "browser.select" BrowserSelect -> SelectReply;
     #[doc = "Give files to a page, once the user agrees."]
-    "browser.upload" BrowserUpload -> PageActionReply;
+    "browser.upload" BrowserUpload -> UploadReply;
     #[doc = "Make a page larger or smaller."]
     "browser.zoom" BrowserZoom -> Done;
     #[doc = "Find text in a page."]
@@ -572,7 +638,7 @@ commands! {
     #[doc = "Allow or block what a page asks for, this once."]
     "browser.answer_permission" BrowserAnswerPermission -> Done;
     #[doc = "Open a blocked popup, or leave it."]
-    "browser.answer_popup" BrowserAnswerPopup -> Done;
+    "browser.answer_popup" BrowserAnswerPopup -> PopupReply;
     #[doc = "Allow or block an agent's upload."]
     "browser.answer_upload" BrowserAnswerUpload -> Done;
     #[doc = "Stop what agents do in a browser tab."]
@@ -593,7 +659,7 @@ commands! {
     #[doc = "Call a method of the program in an app tab."]
     "app.call" AppCall -> AppCallReply;
     #[doc = "Take a picture of an app tab."]
-    "app.screenshot" AppScreenshot -> ScreenshotReply;
+    "app.screenshot" AppScreenshot -> AppScreenshotReply;
     #[doc = "Draw an app's boxes over its tab, or not."]
     "app.inspect" AppInspect -> Done;
 
@@ -634,7 +700,7 @@ commands! {
     #[doc = "Choose where a skill is offered."]
     "skill.scope" SkillScope -> SkillReply;
     #[doc = "Trust the files beside a skill as they are now."]
-    "skill.trust" SkillTrust -> Done;
+    "skill.trust" SkillTrust -> SkillsTrusted;
     #[doc = "Run the checks a skill names."]
     "skill.verify" SkillVerify -> SkillVerifyReply;
     #[doc = "Remove a skill. It can be restored."]
@@ -677,7 +743,7 @@ commands! {
     #[doc = "Offer only the tools Deckhand assigns, or all."]
     "library.tool_policy" LibraryToolPolicy -> ChangeReply;
     #[doc = "Create a prompt or slash command."]
-    "library.prompt_create" LibraryPromptCreate -> PathReply;
+    "library.prompt_create" LibraryPromptCreate -> PromptReply;
     #[doc = "Save a setup template."]
     "library.template_save" LibraryTemplateSave -> TemplateReply;
     #[doc = "Use a setup template in a project."]
@@ -769,11 +835,11 @@ commands! {
     #[doc = "Read a service's log."]
     "service.logs" ServiceLogs -> ServiceLogsReply;
     #[doc = "Start a service."]
-    "service.start" ServiceStart -> Done;
+    "service.start" ServiceStart -> ServiceStateReply;
     #[doc = "Stop a service, and keep it stopped."]
-    "service.stop" ServiceStop -> Done;
+    "service.stop" ServiceStop -> ServiceStateReply;
     #[doc = "Stop a service and start it again."]
-    "service.restart" ServiceRestart -> Done;
+    "service.restart" ServiceRestart -> ServiceStateReply;
     #[doc = "Create or change a service. Saving approves it."]
     "service.save" ServiceSave -> ServiceReply;
     #[doc = "Stop a service and delete it with its logs."]

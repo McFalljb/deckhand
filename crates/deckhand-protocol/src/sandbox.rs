@@ -7,11 +7,12 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, ser::SerializeMap};
 use sha2::Digest;
 
 use crate::{
-    macros::{args, choice, names, union},
+    json::{Fields, Object},
+    macros::{args, by_fields, choice, names, union},
     text::{GuestPath, HostPath, Sha256},
 };
 
@@ -94,29 +95,16 @@ impl std::error::Error for BadProfile {}
 
 /// A profile with real paths, in the one way to write it down: profiles that say the same have the same
 /// hash. Whoever starts the program is given this, and the hash says later what confined it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "AnyResolved")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSandbox {
     version: ProfileVersion,
     files: Vec<Mount>,
     sockets: Vec<HostPath>,
     network: Network,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AnyResolved {
-    version: ProfileVersion,
-    files: Vec<Mount>,
-    sockets: Vec<HostPath>,
-    network: Network,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mount {
-    pub host: HostPath,
-    pub guest: GuestPath,
-    pub access: Access,
+args! {
+    #[derive(Eq, PartialOrd, Ord)]
+    pub struct Mount { host: HostPath, guest: GuestPath, access: Access }
 }
 
 /// Whether `inner` is `outer` or lies in it.
@@ -235,10 +223,21 @@ impl ResolvedSandbox {
     }
 }
 
-impl TryFrom<AnyResolved> for ResolvedSandbox {
-    type Error = BadProfile;
-    fn try_from(AnyResolved { version: ProfileVersion::One, files, sockets, network }: AnyResolved) -> Result<Self, BadProfile> {
-        let made = Self::new(files.clone(), sockets.clone(), network)?;
-        if (&made.files, &made.sockets) == (&files, &sockets) { Ok(made) } else { Err(BadProfile::NotCanonical) }
+// (by hand: its fields are nobody else's, so that there is none that `new` didn't make)
+impl Object for ResolvedSandbox {
+    fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
+        let ProfileVersion::One = fields.needed("version")?;
+        let (files, sockets): (Vec<Mount>, Vec<HostPath>) = (fields.needed("files")?, fields.needed("sockets")?);
+        let network = fields.needed("network")?;
+        fields.no_others(&["version", "files", "sockets", "network"])?;
+        let made = Self::new(files.clone(), sockets.clone(), network).map_err(serde_json::Error::custom)?;
+        if (&made.files, &made.sockets) == (&files, &sockets) { Ok(made) } else { Err(serde_json::Error::custom(BadProfile::NotCanonical)) }
+    }
+    fn put_fields<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+        to.serialize_entry("version", &self.version)?;
+        to.serialize_entry("files", &self.files)?;
+        to.serialize_entry("sockets", &self.sockets)?;
+        to.serialize_entry("network", &self.network)
     }
 }
+by_fields!(ResolvedSandbox);

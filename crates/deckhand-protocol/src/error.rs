@@ -6,7 +6,9 @@ use std::fmt;
 use crate::{
     command::CommandName::{self, *},
     id::{HasIds, MailId, ProjectId, SeeId},
+    json::Json,
     macros::{choice, names, union, wire},
+    number::Count,
     policy::Lift,
     text::{HarnessId, Line, Text, Wall},
 };
@@ -52,9 +54,8 @@ macro_rules! errors {
             pub enum ErrorCode {
                 $( $(#[$m])* $v = $name, )*
                 /// A code of a later build. Never sent.
-                #[serde(other)]
                 Unrecognised = "unrecognised",
-            }
+            } else Unrecognised
         }
         impl ErrorCode {
             pub const fn next_step(self) -> NextStep {
@@ -115,8 +116,8 @@ errors! {
     OutOfReach = "out_of_reach" AskUser "The user can widen the reach in Settings. Say what for." [];
     /// Only the user can do it, whatever the settings say.
     UserOnly = "user_only" Stop "Only the user can do this, in Deckhand's window. Tell them what is needed; don't look for another way." [];
-    /// The settings allow it, and the agent that started this one gave it less.
-    GivenLess = "given_less" Change "Leave it to the agent that started you, and tell it: {0}." [AgentSend];
+    /// No setting here allows it: the agent that started this one gave it less, or its own machine did.
+    GivenLess = "given_less" Change "If another agent started you, tell it what is needed: {0}. If none did, tell the user." [AgentSend];
     /// It needs the user's yes, and a job has nobody to ask.
     Unattended = "unattended" Stop "Finish without it, and write in the job's report what the user has to do." [];
     /// The feature is switched off.
@@ -169,6 +170,12 @@ errors! {
     OutsideProject = "outside_project" Change "Name a file inside a project that Deckhand has open." [];
     /// Neither text nor a picture that can be shown.
     NotReadable = "not_readable" Stop "Deckhand can't show this kind of file." [];
+    /// Only its name is on this machine. The rest is in iCloud.
+    NotDownloaded = "not_downloaded" AskUser "Ask the user to download the file from iCloud first." [];
+    /// On a network drive, where one look can take minutes.
+    SlowPlace = "slow_place" Stop "Agents can't open files on network drives. Work with a copy." [];
+    /// An agent opened as many as it may have in this session.
+    TooManyTabs = "too_many_tabs" Change "Close tabs you opened and no longer need: {0}." [TabClose];
     /// The file on disk isn't the one the document came from any more.
     Conflict = "conflict" Change "Compare with {0}, then keep yours with {1} or take the file's with {2}." [DocCompare, DocKeep, DocReload];
     UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it." [];
@@ -190,6 +197,19 @@ errors! {
     Locked = "locked" Stop "The user locked this. Leave it as it is." [];
 
     // Pages and apps
+    /// The tab shows no page: it is empty, closed itself, or its program ended.
+    NoPage = "no_page" Change "Load a page in the tab first: {0}." [BrowserNavigate];
+    /// The page has nothing like it.
+    NotOnPage = "not_on_page" Change "Read the page with {0}, and name something that is there now." [BrowserRead];
+    PageError = "page_error" Change "The page didn't answer. Load it again with {0}." [BrowserReload];
+    /// Nothing was drawn yet.
+    NoFrame = "no_frame" Later "Wait a moment until it has drawn something, and try again." [];
+    /// A picture of the page would show a password.
+    SensitiveVisible = "sensitive_visible" AskUser "Ask the user to hide the password on the page first." [];
+    /// Where the text would go, or what is to be chosen from, isn't a field of that kind.
+    NotAField = "not_a_field" Change "Find the right field with {0}, and name it." [BrowserRead];
+    /// A click opened the page's file chooser, which is closed again.
+    UseUpload = "use_upload" Change "Give the page its files with {0} instead." [BrowserUpload];
     Covered = "covered" Change "Something lies over it. Look at the page with {0}, close what covers it, or scroll." [BrowserScreenshot];
     Disabled = "disabled" Change "Do first what the page wants done before it: {0}." [BrowserRead];
     /// The field is for a password, a card or a one-time code.
@@ -198,6 +218,8 @@ errors! {
     UserHasControl = "user_has_control" AskUser "Wait until the user hands the tab back." [];
     PageChanged = "page_changed" Change "Read the page again with {0}: it isn't the one you saw." [BrowserRead];
     PageNotAllowed = "page_not_allowed" Stop "Agents can't use this kind of page." [];
+    /// What the app itself answered: the message is its own, and the detail has the rest.
+    AppError = "app_error" Change "See what the app said before with {0}." [AppEvents];
     AppNotResponding = "app_not_responding" Change "See what it said last with {0}, or start it again with {1}." [AppEvents, AppRestart];
 
     // The core
@@ -231,12 +253,14 @@ impl ErrorCode {
 wire! {
     pub struct QuotaDetail { harness: HarnessId ; account: Line, resets_at: Wall }
     /// How much there is, how much this would make it, and how much there may be.
-    pub struct RoomDetail { used: u64, would_be: u64, limit: u64 }
+    pub struct RoomDetail { used: Count, would_be: Count, limit: Count }
     /// What is there now, for a caller that saw something older.
     pub struct PresentDetail { text: Text }
     /// What a project chose and doesn't have.
     pub struct ChoiceDetail { project: ProjectId, harness: HarnessId ; account: Line }
     pub struct AnsweredDetail { mail: MailId, text: Text }
+    /// The `data` of an app's error, as the app wrote it: its own code, a traceback.
+    pub struct AppErrorDetail { data: Json }
 }
 
 union! {
@@ -248,14 +272,16 @@ union! {
         Present(PresentDetail) = "present",
         Choice(ChoiceDetail) = "choice",
         Answered(AnsweredDetail) = "answered",
+        App(AppErrorDetail) = "app",
     }
 }
 
 /// A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
-/// can't be made without naming it, and no other can name one.
+/// can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
+/// sentence: a setting or a detail of a later build is left out.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
-#[serde(try_from = "AnyRefusal")]
+#[serde(from = "AnyRefusal")]
 pub struct Refusal {
     code: ErrorCode,
     message: String,
@@ -270,17 +296,16 @@ pub struct Refusal {
 struct AnyRefusal {
     code: ErrorCode,
     message: String,
-    lift: Option<Box<Lift>>,
-    detail: Option<Box<Detail>>,
+    #[cfg_attr(feature = "export", schemars(with = "Option<Lift>"))]
+    lift: Option<Json>,
+    #[cfg_attr(feature = "export", schemars(with = "Option<Detail>"))]
+    detail: Option<Json>,
 }
 
-impl TryFrom<AnyRefusal> for Refusal {
-    type Error = &'static str;
-    fn try_from(AnyRefusal { code, message, lift, detail }: AnyRefusal) -> Result<Self, Self::Error> {
-        if code != ErrorCode::Unrecognised && code.liftable() != lift.is_some() {
-            return Err("a refusal names a setting exactly when one can lift it");
-        }
-        Ok(Self { code, message, lift, detail })
+impl From<AnyRefusal> for Refusal {
+    fn from(AnyRefusal { code, message, lift, detail }: AnyRefusal) -> Self {
+        let lift = lift.filter(|_| code.liftable()).and_then(|lift| lift.read().ok());
+        Self { code, message, lift, detail: detail.and_then(|detail| detail.read().ok()) }
     }
 }
 
@@ -386,19 +411,15 @@ mod tests {
                 "lift": { "setting": { "kind": "capability", "role": "tab_agent", "capability": "app_tabs", "needed": "ask" },
                     "also": [{ "kind": "reach", "role": "tab_agent", "needed": "linked_projects" }], "capability": "app_tabs" } })
         );
-        for code in ErrorCode::ALL.iter().filter(|code| **code != ErrorCode::Unrecognised) {
-            let read = |lift: bool| {
-                let mut json = json.clone();
-                json["code"] = code.as_str().into();
-                if !lift {
-                    json.as_object_mut().unwrap().remove("lift");
-                }
-                serde_json::from_value::<Refusal>(json).is_ok()
-            };
-            assert_eq!((read(true), read(false)), (code.liftable(), !code.liftable()), "{code}");
+        for code in ErrorCode::ALL {
+            let mut json = json.clone();
+            json["code"] = code.as_str().into();
+            let read: Refusal = serde_json::from_value(json).unwrap();
+            assert_eq!((read.code(), read.lift().is_some()), (*code, code.liftable()));
         }
+        // (read as if it named none: a later build may have a setting that this one doesn't know)
         let gone = serde_json::json!({ "code": "not_permitted", "message": "", "lift": { "setting": { "kind": "setting", "name": "no_such" }, "also": [] } });
-        assert!(serde_json::from_value::<Refusal>(gone).is_err(), "a setting that isn't there");
+        assert_eq!(serde_json::from_value::<Refusal>(gone).unwrap().lift(), None);
     }
 
     #[test]

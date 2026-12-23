@@ -20,6 +20,9 @@ const FROM_A_PAIRED_WINDOW = ['service.save', 'plugin.approve'];
 /** What a job never does, by name: a wrong word about the target in a row must not hide it. */
 const NOT_FOR_JOBS = ['run', 'stop', 'pause', 'resume', 'edit', 'save', 'create', 'mark_read', 'enable', 'delete', 'set_owner', 'set_pi_path', 'set_limits'].map((name) => `job.${name}`);
 
+/** Sent by a machine's core for the user at its window, who said `agent.move`. The window itself never sends it. */
+const FOR_THE_WINDOW = ['agent.receive'];
+
 const FACTS = {
   itself: [], deckhand: [], shared: [], job: [],
   thing: ['started', 'taken_over'],
@@ -57,7 +60,7 @@ export async function authority(table = load('authority')) {
   const is = (names) => Or(no, ...names.map((name) => the.eq(commands.findIndex(([command]) => command === name))));
   const where = (test) => is(commands.filter(([, row]) => test(row)).map(([name]) => name));
   const named = is(TRUST_ROOT);
-  if ([...TRUST_ROOT, ...NOT_FOR_JOBS].some((name) => !(name in table.commands))) throw new Error('authority: a command that a proof names is gone');
+  if ([...TRUST_ROOT, ...NOT_FOR_JOBS, ...FOR_THE_WINDOW].some((name) => !(name in table.commands))) throw new Error('authority: a command that a proof names is gone');
   await p.never('the trust root is what the plan says, no more and no less', And(the.ge(0), the.lt(commands.length)), Not(named.eq(where((row) => row.trust_root))));
   const gets = (who) => where((row) => row.most[who]?.some((most) => most !== 'refuse'));
   const others = ['browser', 'atlas', 'tab_agent', 'job', 'script', 'plugin', 'sandboxed', 'content', 'nobody'];
@@ -72,7 +75,7 @@ export async function authority(table = load('authority')) {
   // On this machine and on another, each by itself.
   const got = (row, who, i) => ANSWERS[row.most[who]?.[i] ?? 'refuse'];
   for (const [i, distance] of ['here', 'on another machine'].entries()) {
-    await p.never(`a browser and another machine get nothing ${distance} that the window does not`, where((row) => Math.max(got(row, 'browser', i), got(row, 'elsewhere', i)) > got(row, 'here', i)));
+    await p.never(`a browser and another machine get nothing ${distance} that the window does not`, Not(is(FOR_THE_WINDOW)), where((row) => Math.max(got(row, 'browser', i), got(row, 'elsewhere', i)) > got(row, 'here', i)));
     await p.sometimes(`a browser gets something ${distance}`, where((row) => got(row, 'browser', i) === ALLOW));
   }
   await p.never('nobody asks a machine for something on a third one', where((row) => got(row, 'elsewhere', 1) !== REFUSE));
@@ -260,7 +263,7 @@ export async function authority(table = load('authority')) {
   const away = (off) => Or(no, ...places.map((row) => And(Or(...FACTS[row.about].filter((name) => name === 'wide' || name === 'window').map((name) => t[name]), no), Or(user(row, 'browser', t, off).gt(REFUSE), user(row, 'elsewhere', t, off).gt(REFUSE)))));
   await p.never('what is for the window here is refused to a browser and another machine', world, away());
   await p.caught('what is for the window here, without that rule', world, away('window'));
-  const farther = (off) => Or(...commands.flatMap(([, row]) => ['browser', 'elsewhere'].map((place) => user(row, place, t, off === place ? 'window' : '').gt(user(row, 'here', t)))));
+  const farther = (off) => Or(...commands.filter(([name]) => !FOR_THE_WINDOW.includes(name)).flatMap(([, row]) => ['browser', 'elsewhere'].map((place) => user(row, place, t, off === place ? 'window' : '').gt(user(row, 'here', t)))));
   await p.never('no place of the user gets more than the window, wherever the target is', world, farther());
   await p.caught('no place of the user gets more, if a browser were asked for the wide form', world, farther('browser'));
 

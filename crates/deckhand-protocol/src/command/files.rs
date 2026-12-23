@@ -1,10 +1,13 @@
 //! Files, open documents, git changes and Dry Docks.
 
+use super::desk::DocDecision;
 use crate::{
-    frame::Channel,
     id::{DocId, DockId, ProjectId, RecipeId, SessionId, TabId, TrashId},
     image::ImageKind,
-    macros::{args, choice, union, wire},
+    limits::{DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, IMAGE_SOURCE_BYTES_MAX},
+    macros::{args, checked, choice, union, wire},
+    number::{Count, Serial},
+    stream::Streamed,
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
 };
 
@@ -22,7 +25,8 @@ args! {
     pub struct FileRestore { trash: TrashId }
     pub struct FileReveal { path: FileArg }
     pub struct FileCopyPath { path: FileArg }
-    pub struct FileOpen { path: FileArg ; line: u32, column: u32, session: SessionId, preview: bool, background: bool }
+    /// `unsaved`: about the document in the preview that this one takes the place of.
+    pub struct FileOpen { path: FileArg ; line: u32, column: u32, session: SessionId, preview: bool, background: bool, unsaved: Vec<DocDecision> }
     /// Beside the user's view, for an agent that wants to show something.
     pub struct FileShow { path: FileArg ; line: u32, anchor: Line, session: SessionId }
 }
@@ -31,13 +35,16 @@ choice! {
     pub enum GitState { Clean, Modified, Added, Deleted, Renamed, Untracked, Ignored, Conflicted }
 }
 wire! {
-    /// `entries` is left out if the folder is as `unless` said.
-    pub struct FileListReply { path: HostPath, hash: Sha256 ; entries: Vec<FileEntry> }
+    /// `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
+    pub struct FileListReply { path: HostPath, hash: Sha256, git_pending: bool ; entries: Vec<FileEntry> }
     pub struct FileEntry { name: String, kind: EntryKind ; git: GitState }
-    pub struct FileFindReply { root: HostPath, paths: Vec<String>, more: u64, loading: bool }
-    pub struct FileCopyReply { path: HostPath, copied: u64, skipped: u64 }
-    pub struct FileTrashReply { trashed: Vec<TrashId> }
-    pub struct FileShowReply { tab: TabId, session: SessionId, path: HostPath, already_open: bool }
+    pub struct FileFindReply { root: HostPath, paths: Vec<String>, more: Count, loading: bool }
+    /// `skipped`: what is never copied, like a socket. `failed`: what should have been.
+    pub struct FileCopyReply { path: HostPath, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> }
+    pub struct PathProblem { path: HostPath, why: Line }
+    pub struct FileTrashReply { trashed: Vec<TrashedFile>, failed: Vec<PathProblem> }
+    pub struct TrashedFile { trash: TrashId, path: HostPath }
+    pub struct FileShowReply { tab: TabId, session: SessionId, path: HostPath, shown_as: crate::view::DocView, already_open: bool }
 }
 
 // ---- the Files tree of one client
@@ -52,24 +59,45 @@ args! {
 }
 
 // ---- documents
+checked! {
+    /// Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
+    /// undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+    /// was taken.
+    pub struct DocEdit { doc: DocId, base_rev: Count, changes: Vec<DocChange> ; group: Serial }
+    /// An image the document shows, by the text that names it there. See `image`.
+    pub struct DocImage { doc: DocId, source: String }
+}
+impl DocEdit {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.changes.len() > DOC_OPS_MAX || self.changes.iter().map(|change| change.insert.len()).sum::<usize>() > DOC_EDIT_BYTES_MAX {
+            return Err("one edit has at most 1000 changes and 1 MiB of text: send several");
+        }
+        Ok(())
+    }
+}
+impl DocImage {
+    pub fn check(&self) -> Result<(), &'static str> {
+        let fits = (1..=IMAGE_SOURCE_BYTES_MAX).contains(&self.source.len()) && !self.source.contains('\0');
+        if fits { Ok(()) } else { Err("an image is named by 1 to 4096 bytes, none of them zero") }
+    }
+}
 args! {
+    /// `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
+    /// go with `doc.close`. `interactive`: the one of its views that the user types in.
     pub struct DocOpen { target: DocTarget ; attach: bool, interactive: bool }
-    /// Against the text at `base_rev`: places in bytes, in order, not overlapping.
-    pub struct DocEdit { doc: DocId, base_rev: u64, changes: Vec<DocChange> ; group: u64 }
-    pub struct DocChange { at: u64, delete: u64, insert: String }
+    pub struct DocChange { at: Count, delete: Count, insert: String }
     /// `replacing`: what is on disk, as the user saw it when they chose to write over it.
-    pub struct DocSave { doc: DocId, rev: u64 ; replacing: OnDisk }
+    pub struct DocSave { doc: DocId, rev: Count ; replacing: OnDisk }
     /// `losing`: the unsaved revision the user agreed to lose.
-    pub struct DocReload { doc: DocId ; losing: u64 }
+    pub struct DocReload { doc: DocId ; losing: Count }
     pub struct DocKeep { doc: DocId }
     pub struct DocCompare { doc: DocId, with: CompareWith }
     pub struct DocUndo { doc: DocId }
     pub struct DocRedo { doc: DocId }
-    pub struct DocClose { doc: DocId ; tab: TabId, losing: u64 }
-    pub struct DocRecover { copy: Line, action: RecoverAction }
-    /// An image the document shows, by the text that names it there. See `image`.
-    pub struct DocImage { doc: DocId, source: String }
-    pub struct DocState { doc: DocId }
+    pub struct DocClose { doc: DocId ; tab: TabId, losing: Count }
+    /// `copy`: a key of the view `recoverable`.
+    pub struct DocRecover { copy: String, action: RecoverAction }
+    pub struct DocState { target: DocTarget }
     pub struct DocGoto { tab: TabId, line: u32 ; column: u32 }
     pub struct DocWrap { tab: TabId, on: bool }
     /// Without `path`: Deckhand's own guide.
@@ -104,45 +132,57 @@ union! {
 }
 wire! {
     /// The whole text at `rev`. `serial` is this client's own, for the order of edits at one place;
-    /// `mine` the last revision made of an edit of this client, so it knows whether a lost one was taken.
-    pub struct DocOpenReply { doc: DocId, rev: u64, saved_rev: u64, line_end: LineEnd, readonly: bool, text: String, serial: u64, oldest_base: u64 ; mine: u64 }
-    pub struct DocEditReply { rev: u64, rebased: bool }
-    pub struct DocRevReply { rev: u64 }
-    pub struct DocCompareReply { with: CompareWith, text: String }
+    /// `mine` the last revision made of an edit of this client, and `oldest_base` how far back that is known, so
+    /// it can tell whether one whose answer never came was taken.
+    pub struct DocOpenReply { doc: DocId, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: bool, text: Streamed, serial: Serial, oldest_base: Count ; mine: Count }
+    pub struct DocEditReply { rev: Count, rebased: bool }
+    pub struct DocRevReply { rev: Count }
+    /// `disk`: what is in the file now.
+    pub struct DocSaveReply { saved_rev: Count, disk: Sha256 }
+    pub struct DocCompareReply { with: CompareWith, text: Streamed }
     pub struct DocCloseReply { closed: bool }
-    pub struct DocRecoverReply { ; doc: DocId, text: String, disk: String, diverged: bool }
-    /// The image's bytes follow as data on `channel`, then its close.
-    pub struct DocImageReply { channel: Channel, kind: ImageKind, bytes: u64, hash: Sha256 }
+    /// `text`: the copy's, `disk`: the file's. `diverged`: that isn't what the copy was made from.
+    pub struct DocRecoverReply { ; doc: DocId, text: Streamed, disk: Streamed, diverged: bool, missing: bool }
+    pub struct DocImageReply { kind: ImageKind, image: Streamed }
+    /// From `tab` on: of the editor that was asked about, or that the user looked at last.
     pub struct DocStateReply {
-        doc: DocId, path: HostPath, rev: u64, saved_rev: u64, line_end: LineEnd, readonly: bool, disk: DiskState
-        ; language: Line, line: u32, column: u32
+        doc: DocId, path: HostPath, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
+        ; language: Line, indent: Line, git: DocGit, tab: TabId, shown_as: crate::view::DocView, line: u32, column: u32, selection: DocSelection, visible: LineRange, wrap: bool
     }
+    /// Lines that differ from the last commit.
+    pub struct DocGit { tracked: bool, added: Count, modified: Count, removed: Count }
+    /// `text` is cut when it is long.
+    pub struct DocSelection { from: DocPlace, to: DocPlace, bytes: Count, text: String }
+    pub struct DocPlace { line: u32, column: u32 }
+    pub struct LineRange { from: u32, to: u32 }
 }
 
 // ---- git changes
 args! {
     pub struct ChangesOpen { ; session: SessionId, path: FileArg }
     pub struct ChangesList { ; tab: TabId, path: FileArg }
-    pub struct ChangesSelect { tab: TabId, file: ChangedFile }
-    pub struct ChangesStage { tab: TabId, path: String }
-    pub struct ChangesUnstage { tab: TabId, path: String }
+    pub struct ChangesSelect { tab: TabId, change: SelectedChange }
+    pub struct ChangesStage { tab: TabId, file: ChangedFile }
+    pub struct ChangesUnstage { tab: TabId, file: ChangedFile }
     /// By its `@@` line, so a file that changed meanwhile is refused.
-    pub struct ChangesStageHunk { tab: TabId, path: String, hunk: Line ; unstage: bool }
+    pub struct ChangesStageHunk { tab: TabId, file: ChangedFile, hunk: Line ; unstage: bool }
     /// `trash`: agreed for a file git doesn't have.
-    pub struct ChangesDiscard { tab: TabId, path: String ; trash: bool }
+    pub struct ChangesDiscard { tab: TabId, file: ChangedFile ; trash: bool }
     pub struct ChangesCommit { tab: TabId, message: Text }
     pub struct ChangesDiffFile { tab: TabId, with: CompareWith }
-    pub struct ChangedFile { path: String, scope: ChangeScope, staged: bool }
+    /// A change goes by its path and what it is: one deleted in the index and there again is two.
+    pub struct ChangedFile { path: String, state: GitState }
+    pub struct SelectedChange { file: ChangedFile, scope: ChangeScope, staged: bool }
 }
 choice! {
     pub enum ChangeScope { Uncommitted, Committed }
     pub enum Staged { None, Partly, All }
 }
 wire! {
-    pub struct ChangesListReply { root: HostPath, loading: bool, files: Vec<ChangeRow> ; branch: Line, default_branch: Line, ahead: u64 }
+    pub struct ChangesListReply { root: HostPath, loading: bool, files: Vec<ChangeRow>, truncated: bool ; branch: Line, default_branch: Line, ahead: Count, problem: Line }
     pub struct ChangeRow {
-        path: String, scope: ChangeScope, state: GitState, staged: Staged, binary: bool, credential: bool
-        ; added: u64, removed: u64, from: String
+        file: ChangedFile, scope: ChangeScope, staged: Staged, binary: bool, credential: bool
+        ; added: Count, removed: Count, from: String
     }
 }
 
@@ -166,9 +206,12 @@ choice! {
     }
 }
 wire! {
-    pub struct DockReply { dock: DockId ; project: ProjectId, session: SessionId }
+    /// `missing`: tools of its recipe that aren't here.
+    pub struct DockReply { dock: DockId ; project: ProjectId, session: SessionId, tools: Vec<Line>, missing: Vec<Line>, tools_problem: Line }
     pub struct DockListReply { docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
-    pub struct DockRow { dock: DockId, name: Line, created: Wall, resources: Vec<DockResource> ; project: ProjectId, recipe: RecipeId, folder: HostPath }
-    pub struct RecipeRow { recipe: RecipeId, name: Line, resources: Vec<DockResource> ; description: Line }
+    pub struct DockRow { dock: DockId, name: Line, created: Wall, resources: Vec<DockedResource> ; opened: Wall, project: ProjectId, recipe: RecipeId, folder: HostPath }
+    /// `live`: an edit in the dock changes the original, and `warning` says so.
+    pub struct DockedResource { resource: DockResource, at: HostPath, live: bool ; warning: Line }
+    pub struct RecipeRow { recipe: RecipeId, name: Line, resources: Vec<DockResource> ; description: Line, tools: Vec<super::library::ToolChoice> }
     pub struct RecipeReply { recipe: RecipeId }
 }

@@ -9,7 +9,7 @@
 //! A window or a machine asks with `doc.image`, and the bytes follow on a channel. A browser asks with
 //! `GET /api/image?doc=…&source=…`, so that a page can show it with `<img>`; the cookie says who it is.
 
-use crate::{id::DocId, limits::IMAGE_SOURCE_BYTES_MAX, macros::choice};
+use crate::{command::files::DocImage, id::DocId, macros::choice};
 
 choice! {
     /// The pictures that are shown. Not SVG: that is a program.
@@ -80,14 +80,16 @@ impl ImageRoute {
                 plain => plain,
             });
         }
-        let source = String::from_utf8(bytes).ok().filter(|text| (1..=IMAGE_SOURCE_BYTES_MAX).contains(&text.len()) && !text.contains('\0'))?;
-        Some(Self { doc: doc.parse().ok()?, source })
+        let asked = DocImage { doc: doc.parse().ok()?, source: String::from_utf8(bytes).ok()? };
+        asked.check().ok()?;
+        Some(Self { doc: asked.doc, source: asked.source })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::IMAGE_SOURCE_BYTES_MAX;
     use proptest::prelude::*;
 
     #[test]

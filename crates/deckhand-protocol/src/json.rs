@@ -4,7 +4,14 @@
 
 use std::{collections::BTreeSet, fmt};
 
-use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor},
+    ser::{SerializeMap, Serializer},
+};
+use serde_json::value::RawValue;
+
+use crate::id::{export_as, no_ids};
 
 /// How much of it there may be. Its size in bytes is bounded before it comes here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +41,12 @@ impl From<serde_json::Error> for BadJson {
 /// One whole JSON value within the limits, as a `T`.
 pub fn read<T: DeserializeOwned>(bytes: &[u8], limits: JsonLimits) -> Result<T, BadJson> {
     check(bytes, limits)?;
-    Ok(serde_json::from_slice(bytes)?)
+    Ok(parse(bytes)?)
+}
+
+/// One JSON value as a `T`. Always as text: a second kind of reader would have every type compiled twice.
+pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    serde_json::from_str(std::str::from_utf8(bytes).map_err(Error::custom)?)
 }
 
 /// Whether `bytes` are one JSON value within the limits, with no key twice in an object.
@@ -43,6 +55,131 @@ pub fn check(bytes: &[u8], limits: JsonLimits) -> Result<(), BadJson> {
     let mut keys = limits.keys;
     Walk { depth: limits.depth, keys: &mut keys }.deserialize(&mut json)?;
     Ok(json.end()?)
+}
+
+/// JSON that means something only to somebody else: an app, a plugin, a page. It goes through exactly as it
+/// was written, its numbers and the order of its keys included. Only a line end between two parts of it becomes a
+/// space: a message can be a line itself.
+#[derive(Clone, Serialize)]
+#[serde(transparent)]
+pub struct Json(Box<RawValue>);
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(from)?;
+        // (inside a string it is written `\n`)
+        if !raw.get().contains(['\n', '\r']) {
+            return Ok(Self(raw));
+        }
+        RawValue::from_string(raw.get().replace(['\n', '\r'], " ")).map(Self).map_err(D::Error::custom)
+    }
+}
+
+impl Json {
+    pub fn of(value: &impl Serialize) -> Self {
+        Self(serde_json::value::to_raw_value(value).expect("it is JSON"))
+    }
+    /// As it is written.
+    pub fn text(&self) -> &str {
+        self.0.get()
+    }
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, BadJson> {
+        Ok(serde_json::from_str(self.text())?)
+    }
+}
+impl PartialEq for Json {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text()
+    }
+}
+impl fmt::Debug for Json {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}
+export_as!(Json, "Json", "unknown", {});
+no_ids!(Json);
+
+/// What a reader said is wrong, without a line and a column: they would be of a part nobody sees.
+pub(crate) fn why(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    text.rsplit_once(" at line ").map_or(text.clone(), |(why, _)| why.into())
+}
+
+/// A struct on the wire, as its fields. `macros::a_struct!` writes this for each. There are many hundreds, and a
+/// derived reader is compiled anew for every kind of deserializer it meets; here only `object` is. It takes a
+/// `serde_json` reader or `Value`, so TOML is made a `Value` first.
+pub(crate) trait Object: Sized {
+    /// What is wrong with it if it isn't one.
+    fn from_fields(fields: Fields) -> Result<Self, serde_json::Error>;
+    fn put_fields<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error>;
+}
+
+pub(crate) fn read_object<'de, T: Object, D: Deserializer<'de>>(from: D) -> Result<T, D::Error> {
+    T::from_fields(Fields::deserialize(from)?).map_err(|error| D::Error::custom(why(&error)))
+}
+/// (Not as serde's `struct`: `serde_json` would have every field's type compiled once more, for its `RawValue`.)
+pub(crate) fn write_object<S: Serializer>(value: &impl Object, to: S) -> Result<S::Ok, S::Error> {
+    let mut to = to.serialize_map(None)?;
+    value.put_fields(&mut to)?;
+    to.end()
+}
+
+/// The fields of an object, each still as it is written.
+pub(crate) struct Fields(Vec<(String, Box<RawValue>)>);
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = Fields;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut from: A) -> Result<Fields, A::Error> {
+                let mut fields = vec![];
+                while let Some(field) = from.next_entry()? {
+                    fields.push(field);
+                }
+                Ok(Fields(fields))
+            }
+        }
+        from.deserialize_map(Object)
+    }
+}
+
+impl Fields {
+    fn take(&mut self, name: &'static str) -> Result<Option<Box<RawValue>>, serde_json::Error> {
+        let mut named = (0..self.0.len()).filter(|at| self.0[*at].0 == name);
+        match (named.next(), named.next()) {
+            (Some(_), Some(_)) => Err(Error::duplicate_field(name)),
+            (Some(at), None) => Ok(Some(self.0.remove(at).1)),
+            (None, _) => Ok(None),
+        }
+    }
+    pub(crate) fn needed<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<T, serde_json::Error> {
+        serde_json::from_str(self.take(name)?.ok_or_else(|| Error::missing_field(name))?.get())
+    }
+    pub(crate) fn optional<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
+        self.take(name)?.filter(|value| value.get() != "null").map(|value| serde_json::from_str(value.get())).transpose()
+    }
+    /// Refuses a field that nobody took.
+    pub(crate) fn no_others(&self, known: &'static [&'static str]) -> Result<(), serde_json::Error> {
+        self.0.first().map_or(Ok(()), |(name, _)| Err(Error::unknown_field(name, known)))
+    }
+}
+
+/// The words of a `choice!`: `AppTabs` is `app_tabs`.
+pub(crate) fn snake_case(names: &[&str]) -> Vec<&'static str> {
+    let word = |name: &&str| name.char_indices().flat_map(|(at, c)| (at > 0 && c.is_ascii_uppercase()).then_some('_').into_iter().chain([c.to_ascii_lowercase()])).collect::<String>();
+    // (made once for each type, and there as long as it is)
+    names.iter().map(|name| &*word(name).leak()).collect()
+}
+
+/// One of the words that a type has a list of.
+pub(crate) fn read_word<'de, T, D: Deserializer<'de>>(from: D, find: fn(&str) -> Option<T>, words: &'static [&'static str]) -> Result<T, D::Error> {
+    let word = String::deserialize(from)?;
+    find(&word).ok_or_else(|| D::Error::unknown_variant(&word, words))
 }
 
 struct Walk<'k> {
@@ -113,6 +250,21 @@ mod tests {
     use serde_json::Value;
 
     const SMALL: JsonLimits = JsonLimits { depth: 3, keys: 4 };
+
+    #[test]
+    fn what_is_somebody_elses_stays_as_it_was_written() {
+        let text = r#"{ "b":18446744073709551617, "a":[1.0,  1e2,"\u00e9"] }"#;
+        let json: Json = read(text.as_bytes(), JsonLimits { depth: 9, keys: 9 }).unwrap();
+        assert_eq!((json.text(), serde_json::to_string(&json).unwrap().as_str()), (text, text));
+    }
+
+    /// Also where nobody checked the whole first: `Json::read`.
+    #[test]
+    fn a_field_twice_is_refused_by_the_type_itself() {
+        let read = |text: &str| parse::<crate::message::Ping>(text.as_bytes()).map_err(|error| why(&error));
+        assert!(read(r#"{"n":1}"#).is_ok());
+        assert_eq!(read(r#"{"n":1,"n":1}"#), Err("duplicate field `n`".into()));
+    }
 
     fn refusal(text: impl AsRef<[u8]>) -> String {
         check(text.as_ref(), SMALL).expect_err("refused").0

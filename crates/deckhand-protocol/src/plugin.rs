@@ -3,7 +3,9 @@
 
 use crate::{
     id::{PluginId, SessionId},
-    macros::{args, choice, wire},
+    json::Json,
+    macros::{args, checked, choice, names, wire},
+    stream::Streamed,
     text::{Line, Sha256, Wall},
 };
 
@@ -28,7 +30,6 @@ choice! {
         Service,
     }
     pub enum PaneKind { Panel, Terminal }
-    pub enum RestartPolicy { Always, OnFailure, Never }
     pub enum StartPolicy {
         /// With the login agent, before Deckhand is opened.
         Login,
@@ -36,6 +37,58 @@ choice! {
         Manual,
     }
     pub enum LogStream { Current, Previous }
+}
+
+names! {
+    pub enum RestartPolicy { Always = "always", OnFailure = "on-failure", Never = "never" }
+}
+
+checked! {
+    /// `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
+    /// login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
+    /// `deckhand`. `health` is `tcp:` and one of `ports`.
+    pub struct ServiceSpec {
+        name: Line
+        ; argv: Vec<String>, cmd: String, description: String, cwd: String, pass_env: Vec<String>, ports: Vec<u16>, open: String, health: String, restart: RestartPolicy, start: StartPolicy
+    }
+}
+
+/// The port of a page of this machine: `http://127.0.0.1:8000/x`.
+fn port_here(open: &str) -> Option<&str> {
+    let rest = open.strip_prefix("http://").or_else(|| open.strip_prefix("https://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let port = ["127.0.0.1:", "localhost:", "[::1]:"].iter().find_map(|here| host.strip_prefix(here))?;
+    let plain = open.len() <= 512 && open.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') && !port.starts_with(['0', '+']);
+    plain.then_some(port)
+}
+
+impl ServiceSpec {
+    /// v1's rules: its files are used in place. (Not that `pass_env` can't name what only v1 set.)
+    pub fn check(&self) -> Result<(), &'static str> {
+        let ports = self.ports.as_deref().unwrap_or_default();
+        let listed = |port: &str| port.parse().is_ok_and(|port: u16| ports.contains(&port));
+        let argv = self.argv.iter().flatten();
+        let bytes = argv.clone().chain(&self.cmd).map(String::len).sum::<usize>();
+        let env_name = |name: &String| !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let rules = [
+            (!self.name.as_str().trim().is_empty() && self.name.as_str().len() <= 80, "`name` is one line of 1 to 80 bytes"),
+            (self.description.as_ref().is_none_or(|text| text.len() <= 512), "`description` is over 512 bytes"),
+            (self.argv.is_some() != self.cmd.is_some(), "give `argv` or `cmd`, one of them"),
+            (self.argv.as_ref().is_none_or(|argv| argv.first().is_some_and(|program| !program.is_empty())), "`argv` is empty"),
+            (argv.clone().next().is_none_or(|program| program.starts_with('/') || !program.contains('/')), "`argv` starts with a program's name or its whole path"),
+            (self.cmd.as_ref().is_none_or(|cmd| !cmd.trim().is_empty()), "`cmd` is empty"),
+            (argv.clone().count() <= 64 && bytes <= 16 << 10, "a command has at most 64 words and 16 KiB"),
+            (argv.chain(&self.cmd).chain(&self.cwd).all(|text| !text.contains('\0')), "a text has a zero byte in it"),
+            (self.cwd.as_ref().is_none_or(|cwd| (1..=4096).contains(&cwd.len()) && !cwd.contains(['\r', '\n'])), "`cwd` isn't a path"),
+            (self.cwd.iter().all(|cwd| cwd.split('/').all(|part| part != "..")), "`cwd` can't have `..` in it"),
+            (self.pass_env.as_ref().is_none_or(|names| names.len() <= 32 && names.iter().all(env_name)), "`pass_env` is at most 32 names of environment variables"),
+            (self.pass_env.iter().flatten().all(|name| !name.starts_with("DECKHAND_")), "`pass_env` names a variable that is Deckhand's own"),
+            (ports.len() <= 8 && ports.iter().enumerate().all(|(i, port)| *port >= 1024 && !ports[..i].contains(port)), "`ports` are at most 8 different ones from 1024 up"),
+            (self.health.as_ref().is_none_or(|health| health.strip_prefix("tcp:").is_some_and(listed)), "`health` is `tcp:` and one of `ports`"),
+            (self.open.as_ref().is_none_or(|url| port_here(url).is_some_and(listed)), "`open` is a page of this machine on one of `ports`"),
+        ];
+        rules.iter().find(|(fits, _)| !fits).map_or(Ok(()), |(_, why)| Err(*why))
+    }
 }
 
 args! {
@@ -51,16 +104,10 @@ args! {
     pub struct ManifestPane { id: Line, title: Line, kind: PaneKind ; entry: Line, argv: Vec<String>, folder: Line, placement: Line }
     pub struct ManifestLinkHandler { id: Line, pattern: Line ; action: Line, pane: Line }
 
-    /// `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused.
-    pub struct ServiceSpec {
-        name: Line, argv: Vec<String>
-        ; description: Line, folder: Line, pass_env: Vec<String>, ports: Vec<u16>, open: Line, health: Line, restart: RestartPolicy, start: StartPolicy
-    }
-
     /// A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is
     /// named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs
     /// it as that plugin, never as the user.
-    pub struct PluginCall { plugin: PluginId, package: Sha256, action: Line ; args: serde_json::Value, session: SessionId }
+    pub struct PluginCall { plugin: PluginId, package: Sha256, action: Line ; args: Json, session: SessionId }
 }
 
 wire! {
@@ -76,7 +123,7 @@ wire! {
     pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     /// A plugin's window code, as the core approved it.
     pub struct PluginBundle { plugin: PluginId, package: Sha256, local: bool, capabilities: Vec<PluginCapability>, files: Vec<BundleFile>, manifest: PluginManifest }
-    pub struct BundleFile { path: String, sha256: Sha256, text: String }
+    pub struct BundleFile { path: String, code: Streamed }
 }
 
 args! {
@@ -94,24 +141,24 @@ crate::macros::union! {
 /// A value in a plugin's store: any JSON but `null`, which is how one is taken out.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(type = "unknown"))]
-#[serde(try_from = "serde_json::Value", into = "serde_json::Value")]
-pub struct StoredValue(serde_json::Value);
+#[serde(try_from = "Json", into = "Json")]
+pub struct StoredValue(Json);
 
 impl StoredValue {
-    pub fn new(value: serde_json::Value) -> Option<Self> {
-        (!value.is_null()).then_some(Self(value))
+    pub fn new(value: Json) -> Option<Self> {
+        (value.text() != "null").then_some(Self(value))
     }
-    pub fn get(&self) -> &serde_json::Value {
+    pub fn get(&self) -> &Json {
         &self.0
     }
 }
-impl TryFrom<serde_json::Value> for StoredValue {
+impl TryFrom<Json> for StoredValue {
     type Error = &'static str;
-    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
+    fn try_from(value: Json) -> Result<Self, Self::Error> {
         Self::new(value).ok_or("a stored value can't be null")
     }
 }
-impl From<StoredValue> for serde_json::Value {
+impl From<StoredValue> for Json {
     fn from(value: StoredValue) -> Self {
         value.0
     }

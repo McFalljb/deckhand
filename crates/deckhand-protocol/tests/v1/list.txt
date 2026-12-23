@@ -1,0 +1,3192 @@
+# Made by list.py from v1's source, which says how. Don't edit: `answers.toml` says what became of each line.
+
+get_state
+  field version
+  field next_id
+  field projects
+  field open_sessions
+  field current_session
+  field layout
+  field settings
+list_commands
+  field commands.type
+  field commands.args
+  field commands.does
+  field commands.confirm_class
+  field commands.long_running
+  field commands.schema
+describe
+  arg command!
+  field type
+  field args
+  field does
+  field who
+  field confirm_class
+  field long_running
+  field schema
+  field result_schema
+  field example
+add_project
+  arg cwd
+  arg folder_id
+  arg machine
+  field created_id
+select_project
+  arg project_id!
+rename_project
+  arg project_id!
+  arg name!
+open_session
+  arg project_id!
+  arg pi_session_id!
+  field created_id
+new_chat
+  arg project_id!
+  arg args
+  arg launch_revision
+  arg use_default_for_now
+  field created_id
+focus_session
+  arg session!
+show_no_session
+next_needing_you
+  arg back
+  field session
+  field tab_id
+close_session
+  arg session!
+  arg confirm
+  arg comments
+restart_session
+  arg session
+  arg tab_id
+  arg confirm
+  field created_id
+new_shell_tab
+  arg session!
+  arg cwd
+  arg pane
+  field created_id
+close_tab
+  arg tab_id!
+  arg confirm
+  arg comments
+focus_tab
+  arg tab_id!
+split_pane
+  arg pane
+  arg direction!
+  arg tab_id
+  arg focus
+  field created_id
+close_pane
+  arg pane!
+focus_pane
+  arg pane
+  arg direction
+move_tab
+  arg tab_id!
+  arg pane!
+  arg index
+set_split
+  arg split!
+  arg ratio!
+equalize_panes
+  arg session
+zoom_pane
+  arg pane
+  arg zoom
+copy_selection
+  arg tab_id!
+terminal_link
+  arg tab_id!
+  arg url!
+  arg external
+  refusal no_window
+send_text
+  arg tab_id!
+  arg text!
+  arg generated
+set_focus
+  arg widget!
+focus_take (v1's own)
+  arg widget!
+focus_release (v1's own)
+  arg widget!
+set_last_harness (v1's own)
+  arg harness!
+set_layout
+  arg left_width
+  arg right_width
+  arg left_open
+  arg right_open
+  arg drawer_width
+  arg drawer_pinned
+set_panel
+  arg panel!
+  arg open!
+set_panel_collapsed
+  arg panel!
+  arg collapsed!
+set_home
+  arg open!
+start_home
+  field created_id
+set_agent_name
+  arg name!
+  arg confirm
+set_agent_model
+  arg model!
+  arg confirm
+agent_model_picker
+set_notify
+  arg on!
+copy_control_token
+set_separate_core
+  arg on!
+set_machines_reachable
+  arg on!
+  arg confirm
+set_web_access
+  arg on!
+  arg confirm
+set_web_listen
+  arg address!
+web_pair
+  field code
+  field expires_in
+  field until
+  field address
+web_devices
+  field devices.id
+  field devices.name
+  field devices.paired
+  field devices.last_seen
+  field devices.linked
+web_revoke
+  arg id!
+set_remote_machines
+  arg on!
+machine_add
+  arg target!
+  arg name
+  arg via
+  field created_id
+machine_remove
+  arg no!
+  arg confirm
+machine_rename
+  arg no!
+  arg name!
+machine_connect
+  arg no!
+machine_open_page
+  arg no!
+  arg port!
+  arg path
+  field created_id
+machine_install
+  arg no!
+  arg cancel
+machine_linger
+  arg no!
+pi_handoff
+  arg project_id!
+  arg pi_session_id!
+  arg to_project_id!
+  arg run!
+  arg folder!
+  field created_id
+  refusal folder
+pi_handoff_part
+  arg project_id!
+  arg offset!
+  arg data!
+  arg last
+  field created_id
+machine_login
+  arg no!
+holder_replace
+  arg stop!
+holder_recover
+  arg stop
+core_handover
+  arg to!
+set_keep_sessions
+  arg on!
+set_tidy_projects
+  arg on!
+projects_forget_missing
+  arg cwds
+  arg confirm
+  field ok
+  field removed
+set_pinned
+  arg cwd
+  arg project_id
+  arg pi_session_id
+  arg pinned!
+  arg index
+set_hidden
+  arg cwd
+  arg project_id
+  arg pi_session_id
+  arg hidden!
+set_sort
+  arg section!
+  arg by!
+set_unread
+  arg tab_id
+  arg pi_session_id
+  arg unread!
+refresh_usage
+set_claude_usage
+  arg statusline
+  arg background
+claude.usage
+  arg tab_id
+  arg five_hour
+  arg five_hour_resets
+  arg seven_day
+  arg seven_day_resets
+  arg spend
+  arg spend_resets
+  arg spend_used_usd
+  arg spend_limit_usd
+  field command
+usage_done (v1's own)
+  arg key!
+usage_pi_done (v1's own)
+mark_all_read
+  field count
+set_sidebar_view
+  arg view!
+set_sidebar_folded
+  arg section!
+  arg folded!
+set_row_expanded
+  arg path!
+  arg expanded!
+set_filter
+  arg text
+  arg running
+  arg waiting
+  arg pinned
+  arg show_hidden
+reveal
+  arg project_id!
+  arg pi_session_id
+session_info
+  arg project_id!
+  arg pi_session_id!
+  arg to
+  field id
+  field file
+  field project
+  field folder
+  field title
+  field created
+  field modified
+  field model
+  field text
+  field cwd
+copy_path
+  arg project_id!
+  arg pi_session_id
+cancel_confirmation
+  arg token
+  arg id
+rescan
+refresh_shell_env
+quit
+  arg confirm
+  arg stop_sessions
+pi_prompt
+  arg tab_id!
+  arg text!
+  arg images
+pi_wait_idle
+  arg tab_id!
+  arg timeout_ms
+pi_rename
+  arg pi_session_id!
+  arg name!
+pi_restart
+  arg tab_id!
+  arg pick_model
+pi_reload
+  arg tab_id!
+  arg confirm
+set_terminal_text_size
+  arg pt!
+pi_reload_all
+  arg only_changed
+  arg confirm
+  field reloading
+  field queued
+  field no_bridge
+pi_restart_updated
+  arg confirm
+  field restarting
+  field queued
+  field no_bridge
+claude_restart_changed
+  arg update
+  arg all
+  arg harness
+  arg confirm
+  field restarting
+  field queued
+  field no_session
+claude_restart_anyway
+  arg tab_id!
+  arg confirm
+claude_reload_later
+  arg update
+  arg harness
+pi_reload_later
+  arg restart
+set_theme
+  arg name!
+set_appearance
+  arg mode!
+set_reduce_motion
+  arg on!
+set_dim_panes
+  arg on!
+set_text_size
+  arg size!
+set_home_dir
+  arg path!
+  arg create
+set_folder
+  arg kind!
+  arg path!
+setup_sheet
+  arg open!
+set_pi_extension
+  arg name!
+  arg on!
+set_claude_default_flags
+  arg skip_permissions!
+  arg harness
+  arg confirm
+set_harness_flags
+  arg harness!
+  arg flags!
+set_harness_model
+  arg harness!
+  arg model!
+  arg thinking!
+  arg confirm
+set_project_harness
+  arg project_id!
+  arg harness!
+  arg field!
+  arg value
+  arg confirm
+  field change_id
+reset_project_harnesses
+  field change_id
+set_confirm_policy
+  arg caller!
+  arg class!
+  arg mode!
+set_close_confirm
+  arg tab_kind!
+  arg rule!
+pi.session
+  arg tab_id
+  arg pi_session_id!
+  arg session_file
+  arg cwd
+pi.status
+  arg tab_id
+  arg agent!
+  arg waiting!
+  arg question
+  arg blockers
+  arg model
+  arg provider
+  arg thinking
+  arg prompt_title
+panel.set
+  arg panel!
+  arg title
+  arg rows.text
+  arg rows.tone
+  arg rows.head
+  arg rows.id
+  arg rows.copy_id
+  arg rows.title
+  arg rows.subtitle
+  arg rows.badge
+  arg rows.chips.label
+  arg rows.chips.tone
+  arg rows.started_ms
+  arg rows.ended_ms
+  arg rows.clickable
+  arg rows.actions.id
+  arg rows.actions.label
+  arg rows.actions.tone
+  arg rows.actions.confirm
+  arg rows.actions.prompt
+  arg rows.progress
+  arg rows.progress_tone
+  arg rows.cost_text
+  arg rows.indent
+  arg rows.collapsed
+  arg rows.group_id
+  arg rows.worktree_cwd
+  arg rows.task
+  arg rows.output
+  arg rows.cwd
+  arg rows.exit_code
+  arg rows.skills
+  arg rows.tokens_in
+  arg rows.tokens_out
+  arg rows.tokens_cache
+  arg rows.context_tokens
+  arg rows.context_limit
+  arg rows.thinking
+panel.remove
+  arg panel!
+panel.action
+  arg tab_id!
+  arg panel!
+  arg row!
+  arg action
+  arg confirm
+  arg text
+  field focus_tab_id
+action_items.set
+  arg tab_id
+  arg items.id
+  arg items.rev
+  arg items.title
+  arg items.context
+  arg items.mode
+  arg items.options.label
+  arg items.options.description
+  arg items.allow_free_text
+  arg items.default_plan
+  arg items.status
+  arg items.answer_selected
+  arg items.answer_text
+action_item_answer
+  arg tab_id!
+  arg item_id!
+  arg selected
+  arg text
+  arg rev
+pi.attached
+  arg attachment_id!
+system_appearance (v1's own)
+  arg light!
+open_file
+  arg path!
+  arg line
+  arg col
+  arg session
+  arg preview
+  arg background
+  field created_id
+  field refused
+  refusal secret
+keep_tab
+  arg tab_id!
+editor_state
+  arg tab_id!
+  field path
+  field dirty
+  field line
+  field col
+  field language
+  field line_ending
+  field disk
+  field tab_id
+  field view
+  field lines
+  field bytes
+  field eol
+  field indent
+  field cursor.line
+  field cursor.col
+  field selection.from
+  field selection.to
+  field selection.bytes
+  field selection.text
+  field visible.from
+  field visible.to
+  field wrap
+  field refused
+  field git.tracked
+  field git.added
+  field git.modified
+  field git.removed
+save_file
+  arg tab_id!
+goto
+  arg tab_id!
+  arg line!
+  arg col
+reload_file
+  arg tab_id!
+  arg confirm
+keep_buffer
+  arg tab_id!
+diff_file
+  arg tab_id!
+  arg against!
+  field created_id
+set_wrap
+  arg tab_id!
+  arg on!
+list_dir
+  arg path!
+  arg ignored
+  arg since
+  field path
+  field hash
+  field same
+  field entries.name
+  field entries.kind
+  field entries.git
+  field entries.ignored
+  field git_pending
+create_file
+  arg path!
+  arg confirm
+  field path
+create_dir
+  arg path!
+  arg confirm
+  field path
+rename_path
+  arg from!
+  arg to!
+  arg confirm
+delete_path
+  arg path
+  arg paths
+  arg confirm
+  arg undoable
+  field restore_ids
+  field trashed
+  field restore.path
+  field restore.id
+  field failed
+reveal_in_finder
+  arg path!
+fs_copy
+  arg from!
+  arg to!
+  arg unique
+  arg confirm
+  field path
+  field copied
+  field skipped.path
+  field skipped.why
+  field failed
+fs_copy_done (v1's own)
+  arg path!
+  arg err
+restore_path
+  arg id!
+  arg confirm
+  field path
+find_files
+  arg root
+  arg query!
+  arg limit
+  field root
+  field paths
+  field more
+  field loading
+doc_open
+  arg path
+  arg tab_id
+  arg attach
+  arg interactive
+  field doc_id
+  field rev
+  field saved_rev
+  field eol
+  field readonly
+  field dirty
+  field link_serial
+  field mine_rev
+  field history_rev
+  field text
+doc_edit
+  arg doc_id!
+  arg base_rev!
+  arg ops!
+  arg group
+  field rev
+  field rebased
+doc_save
+  arg doc_id!
+  arg rev
+  arg overwrite_disk
+  arg confirm
+  field saved_rev
+  field disk
+doc_reload
+  arg doc_id!
+  arg confirm
+  field rev
+doc_keep
+  arg doc_id!
+doc_compare
+  arg doc_id!
+  arg against!
+  field against
+  field text
+doc_undo
+  arg doc_id!
+  field rev
+doc_redo
+  arg doc_id!
+  field rev
+doc_close
+  arg doc_id!
+  arg tab_id
+  arg discard
+  field closed
+doc_recover
+  arg journal_id!
+  arg action!
+  field text
+  field disk
+  field diverged
+  field missing
+forget_workspace
+  arg path!
+open_workspace
+  arg path!
+  field created_id
+set_left_tab
+  arg tab!
+  arg keep_layout
+files_expand
+  arg path!
+  arg expanded!
+files_collapse_all
+  arg root!
+files_reveal
+  arg path
+  arg tab
+list_worktrees
+  arg path
+  field root
+  field loading
+  field base
+  field main
+  field default_branch
+  field error
+  field worktrees.path
+  field worktrees.branch
+  field worktrees.head
+  field worktrees.main
+  field worktrees.detached
+  field worktrees.bare
+  field worktrees.locked
+  field worktrees.prunable
+  field worktrees.missing
+  field worktrees.dirty
+  field worktrees.upstream
+  field worktrees.ahead
+  field worktrees.behind
+  field worktrees.merged
+  field worktrees.cleanable
+  field worktrees.cleanup
+  field worktrees.cleanup_error
+  field branches.name
+  field branches.upstream
+  field branches.ahead
+  field branches.behind
+  field branches.merged
+  field branches.date
+  field branches.subject
+files_set_root
+  arg path!
+  arg base
+worktree_cleanup
+  arg path!
+  arg confirm
+worktree_cleanup_done (v1's own)
+  arg path!
+  arg err
+worktree_session
+  arg project_id!
+  arg path!
+  arg use_default_for_now
+  field created_id
+worktrees_done (v1's own)
+  arg common!
+  arg out!
+explorer_page
+  arg page!
+search_project
+  arg text!
+set_files_filter
+  arg text!
+set_files_hide_ignored
+  arg hide!
+job_list
+  arg unread
+  field notes_dir
+  field paused
+  field unread
+  field jobs_dir
+  field jobs.id
+  field jobs.name
+  field jobs.path
+  field jobs.project
+  field jobs.folder
+  field jobs.owner
+  field jobs.owner_name
+  field jobs.owner_path
+  field jobs.owner_unmatched
+  field jobs.schedule
+  field jobs.enabled
+  field jobs.paused
+  field jobs.running
+  field jobs.queued
+  field jobs.next_due
+  field jobs.last_at
+  field jobs.unread
+  field jobs.paused_why
+  field jobs.error
+  field jobs.last_status
+  field jobs.last_headline
+  field jobs.last_run
+  field jobs.progress
+  field jobs.warnings
+  field jobs.recent
+  field jobs.needs_you
+job_runs
+  arg job!
+  arg limit
+  field runs
+job_run_report
+  arg job!
+  arg run
+job_follow_up
+  arg job!
+  arg run
+job_run_now
+  arg job!
+job_stop
+  arg job
+jobs_pause
+  arg job
+jobs_resume
+  arg job
+  arg confirm
+job_sheet
+  arg open!
+  arg job
+  arg for_project
+job_save
+  arg path
+  arg text!
+  arg based_on
+  arg confirm
+job_create
+  arg name
+  arg schedule
+  arg prompt
+  arg folder
+  arg for_project
+  arg project_id
+  field path
+  refusal folder
+job_mark_read
+  arg job
+  arg run
+  arg dismiss
+job_set_enabled
+  arg job!
+  arg on!
+  arg confirm
+job_delete
+  arg job!
+  arg confirm
+job_owner_reassign
+  arg job!
+  arg owner
+  arg project_id
+  arg confirm
+job_open
+  arg job!
+  arg what!
+set_pi_path
+  arg path!
+set_job_limits
+  arg max_cost
+  arg timeout
+  arg max_turns
+  arg day
+  arg week
+  arg month
+  arg concurrency
+  arg loop_calls
+  arg stall
+  arg fail_pause
+  refusal timeout
+jobs_sync (v1's own)
+jobs_tick (v1's own)
+job_run_done (v1's own)
+  arg run!
+jobs_env (v1's own)
+  arg path!
+tab_exited (v1's own)
+  arg tab_id!
+program_status (v1's own)
+  arg tab_id!
+rescan_done (v1's own)
+  arg request_id!
+refresh_shell_env_done (v1's own)
+  arg request_id!
+  arg ok!
+bridge_done (v1's own)
+  arg request_id!
+  arg ok!
+  arg error
+claude_typed (v1's own)
+  arg tab_id!
+claude_status_dismiss (v1's own)
+  arg tab_id!
+app_socket (v1's own)
+  arg tab_id!
+  arg op!
+  arg line!
+harness_install (v1's own)
+  arg item!
+  arg command!
+  arg dismiss!
+holder_restart (v1's own)
+fs_changed (v1's own)
+  arg paths!
+  arg flags!
+git_head_done (v1's own)
+  arg tab_id!
+  arg path!
+  arg in_repo!
+  arg tracked!
+  arg head!
+git_status_done (v1's own)
+  arg root!
+  arg ok!
+  arg out!
+file_list_done (v1's own)
+  arg root!
+  arg out!
+restore_sidebar (v1's own)
+  arg pinned_projects!
+  arg pinned_sessions!
+  arg hidden_projects!
+  arg hidden_sessions!
+notifications_list
+  arg limit
+  field unread
+  field entries.id
+  field entries.kind
+  field entries.title
+  field entries.summary
+  field entries.session
+  field entries.tab_id
+  field entries.job
+  field entries.at
+  field entries.read
+notifications_mark_read
+  arg id
+  arg session
+  arg all
+notifications_clear
+update_check
+update_skip
+update_later
+update_download
+update_install
+  arg confirm
+set_update_check
+  arg on!
+update_env (v1's own)
+  arg version!
+  arg bundle!
+  arg why_not!
+update_tick (v1's own)
+update_checked (v1's own)
+  arg body!
+  arg err!
+update_prepared (v1's own)
+  arg staged!
+  arg err!
+install_agy
+  arg confirm
+agy_install_step (v1's own)
+  arg step!
+agy_install_done (v1's own)
+  arg version!
+  arg err!
+set_notifications
+  arg finished
+  arg waiting
+  arg errors
+  arg jobs
+  arg macos
+  arg sound
+  arg os
+  arg dock
+notify_post
+  arg title!
+  arg summary
+  arg kind
+  arg session_id
+changes_open
+  arg session
+  arg path
+  field created_id
+changes_list
+  arg tab_id
+  arg path
+  field root
+  field branch
+  field default_branch
+  field ahead
+  field loading
+  field truncated
+  field error
+  field files.path
+  field files.old_path
+  field files.status
+  field files.scope
+  field files.staged
+  field files.added
+  field files.removed
+  field files.binary
+  field files.credential
+changes_select
+  arg tab_id!
+  arg path!
+  arg scope!
+  arg status!
+  arg staged
+changes_stage
+  arg tab_id!
+  arg path!
+changes_unstage
+  arg tab_id!
+  arg path!
+changes_stage_hunk
+  arg tab_id!
+  arg path!
+  arg hunk!
+  arg status
+  arg reverse
+changes_discard
+  arg tab_id!
+  arg path!
+  arg confirm
+  arg second
+  arg status
+changes_commit
+  arg tab_id!
+  arg message!
+changes_scan_done (v1's own)
+  arg root!
+changes_diff_done (v1's own)
+  arg tab_id!
+changes_op_done (v1's own)
+  arg tab_id!
+  arg what!
+  arg ok!
+reload_watch (v1's own)
+  arg paths!
+  arg scopes!
+  arg version
+  arg from_save
+reload_kick (v1's own)
+  arg tab_id!
+claude_reload_watch (v1's own)
+  arg paths!
+  arg scopes!
+  arg version
+  arg from_save
+claude_reload_kick (v1's own)
+  arg tab_id!
+markdown_open
+  arg path!
+  arg session
+  arg anchor
+  arg tab
+  arg guide
+  field created_id
+show_file
+  arg path!
+  arg line
+  arg anchor
+  arg session
+  field created_id
+  field kind
+  field path
+  field session
+  field already_open
+  field code
+  field hint
+  refusal anchor_not_markdown
+  refusal bad_path
+  refusal binary
+  refusal credentials
+  refusal device
+  refusal folder
+  refusal no_such_file
+  refusal not_a_file
+  refusal not_downloaded
+  refusal other_session
+  refusal secret
+  refusal slow_path
+  refusal too_large
+  refusal too_many_tabs
+markdown_view
+  arg tab_id!
+  arg source!
+markdown_scroll
+  arg tab_id!
+  arg anchor
+  arg line
+markdown_link
+  arg tab_id!
+  arg url!
+  arg confirm
+new_app_tab
+  arg session
+  arg name
+  arg argv
+  arg command
+  arg cwd
+  arg title
+  field created_id
+  field started
+app_restart
+  arg tab_id!
+app_close
+  arg tab_id!
+  arg confirm
+  arg comments
+app_declared
+  arg session
+  field session
+  field apps.name
+  field apps.argv
+  field apps.cwd
+app_input
+  arg tab_id!
+  arg events!
+  field sent
+app_events
+  arg tab_id!
+  arg topic!
+  arg since
+  arg limit
+  field events.seq
+  field events.event
+  field next
+app_call
+  arg tab_id!
+  arg method!
+  arg params
+  arg timeout_ms
+  field code
+  field error
+  refusal bad_args
+  refusal reserved
+  refusal tab_gone
+  refusal timeout
+app_screenshot
+  arg tab_id!
+  arg rect
+  field path
+  field w
+  field h
+  field bytes
+  field seq
+  field tick
+  field scale
+  field visible
+  field rect.x
+  field rect.y
+  field rect.w
+  field rect.h
+  refusal busy
+  refusal no_frame
+app_inspect
+  arg tab_id!
+  arg on!
+app_call_done (v1's own)
+  arg tab_id!
+  arg wire!
+  arg ok!
+  arg error
+  arg data
+app_update (v1's own)
+  arg tab_id!
+  arg status!
+  arg exit_code
+restore_session (v1's own)
+  arg project_id!
+  arg pi_session_id!
+  arg session_dir!
+  arg tabs!
+  arg home
+comment_add (v1's own)
+  arg source!
+  arg tab_id!
+  arg what!
+  arg text!
+  arg crop
+  arg file
+  arg line
+  arg end_line
+  arg hunk
+inspect_comment
+  arg session!
+  arg component!
+  arg provider!
+  arg file!
+  arg path!
+  arg role!
+  arg label!
+  arg visible!
+  arg props!
+  arg client!
+  arg width!
+  arg height!
+  arg text!
+comment_edit
+  arg comment_id!
+  arg text!
+comment_delete
+  arg comment_id!
+comment_resolve
+  arg comment_id!
+  arg resolved!
+comments_clear
+  arg session!
+comments_send_now
+  arg session!
+  arg tab_id
+comments_ask_cancel
+browser_open
+  arg session
+  arg url!
+  field created_id
+browser_navigate
+  arg tab_id!
+  arg url!
+browser_back
+  arg tab_id!
+browser_forward
+  arg tab_id!
+browser_reload
+  arg tab_id!
+browser_stop
+  arg tab_id!
+browser_tabs
+  arg session
+  field tabs.tab_id
+  field tabs.session
+  field tabs.title
+  field tabs.url
+  field tabs.loading
+  field tabs.page
+  field tabs.on_screen
+  field tabs.comments
+  field tabs.recording
+browser_read
+  arg tab_id!
+  arg mode
+  arg selector
+  arg max
+  field mode
+  field url
+  field title
+  field text
+  field chars
+  field truncated
+  field frames
+  refusal bad_args
+  refusal no_page
+  refusal no_slot
+  refusal selector_unsupported
+  refusal tab_gone
+  refusal timeout
+browser_screenshot
+  arg tab_id!
+  arg rect
+  field path
+  field w
+  field h
+  field bytes
+  field scale
+  field rect
+  field on_screen
+  refusal bad_args
+  refusal busy
+  refusal no_frame
+  refusal sensitive_visible
+browser_wait
+  arg tab_id!
+  arg for!
+  arg value
+  arg timeout_ms
+  field waited_ms
+  refusal selector_unsupported
+  refusal timeout
+browser_console
+  arg tab_id!
+  arg since
+  arg limit
+  field entries.seq
+  field entries.level
+  field entries.text
+  field entries.source
+  field next
+  field recording.on
+  field recording.started_now
+  field recording.for_s
+browser_network
+  arg tab_id!
+  arg since
+  arg limit
+  field entries.seq
+  field entries.method
+  field entries.url
+  field entries.type
+  field entries.status
+  field entries.mime
+  field entries.failed
+  field entries.done
+  field next
+  field recording
+browser_comments
+  arg tab_id
+  arg session
+  field comments.comment_id
+  field comments.n
+  field comments.source
+  field comments.tab_id
+  field comments.what
+  field comments.text
+  field comments.has_crop
+  field session
+browser_agent_stop
+  arg tab_id!
+browser_click
+  arg tab_id!
+  arg selector
+  arg x
+  arg y!
+  arg button
+  arg double
+  arg modifiers
+  field action
+  field x
+  field y
+  field url
+  field navigated
+  field loading
+  field download
+  field popup
+  field dialog
+  field clipboard_changed
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  refusal bad_args
+  refusal cancelled
+  refusal covered
+  refusal disabled
+  refusal not_found
+  refusal page_error
+  refusal page_not_allowed
+  refusal selector_unsupported
+  refusal timeout
+  refusal use_browser_upload
+  refusal user_has_control
+browser_type
+  arg tab_id!
+  arg text!
+  arg selector
+  arg clear
+  arg submit
+  field action
+  field hit
+  field chars
+  field submitted
+  field url
+  field navigated
+  field loading
+  refusal not_a_field
+  refusal page_changed
+  refusal sensitive_field
+browser_press
+  arg tab_id!
+  arg keys!
+  arg selector
+  field action
+  field hit
+  field keys
+  field url
+  field navigated
+  field loading
+  field download
+  refusal bad_keys
+  refusal not_a_field
+  refusal page_changed
+browser_scroll
+  arg tab_id!
+  arg selector
+  arg x
+  arg y!
+  arg dx
+  arg dy
+  field action
+  field hit
+  field scroll_x
+  field scroll_y
+  field moved
+  field url
+browser_select
+  arg tab_id!
+  arg selector!
+  arg label
+  arg value
+  field action
+  field hit
+  field chosen.label
+  field url
+  refusal sensitive_field
+browser_hover
+  arg tab_id!
+  arg selector
+  arg x
+  arg y!
+  field action
+  field hit
+  field x
+  field y
+  field url
+browser_upload
+  arg tab_id!
+  arg selector!
+  arg paths!
+  field action
+  field hit
+  field files
+  field url
+  refusal bad_args
+  refusal bad_file
+  refusal busy
+  refusal page_changed
+  refusal path_not_allowed
+  refusal upload_blocked
+  refusal waiting_for_user
+browser_upload_answer
+  arg tab_id!
+  arg allow!
+request_cancel (v1's own)
+  arg request_id!
+  arg closed!
+browser_agent_take_over
+  arg tab_id!
+  arg on!
+  refusal user_has_control
+new_claude_tab
+  arg session
+  arg project_id
+  arg cwd
+  arg resume
+  arg args
+  arg account
+  arg use_default_for_now
+  field created_id
+add_claude_account
+  arg dir!
+  arg label
+  arg harness
+rename_claude_account
+  arg account!
+  arg label!
+  arg harness
+set_claude_account_default
+  arg account
+  arg harness
+remove_claude_account
+  arg account!
+  arg harness
+  arg confirm
+add_antigravity_account
+  arg dir
+  arg name
+  arg label
+  arg method
+  arg gcp_project
+  arg gcp_location
+rename_antigravity_account
+  arg account!
+  arg label
+set_antigravity_account_default
+  arg account
+remove_antigravity_account
+  arg account!
+  arg confirm
+new_claude_session
+  arg project_id!
+  arg cwd
+  arg args
+  arg account
+  arg launch_revision
+  arg use_default_for_now
+  field created_id
+claude_resume
+  arg claude_session_id!
+  field created_id
+claude_rename
+  arg claude_session_id!
+  arg title!
+claude_prompt
+  arg tab_id!
+  arg text!
+  field held
+  field waits
+  field id
+claude_wait_idle
+  arg tab_id!
+  arg timeout_ms
+  arg prompt_id
+  field background.kind
+  field background.label
+  field background_count
+  refusal cancelled
+  refusal dropped
+  refusal tab_gone
+  refusal timeout
+claude_wait_tick (v1's own)
+claude_held
+  arg tab_id!
+  arg op!
+claude.session
+  arg tab_id
+  arg session_id!
+  arg cwd
+  arg source
+  arg transcript_path
+  arg model
+  arg permission_mode
+  field title
+  field memory_available
+  field instructions_available
+  field skills_catalog_available
+claude.turn
+  arg tab_id
+  arg state!
+  arg title
+  arg question
+  arg idle_prompt
+  arg permission_mode
+  field recall_available
+  field pending_peer_asks
+claude.comments
+  arg tab_id
+  arg max
+  field count
+  field attachment_id
+  field text
+  field more
+  field images.no
+  field images.path
+claude.model
+  arg tab_id
+  arg model!
+claude.attached
+  arg tab_id
+  arg attachment_id!
+claude_restart
+  arg tab_id!
+  arg pick_model
+claude.todos
+  arg tab_id
+  arg agent_id
+  arg seq
+  arg todos.content
+  arg todos.status
+  arg todos.active_form
+claude.task
+  arg tab_id
+  arg event!
+  arg task_id!
+  arg subject
+  arg active_form
+  arg status
+  arg seq
+claude.subagent
+  arg tab_id
+  arg event!
+  arg agent_id
+  arg agent_type
+  arg description
+  arg tool_name
+  arg seq
+  arg model
+  arg transcript_path
+claude.background
+  arg tab_id
+  arg event!
+  arg task_id
+  arg kind
+  arg description
+  arg command
+  arg seq
+  arg tasks.id
+  arg tasks.kind
+  arg tasks.status
+  arg tasks.description
+  arg tasks.command
+  arg crons.id
+  arg crons.schedule
+  arg crons.recurring
+  arg crons.prompt
+claude_deliver (v1's own)
+  arg tab_id!
+  arg force
+claude_restore_history (v1's own)
+  arg records!
+browser_update (v1's own)
+  arg tab_id!
+  arg url
+  arg title
+  arg loading
+  arg can_back
+  arg can_forward
+  arg blocked_popup
+browser_popup_open (v1's own)
+  arg opener!
+  arg url!
+  arg background
+  arg pane
+browser_zoom
+  arg tab_id!
+  arg step!
+browser_find
+  arg tab_id!
+  arg text!
+  arg back
+browser_find_close
+  arg tab_id!
+browser_dialog
+  arg tab_id!
+  arg ok!
+  arg text
+browser_permission
+  arg tab_id!
+  arg allow!
+browser_popup
+  arg tab_id!
+  arg open!
+  field created_id
+browser_edit
+  arg tab_id!
+  arg op!
+browser_devtools
+  arg tab_id!
+  arg x
+  arg y
+  arg close
+browser_external
+  arg tab_id!
+browser_download
+  arg download_id!
+  arg op!
+search_chats
+  arg query!
+  arg project_id!
+  arg serial!
+  field serial
+  field hits.session_id
+memory_note
+  arg text!
+  arg project_id
+  arg source
+memory_timeline
+  arg project_id
+  arg scope
+  arg block
+  arg max_lines
+  arg pending_only
+memory_nap
+  arg project_id
+  arg scope
+  arg lo!
+  arg width!
+  arg rev!
+  arg text!
+  arg source
+memory_forget_block
+  arg project_id
+  arg scope
+  arg lo!
+  arg width!
+  arg confirm
+memory_search
+  arg query!
+  arg limit
+  arg kind
+  arg harness
+  arg role
+  arg project_id
+  arg all_projects
+  arg account
+  arg all_accounts
+  arg since
+  arg until
+  field total
+  field fenced
+  field indexing
+  field partial
+  field note
+  field hits.id
+  field hits.session_id
+  field hits.kind
+  field hits.harness
+  field hits.role
+  field hits.score
+  field hits.date
+  field hits.project
+  field hits.account
+  field hits.title
+  field hits.excerpt
+  field hits.line_or_turn_start
+  field hits.line_or_turn_end
+memory_open
+  arg id!
+  arg before
+  arg after
+  field id
+  field kind
+  field harness
+  field date
+  field project
+  field account
+  field title
+  field line_or_turn_start
+  field line_or_turn_end
+  field fenced
+  field note
+  field content
+memory_sessions
+  arg harness
+  arg project_id
+  arg all_projects
+  arg account
+  arg all_accounts
+  arg model
+  arg since
+  arg until
+  arg min_errors
+  arg limit
+  arg offset
+  field total
+  field indexing
+  field fenced
+  field note
+  field sessions.session_id
+  field sessions.harness
+  field sessions.project
+  field sessions.account
+  field sessions.model
+  field sessions.date
+  field sessions.title
+  field sessions.turn_count
+  field sessions.chunks_complete
+  field sessions.skipped_oversized_lines
+  field sessions.tool_calls
+  field sessions.max_err_streak
+  field sessions.interrupts
+  field sessions.episode_summary
+memory_read_session
+  arg session_id!
+  arg from_turn
+  arg to_turn
+  arg include_tools
+  arg expect_hash
+  field session_id
+  field harness
+  field date
+  field project
+  field account
+  field title
+  field from_turn
+  field to_turn
+  field returned_from
+  field returned_to
+  field turn_count
+  field include_tools
+  field truncated
+  field next_turn
+  field scan_capped
+  field stale_ref
+  field skipped_oversized_lines
+  field fenced
+  field note
+  field content
+memory_query
+  arg sql!
+  arg session_id
+  arg project_id
+  arg all_projects
+  arg account
+  arg all_accounts
+  arg limit
+  field columns
+  field rows
+  field row_count
+  field truncated
+  field scope_truncated
+  field elapsed_ms
+  field fenced
+  field note
+memory_describe
+  arg project_id
+  arg account
+  arg all_accounts
+  field tables.sessions.name
+  field tables.sessions.type
+  field tables.events.name
+  field tables.events.type
+  field tables.memories.name
+  field tables.memories.type
+  field sessions_count
+  field events_count
+  field memories_count
+  field tools_included
+  field limits.max_sessions
+  field limits.max_events
+  field limits.max_snapshot_bytes
+  field limits.max_rows
+  field limits.max_output_bytes
+  field limits.max_ops
+  field limits.timeout_ms
+  field examples.description
+  field examples.sql
+  field examples.session_id
+memory_rebuild
+  arg full
+  arg async
+  field docs
+  field chunks
+  field build_ms
+  field db_bytes
+  field started
+  field running
+set_memory_fts_retention
+  arg days!
+  arg confirm
+memory_write
+  arg op!
+  arg text
+  arg tier
+  arg target
+  arg id
+  arg version
+  arg kind
+  arg source
+  arg project
+  arg why
+  arg locked
+  arg unlock
+  arg refs
+  field id
+  field superseded_id
+  field version
+  field tier
+  field target
+  field file
+  field routed_to_recall
+  field archived
+  field forgotten
+  field chars
+  field change_id
+  field note
+remember
+  arg text!
+  arg target
+  arg why
+  arg refs
+  field id
+  field version
+  field tier
+  field target
+  field file
+  field routed_to_recall
+  field archived
+  field forgotten
+  field chars
+  field change_id
+  field note
+memory_loaded
+  arg project_id
+  arg model
+  arg harness
+  arg max_utf16
+  field user_md
+  field memory_md
+  field recent_sessions.id
+  field recent_sessions.session_id
+  field recent_sessions.harness
+  field recent_sessions.title
+  field recent_sessions.project
+  field recent_sessions.date
+  field total_chars
+  field enabled
+  field context
+  field instructions
+  field instructions_context
+  field instructions_truncated
+  field instructions_available
+  field skills_catalog
+  field skills_catalog_available
+memory_list
+  arg tier
+  arg kind
+  arg after
+  arg limit
+  field items.id
+  field items.version
+  field items.tier
+  field items.kind
+  field items.source
+  field items.project
+  field items.refs
+  field items.locked
+  field items.archived
+  field items.date
+  field items.file
+  field items.line
+  field items.line_chars
+  field items.preview
+  field items.text
+  field total
+  field has_more
+  field stale_cursor
+  field next_cursor
+  field capacities.user_used
+  field capacities.user_cap
+  field capacities.memory_used
+  field capacities.memory_cap
+memory_curate
+  arg op!
+  arg id!
+  arg version!
+  arg to
+  arg confirm
+  field op
+  field id
+  field version
+  field tier
+  field target
+  field file
+  field locked
+  field archived
+  field forgotten
+  field chars
+  field change_id
+  field code
+  field cur
+  field next
+  field cap
+  field over_by
+skill_list
+  arg status
+  arg edit_path
+  field scope
+  field project
+  field harness
+  field via
+  field skills.name
+  field skills.description
+  field skills.version
+  field skills.created_by
+  field skills.status
+  field skills.always_listed
+  field skills.locked
+  field skills.pinned
+  field skills.usage_count
+  field skills.last_used_ts
+  field skills.evidence
+  field skills.path
+  field skills.scope_projects
+  field skills.scope_projects_other
+  field skills.scope_harnesses
+  field skills.scope_models
+  field skills.scope_invalid
+  field active_count
+  field draft_count
+  field total
+skill_write
+  arg op!
+  arg name!
+  arg description
+  arg body
+  arg expected_version
+  arg expected_path
+  arg expected_hash
+  arg evidence
+  arg locked
+  arg unlock
+  arg why
+  arg scope_projects
+  arg scope_harnesses
+  arg scope_models
+  field name
+  field version
+  field status
+  field created_by
+  field locked
+  field pinned
+  field path
+  field change_id
+skill_lint
+  arg content!
+  field ok
+  field issues
+skill_graduate
+  arg name!
+  arg expected_version
+  arg pinned
+  arg why
+  arg confirm
+  field name
+  field version
+  field status
+  field pinned
+  field usage_count
+  field path
+  field change_id
+skill_record_use
+  arg name!
+  arg version
+  arg trigger!
+  arg harness!
+  arg cost_delta_usd
+  field skill
+  field version
+  field usage_count
+  field last_used_ts
+  field status
+  field graduated
+memory_recall
+  arg prompt!
+  arg project_id
+  arg limit
+  arg model
+  arg harness
+  arg trigger
+  field ok
+  field context
+  field hits.id
+  field hits.kind
+  field hits.title
+  field hits.score
+  field chars
+set_prompt_recall
+  arg on!
+  arg confirm
+set_project_memory_link
+  arg project_id!
+  arg target_project_id!
+  arg linked!
+  arg confirm
+mod.command
+  arg args
+  field mod_id
+  field action
+  field args_bytes
+mod.action
+  arg mod_id!
+  arg action_id!
+  arg payload_len
+  field mod_id
+  field action_id
+  field payload_len
+ledger_list
+  arg kind
+  arg limit
+  field rejected
+  field recovered_from
+  field reject_reason
+  field entries.id
+  field entries.kind
+  field entries.path
+  field entries.hash
+  field entries.status
+  field entries.who
+  field entries.why
+  field entries.diff_summary
+  field entries.prev_hash
+  field entries.prev_snapshot_path
+  field entries.ts
+  field entries.change_id
+  field changes.change_id
+  field changes.entry_id
+  field changes.kind
+  field changes.action
+  field changes.who
+  field changes.why
+  field changes.diff_summary
+  field changes.ts
+  field changes.undoable
+ledger_check
+  arg id
+  arg kind
+  field ok
+  field checked
+  field clean
+  field out_of_band.id
+  field out_of_band.kind
+  field out_of_band.expected_hash
+  field out_of_band.actual_hash
+  field out_of_band.missing
+ledger_record
+  arg id!
+  arg kind!
+  arg path!
+  arg who_actor
+  arg why
+  arg diff_summary
+  field entry.id
+  field entry.kind
+  field entry.path
+  field entry.hash
+  field entry.status
+  field entry.who
+  field entry.why
+  field entry.diff_summary
+  field entry.prev_hash
+  field entry.prev_snapshot_path
+  field entry.ts
+  field entry.change_id
+  field change_id
+ledger_undo
+  arg change_id
+  arg id
+  arg since_ts
+  arg confirm
+  field undone
+  field ids
+  field skipped
+set_permission_level
+  arg level!
+set_safety_dial
+  arg area!
+  arg level!
+set_atlas_learns
+  arg on!
+set_mods_enabled
+  arg on!
+set_mods_paused
+  arg paused!
+atlas_overview
+  field pending_mods
+  field pending_proposals
+  field draft_skills
+  field total_pending
+  field mod_circuit.tripped
+  field mod_circuit.undo_rate
+  field mod_circuit.total_changes
+  field mod_circuit.reverted_changes
+  field memory.indexing
+  field memory.docs
+  field memory.chunks
+  field memory.db_bytes
+  field paths.user_md
+  field paths.memory_md
+  field paths.forgotten_md
+  field paths.mods_dir
+instructions_get
+  field global.path
+  field global.exists
+  field global.text
+  field global.bytes
+  field global.lines
+  field global.hash
+  field global.estimated_tokens
+  field harnesses
+  field agy.read_only
+  field agy.note
+  field agy.native_files
+instructions_set
+  arg target!
+  arg mode
+  arg text
+  arg expected_hash
+  field target
+  field file
+  field path
+  field mode
+  field hash
+  field bytes
+  field change_id
+  field queued
+  field proposal_id
+  field summary
+instructions_adopt
+  arg source_path!
+  arg target!
+  arg mode
+  arg archive_source
+  arg expected_digest
+  arg cleanup_symlinks
+  field dry_run
+  field adopt_id
+  field source_path
+  field dest_path
+  field target
+  field mode
+  field harness
+  field account
+  field digest
+  field bytes
+  field conflict
+  field has_symlink_ancestor
+  field can_archive
+  field archived
+  field change_id
+  field removed_symlinks
+  field kept_symlinks
+  field queued
+  field proposal_id
+  field summary
+adoption_list
+  field adoptions.id
+  field adoptions.kind
+  field adoptions.harness
+  field adoptions.account
+  field adoptions.source_path
+  field adoptions.dest_path
+  field adoptions.archived
+  field adoptions.backup_rel
+  field adoptions.ts
+  field adoptions.restored
+  field adoptions.restored_ts
+  field adoptions.removed_symlinks.link_path
+  field adoptions.removed_symlinks.target
+adoption_restore
+  arg id!
+  arg remove_deckhand_copy
+  arg force_overwrite
+  arg confirm
+  field id
+  field source_path
+  field dest_path
+  field restored
+  field removed_deckhand_copy
+  field restored_symlinks
+adoption_purge
+  arg id!
+  arg confirm
+  field ok
+  field id
+subagent_profiles_get
+  arg edit_path
+  field agents_dir
+  field profiles.role
+  field profiles.slug
+  field profiles.is_builtin
+  field profiles.scope_kind
+  field profiles.project_path
+  field profiles.title
+  field profiles.description
+  field profiles.read_only
+  field profiles.mode
+  field profiles.model
+  field profiles.thinking
+  field profiles.fallback_models
+  field profiles.cross_provider
+  field profiles.tools
+  field profiles.exclude_tools
+  field profiles.skills
+  field profiles.mcp_servers
+  field profiles.harnesses
+  field profiles.projects
+  field profiles.async
+  field profiles.timeout_ms
+  field profiles.path
+  field profiles.exists
+  field profiles.customized
+  field profiles.text
+  field profiles.default_text
+  field profiles.hash
+  field profiles.bytes
+  field profiles.lines
+  field profiles.estimated_tokens
+  field profiles.shadowed_by
+  field archived.role
+  field archived.slug
+  field archived.scope_kind
+  field archived.project_path
+  field archived.path
+  field archived.hash
+  field archived.archived_ts
+  field custom_files.harness
+  field custom_files.name
+  field custom_files.path
+  field custom_files.scope_kind
+  field custom_files.project_path
+  field custom_files.account
+  field custom_files.format
+  field custom_files.can_archive
+  field custom_files.already_in_deckhand
+  field custom_files.shadows
+  field custom_files.bytes
+  field custom_files.lines
+  field custom_files.estimated_tokens
+  field templates.id
+  field templates.title
+  field templates.description
+  field templates.mode
+  field templates.thinking
+  field templates.cross_provider
+  field templates.tools
+  field templates.skills
+  field templates.mcp_servers
+subagent_profile_set
+  arg role!
+  arg scope
+  arg project_cwd
+  arg text
+  arg reset
+  arg expected_hash
+  arg expected_path
+  arg description
+  arg mode
+  arg model
+  arg thinking
+  arg fallback_models
+  arg cross_provider
+  arg tools
+  arg exclude_tools
+  arg skills
+  arg mcp_servers
+  arg harnesses
+  arg projects
+  arg async
+  arg timeout_ms
+  arg confirm
+  field role
+  field scope_kind
+  field project_path
+  field path
+  field exists
+  field customized
+  field hash
+  field bytes
+  field lines
+  field estimated_tokens
+  field change_id
+subagent_profile_create
+  arg slug!
+  arg template
+  arg scope
+  arg project_cwd
+  arg description
+  arg mode
+  arg model
+  arg thinking
+  arg tools
+  arg skills
+  arg mcp_servers
+  arg harnesses
+  arg body
+  arg confirm
+  field role
+  field slug
+  field scope_kind
+  field project_path
+  field path
+  field exists
+  field customized
+  field hash
+  field bytes
+  field lines
+  field estimated_tokens
+  field change_id
+subagent_profile_clone
+  arg source_role!
+  arg target_slug!
+  arg scope
+  arg project_cwd
+  arg source_scope
+  arg source_project_cwd
+  arg confirm
+  field role
+  field slug
+  field source_role
+  field scope_kind
+  field project_path
+  field path
+  field exists
+  field customized
+  field hash
+  field bytes
+  field lines
+  field estimated_tokens
+  field change_id
+subagent_profile_delete
+  arg role!
+  arg scope
+  arg project_cwd
+  arg expected_hash
+  arg confirm
+  field role
+  field scope_kind
+  field project_path
+  field path
+  field deleted
+  field reset_builtin
+  field change_id
+subagent_profile_archive
+  arg role!
+  arg scope
+  arg project_cwd
+  arg expected_hash
+  arg archived!
+  arg confirm
+  field ok
+  field role
+subagent_profile_purge
+  arg role!
+  arg scope
+  arg project_cwd
+  arg confirm
+  field ok
+  field role
+subagent_adopt
+  arg source_path!
+  arg slug
+  arg archive_native
+  arg scope
+  arg project_cwd
+  arg confirm
+  field slug
+  field harness
+  field scope_kind
+  field source_path
+  field dest_path
+  field archived
+  field adoption_id
+  field change_id
+subagents_adopt_all
+  arg archive_native
+  arg scope
+  arg project_cwd
+  arg confirm
+  field adopted
+  field skipped
+  field adopted_count
+  field skipped_count
+  field archived_count
+skills_inventory
+  arg project_id
+  field scope
+  field project
+  field harness
+  field via
+  field deckhand_skills.name
+  field deckhand_skills.description
+  field deckhand_skills.status
+  field deckhand_skills.created_by
+  field deckhand_skills.version
+  field deckhand_skills.usage_count
+  field deckhand_skills.locked
+  field deckhand_skills.pinned
+  field deckhand_skills.allow_atlas_patches
+  field deckhand_skills.matches_project
+  field deckhand_skills.scope_harnesses
+  field deckhand_skills.scope_projects
+  field deckhand_skills.scope_projects_other
+  field deckhand_skills.scope_models
+  field deckhand_skills.scope_invalid
+  field deckhand_skills.path
+  field deckhand_skills.assets.file_count
+  field deckhand_skills.assets.total_bytes
+  field deckhand_skills.assets.has_assets
+  field deckhand_skills.assets.trusted
+  field deckhand_skills.assets.dirty
+  field deckhand_skills.shadowed_by.harness
+  field deckhand_skills.shadowed_by.account
+  field deckhand_skills.shadowed_by.source_path
+  field deckhand_skills.shadowed_by.pi_native_wins
+  field native_skills.name
+  field native_skills.description
+  field native_skills.harness
+  field native_skills.also_codex
+  field native_skills.account
+  field native_skills.source_path
+  field native_skills.is_symlink
+  field native_skills.has_symlink_ancestor
+  field native_skills.can_archive
+  field native_skills.can_remove
+  field native_skills.file_count
+  field native_skills.asset_files
+  field native_skills.linked_paths
+  field native_skills.already_in_deckhand
+skill_set_scope
+  arg name!
+  arg harnesses
+  arg projects
+  arg allow_atlas_patches
+  arg expected_version
+  arg expected_path
+  arg expected_hash
+  field name
+  field version
+  field allow_atlas_patches
+  field scope_harnesses
+  field scope_projects
+  field change_id
+  field queued
+  field proposal_id
+  field summary
+skill_trust_assets
+  arg name!
+  arg expected_manifest_sha256
+  field name
+  field manifest_sha256
+  field file_count
+  field queued
+  field proposal_id
+  field summary
+skill_adopt
+  arg source_path!
+  arg name
+  arg harnesses
+  arg projects
+  arg archive_source
+  arg expected_digest
+  arg cleanup_symlinks
+  field dry_run
+  field adopt_id
+  field slug
+  field description
+  field source_path
+  field dest_path
+  field harness
+  field account
+  field digest
+  field file_count
+  field asset_files
+  field conflict
+  field has_symlink_ancestor
+  field can_archive
+  field assets_trusted
+  field archived
+  field change_id
+  field removed_symlinks
+  field kept_symlinks
+  field queued
+  field proposal_id
+  field summary
+skills_adopt_all
+  arg archive_source
+  arg cleanup_symlinks
+  arg expected_digest
+  arg harnesses
+  arg exclude_slugs
+  field dry_run
+  field digest
+  field count
+  field adopted_count
+  field items
+  field adopted
+  field skipped
+  field failed
+  field queued
+  field proposal_id
+  field summary
+skills_trust_all
+  arg expected_digest
+  field trusted_count
+  field trusted
+  field failed
+  field queued
+  field proposal_id
+  field summary
+skill_remove
+  arg kind!
+  arg name
+  arg source_path
+  arg expected_version
+  arg cleanup_symlinks
+  arg confirm
+  field kind
+  field name
+  field source_path
+  field backup_id
+  field archived
+  field was_symlink
+  field removed_symlinks
+  field kept_symlinks
+skill_purge
+  arg name!
+  arg expected_version
+  arg confirm
+  field ok
+  field name
+rejection_list
+  field count
+  field entries.id
+  field entries.signature
+  field entries.target_surface
+  field entries.scope_key
+  field entries.summary
+  field entries.reason
+  field entries.created_ts
+rejection_restore
+  arg id!
+  arg confirm
+  field restored
+  field id
+  field signature
+  field target_surface
+proposal_list
+  arg brief
+  arg limit
+  field count
+  field proposals.id
+  field proposals.kind
+  field proposals.signature
+  field proposals.scope_key
+  field proposals.scope_projects
+  field proposals.scope_harnesses
+  field proposals.scope_models
+  field proposals.session_id
+  field proposals.summary
+  field proposals.why
+  field proposals.suggested_scope
+  field proposals.seen_sessions
+  field proposals.similar_to
+  field proposals.conflict_note
+  field proposals.delivery
+  field proposals.target_file
+  field proposals.preview
+  field proposals.capacity_note
+  field proposals.target_locked
+  field proposals.created_ts
+  field proposals.custom_cmd_type
+proposal_approve
+  arg id!
+  arg scope_projects
+  arg scope_harnesses
+  arg scope_models
+  field approved
+  field id
+  field kind
+  field scope_projects
+  field scope_harnesses
+  field scope_models
+  field detail
+  field warning
+proposal_dismiss
+  arg id!
+  arg remember
+  arg reason
+  field dismissed
+  field id
+  field remembered
+  field rejection_id
+mod_list
+  refusal disabled
+mod_check
+mod_reload
+  arg id
+  refusal disabled
+mod_propose
+  arg id!
+  arg manifest_toml!
+  arg worker_js
+  arg why
+  arg base_hash
+  field applied
+  field decision
+  field why
+  field preview.hash
+  field preview.current_hash
+  field preview.manifest_changed
+  field preview.script_changed
+  refusal disabled
+mod_approve
+  arg id!
+  arg hash
+  refusal disabled
+mod_disable
+  arg id
+  arg all
+  refusal disabled
+mod_revert
+  arg id!
+  refusal disabled
+mod_register_action
+  arg action_id!
+  arg title!
+  arg subtitle
+mod_report_error
+  arg error!
+  arg kind
+  arg mod_id
+mod_ui_prompt
+  arg kind!
+  arg prompt!
+  arg placeholder
+  arg items
+  arg timeout_ms
+mod_ui_prompt_reply
+  arg request_id!
+  arg accepted!
+  arg value
+restart_without_mods
+set_page_detail
+  arg page!
+  arg id
+mod_open
+  arg mod_id!
+service_list
+  arg id
+  field services.id
+  field services.name
+  field services.description
+  field services.owner
+  field services.status
+  field services.health
+  field services.ports
+  field services.open
+  field services.pid
+  field services.started_at
+  field services.restarts
+  field services.last_exit.known
+  field services.last_exit.code
+  field services.last_exit.signal
+  field services.hash
+  field services.changed
+  field services.stopped_by_user
+  field services.start
+  field services.restart
+  field services.wildcard
+  field services.note
+  field keep_sessions
+  field max
+service_logs
+  arg id!
+  arg since
+  arg max_bytes
+  arg log
+  field id
+  field text
+  field from
+  field next
+  field size
+  field reset
+  field log
+  field path
+service_start
+  arg id!
+  field id
+  field status
+service_stop
+  arg id!
+  field id
+  field status
+service_restart
+  arg id!
+  field id
+  field status
+service_save
+  arg id
+  arg toml!
+  arg confirm
+  field id
+  field hash
+  field argv0
+  field note
+service_delete
+  arg id!
+  arg confirm
+  field id
+  field deleted
+mod_exec
+  arg argv
+  arg cmd
+  arg cwd
+  arg stdin
+  arg env
+  arg timeout_s
+  field exec_id
+  field state
+mod_exec_status
+  arg exec_id!
+  field exec_id
+  field state
+  field code
+  field signal
+  field timed_out
+  field cancelled
+  field truncated
+  field duration_ms
+  field stdout
+  field stderr
+mod_exec_cancel
+  arg exec_id!
+harness_overlay_list
+  field overlays
+  field active_count
+  field pending_count
+  field total
+harness_overlay_set
+  arg harness!
+  arg row_id!
+  arg min_version
+  arg install_cmd
+  arg update_cmd
+  arg why
+  arg status_rules.match_text
+  arg status_rules.target_status
+  field overlay_id
+  field mod_id
+  field harness
+  field row_id
+  field status
+  field min_version
+  field install_cmd
+  field update_cmd
+  field expanded_install_cmd
+  field expanded_update_cmd
+  field why
+  field created_ts
+  field status_rules
+harness_overlay_approve
+  arg overlay_id!
+  arg reject
+  field overlay_id
+  field status
+harness_overlay_remove
+  arg overlay_id!
+  field overlay_id
+  field removed
+mod_panel_set
+  arg session_id
+  arg panel_id!
+  arg kind!
+  arg title
+  arg columns
+  arg rows
+  arg markdown
+  arg buttons
+mod_panel_remove
+  arg session_id
+  arg panel_id!
+mod_panel_action
+  arg mod_id!
+  arg panel_id!
+  arg action_id!
+  arg session_id
+bar.set
+  arg session_id
+  arg bar_id!
+  arg text!
+  arg tone
+  arg action_id
+bar.remove
+  arg session_id
+  arg bar_id!
+mod_style_set
+  arg target_kind!
+  arg target_id!
+  arg color
+  arg icon
+  arg order
+  arg has_order
+  arg hidden
+mod_style_clear
+  arg target_kind
+  arg target_id
+set_mod_allow_hide_rows
+  arg on!
+skill_verify
+  arg name!
+  arg project_root
+  arg run_checks
+  arg confirm_digest
+  arg confirm
+  field ok
+  field name
+  field status
+  field lint_ok
+  field commands_found
+  field commands_missing
+  field checks
+  field checks_digest
+  field verified
+  field summary
+  field lint_issues
+  field last_check.status
+  field last_check.head
+  field last_check.results.command
+  field last_check.results.status
+  field last_check.results.output_truncated
+  field last_check.results.output
+  field last_check.output_truncated
+  field last_check.checked_at
+  field last_check.summary
+pi_tab_open
+  arg cwd!
+  arg title
+  arg model
+  arg prompt
+  field created_id
+  field tab_id
+  field session_id
+  field pi_session_id
+  field cwd
+  field title
+pi_tab_status
+  arg tab_id!
+  field tab_id
+  field session_id
+  field pi_session_id
+  field title
+  field cwd
+  field state
+  field agent
+  field ready
+  field waiting
+  field question
+  field boot_timed_out
+  field closed
+  field model
+  field thinking
+  field blockers
+pi_tab_send
+  arg tab_id!
+  arg message!
+pi_tab_close
+  arg tab_id!
+harness_capabilities
+  arg harness
+catalog_list
+  arg project_id
+  arg harness
+  arg model
+  arg kind
+  arg trace
+  arg compare
+catalog_set_activation
+  arg project_id
+  arg tool_id!
+  arg mode!
+  arg confirm
+  field change_id
+  field workspace
+  field resolution
+catalog_set_activations
+  arg changes!
+  arg confirm
+  field change_id
+catalog_set_policy
+  arg project_id
+  arg managed_only!
+  arg confirm
+  field change_id
+  field workspace
+  field managed_only_default
+  field managed_only_here
+  field managed_only_effective
+prompt_create
+  arg harness!
+  arg scope!
+  arg project_id
+  arg name!
+  arg from
+  arg confirm
+  field path
+  field change_id
+instruction_plan
+  arg project_id
+  arg harness
+  arg apply
+  arg confirm
+setup_template_save
+  arg id
+  arg name!
+  arg harness!
+  arg model
+  arg selections
+  arg created_from
+  arg sync
+  arg confirm
+  field id
+  field rev
+  field change_id
+  field previews
+  field synced
+  field sync_change_id
+setup_template_apply
+  arg template_id!
+  arg project_id!
+  arg mode
+  arg preview
+  arg confirm
+  field preview
+  field change_id
+setup_template_sync
+  arg template_id!
+  arg preview
+  arg confirm
+  field template_id
+  field previews
+  field synced
+  field change_id
+setup_template_unlink
+  arg project_id!
+  arg confirm
+dry_dock_create
+  arg name
+  arg resources
+  arg recipe_id
+  arg open
+  arg confirm
+  field dock
+  field project_id
+  field tools.applied
+  field tools.missing
+  field tools.error
+dry_dock_list
+  arg query
+  field docks.id
+  field docks.name
+  field docks.workspace_id
+  field docks.recipe_id
+  field docks.created_at
+  field docks.last_opened_at
+  field docks.root_dir
+  field docks.resources.alias
+  field docks.resources.method
+  field docks.resources.branch
+  field docks.resources.live_write
+  field docks.resources.live_write_warning
+  field docks.resources.source_path
+  field docks.resources.mount_path
+  field recipes.id
+  field recipes.name
+  field recipes.description
+  field recipes.tool_overrides
+  field recipes.resources
+dry_dock_add_resource
+  arg dock_id!
+  arg alias!
+  arg method!
+  arg source_path!
+  arg branch
+  arg confirm
+  field dock
+dry_dock_remove_resource
+  arg dock_id!
+  arg alias!
+  arg confirm
+  field removed
+  field dock
+dry_dock_recipe_save
+  arg id
+  arg name!
+  arg description
+  arg resources!
+  arg tool_overrides
+  arg confirm
+  field recipe
+dry_dock_recipe_delete
+  arg id!
+  arg confirm
+  field id
+grant_create
+  arg harness!
+  arg profile!
+  arg actions!
+  arg targets!
+  arg duration!
+  arg created_from!
+  field id
+grant_list
+  arg all
+  field grants.id
+  field grants.user
+  field grants.agent.harness
+  field grants.agent.profile
+  field grants.machine
+  field grants.actions
+  field grants.targets
+  field grants.duration
+  field grants.created_from
+  field grants.created_ts
+  field grants.last_used_ts
+  field grants.state
+  field grants.ended
+  field grants.groups
+  field grants.undone_groups
+  field groups.id
+  field groups.grant
+  field groups.target
+  field groups.opened_ts
+  field groups.last_ts
+  field groups.commits
+  field groups.state
+  field propose_only
+  field error
+grant_pause
+  arg id!
+grant_resume
+  arg id!
+grant_revoke
+  arg id!
+  field id
+  field changed
+grant_narrow
+  arg id!
+  arg actions
+  arg targets
+grant_undo_group
+  arg group!
+  field undone
+  field conflict
+  field group
+  field target
+  field base_hash
+  field agent_hash
+  field current_hash
+  field why
+  field suspended
+peer_list
+  arg project_id
+  field ok
+  field permission_level
+  field peers.tab_id
+  field peers.session_id
+  field peers.harness
+  field peers.project_id
+  field peers.project_name
+  field peers.cwd
+  field peers.title
+  field peers.state
+  field peers.peer_muted
+peer_send
+  arg to_tab!
+  arg message!
+  arg expected_session_id
+  arg cwd_guard
+  field ok
+  field mail_id
+  field status
+  refusal inbox_full
+  refusal target_muted
+peer_ask
+  arg to_tab!
+  arg message!
+  arg ttl_s
+  arg expected_session_id
+  arg cwd_guard
+  field ok
+  field mail_id
+  field ask_id
+  field status
+  field expires_in_s
+  refusal cycle_detected
+peer_wait
+  arg ask_id!
+  arg timeout_s
+  field ok
+  field ask_id
+  field status
+  field fenced
+  field reply
+  field code
+peer_reply
+  arg ask_id!
+  arg message!
+  field ok
+  field ask_id
+  field status
+  field code
+peer_cancel
+  arg ask_id!
+  field ok
+  field ask_id
+  field status
+peer_pending
+  field ok
+  field count
+  field messages.mail_id
+  field messages.ask_id
+  field messages.kind
+  field messages.state
+  field messages.from_tab
+  field messages.from_harness
+  field messages.from_title
+  field messages.bytes
+  field messages.needs_reply
+  field messages.expires_in_s
+peer_read
+  arg mail_id!
+  field ok
+  field mail_id
+  field ask_id
+  field kind
+  field state
+  field from_tab
+  field from_harness
+  field from_session_id
+  field fenced
+  field payload
+peer_approve
+  arg mail_id!
+  field ok
+  field mail_id
+  field status
+peer_drop
+  arg mail_id!
+  field ok
+  field mail_id
+  field status
+peer_set_mute
+  arg tab_id!
+  arg muted!
+  field ok
+  field tab_id
+  field muted
+*
+  refusal already_answered
+  refusal browser_not_here
+  refusal capacity
+  refusal cwd_mismatch
+  refusal expired
+  refusal machine_offline
+  refusal message_too_large
+  refusal rate_limited
+  refusal session_mismatch
+  refusal target_gone
+  refusal target_session_changed
+  refusal target_unavailable
+  refusal too_many_asks
+  refusal unknown_command
+  refusal unreadable

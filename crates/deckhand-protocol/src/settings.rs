@@ -3,7 +3,8 @@
 
 use crate::{
     id::{HasIds, SeeId},
-    macros::{args, choice, names},
+    json::{Fields, Object},
+    macros::{args, by_fields, choice, names},
     text::Line,
 };
 
@@ -14,15 +15,26 @@ macro_rules! settings {
             pub enum SettingName { $( $(#[$m])* $v = $name ),* }
         }
         /// A setting and its new value.
-        #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-        #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
-        #[serde(tag = "name", content = "value")]
-        pub enum Setting { $( $(#[$m])* #[serde(rename = $name)] $v($t) ),* }
+        #[derive(Debug, Clone, PartialEq)]
+        #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), serde(tag = "name", content = "value", deny_unknown_fields))]
+        pub enum Setting { $( $(#[$m])* #[cfg_attr(feature = "export", serde(rename = $name))] $v($t) ),* }
         impl Setting {
             pub fn name(&self) -> SettingName {
                 match self { $( Self::$v(_) => SettingName::$v ),* }
             }
         }
+        impl Object for Setting {
+            fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
+                let read = match fields.needed("name")? { $( SettingName::$v => Self::$v(fields.needed("value")?) ),* };
+                fields.no_others(&["name", "value"])?;
+                Ok(read)
+            }
+            fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+                to.serialize_entry("name", &self.name())?;
+                match self { $( Self::$v(value) => to.serialize_entry("value", value) ),* }
+            }
+        }
+        by_fields!(Setting);
         #[cfg(test)]
         impl $crate::sample::Sample for Setting {
             fn sample(from: &mut $crate::sample::Source) -> Self {

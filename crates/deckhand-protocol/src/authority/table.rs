@@ -27,6 +27,8 @@ const HERE: Users = Users { here: true, browser: false, elsewhere: false };
 const OWNER: Users = Users { here: true, browser: true, elsewhere: false };
 /// In the window of this machine, or of one it is paired with (D10).
 const WINDOWS: Users = Users { here: true, browser: false, elsewhere: true };
+/// For the core of the machine whose window the user is at: it sends this for them.
+const THROUGH_A_MACHINE: Users = Users { here: false, browser: false, elsewhere: true };
 const NOBODY: Users = Users { here: false, browser: false, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
@@ -181,6 +183,7 @@ pub const fn of(command: CommandName) -> Row {
         AgentReloadLater | AgentDismissBanner | AgentHeld => user(ALL),
         AgentRename => workspace(Agents, Agent).plugin(FileWrite),
         AgentMove => user(HERE),
+        AgentReceive => user(THROUGH_A_MACHINE),
         AgentSend => own(Agents, Agent).act(MessageAgent).plugin(SendText),
         AgentReply | AgentInbox | AgentMailCancel => itself(NOBODY),
         AgentStatus => own(Agents, Agent),

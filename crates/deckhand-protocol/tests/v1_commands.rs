@@ -1,132 +1,286 @@
-//! Every command of v1 is one of v2's, or something else that does its job, or the plan dropped it. The rows are
-//! those of docs/plans/rust-core-parity.toml, one on each line; what they leave open is said here.
+//! Nothing that v1's commands took, answered or refused is lost without somebody having decided it. Three files say
+//! what became of it: `v1/list.txt` has all of it, made from v1's source; docs/plans/rust-core-parity.toml says which
+//! command of v2 does the work of which; `v1/answers.toml` says the rest. What they name is looked up in the
+//! protocol's committed schema.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
-use deckhand_protocol::{command::CommandName, view::ViewName};
+use deckhand_protocol::{command::CommandName, error::ErrorCode, view::ViewName};
+use serde_json::{Map, Value};
 
-/// How v1's own messages to itself, and what else has no command in v2, are done there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Now {
-    /// A command that the plan had no name for.
-    Command(CommandName),
-    /// A message that a client sends, by its `type`, and which kind of it.
-    Message(&'static str, &'static str),
-    /// A fact that an integration reports.
-    Fact(&'static str),
-    /// The core does it by itself, and this view shows the outcome.
-    Core(ViewName),
-    /// Nobody asks the core for it any more.
-    Elsewhere(&'static str),
-    /// The plan drops it, in this section.
-    Dropped(&'static str),
+mod toml;
+
+type Fields = BTreeSet<String>;
+
+fn file(path: &str) -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
 }
-use Now::{Command, Core, Dropped, Elsewhere, Fact, Message};
-
-const OTHERS: &[(&str, Now)] = &[
-    ("app_socket", Message("hello", "app")),
-    ("app_update", Message("tab.report", "app")),
-    ("browser_popup_open", Message("tab.report", "popup")),
-    ("browser_update", Message("tab.report", "page")),
-    ("claude_restore_history", Core(ViewName::History)),
-    ("claude_status_dismiss", Command(CommandName::AgentDismissBanner)),
-    ("claude_typed", Fact("turn_began")),
-    ("core_handover", Elsewhere("the subcommand handover of deckhand-core-serve")),
-    ("focus_release", Message("facts", "")),
-    ("focus_take", Message("facts", "")),
-    ("fs_changed", Message("tab.report", "files")),
-    ("memory_forget_block", Dropped("§3.16 A")),
-    ("memory_loaded", Dropped("§3.16")),
-    ("memory_nap", Dropped("§3.16 A")),
-    ("memory_recall", Dropped("§3.16 A")),
-    ("memory_timeline", Dropped("§3.16 A")),
-    ("program_status", Core(ViewName::Tabs)),
-    ("restore_session", Core(ViewName::Sessions)),
-    ("restore_sidebar", Core(ViewName::Projects)),
-    ("set_last_harness", Core(ViewName::Start)),
-    ("set_prompt_recall", Dropped("§3.16 A")),
-    ("system_appearance", Message("facts", "")),
-    ("tab_exited", Core(ViewName::Tabs)),
-    ("update_env", Core(ViewName::Status)),
-];
-
-struct Row {
-    status: String,
-    plan: Option<String>,
-    now: Option<String>,
+fn parity() -> Value {
+    toml::read(&file("../../docs/plans/rust-core-parity.toml")).unwrap()
 }
 
-fn rows() -> BTreeMap<String, Row> {
-    let parity = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plans/rust-core-parity.toml");
-    let field = |line: &str, name: &str| Some(line.split_once(&format!("{name} = \""))?.1.split_once('"')?.0.to_string());
-    let text = fs::read_to_string(parity).unwrap();
-    let rows = text.lines().filter_map(|line| {
-        let id = field(line.trim().strip_prefix('{')?, " id")?.strip_prefix("command:")?.to_string();
-        Some((id, Row { status: field(line, "status")?, plan: field(line, "plan"), now: field(line, "v2").or_else(|| field(line, "into")) }))
-    });
-    rows.collect()
+struct Schema(Value);
+
+impl Schema {
+    /// Every field under a part of the schema, by its path: `tabs.title`. What it is one of counts as well.
+    fn fields(&self, of: &Value, inside: &[&str]) -> Fields {
+        let mut found = Fields::new();
+        if let Some(name) = of["$ref"].as_str().and_then(|path| path.strip_prefix("#/$defs/"))
+            && !inside.contains(&name)
+        {
+            found.extend(self.fields(&self.0["$defs"][name], &[inside, &[name]].concat()));
+        }
+        for one_of in ["anyOf", "oneOf"] {
+            found.extend(of[one_of].as_array().into_iter().flatten().flat_map(|part| self.fields(part, inside)));
+        }
+        for each in ["items", "additionalProperties"] {
+            if of[each].is_object() {
+                found.extend(self.fields(&of[each], inside));
+            }
+        }
+        for (name, field) in of["properties"].as_object().into_iter().flatten() {
+            found.extend(self.fields(field, inside).iter().map(|deeper| format!("{name}.{deeper}")));
+            found.insert(name.clone());
+        }
+        found
+    }
+    /// What a command takes and what it replies; for a view or a type, its fields as both.
+    fn place(&self, name: &str) -> Option<(Fields, Fields)> {
+        if CommandName::from_name(name).is_some() {
+            let command = &self.0["commands"][name];
+            return Some((self.fields(&command["arguments"], &[]), self.fields(&command["reply"], &[])));
+        }
+        let types = &self.0["$defs"];
+        let view = name.strip_prefix("view.").and_then(ViewName::from_name).map(|view| &types["Views"]["properties"][view.as_str()]);
+        let fields = self.fields(view.or(types.get(name))?, &[]);
+        Some((fields.clone(), fields))
+    }
 }
 
+/// The names in a row of the plan's list that are a command or a view, and those that look like one and aren't.
+fn named(row: &Value) -> (Vec<&str>, Vec<&str>) {
+    let words = ["v2", "into"].into_iter().filter_map(|key| row[key].as_str()).flat_map(|text| text.split([',', ' ', ';']));
+    let words = words.map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric())).filter(|word| !word.is_empty());
+    let (there, others): (Vec<_>, Vec<_>) = words.partition(|word| is_there(word));
+    (there, others.into_iter().filter(|word| word.contains('.') && word.starts_with(|c: char| c.is_ascii_lowercase())).collect())
+}
 fn is_there(word: &str) -> bool {
     CommandName::from_name(word).is_some() || word.strip_prefix("view.").is_some_and(|view| ViewName::from_name(view).is_some())
+}
+
+/// The rows of v1's commands in the plan's list.
+fn rows(parity: &Value) -> BTreeMap<&str, &Value> {
+    parity["row"].as_array().unwrap().iter().filter_map(|row| Some((row["id"].as_str()?.strip_prefix("command:")?, row))).collect()
+}
+
+/// `list.txt`: each command with its lines, a kind and a name.
+fn list(text: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
+    let mut commands = BTreeMap::<&str, Vec<_>>::new();
+    let mut command = "";
+    for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        match line.strip_prefix("  ") {
+            None => {
+                command = line.trim_end_matches(" (v1's own)");
+                assert!(commands.insert(command, vec![]).is_none(), "{command} is there twice");
+            }
+            Some(item) => commands.get_mut(command).unwrap().push(item.trim_end_matches('!').split_once(' ').unwrap()),
+        }
+    }
+    commands
+}
+
+/// `args."rows.title" = …` and `args.rows.title = …` alike.
+fn flat(from: &Value) -> BTreeMap<String, &str> {
+    let mut found = BTreeMap::new();
+    for (key, value) in from.as_object().into_iter().flatten() {
+        match value.as_str() {
+            Some(text) => drop(found.insert(key.clone(), text)),
+            None => found.extend(flat(value).into_iter().map(|(deeper, text)| (format!("{key}.{deeper}"), text))),
+        }
+    }
+    found
+}
+
+/// Everything that is wrong with the answers, and how much was asked.
+fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<String>, usize) {
+    let empty = Map::new();
+    let rows = rows(parity);
+    let (mut wrong, mut asked) = (vec![], 0);
+    let used = RefCell::new(BTreeSet::<String>::new());
+    let reasons = answers["why"].as_object().unwrap();
+    // Whether an answer is one, with the fields there are where it isn't said.
+    let holds = |answer: &str, here: &Fields, taken: bool| match (answer.strip_prefix("gone: "), answer.split_once(": ")) {
+        (Some(why), _) => {
+            used.borrow_mut().insert(format!("why.{why}"));
+            reasons.contains_key(why) || why.len() >= 25
+        }
+        (_, Some((place, field))) => schema.place(place).is_some_and(|(takes, replies)| (taken && takes.contains(field)) || replies.contains(field)),
+        _ => here.contains(answer),
+    };
+    let list = self::list(list);
+    let differ = |one: BTreeSet<&str>, other: BTreeSet<&str>, what: &str| one.difference(&other).map(|name| format!("{name} {what}")).collect::<Vec<_>>();
+    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) = (list.keys().copied().filter(|name| *name != "*").collect(), rows.keys().copied().collect());
+    wrong.extend(differ(listed.clone(), planned.clone(), "has no row in rust-core-parity.toml"));
+    wrong.extend(differ(planned, listed.clone(), "has a row in rust-core-parity.toml, and isn't in list.txt"));
+    let answered = answers.as_object().unwrap().keys().map(String::as_str).filter(|key| !["why", "words"].contains(key)).collect();
+    wrong.extend(differ(answered, listed, "has an answer, and isn't in list.txt"));
+
+    for (command, items) in &list {
+        let (row, lines) = (rows.get(command).copied().unwrap_or(&Value::Null), &answers[*command]);
+        let (mut places, unknown) = named(row);
+        wrong.extend(unknown.iter().map(|word| format!("{command} is {word} in rust-core-parity.toml, which isn't in v2")));
+        if row["status"] == "legacy" {
+            if !lines.is_null() {
+                wrong.push(format!("{command} is legacy, and needs no answer"));
+            }
+            continue;
+        }
+        asked += items.len();
+        match lines["is"].as_str() {
+            None if places.is_empty() && *command != "*" => wrong.push(format!("{command} isn't said to be anything")),
+            None => {}
+            Some(_) if !places.is_empty() => wrong.push(format!("{command} is said twice, here and in rust-core-parity.toml")),
+            Some(gone) if gone.starts_with("gone: ") => {
+                let section = gone.split_whitespace().nth(1).unwrap_or_default().trim_end_matches(':');
+                if !holds(gone, &Fields::new(), true) || !row["plan"].as_str().is_some_and(|plan| section.starts_with('§') && plan.contains(section)) && row["status"] == "changed by plan" {
+                    wrong.push(format!("{command} is dropped, but not by the plan"));
+                }
+                continue;
+            }
+            Some(place) => places.push(place),
+        }
+        let (mut takes, mut replies) = (Fields::new(), Fields::new());
+        for place in &places {
+            match schema.place(place) {
+                Some((more_takes, more_replies)) => {
+                    takes.extend(more_takes);
+                    replies.extend(more_replies);
+                }
+                None => wrong.push(format!("{command} is {place}, which isn't in v2")),
+            }
+        }
+        for (part, kind, here) in [("args", "arg", &takes), ("answer", "field", &replies), ("refusals", "refusal", &Fields::new())] {
+            let own = flat(&lines[part]);
+            let words = answers["words"][part].as_object().unwrap_or(&empty);
+            let said = |key: String| used.borrow_mut().insert(key);
+            // A word of v1 at the end of a path, as v2 has it.
+            let word = |path: &str| {
+                let (before, last) = path.rsplit_once('.').map_or(("", path), |(before, last)| (&path[..=before.len()], last));
+                let found = words.get(last)?.as_array()?.iter().map(|word| format!("{before}{}", word.as_str().unwrap())).find(|path| here.contains(path))?;
+                said(format!("words.{part}.{last}"));
+                Some(found)
+            };
+            for (_, item) in items.iter().filter(|(k, _)| *k == kind) {
+                // the longest beginning of its path that has an answer
+                let cuts = item.match_indices('.').map(|(at, _)| at).chain([item.len()]).rev();
+                let line = cuts.map(|at| (&item[..at], item[at..].trim_start_matches('.'))).find_map(|(path, rest)| Some((path, *own.get(path)?, rest)));
+                let fits = if let Some((path, answer, rest)) = line {
+                    said(format!("{command}.{part}.{path}"));
+                    if part == "refusals" {
+                        ErrorCode::from_name(answer).is_some()
+                    } else if rest.is_empty() || answer.starts_with("gone: ") {
+                        holds(answer, here, part == "args")
+                    } else {
+                        let deeper = format!("{answer}.{rest}");
+                        holds(&deeper, here, part == "args") || word(&deeper).is_some()
+                    }
+                } else if part == "refusals" {
+                    let now = words.get(*item).and_then(Value::as_str);
+                    if now.is_some() {
+                        said(format!("words.{part}.{item}"));
+                    }
+                    ErrorCode::from_name(now.unwrap_or(item)).is_some()
+                } else if here.contains(*item) || word(item).is_some() {
+                    true
+                } else {
+                    let answer = words.get(*item).and_then(Value::as_str);
+                    answer.is_some_and(|answer| said(format!("words.{part}.{item}")) | holds(answer, here, false))
+                };
+                if !fits {
+                    wrong.push(format!("{command}: {kind} {item}: {}", line.map_or("no answer".into(), |(_, answer, _)| format!("{answer:?} isn't there, or is no reason"))));
+                }
+            }
+            wrong.extend(own.keys().filter(|path| !used.borrow().contains(&format!("{command}.{part}.{path}"))).map(|path| format!("{command}: {kind} {path} isn't one of v1's, or needs no answer")));
+        }
+    }
+    let shared = reasons.keys().map(|why| format!("why.{why}"));
+    let words = answers["words"].as_object().unwrap().iter().flat_map(|(part, words)| words.as_object().unwrap().keys().map(move |word| format!("words.{part}.{word}")));
+    wrong.extend(shared.chain(words).filter(|key| !used.borrow().contains(key)).map(|key| format!("{key} is used nowhere")));
+    (wrong, asked)
+}
+
+fn schema() -> Schema {
+    Schema(serde_json::from_str(&file("../../schema/v2/protocol.schema.json")).unwrap())
+}
+
+#[test]
+fn everything_of_v1s_commands_has_an_answer() {
+    let answers = toml::read(&file("tests/v1/answers.toml")).unwrap();
+    let (wrong, asked) = wrong(&schema(), &file("tests/v1/list.txt"), &parity(), &answers);
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(asked > 2500, "only {asked}");
+}
+
+/// The check itself, with one mistake at a time.
+#[test]
+fn a_wrong_answer_is_found() {
+    let schema = schema();
+    let (list, plan) = ("one\n  arg tab_id!\n  arg old\n  field rows.at\n  refusal busy\n*\n  refusal lost\n", r#"row = [{ id = "command:one", status = "kept", v2 = "tab.close" }]"#);
+    let answers = r#"
+        [why]
+        long = "a reason"
+        [words.args]
+        tab_id = ["pane", "tab"]
+        [words.refusals]
+        lost = "gone"
+        [one]
+        args.old = "view.sessions: title"
+        answer.rows = "gone: long""#;
+    let found = |list: &str, plan: &str, answers: &str| wrong(&schema, list, &toml::read(plan).unwrap(), &toml::read(answers).unwrap()).0;
+    assert_eq!(found(list, plan, answers), [""; 0]);
+    // the same row, written in another way
+    let spaced = "row = [\n  {   v2=\"tab.close\" ,\n id   =  'command:one', status = \"kept\" } ]";
+    assert_eq!(found(list, spaced, answers), [""; 0]);
+    for ((from, to), expected) in [
+        (("tab.close", "no.such"), "one is no.such in rust-core-parity.toml, which isn't in v2"),
+        (("tab.close", "tab.focus, no.such"), "one is no.such in rust-core-parity.toml, which isn't in v2"),
+        (("command:one", "command:two"), "one has no row in rust-core-parity.toml"),
+        (("arg old", "arg new"), "one: arg new: no answer"),
+        (("arg old\n", "arg old\n  arg older\n"), "one: arg older: no answer"),
+        (("refusal busy", "refusal bored"), "one: refusal bored: no answer"),
+        (("view.sessions: title", "view.sessions: tittle"), "one: arg old: \"view.sessions: tittle\" isn't there, or is no reason"),
+        (("view.sessions: title", "gone: because"), "one: arg old: \"gone: because\" isn't there, or is no reason"),
+        (("lost = \"gone\"", "lost = \"lost\""), "*: refusal lost: no answer"),
+        (("args.old", "args.odd = \"tab\"\nargs.old"), "one: arg odd isn't one of v1's, or needs no answer"),
+        (("[why]", "[two]\nargs.a = \"tab\"\n[why]"), "two has an answer, and isn't in list.txt"),
+        (("long = ", "short = \"another\"\nlong = "), "why.short is used nowhere"),
+        (("[\"pane\", \"tab\"]", "[\"pane\"]"), "one: arg tab_id: no answer"),
+    ] {
+        let changed = |text: &str| text.replace(from, to);
+        assert!(found(&changed(list), &changed(plan), &changed(answers)).iter().any(|why| why == expected), "{expected}: {:?}", found(&changed(list), &changed(plan), &changed(answers)));
+    }
+}
+
+/// Where an answer says that the plan decided it, the plan has that section.
+#[test]
+fn the_sections_there_are() {
+    let (plan, answers) = (file("../../docs/plans/rust-core-rewrite.md"), file("tests/v1/answers.toml"));
+    let named: BTreeSet<_> = answers.split('§').skip(1).map(|text| text.split([' ', ':', ',']).next().unwrap()).collect();
+    let missing: Vec<_> = named.iter().filter(|section| !plan.contains(&format!("\n### {section} "))).collect();
+    assert!(named.len() > 5 && missing.is_empty(), "{missing:?}");
 }
 
 /// The names that the plan's list has for commands and views, all of them.
 #[test]
 fn every_name_in_the_plans_list_is_there() {
-    let parity = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plans/rust-core-parity.toml")).unwrap();
-    let known = parity.split_once("known = [").unwrap().1.split_once("\n]").unwrap().0;
-    let known: Vec<_> = known.split('"').skip(1).step_by(2).collect();
+    let parity = parity();
+    let known: Vec<_> = parity["known"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
     // (a name without a dot is an agent's tool; those come with the agent surface)
     let missing: Vec<_> = known.iter().filter(|name| name.contains('.') && !is_there(name)).collect();
     assert!(known.len() > 300 && missing.is_empty(), "{missing:?}");
-}
-
-#[test]
-fn every_v1_command_has_its_place() {
-    let (rows, others) = (rows(), BTreeMap::from_iter(OTHERS.iter().copied()));
-    assert!(rows.len() > 400, "only {} rows were read", rows.len());
-    let mut wrong = vec![];
-    for (name, row) in &rows {
-        let named = row.now.iter().flat_map(|now| now.split([',', ' ', ';'])).map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()));
-        let (found, unknown): (Vec<_>, Vec<_>) = named.filter(|word| word.contains('.') && word.starts_with(|c: char| c.is_ascii_lowercase()) || is_there(word)).partition(|word| is_there(word));
-        wrong.extend(unknown.iter().map(|word| format!("{name} has {word}, which isn't in v2")));
-        let found = !found.is_empty();
-        let fits = match others.get(name.as_str()) {
-            Some(_) if found => Err("has a command, and a line here, too"),
-            Some(Dropped(section)) if row.status != "changed by plan" || !row.plan.as_ref().is_some_and(|plan| plan.contains(section)) => Err("is dropped, but not by the plan"),
-            Some(_) => Ok(()),
-            None if found || row.status == "legacy" => Ok(()),
-            None => Err("has no command in v2"),
-        };
-        if let Err(why) = fits {
-            wrong.push(format!("{name} {why}: {:?}", row.now));
-        }
-    }
-    wrong.extend(others.keys().filter(|name| !rows.contains_key(**name)).map(|name| format!("{name} isn't one of v1's")));
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// What the lines above name is there.
-#[test]
-fn what_does_it_instead_exists() {
-    use deckhand_protocol::{agent::Fact as Told, hello::Client, message::ClientMessage, message::TabNews};
-    // An unknown name and a known one without its fields are refused with different words.
-    fn knows<T: serde::de::DeserializeOwned>(tag: &str, name: &str) -> bool {
-        match serde_json::from_value::<T>(serde_json::json!({ tag: name })) {
-            Ok(_) => true,
-            Err(why) => !why.to_string().contains("unknown variant"),
-        }
-    }
-    assert!(!knows::<Told>("fact", "no_such_fact"));
-    for (command, now) in OTHERS {
-        let there = match *now {
-            Message("hello", kind) => knows::<Client>("kind", kind),
-            Message("tab.report", kind) => knows::<ClientMessage>("type", "tab.report") && knows::<TabNews>("kind", kind),
-            Message(message, _) => knows::<ClientMessage>("type", message),
-            Fact(fact) => knows::<Told>("fact", fact),
-            Command(_) | Core(_) | Elsewhere(_) | Dropped(_) => true,
-        };
-        assert!(there, "{command}: {now:?}");
-    }
 }

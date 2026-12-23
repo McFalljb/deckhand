@@ -13,9 +13,10 @@ use crate::{
     id::{HasIds, MachineId, SeeId},
     json::{self, BadJson},
     limits::{HELLO_BYTES_MAX, HELLO_JSON},
-    macros::{args, choice, union, wire},
+    macros::{args, union, wire},
+    number::{Count, Serial},
     text::{Line, Secret, Sha256},
-    version::{PROTOCOL, Protocol, Skew},
+    version::{OrNew, PROTOCOL, Protocol, Skew},
     view::ViewRev,
 };
 
@@ -40,10 +41,15 @@ args! {
 
     /// A link that was lost, taken up again. `run`: the client's part of its request ids. `received`: the
     /// serial of the last answer it has.
-    pub struct Resume { run: String, received: u64 }
+    pub struct Resume { run: String, received: Count }
 }
 
 union! {
+    "type"
+    /// The first message, as it is sent.
+    pub enum FirstWords {
+        Hello(Hello) = "hello",
+    }
     "kind"
     pub enum Client {
         Window(WindowHello) = "window",
@@ -58,15 +64,17 @@ union! {
 
 wire! {
     /// The core knows who this is. `answers_from`: a resumed link gets again what came after that serial.
-    pub struct Welcome { protocol: u16, core: CoreInfo, caller: Caller, commands: Vec<CommandName> ; answers_from: u64, abilities: Vec<CoreAbility> }
+    pub struct Welcome { protocol: u16, core: CoreInfo, caller: Caller, commands: Vec<OrNew<CommandName>> ; answers_from: Count }
     /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.
-    pub struct CoreInfo { machine: MachineId, name: Line, epoch: u64, os: Line, arch: Line, managed: bool ; version: Line, runs_without_login: bool }
+    pub struct CoreInfo { machine: MachineId, name: Line, epoch: Serial, os: Line, arch: Line, managed: bool ; version: Line, runs_without_login: bool }
     /// Why not. The link closes after it.
     pub struct Refused { protocol: Protocol, refusal: Refusal }
 }
-choice! {
-    /// What this core can do that another build of the same protocol can't. None yet.
-    pub enum CoreAbility { None }
+impl Welcome {
+    /// Whether this core has the command: a newer client asks before it offers one.
+    pub fn has(&self, command: CommandName) -> bool {
+        self.commands.contains(&OrNew::Known(command))
+    }
 }
 
 /// How the first message is read.
@@ -91,13 +99,6 @@ struct AnyProtocol {
     accepts: u16,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type")]
-enum Tagged<T> {
-    #[serde(rename = "hello")]
-    Hello(T),
-}
-
 /// Reads a link's first message. Versions are compared before anything else is looked at.
 pub fn read_hello(bytes: &[u8]) -> FirstMessage {
     let refuse = |code, message: &str| FirstMessage::Refuse(Refused { protocol: PROTOCOL, refusal: Refusal::new(code, message) });
@@ -115,8 +116,8 @@ pub fn read_hello(bytes: &[u8]) -> FirstMessage {
         Err(Skew::TheyAreOlder) => return refuse(ErrorCode::ClientOutdated, "This client is older than Deckhand."),
         Err(Skew::TheyAreNewer) => return refuse(ErrorCode::CoreOutdated, "This client is newer than Deckhand."),
     };
-    match serde_json::from_slice(bytes) {
-        Ok(Tagged::Hello(hello)) => FirstMessage::Hello { protocol, hello: Box::new(hello) },
+    match json::parse(bytes) {
+        Ok(FirstWords::Hello(hello)) => FirstMessage::Hello { protocol, hello: Box::new(hello) },
         // (what is wrong with it, but nothing of what was in it: there is a token in it)
         Err(_) => refuse(ErrorCode::BadMessage, "The hello isn't one that Deckhand knows: its kind of client or one of its fields."),
     }
@@ -124,7 +125,7 @@ pub fn read_hello(bytes: &[u8]) -> FirstMessage {
 
 /// The hello as it is sent.
 pub fn write_hello(hello: &Hello) -> Vec<u8> {
-    serde_json::to_vec(&Tagged::Hello(hello)).expect("a hello is JSON")
+    serde_json::to_vec(&FirstWords::Hello(hello.clone())).expect("a hello is JSON")
 }
 
 /// Whether a link that was taken up again can go on, or has to begin with everything anew.
@@ -190,6 +191,16 @@ mod tests {
         assert_eq!(refusal(json!({ "type": "command" })), ErrorCode::HelloFirst);
         assert_eq!(refusal(json!([])), ErrorCode::HelloFirst);
         assert_eq!(refusal(hello(ours(), json!({ "kind": "app", "token": "t".repeat(HELLO_BYTES_MAX as usize) }))), ErrorCode::TooLarge);
+    }
+
+    #[test]
+    fn a_hostile_first_message_is_answered() {
+        let deep = b"[".repeat(HELLO_BYTES_MAX as usize);
+        let nested = [br#"{"type":"hello","x":"#.as_slice(), &b"[".repeat(5000), &b"]".repeat(5000), b"}"].concat();
+        let not_utf8 = b"{\"type\":\"hello\",\"x\":\"\xff\xfe\"}".to_vec();
+        for hostile in [deep, nested, not_utf8, br#"{"type":"hello","type":"hello"}"#.to_vec()] {
+            assert!(matches!(read_hello(&hostile), FirstMessage::Refuse(refused) if refused.refusal.code() == ErrorCode::HelloFirst), "{}", String::from_utf8_lossy(&hostile[..40.min(hostile.len())]));
+        }
     }
 
     #[test]

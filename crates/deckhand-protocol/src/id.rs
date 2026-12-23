@@ -176,8 +176,8 @@ impl<K: Kind> FromStr for Id<K> {
             Some((own, machine)) => (own, Some(machine.parse()?)),
             None => (text, None),
         };
-        // `tab_3` is a well-formed name, too. As one it would be a mistake that nobody sees.
-        let of_another = KINDS.iter().find(|(prefix, _)| *prefix != K::PREFIX && own.starts_with(prefix));
+        // A name somebody chose can begin like one of ours: `run_tests` is a job.
+        let of_another = KINDS.iter().find(|(prefix, _)| !K::PREFIX.is_empty() && *prefix != K::PREFIX && own.starts_with(prefix));
         if let Some((_, what)) = of_another {
             return Err(BadId(format!("{} is {what}, and {} is wanted", quoted(text), K::WHAT)));
         }
@@ -285,9 +285,21 @@ kinds! {
 }
 
 /// A sandbox. No launch makes one yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SandboxId(pub u64);
+
+impl fmt::Display for SandboxId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "box_{}", self.0)
+    }
+}
+impl FromStr for SandboxId {
+    type Err = BadId;
+    fn from_str(text: &str) -> Result<Self, BadId> {
+        let id = text.strip_prefix("box_").and_then(u64::read).map(Self);
+        id.ok_or_else(|| BadId(format!("{} isn't a sandbox: that starts with box_", quoted(text))))
+    }
+}
 
 /// One request, chosen by the client and never used again: which run of the client, and how many it sent.
 /// After a lost connection the client asks what became of it by this id, and a request that comes twice is
@@ -333,21 +345,40 @@ macro_rules! as_text {
 /// The TypeScript and schema of a type that is a text on the wire.
 macro_rules! export_text {
     ($t:ty, $name:expr, $typescript:expr, $pattern:expr) => {
+        $crate::id::export_as!($t, $name, $typescript, { "type": "string", "pattern": $pattern });
+    };
+}
+
+/// The TypeScript and schema of a type with a reader of its own.
+macro_rules! export_as {
+    ($t:ty, $name:expr, $typescript:expr, $schema:tt) => {
         #[cfg(feature = "export")]
         impl ts_rs::TS for $t {
             type WithoutGenerics = Self;
             type OptionInnerType = Self;
-            fn name(_: &ts_rs::Config) -> String { $name.into() }
-            fn inline(_: &ts_rs::Config) -> String { $typescript.into() }
-            fn decl(_: &ts_rs::Config) -> String { format!("type {} = {};", $name, $typescript) }
-            fn decl_concrete(cfg: &ts_rs::Config) -> String { Self::decl(cfg) }
-            fn output_path() -> Option<std::path::PathBuf> { Some(format!("{}.ts", $name).into()) }
+            fn name(_: &ts_rs::Config) -> String {
+                $name.into()
+            }
+            fn inline(_: &ts_rs::Config) -> String {
+                $typescript.into()
+            }
+            fn decl(_: &ts_rs::Config) -> String {
+                format!("type {} = {};", $name, $typescript)
+            }
+            fn decl_concrete(cfg: &ts_rs::Config) -> String {
+                Self::decl(cfg)
+            }
+            fn output_path() -> Option<std::path::PathBuf> {
+                Some(format!("{}.ts", $name).into())
+            }
         }
         #[cfg(feature = "export")]
         impl schemars::JsonSchema for $t {
-            fn schema_name() -> std::borrow::Cow<'static, str> { $name.into() }
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                $name.into()
+            }
             fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-                schemars::json_schema!({ "type": "string", "pattern": $pattern })
+                schemars::json_schema!($schema)
             }
         }
     };
@@ -394,10 +425,12 @@ macro_rules! no_ids {
         }
     )* };
 }
-no_ids!(bool, u8, u16, u32, u64, i32, i64, f64, String, serde_json::Value, SandboxId, std::num::NonZeroU16);
-pub(crate) use {as_text, export_text, no_ids};
+// (`u64`, `i64` and `serde_json::Value` aren't here on purpose: `number`, `json::Json`)
+no_ids!(bool, u8, u16, u32, i32, f64, String, std::num::NonZeroU16);
+pub(crate) use {as_text, export_as, export_text, no_ids};
 
 as_text!(MachineId, "^[0-9a-f]{16}$");
+as_text!(SandboxId, "^box_[1-9][0-9]{0,18}$");
 as_text!(RequestId, "^req_[0-9a-f]{16}_[1-9][0-9]{0,18}$");
 
 /// A value names things on two machines, or on a third one.
@@ -484,7 +517,10 @@ mod tests {
     fn the_wrong_kind_is_told_so() {
         assert_eq!("ses_3".parse::<TabId>().unwrap_err().0, "\"ses_3\" is a session, and a tab is wanted");
         assert_eq!("12".parse::<TabId>().unwrap_err().0, "\"12\" isn't a tab: that starts with tab_");
-        assert!("tab_3".parse::<JobId>().is_err(), "a job can't have a tab's name");
+        for (prefix, _) in KINDS {
+            let name = format!("{prefix}tests");
+            assert_eq!(name.parse::<JobId>().unwrap().to_string(), name, "what a person calls a job is up to them");
+        }
         assert!("tab_3".parse::<ConversationId>().is_err());
     }
 

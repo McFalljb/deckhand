@@ -244,6 +244,8 @@ fn v1() -> V1 {
         named.for_each(|name| of.entry(name).or_default().push(id.clone()));
     }
     of.entry(CommandName::AgentDismissBanner).or_default().push("claude_status_dismiss".into());
+    // (part of moving an agent there, and a command of its own here)
+    of.entry(CommandName::AgentReceive).or_default().push("pi_handoff_part".into());
     let (handlers, of_tabs) = handlers();
     let silent: Vec<_> = may.iter().filter(|(command, may)| may.contains(&Tab) && !of_tabs.contains(*command) && !command.contains('{')).map(|(command, _)| command.as_str()).collect();
     assert!(silent.is_empty(), "how far did a tab's agent get with these? {silent:?}");

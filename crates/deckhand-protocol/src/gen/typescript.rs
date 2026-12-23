@@ -7,7 +7,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 use crate::{
     command::{CommandArgs, EachCommand, Wire, each_command},
     frame::HEADER_BYTES,
-    hello::Hello,
+    hello::FirstWords,
     limits,
     message::{ClientMessage, CoreMessage, Event},
     plugin::{LocalApproved, PluginCall, PluginManifest, PluginShown, RemoteUiApproved, StoredValue},
@@ -27,8 +27,7 @@ struct Types {
 
 impl Types {
     fn new() -> Self {
-        // Every number of ours is one that JavaScript holds exactly: counts, places in a file, milliseconds.
-        Self { config: Config::new().with_large_int("number"), seen: vec![], found: BTreeMap::new() }
+        Self { config: Config::new(), seen: vec![], found: BTreeMap::new() }
     }
     fn name<T: TS + 'static>(&mut self) -> String {
         self.visit::<T>();
@@ -75,7 +74,7 @@ impl EachCommand for Replies<'_> {
 
 pub fn protocol() -> String {
     let mut types = Types::new();
-    types.visit::<Hello>();
+    types.visit::<FirstWords>();
     types.visit::<ClientMessage>();
     types.visit::<CoreMessage>();
     types.visit::<PluginManifest>();
@@ -87,7 +86,9 @@ pub fn protocol() -> String {
         ("FRAME_BYTES_MAX", limits::FRAME_BYTES_MAX.into()),
         ("HELLO_BYTES_MAX", limits::HELLO_BYTES_MAX.into()),
         ("LINE_BYTES_MAX", limits::LINE_BYTES_MAX.into()),
-        ("TERMINAL_CHUNK_MAX", limits::TERMINAL_CHUNK_MAX.into()),
+        ("CHUNK_BYTES_MAX", limits::CHUNK_BYTES_MAX.into()),
+        ("DOC_EDIT_BYTES_MAX", limits::DOC_EDIT_BYTES_MAX as u64),
+        ("DOC_OPS_MAX", limits::DOC_OPS_MAX as u64),
     ];
     let numbers: String = numbers.iter().map(|(name, value)| format!("export const {name} = {value};\n")).collect();
     format!(

@@ -20,6 +20,7 @@ use crate::{
     error::{ErrorCode, Refusal},
     id::ProjectId,
     macros::{args, choice, union, wire},
+    number::Count,
     settings::SettingName,
     text::{Line, Wall},
 };
@@ -175,7 +176,7 @@ args! {
     pub struct PolicyFollow {}
     /// `role`: only for agents of that role.
     pub struct PolicyApprove { text: Line ; role: AgentRole }
-    pub struct PolicyRevoke { approval: u64 }
+    pub struct PolicyRevoke { approval: Count }
 }
 union! {
     "kind"
@@ -198,11 +199,11 @@ wire! {
     /// Something the user allowed once and for all in a project, in their own words: "merge and push without
     /// asking". Every session of the project is told when it starts and after a compaction. It is an
     /// instruction to agents and no permission: nothing that decides about a command ever reads it.
-    pub struct StandingApproval { id: u64, project: ProjectId, text: Line, granted_at: Wall ; role: AgentRole }
+    pub struct StandingApproval { id: Count, project: ProjectId, text: Line, granted_at: Wall ; role: AgentRole }
     /// Where a project chose otherwise: the changes, in order, on top of what holds everywhere.
     pub struct ProjectPolicy { project: ProjectId, changes: Vec<PolicyChange> }
     /// Everything the user set. What holds in a project: `within`.
-    pub struct Policies { everywhere: Policy, projects: Vec<ProjectPolicy>, approvals: Vec<StandingApproval>, next_approval: u64 }
+    pub struct Policies { everywhere: Policy, projects: Vec<ProjectPolicy>, approvals: Vec<StandingApproval>, next_approval: Count }
 }
 
 impl Policy {
@@ -260,7 +261,7 @@ fn same_setting(one: &PolicyChange, other: &PolicyChange) -> bool {
 
 impl Policies {
     pub fn new(everywhere: Policy) -> Self {
-        Self { everywhere, projects: vec![], approvals: vec![], next_approval: 1 }
+        Self { everywhere, projects: vec![], approvals: vec![], next_approval: 1.into() }
     }
 
     /// What holds in this project, or for one that is in none.
@@ -286,7 +287,7 @@ impl Policies {
                     return Err(Refusal::new(ErrorCode::NoRoom, "Every session reads all of a project's approvals, so there can be 20. Revoke one first."));
                 }
                 self.approvals.push(StandingApproval { id: self.next_approval, project: *project, text, granted_at: now, role });
-                self.next_approval += 1;
+                self.next_approval = Count::new(self.next_approval.get() + 1).expect("nobody approves that often");
             }
             (PolicyChange::Revoke(PolicyRevoke { approval }), _) => {
                 let before = self.approvals.len();
@@ -318,8 +319,8 @@ impl Policies {
     /// What always holds of it, for tests and after it was read from the disk.
     pub fn check(&self) -> Result<(), &'static str> {
         let ids = self.approvals.windows(2).all(|two| two[0].id < two[1].id) && self.approvals.last().is_none_or(|last| last.id < self.next_approval);
-        if !ids {
-            return Err("two approvals have one id");
+        if !ids || self.next_approval == Count::MAX {
+            return Err("two approvals have one id, or the next will");
         }
         for (i, own) in self.projects.iter().enumerate() {
             if own.changes.is_empty() || self.projects[..i].iter().any(|other| other.project == own.project) {

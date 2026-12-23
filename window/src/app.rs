@@ -77,7 +77,7 @@ const SHOT_CONNECT_WAIT: Duration = Duration::from_secs(3);
 const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
 
 /// The window's first size, and its least: a prompt that does not fit cannot be approved.
-const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
+pub(crate) const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 /// What is selected is looked for in the project when it is no longer than this.
 const SEARCH_WORDS_MAX: usize = 200;

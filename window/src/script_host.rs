@@ -19,7 +19,7 @@ use deckhand_wire::result::CommandResult;
 use deckhand_wire::{Frame, Kind};
 use gpui_kit::base::test_support::{self, ElementSnapshot};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Pixels, PlatformInput, Point, WeakEntity, Window};
+use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Pixels, PlatformInput, Point, WeakEntity, Window, px, size};
 use serde_json::{Value, json};
 
 mod idle;
@@ -27,7 +27,7 @@ mod markdown;
 mod marks;
 mod panes;
 
-use crate::app::{BridgeQueue, DeckhandApp, Links};
+use crate::app::{BridgeQueue, DeckhandApp, Links, WINDOW_SIZE};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
 
 const ID_PREFIX: &str = "autotest:";
@@ -96,6 +96,8 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
     if let Some(app) = app.upgrade() {
         Desk { cx, window, app, queue: links.borrow().clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
     }
+    // (a small screen cuts a window down as it opens, as that of GitHub's Macs does: scenes are written for this size)
+    let _ = window.update(cx, |_, window, _| window.resize(size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1))));
     draw_covered(window, app.clone(), cx);
     autotest::spawn(driver, cx, move |driver, cx| {
         let queue = links.borrow().clone();

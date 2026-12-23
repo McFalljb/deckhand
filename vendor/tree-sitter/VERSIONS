@@ -22,3 +22,10 @@ zig tree-sitter-grammars/tree-sitter-zig b670c8df85a1568f498aa5c8cae42f51a90473c
 make tree-sitter-grammars/tree-sitter-make 5e9e8f8ff3387b0edcaa90f46ddf3629f4cfeb1d v1.1.1
 dockerfile camdencheek/tree-sitter-dockerfile 868e44ce378deb68aac902a9db68ff82d2299dd0 v0.2.0
 ini justinmk/tree-sitter-ini f0285fe577ad298ad79f8633e643ad60646e3027 v1.4.0
+# rust/: what the Rust core (the root workspace) is built with, through [patch.crates-io] in the root Cargo.toml
+rust tree-sitter@0.27.3 from crates.io, sha256 8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc
+#   The whole published crate and one change, rust/deckhand.patch, marked DECKHAND: in src/stack.c. At the end of a text
+#   Tree-sitter copies every path through its stack, and syntax errors make many: 48 KB took up to 21 GB and 45 seconds,
+#   in one step that can't be cancelled. Now at most about 128 paths are looked at.
+#   It can go when a release limits them itself: without it, syntax_errors_take_little_memory in
+#   crates/deckhand-syntax/tests/hostile.rs fails.

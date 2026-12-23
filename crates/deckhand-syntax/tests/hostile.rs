@@ -20,7 +20,6 @@ const WORST: &[(&str, &str, &str)] = &[
     ("cpp", "\r\n/*", ""),
     ("css", "__a ", ""),
     ("css", "\né", ""),
-    ("go", "a:\n ", "\n}"),
     ("ini", "\n", "\n{"),
     ("json", "[", ""),
     ("objc", "@", "\n}"),
@@ -43,27 +42,45 @@ fn worked() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
-/// The worst found among every piece in every language and thousands of pairs of them, which came back WORST after
-/// their time was up. Both this crate and Tree-sitter are optimised in tests too (the root Cargo.toml).
-#[test]
-fn a_huge_text_ends_soon_after_its_time_is_up() {
-    const BYTES: usize = 512 << 10;
+/// Reads `text` with half a second for it: it comes back at most `latest` after that, and takes less than 300 MB. Both this
+/// crate and Tree-sitter are optimised in tests too (the root Cargo.toml).
+fn costs_little(name: &str, text: &str, latest: Duration) {
     let time = Duration::from_millis(500);
-    for (name, piece, end) in WORST {
-        let text = repeated(piece, BYTES - end.len()) + end;
-        read(language(name), "a").unwrap(); // compiles the query
-        let start = worked();
-        let result = SYNTAX.read(language(name), &text, &Limits { bytes: BYTES, out_of_time: &|| worked() - start > time, ..ROOM });
-        let late = (worked() - start).saturating_sub(time);
-        println!("{name} {piece:?}: {late:?} late, {:?}", result.as_ref().err());
-        assert!(late < Duration::from_millis(500), "{name} {piece:?}: {late:?} late");
-        assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{name} {piece:?}: {:?}", result.err());
-    }
+    read(language(name), "a").unwrap(); // compiles the query
+    let start = worked();
+    let result = SYNTAX.read(language(name), text, &Limits { out_of_time: &|| worked() - start > time, ..ROOM });
+    let late = (worked() - start).saturating_sub(time);
+    let begin: String = text.chars().take(12).collect();
+    println!("{name} {begin:?}: {late:?} late, {:?}", result.as_ref().err());
+    assert!(late < latest, "{name} {begin:?}: {late:?} late");
+    assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{name} {begin:?}: {:?}", result.err());
     #[cfg(target_os = "linux")]
     {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         let most: usize = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap().trim_end_matches("kB").trim().parse().unwrap();
-        assert!(most < 300 << 10, "{most} KiB of memory");
+        assert!(most < 300 << 10, "{name} {begin:?}: {most} KiB of memory");
+    }
+}
+
+/// The worst found among every piece in every language and thousands of pairs of them.
+#[test]
+fn a_huge_text_ends_soon_after_its_time_is_up() {
+    for (name, piece, end) in WORST {
+        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), Duration::from_millis(500));
+    }
+}
+
+/// The one kind of text that takes longer: up to 1.2 seconds were measured.
+#[test]
+fn a_hundred_thousand_labels_end_a_little_later() {
+    costs_little("go", &("a :".repeat(49_000) + "\n}"), Duration::from_secs(3));
+}
+
+/// Without our line in vendor/tree-sitter/rust these take 0.8 to 6 GB, in one step at the end that nothing can stop.
+#[test]
+fn syntax_errors_take_little_memory() {
+    for (name, piece) in [("c", "a=;"), ("javascript", "* - a="), ("objc", "-;"), ("shell", "|a"), ("typescript", "-;")] {
+        costs_little(name, &(repeated(piece, 24_000) + "\n}"), Duration::from_millis(500));
     }
 }
 

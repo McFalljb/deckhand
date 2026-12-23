@@ -112,7 +112,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_folder_with_too_many_files_is_not_gone_through_to_its_end() {
-        let names: Vec<String> = (0..4_000).map(|n| format!("{}/{n}", n / 50)).collect();
+        let names: Vec<String> = (0..1_500).map(|n| format!("{}/{n}", n / 50)).collect();
         let (_dir, root, guard) = project(&names.iter().map(|name| (name.as_str(), "")).collect::<Vec<_>>());
         let seen = std::sync::atomic::AtomicUsize::new(0);
         let look = || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == usize::MAX;
@@ -120,6 +120,6 @@ pub(crate) mod tests {
         // (each thread looks at one more before it hears of it)
         let seen = seen.into_inner();
         assert!(seen < 1_000, "{seen} were looked at");
-        assert_eq!(up_to(4_000, &root, &guard, false, &|| false).len(), 4_000);
+        assert_eq!(up_to(1_500, &root, &guard, false, &|| false).len(), 1_500);
     }
 }

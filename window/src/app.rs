@@ -300,6 +300,8 @@ enum After {
     Reviewed(String),
     /// the answer to this request of a mod's
     Replied(u64),
+    /// Atlas is there: its chat's tab, which the answer names, comes to the front
+    AtlasChat,
     /// a new shell for a mod's command pane: what is typed into it, and the pane's name
     Type { text: String, title: String },
     /// what Inspect UI waits for, by its ticket
@@ -1565,11 +1567,7 @@ impl DeckhandApp {
                 }
             },
             Does::AtlasChat => {
-                let tab = self.now(cx).view("atlas")["tab"].as_u64().filter(|tab| *tab != 0);
-                self.act(Does::Command(json!({ "type": "set_home", "open": true })), script.clone(), cx);
-                if let Some(tab) = tab {
-                    self.act(Does::Command(json!({ "type": "focus_tab", "tab_id": tab })), script, cx);
-                }
+                self.command_of(script.unwrap_or(deckhand_shell::Origin::Bundled), &json!({ "type": "set_home", "open": true }), After::AtlasChat, cx);
             }
             Does::Replace => {
                 self.search_steps += 1;
@@ -2074,7 +2072,7 @@ impl DeckhandApp {
     /// The core did not take the answer: what it still waits for is asked again.
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
-            After::Nothing | After::Type { .. } => return,
+            After::Nothing | After::AtlasChat | After::Type { .. } => return,
             After::Answered { text, .. } => return self.reply_failed(text.clone(), NO_CORE, cx),
             After::Holder => self.holder_answered = 0,
             After::GivenUp => return self.draft_counts(cx),
@@ -2791,6 +2789,9 @@ impl DeckhandApp {
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
+        }
+        if let (true, After::AtlasChat) = (result.ok && result.created_id != 0, &after) {
+            return self.command(&json!({ "type": "focus_tab", "tab_id": result.created_id }), After::Nothing, cx);
         }
         if let After::Inspect(ticket) = after
             && (result.ok || result.needs_confirmation.is_some())
@@ -5615,23 +5616,6 @@ mod link_tests {
         assert_eq!(ask_then(&mut desk, &goes_on), json!({"what": "history", "n": 2}));
     }
 
-    // ⌘J, the Atlas button and ⌘K, whatever tab of Atlas's was left in front. Nothing else that opens it moves its tab.
-    #[test]
-    fn toggle_atlas_is_its_chat_and_back() {
-        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
-        let show = |desk: &mut Desk, open: bool, tab: u64| {
-            let views = json!({"status": {"home_open": open}, "atlas": {"open": open, "tab": tab}});
-            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.full", "rev": 1, "views": views}).to_string()]);
-        };
-        let opens = json!({"type": "set_home", "open": true});
-        show(&mut desk, false, 0);
-        assert_eq!(desk.press("cmd-j"), vec![opens.clone()], "its first time: it has no tab yet");
-        show(&mut desk, false, 91);
-        assert_eq!(desk.press("cmd-j"), [opens, json!({"type": "focus_tab", "tab_id": 91})]);
-        show(&mut desk, true, 91);
-        assert_eq!(desk.run("toggle_agent"), [json!({"type": "set_home", "open": false})]);
-    }
-
     #[test]
     fn the_projects_search_looks_for_what_is_selected() {
         let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
@@ -6811,6 +6795,33 @@ mod link_tests {
 
     fn commands(sent: &[Value]) -> Vec<Value> {
         sent.iter().filter(|m| m["type"] == "command").map(|m| m["command"].clone()).collect()
+    }
+
+    // ⌘J, the Atlas button and ⌘K, whatever tab of Atlas's was left in front. Nothing else that opens it moves its tab.
+    #[test]
+    fn toggle_atlas_is_its_chat_and_back() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        let toggle = |cx: &mut HeadlessAppContext, open: bool| {
+            let views = json!({"status": {"home_open": open}, "atlas": {"open": open, "tab": 90}});
+            hear(cx, &view, &[&json!({"type": "view.full", "rev": 1, "views": views}).to_string()]);
+            link.sent();
+            cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("toggle_agent").unwrap(), None, cx)));
+            let sent = link.sent();
+            assert_eq!(commands(&sent), [json!({"type": "set_home", "open": !open})]);
+            sent.iter().find(|m| m["type"] == "command").unwrap()["id"].clone()
+        };
+        let answered = |cx: &mut HeadlessAppContext, id: Value, result: Value| {
+            hear(cx, &view, &[&json!({"type": "result", "id": id, "result": result}).to_string()]);
+            commands(&link.sent())
+        };
+        // the answer says which tab its chat is; where Atlas does not start, the user stays
+        let id = toggle(&mut cx, false);
+        assert_eq!(answered(&mut cx, id, json!({"ok": true, "created_id": 91})), [json!({"type": "focus_tab", "tab_id": 91})]);
+        let id = toggle(&mut cx, false);
+        assert!(answered(&mut cx, id, json!({"ok": false, "error": "could not start the agent's pi", "created_id": 91})).is_empty());
+        let id = toggle(&mut cx, true);
+        assert!(answered(&mut cx, id, json!({"ok": true})).is_empty());
     }
 
     #[test]

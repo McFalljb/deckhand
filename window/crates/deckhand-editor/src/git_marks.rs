@@ -121,6 +121,19 @@ pub fn git_marks(base: &GitBase, text: &str) -> Vec<GitMark> {
     marks
 }
 
+/// How many lines of the text HEAD does not have, has otherwise, and has where they are gone here, whatever is
+/// staged of them. `marks`: [`git_marks`] of the same two.
+pub fn counts(base: &GitBase, text: &str, marks: &[GitMark]) -> [usize; 3] {
+    // (each is a change since HEAD itself, while nothing is staged)
+    let of_index = base.before(false) != base.head;
+    let changed = if of_index { changes(&lines_of(&base.head), &lines_of(text)) } else { marks.iter().map(|m| (m.old.clone(), m.lines.clone())).collect() };
+    changed.iter().fold([0; 3], |[added, modified, removed], (old, new)| match (old.is_empty(), new.is_empty()) {
+        (true, _) => [added + new.len(), modified, removed],
+        (_, true) => [added, modified, removed + old.len()],
+        _ => [added, modified + new.len(), removed],
+    })
+}
+
 /// The edit that puts the lines `of` of `from` in the place of the lines `at` of `text`. They get its line
 /// break if it has one kind only, else they keep their own.
 fn splice(text: &str, at: &Range<usize>, from: &str, of: &Range<usize>) -> Op {
@@ -263,6 +276,9 @@ mod tests {
                 assert!(keeps(text, &m.lines, &out), "{} {out:?}", case());
             }
         }
+        // (how the text differs from HEAD has nothing to do with what is staged)
+        let unstaged = GitBase { head: head.into(), index: Some(head.into()) };
+        assert_eq!(counts(&base, text, &marks), counts(&unstaged, text, &git_marks(&unstaged, text)), "{}", case());
         // the two kinds are all there is between the three texts
         for (staged, from, to) in [(false, text, text), (true, head, head)] {
             let mut all = index.to_owned();

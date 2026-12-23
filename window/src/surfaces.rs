@@ -719,6 +719,8 @@ struct Goto {
 struct Base {
     /// where its checkout's HEAD and index are. None: not known yet, or in no repository
     dir: Option<PathBuf>,
+    /// whether HEAD has the file. None: not known, or it cannot be compared
+    tracked: Option<bool>,
     /// they changed while the tab was not on screen
     stale: bool,
     _reading: Task<()>,
@@ -1423,7 +1425,7 @@ impl Surfaces {
         }
     }
 
-    /// editor_state's data (docs/PROTOCOL.md). No `git`: nothing here reads HEAD yet.
+    /// editor_state's data (docs/PROTOCOL.md); `git` once HEAD was read.
     fn editor_state(&self, tab_id: u64, code: &Entity<CodeEditorView>, cx: &App) -> Value {
         const TEXT_MAX: usize = 64 * 1024;
         let (view, editor) = (code.read(cx), code.read(cx).editor().read(cx));
@@ -1460,6 +1462,14 @@ impl Surfaces {
         });
         if let Some(why) = sync.refused() {
             state["refused"] = why.into();
+        }
+        let counts = match self.bases.get(&tab_id).and_then(|of| of.tracked) {
+            Some(true) => view.git_counts(),
+            Some(false) => Some([lines, 0, 0]), // (all of a new file is)
+            None => None,
+        };
+        if let Some([added, modified, removed]) = counts {
+            state["git"] = json!({ "tracked": self.bases[&tab_id].tracked, "added": added, "modified": modified, "removed": removed });
         }
         state
     }
@@ -2342,30 +2352,31 @@ impl Surfaces {
         let Some(code) = view.code(cx) else { return };
         let (code, path, file) = (code.downgrade(), path.clone(), PathBuf::from(path));
         let read = cx.background_spawn(async move {
-            let base = match git::head(&file) {
-                Head::Text { text, .. } => git::index(&file).ok().map(|index| GitBase { head: text, index }),
-                _ => None, // (nor has a new file any: it would be one long mark)
+            let (tracked, base) = match git::head(&file) {
+                Head::Text { text, .. } => (Some(true), git::index(&file).ok().map(|index| GitBase { head: text, index })),
+                Head::New => (Some(false), None), // (it would be one long mark)
+                Head::None(_) => (None, None),
             };
-            (base, git::dir(&file))
+            (tracked, base, git::dir(&file))
         });
         let _reading = cx.spawn(async move |this, cx| {
-            let (base, dir) = read.await;
+            let (tracked, base, dir) = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_of(tab_id, dir, cx);
+                this.is_of(tab_id, tracked, dir, cx);
                 if !this.staging.contains(&path) {
                     let _ = code.update(cx, |code, cx| code.set_git(base, cx)); // (else it is read again after)
                 }
             });
         });
-        let dir = self.bases.get(&tab_id).and_then(|of| of.dir.clone());
-        self.bases.insert(tab_id, Base { dir, stale: false, _reading });
+        let (dir, tracked) = self.bases.get(&tab_id).map(|of| (of.dir.clone(), of.tracked)).unwrap_or_default();
+        self.bases.insert(tab_id, Base { dir, tracked, stale: false, _reading });
     }
 
-    /// The tab's file is of the checkout whose git folder is `dir`.
-    fn is_of(&mut self, tab_id: u64, dir: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Some(of) = self.bases.get_mut(&tab_id)
-            && std::mem::replace(&mut of.dir, dir.clone()) != dir
-        {
+    /// The tab's file is of the checkout whose git folder is `dir`, and HEAD there has it or not.
+    fn is_of(&mut self, tab_id: u64, tracked: Option<bool>, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(of) = self.bases.get_mut(&tab_id) else { return };
+        of.tracked = tracked;
+        if std::mem::replace(&mut of.dir, dir.clone()) != dir {
             self.watch_git(cx);
         }
     }
@@ -2548,18 +2559,24 @@ impl Surfaces {
         let wait = cx.background_executor().timer(after);
         let read = cx.background_spawn(async move {
             wait.await;
-            let read = match git::head(&file) {
+            let head = git::head(&file);
+            let tracked = match &head {
+                Head::Text { .. } => Some(true),
+                Head::New => Some(false),
+                Head::None(_) => None,
+            };
+            let read = match head {
                 Head::Text { text: head, from } => Ok((changes_between(&head, &text.to_string()), from.map(|from| format!("Renamed from {from}")))),
                 Head::New => Ok((changes_between("", &text.to_string()), Some("A new file: the last commit does not have it".to_owned()))),
                 Head::None(why) => Err(why),
             };
-            (read, git::dir(&file))
+            (read, tracked, git::dir(&file))
         });
-        self.bases.entry(tab_id).or_insert_with(|| Base { dir: None, stale: false, _reading: Task::ready(()) }).stale = false;
+        self.bases.entry(tab_id).or_insert_with(|| Base { dir: None, tracked: None, stale: false, _reading: Task::ready(()) }).stale = false;
         let shown = cx.spawn(async move |this, cx| {
-            let (read, dir) = read.await;
+            let (read, tracked, dir) = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_of(tab_id, dir, cx);
+                this.is_of(tab_id, tracked, dir, cx);
                 let (patch, note) = match read {
                     Ok((patch, note)) if !patch.is_empty() => (Ok(patch), note),
                     Ok((_, note)) => (Err("Nothing has changed since the last commit".to_owned()), note),
@@ -4107,6 +4124,31 @@ pub mod tests {
         ask(&mut desk, json!({"save_file": {"tab_id": 6}}));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert_eq!(answers(&desk.sent()), [(false, "the tab closed".into())]);
+    }
+
+    #[test]
+    fn an_editors_state_says_how_far_its_text_is_from_head() {
+        let repo = crate::git::tests::Repo::new();
+        let path = |name: &str| repo.path(name).to_string_lossy().into_owned();
+        repo.write("a.rs", "one\ntwo\nthree\nfour\nfive\n");
+        repo.commit();
+        repo.write("a.rs", "1\ntwo\nfive\nsix\nseven\n");
+        repo.stage("a.rs", "1\ntwo\nthree\nfour\nfive\n"); // (what is staged is as far from HEAD)
+        repo.write("new.rs", "one\ntwo\n");
+        let mut desk = Desk::new();
+        let alone = desk.dir.path().canonicalize().unwrap().join("b.rs").to_string_lossy().into_owned();
+        std::fs::write(&alone, "one\n").unwrap();
+        desk.state(json!([shell(1), file(6, &path("a.rs"), "file"), file(7, &path("new.rs"), "file"), file(8, &alone, "file")]));
+        desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
+        let mut git = |tab: u64| {
+            desk.call(json!({"editor_state": {"tab_id": tab}}));
+            desk.cx.advance_clock(Duration::from_millis(300));
+            desk.cx.run_until_parked();
+            desk.call(json!({"editor_state": {"tab_id": tab}}))["result"]["data"]["git"].clone()
+        };
+        assert_eq!(git(6), json!({"tracked": true, "added": 2, "modified": 1, "removed": 2}));
+        assert_eq!(git(7), json!({"tracked": false, "added": 3, "modified": 0, "removed": 0}), "all of its lines");
+        assert_eq!(git(8), Value::Null, "in no repository");
     }
 
     #[test]

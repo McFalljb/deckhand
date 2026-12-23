@@ -105,6 +105,8 @@ pub struct CodeEditorView {
     /// The same, what changed since and in which text: these three are of each other.
     base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
+    /// ...and how many lines are other than in HEAD ([`crate::git_marks::counts`]).
+    counts: [usize; 3],
     marked: Rope,
     /// How often the marks were made: a press is of those it began on.
     made: usize,
@@ -197,6 +199,7 @@ impl CodeEditorView {
             git: None,
             base: None,
             marks: Vec::new(),
+            counts: [0; 3],
             marked: Rope::new(),
             made: 0,
             peek: None,

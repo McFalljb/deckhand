@@ -391,9 +391,10 @@ close_session_confirms_and_forgets :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	h_reset(t)
 	defer h_stop()
-	a, apt, _ := h_session(t)
+	a, apt, ash := h_session(t)
 	b, bpt, bsh := h_session(t)
 	testing.expect_value(t, state.current_session, b)
+	h_at_prompt(t, ash)
 	// pi status unknown (no bridge): closing asks; scripts get no token
 	r := run_command(Close_Session{session = b}, H_SCRIPT)
 	testing.expect_value(t, r.error, "needs_confirmation")
@@ -490,6 +491,19 @@ close_session_and_home_persist :: proc(t: ^testing.T) {
 }
 
 // A shell tab whose foreground program is not the shell (sleep).
+// Waits until the shell is at its prompt. What its startup files run holds the terminal as any program does
+// (dash and zsh, not bash), and a shell that is busy is asked about: the shell itself says when it is past them.
+@(private = "file")
+h_at_prompt :: proc(t: ^testing.T, sh: u64) {
+	at := fmt.tprintf("%s/prompt-%d", h_dir, sh)
+	run_command(Send_Text{tab_id = sh, text = fmt.tprintf(": > '%s'\n", at)}, H_SCRIPT)
+	for _ in 0 ..< 1000 {
+		if x := term_of(sh); x != nil && os.exists(at) && !pty_foreground_busy(&x.pty) do return
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.fail_now(t, "the shell never came to its prompt")
+}
+
 @(private = "file")
 h_busy_shell :: proc(t: ^testing.T, sess: u64) -> u64 {
 	sh := run_command(New_Shell_Tab{session = sess}, H_UI).created_id

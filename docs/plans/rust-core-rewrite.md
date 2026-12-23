@@ -119,7 +119,7 @@ Versions come from the crates.io index, 2026-12-21. Re-check when pinning in W0-
 | Crypto | `ed25519-dalek` 3.0.0, `sha2` 0.11.3, `p256` 0.14.0, `aes-gcm` 0.11.1, `hkdf` 0.13.0, `sha1_smol` 1.0.1 (names a certificate in a code requirement) | Update signatures and Web Push |
 | macOS trust | `security-framework` 3.7.0 plus small FFI | It lacks `SecCodeCopySigningInformation` |
 | Mod engine | Deckhand's patched QuickJS-NG 0.18.0 | Stock `rquickjs` reopens the escapes that `vendor/quickjs-ng/deckhand.patch` closes. The window's `quickjs-jit` exports the same `JS_*` symbols: **never link both** |
-| Syntax | `tree-sitter` 0.27.3 with one changed line (`vendor/tree-sitter/rust/`), and the vendored grammars | Highlighting **and** symbol outlines (`src/syntax/symbols.odin`) |
+| Syntax | `tree-sitter` 0.27.3 with one changed line (`vendor/tree-sitter/rust/`, for the core and the window), and the vendored grammars | Highlighting **and** symbol outlines (`src/syntax/symbols.odin`) |
 | Base64 | `base64` 0.23.1 | Keys and `.sig` files. Read as v1 reads them: padding may be missing |
 | Archives | `tar` 0.4.47, `flate2` 1.1.11 with its Rust backend | To check and unpack a core archive (W1-E) |
 | TOML, time | `toml_edit` 0.25.22, `jiff` 1.1.1 | Job notes rewrite only the keys Deckhand knows |

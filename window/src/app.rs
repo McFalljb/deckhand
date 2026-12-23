@@ -580,6 +580,10 @@ impl DeckhandApp {
         &mut self.machine
     }
 
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
     pub fn shell(&self) -> &Entity<Shell> {
         &self.shell
     }

@@ -2677,6 +2677,8 @@ project when no session is open. Use **Session** to go back.
   **⌘↓** opens too, and **⌘↑** goes to the folder a file is in.
   **⌘N** makes a new file here (elsewhere it is **New…**), **F2** renames, **⌘D** duplicates and
   **⌘⌫** moves to the Trash. **Settings › Notifications, Keys & Updates** lists them.
+  A file with unsaved changes, or a folder with one in it, is renamed or moved once you say
+  **Save and rename** or **Save and move**.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.

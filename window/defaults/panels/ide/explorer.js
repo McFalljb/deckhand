@@ -1,7 +1,7 @@
 // The Explorer: the files of the checkout as a tree that has the keyboard, a selection and a menu. What is
 // done to files is in ops.js, what there is to show in tree.js.
 
-import { Button, ContextMenu, EmptyState, FormModal, IconButton, Input, InputState, MenuState, OverlayState, Row, SearchInput, Stack, Text, TreeList, TreeRow, TreeState } from "deckhand-ui";
+import { Button, ConfirmModal, ContextMenu, EmptyState, FormModal, IconButton, Input, InputState, MenuState, OverlayState, Row, SearchInput, Stack, Text, TreeList, TreeRow, TreeState } from "deckhand-ui";
 import { copiedFiles, copyFiles, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
 import { pathsToType } from "../../lib/paths.js";
@@ -45,7 +45,7 @@ export class Explorer {
     this.cx = cx;
     this.ide = ide;
     this.tree = new Tree(cx, () => this.settle());
-    this.ops = new Ops(ide.send, () => cx.notify());
+    this.ops = new Ops(ide.send, () => cx.notify(), (files, renames, go) => this.askSave(files, renames, go));
     this.list = TreeState.new();
     this.menu = MenuState.new();
     /** What its menu offers now. @type {Item[]} */
@@ -86,6 +86,9 @@ export class Explorer {
     /** Names that are taken where files go: the user says what then. */
     this.asking = OverlayState.new("modal");
     this.clash = null;
+    /** Files with unsaved text that are to go elsewhere: `{ files, renames, go, answer }`. @type {any} */
+    this.unsaved = null;
+    this.saving = OverlayState.new("modal");
   }
 
   get root() {
@@ -548,6 +551,16 @@ export class Explorer {
     cx.notify();
   }
 
+  /** Asks whether they are saved first. @param {string[]} files @param {boolean} renames @param {() => Promise<any>} go runs in the press that says so: the window takes it from no other @returns {Promise<any>} */
+  askSave(files, renames, go) {
+    this.unsaved?.answer(null);
+    return new Promise((answer) => {
+      this.unsaved = { files, renames, go, answer };
+      this.saving.open();
+      this.cx.notify();
+    });
+  }
+
   // ---- the menu ----
 
   copyPaths(cx, relative) {
@@ -786,7 +799,12 @@ export class Explorer {
       if (clash) this.clash = clash; // (its closing let go of it)
       this.answerClash(answer, cx);
     };
+    const { files = [], renames = true, go, answer } = this.unsaved ?? {};
     return [
+      ConfirmModal.new(this.saving, files.length === 1 ? `${baseName(files[0])} has unsaved changes` : `${files.length} files have unsaved changes`, "Text that is not saved cannot go along.")
+        .confirm_label(renames ? "Save and rename" : "Save and move")
+        .on_confirm(() => answer?.(go()))
+        .on_close((yes) => void (!yes && answer?.(null))),
       ContextMenu.new(this.menu).on_run((id, cx) => void this.items.find((item) => item.id === id)?.on(cx)),
       FormModal.new(this.asking, one ? `${names} is in ${where} already` : `${clashes.length} names are in ${where} already`)
         .child(Text.new(`${one ? "" : `${names}${clashes.length > 3 ? ` and ${clashes.length - 3} more` : ""}. `}What is replaced goes to the Trash.`).ink("muted").wrap())

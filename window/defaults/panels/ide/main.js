@@ -37,8 +37,9 @@ const NONE_CHOSEN = Object.freeze({ path: "", scope: "uncommitted", staged: fals
  * @param {{ type: string; [argument: string]: unknown }} request
  */
 async function send(request) {
-  const result = await command(/** @type {any} */ (request));
-  if (!result.ok && !result.needs_confirmation) toast(result.error || "The core refused it", "danger");
+  const result = /** @type {any} */ (await command(/** @type {any} */ (request)));
+  // (`unsaved`: the Explorer asks what then)
+  if (!result.ok && !result.needs_confirmation && (!result.unsaved || request.type !== "rename_path")) toast(result.error || "The core refused it", "danger");
   return result;
 }
 

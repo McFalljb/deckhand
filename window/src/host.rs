@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Copied, Finds, HostApi, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
@@ -19,6 +19,7 @@ use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, Sha
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
+use crate::rename;
 use crate::surfaces::{CommitFile, CoreLink, Surfaces};
 
 /// The ids of the commands scripts send.
@@ -83,6 +84,34 @@ impl Host {
         };
         let asking = self.asking.borrow();
         asking.values().filter(|(_, asked)| may_be_parked_as(asked, &parked["command"])).map(|(origin, _)| origin).max_by_key(trusted_least).cloned()
+    }
+
+    /// A script's command goes to the core.
+    pub fn forward(&self, id: u64, origin: Origin, command: &Value, cx: &mut App) {
+        let message = format!("{ID_PREFIX}{id}");
+        let app = self.app.borrow().clone();
+        if !self.link.send(&out::command(&message, &command.to_string(), true, "")) {
+            return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, NOT_CONNECTED))));
+        }
+        self.asks(&message, origin.clone(), command);
+        let command = command.clone();
+        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(Some(&message), &origin, &command, cx))));
+    }
+
+    /// A rename, once no unsaved text is in its way ([`rename`]). `save`: once that is saved.
+    fn rename(&self, id: u64, origin: Origin, mut command: Value, save: bool, cx: &mut App) {
+        command["type"] = "rename_path".into();
+        let surfaces = self.places.borrow().as_ref().map(|places| places.surfaces.clone());
+        let Some(surfaces) = surfaces.filter(|surfaces| rename::may_wait(surfaces, cx)) else { return self.forward(id, origin, &command, cx) };
+        let app = self.app.borrow().clone();
+        cx.spawn(async move |cx| {
+            let ready = rename::ready(&surfaces, command["from"].as_str().unwrap_or_default().into(), save, cx).await;
+            app.update(cx, |app, cx| match ready {
+                Ok(()) => app.host().forward(id, origin, &command, cx),
+                Err(refused) => app.shell().read(cx).reply(id, &refused.to_string()),
+            })
+        })
+        .detach();
     }
 
     pub fn set_app(&self, app: WeakEntity<DeckhandApp>) {
@@ -162,16 +191,14 @@ impl HostApi for Host {
                 });
             });
         }
-        let message = format!("{ID_PREFIX}{id}");
-        let refused = match refusal(&command) {
-            Some(why) => json!({ "ok": false, "error": why }).to_string(),
-            None if self.link.send(&out::command(&message, &command.to_string(), true, "")) => {
-                self.asks(&message, request.origin(), &command);
-                let (app, origin) = (self.app.borrow().clone(), request.origin());
-                return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(Some(&message), &origin, &command, cx))));
-            }
-            None => NOT_CONNECTED.into(),
+        let Some(why) = refusal(&command) else {
+            return match command["type"].as_str() {
+                Some("rename_path") => self.rename(id, request.origin(), command, false, cx),
+                Some(SAVE_AND_RENAME) => self.rename(id, request.origin(), command, true, cx),
+                _ => self.forward(id, request.origin(), &command, cx),
+            };
         };
+        let refused = json!({ "ok": false, "error": why }).to_string();
         let app = self.app.borrow().clone();
         cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, &refused))));
     }

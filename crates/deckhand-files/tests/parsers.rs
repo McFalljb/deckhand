@@ -188,6 +188,9 @@ fn a_digest_follows_the_user_and_not_the_program() {
         "model = \"a\"\n[mcp_servers.x]\nargs = [\n  2,\n]\n",
         "model = \"a\"\n[projects.\"/w\"]\nother = 1\n[mcp_servers.x]\nargs = [\n  1,\n]\n",
         "model = \"a\"\n[mcp_servers.x]\n",
+        // Codex writes its tables without quotes: with them it is the user's
+        "model = \"a\"\n[\"notice\"]\nseen = true\n[mcp_servers.x]\nargs = [\n  1,\n]\n",
+        "model = \"a\"\n['projects'.\"/w\"]\ntrust_level = \"trusted\"\n[mcp_servers.x]\nargs = [\n  1,\n]\n",
         "",
     ];
     for text in other {
@@ -203,6 +206,10 @@ fn a_loosely_read_file_gives_its_first_keys() {
     assert_eq!(read("name = \"a\"\r\nmodel = gpt-5 # c\nlist = [\n 'b',\n]\n[x]\nafter ="), wanted(&[("name", "\"a\""), ("model", "\"gpt-5\""), ("list", "[\n 'b',\n]")]));
     assert_eq!(read("tools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n"), None);
     assert_eq!(read("a = \"\\q\""), None);
+    for nul in ["a = \"b\\u0000c\"", "a = \"\\U00000000\"", "a = [\"\\u0000\"]", "b = 1\na = { c = \"\\u0000\" }\n[d]", "a = \"\"\"\n\\u0000\"\"\""] {
+        assert_eq!(read(nul), None, "{nul}");
+    }
+    assert_eq!(read("a = '\\u0000'").unwrap()[0].1, "'\\u0000'");
 
     // a helper agent of Codex's as v1 read it: with a mark, a NUL, all three ends of a line, a value without quotes,
     // a text over several lines, and nonsense after the first table
@@ -283,6 +290,52 @@ fn a_group_loses_its_parentheses_and_a_name_does_not() {
     assert_eq!(bare("(echo foo(bar))"), ["echo", "foo(bar)"]);
     assert_eq!(bare("\"(\" \")\""), ["(", ")"]);
     assert_eq!(bare("( () )"), Vec::<String>::new());
+}
+
+#[test]
+fn a_word_that_is_shown_keeps_its_tilde() {
+    let words = ["", "plain-1_2.3/4:5+6@7,8=9%", "~", "~/path", "~/a b", "it's", "\"q\"", "a\\b", "$(id)", "`id`", "a;b|c&d#e", "#hash"];
+    let line = |quote: fn(&str) -> String| words.map(quote).join(" ");
+    let (run, shown) = (line(shell::quote), line(shell::quote_for_reading));
+    // a shell would make the home folder of a bare one
+    assert!(run.contains(" '~' '~/path' '~/a b' ") && shown.contains(" ~ ~/path '~/a b' "), "{run} {shown}");
+    for line in [run, shown] {
+        assert_eq!((texts(&line, Mode::Secrets), shell::arguments(&line).unwrap()), (words.map(str::to_owned).to_vec(), words.map(str::to_owned).to_vec()));
+    }
+}
+
+/// A text sixteen times as long may take that much longer, and some. Work for each pair would take 256 times as long.
+#[test]
+fn a_long_text_takes_as_long_as_its_length() {
+    let lines = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+    let group = |text: &str| drop(shell::without_group(&shell::words(text, Mode::Meaning)));
+    type Case<'a> = (&'a str, &'a dyn Fn(usize) -> String, &'a dyn Fn(&str));
+    let cases: [Case; 11] = [
+        ("keys", &|n| lines(n, &|n| format!("k{n}: 1\n")), &|text| drop(front::parse_flat(text).unwrap())),
+        ("one list", &|n| format!("[{}]", "a, ".repeat(n)), &|text| drop(front::list(text))),
+        ("block lists", &|n| "- a\n".repeat(n), &|text| drop(front::block_list(&front::lines(text), 0))),
+        ("tables", &|n| lines(n, &|n| format!("[m.k{n}]\n")), &|text| drop(toml::table_names(text, "m"))),
+        ("unclosed values", &|n| "a = [\n".repeat(n), &|text| assert_eq!(toml::digest(text, |_, _| false).len(), 32)),
+        ("root values", &|n| lines(n, &|n| format!("k{n} = 1\n")), &|text| drop(toml::root_values(text).unwrap())),
+        ("one word's end", &|n| format!("(x{}", ")".repeat(n)), &group),
+        ("words before", &|n| "( ".repeat(n), &group),
+        ("words after", &|n| format!("x{}", " )".repeat(n)), &group),
+        ("commands", &|n| "a $(b `c`; d) <<E\n".repeat(n), &|text| drop((shell::commands(text, Mode::Meaning), shell::commands(text, Mode::Secrets)))),
+        ("unclosed commands", &|n| "$( ` \" ".repeat(n), &|text| drop((shell::commands(text, Mode::Secrets), shell::words(text, Mode::Meaning)))),
+    ];
+    for (name, text, read) in cases {
+        let fastest = |n: usize| {
+            let text = text(n);
+            let once = || {
+                let start = std::time::Instant::now();
+                read(&text);
+                start.elapsed()
+            };
+            (0..5).map(|_| once()).min().unwrap()
+        };
+        let (short, long) = (fastest(1500), fastest(16 * 1500));
+        assert!(long < 80 * short, "{name}: {short:?}, then {long:?}");
+    }
 }
 
 proptest! {

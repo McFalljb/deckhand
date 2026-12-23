@@ -5,7 +5,9 @@
 //!   a chat belongs to, and v1's history. It survives a power cut.
 //! - [`INDEX`] is a cache of the notes, chats and skills, built from their files. Losing it loses nothing.
 //!
-//! An `owner` or a `chat` of the index is the id of one in the store. Times are seconds since 1970.
+//! An `owner` or a `chat` of the index is the `tag` of one in the store: a random one that the table makes, so that none
+//! is ever given twice, not even if an older copy of the store is put back. **One that the store doesn't know belongs to
+//! nobody,** and only the user and Atlas see it. Times are seconds since 1970.
 
 use super::Schema;
 
@@ -19,7 +21,8 @@ const STORE_1: &str = "
 -- Whose a note is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
 -- What nobody can say is unknown, and only the user and Atlas see it.
 CREATE TABLE owner (
-  id   INTEGER PRIMARY KEY AUTOINCREMENT, -- (the index has it too: never given twice)
+  id   INTEGER PRIMARY KEY,
+  tag  BLOB NOT NULL UNIQUE DEFAULT (randomblob(8)) CHECK (length(tag) = 8), -- its name in the index
   kind TEXT NOT NULL CHECK (kind IN ('everyone', 'folder', 'project', 'unknown')),
   path TEXT CHECK (substr(path, 1, 1) = '/'),
   -- the name of its file of notes, without the end
@@ -33,7 +36,7 @@ INSERT INTO owner (kind, file) VALUES ('everyone', 'everyone'), ('unknown', 'unk
 -- A chat by its harness's own name for it. Written when it is first seen, and kept when the index is built again
 -- or its worktree is gone. Two accounts with different texts under one name are two chats.
 CREATE TABLE chat (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- (the index has it too: never given twice)
+  tag          BLOB PRIMARY KEY DEFAULT (randomblob(8)) CHECK (length(tag) = 8), -- its name in the index
   harness      TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'copilot', 'pi', 'antigravity')),
   conversation TEXT NOT NULL CHECK (conversation <> ''),
   account      TEXT NOT NULL, -- empty: the harness's own
@@ -71,21 +74,23 @@ CREATE INDEX history_owner ON history (owner);
 ";
 
 const INDEX_1: &str = "
--- A file that was read, up to which byte, and what it was then.
+-- A file that was read, up to which byte, and what it was then. The rest of a chat is read from `Place`.
 CREATE TABLE source (
   id       INTEGER PRIMARY KEY,
   path     TEXT NOT NULL UNIQUE,
   file     INTEGER NOT NULL, -- its inode
   size     INTEGER NOT NULL,
   modified INTEGER NOT NULL, -- in nanoseconds
-  read_to  INTEGER NOT NULL DEFAULT 0 CHECK (read_to >= 0)
+  read_to  INTEGER NOT NULL DEFAULT 0 CHECK (read_to >= 0),
+  before   BLOB CHECK (length(before) = 32), -- the hash of what stood before it
+  CHECK ((read_to = 0) = (before IS NULL))
 ) STRICT;
 
 CREATE TABLE chat (
-  id           INTEGER PRIMARY KEY,
+  tag          BLOB PRIMARY KEY,
   source       INTEGER NOT NULL REFERENCES source (id) ON DELETE CASCADE,
-  parent       INTEGER REFERENCES chat (id) ON DELETE SET NULL, -- the chat that started this helper
-  owner        INTEGER NOT NULL,
+  parent       BLOB REFERENCES chat (tag) ON DELETE SET NULL, -- the chat that started this helper
+  owner        BLOB NOT NULL,
   account      TEXT NOT NULL,
   harness      TEXT NOT NULL,
   model        TEXT NOT NULL DEFAULT '',
@@ -95,7 +100,8 @@ CREATE TABLE chat (
   ended        INTEGER NOT NULL,
   turns        INTEGER NOT NULL DEFAULT 0,
   failed_calls INTEGER NOT NULL DEFAULT 0,
-  CHECK (parent <> id)
+  CHECK (parent <> tag),
+  UNIQUE (tag, owner, account) -- (for its pieces)
 ) STRICT;
 CREATE INDEX chat_source ON chat (source);
 CREATE INDEX chat_parent ON chat (parent);
@@ -106,15 +112,17 @@ CREATE TABLE piece (
   id      INTEGER PRIMARY KEY,
   source  INTEGER NOT NULL REFERENCES source (id) ON DELETE CASCADE,
   kind    TEXT NOT NULL CHECK (kind IN ('note', 'skill', 'speech', 'tool')),
-  owner   INTEGER NOT NULL,
+  owner   BLOB NOT NULL,
   account TEXT NOT NULL,
-  chat    INTEGER REFERENCES chat (id) ON DELETE CASCADE,
+  chat    BLOB,
   turn    INTEGER,
   author  TEXT NOT NULL DEFAULT '',
   at      INTEGER NOT NULL,
   title   TEXT NOT NULL DEFAULT '',
   body    TEXT NOT NULL,
-  CHECK ((kind IN ('speech', 'tool')) = (chat IS NOT NULL AND turn IS NOT NULL))
+  CHECK ((kind IN ('speech', 'tool')) = (chat IS NOT NULL) AND (chat IS NULL) = (turn IS NULL)),
+  -- what was said in a chat is its owner's and its account's, also when the chat gets another one
+  FOREIGN KEY (chat, owner, account) REFERENCES chat (tag, owner, account) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX piece_source ON piece (source);
 CREATE INDEX piece_chat ON piece (chat, turn);

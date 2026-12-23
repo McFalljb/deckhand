@@ -2,7 +2,8 @@
 //! or that isn't quite TOML.
 
 use sha2::{Digest, Sha256};
-use toml_edit::{DocumentMut, Item, TomlError};
+use std::collections::HashSet;
+use toml_edit::{DocumentMut, Item, Key, TableLike, TomlError};
 
 /// Parses a file of Deckhand's own, such as `plugin.toml`. A text with a NUL in it is refused, also an escaped
 /// one: what it names would end there for the system.
@@ -133,17 +134,18 @@ fn statements(text: &str) -> impl Iterator<Item = Statement<'_>> {
 }
 
 /// The keys of a header line.
-fn header(line: &str) -> Option<Vec<String>> {
+fn header(line: &str) -> Option<Vec<Key>> {
     let document: DocumentMut = line.parse().ok()?;
     let mut keys = Vec::new();
     let mut item = document.as_item();
     loop {
-        let next = match item {
-            Item::ArrayOfTables(tables) => tables.get(0)?.iter().next(),
-            item => item.as_table_like()?.iter().next(),
+        let table: &dyn TableLike = match item {
+            Item::ArrayOfTables(tables) => tables.get(0)?,
+            item => item.as_table_like()?,
         };
-        let Some((key, inner)) = next else { return Some(keys) };
-        keys.push(key.to_owned());
+        let Some((name, _)) = table.iter().next() else { return Some(keys) };
+        let (key, inner) = table.get_key_value(name)?;
+        keys.push(key.clone());
         item = inner;
     }
 }
@@ -157,24 +159,25 @@ fn is_plain(name: &str) -> bool {
 /// last. One that only has tables below it, or a `parent` in quotes, isn't one for Codex either.
 pub fn table_names(text: &str, parent: &str) -> Vec<String> {
     let mut names = Vec::new();
+    let mut known = HashSet::new();
     for statement in statements(text) {
         if let Statement::Header(line) = statement
             && !line.starts_with("[[")
-            && line[1..].trim_start().starts_with(parent)
             && let Some([first, name]) = header(line).as_deref()
-            && first == parent
+            && first.display_repr() == parent
             && is_plain(name)
-            && !names.contains(name)
+            && known.insert(name.get().to_owned())
         {
-            names.push(name.clone());
+            names.push(name.get().to_owned());
         }
     }
     names
 }
 
 /// A hash of a file that changes when the user changes something in it, and not when the program that it belongs
-/// to does: `is_own` says of a table's keys and a key in it whether the program writes it by itself. Comments
-/// and empty lines don't count.
+/// to does: `is_own` says of a table's keys and a key in it whether the program writes it by itself. It gets them as
+/// they are written, with their quotes: `["projects"]` isn't the table that Codex writes. Comments and empty lines
+/// don't count.
 pub fn digest(text: &str, is_own: impl Fn(&[String], &str) -> bool) -> [u8; 32] {
     let mut hash = Sha256::new();
     let mut table: Vec<String> = Vec::new();
@@ -182,7 +185,7 @@ pub fn digest(text: &str, is_own: impl Fn(&[String], &str) -> bool) -> [u8; 32] 
     for statement in statements(text) {
         match statement {
             Statement::Header(line) => {
-                table = header(line).unwrap_or_default();
+                table = header(line).unwrap_or_default().iter().map(|key| key.display_repr().into_owned()).collect();
                 unsaid = Some(line);
             }
             Statement::Entry(entry) => {
@@ -202,7 +205,8 @@ pub fn digest(text: &str, is_own: impl Fn(&[String], &str) -> bool) -> [u8; 32] 
 }
 
 /// The keys before the first table, for a file that another program reads less strictly: a value without quotes
-/// is taken as a text, and what comes after the first table may be anything. `None` if a value never ends.
+/// is taken as a text, and what comes after the first table may be anything. `None` if a value never ends or has a NUL
+/// written in it, like in [`parse`].
 pub fn root_values(text: &str) -> Option<Vec<(String, toml_edit::Value)>> {
     let text = text.replace('\0', "").replace("\r\n", "\n").replace('\r', "\n");
     let mut values = Vec::new();
@@ -211,6 +215,7 @@ pub fn root_values(text: &str) -> Option<Vec<(String, toml_edit::Value)>> {
         let Some((key, value)) = entry.split_once('=') else { continue };
         let (key, value) = (key.trim(), value.trim());
         match entry.parse::<DocumentMut>() {
+            Ok(document) if has_nul(document.as_item()) => return None,
             Ok(mut document) => values.extend(document.remove(key).and_then(|item| item.into_value().ok()).map(|value| (key.to_owned(), value))),
             Err(_) if value.starts_with(['"', '\'', '[', '{']) => return None,
             Err(_) => values.push((key.to_owned(), value.split('#').next().unwrap_or_default().trim().into())),

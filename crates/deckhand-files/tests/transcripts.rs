@@ -1,8 +1,12 @@
 //! What the agents write: the lines of a file within bounds, and what a line of each agent means.
 
-use deckhand_files::transcript::{Call, Limits, Line, Lines, LinesError, Object, Outcome, Usage, claude, codex, copilot, parse, pi};
+use deckhand_files::transcript::{Call, Limits, Line, Lines, LinesError, Object, Outcome, Place, Usage, claude, codex, copilot, parse, pi};
 use proptest::prelude::*;
-use std::io::Read;
+use std::{
+    fs::{self, File},
+    io::{Cursor, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
 
 const ALL: Limits = Limits { read: 1 << 20, text: 1 << 20, line: 64 * 1024 };
 
@@ -31,12 +35,7 @@ fn lines_come_with_their_places_and_their_bounds() {
     let mut lines = Lines::plain(text.as_bytes(), 0, Limits { line: 4, ..ALL });
     let wanted = [(0, "one", ""), (8, "long", "too long"), (20, "fits", ""), (26, "rest", "unfinished")];
     assert_eq!(all(&mut lines).0, seen(&wanted));
-    assert_eq!((lines.position(), lines.is_cut(), lines.bytes_read()), (26, false, 30));
-
-    // from where the last finished line ended
-    let mut lines = Lines::plain(&text.as_bytes()[20..], 20, ALL);
-    lines.next().unwrap();
-    assert_eq!(lines.position(), 26);
+    assert_eq!((lines.is_cut(), lines.bytes_read()), (false, 30));
     // from the middle of a line: the first one is its rest
     assert_eq!(all(&mut Lines::plain(&text.as_bytes()[10..], 10, ALL)).0[0], (10, "nger line".into(), ""));
 }
@@ -45,28 +44,100 @@ fn lines_come_with_their_places_and_their_bounds() {
 fn a_limit_cuts_between_lines_and_never_within_one() {
     let text = "one\ntwo\nthree";
     for limit in 0..=text.len() as u64 + 1 {
-        for limits in [Limits { read: limit, ..ALL }, Limits { text: limit, ..ALL }] {
-            let mut lines = Lines::plain(text.as_bytes(), 0, limits);
+        // nobody looks at the byte after the last one that may be read of the file
+        for (limits, ends) in [(Limits { read: limit, ..ALL }, limit > 13), (Limits { text: limit, ..ALL }, limit >= 13)] {
+            let mut file = Cursor::new(text);
+            let mut lines = Lines::plain(&mut file, 0, limits);
             let count = all(&mut lines).0.len();
-            assert_eq!(
-                (count, lines.is_cut()),
-                (
-                    if limit < 4 {
-                        0
-                    } else if limit < 8 {
-                        1
-                    } else if limit < 13 {
-                        2
-                    } else {
-                        3
-                    },
-                    limit < 13
-                ),
-                "{limits:?}"
-            );
-            assert!(lines.bytes_read() <= limits.read);
+            let whole = text.as_bytes()[..13.min(limit as usize)].iter().filter(|byte| **byte == b'\n').count();
+            assert_eq!((count, lines.is_cut()), (whole + usize::from(ends), !ends), "{limits:?}");
+            let read = lines.bytes_read();
+            assert!(read <= limits.read && file.position() == read, "{limits:?}: {read}");
         }
     }
+}
+
+/// A long chat is shown by its start and its end. (v1 counted the gap; here it is what neither of the two gave.)
+#[test]
+fn the_start_and_the_end_of_a_file_are_read_without_what_is_between() {
+    let mut file = tempfile::tempfile().unwrap();
+    (0..200).for_each(|n| writeln!(file, "{{\"idx\":{n:03},\"text\":\"{}\"}}", "x".repeat(20)).unwrap());
+    let size = file.stream_position().unwrap();
+    let limits = Limits { read: 256, ..ALL };
+    let mut part = |start| {
+        file.seek(SeekFrom::Start(start)).unwrap();
+        let mut lines = Lines::plain(&file, start, limits);
+        let found = all(&mut lines).0;
+        (found, lines.bytes_read())
+    };
+    let (head, tail) = (part(0), part(size - 256));
+    assert_eq!((head.1, tail.1), (256, 256));
+    assert!(head.0[0].1.contains("\"idx\":000") && tail.0.last().unwrap().1.contains("\"idx\":199"));
+    // the first one of the end is the rest of a line, and none is given twice
+    assert!(parse(tail.0[0].1.as_bytes()).is_none() && tail.0[1..].iter().all(|line| parse(line.1.as_bytes()).is_some()));
+    assert!(head.0.last().unwrap().0 < tail.0[0].0);
+}
+
+/// Who has gone before the first line costs no read at all.
+#[test]
+fn nothing_is_read_before_a_line_is_asked_for() {
+    struct Never;
+    impl Read for Never {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("nobody asked");
+        }
+    }
+    assert_eq!(Lines::plain(Never, 0, ALL).bytes_read(), 0);
+    #[cfg(feature = "zstd")]
+    assert_eq!(Lines::zstd(Never, ALL).unwrap().bytes_read(), 0);
+}
+
+/// Reads on from `place` as far as `limits` go, and gives the lines that have an end.
+fn read_on(path: &Path, place: Option<&Place>, limits: Limits) -> Option<(Vec<Seen>, Option<Place>)> {
+    let file = File::open(path).unwrap();
+    let mut lines = match place {
+        Some(place) => Lines::go_on(&file, place, limits).unwrap()?,
+        None => Lines::plain(&file, 0, limits),
+    };
+    let mut found = all(&mut lines).0;
+    found.retain(|line| line.2 != "unfinished");
+    Some((found, lines.place().unwrap()))
+}
+
+#[test]
+fn a_file_that_was_written_again_is_not_read_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    let long = format!("{}\n", "x".repeat(9999));
+    for before in ["one\n", &long, &format!("one\n{long}")] {
+        let whole = format!("{before}partial");
+        fs::write(&path, &whole).unwrap();
+        let place = read_on(&path, None, ALL).unwrap().1.unwrap();
+        assert_eq!(place.at, before.len() as u64);
+        // it grew
+        fs::File::options().append(true).open(&path).unwrap().write_all(b" line\nnext\n").unwrap();
+        let (found, next) = read_on(&path, Some(&place), ALL).unwrap();
+        assert_eq!(found, seen(&[(place.at, "partial line", ""), (place.at + 13, "next", "")]));
+        assert_eq!(next.unwrap().at, place.at + 18);
+        // it was cut, or cut and written again up to there and beyond, at its start or at its end
+        let changed = |at: usize| {
+            let mut text = whole.clone().into_bytes();
+            text[at] ^= 1;
+            String::from_utf8(text).unwrap() + "\nmore\n"
+        };
+        for text in ["".to_owned(), before[..before.len() - 1].to_owned(), "new\nlast record\n".to_owned() + &long, changed(0), changed(before.len() - 2), changed(before.len() - 1)] {
+            fs::write(&path, text).unwrap();
+            assert!(read_on(&path, Some(&place), ALL).is_none());
+        }
+        // or another file with the same text took its place
+        fs::write(&path, &whole).unwrap();
+        assert!(read_on(&path, Some(&place), ALL).is_some());
+        fs::write(dir.path().join("b"), &whole).unwrap();
+        fs::rename(dir.path().join("b"), &path).unwrap();
+        assert!(read_on(&path, Some(&place), ALL).is_none());
+    }
+    fs::write(&path, "no end").unwrap();
+    assert_eq!(read_on(&path, None, ALL).unwrap(), (vec![], None));
 }
 
 struct Failing;
@@ -112,19 +183,18 @@ proptest! {
         }
         let mut lines = Lines::plain(Slow(text.as_bytes(), size), 0, Limits { line: most, ..ALL });
         prop_assert_eq!(all(&mut lines).0, wanted);
-        prop_assert_eq!(lines.position(), text.rfind('\n').map_or(0, |end| end as u64 + 1));
     }
 
     /// Reading on from where a limit cut it gives what reading in one go does.
     #[test]
     fn a_read_goes_on_where_a_limit_cut_it(text in "[ab\r\n]{0,40}", limit in 0u64..45, by_text in any::<bool>()) {
         let limits = if by_text { Limits { text: limit, ..ALL } } else { Limits { read: limit, ..ALL } };
-        let mut first = Lines::plain(text.as_bytes(), 0, limits);
-        let mut found = all(&mut first).0;
-        let at = first.position();
-        found.retain(|line| line.2.is_empty());
-        found.extend(all(&mut Lines::plain(&text.as_bytes()[at as usize..], at, ALL)).0);
-        prop_assert_eq!(found, all(&mut Lines::plain(text.as_bytes(), 0, ALL)).0);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), &text).unwrap();
+        let (mut found, place) = read_on(file.path(), None, limits).unwrap();
+        prop_assert_eq!(place.map_or(0, |place| place.at), text.as_bytes()[..text.len().min(limit as usize)].iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end as u64 + 1));
+        found.extend(read_on(file.path(), place.as_ref(), ALL).unwrap().0);
+        prop_assert_eq!(found, read_on(file.path(), None, ALL).unwrap().0);
     }
 
     #[test]
@@ -145,7 +215,7 @@ mod compressed {
     fn read(file: &[u8], limits: Limits) -> (Vec<Seen>, Option<LinesError>, bool) {
         let mut lines = Lines::zstd(file, limits).unwrap();
         let (seen, error) = all(&mut lines);
-        assert!(lines.bytes_read() <= limits.read && lines.position() <= limits.text);
+        assert!(lines.bytes_read() <= limits.read);
         (seen, error, lines.is_cut())
     }
 
@@ -164,6 +234,16 @@ mod compressed {
 
     #[test]
     fn a_damaged_file_is_named_and_what_was_good_is_kept() {
+        // a window of the largest size that is read, and one of the next
+        let with_window = |log| {
+            let mut encoder = zstd::Encoder::new(Vec::new(), 1).unwrap();
+            encoder.window_log(log).unwrap();
+            encoder.write_all(b"one\n").unwrap();
+            encoder.flush().unwrap();
+            encoder.finish().unwrap()
+        };
+        assert!(matches!(read(&with_window(23), ALL), (lines, None, false) if lines.len() == 1));
+        assert!(matches!(read(&with_window(24), ALL), (lines, Some(LinesError::Damaged), false) if lines.is_empty()));
         for name in ["huge-window", "garbage", "garbage-magic"] {
             assert!(matches!(read(&fixture(name), ALL), (lines, Some(LinesError::Damaged), false) if lines.is_empty()), "{name}");
         }
@@ -246,19 +326,29 @@ fn claude_lines_are_read() {
     );
     let claude::Line::Message(message) = claude::line(&line) else { panic!() };
     assert_eq!((message.is_user, message.is_turn, message.id, message.model, message.stop_reason), (false, true, Some("m1"), Some("opus"), Some("end_turn")));
-    assert_eq!((message.is_api_error, message.error, message.has_thinking()), (true, Some("rate_limit"), true));
+    assert_eq!((message.is_api_error, message.error, message.has_thinking), (true, Some("rate_limit"), true));
     assert_eq!((message.text(), message.texts().next()), ("Done\nReally".into(), Some(" Done")));
     assert_eq!(message.calls().collect::<Vec<_>>(), [Call { id: "t1", name: "Read", arguments: Some(&serde_json::json!({ "path": "a" })) }]);
     assert_eq!(message.usage, Some(Usage { input: 5, output: 7, cache_read: 3, cache_write: 0, cost: 0.1 }));
 
     let line = object(
-        r#"{"type":"user","isMeta":true,"message":{"role":"user","usage":{},"content":[
-            {"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"a"},{"text":"b"}]},{"type":"tool_result","tool_use_id":"t2","content":"c"}]}}"#,
+        r#"{"type":"user","message":{"role":"user","usage":{},"content":[
+            {"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"a"},{"text":""},{"text":"b"}]},{"type":"tool_result","tool_use_id":"t2","content":"c"}]}}"#,
     );
     let claude::Line::Message(message) = claude::line(&line) else { panic!() };
     let outcomes: Vec<_> = message.outcomes().collect();
-    assert_eq!(outcomes, [Outcome { id: "t1", is_error: Some(true), text: "a\nb".into() }, Outcome { id: "t2", is_error: None, text: "c".into() }]);
-    assert_eq!((message.is_user, message.is_turn, message.usage), (true, false, None));
+    assert_eq!(outcomes, [Outcome { id: "t1", is_error: Some(true), text: "a\n\nb".into() }, Outcome { id: "t2", is_error: None, text: "c".into() }]);
+    assert_eq!((message.is_user, message.is_turn, message.usage), (true, true, None));
+
+    // what isn't said counts for its usage, and none of its content is given: a kind that isn't known, and Claude's own
+    let content =
+        r#""message":{"role":"assistant","content":[{"type":"thinking"},{"type":"text","text":"x"},{"type":"tool_use","id":"t"},{"type":"tool_result","content":"y"}],"usage":{"output_tokens":7}}"#;
+    for kind in [r#""type":"newmeta""#, r#""type":"assistant","isMeta":true"#, r#""type":"assistant","isCompactSummary":true"#, r#""kind":1"#] {
+        let line = object(&format!("{{{kind},{content}}}"));
+        let claude::Line::Message(message) = claude::line(&line) else { panic!() };
+        assert_eq!((message.is_turn, message.usage.unwrap().output, message.has_thinking), (false, 7, true), "{kind}");
+        assert_eq!((message.text(), message.texts().count(), message.calls().count(), message.outcomes().count()), (String::new(), 0, 0, 0), "{kind}");
+    }
 
     assert_eq!(claude::line(&object(r#"{"type":"custom-title","customTitle":"T"}"#)), claude::Line::OwnTitle("T"));
     assert_eq!(claude::line(&object(r#"{"type":"ai-title","aiTitle":"T"}"#)), claude::Line::Title("T"));
@@ -377,6 +467,7 @@ fn pi_lines_are_read() {
     let usage = Some(Usage { input: 1, ..Usage::default() });
     let data = object(r#"{"goal":1}"#);
     let outcome = |milliseconds| pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\nb".into() }, milliseconds };
+    let spaced = pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\n\nb".into() }, milliseconds: None };
     let cases = [
         (r#"{"type":"session_info","name":"N"}"#, pi::Line::Name("N")),
         (r#"{"type":"model_change","provider":"p","modelId":"m"}"#, pi::Line::Model { provider: Some("p"), model: Some("m") }),
@@ -388,6 +479,12 @@ fn pi_lines_are_read() {
             outcome(Some(8)),
         ),
         (r#"{"type":"message","message":{"role":"toolResult","toolName":"bash","toolCallId":"c","isError":false,"content":"a\nb"}}"#, outcome(None)),
+        // an empty part between two is an empty line
+        (r#"{"type":"message","message":{"role":"toolResult","toolName":"bash","toolCallId":"c","isError":false,"content":[{"text":""},{"text":"a"},{"text":""},{"text":"b"}]}}"#, spaced),
+        // what the model was told isn't said by anybody, but it may name a helper's role
+        (r#"{"type":"message","message":{"role":"developer","content":"x <active_agent name=\"Scout\"/>"}}"#, pi::Line::Instructions { role: Some("scout".into()) }),
+        (r#"{"type":"message","message":{"role":"system","content":[{"type":"text","text":"x"},{"text":"<active_agent name='worker'/>"}]}}"#, pi::Line::Instructions { role: Some("worker".into()) }),
+        (r#"{"type":"message","message":{"role":"system","content":"secret"}}"#, pi::Line::Instructions { role: None }),
         (r#"{"type":"message","message":{"role":"custom"}}"#, pi::Line::Other),
         ("{}", pi::Line::Other),
     ];

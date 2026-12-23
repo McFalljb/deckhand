@@ -13,7 +13,7 @@ CREATE TABLE plugin (
 CREATE TABLE item (
   plugin TEXT NOT NULL REFERENCES plugin (id) ON DELETE CASCADE,
   key    TEXT NOT NULL CHECK (key <> ''),
-  value  TEXT NOT NULL CHECK (json_valid(value)),
+  value  TEXT NOT NULL CHECK (json_valid(value) AND instr(value, char(0)) = 0), -- (json_valid stops at a NUL)
   PRIMARY KEY (plugin, key)
 ) STRICT, WITHOUT ROWID;
 
@@ -29,7 +29,7 @@ CREATE TABLE snapshot (
 CREATE TABLE snapshot_item (
   snapshot INTEGER NOT NULL REFERENCES snapshot (id) ON DELETE CASCADE,
   key      TEXT NOT NULL CHECK (key <> ''),
-  value    TEXT NOT NULL CHECK (json_valid(value)),
+  value    TEXT NOT NULL CHECK (json_valid(value) AND instr(value, char(0)) = 0),
   PRIMARY KEY (snapshot, key)
 ) STRICT, WITHOUT ROWID;
 ";

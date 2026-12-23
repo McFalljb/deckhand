@@ -177,37 +177,107 @@ fn a_store_goes_forward_and_nothing_else_is_ever_written_over() {
     }
 }
 
-/// What a program leaves that ends without closing its database: the last changes are only in the log.
+/// A database with all that is beside it, but for the index of the log, which is SQLite's own to change.
+fn files(path: &Path) -> [Option<Vec<u8>>; 3] {
+    ["", "-wal", "-journal"].map(|end| fs::read(format!("{}{end}", path.display())).ok())
+}
+
+/// What a program leaves that ends now.
+fn left(live: &Path, name: &str) -> std::path::PathBuf {
+    let path = live.with_file_name(name);
+    for end in ["", "-wal", "-shm", "-journal"] {
+        let _ = fs::copy(format!("{}{end}", live.display()), format!("{}{end}", path.display()));
+    }
+    path
+}
+
+fn is_kept(path: &Path, schema: &Schema, is_right: fn(&OpenError) -> bool) {
+    let before = files(path);
+    let error = sqlite::open(path, schema, Lasts::PowerCut, WAIT).unwrap_err();
+    assert!(is_right(&error), "{error:?}");
+    assert!(files(path) == before, "{path:?}, {error:?}: {:?}", files(path).map(|file| file.map(|bytes| bytes.len())));
+}
+
+/// The last changes of a program that didn't close its database are only in the log.
 #[test]
 fn a_store_that_is_refused_keeps_every_byte_and_its_log() {
     let folder = folder();
     let live = folder.path().join("live.db");
     let writer = sqlite::open(&live, &NEXT, Lasts::Crash, WAIT).unwrap();
     writer.execute("INSERT INTO a VALUES (1, 2)", []).unwrap();
-    let all = |of: &str| ["", "-wal", "-shm", "-journal"].map(|end| fs::read(folder.path().join(format!("{of}.db{end}"))).ok());
-    let left = all("live");
-    assert!(left[1].as_ref().is_some_and(|log| !log.is_empty()));
-    // with the log, without its index, and closed as it should be
-    for (n, files) in [vec![0, 1, 2], vec![0, 1], vec![0]].into_iter().enumerate() {
-        let path = folder.path().join(format!("{n}.db"));
-        let name = n.to_string();
-        if files.len() == 1 {
-            drop(sqlite::open(&path, &NEXT, Lasts::Crash, WAIT).unwrap());
-        } else {
-            for file in files {
-                fs::write(folder.path().join(format!("{n}.db{}", ["", "-wal", "-shm"][file])), left[file].as_ref().unwrap()).unwrap();
-            }
-        }
-        let before = all(&name);
-        for schema in [SCHEMA, Schema { id: 8, ..NEXT }] {
-            assert!(matches!(sqlite::open(&path, &schema, Lasts::PowerCut, WAIT), Err(OpenError::Newer | OpenError::Another)));
-            assert!(all(&name) == before, "{n}: {:?}", all(&name).map(|file| file.map(|bytes| bytes.len())));
-        }
-        assert_eq!(number(&sqlite::open(&path, &NEXT, Lasts::Crash, WAIT).unwrap(), "SELECT count(*) FROM a"), i64::from(n < 2));
+    assert!(files(&live)[1].as_ref().is_some_and(|log| !log.is_empty()));
+    let with_index = left(&live, "with-index.db");
+    let without = left(&live, "without.db");
+    fs::remove_file(folder.path().join("without.db-shm")).unwrap();
+    let closed = folder.path().join("closed.db");
+    drop(sqlite::open(&closed, &NEXT, Lasts::Crash, WAIT).unwrap());
+    // the first one while another connection has it open
+    for (path, rows) in [(live, 1), (with_index, 1), (without, 1), (closed, 0)] {
+        is_kept(&path, &SCHEMA, |error| matches!(error, OpenError::Newer));
+        is_kept(&path, &Schema { id: 8, ..NEXT }, |error| matches!(error, OpenError::Another));
+        assert_eq!(number(&sqlite::open(&path, &NEXT, Lasts::Crash, WAIT).unwrap(), "SELECT count(*) FROM a"), rows);
     }
-    // while another one has it open too
-    assert!(matches!(sqlite::open(&live, &SCHEMA, Lasts::Crash, WAIT), Err(OpenError::Newer)));
-    assert_eq!(number(&sqlite::open(&live, &NEXT, Lasts::Crash, WAIT).unwrap(), "SELECT count(*) FROM a"), 1);
+}
+
+/// Another program's database that was cut short in the middle of a change: its old pages are only in the journal.
+#[test]
+fn another_programs_journal_is_not_written_back() {
+    let folder = folder();
+    let live = folder.path().join("live.db");
+    let other = Connection::open(&live).unwrap();
+    other
+        .execute_batch(
+            "PRAGMA cache_size = 2; CREATE TABLE x (b); INSERT INTO x VALUES ('old'); BEGIN; UPDATE x SET b = 'new';
+             WITH RECURSIVE n (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n LIMIT 128) INSERT INTO x SELECT zeroblob(4096) FROM n",
+        )
+        .unwrap();
+    let cut = left(&live, "cut.db");
+    assert!(files(&cut)[2].as_ref().is_some_and(|journal| journal[0] != 0 && journal.len() > 4096));
+    for path in [&live, &cut] {
+        is_kept(path, &SCHEMA, |error| matches!(error, OpenError::Another));
+    }
+    // it still has all it had, and one that is a cache is made again
+    let as_cache = left(&live, "cache.db");
+    assert_eq!(Connection::open(&cut).unwrap().query_row("SELECT b FROM x", [], |row| row.get::<_, String>(0)).unwrap(), "old");
+    assert_eq!(number(&sqlite::open_cache(&as_cache, &SCHEMA, WAIT).unwrap(), "SELECT count(*) FROM a"), 0);
+
+    // Deckhand's own is empty while it has a journal. One that had a page isn't, even if the file says nothing now
+    let own = folder.path().join("own.db");
+    for (pages, is_own) in [(1u32, false), (0, true)] {
+        fs::write(&own, "").unwrap();
+        let mut journal = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7, 0, 0, 0, 0, 1, 2, 3, 4];
+        journal.extend([pages, 512, 4096].map(u32::to_be_bytes).concat());
+        journal.resize(512, 0);
+        fs::write(folder.path().join("own.db-journal"), journal).unwrap();
+        if is_own {
+            assert_eq!(number(&sqlite::open(&own, &SCHEMA, Lasts::PowerCut, WAIT).unwrap(), "SELECT count(*) FROM a"), 0);
+        } else {
+            is_kept(&own, &SCHEMA, |error| matches!(error, OpenError::Another));
+        }
+    }
+}
+
+#[test]
+fn a_step_that_fails_leaves_the_rows_and_the_older_version() {
+    let folder = folder();
+    let live = folder.path().join("live.db");
+    let writer = sqlite::open(&live, &SCHEMA, Lasts::Crash, WAIT).unwrap();
+    writer.execute("INSERT INTO a VALUES (5)", []).unwrap();
+    let broken = Schema { id: 7, steps: &["", "UPDATE a SET n = 6; CREATE TABLE b (n); SELECT nothing"] };
+    for path in [left(&live, "left.db"), live] {
+        assert!(matches!(sqlite::open(&path, &broken, Lasts::PowerCut, WAIT), Err(OpenError::Sql(_))));
+        let connection = sqlite::open(&path, &SCHEMA, Lasts::PowerCut, WAIT).unwrap();
+        assert_eq!((number(&connection, "SELECT n FROM a"), number(&connection, "SELECT count(*) FROM sqlite_schema")), (5, 1));
+        healthy(&connection);
+    }
+}
+
+#[test]
+fn any_wait_is_one_that_sqlite_takes() {
+    let folder = folder();
+    let path = folder.path().join("a.db");
+    let connections = [sqlite::open(&path, &SCHEMA, Lasts::Crash, Duration::MAX), sqlite::open_cache(&path, &SCHEMA, Duration::MAX), sqlite::open_to_read(&path, Duration::MAX)];
+    assert_eq!(connections.map(|connection| number(&connection.unwrap(), "PRAGMA busy_timeout")), [i64::from(i32::MAX); 3]);
 }
 
 #[test]
@@ -259,7 +329,7 @@ fn the_memory_store_keeps_what_exists_nowhere_else() {
     store
         .execute_batch(
             "INSERT INTO owner (id, kind, path, file) VALUES (10, 'project', '/p', 'p'), (11, 'folder', '/p', 'p-all');
-             INSERT INTO chat (id, harness, conversation, account, owner, first_seen) VALUES (1, 'claude', 'c', '', 10, 1), (2, 'claude', 'c', 'work', 2, 1);
+             INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('claude', 'c', '', 10, 1), ('claude', 'c', 'work', 2, 1);
              INSERT INTO forgotten (owner, text, at) VALUES (NULL, zeroblob(32), 1), (10, zeroblob(32), 1);
              INSERT INTO forgotten (note, at) VALUES ('mem_1', 1);
              INSERT INTO history (owner, kind, source, revision, at, text) VALUES (10, 'summary', 's:0:2', 1, 1, 'x'), (10, 'waiting', 's:2:2', 3, 1, NULL);",
@@ -283,6 +353,10 @@ fn the_memory_store_keeps_what_exists_nowhere_else() {
             "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('claude', 'd', '', 99, 1)",
             "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('other', 'd', '', 10, 1)",
             "DELETE FROM owner WHERE id = 10",
+            // the index knows it by its tag
+            "INSERT INTO owner (kind, path, file, tag) SELECT 'project', '/q', 'q', tag FROM owner WHERE id = 10",
+            "INSERT INTO owner (kind, path, file, tag) VALUES ('project', '/q', 'q', x'00')",
+            "INSERT INTO chat (harness, conversation, account, owner, first_seen, tag) SELECT 'pi', 'd', '', 10, 1, tag FROM chat",
             // what is forgotten is forgotten once
             "INSERT INTO forgotten (owner, text, at) VALUES (NULL, zeroblob(32), 1)",
             "INSERT INTO forgotten (owner, text, at) VALUES (10, zeroblob(32), 1)",
@@ -294,17 +368,34 @@ fn the_memory_store_keeps_what_exists_nowhere_else() {
             "INSERT INTO history (owner, kind, source, at) VALUES (10, 'summary', 'n', 1)",
         ],
     );
-    // the index has a chat's id: no later chat gets it
-    store.execute_batch("DELETE FROM chat; INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('pi', 'd', '', 10, 1)").unwrap();
-    assert_eq!(number(&store, "SELECT id FROM chat"), 3);
-    // and an owner's
-    let add = "INSERT INTO owner (kind, path, file) VALUES ('project', '/new', 'new')";
-    store.execute(add, []).unwrap();
-    let first = store.last_insert_rowid();
-    store.execute("DELETE FROM owner WHERE id = ?1", [first]).unwrap();
-    store.execute(add, []).unwrap();
-    assert!(store.last_insert_rowid() > first);
     healthy(&store);
+}
+
+/// The index outlives a store that is put back, and what the store counted up to then would be given out again.
+#[test]
+fn no_owner_and_no_chat_gets_the_tag_of_another_also_after_a_copy_was_put_back() {
+    let folder = folder();
+    let path = folder.path().join("memory.db");
+    let open = || sqlite::open(&path, &memory::STORE, Lasts::Crash, WAIT).unwrap();
+    drop(open());
+    let copy = fs::read(&path).unwrap();
+    let mut tags = std::collections::HashSet::new();
+    for n in 0..4 {
+        if n % 2 == 0 {
+            fs::write(&path, &copy).unwrap();
+        }
+        let store = open();
+        store
+            .execute_batch(
+                "DELETE FROM chat; DELETE FROM owner WHERE path IS NOT NULL; INSERT INTO owner (kind, path, file) VALUES ('project', '/p', 'p');
+                 INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('pi', 'c', '', last_insert_rowid(), 1)",
+            )
+            .unwrap();
+        for table in ["owner", "chat"] {
+            tags.insert(store.query_row(&format!("SELECT tag FROM {table} ORDER BY rowid DESC"), [], |row| row.get::<_, [u8; 8]>(0)).unwrap());
+        }
+    }
+    assert_eq!(tags.len(), 8);
 }
 
 #[test]
@@ -314,15 +405,15 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
     index
         .execute_batch(
             "INSERT INTO source (id, path, file, size, modified) VALUES (1, '/a', 1, 1, 1), (2, '/b', 2, 1, 1), (3, '/n', 3, 1, 1);
-             INSERT INTO chat (id, source, owner, account, harness, started, ended) VALUES (1, 1, 10, '', 'pi', 1, 1);
-             INSERT INTO chat (id, source, parent, owner, account, harness, started, ended) VALUES (2, 2, 1, 10, '', 'pi', 1, 1);
-             INSERT INTO piece (id, source, kind, owner, account, chat, turn, at, title, body) VALUES (1, 1, 'speech', 10, '', 1, 1, 1, 'Café', 'ranking pages'), (2, 1, 'tool', 10, '', 1, 2, 1, '', 'ranked'), (3, 2, 'speech', 10, '', 2, 1, 1, '', 'ranks');
-             INSERT INTO piece (id, source, kind, owner, account, at, body) VALUES (4, 3, 'note', 1, '', 1, 'rank rank rank');
+             INSERT INTO chat (tag, source, owner, account, harness, started, ended) VALUES (x'01', 1, x'10', '', 'pi', 1, 1);
+             INSERT INTO chat (tag, source, parent, owner, account, harness, started, ended) VALUES (x'02', 2, x'01', x'10', '', 'pi', 1, 1);
+             INSERT INTO piece (id, source, kind, owner, account, chat, turn, at, title, body) VALUES (1, 1, 'speech', x'10', '', x'01', 1, 1, 'Café', 'ranking pages'), (2, 1, 'tool', x'10', '', x'01', 2, 1, '', 'ranked'), (3, 2, 'speech', x'10', '', x'02', 1, 1, '', 'ranks');
+             INSERT INTO piece (id, source, kind, owner, account, at, body) VALUES (4, 3, 'note', x'aa', '', 1, 'rank rank rank');
              INSERT INTO note (piece, id, revision) VALUES (4, 'mem_1', zeroblob(32));",
         )
         .unwrap();
     let found = |index: &Connection, words: &str| -> Vec<i64> {
-        let mut statement = index.prepare("SELECT piece.id FROM words JOIN piece ON piece.id = words.rowid WHERE words MATCH ?1 AND owner IN (1, 10) ORDER BY bm25(words), piece.id").unwrap();
+        let mut statement = index.prepare("SELECT piece.id FROM words JOIN piece ON piece.id = words.rowid WHERE words MATCH ?1 AND owner IN (x'aa', x'10') ORDER BY bm25(words), piece.id").unwrap();
         statement.query_map([words], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
     };
     // by its stem, the best first, and without its accent
@@ -331,16 +422,30 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
     refused(
         &mut index,
         &[
-            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (1, 'speech', 1, '', 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'note', 1, '', 1, 1, 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (9, 'note', 1, '', 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (1, 'diary', 1, '', 1, '')",
+            // it is a chat's with its turn, or it isn't
+            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (1, 'speech', x'10', '', 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, chat, at, body) VALUES (1, 'tool', x'10', '', x'01', 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, turn, at, body) VALUES (1, 'speech', x'10', '', 1, 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'note', x'10', '', x'01', 1, 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, chat, at, body) VALUES (1, 'note', x'10', '', x'01', 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, turn, at, body) VALUES (1, 'skill', x'10', '', 1, 1, '')",
+            // and then its owner's and its account's
+            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'speech', x'aa', '', x'01', 1, 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'speech', x'10', 'b', x'01', 1, 1, '')",
+            "UPDATE piece SET owner = x'aa' WHERE id = 1",
+            "UPDATE source SET read_to = 5 WHERE id = 1",
+            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (9, 'note', x'aa', '', 1, '')",
+            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (1, 'diary', x'aa', '', 1, '')",
             "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(32))",
-            "UPDATE chat SET parent = 1",
+            "UPDATE chat SET parent = x'01'",
         ],
     );
     index.execute("UPDATE piece SET body = 'other' WHERE id = 4", []).unwrap();
     assert_eq!((found(&index, "rank").len(), found(&index, "other")), (3, vec![4]));
+    // a chat that gets another owner takes its pieces along
+    index.execute("UPDATE chat SET owner = x'bb' WHERE tag = x'02'", []).unwrap();
+    assert_eq!((number(&index, "SELECT count(*) FROM piece WHERE owner = x'bb'"), found(&index, "rank").len()), (1, 2));
+    index.execute("UPDATE chat SET owner = x'10' WHERE tag = x'02'", []).unwrap();
     // a file that is gone takes all of its own along, and a helper stays without its parent
     index.execute("DELETE FROM source WHERE id IN (1, 3)", []).unwrap();
     assert_eq!((found(&index, "rank"), found(&index, "cafe"), found(&index, "other")), (vec![3], vec![], vec![]));
@@ -374,13 +479,19 @@ fn a_plugins_data_is_its_own_and_goes_with_it() {
             "INSERT INTO snapshot_item VALUES (2, 'k', '1')",
         ],
     );
+    // (`json_valid` alone looks no further than a NUL)
+    for table in ["item", "snapshot_item"] {
+        let error = store.execute(&format!("UPDATE {table} SET value = ?1"), ["null\0junk"]).unwrap_err();
+        assert!(error.to_string().contains("constraint failed"), "{error}");
+        store.execute(&format!("UPDATE {table} SET value = ?1"), [r#""\u0000""#]).unwrap();
+    }
     store.execute("DELETE FROM plugin WHERE id = 'a'", []).unwrap();
     let left = ["item", "snapshot", "snapshot_item"].map(|table| number(&store, &format!("SELECT count(*) FROM {table}")));
     assert_eq!(left, [1, 0, 0]);
     healthy(&store);
 }
 
-const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 500_000, rows: 100, bytes: 32 * 1024 };
+const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 500_000, rows: 100, bytes: 32 * 1024, memory: 64 << 20 };
 
 fn snapshot(limits: QueryLimits) -> Snapshot {
     let tables = "CREATE TABLE events (seq INTEGER, body TEXT); CREATE TABLE hidden (secret TEXT)";
@@ -497,4 +608,65 @@ fn an_agents_query_has_an_end() {
     let mut snapshot = of(8192).unwrap();
     let answer = snapshot.query("SELECT b, length(c), instr(c, 'y'), substr(b, 1, 1) FROM a", || false).unwrap();
     assert_eq!(answer.rows, [vec![Value::Text("é".repeat(4096)), Value::Integer(8192), Value::Integer(0), Value::Text("é".into())]]);
+}
+
+#[test]
+fn an_answer_is_as_large_as_it_may_be_and_no_larger() {
+    let ask = |bytes, sql: &str| snapshot(QueryLimits { bytes, ..LIMITS }).query(sql, || false);
+    let size = |answer: &Answer| {
+        let names: usize = answer.columns.iter().map(String::len).sum();
+        let of = |value: &Value| match value {
+            Value::Text(text) => text.len(),
+            Value::Blob(bytes) => bytes.len(),
+            _ => 8,
+        };
+        names + answer.rows.iter().flatten().map(of).sum::<usize>()
+    };
+    for (sql, whole) in [
+        ("SELECT 'xyz' AS abc, x'0102' AS d", 3 + 1 + 3 + 2),
+        // text that is none is given with a character of three bytes for each of its own
+        ("SELECT cast(x'fffeff' as text) AS a", 1 + 9),
+        ("SELECT seq AS a FROM events LIMIT 3", 1 + 3 * 8),
+    ] {
+        let answer = ask(whole, sql).unwrap();
+        assert_eq!((size(&answer), answer.is_cut), (whole, false), "{sql}");
+        let answer = ask(whole - 1, sql).unwrap();
+        assert!(answer.is_cut && size(&answer) < whole, "{sql}");
+    }
+    assert!(ask(10, "SELECT 1 AS longcolumn").unwrap().rows.is_empty());
+    assert!(matches!(ask(9, "SELECT 1 AS longcolumn"), Err(QueryError::Sql(_))));
+}
+
+#[test]
+fn a_query_without_a_step_or_a_caller_does_nothing() {
+    let short = "SELECT count(*) FROM events";
+    let with = |steps| snapshot(QueryLimits { steps, ..LIMITS }).query(short, || false);
+    assert_eq!((with(0), with(1)), (Err(QueryError::TooMuch), Err(QueryError::TooMuch)));
+    assert!(with(1000).is_ok());
+    assert_eq!(snapshot(LIMITS).query(short, || true), Err(QueryError::Stopped));
+    // not even looked at
+    assert_eq!(snapshot(LIMITS).query("no SQL", || true), Err(QueryError::Stopped));
+}
+
+/// The rows of a join that SQLite has to keep: the worst that was found took 261 MB within the other limits.
+#[test]
+fn a_query_has_only_so_much_memory() {
+    let used = || unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    let run = |memory: usize| {
+        let mut snapshot = Snapshot::new("CREATE TABLE events (seq INTEGER, body TEXT)", &["events"], QueryLimits { memory, ..LIMITS }, |events| {
+            let mut add = events.prepare("INSERT INTO events VALUES (?1, ?2)")?;
+            (0..400).try_for_each(|n| add.execute((n, "x".repeat(8000))).map(drop))
+        })
+        .unwrap();
+        let before = used();
+        unsafe { rusqlite::ffi::sqlite3_memory_highwater(1) };
+        let answer = snapshot.query("SELECT max(a.body) OVER (PARTITION BY b.seq) FROM events a, events b LIMIT 1", || false);
+        let most = unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) } - before;
+        assert!(snapshot.query("SELECT count(*) FROM events", || false).is_ok(), "the next one starts anew");
+        (answer.is_ok(), usize::try_from(most).unwrap())
+    };
+    for megabytes in [4, 16] {
+        let (is_ok, most) = run(megabytes << 20);
+        assert!(!is_ok && (megabytes << 20..(megabytes + 2) << 20).contains(&most), "{most}");
+    }
 }

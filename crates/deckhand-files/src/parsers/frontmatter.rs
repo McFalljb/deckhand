@@ -3,7 +3,7 @@
 //! Its parts are slices of the text, so writing one key back leaves every other byte as it was. One byte order
 //! mark before it is allowed, and spaces after its dashes.
 
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 const MARK: &str = "\u{feff}";
 
@@ -308,6 +308,7 @@ impl std::error::Error for FlatError {}
 /// guess: jobs run by what is in it.
 pub fn parse_flat(front: &str) -> Result<Vec<(String, Value)>, FlatError> {
     let mut found: Vec<(String, Value)> = Vec::new();
+    let mut known = HashSet::new();
     for (n, line) in front.lines().enumerate() {
         let error = |what: String| Err(FlatError { line: n + 1, key: None, what });
         if line.trim().is_empty() || line.starts_with('#') {
@@ -325,7 +326,7 @@ pub fn parse_flat(front: &str) -> Result<Vec<(String, Value)>, FlatError> {
         if !value.is_empty() && !value.starts_with([' ', '\t', '\r']) {
             return error(format!("expected a space after {key}:"));
         }
-        if found.iter().any(|(known, _)| known == key) {
+        if !known.insert(key) {
             return error(format!("{key} is set twice"));
         }
         let value = flat_value(value.trim()).map_err(|what| FlatError { line: n + 1, key: Some(key.into()), what: what.into() })?;

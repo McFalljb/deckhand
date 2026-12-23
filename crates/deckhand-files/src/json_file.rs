@@ -1,5 +1,6 @@
 //! Deckhand's own small JSON files. One that can't be read is never written over: the next save moves it aside
-//! first, and one with single bad entries is copied aside.
+//! first, and one with single bad entries is copied aside. So is one with something that its type doesn't know, such as a
+//! newer Deckhand's field: the save after it would lose that.
 
 use std::{
     ffi::OsString,
@@ -11,6 +12,7 @@ use std::{
 };
 
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
     read::{ReadError, read_own},
@@ -63,7 +65,12 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         let mut file = Self { path: path.into(), most, lasts, aside: Aside::Nothing, holds: PhantomData };
         let loaded = match read_own(path, most) {
             Ok(None) => Ok(None),
-            Ok(Some(text)) => serde_json::from_slice(&text).map(Some).map_err(LoadError::NotJson),
+            Ok(Some(text)) => serde_json::from_slice(&text).map_err(LoadError::NotJson).map(|value| {
+                if !would_keep_all(&value, &text) {
+                    file.aside = Aside::Copy;
+                }
+                Some(value)
+            }),
             Err(error) => Err(LoadError::Read(error)),
         };
         if loaded.is_err() {
@@ -84,13 +91,15 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         self.aside = Aside::Move;
     }
 
-    /// Writes `value`, for the user alone, if it can be read again within the file's limit. If the file that is there can't be kept first, nothing is written.
+    /// Writes `value`, for the user alone, if it can be read again as [`JsonFile::open`] does. If the file that is there
+    /// can't be kept first, nothing is written.
     pub fn save(&mut self, value: &T, now: SystemTime) -> Result<(), WriteError> {
         let mut text = serde_json::to_vec(value).map_err(std::io::Error::from)?;
         text.push(b'\n');
         if text.len() > self.most {
             return Err(WriteError::TooLarge);
         }
+        serde_json::from_slice::<T>(&text).map_err(WriteError::Unreadable)?;
         make_folders(folder_of(&self.path), (self.lasts == Lasts::PowerCut).then_some(Sync::Given))?;
         self.set_aside(now)?;
         write_atomic(&self.path, &text, 0o600, self.lasts)
@@ -136,9 +145,32 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
     }
 }
 
+/// Whether `value`, written again, has all that is in `text`, which it was read from.
+fn would_keep_all<T: Serialize>(value: &T, text: &[u8]) -> bool {
+    matches!((serde_json::to_value(value), serde_json::from_slice(text)), (Ok(again), Ok(file)) if has_all(&again, &file))
+}
+
+fn has_all(again: &Value, file: &Value) -> bool {
+    match (again, file) {
+        // (a field that is left out when it is empty)
+        (Value::Object(again), Value::Object(file)) => file.iter().all(|(key, value)| again.get(key).map_or(value.is_null(), |again| has_all(again, value))),
+        (Value::Array(again), Value::Array(file)) => {
+            // (a set is written in any order)
+            let sorted = |list: &[Value]| {
+                let mut list: Vec<String> = list.iter().map(Value::to_string).collect();
+                list.sort();
+                list
+            };
+            again.len() == file.len() && (again.iter().zip(file).all(|(again, file)| has_all(again, file)) || sorted(again) == sorted(file))
+        }
+        (Value::Number(again), Value::Number(file)) => again == file || again.as_f64() == file.as_f64(),
+        _ => again == file,
+    }
+}
+
 /// The entries of a list that can be read, and how many can't: one bad entry doesn't cost the others
 /// ([`JsonFile::keep_a_copy`]).
-pub fn good_entries<E: DeserializeOwned>(list: Vec<serde_json::Value>) -> (Vec<E>, usize) {
+pub fn good_entries<E: DeserializeOwned>(list: Vec<Value>) -> (Vec<E>, usize) {
     let all = list.len();
     let good: Vec<E> = list.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect();
     let bad = all - good.len();

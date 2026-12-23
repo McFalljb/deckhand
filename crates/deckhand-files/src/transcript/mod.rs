@@ -9,7 +9,7 @@ pub mod copilot;
 mod lines;
 pub mod pi;
 
-pub use lines::{Limits, Line, Lines, LinesError};
+pub use lines::{Limits, Line, Lines, LinesError, Place};
 
 use serde_json::{Map, Value};
 
@@ -97,6 +97,18 @@ fn texts<'a>(content: Option<&'a Value>, kinds: &'static [&'static str]) -> impl
 /// Texts that aren't empty, each from a new line.
 fn joined<'a>(texts: impl Iterator<Item = &'a str>) -> String {
     texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// What a program gave back: its text, or its parts of text, an empty one between two others as an empty line.
+fn output(content: Option<&Value>) -> String {
+    let mut out = String::new();
+    for text in texts(content, &[]) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(text);
+    }
+    out
 }
 
 /// A program that an agent started.

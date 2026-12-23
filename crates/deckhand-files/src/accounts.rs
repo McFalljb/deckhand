@@ -63,6 +63,7 @@ pub fn update(file: &Path, most: usize, now: SystemTime, change: impl FnOnce(&mu
     if text.len() > most {
         return Err(AccountsError::Write(WriteError::TooLarge));
     }
+    serde_json::from_slice::<Map<String, Value>>(&text).map_err(|error| AccountsError::Write(WriteError::Unreadable(error)))?;
     if !lock.is_held() {
         return Err(AccountsError::Lock(LockError::Held(None)));
     }

@@ -20,7 +20,7 @@ use rusqlite::{
 use std::{
     fmt,
     fs::File,
-    io,
+    io::{self, Read},
     os::unix::ffi::OsStrExt,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -81,18 +81,25 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
 
 /// Opens a database of Deckhand's own, and makes it if there is none. `wait` is for another connection that writes.
 ///
-/// An error never changes the file or its log: what is in a store that can't be read may be all there is. A
-/// store that has to survive a power cut isn't opened on a disk that can't promise that.
+/// **What it refuses stays as it is:** after [`OpenError::Damaged`], [`Another`](OpenError::Another) or
+/// [`Newer`](OpenError::Newer) the file, its `-wal` and its `-journal` have every byte that they had. (`-shm` is
+/// SQLite's index of the log, and may be another one.) If a step of the schema fails, the rows are the same as before,
+/// and the older Deckhand opens it again; its bytes may differ.
+///
+/// A store that has to survive a power cut isn't opened on a disk that can't promise that.
 pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Result<Connection, OpenError> {
     let path = without_links(path)?;
     match File::options().write(true).create_new(true).mode(0o600).open(&path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
         _ => {}
     }
-    check_untouched(&path, schema)?;
+    look(&path, schema)?;
     let mut connection = Connection::open_with_flags(&path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
-    connection.busy_timeout(wait)?;
+    set_wait(&connection, wait)?;
+    // (while it may still be refused: whoever had it open may be gone by now, and the last one to close moves the log)
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    check(&connection, schema)?;
     connection.pragma_update_and_check(None, "journal_mode", "wal", |row| {
         let mode: String = row.get(0)?;
         if mode == "wal" { Ok(()) } else { Err(rusqlite::Error::InvalidQuery) }
@@ -106,33 +113,66 @@ pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Resul
     }
     connection.pragma_update(None, "fullfsync", is_full)?;
     connection.pragma_update(None, "checkpoint_fullfsync", is_full)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     Ok(connection)
 }
 
-/// Refuses a database that isn't this one, or a newer one, and leaves it as it is. A usual connection would write an
-/// index for a log that another program left, and move that log into the file when it closes.
-fn check_untouched(path: &Path, schema: &Schema) -> Result<(), OpenError> {
+/// The version of the tables that are there, or why it isn't this database. It changes nothing: each look sees more
+/// than the one before, and is only taken if nothing speaks against it. `None` if another connection has it open.
+fn look(path: &Path, schema: &Schema) -> Result<Option<usize>, OpenError> {
+    // The file by itself, which says whose it is. (An error may only mean that the rest is in the log)
+    let alone = Connection::open_with_flags(immutable(path), flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI))?;
+    guard(&alone)?;
+    if let Err(error @ OpenError::Another) = check(&alone, schema) {
+        return Err(error);
+    }
+    if has_journal_with_pages(path)? {
+        return Err(OpenError::Another);
+    }
+    // With its log. A usual connection would write an index for one that another program left, and move it into the
+    // file when it closes
     let connection = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    // (one that this connection makes goes with it)
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, Path::new(&log).exists())?;
-    connection.busy_timeout(Duration::ZERO)?;
+    // (a log that this connection makes goes with it)
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, beside(path, "-wal").exists())?;
+    set_wait(&connection, Duration::ZERO)?;
     // whoever is alone with a log has its index in memory
     connection.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))?;
     match check(&connection, schema) {
-        // another connection has it open, and is the one that tidies up
-        Err(OpenError::Sql(error)) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(()),
-        version => version.map(drop),
+        Err(OpenError::Sql(error)) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
+        version => version.map(Some),
     }
+}
+
+/// Whether there is a journal that SQLite would write back into the file. Deckhand's own databases have a log
+/// instead, and a journal only while the empty file becomes one: that has no pages of anybody's.
+fn has_journal_with_pages(path: &Path) -> io::Result<bool> {
+    const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let mut head = Vec::new();
+    match File::open(beside(path, "-journal")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        file => file?.take(20).read_to_end(&mut head)?,
+    };
+    // the first byte says whether it counts, and the last four how many pages the file had
+    Ok(head.first().is_some_and(|byte| *byte != 0) && !(head.starts_with(&MAGIC) && head[16..] == [0; 4]))
+}
+
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
+/// SQLite takes up to 24 days, which stand for any longer time.
+fn set_wait(connection: &Connection, wait: Duration) -> rusqlite::Result<()> {
+    connection.busy_timeout(wait.min(Duration::from_millis(i32::MAX as u64)))
 }
 
 /// Like [`open`], for what can be made again: a file that is damaged or of another version is replaced by an empty
 /// one. No other connection may have it open.
 pub fn open_cache(path: &Path, schema: &Schema, wait: Duration) -> Result<Connection, OpenError> {
-    match open_to_read(path, wait).and_then(|connection| check(&connection, schema)) {
-        Ok(version) if version != 0 && version != schema.steps.len() => remove(path)?,
+    match look(&without_links(path)?, schema) {
+        Ok(Some(version)) if version != 0 && version != schema.steps.len() => remove(path)?,
         Err(OpenError::Damaged | OpenError::Another | OpenError::Newer) => remove(path)?,
         // (none yet, or an error that says nothing about the file)
         _ => {}
@@ -140,12 +180,10 @@ pub fn open_cache(path: &Path, schema: &Schema, wait: Duration) -> Result<Connec
     open(path, schema, Lasts::Crash, wait)
 }
 
-/// Removes a database with its log.
+/// Removes a database with its log and its journal.
 pub fn remove(path: &Path) -> io::Result<()> {
-    for end in ["", "-wal", "-shm"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(end);
-        match std::fs::remove_file(name) {
+    for end in ["", "-wal", "-shm", "-journal"] {
+        match std::fs::remove_file(beside(path, end)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
@@ -157,7 +195,7 @@ pub fn remove(path: &Path) -> io::Result<()> {
 pub fn open_to_read(path: &Path, wait: Duration) -> Result<Connection, OpenError> {
     let connection = Connection::open_with_flags(without_links(path)?, flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
-    connection.busy_timeout(wait)?;
+    set_wait(&connection, wait)?;
     Ok(connection)
 }
 

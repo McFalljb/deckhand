@@ -54,7 +54,7 @@ const FUNCTIONS: &[&str] = &[
 ];
 
 /// Steps between two looks at whether to stop.
-const STEPS: u32 = 100;
+const STEPS: u64 = 100;
 
 /// How large a query, its work and its answer may be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,8 +70,12 @@ pub struct QueryLimits {
     /// Steps of SQLite's machine.
     pub steps: u64,
     pub rows: usize,
-    /// Of the whole answer.
+    /// Of the whole answer: its values as they are given back, and the names of its columns.
     pub bytes: usize,
+    /// What SQLite may take for the work: rows to sort, to group or to compare. Rows of a join have no other bound than
+    /// `steps` times `value_bytes`. SQLite counts for the whole program, so this is what all of it took meanwhile, and a
+    /// query may take up to [`STEPS`] rows more.
+    pub memory: usize,
 }
 
 /// The rows that match, and whether there were more.
@@ -86,7 +90,7 @@ pub struct Answer {
 pub enum QueryError {
     /// Something else than one query that reads.
     NotAllowed(String),
-    /// More work than [`QueryLimits::steps`].
+    /// More work than [`QueryLimits::steps`], or more [`QueryLimits::memory`] for it.
     TooMuch,
     /// Its caller stopped it.
     Stopped,
@@ -169,19 +173,27 @@ impl Snapshot {
         Ok(Self { connection, limits, was_refused })
     }
 
-    /// Runs one query. `stop` is asked again and again while it runs: for its time, and for a caller who has gone.
+    /// Runs one query. `stop` is asked before it starts and again and again while it runs: for its time, and for a
+    /// caller who has gone.
     pub fn query(&mut self, sql: &str, mut stop: impl FnMut() -> bool + Send + 'static) -> Result<Answer, QueryError> {
-        let steps = self.limits.steps;
+        if self.limits.steps == 0 {
+            return Err(QueryError::TooMuch);
+        }
+        if stop() {
+            return Err(QueryError::Stopped);
+        }
+        let (steps, between) = (self.limits.steps, self.limits.steps.min(STEPS));
+        let most = memory_used().saturating_add(self.limits.memory);
         let mut done = 0;
         let is_stopped = Arc::new(AtomicBool::new(false));
         let was_stopped = is_stopped.clone();
         self.connection.progress_handler(
-            STEPS as i32,
+            between as i32,
             Some(move || {
-                done += u64::from(STEPS);
+                done += between;
                 let is_stop = stop();
                 is_stopped.fetch_or(is_stop, Ordering::Relaxed);
-                is_stop || done >= steps
+                is_stop || done >= steps || memory_used() > most
             }),
         )?;
         self.was_refused.store(false, Ordering::Relaxed);
@@ -200,22 +212,25 @@ impl Snapshot {
             return Err(QueryError::NotAllowed("this isn't a SELECT".into()));
         }
         let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
-        let mut left = self.limits.bytes.saturating_sub(columns.iter().map(String::len).sum());
+        let Some(mut left) = self.limits.bytes.checked_sub(columns.iter().map(String::len).sum()) else {
+            return Err(QueryError::Sql("the names of the columns are longer than the answer may be".into()));
+        };
         let mut answer = Answer { columns, rows: Vec::new(), is_cut: false };
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let mut values = Vec::with_capacity(answer.columns.len());
             let mut bytes = 0;
             for column in 0..answer.columns.len() {
-                let value = row.get_ref(column)?;
-                bytes += match value {
-                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.len(),
-                    _ => size_of::<i64>(),
-                };
-                values.push(match value {
+                let value = match row.get_ref(column)? {
                     ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).into_owned()),
                     value => value.try_into().map_err(rusqlite::Error::from)?,
-                });
+                };
+                bytes += match &value {
+                    Value::Text(text) => text.len(),
+                    Value::Blob(bytes) => bytes.len(),
+                    _ => size_of::<i64>(),
+                };
+                values.push(value);
             }
             if answer.rows.len() == self.limits.rows || bytes > left {
                 answer.is_cut = true;
@@ -226,6 +241,13 @@ impl Snapshot {
         }
         Ok(answer)
     }
+}
+
+/// Bytes that SQLite has in use, in all of this program.
+fn memory_used() -> usize {
+    // SAFETY: it takes nothing, and may be asked from any thread at any time
+    let used = unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    usize::try_from(used).unwrap_or(0)
 }
 
 /// What a query may do: read the tables that are there for it, and compute.

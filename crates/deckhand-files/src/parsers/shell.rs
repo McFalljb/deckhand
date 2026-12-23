@@ -3,6 +3,8 @@
 //! No shell is imitated. Where this guards something, it is one guard of several, and it errs on the side of
 //! seeing more ([`Mode::Secrets`]).
 
+use std::collections::VecDeque;
+
 /// What the parts are for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -145,7 +147,7 @@ fn part(line: &str, mode: Mode, depth: usize, out: &mut Vec<String>) {
 /// `line` without the bodies of its here-documents: a script in one isn't a command of this shell.
 fn without_here_documents(line: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
-    let mut waiting: std::collections::VecDeque<(String, bool)> = [].into();
+    let mut waiting: VecDeque<(String, bool)> = [].into();
     for line in line.split('\n') {
         if let Some((end, is_indented)) = waiting.front() {
             let line = line.trim_end_matches('\r');
@@ -277,29 +279,40 @@ impl Word {
 
 /// The words of a command without the parentheses of a group around it: `(git status)`.
 pub fn without_group(words: &[Word]) -> Vec<String> {
-    let mut texts: Vec<(&str, bool)> = words.iter().map(|word| (&*word.text, word.quoted)).collect();
-    while let Some((first, false)) = texts.first_mut() {
+    let mut texts: VecDeque<(&str, bool)> = words.iter().map(|word| (&*word.text, word.quoted)).collect();
+    while let Some((first, false)) = texts.front_mut() {
         *first = first.trim_start_matches('(');
         if !first.is_empty() {
             break;
         }
-        texts.remove(0);
+        texts.pop_front();
     }
-    while let Some((last, false)) = texts.last_mut() {
-        while last.ends_with(')') && last.matches(')').count() > last.matches('(').count() {
-            *last = &last[..last.len() - 1];
-        }
+    while let Some((last, false)) = texts.back_mut() {
+        // (those that close one of its own stay)
+        let too_many = last.matches(')').count().saturating_sub(last.matches('(').count());
+        let at_end = last.len() - last.trim_end_matches(')').len();
+        *last = &last[..last.len() - too_many.min(at_end)];
         if !last.is_empty() {
             break;
         }
-        texts.pop();
+        texts.pop_back();
     }
     texts.into_iter().map(|(text, _)| text.to_owned()).collect()
 }
 
 /// `argument` as one word, whatever is in it. [`arguments`] gives it back.
 pub fn quote(argument: &str) -> String {
-    let is_plain = |c: u8| c.is_ascii_alphanumeric() || b"_./:-+@,=%".contains(&c);
+    quote_all_but(argument, b"_./:-+@,=%")
+}
+
+/// Like [`quote`], but a `~` alone needs no quotes: for a command that is shown or searched, where `~/notes` is to stay
+/// what the user wrote. A shell would put the home folder in its place.
+pub fn quote_for_reading(argument: &str) -> String {
+    quote_all_but(argument, b"_./:-+@,=%~")
+}
+
+fn quote_all_but(argument: &str, plain: &[u8]) -> String {
+    let is_plain = |c: u8| c.is_ascii_alphanumeric() || plain.contains(&c);
     if !argument.is_empty() && argument.bytes().all(is_plain) {
         return argument.to_owned();
     }

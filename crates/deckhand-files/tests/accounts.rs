@@ -3,6 +3,7 @@
 use deckhand_files::{
     accounts::{AccountsError, read, update},
     lock::LockError,
+    write::WriteError,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -133,6 +134,8 @@ fn the_file_is_private_and_changed_only_when_it_can_be_read() {
     let most = text.len();
     update(&file, most, now, |_| true).unwrap();
     assert!(update(&file, most, now, |accounts| add(accounts, json!({}))).is_err());
+    let deep = (0..200).fold(json!(null), |inner, _| json!([inner]));
+    assert!(matches!(update(&file, MOST, now, |accounts| add(accounts, deep.clone())), Err(AccountsError::Write(WriteError::Unreadable(_)))));
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 
     for text in ["[]", "{", "\"a\""] {

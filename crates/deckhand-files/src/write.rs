@@ -59,6 +59,8 @@ pub enum WriteError {
     Io(io::Error),
     /// More than its reader takes. Nothing was changed.
     TooLarge,
+    /// Its reader would refuse it, such as lists within lists that are too deep. Nothing was changed.
+    Unreadable(serde_json::Error),
     /// The new text is in place, but the disk couldn't be made to keep it, or can't promise that it does.
     NotKept(io::Error),
 }
@@ -69,6 +71,7 @@ impl fmt::Display for WriteError {
             Self::NotAFile => f.write_str("there is something else than a file in its place"),
             Self::Io(error) => error.fmt(f),
             Self::TooLarge => f.write_str("it would be too large to be read again"),
+            Self::Unreadable(error) => write!(f, "it could not be read again: {error}"),
             Self::NotKept(error) => write!(f, "it is written, but may not survive a power cut: {error}"),
         }
     }

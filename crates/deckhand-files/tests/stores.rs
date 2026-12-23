@@ -49,10 +49,58 @@ fn what_is_saved_is_read_again() {
     file.save(&value, NOW).unwrap();
     assert_eq!(open(&path).1.unwrap().unwrap(), value);
     assert!(fs::read_to_string(&path).unwrap().ends_with("}\n"));
-    // a key of a later version is passed over
-    fs::write(&path, r#"{"machines":[],"new":{"a":1}}"#).unwrap();
-    assert_eq!(open(&path).1.unwrap().unwrap(), Machines::default());
     assert_eq!(names(path.parent().unwrap()), ["m.json"]);
+}
+
+#[test]
+fn what_a_newer_version_wrote_is_kept_before_it_is_lost() {
+    #[derive(Serialize, Deserialize)]
+    struct Known {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        #[serde(default)]
+        tags: std::collections::HashSet<String>,
+        #[serde(default)]
+        kind: Kind,
+        #[serde(default)]
+        below: Vec<Known>,
+    }
+    #[derive(Serialize, Deserialize, Default)]
+    #[serde(rename_all = "lowercase")]
+    enum Kind {
+        #[default]
+        One,
+        #[serde(other)]
+        Other,
+    }
+    let cases = [
+        (r#"{"name":"a"}"#, false),
+        (r#"{"name":"a","port":null,"below":[{"name":"b"}]}"#, false),
+        // a set has no order
+        (r#"{"tags":["5","4","3","2","1","6"],"port":1,"name":"a"}"#, false),
+        (r#"{"name":"a","new":1}"#, true),
+        (r#"{"name":"a","new":{}}"#, true),
+        (r#"{"name":"a","below":[{"name":"b"},{"name":"c","new":false}]}"#, true),
+        (r#"{"name":"a","tags":["1","1"]}"#, true),
+        // a kind that only the newer one has
+        (r#"{"name":"a","kind":"two"}"#, true),
+    ];
+    for (text, is_kept) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.json");
+        fs::write(&path, text).unwrap();
+        for _ in 0..2 {
+            let (mut file, loaded) = JsonFile::<Known>::open(&path, 1000, Lasts::Crash, NOW);
+            let value = loaded.unwrap().unwrap();
+            file.save(&value, NOW).unwrap();
+            file.save(&value, NOW).unwrap();
+        }
+        // once, and not again for what this version has written
+        let copies: Vec<_> = names(dir.path()).into_iter().filter(|name| name != "m.json").collect();
+        assert_eq!(copies, if is_kept { vec!["m.json.unreadable-0"] } else { vec![] }, "{text}");
+        assert!(copies.iter().all(|name| fs::read_to_string(dir.path().join(name)).unwrap() == text));
+    }
 }
 
 #[test]
@@ -142,6 +190,13 @@ fn what_could_not_be_read_again_is_not_written() {
     file.move_aside();
     assert!(matches!(file.save(&value(1), NOW), Err(WriteError::TooLarge)));
     assert_eq!((names(dir.path()), open(&path).1.unwrap()), (vec!["m.json".to_owned()], Some(value(0))));
+    // nor is one that is written in more levels than are read
+    let deep = |levels: usize| Machines { machines: vec![(0..levels).fold(serde_json::Value::Null, |inner, _| vec![inner].into())], note: String::new() };
+    let deepest = (0..200).take_while(|levels| serde_json::from_slice::<Machines>(&serde_json::to_vec(&deep(*levels)).unwrap()).is_ok()).last().unwrap();
+    assert!(matches!(file.save(&deep(deepest + 1), NOW), Err(WriteError::Unreadable(_))));
+    assert_eq!((names(dir.path()), open(&path).1.unwrap()), (vec!["m.json".to_owned()], Some(value(0))));
+    file.save(&deep(deepest), NOW).unwrap();
+    assert_eq!(open(&path).1.unwrap(), Some(deep(deepest)));
 }
 
 const HANDOVER: Kind = Kind::new("handover");

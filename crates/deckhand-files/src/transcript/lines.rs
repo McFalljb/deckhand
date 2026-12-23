@@ -1,5 +1,10 @@
-use std::fmt;
-use std::io::{self, ErrorKind, Read};
+use sha2::{Digest, Sha256};
+use std::{
+    fmt,
+    fs::File,
+    io::{self, ErrorKind, Read, Seek, SeekFrom},
+    os::unix::fs::{FileExt, MetadataExt},
+};
 
 const CHUNK: usize = 32 * 1024;
 
@@ -11,7 +16,7 @@ const WINDOW_LOG: u32 = 23;
 /// How much of a file is read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Limits {
-    /// Bytes of the file.
+    /// Bytes of the file, and not one more. So one that is just as long counts as cut: nobody looked whether it goes on.
     pub read: u64,
     /// Bytes of text, which for a compressed file are far more.
     pub text: u64,
@@ -53,7 +58,7 @@ impl std::error::Error for LinesError {}
 struct Source<R> {
     file: R,
     left: u64,
-    /// There was more than the limit.
+    /// More than the limit was asked for.
     is_over: bool,
     failure: Option<io::Error>,
     read: u64,
@@ -61,10 +66,11 @@ struct Source<R> {
 
 impl<R: Read> Read for Source<R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        // (one byte more than the limit tells whether the file ends there)
-        let mut one = [0];
-        let into = if self.left == 0 { &mut one[..] } else { into };
-        let most = into.len().min(usize::try_from(self.left).unwrap_or(usize::MAX).max(1));
+        if self.left == 0 {
+            self.is_over = true;
+            return Err(ErrorKind::Other.into());
+        }
+        let most = into.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let read = loop {
             match self.file.read(&mut into[..most]) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -75,10 +81,6 @@ impl<R: Read> Read for Source<R> {
                 Ok(read) => break read,
             }
         };
-        if self.left == 0 {
-            self.is_over = read > 0;
-            return if self.is_over { Err(ErrorKind::Other.into()) } else { Ok(0) };
-        }
         self.left -= read as u64;
         self.read += read as u64;
         Ok(read)
@@ -234,15 +236,61 @@ impl<R: Read> Lines<R> {
         self.is_over
     }
 
-    /// Where in the text to go on later: after the last line that has an end. One that a limit cut, or that isn't
-    /// finished yet, is read again from its start.
-    pub fn position(&self) -> u64 {
-        self.finished
-    }
-
     /// Bytes read of the file.
     pub fn bytes_read(&mut self) -> u64 {
         self.input.source().read
+    }
+}
+
+/// Where to go on with a plain file that its program adds to: after the last line that had an end. One that a limit
+/// cut, or that wasn't finished yet, is read again from its start.
+///
+/// Keep all of it. The offset alone fits any file that is long enough.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Place {
+    /// Bytes from the start of the file.
+    pub at: u64,
+    /// Its inode.
+    pub file: u64,
+    /// The SHA-256 of what stood before `at`: the first 4 KiB of the file, then the last 4 KiB. What was changed
+    /// between them, and nowhere else, isn't noticed.
+    pub before: [u8; 32],
+}
+
+impl Place {
+    /// `None` if the file is shorter.
+    fn of(file: &File, at: u64) -> io::Result<Option<Self>> {
+        const MOST: u64 = 4096;
+        let mut part = vec![0; at.min(MOST) as usize];
+        let mut hash = Sha256::new();
+        for from in [0, at - part.len() as u64] {
+            match file.read_exact_at(&mut part, from) {
+                Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+                result => result?,
+            }
+            hash.update(&part);
+        }
+        Ok(Some(Self { at, file: file.metadata()?.ino(), before: hash.finalize().into() }))
+    }
+}
+
+impl<'a> Lines<&'a File> {
+    /// The lines after `place`. `None` if the file isn't the one that was read up to there: it was replaced, cut or
+    /// written again, so what was read of it counts no more, and all of it is to be read with [`Lines::plain`].
+    pub fn go_on(mut file: &'a File, place: &Place, limits: Limits) -> io::Result<Option<Self>> {
+        if Place::of(file, place.at)? != Some(*place) {
+            return Ok(None);
+        }
+        file.seek(SeekFrom::Start(place.at))?;
+        Ok(Some(Self::plain(file, place.at, limits)))
+    }
+
+    /// Where to go on later. `None` if no line had an end yet, or the file was cut meanwhile: start again then.
+    pub fn place(&self) -> io::Result<Option<Place>> {
+        match &self.input {
+            Input::Plain(source) if self.finished > 0 => Place::of(source.file, self.finished),
+            _ => Ok(None),
+        }
     }
 }
 

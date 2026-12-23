@@ -1,6 +1,6 @@
 //! Claude Code: `~/.claude/projects/<folder>/<chat>.jsonl`.
 
-use super::{Call, Object, Outcome, Usage, cost, count, filled, is_set, joined, object, objects, text, texts};
+use super::{Call, Object, Outcome, Usage, cost, count, filled, is_set, joined, object, objects, output, text, texts};
 use serde_json::Value;
 
 /// Whether a person started a chat, or a program: a helper agent, or one that uses the SDK.
@@ -58,7 +58,8 @@ pub enum Line<'a> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Message<'a> {
     pub is_user: bool,
-    /// Whether it was said. The other ones, such as a summary, only count for their usage.
+    /// Whether it was said. The other ones, such as a summary or a kind that isn't known, only count for their usage,
+    /// and nothing of their content is given.
     pub is_turn: bool,
     pub id: Option<&'a str>,
     pub model: Option<&'a str>,
@@ -68,6 +69,8 @@ pub struct Message<'a> {
     pub is_api_error: bool,
     /// Only for an answer.
     pub usage: Option<Usage>,
+    pub has_thinking: bool,
+    /// Only if it was said.
     content: Option<&'a Value>,
 }
 
@@ -97,16 +100,19 @@ fn message(line: &Object) -> Option<Message<'_>> {
         cache_write: count(usage, "cache_creation_input_tokens"),
         cost: Some(cost(line, "costUSD")).filter(|cost| *cost > 0.0).unwrap_or_else(|| cost(message, "costUSD")),
     });
+    let is_turn = is_turn(line);
+    let content = message.get("content");
     Some(Message {
         is_user,
-        is_turn: is_turn(line),
+        is_turn,
         id: text(message, "id"),
         model: text(message, "model"),
         stop_reason: text(message, "stop_reason"),
         error: text(line, "error"),
         is_api_error: is_set(line, "isApiErrorMessage"),
         usage,
-        content: message.get("content"),
+        has_thinking: !is_user && objects(content).any(|part| matches!(text(part, "type"), Some("thinking" | "redacted_thinking"))),
+        content: content.filter(|_| is_turn),
     })
 }
 
@@ -125,19 +131,11 @@ impl<'a> Message<'a> {
         joined(self.texts()).trim().to_owned()
     }
 
-    pub fn has_thinking(&self) -> bool {
-        self.parts("thinking").chain(self.parts("redacted_thinking")).next().is_some()
-    }
-
     pub fn calls(&self) -> impl Iterator<Item = Call<'a>> {
         self.parts("tool_use").map(|part| Call { id: text(part, "id").unwrap_or_default(), name: text(part, "name").unwrap_or_default(), arguments: part.get("input") })
     }
 
     pub fn outcomes(&self) -> impl Iterator<Item = Outcome<'a>> {
-        self.parts("tool_result").map(|part| Outcome {
-            id: text(part, "tool_use_id").unwrap_or_default(),
-            is_error: part.get("is_error").and_then(Value::as_bool),
-            text: joined(texts(part.get("content"), &[])),
-        })
+        self.parts("tool_result").map(|part| Outcome { id: text(part, "tool_use_id").unwrap_or_default(), is_error: part.get("is_error").and_then(Value::as_bool), text: output(part.get("content")) })
     }
 }

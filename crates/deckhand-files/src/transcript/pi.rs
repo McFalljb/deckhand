@@ -1,6 +1,6 @@
 //! Pi: `<its folder>/sessions/<folder>/<time>_<chat>.jsonl`.
 
-use super::{Call, Object, Outcome, Usage, as_count, cost, count, filled, joined, object, objects, text, texts};
+use super::{Call, Object, Outcome, Usage, as_count, cost, count, filled, joined, object, objects, output, text, texts};
 use serde_json::Value;
 
 /// What a line is.
@@ -28,6 +28,11 @@ pub enum Line<'a> {
         data: Option<&'a Object>,
     },
     Message(Message<'a>),
+    /// What the model was told and nobody said. All that is read in it is the role of a helper agent
+    /// ([`active_agent`]), which may be in a message of the user's too.
+    Instructions {
+        role: Option<String>,
+    },
     /// What a program that Pi started gave back.
     Outcome {
         tool: &'a str,
@@ -111,11 +116,12 @@ fn message(message: &Object) -> Option<Line<'_>> {
     let is_user = match named("role")? {
         "user" => true,
         "assistant" => false,
+        "system" | "developer" => return Some(Line::Instructions { role: texts(content, &[]).find_map(active_agent) }),
         "toolResult" => {
             let milliseconds = |of: &Object| of.get("durationMs").filter(|value| value.as_f64().is_some_and(|n| n >= 0.0)).and_then(as_count);
             return Some(Line::Outcome {
                 tool: named("toolName").unwrap_or_default(),
-                outcome: Outcome { id: named("toolCallId").unwrap_or_default(), is_error: message.get("isError").and_then(Value::as_bool), text: joined(texts(content, &[])) },
+                outcome: Outcome { id: named("toolCallId").unwrap_or_default(), is_error: message.get("isError").and_then(Value::as_bool), text: output(content) },
                 milliseconds: milliseconds(message).or_else(|| milliseconds(object(message, "details")?)),
             });
         }

@@ -496,7 +496,7 @@ export default class Ide extends View {
     // By a timer, which is this view's. What a promise does is done with whichever panel was drawn first, and
     // what an answer draws again is then that one.
     this.cx.timer.after(0, () => {
-      if (tab === "search") {
+      if (tab === "search" && (seen?.tab !== tab || seen.called !== called)) {
         const words = store.getState().ui.ide_search_text;
         if (words) setUi({ ide_search_text: null });
         this.search.call(words);

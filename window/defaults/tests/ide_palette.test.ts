@@ -140,7 +140,7 @@ function state(kind: string, args: any[]) {
 
 /** Its rows, which of them is selected, and what opening one tells the panel. */
 function rowList(self: any) {
-  Object.assign(self, { rows: [], chosen: null });
+  Object.assign(self, { rows: [], chosen: null, folded: new Set() });
   self.selected = () => self.chosen;
   self.select = (id: string | null) => void (self.chosen = self.rows.some((one: any) => one.id === id) ? id : null);
   // (gpui-shell's own limit)
@@ -151,15 +151,16 @@ function rowList(self: any) {
   self.set_rows = (rows: any[]) => void ((self.rows = taken(rows)), rows.some((one) => one.id === self.chosen) || (self.chosen = null));
   self.append = (rows: any[]) => void (self.rows = [...self.rows, ...taken(rows)]);
   self.step = (by: number, headings = false) => {
-    const { rows } = self;
-    let at = rows.findIndex((one: any) => one.id === self.chosen);
+    let heading = "";
+    const shown = self.rows.filter((one: any) => (one.heading && (heading = one.id), one.heading || !self.folded.has(heading)));
+    let at = shown.findIndex((one: any) => one.id === self.chosen);
     if (at < 0 && by < 0) at = 0;
     do at = (at + by + rows.length) % rows.length;
     while (rows[at].heading && !headings);
     return (self.chosen = rows[at].id);
   };
   self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
-  self.fold_all = () => {};
+  self.fold_all = (folded: boolean) => void (self.folded = new Set(folded ? self.rows.filter((one: any) => one.heading).map((one: any) => one.id) : []));
 }
 
 const timers = new Set<() => void>();
@@ -1968,6 +1969,33 @@ describe("the search", () => {
       await find("needle");
       sent.length = 0;
       last(named("RowList")[0], "on_open")("docs/b.md:3:3", true, cx);
+  test("F4 opens what the files that are folded have, however they were folded", async () => {
+    await open();
+    await find("needle");
+    for (const file of FOUND) search().list.folded.add(`/${file.rel}`);
+    search().list.select(`/${FOUND[1].rel}`);
+    setUi({ ide_search_step: "1 1" });
+    await settle();
+    expect(opened()).toEqual([["src/a.rs", 12, 9, true]]);
+  });
+
+  test("the file in front is another, and the keyboard stays where it is", async () => {
+    const tabs = { main_tab: 70, items: [41, 42].map((id) => ({ id, session: 7, kind: "editor", title: `${id}`, set: "ide", pane: 1 })) };
+    const front = (active: number) => ({ tabs, panes: { sessions: [{ session: 7, ide: { active, focused: 1, panes: [{ id: 1, active }] } }] } });
+    start(Ide, { ide_open: true, ide_tab: "search", ide_follow: true }, { ...VIEWS, ...front(41) });
+    await settle();
+    await find("needle");
+    const { focused } = search().words;
+    show(front(42));
+    await settle();
+    show(front(41));
+    await settle();
+    expect(search().words.focused).toBe(focused);
+    setUi({ ide_search_focus: 1 }); // and it is asked for as ever
+    await settle();
+    expect(search().words.focused).toBe(focused + 1);
+  });
+
       await settle();
       return sent.slice(1);
     };

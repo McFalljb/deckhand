@@ -41,8 +41,11 @@ survives :: proc(body: proc()) -> (ok: bool, why: string) {
 		}
 		time.sleep(5 * time.Millisecond)
 	}
-	if posix.WIFSIGNALED(status) do return false, fmt.tprintf("killed by signal %d", posix.WTERMSIG(status))
-	if posix.WIFEXITED(status) && posix.WEXITSTATUS(status) != 0 do return false, fmt.tprintf("exit %d", posix.WEXITSTATUS(status))
+	// not posix.WIFSIGNALED: on Linux Odin's says yes for a plain exit 0 (login_env.odin)
+	how := exit_info_from_wait(status)
+	if how.signal != 0 do return false, fmt.tprintf("killed by signal %d", how.signal)
+	if how.code != 0 do return false, fmt.tprintf("exit %d", how.code)
+	if !how.known do return false, "stopped"
 	return true, ""
 }
 

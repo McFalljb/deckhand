@@ -140,6 +140,8 @@ fn a_name_inside_isnt_left_out() {
     let hidden = FileRule { guest: Some(GuestPath::new("/work").unwrap()), ..rule("/a/b", Access::None) };
     assert_eq!(resolve(vec![rule("/a", Access::None), hidden.clone()]).unwrap().files(), []);
     let work = FileRule { guest: Some(GuestPath::new("/work").unwrap()), ..rule("/c", Access::Read) };
+    let nameless = rule("/a/b", Access::None);
+    assert_eq!(resolve(vec![rule("/a", Access::Read), hidden.clone()]).unwrap().hash(), resolve(vec![rule("/a", Access::Read), nameless]).unwrap().hash());
     assert_eq!(resolve(vec![hidden, work.clone()]).unwrap(), resolve(vec![work]).unwrap());
 }
 

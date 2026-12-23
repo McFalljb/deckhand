@@ -328,6 +328,8 @@ fn a_job_neither_writes_runs_nor_deletes_and_is_never_left_waiting() {
             }
         }
     }
+    let about_a_job = CommandName::ALL.iter().copied().filter(|command| row(*command).about == About::Job).collect::<BTreeSet<_>>();
+    assert_eq!(about_a_job, BTreeSet::from([JobRun, JobStop, JobPause, JobResume, JobMarkRead, JobEnable, JobDelete, JobSetOwner]));
     let file = |harmless| Target { harmless, ..Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false }) };
     assert_eq!(BOTH.map(|harmless| code(&ask(&everything(AgentRole::Job, Level::Free), FileTrash, file(harmless)))), [Some(ErrorCode::UserOnly); 2]);
 }
@@ -353,6 +355,8 @@ fn nobody_gets_past_what_confines_them() {
             };
             assert_eq!([may(Confinement::Sandboxed, true), may(Confinement::None, false)], [sandboxed, without_shell], "{command} {target:?}: in a sandbox, without a shell");
             assert_eq!(may(Confinement::NotKnown, true), !lasts, "{command} {target:?}: what nobody knows counts as read-only");
+            let writes_or_starts = matches!(row(*command).effect, Effect::Files | Effect::Programs) || row(*command).effect == Effect::MayStartPrograms && !target.harmless;
+            assert!(lasts || !writes_or_starts, "{command} {target:?}: for one that may only read, in its own session too");
             if sandboxed && lasts {
                 lasting.insert(*command);
             }

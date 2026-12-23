@@ -27,6 +27,10 @@ pub fn may_wait(surfaces: &Entity<Surfaces>, cx: &mut App) -> bool {
 /// Nothing at `from` has unsaved text any more; or else the answer to who asked.
 pub async fn ready(surfaces: &Entity<Surfaces>, from: String, save: bool, cx: &mut AsyncApp) -> Result<(), Value> {
     let refused = |why: String, files: &[String]| Err(json!({ "ok": false, "error": why, "unsaved": files }));
+    // (the core has the folder it starts from)
+    if !Path::new(&from).is_absolute() {
+        return Err(json!({ "ok": false, "error": "Not renamed: say the whole path while a file has unsaved changes" }));
+    }
     let mut tried = HashSet::new();
     loop {
         let files = unsaved_at(surfaces, from.clone(), cx).await;
@@ -52,7 +56,9 @@ async fn unsaved_at(surfaces: &Entity<Surfaces>, from: String, cx: &mut AsyncApp
         // (a link goes, and what it leads to stays)
         let from = Path::new(&from);
         let from = if from.is_symlink() { in_folder(from).unwrap_or_else(|| from.into()) } else { real(from) };
-        files.into_iter().filter(|file| real(Path::new(file)).starts_with(&from)).collect()
+        // (one that is open here is told of twice, by the name it has here and the core's)
+        let mut seen = HashSet::new();
+        files.into_iter().filter(|file| Some(real(Path::new(file))).is_some_and(|file| file.starts_with(&from) && seen.insert(file))).collect()
     };
     cx.background_executor().spawn(find).await
 }
@@ -142,8 +148,10 @@ mod tests {
         }
         for (from, whose) in [("src/deep/a.txt", "link/deep/a.txt"), ("src", "link/deep/a.txt"), ("src/deep", "link/deep/a.txt"), ("kept.txt", "kept.txt")] {
             let said = ask(&mut desk, &root.join(from), false).unwrap_err();
-            assert!(said["unsaved"].as_array().unwrap().contains(&json!(name(whose))) && said["error"].as_str().unwrap().contains("has unsaved changes"), "{from}: {said}");
+            assert_eq!(said["unsaved"], json!([name(whose)]), "{from}: once");
+            assert!(said["error"].as_str().unwrap().contains("txt has unsaved changes"), "{from}: {said}");
         }
+        assert!(ask(&mut desk, Path::new("src"), true).is_err(), "nobody knows here which folder that is in");
         assert_eq!(fs::read_to_string(root.join("src/deep/a.txt")).unwrap(), "one\n", "nothing is saved unasked");
 
         for (from, text) in [("src/deep/a.txt", "zero one\n"), ("kept.txt", "two\n")] {

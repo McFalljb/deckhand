@@ -194,7 +194,7 @@ export default class Jobs extends View {
   /** The core's `job_sheet`: a new job of `owner`, the edit of `job`, or the end of either. The window saw that it can be. */
   answer(cx, { open, job: id, owner }) {
     if (!open) return this.form.overlay.is_open() ? this.form.overlay.close() : this.leave(cx, () => {});
-    const job = store.getState().jobs.items?.find((one) => one.id === id);
+    const job = id && store.getState().jobs.items?.find((one) => one.id === id); // (a broken note has none)
     if (id && !job) return;
     this.leave(cx, (cx) => {
       if (!job) return this.begin(owner);

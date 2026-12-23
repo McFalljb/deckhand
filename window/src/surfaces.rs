@@ -1622,10 +1622,11 @@ impl Surfaces {
         let Some((doc, _)) = &file.doc else { return };
         let (md, editor) = match &file.view {
             FileView::Editor(_) => (None, true),
-            // (the preview has no find bar)
             FileView::Markdown(view) => {
-                let o = &file.outline;
-                (doc.read(cx).sync().is_open().then(|| MdFacts { line: preview_line(view.read(cx), o, cx), links: o.links.len() as i64, headings: o.headings, matches: -1 }), false)
+                let (view, o) = (view.read(cx), &file.outline);
+                // (find in its source is the editor's own: -1 there, as with no find)
+                let matches = view.finding().map_or(-1, |bar| bar.read(cx).found().len() as i64);
+                (doc.read(cx).sync().is_open().then(|| MdFacts { line: preview_line(view, o, cx), links: o.links.len() as i64, headings: o.headings, matches }), false)
             }
             FileView::Image(_) | FileView::Compare(..) => return,
         };
@@ -4106,6 +4107,28 @@ pub mod tests {
         ask(&mut desk, json!({"save_file": {"tab_id": 6}}));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert_eq!(answers(&desk.sent()), [(false, "the tab closed".into())]);
+    }
+
+    #[test]
+    fn the_core_hears_how_much_find_has_found_in_a_preview() {
+        let mut desk = Desk::new();
+        desk.state(json!([markdown(11, "/p/a.md")]));
+        desk.show(11);
+        desk.serve();
+        desk.show(11);
+        let matches = |desk: &mut Desk| {
+            desk.show(11);
+            tab_facts(&desk.serve(), 11).iter().map(|f| f["md"]["matches"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        desk.serve();
+        desk.with(|s, window, cx| s.in_editor(11, CodeCommand::Find, window, cx));
+        assert_eq!(matches(&mut desk), [0]);
+        for (typed, found) in [("e", vec![11]), ("zzz", vec![0])] {
+            desk.with(|_, window, cx| gpui_kit::test::TestWindowExt::input(window, typed, cx));
+            assert_eq!(matches(&mut desk), found, "{typed}");
+        }
+        desk.with(|s, window, cx| s.show_source(11, true, window, cx));
+        assert_eq!(matches(&mut desk).last(), Some(&-1), "find is closed");
     }
 
     #[test]

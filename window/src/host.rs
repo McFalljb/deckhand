@@ -1099,7 +1099,7 @@ mod tests {
             ("show_project_settings", json!({ "type": "set_focus", "widget": "settings:project_files" })),
             ("filter", json!({ "type": "set_focus", "widget": "sidebar_filter" })),
             ("shortcuts", json!({ "type": "set_focus", "widget": "shortcuts" })),
-            ("chat_instructions", json!({ "type": "open_file", "path": "/chats/AGENTS.md", "session": 1 })),
+            ("chat_instructions", json!({ "type": "open_file", "path": Path::new("/chats").join("AGENTS.md"), "session": 1 })),
         ] {
             assert_eq!(command_of(id, &now), Some(command), "{id}");
         }

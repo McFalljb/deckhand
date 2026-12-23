@@ -452,6 +452,8 @@ test_runner_tests() {
   python3 -B tests/unit_test.py -q
   # every package and vendored archive is named where it is tested, cached and released
   python3 -B tests/build_wiring_test.py -q
+  # the weekly check of the pinned Chromium, on a recorded index
+  python3 -B tests/check-cef-pin-test.py -q
 }
 # cargo in window/, with the Rust release window/rust-toolchain.toml pins: the cargo on PATH when it is
 # that one (rustup reads the file by the folder), else devbox.json's

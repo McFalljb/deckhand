@@ -783,6 +783,10 @@ save_is :: proc(path: string, f: Save_File) -> bool {
 	return now.kind != .Missing && now.st.dev == f.st.dev && now.st.inode == f.st.inode
 }
 
+// Whether tmp is the file this save wrote, with what it wrote in it.
+@(private = "file")
+save_ready :: proc(tmp: string, ours: Save_File) -> bool {return save_is(tmp, ours) && save_holds(tmp, ours)}
+
 // Where a save stands when another program can act (tests: doc_save_step_hook).
 Doc_Save_Step :: enum u8 {
 	Looked, // what is there is what the document stands on; nothing written yet
@@ -814,7 +818,7 @@ doc_save_exclusive : proc(dir: posix.FD, from, to: cstring, destination: posix.F
 save_commit :: proc(tmp, target: string, was, ours: Save_File, missing: bool) -> (done, kept: bool) {
 	ctmp, ctarget := strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(target, context.temp_allocator)
 	save_step(.Written)
-	if !save_is(tmp, ours) do return false, false
+	if !save_ready(tmp, ours) do return false, false
 	if missing {
 		#partial switch doc_save_exclusive(posix.AT_FDCWD, ctmp, ctarget) {
 		case .Ok:     return true, false
@@ -826,7 +830,7 @@ save_commit :: proc(tmp, target: string, was, ours: Save_File, missing: bool) ->
 	if !save_holds(target, was) do return false, false
 	save_step(.Again)
 	if !doc_save_swap(tmp, target) {
-		if !save_holds(target, was) || !save_is(tmp, ours) do return false, false
+		if !save_holds(target, was) || !save_ready(tmp, ours) do return false, false
 		return posix.rename(ctmp, ctarget) == 0, false
 	}
 	save_step(.Swapped)
@@ -911,12 +915,18 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 	wrote = posix.fstat(fd, &sb) == .OK && wrote
 	defer posix.close(fd)
 	st := stamp_of_stat(&sb)
-	ours := Save_File{kind = .File, st = st, hash = doc_hash_buffer(&d.buf)}
+	ours := Save_File{kind = .File, st = st, ctim = sb.st_ctim, hash = doc_hash_buffer(&d.buf)}
 	done, kept := false, false
 	if wrote do done, kept = save_commit(tmp, target, was, ours, now.missing)
 	if done || !kept && save_is(tmp, ours) do posix.unlink(strings.clone_to_cstring(tmp, context.temp_allocator))
 	if !done {
-		if wrote do _, err = save_refusal(d, overwrite_disk)
+		if wrote {
+			// what is there may be another text under the stamp of the base: it is read, now and when Save is
+			// pressed again
+			d.base.mtime_ns = 0
+			now, err = save_refusal(d, overwrite_disk)
+			if err == "" && !now.missing && now.hash == d.base.hash do d.base = now
+		}
 		if kept do return fmt.tprintf("not saved: the file changed while it was being saved; another version of it is now %s", tmp)
 		return err != "" ? err : fmt.tprintf("could not save %s", target)
 	}

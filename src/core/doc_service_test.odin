@@ -560,6 +560,7 @@ Other_Act :: enum {
 	Same_Size, // in place, as long as what was there, with its modification time put back
 	Mode, // the text stays, its permissions narrow
 	Staged, // a rewrite of every file in the folder, the save's temporary one with them
+	Staged_In_Place, // the same by a program that writes into the files there are
 }
 
 // The file of a save_race case, as the other program sees it.
@@ -602,6 +603,15 @@ race_act :: proc(act: Other_Act, n: int) {
 			tk_write(fmt.tprintf("%s.new", e.fullpath), other)
 			os.rename(fmt.tprintf("%s.new", e.fullpath), e.fullpath)
 			append(&r.live, other)
+		}
+		return
+	}
+	if act == .Staged_In_Place { // (the save's own file still, which it may take away)
+		ents, _ := os.read_all_directory_by_path(filepath.dir(r.path), context.temp_allocator)
+		for e in ents do if strings.contains(e.name, ".deckhand-") {
+			staged := race_text(e.fullpath)
+			for x, i in r.live do if x == staged {unordered_remove(&r.live, i); break}
+			_ = os.write_entire_file(e.fullpath, transmute([]u8)fmt.tprintf("rewritten %d\n", n))
 		}
 		return
 	}
@@ -666,6 +676,8 @@ doc_save_never_loses_another_programs_text :: proc(t: ^testing.T) {
 		if max(act1, act2) > .Folder && !(min(act1, act2) == .Nothing || min(act1, act2) == .Save) do continue
 		// put back its times after the last look: not seen (a swap changes the ctime, the one sign of it)
 		if mode == "swap" && (act1 == .Same_Size && at1 >= .Again || act2 == .Same_Size && at2 >= .Again) do continue
+		// nor is a write into the save's file between the last look and the swap or rename
+		if act1 == .Staged_In_Place && at1 >= .Again || act2 == .Staged_In_Place && at2 >= .Again do continue
 		free_all(context.temp_allocator)
 		doc_save_swap = mode == "swap" ? swap_paths : proc(a, b: string) -> bool {return false}
 		gone := strings.has_prefix(mode, "gone")
@@ -711,6 +723,11 @@ doc_save_never_loses_another_programs_text :: proc(t: ^testing.T) {
 			if !doc_dirty(d) || tb_text(&d.buf, context.temp_allocator) != OURS do wrong = "refused, and the text is not kept unsaved"
 			if now == OURS do wrong = "refused, and ours is there"
 			if act1 == .Nothing do wrong = "refused for nothing"
+			// pressed again: what is there by now is known, and no other text goes for it
+			if wrong == "" && now != "" && now != "base\n" {
+				again := doc_save_apply(d, 0, gone ? "missing" : "")
+				if again == "" || race_text(f) != now do wrong = fmt.tprintf("Save pressed again (%q) wrote over %q", again, now)
+			}
 		}
 		if _, st := path_stat(f); save_race.private && st.mode != 0o600 do wrong = fmt.tprintf("narrowed permissions became %o", st.mode)
 		last := act2 != .Nothing ? act2 : act1

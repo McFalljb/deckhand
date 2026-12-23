@@ -151,7 +151,6 @@ export class History {
     const said = await reading.next();
     if (this.reading !== reading) return;
     this.reading = null;
-    if (this.rootOf() !== root) return; // another checkout is on screen
     if (!said?.commit) return void toast(said?.error ?? "This commit cannot be read", "danger");
     this.commit = said.commit;
     const rows = this.commit.files.map(({ path, status, added, removed }) => ({

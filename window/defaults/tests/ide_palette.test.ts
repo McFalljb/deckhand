@@ -1021,6 +1021,8 @@ describe("the branch, and the other side", () => {
       branch("wip"),
       branch("origin/main", { remote: "origin", own: "main" }),
       branch("team/x/feat/new", { remote: "team/x", own: "feat/new" }),
+      branch("mine", { upstream: "refs/remotes/origin/theirs" }), // (here under another name)
+      branch("origin/theirs", { remote: "origin", own: "theirs" }),
       branch("origin/wip"), // (one of this repository is called so)
       branch("origin/wip", { remote: "origin", own: "wip", upstream: null }),
       ...Array.from({ length: 300 }, (_, i) => branch(`old/${i}`)),
@@ -1036,7 +1038,7 @@ describe("the branch, and the other side", () => {
     const { menu } = (await ask(), view.checkouts);
     const ids = menu.items.map((one: any) => one.id);
     // one that is checked out elsewhere is gone to there, and one of the other side's that is here already is not offered again
-    expect(ids.filter((id: string) => /^(switch|branch|remote):(?!refs.heads.old)/.test(id))).toEqual(["branch:refs/heads/--odd", "branch:refs/heads/wip", "branch:refs/heads/origin/wip", "switch:/work/fix", "remote:refs/remotes/team/x/feat/new"]);
+    expect(ids.filter((id: string) => /^(switch|branch|remote):(?!refs.heads.old)/.test(id))).toEqual(["branch:refs/heads/--odd", "branch:refs/heads/wip", "branch:refs/heads/mine", "branch:refs/heads/origin/wip", "switch:/work/fix", "remote:refs/remotes/team/x/feat/new"]);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain("branch:refs/heads/old/299");
     await choose(menu, "branch:refs/heads/origin/wip");
@@ -1254,6 +1256,14 @@ describe("the history", () => {
     setUi({ ide_root: null, ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", was: "src/old.rs", hash: "hash-1", n: 3 } });
     await settle();
     expect([log.at(-1).path, shown()?.path, view.commits.list.selected()]).toEqual(["src/new.rs", "src/old.rs", "hash-1"]);
+    // the list may be read after the commit is
+    let late = (_: any) => {};
+    gitSays.git_log = () => new Promise((resolve) => (late = resolve));
+    setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", was: "src/old.rs", hash: "hash-7", n: 4 } });
+    await settle();
+    late({ commits: [commit(1), commit(7)], more: false });
+    await settle();
+    expect(view.commits.list.selected()).toBe("hash-7");
     gitSays.git_commit = () => ({ error: "This repository does not have this commit" });
     // a commit that is not there leaves what is shown
     await view.commits.show("gone");

@@ -84,6 +84,7 @@ impl Script {
 /// Plays the script the environment names, if it names one.
 pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, queue: Arc<BridgeQueue>, cx: &mut App) {
     let Some(driver) = Driver::from_env(env) else { return };
+    deckhand_shell::observe_named_elements();
     let data_dir = env.hook(Hook::DataDir);
     if let Some(app) = app.upgrade() {
         Desk { cx, window, app, queue: queue.clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });

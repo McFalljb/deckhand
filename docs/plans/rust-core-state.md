@@ -46,15 +46,15 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-D fixtures | merged (`b37de8448`) | two review rounds, all findings fixed. `tests/import-v1`: 184 variants, 183 judged by v1 itself, 0 wrong on macOS and Linux. `tests/readonly-corpus`: 260 commands, 0 wrong on macOS |
 | W0-F Chromium | merged to `main` (#713), and from there into this branch | done: Chromium 156.0.8078.149, with a weekly check for newer builds. The other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B) |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
-| W1-A protocol | `rust/w1-a` | part 1 built (`f6e141063`, 65 tests), in its first review; part 2 (authority, policy, Z3) in work on the same branch. Then part 3 (agent catalogue, `Activity`) |
-| W1-B trust, holder wire, OS | `rust/w1-b` | first round's 13 findings fixed (`a0f8adb74`), 78 of 78 on Linux, 44 of 44 of the Mac part; tests end what they start. Second and last review (two, with runs) in work |
+| W1-A protocol | `rust/w1-a`, `rust/w1-a-fixes` | part 1's first review: blocked, 13 findings, all accepted (v1 arguments and results that got lost, documents, large views, numbers, negotiation); being fixed on `rust/w1-a-fixes` with a check over every argument and result field of v1. Part 2 (authority, policy, Z3) in work on `rust/w1-a`. The orchestrator merges the two; then a second review, then part 3 (agent catalogue, `Activity`) |
+| W1-B trust, holder wire, OS | `rust/w1-b` | second and last review: seven findings, all accepted, last fixes in work: a link never reads past the current frame, so a descriptor's owner is never a guess. Then the orchestrator's check, the full CI run (Windows!), merge |
 | W1-C files and stores | `rust/w1-c` | built (`75c2824f0`). First review round: blocked, 14 findings, all accepted; fix round in work, with git's `safe.directory` and moved submodules kept as in v1. Second round to come, with runs |
-| W1-D syntax | `rust/w1-d` | in work, U1 first |
-| W1-E release signing | `rust/w1-e` | both review rounds done and fixed (`05e0cf5a7`), all green on Linux. Merge as soon as GitHub's Mac job (run 51411518760) is green |
+| W1-D syntax | `rust/w1-d` | built (`4ca815e20`), 20 of 20 on Linux; Mac job is CI run 51414005232; first review in work |
+| W1-E release signing | `rust/w1-e` | both review rounds done and fixed, all green on Linux at `d73220467`. Merge as soon as GitHub's Mac job (run 51413195703) is green |
 | W1-F JS sandbox | `rust/w1-f` | second review (Neon) approves. Before the merge: compiling a regular expression ignored the time limit, as in v1; being closed in `vendor/quickjs-ng/deckhand.patch` |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local) | answered; results are in the plan (§3.4, §9). Second review done (Neon, at `be42d2d8b`): approve with fixes; the messages hold, the checker accepted evidence of another child or holder. The last step is in work: evidence per child, then two full runs. Until those are green its numbers are provisional. Keep the branch and its worktree until W2-B has taken over its wire tests |
-| U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
+| U1 size | in W1-D | answered, plan §9 |
 
 ## Interfaces between lanes
 - `tests/parity/v1-passes.json` (W0-E writes, W0-B's check reads): `{"scenarios": {"<name>": {"digest": "<sha256>",

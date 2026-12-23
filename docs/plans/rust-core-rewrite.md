@@ -430,7 +430,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 2. **Zero-copy terminals.** One `Arc<[u8]>` goes from the holder socket to the emulator to each viewer.
 3. **Fair turns.** A round-robin byte budget per turn covers **all** terminals. v1 allows 4 MiB *per terminal*, so one flood can starve the rest.
 4. **Lean hooks.** Agents run the CLI on every hook, so its start-up time is a release gate.
-5. **Know the size.** 19.6 MB of v1's 35.4 MB core is constant data, probably grammar tables. W1-D measures them (U1).
+5. **Know the size.** 19.6 MB of v1's 35.4 MB core is constant data, nearly all of it grammar tables (U1, [§9](#already-answered)).
 
 ### 3.10 Plugins
 The layout and features are those of the GPUI plan's §3, standardised on **plugins** everywhere (D8). **Personal customisation** in `<data dir>/ui/` (settings, keys, themes, layouts, your own panels) is yours and reloads live. A **plugin** in `<data dir>/plugins/<id>/` is a package that must be approved:
@@ -1415,7 +1415,6 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 
 | # | Lane | Question | Test | If it fails |
 |---|---|---|---|---|
-| U1 | W1-D | **Size.** What do the grammars, SQLite, Ghostty, Tokio, `axum`, `quinn` and `rustls` each add? | Stripped release stub, measured one part at a time on both systems. Raw numbers from 2026-12-22 are in the `rust-spike-u1` worktree | Size-optimise the grammar crate or load grammars on demand (D7) |
 | U2 | W2-A | **Core shape.** Do `turn`, a nested wait for the window and stale results read well and replay exactly? | Done | **Answered:** the nested wait is dropped, one crate is kept for now ([result](#already-answered)) |
 | U4 | W2-B | **Holder on macOS.** Do in-place upgrade and TCC attribution both work from Rust, from a **cold start** too? Do existing privacy grants carry over? | Minimal holder signed as `dev.deckhand.core`, started by the real launchd path | **Stop** and redesign before the rest of W2-B |
 | U6 | W2-E | **`__pty` trampoline:** job control, `Ctrl-C`, resize and `ps` output | Interactive shell on both systems | Give unkept terminals a private holder |
@@ -1426,6 +1425,11 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 | U3 | W4-G | **QUIC on real networks.** Pinned raw public keys with quinn; Wi-Fi to Ethernet to Tailscale; sleep; UDP blocked. Does macOS's Local Network permission or firewall prompt for a launchd-started core? | Two real machines, one terminal flooding while another echoes keys | Self-signed certificates with the same pinning; a guided permission step in pairing |
 
 ### Already answered
+
+**U1 Size** (2026-12-23, `rust/w1-d`, stub at `0075dbe23`; Linux x86-64, stripped release build)
+- **Decision:** the grammars stay compiled in. Loading them on demand isn't needed (D7).
+- **Measured:** the 22 grammars add 21.8 MB, 19.4 MB of it constant tables that compress well. Alone on the same base, `quinn` adds 2.8 MB, Ghostty 2.4, SQLite 2.2, `rustls` 1.5, `axum` 1.1 and Tokio 0.3; they share code, so the numbers don't add up. A stub with everything has 33.3 MB, 6.1 MB compressed. v1's released Linux core has 38.7 MB; the stub has none of v2's own code yet.
+- **For W6-C:** fat LTO with one codegen unit saves 1.7 MB. `-Os` for the grammars saves next to nothing. The Mac's sizes weren't measured; W6-C sees them in the release build.
 
 **U2 Core shape** (2026-12-22, `rust/spike-u2` at `b23b4ee7`, reviewed by another provider's model)
 - **Decision:** `turn`, pending requests, slots with generations and one pipeline stay. The nested wait for the window (`ask`, `now` commands, the 250 ms budget) is dropped. It worked, but needed six rules this plan didn't have and about 150 of the engine's 714 lines, and no command needs it.

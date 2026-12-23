@@ -2817,9 +2817,11 @@ In the Mac window's IDE, click the branch in the header, or run **Switch branch�
   A branch that another checkout is on is under **Other checkouts**: choosing it takes the IDE there.
 - **New branch…** starts here or at another branch, and Git says at once whether it takes the name.
   **Delete a merged branch…** lists only those whose commits are all in the branch you are on.
-- Nothing is forced or stashed. If Git would write over changes that are not committed, you see
-  which files are in the way. While a file of the checkout has unsaved text, nothing that changes
+- Nothing is forced or stashed. If something would write over changes that are not committed, or over files
+  that Git ignores, you see which files are in the way and nothing is done. While a file of the checkout has unsaved text, nothing that changes
   files runs; **Save all** is offered. If an agent is working in the checkout, you are asked first.
+- What you press is about what you saw. If the branch or its commits are others by then, because an agent or a
+  terminal changed them, nothing is done and you are told what is different.
 
 Beside the branch is how far it is from the one it follows (**↑** yours, **↓** theirs) and a button for
 the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull or push…**) has all of them.
@@ -2828,12 +2830,15 @@ the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull 
   shows how far it is and can be stopped.
 - **Pull** only moves the branch forward. If both sides have commits, you choose to **Merge** or to
   **Rebase**. If that ends in a conflict, it stays as Git leaves it, for you or an agent to settle, with
-  **Abort** to go back to before.
-- **Push** never forces. If the other side has commits you don't, pull first. **Publish** makes the
+  **Abort** to go back to before. **Abort** is refused while it would take back other changes too, or while
+  Git keeps changes put away for it: finish in a terminal then.
+- **Push** never forces, and goes where Git's settings send the branch (`pushRemote`, a remote's `push`). If they
+  lead nowhere, the menu says why. If the other side has commits you don't, pull first. **Publish** makes the
   branch there and follows it.
 - **Signing in** is Git's: its credential helper and your SSH agent. Deckhand never asks for a password.
   When Git needs one, open a terminal from the message and sign in there once.
-- Switching, pulling and pushing run your repository's hooks, as they would in a terminal.
+- Switching, pulling and pushing run your repository's hooks, as they would in a terminal. Settings that would make
+  them do more (other branches, tags, submodules, stashes) do not count here.
 
 ### History and blame
 
@@ -2847,7 +2852,8 @@ the names it had before.
 **Blame every line** has the author beside the lines instead. Both are off until you ask, and off again
 after a restart. Lines you have not committed say so, saved or not. Rest the mouse on it for more, and
 click it, or run **Show the commit of this line**, to see the commit. They are in the editor's **…** menu, under
-Edit › Git and in the palette. Files that may hold credentials show no blame and no diff.
+Edit › Git and in the palette. Files that may hold credentials show no blame and no diff, and files that a Git
+filter changes (Git LFS) no blame.
 
 ## The Settings page
 

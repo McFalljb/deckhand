@@ -187,8 +187,7 @@ fn remote_of(named: Option<&str>, all: &[String]) -> Result<String, String> {
 }
 
 /// What git says of a branch: `%(upstream)`, `%(push)` and their parts.
-const STANDS: &str =
-    "--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)%00%(push)%00%(push:remotename)%00%(push:remoteref)";
+const STANDS: &str = "--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)%00%(push)%00%(push:remotename)%00%(push:remoteref)";
 
 /// Where a push of `branch` goes: where git's configuration sends it, and only if that says nothing, to a
 /// branch of its own name. An error where that cannot be told, or is no branch.
@@ -647,9 +646,7 @@ pub fn join(now: &State, how: How) -> Done {
         How::Forward => here(root).with(&options, "").does(&[&merge[..], &["--ff-only", theirs]].concat()),
         How::Merge => here(root).with(&options, "").does(&[&merge[..], &["--ff", "--strategy=ort", "-m", &says, theirs]].concat()),
         // (a file that is put elsewhere because its folder was renamed there is one nobody looked for)
-        How::Rebase => {
-            here(root).with("merge.directoryRenames", "false").does(&["rebase", "--merge", "--no-autostash", "--no-update-refs", "--no-autosquash", "--no-fork-point", "--no-stat", theirs])
-        }
+        How::Rebase => here(root).with("merge.directoryRenames", "false").does(&["rebase", "--merge", "--no-autostash", "--no-update-refs", "--no-autosquash", "--no-fork-point", "--no-stat", theirs]),
     };
     done.map_err(|failed| {
         let trouble = Trouble::from(failed);

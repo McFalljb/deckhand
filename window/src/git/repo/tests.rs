@@ -308,7 +308,11 @@ fn a_push_goes_where_git_is_told_or_nowhere() {
         two.mine.git(&["config", setting, value]);
         let (state, refused) = (two.state(), two.push().unwrap_err());
         assert!(state.target.is_none() && state.why.as_deref() == Some(&*refused.why) && refused.why.contains(says), "{setting}: {refused:?}");
-        if was.trim().is_empty() { two.mine.git(&["config", "--unset", setting]) } else { two.mine.git(&["config", setting, was.trim()]) };
+        if was.trim().is_empty() {
+            two.mine.git(&["config", "--unset", setting])
+        } else {
+            two.mine.git(&["config", setting, was.trim()])
+        };
     };
     nowhere("remote.fork.push", "refs/heads/main:refs/for/main", "refs/for/main");
     nowhere("remote.fork.push", "refs/heads/other:refs/heads/other", "leave this branch out");
@@ -531,7 +535,9 @@ fn branches_are_listed_and_only_a_merged_one_goes() {
     delete(&two.state(), &press("merged")).unwrap();
     assert!(all(&root).iter().all(|one| one.name != "merged"));
 
-    for (name, fine) in [("ok/é-1", true), ("main", false), ("-D", false), ("--force", false), ("a b", false), ("a..b", false), ("@{-1}", false), ("@", false), ("HEAD", false), ("-", false), ("", false)] {
+    for (name, fine) in
+        [("ok/é-1", true), ("main", false), ("-D", false), ("--force", false), ("a b", false), ("a..b", false), ("@{-1}", false), ("@", false), ("HEAD", false), ("-", false), ("", false)]
+    {
         assert_eq!(name_problem(&root, name, &|| false).unwrap().is_none(), fine, "{name:?}");
         assert_eq!(create(&two.state(), name, None, false).is_ok(), fine, "{name:?}");
     }
@@ -673,7 +679,11 @@ fn no_password_is_ever_said() {
     // each letter that may stand in the user part, and those that may not and do
     for c in (0x21..0x7f_u8).map(char::from).chain([' ', 'é', '\t']) {
         for who in [format!("me:hun{c}ter2"), format!("me:{c}hunter2"), format!("me:hunter2{c}"), format!("hunter2{c}x:"), format!("me:1{c}hunter2")] {
-            for said in [format!("fatal: unable to access 'https://{who}@example.com/x.git/': no"), format!("remote: see ssh://{who}@example.com:22/x"), format!("a https://b.c/d and http://{who}@example.com")] {
+            for said in [
+                format!("fatal: unable to access 'https://{who}@example.com/x.git/': no"),
+                format!("remote: see ssh://{who}@example.com:22/x"),
+                format!("a https://b.c/d and http://{who}@example.com"),
+            ] {
                 let told = serde_json::to_string(&failed(&said)).unwrap() + &exit(said.as_bytes(), false).to_string();
                 assert!(!told.contains("hunter2") && told.contains("example.com"), "{said} -> {told}");
             }

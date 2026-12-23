@@ -297,7 +297,9 @@ pub fn patch(folder: &Path, hash: &str, path: &str, from: Option<&str>, hides: H
         (There::Other, _) | (_, There::Other) => Err("This is a repository of its own: only which of its commits is meant changed".into()),
         (There::Nothing, There::File(mode, object)) => Ok(format!("{first}new file mode {mode}\n--- /dev/null\n+++ {}\n{}", line("b/", path), all(&object, '+', "added")?)),
         (There::File(mode, object), There::Nothing) => Ok(format!("{first}deleted file mode {mode}\n--- {}\n+++ /dev/null\n{}", line("a/", was), all(&object, '-', "deleted")?)),
-        (There::File(mode, old), There::File(now, new)) if old == new => Err(if mode != now || was != path { "Only its name or its mode changed" } else { "This commit did not change this file" }.into()),
+        (There::File(mode, old), There::File(now, new)) if old == new => {
+            Err(if mode != now || was != path { "Only its name or its mode changed" } else { "This commit did not change this file" }.into())
+        }
         (There::File(_, old), There::File(_, new)) => {
             let said = git(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", &old, &new])?;
             let hunks = said.find("\n@@ ").map(|at| &said[at + 1..]).ok_or("This is not a text file")?;

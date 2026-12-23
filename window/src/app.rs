@@ -3347,6 +3347,35 @@ mod link_tests {
         assert_eq!(desk.enabled(&["next_change", "revert_change"]), [false; 2]);
     }
 
+    // It is over the work area, whether a tab is there or not.
+    #[test]
+    fn a_commits_diff_has_its_keys_without_a_tab() {
+        let mut desk = Desk::new(json!([]));
+        let keys = ["find_in_file", "find_next", "next_change", "prev_change"];
+        let can = |desk: &mut Desk| desk.cx.read_entity(&desk.view, |v, cx| keys.map(|id| v.does(id, &v.now(cx), cx).is_some()));
+        assert_eq!(can(&mut desk), [false; 4]);
+        let of: crate::surfaces::CommitFile = serde_json::from_value(json!({"root": "/nowhere", "commit": "0123456", "path": "a.rs"})).unwrap();
+        desk.cx.update(|cx| desk.surfaces.update(cx, |s, cx| drop(s.mount_commit(of, cx))));
+        assert_eq!(can(&mut desk), [true; 4]);
+    }
+
+    // The editor's question about one file is over once there is another.
+    #[test]
+    fn of_two_files_whose_history_is_asked_for_the_last_is_shown() {
+        let repo = crate::git::tests::Repo::new();
+        let [a, b] = ["a.rs", "b.rs"].map(|name| repo.write(name, "one\n"));
+        let mut desk = Desk::new(json!([]));
+        desk.cx.update(|cx| {
+            desk.view.update(cx, |v, cx| {
+                v.show_history(a, None, cx);
+                v.show_history(b, Some(BlameCommit { hash: "abc".into(), path: Some("old.rs".into()), ..BlameCommit::default() }), cx);
+            })
+        });
+        desk.settle();
+        let ask = desk.ui("ide_git_ask");
+        assert_eq!((&ask["path"], &ask["hash"], &ask["was"], &ask["n"]), (&json!("b.rs"), &json!("abc"), &json!("old.rs"), &json!(1)));
+    }
+
     #[test]
     fn the_projects_search_looks_for_what_is_selected() {
         let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));

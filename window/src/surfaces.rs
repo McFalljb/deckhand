@@ -4517,6 +4517,47 @@ pub mod tests {
         caret(&mut desk, 1);
         desk.with(|s, _, cx| s.show_commit(6, cx));
         assert_eq!((commits.borrow().len(), desk.toasts.borrow().clone()), (1, vec!["This line is not committed yet".to_owned()]));
+        // who is in another tab by then went on
+        caret(&mut desk, 2);
+        desk.cx.update(|cx| {
+            desk.surfaces.update(cx, |s, cx| {
+                s.show_commit(6, cx);
+                s.state.home_open = true;
+            })
+        });
+        desk.cx.run_until_parked();
+        assert_eq!((commits.borrow().len(), desk.toasts.borrow().len()), (1, 1));
+        // a tab that closes is waited for no more
+        desk.with(|s, _, cx| {
+            s.state.home_open = false;
+            s.toggle_blame(Blames::Line, cx);
+            s.read_blame(6, cx);
+            assert!(s.blaming.contains_key(&6));
+            s.unmount_file(6, false, cx);
+            assert!(s.blaming.is_empty());
+        });
+    }
+
+    #[test]
+    fn why_a_lines_commit_cannot_be_shown_is_said_as_it_is() {
+        let repo = crate::git::tests::Repo::new();
+        repo.write(".gitattributes", "*.big filter=big\n");
+        let files = [(".env", "credentials"), ("a.big", "filter “big”"), ("new.rs", "no commits of this file")].map(|(name, why)| (repo.write(name, "one\n").to_string_lossy().into_owned(), why));
+        repo.git(&["add", ".env", "a.big", ".gitattributes"]);
+        repo.git(&["commit", "-qm", "made"]);
+        repo.git(&["config", "filter.big.clean", "touch ran"]);
+        for (path, why) in files {
+            let mut desk = Desk::new();
+            desk.state(json!([file(6, &path, "file")]));
+            desk.with(|s, window, cx| s.mount_editor(&path, 6, window, cx));
+            desk.with(|s, _, cx| s.show_commit(6, cx));
+            let open = desk.commands().remove(0);
+            desk.answer(&open, opened(3, "one\n"));
+            desk.with(|s, _, cx| s.show_commit(6, cx));
+            let said = desk.toasts.borrow().clone();
+            assert!(said.len() == 2 && said[0].contains("still being read") && said[1].contains(why), "{path}: {said:?}");
+        }
+        assert!(!repo.path("ran").exists());
     }
 
     #[test]

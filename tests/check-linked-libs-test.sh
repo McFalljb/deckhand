@@ -1,6 +1,6 @@
 #!/bin/sh
 # scripts/check-linked-libs.sh on small apps: what is in the app or part of macOS passes, anything
-# else fails and is named. Usage: sh tests/check-linked-libs-test.sh   (needs clang; macOS only)
+# else fails and is named. Usage: sh tests/check-linked-libs-test.sh   (needs clang, on Linux cc)
 set -eu
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
@@ -18,6 +18,23 @@ want() { # NAME pass|WORDS
   if scripts/check-linked-libs.sh "$T/$1.app" > "$T/out" 2>&1; then got=pass; else got=$(cat "$T/out"); fi
   case "$got" in *"$2"*) echo "ok: $1" ;; *) echo "FAIL: $1: want \"$2\", got: $got"; fail=1 ;; esac
 }
+if [ "$(uname -s)" = Linux ]; then # (cc has to be the system's: nix's makes programs for nix only)
+  elf() { # NAME LIBRARY-NAME [LINKER-FLAG]...
+    a="$T/$1.app"; lib=$2; shift 2
+    mkdir -p "$a"
+    cc -shared -fPIC -Wl,-soname,"$lib" "$T/lib.c" -o "$T/libf.so"
+    cc "$T/main.c" "$T/libf.so" "$@" -o "$a/some program"
+  }
+  elf system libdl.so.2; want system pass
+  elf nix /nix/store/0abc-libf-1/lib/libf.so; want nix "some program loads /nix/store/0abc-libf-1/lib/libf.so"
+  elf other libf.so.1; want other "loads libf.so.1"
+  elf rpath libdl.so.2 -Wl,-rpath,/nix/store/0abc-libf-1/lib; want rpath "looks for libraries in /nix/store/0abc-libf-1/lib"
+  elf loader libdl.so.2 -Wl,--dynamic-linker=/nix/store/0abc-glibc-2/lib/ld-linux-x86-64.so.2
+  want loader "is started by /nix/store/0abc-glibc-2/lib/ld-linux-x86-64.so.2"
+  mkdir "$T/empty.app"; want empty "no program in"
+  [ $fail = 0 ] && echo "check-linked-libs ok"
+  exit $fail
+fi
 app system /usr/lib/libf.dylib; want system pass
 app nix /nix/store/0abc-libf-1/lib/libf.dylib; want nix "Contents/MacOS/Some App loads /nix/store/0abc-libf-1/lib/libf.dylib"
 app brew /opt/homebrew/lib/libf.dylib; want brew "loads /opt/homebrew/lib/libf.dylib"

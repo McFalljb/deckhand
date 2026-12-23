@@ -68,6 +68,10 @@ Next: when this branch's CI is green, Wave 1 starts with W1-A (part 1), W1-C, W1
   crashed core with no open terminal came back after about 60 s, not 1 s.
 - v1 saves up to a second late, so a crash loses what was opened in the last second.
 - v1's docs contradict v1's code in places (`jobs_resume` "user only", a lifetime cap on peers, seven more; notes on their rows). The code counts.
+- For W5-A, from W0-D: its test starts the holder in the *old* folder for `both-folders`. The SQLite side files of `timelines-log`, `timelines-log-torn`
+  and `timelines-hot-journal` differ from build to build, so build such a tree once and compare it with itself. `ARCHIVE.md`'s form and a note's
+  `trigger:` are taken from v1's source, since v1 shows neither.
+- For W5-D and W4-G: nine rows of the read-only corpus write nothing, but don't show *who* stopped the write; its check names them at each run.
 - The parity runner must run from a folder under the home folder: from `/tmp` its isolation proof refuses, rightly.
 
 ## Plan corrections still to make

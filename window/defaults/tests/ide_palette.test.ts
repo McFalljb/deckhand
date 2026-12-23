@@ -798,6 +798,19 @@ describe("the explorer's tree", () => {
     setUi({ ide_tab: "tree" });
     show(tabs({ files: CHANGED.slice(1) }));
     expect(await tab()).toBe("tree");
+    // of a clean checkout the first reading is all it waits for, and none once the user went to Search
+    const again = async (...then: (() => void)[]) => {
+      show(tabs({ selected: 0, files: [] }));
+      setUi({ ide_tab: "tree" });
+      show(tabs({ files: [] })); // not read yet
+      for (const next of then) next();
+      show(tabs({}));
+      return tab();
+    };
+    const [reads, read] = [() => show(tabs({ loading: true, files: [] })), () => show(tabs({ loading: false, files: [] }))];
+    expect(await again(reads)).toBe("changes");
+    expect(await again(reads, read)).toBe("tree");
+    expect(await again(reads, () => setUi({ ide_tab: "search" }), () => setUi({ ide_tab: "tree" }))).toBe("tree");
     // one that shows a file already asks for none
     show(tabs({ selected: 0 }));
     show(tabs({ files: CHANGED.map((file, i) => ({ ...file, selected: i === 0 })) }));

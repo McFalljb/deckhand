@@ -433,6 +433,8 @@ test_guards() {
   sh tests/scripts/install-test.sh
   # scripts/bundle-app.sh's Info.plist generator: valid XML and required TCC usage strings
   sh tests/bundle-plist-test.sh
+  # an app that loads a library only this Mac has is refused (scripts/check-linked-libs.sh)
+  if [ "$(uname -s)" = Darwin ]; then sh tests/check-linked-libs-test.sh; fi
   if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then # CI runs these in window-defaults
     # the bundled panels are built from the design system (window/defaults/AGENTS.md)
     node scripts/check-ui-kit.mjs --self-test
@@ -476,6 +478,8 @@ test_runner_tests() {
   python3 -B tests/changed_test.py -q
   # every package and vendored archive is named where it is tested, cached and released
   python3 -B tests/build_wiring_test.py -q
+  # the weekly check of the pinned Chromium, on a recorded index
+  python3 -B tests/check-cef-pin-test.py -q
 }
 # the window's own compile, beside the installed one: installed once every job passed
 build_window() {
@@ -623,6 +627,8 @@ if [ $WITH_CEF = 1 ]; then
   scripts/bundle-app.sh "$CEF" "$MACOS_MIN"
   # what the app ships: the CEF framework (prebuilt) and the helpers
   prepare scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
+  # nothing it loads is outside it, but what is part of macOS: it opens on any Mac
+  prepare scripts/check-linked-libs.sh build/Deckhand.app
   # the whole bundle, Deckhand Core.app in it, sealed as macOS will check it (under a second)
   codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; exit 1; }
   prepared

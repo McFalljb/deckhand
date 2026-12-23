@@ -41,7 +41,7 @@ only needed to [rebuild that library](#rebuilding-libghostty-vt).
 ```sh
 git clone --recursive https://github.com/McFalljb/deckhand.git
 cd deckhand
-./build.sh            # release build: build/Deckhand.app and build/deckhand (first build downloads CEF, ~135 MB)
+./build.sh            # release build: build/Deckhand.app and build/deckhand (first build downloads CEF, ~106 MB)
 ./build.sh run        # build and run
 ./build.sh debug      # what to use while working: seconds after a change
 ./build.sh test --changed   # the tests a change can affect (TESTING.md)
@@ -108,6 +108,12 @@ flag. It was verified on Odin dev-2026-09; check it again whenever `ODIN_VERSION
 The minimum macOS is 14.0 (`MACOS_MIN` in `build.sh`). `scripts/check-minos.sh` checks it twice:
 on every native library the core links, and after bundling on every Mach-O in `Deckhand.app`, CEF
 included. Anything newer fails the build. Deckhand has not yet run on a real macOS 14 machine.
+
+Everything `Deckhand.app` needs is in it, except what is part of macOS (`/usr/lib` and
+`/System/Library`). `scripts/check-linked-libs.sh` fails the build if any program or library in the
+app would load something else, such as nix's or Homebrew's, and `scripts/release.sh` runs it again on
+the app it unpacks from the zip. `window/link/libiconv.tbd` makes the linker take macOS's `libiconv`
+under nix, whose own copy no other Mac has.
 
 ### The rename
 

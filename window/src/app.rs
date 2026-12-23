@@ -25,14 +25,14 @@ use deckhand_editor::diff_view::DiffView;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, ThemeRegistry, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
-use deckhand_wire::facts::WindowFacts;
+use deckhand_wire::facts::{PaneFact, WindowFacts};
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
 use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, Pixels, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
@@ -505,6 +505,7 @@ impl DeckhandApp {
                     let labels = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
                     let _ = this.layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx));
                 }
+                ShellEvent::WorkResized => this.tell_panes(cx),
                 ShellEvent::ScriptFailed(why) => eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message),
             })
             .detach();
@@ -597,9 +598,11 @@ impl DeckhandApp {
         cx.observe_in(&surfaces, window, |this, _, window, cx| {
             this.follow_focus(window, cx);
             this.update_menus(cx);
+            this.tell_panes(cx);
         })
         .detach();
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
+            SurfacesEvent::Moved => this.tell_panes(cx),
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
@@ -1395,11 +1398,32 @@ impl DeckhandApp {
             (facts.frames_service, facts.frames_device, facts.unsaved) = (theirs.frames_service, theirs.frames_device, theirs.unsaved);
             surfaces.update(cx, |s, cx| s.set_display(display_fps(window, cx), facts.scale, cx));
         }
+        self.lay_out(&mut facts, cx);
         self.link.set_facts(|f| *f = facts);
         if let Some(places) = &self.places {
             places.set_window_visible(visible, cx);
         }
         self.follow_focus(window, cx);
+    }
+
+    /// Tells the core where the panes are: it splits none that has no room for two, keeps each divider off
+    /// their least sizes, and says where they are to whoever asks.
+    fn tell_panes(&self, cx: &App) {
+        let mut facts = self.link.facts().clone();
+        self.lay_out(&mut facts, cx);
+        self.link.set_facts(|f| *f = facts);
+    }
+
+    /// A pane that is not on screen (another is zoomed) has no place.
+    fn lay_out(&self, facts: &mut WindowFacts, cx: &App) {
+        let scale = facts.scale;
+        if let Some(size) = self.shell.read(cx).work_size() {
+            facts.centre = [f32::from(size.width) * scale, f32::from(size.height) * scale, scale];
+        }
+        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
+        let (session, panes) = surfaces.read(cx).pane_places(|tab| places.bounds(tab));
+        let px = |at: Bounds<Pixels>| [at.origin.x, at.origin.y, at.size.width, at.size.height].map(|v| f32::from(v) * scale);
+        facts.panes = panes.into_iter().map(|(pane, at)| PaneFact { session, pane, rect: at.map(px).unwrap_or_default(), ..Default::default() }).collect();
     }
 
     /// The core went, for now or for good. What the tabs hold stays; what waits for an answer gets
@@ -1791,8 +1815,8 @@ fn display_fps(window: &Window, cx: &App) -> u32 {
     window.refresh_interval(cx).map_or(DISPLAY_FPS, |every| (1.0 / every.as_secs_f64()).round() as u32)
 }
 
-/// What only the window knows (client_facts, client_layout_facts in src/client*.odin). The whole
-/// content is the panes' area until this window has a sidebar.
+/// What only the window knows. The whole content is the panes' area until they are drawn
+/// ([`DeckhandApp::lay_out`]).
 fn window_facts(window: &Window, cx: &App) -> WindowFacts {
     let scale = window.scale_factor();
     let content = window.viewport_size();
@@ -3660,27 +3684,28 @@ mod link_tests {
         let (mut cx, handle, view) = open_app(Launch::None);
         let link = AppLink::connect(&mut cx, &view);
         let facts = |sent: Vec<Value>| -> Vec<WindowFacts> { sent.into_iter().filter(|m| m["type"] == "window.facts").map(|m| serde_json::from_value(m["facts"].clone()).unwrap()).collect() };
-        let seen = |f: &WindowFacts| (f.active, f.dpi, f.scale, f.centre);
+        let seen = |f: &WindowFacts| (f.active, f.dpi, f.scale, f.centre[2]);
 
         let first = facts(link.sent());
-        assert_eq!(first.len(), 1, "on connect");
-        assert_eq!(seen(&first[0]), (false, 2.0, 2.0, [600.0, 400.0, 2.0]));
+        assert_eq!(first.len(), 2, "on connect, and once the panes have the place of the note that there was none");
+        assert_eq!(WindowFacts { centre: first[0].centre, ..first[1].clone() }, first[0]);
+        assert_eq!(seen(&first[0]), (false, 2.0, 2.0, 2.0));
         assert_eq!(first[0].exe, std::env::current_exe().unwrap().to_string_lossy());
 
         cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
         cx.run_until_parked();
         let f = facts(link.sent());
-        assert_eq!(f.iter().map(seen).collect::<Vec<_>>(), [(true, 2.0, 2.0, [600.0, 400.0, 2.0])], "activated: once");
+        assert_eq!(f.iter().map(seen).collect::<Vec<_>>(), [(true, 2.0, 2.0, 2.0)], "activated: once");
 
         cx.update_window(handle, |_, window, cx| {
             window.resize(size(px(500.0), px(250.0)));
             window.bounds_changed(cx);
         })
         .unwrap();
-        assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 2.0, 2.0, [1000.0, 500.0, 2.0])], "resized");
+        assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 2.0, 2.0, 2.0)], "resized");
 
         cx.simulate_window_scale_factor_change(handle, 1.0);
-        assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, [500.0, 250.0, 1.0])], "moved to another screen");
+        assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, 1.0)], "moved to another screen");
 
         assert!(!first[0].hidden);
         for (visibility, hidden) in [(WindowVisibility::Hidden, true), (WindowVisibility::Visible, false)] {
@@ -3703,7 +3728,37 @@ mod link_tests {
         }
         // a new link's core has none of them
         let link = AppLink::connect(&mut cx, &view);
-        assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, [500.0, 250.0, 1.0])]);
+        assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, 1.0)]);
+    }
+
+    // The core splits no pane that has no room for two and says where each is, by what the window tells it: the
+    // panes' own place beside the columns, not the window's.
+    #[test]
+    fn the_core_hears_where_the_panes_are() {
+        let user = tempfile::tempdir().unwrap();
+        let half = |tab: u64| format!("div().flex_1().h_full().child(deckhand.Surface.new('t{tab}', {{ kind: 'terminal', tab: {tab} }}))");
+        super::tests::fixture_panel(user.path(), "panes", "work", &format!("div().size_full().flex().child({}).child({})", half(7), half(8)));
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), (1200.0, 600.0));
+        let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        let state = |second: u64| {
+            let tabs = [(7, 1), (8, second), (9, 3)].map(|(id, pane)| json!({"id": id, "pane": pane, "kind": {"shell_tab": {}}}));
+            json!({"type": "state.full", "state": {"sessions": {"open_sessions": [{"id": 1, "active_tab": 7}], "current_session": 1}, "tabs:1": tabs}}).to_string()
+        };
+        let mut heard = |second: u64| {
+            hear(&mut cx, &view, &[VIEW_FULL, &state(second)]);
+            draw(&mut cx, handle);
+            draw(&mut cx, handle);
+            let last = link.sent().into_iter().rfind(|m| m["type"] == "window.facts").expect("they moved");
+            serde_json::from_value::<WindowFacts>(last["facts"].clone()).unwrap()
+        };
+        let facts = heard(2);
+        let [w, h, scale] = facts.centre;
+        assert!(scale == 2.0 && w < 1200.0 * scale && h <= 600.0 * scale, "beside the columns: {w} x {h}");
+        let rects = |facts: &WindowFacts| facts.panes.iter().map(|p| (p.session, p.pane, p.rect)).collect::<Vec<_>>();
+        let [(1, 1, a), (1, 2, b), (1, 3, [0.0, 0.0, 0.0, 0.0])] = rects(&facts)[..] else { panic!("the one not on screen has no place: {:?}", facts.panes) };
+        assert_eq!((a[2] + b[2], a[0] + a[2], a[3]), (w, b[0], h), "{a:?} {b:?}");
+        assert_eq!(rects(&heard(4))[2], (1, 4, b), "the tab is another pane's now, at the same place");
     }
 
     // What the core says is in front is on screen, takes the keyboard, and gives both up when the
@@ -3716,7 +3771,7 @@ mod link_tests {
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let link = AppLink::connect(&mut cx, &view);
         let types = |sent: &[Value]| sent.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(types(&link.sent()), ["window.facts", "window.command", "state.subscribe"]);
+        assert_eq!(types(&link.sent()), ["window.facts", "window.command", "state.subscribe", "window.facts"]);
         let state = |active: u64| {
             let sessions = json!({"open_sessions": [{"id": 1, "active_tab": active}], "current_session": 1});
             json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": [{"id": 7, "kind": {"shell_tab": {}}}, {"id": 8, "kind": {"pi_tab": {}}}]}}).to_string()
@@ -3743,7 +3798,7 @@ mod link_tests {
         let link = AppLink::connect(&mut cx, &view);
         let sent = types(&link.sent());
         assert_eq!(sent[..3], ["window.facts", "window.command", "state.subscribe"], "{sent:?}");
-        assert!(sent[3..].iter().all(|t| t == "term.attach") && sent.len() > 3, "{sent:?}");
+        assert_eq!(sent[3..], ["term.attach", "window.facts"], "{sent:?}");
         hear(&mut cx, &view, &[r#"{"type":"tab_host.call","id":"h1","command":{}}"#]);
         assert_eq!(types(&link.sent()), ["finished"], "unreadable, and answered");
     }
@@ -5032,7 +5087,7 @@ mod link_tests {
             assert!(turn < deadline, "the script hangs");
             draw(&mut cx, handle);
             match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
-                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
+                crate::autotest::Next::Frame | crate::autotest::Next::Turn | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
                 over => {
                     assert!(turn.elapsed() < Duration::from_secs(2), "the quit waited {:?} for a core that was gone", turn.elapsed());
                     break over;

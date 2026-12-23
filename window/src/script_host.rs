@@ -22,6 +22,8 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Pixels, PlatformInput, Point, WeakEntity, Window};
 use serde_json::{Value, json};
 
+mod panes;
+
 use crate::app::{BridgeQueue, DeckhandApp};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
 
@@ -83,6 +85,7 @@ impl Script {
 pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, queue: Arc<BridgeQueue>, cx: &mut App) {
     let Some(driver) = Driver::from_env(env) else { return };
     deckhand_kit::show_scripts();
+    deckhand_shell::observe_named_elements();
     let data_dir = env.hook(Hook::DataDir);
     if let Some(app) = app.upgrade() {
         Desk { cx, window, app, queue: queue.clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
@@ -481,7 +484,12 @@ impl ScriptHost for Desk<'_> {
             ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
             ("menu", [id]) => return self.menu(id),
             ("tree_dump", [name]) => return self.tree_dump(name),
-            _ => return self.core_step(verb, rest),
+            _ => {
+                return match self.pane_step(verb, rest) {
+                    HostStep::Unknown => self.core_step(verb, rest),
+                    done => done,
+                };
+            }
         }
         HostStep::Done
     }
@@ -499,7 +507,7 @@ impl ScriptHost for Desk<'_> {
                 if holds { Ok(format!("{id} {want}")) } else { Err(format!("{id} is not {want}")) }
             }),
             ("assert_focused", [path]) => self.focused(path),
-            _ => return None,
+            _ => return self.pane_check(verb, rest),
         })
     }
 }

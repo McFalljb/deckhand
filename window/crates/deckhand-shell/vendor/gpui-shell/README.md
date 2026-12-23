@@ -13,6 +13,7 @@ is ours. Upstream has no way to do what Deckhand needs of a runtime that runs th
 - no native that keeps a script's text for it: a host's functions are arrows over one native call;
 - whether a script runs in the handler of something the user did (`in_user_gesture`), which an action a
   script dispatches itself, or a component's callback that no press or key brought about, is not;
+- elements with an id that a scene script of Deckhand's can find (`observe_named_elements`), off in an ordinary run;
 - one report for one overrun of a time budget, and no timer shorter than a frame.
 
 To take a new upstream version: copy its `src`, then apply `git diff` of this folder against the last one.

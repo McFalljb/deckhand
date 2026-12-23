@@ -965,6 +965,8 @@ const LINK_MENU_MAX: usize = 56;
 
 pub enum SurfacesEvent {
     Toast(String),
+    /// A tab is somewhere else on screen now, or no longer on it.
+    Moved,
     /// Something in a surface was clicked that stands for this action.
     Run(&'static str),
     /// A comment's marker on a page was clicked: it is edited in its session's list.
@@ -1905,6 +1907,17 @@ impl Surfaces {
     /// The tab that has the user's focus in the session on screen (0: none).
     pub fn active_tab(&self) -> u64 {
         self.session_tab(if self.state.home_open { self.state.home } else { self.state.current })
+    }
+
+    /// The panes of the session on screen, each with those of its tabs that `at` has a place for.
+    pub fn pane_places<T>(&self, at: impl Fn(u64) -> Option<T>) -> (u64, BTreeMap<u64, Option<T>>) {
+        let session = if self.state.home_open { self.state.home } else { self.state.current };
+        let mut panes = BTreeMap::new();
+        for (_, tab) in self.state.local().filter(|(s, t)| s.id == session && t.pane != 0) {
+            let place = panes.entry(tab.pane).or_insert(None);
+            *place = place.take().or_else(|| at(tab.id));
+        }
+        (session, panes)
     }
 
     /// Whether the tab is in a pane without the keyboard, and such a pane is to look it.

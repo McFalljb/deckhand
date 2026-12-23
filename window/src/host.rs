@@ -15,11 +15,11 @@ use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, anchored, deferred, div, px};
+use gpui_kit::{AnyElement, AnyView, App, Bounds, Context, Entity, PathPromptOptions, Pixels, SharedString, WeakEntity, Window, anchored, canvas, deferred, div, px};
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
-use crate::surfaces::{CommitFile, CoreLink, Surfaces};
+use crate::surfaces::{CommitFile, CoreLink, Surfaces, SurfacesEvent};
 
 /// The ids of the commands scripts send.
 const ID_PREFIX: &str = "script:";
@@ -262,16 +262,34 @@ pub struct Places {
     surfaces: Entity<Surfaces>,
     /// by tab: in how many
     shown: RefCell<BTreeMap<u64, usize>>,
+    /// where they were last drawn
+    at: RefCell<BTreeMap<u64, Bounds<Pixels>>>,
     window_visible: Cell<bool>,
 }
 
 impl Places {
     pub fn new(surfaces: Entity<Surfaces>, window_visible: bool) -> Self {
-        Self { surfaces, shown: RefCell::default(), window_visible: Cell::new(window_visible) }
+        Self { surfaces, shown: RefCell::default(), at: RefCell::default(), window_visible: Cell::new(window_visible) }
     }
 
     pub fn has(&self, tab: u64) -> bool {
         self.window_visible.get() && self.shown.borrow().contains_key(&tab)
+    }
+
+    /// Where this tab is in the window, while some panel shows it.
+    pub fn bounds(&self, tab: u64) -> Option<Bounds<Pixels>> {
+        self.at.borrow().get(&tab).copied()
+    }
+
+    fn drawn(&self, tab: u64, bounds: Bounds<Pixels>, cx: &mut App) {
+        if self.at.borrow_mut().insert(tab, bounds) != Some(bounds) {
+            self.tell(cx);
+        }
+    }
+
+    fn tell(&self, cx: &mut App) {
+        let surfaces = self.surfaces.clone();
+        cx.defer(move |cx| surfaces.update(cx, |_, cx| cx.emit(SurfacesEvent::Moved))); // not in the middle of a draw
     }
 
     /// A tab in a hidden window is not on screen.
@@ -296,6 +314,10 @@ impl Places {
                 left = *count == 0;
             }
             shown.retain(|_, count| *count > 0);
+        }
+        if left {
+            self.at.borrow_mut().remove(&from);
+            self.tell(cx);
         }
         let visible = self.window_visible.get();
         self.surfaces.update(cx, |s, cx| {
@@ -356,10 +378,14 @@ impl Render for Place {
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
         // (a veil that no click hears of)
         let veil = surfaces.read(cx).is_dimmed(tab).then(|| div().absolute().inset_0().bg(cx.kit().palette().bg.base.hsla().opacity(DIM)));
+        let places = self.places.clone();
+        let place = canvas(move |bounds, _, cx| places.drawn(tab, bounds, cx), |_, _, _, _| {}).absolute().inset_0().size_full();
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .child(place)
             .children(why)
             .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil).children(menu))
             .into_any_element()
@@ -595,7 +621,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "new_browser_tab" => Some(json!({ "type": "browser_open", "session": session?, "url": "" })),
         "browser_back" | "browser_forward" | "browser_reload" | "browser_external" | "browser_agent_stop" => Some(json!({ "type": id, "tab_id": of_kind("browser")? })),
         "browser_zoom_in" | "browser_zoom_out" | "browser_zoom_reset" => Some(json!({ "type": "browser_zoom", "tab_id": of_kind("browser")?, "step": id.trim_start_matches("browser_zoom_") })),
-        "browser_devtools" => Some(json!({ "type": "browser_devtools", "tab_id": of_kind("browser")?, "x": -1, "y": -1 })),
+        "browser_devtools" => Some(json!({ "type": "browser_devtools", "tab_id": of_kind("browser")? })),
         "browser_agent_takeover" => Some(json!({ "type": "browser_agent_take_over", "tab_id": of_kind("browser")?, "on": true })),
         "browser_agent_handback" => Some(json!({ "type": "browser_agent_take_over", "tab_id": of_kind("browser")?, "on": false })),
         "browser_open_popup" => Some(json!({ "type": "browser_popup", "tab_id": of_kind("browser")?, "open": true })),
@@ -652,7 +678,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "move_tab_left" | "move_tab_right" | "move_tab_up" | "move_tab_down" => {
             let (tab, direction) = (tab()?, id.trim_start_matches("move_tab_"));
             Some(match Panes::of(now, tab.pane())?.beside(direction) {
-                Some(pane) => json!({ "type": "move_tab", "tab_id": tab.id, "pane": pane, "index": -1 }),
+                Some(pane) => json!({ "type": "move_tab", "tab_id": tab.id, "pane": pane }), // (after its last tab)
                 // as a new pane there, when it is not alone in its own
                 None if tab.strip().len() > 1 => json!({ "type": "split_pane", "pane": tab.pane(), "direction": direction, "tab_id": tab.id }),
                 None => return None,
@@ -880,8 +906,9 @@ mod tests {
             // the schema is not the core's own word on these (New_Claude_Tab, Markdown_Open)
             let off = |arg: &str| [("new_claude_tab", "harness"), ("markdown_open", "path")].iter().any(|(kind, own)| command["type"] == *kind && arg == *own);
             let args: Vec<&str> = one["args"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-            for (name, _) in command.as_object().unwrap().iter().filter(|(name, _)| *name != "type") {
+            for (name, value) in command.as_object().unwrap().iter().filter(|(name, _)| *name != "type") {
                 assert!(args.contains(&name.as_str()) || off(name), "{command}: it takes {args:?}");
+                assert!(value.as_i64().is_none_or(|n| n >= 0), "{command}: the core refuses a number below 0");
             }
             for need in one["args"].as_array().unwrap().iter().filter(|a| a["required"] == true).map(|a| a["name"].as_str().unwrap()) {
                 assert!(command.get(need).is_some() || off(need), "{command}: without {need}");
@@ -974,7 +1001,7 @@ mod tests {
             ("recent_session", json!({ "type": "focus_session", "session": 2 })),
             ("close_tab", json!({ "type": "close_tab", "tab_id": 11 })),
             ("toggle_left", json!({ "type": "set_layout", "left_open": false })),
-            ("move_tab_right", json!({ "type": "move_tab", "tab_id": 11, "pane": 7, "index": -1 })),
+            ("move_tab_right", json!({ "type": "move_tab", "tab_id": 11, "pane": 7 })),
             ("keep_sessions", json!({ "type": "set_keep_sessions", "on": false })),
             ("codex_full_access", json!({ "type": "set_claude_default_flags", "harness": "codex", "skip_permissions": false })),
             ("dim_panes", json!({ "type": "set_dim_panes", "on": true })),

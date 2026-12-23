@@ -87,6 +87,9 @@ pub struct Machine {
     #[cfg(target_os = "macos")]
     own_board: OnceLock<Retained<NSPasteboard>>,
     notified: u64,
+    /// the last link opened, for a scene script
+    #[cfg(feature = "test-hooks")]
+    pub opened: String,
     /// what a quiet one would have done
     #[cfg(test)]
     pub did: Vec<String>,
@@ -99,6 +102,8 @@ impl Machine {
             #[cfg(target_os = "macos")]
             own_board: OnceLock::new(),
             notified: 0,
+            #[cfg(feature = "test-hooks")]
+            opened: String::new(),
             #[cfg(test)]
             did: Vec::new(),
         }
@@ -218,6 +223,8 @@ impl Machine {
         if !may_open(url) {
             return false;
         }
+        #[cfg(feature = "test-hooks")]
+        url.clone_into(&mut self.opened);
         if self.hush("open", url) {
             return true;
         }

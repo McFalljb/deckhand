@@ -330,6 +330,24 @@ fn the_ui_slice_is_one_for_the_windows_panels_and_the_users() {
     }
 }
 
+/// What a panel gave an id can be found by a scene script, and only once one plays: nothing is done for it before.
+#[test]
+fn named_elements_are_observed_for_a_scene_script_alone() {
+    let work = panel("", "div().id('a-box').size_full().child('hello')");
+    let mut rig = Rig::new(&in_slot("one", "work", &work), &[]);
+    let found = |rig: &mut Rig| {
+        rig.update(|_, window, cx| {
+            window.refresh();
+            cx.notify();
+        });
+        rig.update(|_, window, _| gpui_kit::base::test_support::snapshots(window).iter().filter(|one| one.path().last().is_some_and(|id| id.to_string() == "a-box")).count())
+    };
+    assert_eq!(rig.problems(), json!({}));
+    assert_eq!(found(&mut rig), 0);
+    crate::observe_named_elements();
+    assert_eq!(found(&mut rig), 1);
+}
+
 #[test]
 fn surfaces_and_origin_labels_are_the_hosts() {
     let work = panel("", "ui.Panel.new().child(deckhand.Surface.new('term-1', { kind: 'terminal', session: 3 })).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'top' }))");

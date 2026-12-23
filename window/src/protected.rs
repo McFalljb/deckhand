@@ -1470,7 +1470,9 @@ fn on_prepaint(f: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) 
 
 fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoElement + use<> {
     let secondary = palette.text.secondary.hsla();
-    let fact = |name: &'static str, value: String| div().flex().gap(px(8.)).child(div().flex_none().w(px(84.)).text_color(secondary).child(name)).child(div().flex_1().min_w_0().child(deckhand_kit::read(value)));
+    let fact = |name: &'static str, value: String| {
+        div().flex().gap(px(8.)).child(div().flex_none().w(px(84.)).text_color(secondary).child(name)).child(div().flex_1().min_w_0().child(deckhand_kit::read(value)))
+    };
     let column = div().flex().flex_col().gap(px(8.)).w_full();
     match prompt {
         Prompt::Confirmation(c) => column

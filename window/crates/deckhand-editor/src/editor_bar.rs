@@ -57,6 +57,9 @@ fn tip(label: &str, command: CodeCommand, cx: &App) -> String {
     keys.map_or(label.to_owned(), |keys| format!("{label}  {keys}"))
 }
 
+/// An item of a right click's menu: the label, whether it can be chosen now, and what it does.
+pub type MenuItem = (SharedString, bool, Box<dyn Action>);
+
 impl CodeEditorView {
     /// The tools, how the file is written and where the caret is, Save, and the rest under More. In a
     /// narrow pane the tools that do not fit wrap below the bar, out of sight; More has them all.
@@ -180,8 +183,8 @@ impl CodeEditorView {
         })
     }
 
-    /// Its items: the label, whether it can be chosen now, and what it does; None: a line between two groups.
-    pub fn context_items(&self, cx: &App) -> Vec<Option<(SharedString, bool, Box<dyn Action>)>> {
+    /// Its items; None: a line between two groups.
+    pub fn context_items(&self, cx: &App) -> Vec<Option<MenuItem>> {
         use CodeCommand as C;
         let edits = !self.document().read(cx).sync().readonly();
         let some = self.editor().read(cx).selections().iter().any(|(r, _)| !r.is_empty());

@@ -651,17 +651,18 @@ fn a_query_without_a_step_or_a_caller_does_nothing() {
 /// The rows of a join that SQLite has to keep: the worst that was found took 261 MB within the other limits.
 #[test]
 fn a_query_has_only_so_much_memory() {
-    let used = || unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    // SAFETY: a counter of SQLite's own, which any thread may read and start again at any time
+    let highest = |starts_again: bool| unsafe { rusqlite::ffi::sqlite3_memory_highwater(starts_again.into()) };
     let run = |memory: usize| {
         let mut snapshot = Snapshot::new("CREATE TABLE events (seq INTEGER, body TEXT)", &["events"], QueryLimits { memory, ..LIMITS }, |events| {
             let mut add = events.prepare("INSERT INTO events VALUES (?1, ?2)")?;
             (0..400).try_for_each(|n| add.execute((n, "x".repeat(8000))).map(drop))
         })
         .unwrap();
-        let before = used();
-        unsafe { rusqlite::ffi::sqlite3_memory_highwater(1) };
+        highest(true);
+        let before = highest(false);
         let answer = snapshot.query("SELECT max(a.body) OVER (PARTITION BY b.seq) FROM events a, events b LIMIT 1", || false);
-        let most = unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) } - before;
+        let most = highest(false) - before;
         assert!(snapshot.query("SELECT count(*) FROM events", || false).is_ok(), "the next one starts anew");
         (answer.is_ok(), usize::try_from(most).unwrap())
     };

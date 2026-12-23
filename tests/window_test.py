@@ -76,6 +76,8 @@ class Window(unittest.TestCase):
         self.assertEqual(self.lanes("docs/TESTING.md")["window"], "false")
         for both in ["window/Cargo.lock", "window/crates/tests/program.rs", "window/crates/deckhand-shell/vendor/a.rs", ".github/workflows/ci.yml", "window/crates/deckhand-new/src/lib.rs"]:
             self.assertEqual(self.lanes("window/src/app.rs", both)["crates"], "true", both)
+        for alone in window.BUILD:
+            self.assertEqual(self.lanes(alone)["crates"], "true", f"{alone} builds or runs the tests: ci-lanes.sh")
         # and no crate of it needs one of the first part, or reads a file that would leave it out
         top, read = window.WINDOW.parent, set()
         for name in window.crates("2/2"):

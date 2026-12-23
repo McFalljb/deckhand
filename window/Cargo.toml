@@ -128,5 +128,11 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = ["s
 objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "libc", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "block2", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice"] }
 
+# Apple's compact unwind table names a place in __eh_frame in 24 bits, and in a debug build nearly every
+# function has one. Past 16 MB the linker cuts it off without a word, and a backtrace crashes the test
+# program. Dependencies that are optimized a little have far fewer functions.
+[profile.dev.package."*"]
+opt-level = 1
+
 [profile.release]
 debug = 1

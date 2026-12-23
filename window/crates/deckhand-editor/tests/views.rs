@@ -1671,6 +1671,16 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
         assert!(shown.contains(part), "{part:?} in {shown:?}");
     }
     assert!(!shown.contains("**") && !shown.contains("```"));
+    // what else is done with the file is the window's to do
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let runs = ran.clone();
+    desk.cx.update(|cx| {
+        cx.on_action(move |run: &deckhand_kit::RunAction, _: &mut App| runs.borrow_mut().push(run.spec().id.to_string()));
+    });
+    for button in ["markdown-find", "markdown-edit", "markdown-reveal"] {
+        desk.on(window, |w, cx| w.click(button, cx));
+    }
+    assert_eq!(*ran.borrow(), ["find_in_file", "markdown_edit", "reveal_file"]);
 
     // the source is the same document: typed there, seen in the preview, unsaved
     desk.on(window, |w, cx| w.click("source", cx));
@@ -1789,7 +1799,7 @@ fn a_note_wraps_and_its_source_has_one_toolbar() {
 
 #[test]
 fn a_section_link_scrolls_the_preview() {
-    let text: &'static str = format!("[down](#far-away)\n\n{}## Far away\n\nend\n", "filler\n\n".repeat(300)).leak();
+    let text: &'static str = format!("[down](#far-away)\n\n{0}## Far away\n\n{0}", "filler\n\n".repeat(300)).leak();
     let mut desk = Desk::new(Core::new(text));
     let doc = desk.document("/p/a.md", 1);
     let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
@@ -1802,7 +1812,7 @@ fn a_section_link_scrolls_the_preview() {
     for _ in 0..5 {
         desk.on(window, |_, _| {});
     }
-    assert!(top(&mut desk) > 200, "{}", top(&mut desk));
+    assert_eq!(top(&mut desk), 301, "the heading, and its section below it");
 }
 
 #[test]

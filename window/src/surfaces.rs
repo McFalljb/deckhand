@@ -1693,10 +1693,17 @@ impl Surfaces {
         let Some((doc, _)) = &file.doc else { return };
         let (md, editor) = match &file.view {
             FileView::Editor(_) => (None, true),
-            // (the preview has no find bar)
             FileView::Markdown(view) => {
                 let o = &file.outline;
-                (doc.read(cx).sync().is_open().then(|| MdFacts { line: preview_line(view.read(cx), o, cx), links: o.links.len() as i64, headings: o.headings, matches: -1 }), false)
+                (
+                    doc.read(cx).sync().is_open().then(|| MdFacts {
+                        line: preview_line(view.read(cx), o, cx),
+                        links: o.links.len() as i64,
+                        headings: o.headings,
+                        matches: view.read(cx).finding().map_or(-1, |bar| bar.read(cx).found().len() as i64),
+                    }),
+                    false,
+                )
             }
             FileView::Image(_) | FileView::Compare(..) => return,
         };
@@ -2924,6 +2931,14 @@ impl Surfaces {
         self.browsers.read(cx).view(tab_id).cloned()
     }
 
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn markdown(&self, tab_id: u64) -> Option<&Entity<MarkdownView>> {
+        match &self.files.get(&tab_id)?.view {
+            FileView::Markdown(view) => Some(view),
+            _ => None,
+        }
+    }
+
     /// A terminal on screen shows its links while ⌘ is held, also when the keyboard is elsewhere.
     pub fn modifiers_changed(&self, now: Modifiers, cx: &mut Context<Self>) {
         for terminal in self.visible.iter().filter_map(|tab| self.terminals.get(tab)) {
@@ -4064,6 +4079,15 @@ pub mod tests {
         assert_eq!(tab_facts(&sent, 6).iter().map(|f| f["dirty"].clone()).collect::<Vec<_>>(), [json!(false)], "as it is mounted");
         let last = tab_facts(&sent, 11).pop().unwrap();
         assert_eq!((&last["dirty"], &last["md"]), (&json!(false), &json!({"line": 1, "links": 7, "headings": 2, "matches": -1})));
+        desk.with(|s, window, cx| {
+            let FileView::Markdown(view) = &s.files[&11].view else { panic!("a preview") };
+            view.clone().update(cx, |v, cx| {
+                v.find(window, cx);
+                v.finding().unwrap().clone().update(cx, |bar, cx| bar.show("a", window, cx));
+            });
+        });
+        let sent = desk.serve();
+        assert!(tab_facts(&sent, 11).pop().unwrap()["md"]["matches"].as_i64() > Some(0), "what find found: {sent:?}");
 
         for (tab_id, path) in [(6, "/p/a.rs"), (11, "/p/a.md")] {
             let last = |sent: Vec<Value>| tab_facts(&sent, tab_id).pop().map(|f| f["dirty"].clone());

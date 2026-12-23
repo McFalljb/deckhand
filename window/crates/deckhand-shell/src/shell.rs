@@ -69,6 +69,8 @@ pub enum ShellEvent {
     OriginsChanged,
     /// [`Shell::work_size`] is another now.
     WorkResized,
+    /// Something in the window's own state is another ([`Shell::ui`]).
+    UiChanged,
     /// A script failed. It is contained: this is for the log.
     ScriptFailed(Failure),
 }
@@ -403,7 +405,13 @@ impl Shell {
             }
         });
         cx.defer(tell);
+        cx.emit(ShellEvent::UiChanged);
         self.follow_layout(cx);
+    }
+
+    /// A field of the `ui` slice.
+    pub fn ui(&self, field: &str) -> Option<Value> {
+        self.link.ui.borrow().get(field).cloned()
     }
 
     /// A field by its path: `ui.…` is the window's own, any other a view's.
@@ -413,7 +421,7 @@ impl Shell {
             return Some(self.inspector_shown().into());
         }
         if view == "ui" {
-            return self.link.ui.borrow().get(field).cloned();
+            return self.ui(field);
         }
         self.views.get(view)?.value.get(field).cloned()
     }
@@ -667,6 +675,10 @@ impl Shell {
             None => self.panels.remove(name),
         };
         if let Some(Panel { view: Ok(view), .. }) = before {
+            // its form went with it, and the window goes by what it said of that (panels/jobs/form.js)
+            if name == "jobs" {
+                self.set_ui(Map::from_iter([("job_form".into(), Value::Null)]), cx);
+            }
             for provider in std::iter::once(&self.bundled).chain(&self.local) {
                 provider.retire(&view, window, cx);
             }

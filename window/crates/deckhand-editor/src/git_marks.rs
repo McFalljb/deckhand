@@ -6,12 +6,11 @@
 //! line's ending is no change, so a file checked out with CRLF has no marks.
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
-use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
+use similar::DiffOp;
 
-use crate::ops::Op;
+use crate::ops::{self, Look, Op};
 
 /// The file as git has it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,8 +67,8 @@ impl GitMark {
     }
 }
 
-/// Past this the rest is one changed block.
-const DIFF_TIME: Duration = Duration::from_millis(500);
+/// Past so many steps (half a second of them, off the main thread) the rest is one changed block.
+const DIFF_STEPS: usize = 5 * ops::DIFF_STEPS;
 
 /// The lines of a text, without their endings.
 pub fn lines_of(text: &str) -> Vec<&str> {
@@ -77,11 +76,11 @@ pub fn lines_of(text: &str) -> Vec<&str> {
 }
 
 /// The lines of `a` that `b` has otherwise, and what it has there.
-fn changes(a: &[&str], b: &[&str]) -> Changes {
+fn changes(a: &[&str], b: &[&str], steps: usize) -> Changes {
     let mut all: Changes = Vec::new();
     let (mut old, mut new) = (0, 0);
     // (by the lengths alone: the empty side of an op may be given a place that is not its own)
-    for op in capture_diff_slices_deadline(Algorithm::Myers, a, b, Some(Instant::now() + DIFF_TIME)) {
+    for op in (Look { left: steps, exact: true }).lines(a, b) {
         let (from, to) = ((old, new), (old + op.old_range().len(), new + op.new_range().len()));
         (old, new) = to;
         match all.last_mut() {
@@ -106,10 +105,14 @@ fn carry(at: &Range<usize>, by: &Changes) -> Range<usize> {
 }
 
 pub fn git_marks(base: &GitBase, text: &str) -> Vec<GitMark> {
+    marks_within(base, text, DIFF_STEPS)
+}
+
+fn marks_within(base: &GitBase, text: &str, steps: usize) -> Vec<GitMark> {
     let index = lines_of(base.before(false));
-    let open = changes(&index, &lines_of(text));
+    let open = changes(&index, &lines_of(text), steps);
     // most of the time the index is HEAD's own
-    let staged = if base.before(false) == base.head { Vec::new() } else { changes(&lines_of(&base.head), &index) };
+    let staged = if base.before(false) == base.head { Vec::new() } else { changes(&lines_of(&base.head), &index, steps) };
     let kind = |old: &Range<usize>, new: &Range<usize>| match (old.is_empty(), new.is_empty()) {
         (true, _) => GitMarkKind::Added,
         (_, true) => GitMarkKind::Removed,
@@ -126,7 +129,7 @@ pub fn git_marks(base: &GitBase, text: &str) -> Vec<GitMark> {
 pub fn counts(base: &GitBase, text: &str, marks: &[GitMark]) -> [usize; 3] {
     // (each is a change since HEAD itself, while nothing is staged)
     let of_index = base.before(false) != base.head;
-    let changed = if of_index { changes(&lines_of(&base.head), &lines_of(text)) } else { marks.iter().map(|m| (m.old.clone(), m.lines.clone())).collect() };
+    let changed = if of_index { changes(&lines_of(&base.head), &lines_of(text), DIFF_STEPS) } else { marks.iter().map(|m| (m.old.clone(), m.lines.clone())).collect() };
     changed.iter().fold([0; 3], |[added, modified, removed], (old, new)| match (old.is_empty(), new.is_empty()) {
         (true, _) => [added + new.len(), modified, removed],
         (_, true) => [added, modified, removed + old.len()],
@@ -251,10 +254,24 @@ mod tests {
         panic!("it comes to no end: {base:?} {text:?}");
     }
 
-    /// All that is to hold for any three texts. How many marks they have.
+    /// All that is to hold for any three texts, and wherever the search for what they share gives up. How
+    /// many marks they have when it does not.
     fn holds(head: &str, index: &str, text: &str) -> usize {
+        for steps in [0, 5, 15] {
+            hold(head, index, text, steps);
+        }
+        // (how the text differs from HEAD has nothing to do with what is staged)
+        let [now, unstaged] = [index, head].map(|index| {
+            let base = GitBase { head: head.into(), index: Some(index.into()) };
+            counts(&base, text, &git_marks(&base, text))
+        });
+        assert_eq!(now, unstaged, "{head:?} {index:?} {text:?}");
+        hold(head, index, text, DIFF_STEPS)
+    }
+
+    fn hold(head: &str, index: &str, text: &str, steps: usize) -> usize {
         let base = GitBase { head: head.into(), index: Some(index.into()) };
-        let marks = git_marks(&base, text);
+        let marks = marks_within(&base, text, steps);
         let case = || format!("{head:?} {index:?} {text:?}: {marks:?}");
         assert!(marks.is_sorted_by_key(|m| (m.lines.start, m.staged)), "{}", case());
         for m in &marks {
@@ -276,9 +293,6 @@ mod tests {
                 assert!(keeps(text, &m.lines, &out), "{} {out:?}", case());
             }
         }
-        // (how the text differs from HEAD has nothing to do with what is staged)
-        let unstaged = GitBase { head: head.into(), index: Some(head.into()) };
-        assert_eq!(counts(&base, text, &marks), counts(&unstaged, text, &git_marks(&unstaged, text)), "{}", case());
         // the two kinds are all there is between the three texts
         for (staged, from, to) in [(false, text, text), (true, head, head)] {
             let mut all = index.to_owned();

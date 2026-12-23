@@ -152,11 +152,11 @@ fn changes_are_each_their_own() {
     // a large text with a change at each end is still two changes
     let large = "a line of some length\n".repeat(20_000);
     assert_eq!(find(&large, &format!("X{large}Y")).len(), 2);
-    // a huge one may be told more coarsely when time is up, but is right and soon done
+    // a huge one takes too long, and is told as one: right all the same
     let huge = large.repeat(10);
-    let (start, to) = (Instant::now(), format!("X{huge}Y"));
-    assert_eq!(str_apply(&huge, &find(&huge, &to)), to);
-    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    let to = format!("X{huge}Y");
+    let (ops, exact) = ops::changes_within(&Rope::from_str(&huge), &Rope::from_str(&to), 1000);
+    assert!(!exact && ops.len() == 1 && str_apply(&huge, &ops) == to);
 }
 
 #[test]
@@ -181,8 +181,34 @@ enum Down {
     Reply(u64, CommandResult),
 }
 
+/// How far each search for a difference of two texts gets.
+enum Search {
+    Whole,
+    GivesUp,
+    /// After so many steps.
+    After(usize),
+    /// It gives up anywhere.
+    AtRandom(Rng),
+}
+
+impl Search {
+    fn all(seed: u64) -> [Self; 3] {
+        [Self::Whole, Self::GivesUp, Self::AtRandom(Rng(!seed))]
+    }
+
+    fn steps(&mut self) -> usize {
+        match self {
+            Self::Whole => ops::DIFF_STEPS,
+            Self::GivesUp => 0,
+            Self::After(steps) => *steps,
+            Self::AtRandom(rng) => rng.below(200),
+        }
+    }
+}
+
 struct Sim {
     core: Core,
+    search: Search,
     sync: DocSync,
     views: Vec<(ViewId, String)>,
     up: VecDeque<(u64, DocCommand)>,
@@ -201,10 +227,11 @@ impl Sim {
     fn new(text: &str, views: usize) -> Self {
         let mut sync = DocSync::new("/p/a.txt", 1);
         let views = (0..views).map(|_| (sync.add_view(), String::new())).collect();
-        Self { core: Core::new(text), sync, views, up: VecDeque::new(), down: VecDeque::new(), now: Instant::now(), linked: true, lost_replies: 0, lost_patches: 0, held: 0 }
+        Self { core: Core::new(text), search: Search::Whole, sync, views, up: VecDeque::new(), down: VecDeque::new(), now: Instant::now(), linked: true, lost_replies: 0, lost_patches: 0, held: 0 }
     }
 
     fn poll(&mut self) {
+        self.sync.diff_steps = self.search.steps();
         while let Some(m) = self.sync.poll(self.now) {
             assert!(self.linked);
             // what is sent is what the core decodes
@@ -229,6 +256,7 @@ impl Sim {
     }
 
     fn window_step(&mut self) {
+        self.sync.diff_steps = self.search.steps();
         match self.down.pop_front() {
             Some(Down::Patch(p)) => {
                 let (rev, before) = (self.sync.rev(), self.sync.counts.patches);
@@ -348,10 +376,10 @@ fn ends(events: &[SyncEvent]) -> Vec<(u64, OpEnd)> {
 fn any_interleaving_ends_with_the_cores_bytes() {
     let mut ended = [0; 3];
     let (mut total, mut stale, mut refusals, mut lost, mut lost_patches, mut conflicts, mut held) = (Counts::default(), 0, 0, 0, 0, 0, 0);
-    for seed in 0..3000u64 {
+    for (seed, search) in (0..3000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed);
         let text = random_text(&mut rng, 6);
-        let mut s = Sim::new(&text, 1 + rng.below(2));
+        let mut s = Sim { search, ..Sim::new(&text, 1 + rng.below(2)) };
         if rng.chance(20) {
             s.core.history_max = 2; // stale bases
         }
@@ -431,13 +459,14 @@ fn any_interleaving_ends_with_the_cores_bytes() {
 }
 
 /// Exactly once: with inserts only, each one typed (here or by an agent) is in the text once, over
-/// links lost at any moment, with replies the window never got.
+/// links lost at any moment, with replies the window never got. However little is found of what a
+/// snapshot changed: nobody is asked, as nothing can be lost.
 #[test]
 fn every_insert_lands_exactly_once_over_lost_links() {
     let mut lost = 0;
-    for seed in 0..1500u64 {
+    for (seed, search) in (0..1500u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed ^ 0xABCD);
-        let mut s = Sim::new("start\r\né", 2);
+        let mut s = Sim { search, ..Sim::new("start\r\né", 2) };
         let mut tokens = Vec::new();
         for i in 0..50 {
             let token = char::from_u32(0xE000 + i).unwrap().to_string(); // one character: no later insert splits it
@@ -470,9 +499,10 @@ fn every_insert_lands_exactly_once_over_lost_links() {
         for t in &tokens {
             assert_eq!(s.core.text.matches(t.as_str()).count(), 1, "seed {seed}: {t:?} in {:?}", s.core.text);
         }
+        assert_eq!(s.held, 0, "seed {seed}");
         lost += s.lost_replies;
     }
-    assert!(lost > 100, "{lost}");
+    assert!(lost > 300, "{lost}");
 }
 
 // ---- what each command does, one at a time ----
@@ -755,7 +785,7 @@ fn a_snapshot_keeps_a_pending_deletion_in_a_long_line() {
     assert!(s.core.text == format!("X{a}{c}Y"), "{} bytes, b {:?}", s.core.text.len(), s.core.text.find('b'));
 }
 
-/// Far too much around the line to find it byte by byte in time.
+/// Far too much around the line to find it byte by byte.
 #[test]
 fn a_snapshot_keeps_a_pending_deletion_in_a_line_that_became_huge() {
     let words = |tag: &str| (0..200 << 10).step_by(8).map(|i| format!("{tag}{i:06} ")).collect::<String>();
@@ -771,29 +801,29 @@ fn a_snapshot_keeps_a_pending_deletion_in_a_line_that_became_huge() {
     ];
     for (line, at, theirs, want) in cases {
         let mut s = opened(&line);
+        s.search = Search::After(100_000);
         s.drop_link();
         s.edit(0, vec![Op::new(at, 1, "")]);
         s.agent(AGENT_HIGH, vec![Op::new(0, line.len(), theirs)]);
         s.link(true);
         s.poll();
         s.core_step();
-        let start = Instant::now();
         s.window_step();
-        assert!(start.elapsed() < Duration::from_secs(1), "{line:?}: {:?}", start.elapsed());
         s.check();
         s.settle();
         assert!(s.core.text == want && s.held == 0, "{line:?}: {} bytes for {}, held {}", s.core.text.len(), want.len(), s.held);
     }
 }
 
-/// When it cannot be told in time where the unsent edits go, they are not dropped: the user decides.
+/// When it cannot be told whether what was taken out here is there still, it does not come back: the user
+/// decides.
 #[test]
 fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
     let mut rng = Rng(14);
     let mut noise = || (0..200_000).map(|_| ["a", "b", "c", "d"][rng.below(4)]).collect::<String>();
     let (ours, theirs) = (noise(), noise());
     let (from, to) = (Rope::from_str(&ours), Rope::from_str(&theirs));
-    let (ops, exact) = ops::changes_checked(&from, &to);
+    let (ops, exact) = ops::changes_within(&from, &to, ops::DIFF_STEPS);
     assert!(!exact && str_apply(&ours, &ops) == theirs);
     for typed in [false, true] {
         let mut s = opened(&ours);
@@ -823,8 +853,8 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
 #[test]
 fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
     let base = "abcdefghijklmnop";
-    let mut both = 0;
-    for seed in 0..2000u64 {
+    let (mut both, mut asked, mut coarse) = (0, 0, 0);
+    for (seed, search) in (0..2000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed);
         let mut batch = |tags: &[&str]| {
             let mut at = 0;
@@ -842,15 +872,24 @@ fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
         let (mine, theirs) = (batch(&["", "", ""]), batch(&["X", "", "YZ", "W"]));
         let gone: Vec<char> = mine.iter().flat_map(|o| base[o.at..o.end()].chars()).collect();
         let want: String = str_apply(base, &theirs).chars().filter(|c| !gone.contains(c)).collect();
+        let ours = str_apply(base, &mine);
         let mut s = opened(base);
+        s.search = search;
         s.drop_link();
         s.edit(0, mine);
         s.agent(AGENT_HIGH, theirs);
         s.settle();
+        if s.held > 0 {
+            // not told where each change is: the user was asked, and kept the text here
+            assert!(s.core.text == ours && !matches!(s.search, Search::Whole), "seed {seed}");
+            asked += 1;
+            continue;
+        }
         assert_eq!(s.core.text, want, "seed {seed}");
+        coarse += usize::from(!matches!(s.search, Search::Whole));
         both += usize::from(!gone.is_empty() && want.contains(['X', 'Y', 'W']));
     }
-    assert!(both > 1000, "{both}");
+    assert!(both > 1000 && asked > 1000 && coarse > 500, "{both} {asked} {coarse}");
 }
 
 // ---- a core that restarted, and a file that changed meanwhile ----
@@ -952,7 +991,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     let mut noise = || (0..100_000).map(|_| ["a", "b", "c", "d"][rng.below(4)]).collect::<String>();
     let held = format!("{}X{}", noise(), noise());
     let disk = format!("{}X{}", noise(), noise());
-    assert!(!ops::changes_checked(&Rope::from_str(&held), &Rope::from_str(&disk)).1);
+    assert!(!ops::changes_within(&Rope::from_str(&held), &Rope::from_str(&disk), ops::DIFF_STEPS).1);
     // Put held unsaved edits into the restarted-core conflict state
     let mut s = opened("base");
     s.edit(0, vec![Op::new(0, 4, held.clone())]);
@@ -972,10 +1011,221 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     s.steps();
     s.check();
     // Must stay held (Conflict) rather than silently absorbing the deletion and restoring X
-    assert!(s.sync.conflict(), "should stay held when diff times out");
+    assert!(s.sync.conflict(), "should stay held when the search gives up");
     assert!(s.sync.take_events().contains(&SyncEvent::Conflict));
     assert!(!s.sync.text().to_string().contains('X'), "deleted middle character must not return");
     assert!(s.sync.text() == without_x.as_str());
+}
+
+/// `text` unsaved, and a new core that opened the file when another program had made it `disk`.
+fn held(text: &str, disk: &str) -> Sim {
+    let mut s = opened("base");
+    s.edit(0, vec![Op::new(0, 4, text)]);
+    s.settle();
+    s.drop_link();
+    s.core.restart(false);
+    s.core.write_disk(disk);
+    s.link(false);
+    s.steps();
+    assert!(s.sync.conflict() && s.sync.text() == text);
+    s
+}
+
+/// What is typed between a reload of held text and its reply, or with no link until a new core opened the
+/// same file, goes to the core as just that, and an undo takes just that away again: no character of the file, each of which is there once, is there twice or
+/// gone, whatever another client moves meanwhile and however little a comparison finds.
+#[test]
+fn what_is_typed_before_the_core_has_the_text_is_undone_as_just_that() {
+    const FILE: &str = "abcdefghijklmnop";
+    let sorted = |text: &str| {
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.sort_unstable();
+        chars.into_iter().collect::<String>()
+    };
+    let (mut undone, mut stayed, mut asked) = (0, 0, 0);
+    let seeds = (0..1000u64).flat_map(|seed| Search::all(seed).into_iter().chain(Search::all(seed)).enumerate().map(move |(n, search)| (seed, search, n < 3)));
+    for (seed, search, restarted) in seeds {
+        let mut rng = Rng(seed);
+        let some = |rng: &mut Rng| FILE.chars().filter(|_| rng.chance(80)).collect::<String>();
+        let (text, disk) = (format!("M{}", some(&mut rng)), some(&mut rng) + "D");
+        let mut s = if restarted { opened(&disk) } else { held(&text, &disk) };
+        s.search = search;
+        if restarted {
+            s.drop_link();
+        } else {
+            s.sync.reload();
+        }
+        let (mut typed, edits) = (String::new(), 1 + rng.below(4));
+        for i in 0..edits {
+            s.poll();
+            let at = rng.below(s.views[0].1.chars().count());
+            let at = s.views[0].1.char_indices().nth(at).unwrap().0;
+            if rng.chance(80) {
+                let token = char::from_u32(0xE000 + i as u32).unwrap();
+                typed.push(token);
+                type_at(&mut s, at, &token.to_string());
+            } else if s.views[0].1.as_bytes()[at].is_ascii() {
+                s.edit(0, vec![Op::new(at, 1, "")]);
+            }
+        }
+        if restarted {
+            s.core.restart(false);
+            s.link(false);
+            s.poll();
+            s.core_step();
+            s.window_step();
+        }
+        // each of the agent's edits puts one character somewhere else
+        for _ in 0..12 {
+            match rng.below(4) {
+                0 if s.core.text.len() > 1 => {
+                    let places: Vec<(usize, char)> = s.core.text.char_indices().filter(|(_, c)| c.is_ascii()).collect();
+                    let ((from, c), (to, _)) = (places[rng.below(places.len())], places[rng.below(places.len())]);
+                    let (del, ins) = (Op::new(from, 1, ""), Op::new(to, 0, c));
+                    if from != to {
+                        s.agent(if rng.chance(50) { AGENT_LOW } else { AGENT_HIGH }, if from < to { vec![del, ins] } else { vec![ins, del] });
+                    }
+                }
+                1 => s.core_step(),
+                _ => s.window_step(),
+            }
+            s.poll();
+            s.check();
+        }
+        s.steps();
+        if s.sync.conflict() {
+            assert!(!restarted && !matches!(s.search, Search::Whole), "seed {seed}");
+            asked += 1;
+            continue;
+        }
+        if rng.chance(30) {
+            assert!(typed.chars().all(|c| s.core.text.matches(c).count() == 1), "seed {seed}: {:?}", s.core.text);
+            stayed += 1;
+            continue;
+        }
+        // (each step is still its own, but for what a reload moved)
+        (0..if restarted { edits } else { 1 }).for_each(|_| s.sync.undo());
+        s.settle();
+        assert_eq!(sorted(&s.core.text), sorted(&disk), "seed {seed}: {:?}", s.core.text);
+        undone += 1;
+    }
+    assert!(undone > 3000 && stayed > 1000 && asked > 20, "{undone} {stayed} {asked}");
+    // more was pasted than can be compared: before the reply, or with no core until another one had the file
+    for restarted in [false, true] {
+        let mut s = if restarted { opened("hLQR") } else { held("dLQR", "hLQR") };
+        if restarted {
+            s.drop_link();
+        }
+        s.sync.reload();
+        let x = "x".repeat(100_000);
+        s.edit(0, vec![Op::new(2, 0, x.clone()), Op::new(3, 0, x)]);
+        if restarted {
+            s.core.restart(false);
+            s.link(false);
+        }
+        s.settle();
+        let q = s.core.text.find('Q').unwrap();
+        s.agent(AGENT_HIGH, vec![Op::new(q, 1, ""), Op::new(s.core.text.len(), 0, "Q")]);
+        s.settle();
+        s.sync.undo();
+        s.settle();
+        assert_eq!((s.core.text.as_str(), s.held), ("hLRQ", 0), "{restarted}");
+    }
+}
+
+/// A new core, that has the text as it was.
+fn anew(s: &mut Sim) {
+    s.core.restart(false);
+    s.link(false);
+    s.settle();
+}
+
+/// … so another client's move of it is not undone into a second one.
+#[test]
+fn what_was_taken_out_and_typed_again_is_not_one_edit_of_a_new_core() {
+    let mut s = opened("ab");
+    s.drop_link();
+    s.edit(0, vec![Op::new(1, 1, "")]);
+    type_at(&mut s, 1, "b");
+    anew(&mut s);
+    s.agent(AGENT_HIGH, vec![Op::new(0, 0, "b"), Op::new(1, 1, "")]);
+    s.settle();
+    s.sync.undo();
+    s.settle();
+    assert_eq!(s.core.text, "ba");
+}
+
+/// The same, typed while the text that is held waits for its reload.
+#[test]
+fn what_was_taken_out_and_typed_again_during_a_reload_is_no_edit() {
+    let mut s = moved_on();
+    s.sync.reload();
+    let end = s.views[0].1.len();
+    s.edit(0, vec![Op::new(end - 1, 1, "")]);
+    type_at(&mut s, end - 1, "\n");
+    s.settle();
+    assert_eq!((s.core.text.as_str(), s.sync.dirty()), ("theirs\n", false));
+    // … but one that puts back what the reload takes away is
+    let mut s = moved_on();
+    s.sync.reload();
+    s.edit(0, vec![Op::new(0, 1, "")]);
+    type_at(&mut s, 0, "m");
+    s.settle();
+    assert_eq!((s.core.text.matches('m').count(), s.core.text.replace('m', "").as_str(), s.sync.dirty()), (1, "theirs\n", true));
+}
+
+/// What others did in a core nobody had seen is not what the user gave up.
+#[test]
+fn a_reload_or_a_keep_is_not_asked_of_a_new_core() {
+    for keep in [false, true] {
+        let mut s = opened("ab");
+        s.drop_link();
+        type_at(&mut s, 0, "x");
+        s.sync.take_events();
+        let op = if keep { s.sync.keep_op().unwrap() } else { s.sync.reload_op() };
+        anew(&mut s);
+        s.agent(AGENT_HIGH, vec![Op::new(s.core.text.len(), 0, "!")]);
+        s.settle();
+        assert_eq!(s.core.text, "xab!", "{keep}");
+        assert!(ends(&s.sync.take_events()).iter().any(|(ended, how)| *ended == op && matches!(how, OpEnd::Failed(_))), "{keep}");
+    }
+}
+
+/// None is made anew of all before it, however many there are.
+#[test]
+fn unsent_edits_go_to_a_new_core_as_they_are() {
+    let mut s = opened("ab");
+    s.drop_link();
+    (0..50).for_each(|_| type_at(&mut s, 0, "\n"));
+    let sent = s.sync.counts.sent;
+    anew(&mut s);
+    assert_eq!(s.sync.counts.sent - sent, 50);
+    s.sync.undo();
+    s.settle();
+    assert_eq!(s.core.text, "\n".repeat(49) + "ab");
+}
+
+/// The core cannot say whether it took an edit once it has forgotten it: the others' edits since are not
+/// written over.
+#[test]
+fn an_edit_nobody_can_say_was_taken_leaves_the_rest_to_the_user() {
+    for (taken, others) in [(false, 0), (true, 0), (false, 5), (true, 5)] {
+        let mut s = opened("abc\n");
+        s.core.history_max = 2;
+        type_at(&mut s, 0, "x");
+        s.poll();
+        if taken {
+            s.core_step();
+        }
+        s.drop_link();
+        for _ in 0..others {
+            s.agent(AGENT_HIGH, vec![Op::new(s.core.text.len(), 0, "+")]);
+        }
+        s.link(true);
+        s.steps();
+        assert_eq!(s.sync.text(), "xabc\n", "{taken} {others}");
+        assert_eq!((s.sync.conflict(), s.core.text.matches('+').count()), (others > 0, others), "{taken}: {:?}", s.core.text);
+    }
 }
 
 #[test]
@@ -1181,9 +1431,10 @@ fn a_file_that_changes_again_leaves_the_text_that_waits() {
 fn text_that_waits_for_the_user_is_the_users_alone() {
     let mut ends = [0; 4];
     let mut moved = 0;
-    for seed in 0..1000u64 {
+    for (seed, search) in (0..1000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed);
         let mut s = moved_on();
+        s.search = search;
         let mut mine = s.views[0].1.clone();
         for _ in 0..25 {
             match rng.below(100) {
@@ -1257,7 +1508,7 @@ fn text_that_waits_for_the_user_is_the_users_alone() {
             }
         }
     }
-    assert!(moved > 500 && ends.iter().all(|n| *n > 100), "{moved} {ends:?}");
+    assert!(moved > 1500 && ends.iter().all(|n| *n > 100), "{moved} {ends:?}");
 }
 
 #[test]

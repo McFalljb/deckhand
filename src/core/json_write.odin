@@ -1082,9 +1082,9 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 			}
 			if t.status == .Exited do if how := exit_text(t.exit); how != "" do kv_str(&to, "exit", how)
 			if x := term_of(t.id); x != nil {
-				// keep_sessions (holder_client.odin): its process runs in the session holder's terminal `held`
+				// keep_sessions (holder_client.odin): its process runs in the session holder's terminal `holder_term` (`held` is an agent tab's waiting texts, claude_tab_json)
 				if x.pty.held != 0 {
-					kv_u64(&to, "held", u64(x.pty.held))
+					kv_u64(&to, "holder_term", u64(x.pty.held))
 					if x.pty.pid > 0 do kv_u64(&to, "pid", u64(x.pty.pid))
 				}
 				if x.inexact do kv_bool(&to, "inexact", true) // adopted, not rebuilt byte-exactly
@@ -1093,7 +1093,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 			} else if replica_process { // a separate core's window: the same, from the tab's live facts
 				l := t.live
 				if l.held_term != 0 {
-					kv_u64(&to, "held", u64(l.held_term))
+					kv_u64(&to, "holder_term", u64(l.held_term))
 					if l.pid > 0 do kv_u64(&to, "pid", u64(l.pid))
 				}
 				if l.inexact do kv_bool(&to, "inexact", true)

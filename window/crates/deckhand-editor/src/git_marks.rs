@@ -257,24 +257,25 @@ mod tests {
     /// All that is to hold for any three texts, and wherever the search for what they share gives up. How
     /// many marks they have when it does not.
     fn holds(head: &str, index: &str, text: &str) -> usize {
-        for steps in [0, 5, 15] {
-            hold(head, index, text, steps);
+        let base = GitBase { head: head.into(), index: Some(index.into()) };
+        let marks = [DIFF_STEPS, 0, 5, 15].map(|steps| marks_within(&base, text, steps));
+        for (n, some) in marks.iter().enumerate() {
+            // (what holds goes by the marks alone, and most texts have the same ones however soon it gives up)
+            if !marks[..n].contains(some) {
+                hold(head, index, text, some);
+            }
         }
         // (how the text differs from HEAD has nothing to do with what is staged)
-        let [now, unstaged] = [index, head].map(|index| {
-            let base = GitBase { head: head.into(), index: Some(index.into()) };
-            counts(&base, text, &git_marks(&base, text))
-        });
-        assert_eq!(now, unstaged, "{head:?} {index:?} {text:?}");
-        hold(head, index, text, DIFF_STEPS)
+        let unstaged = GitBase { head: head.into(), index: Some(head.into()) };
+        assert_eq!(counts(&base, text, &marks[0]), counts(&unstaged, text, &git_marks(&unstaged, text)), "{head:?} {index:?} {text:?}");
+        marks[0].len()
     }
 
-    fn hold(head: &str, index: &str, text: &str, steps: usize) -> usize {
+    fn hold(head: &str, index: &str, text: &str, marks: &[GitMark]) {
         let base = GitBase { head: head.into(), index: Some(index.into()) };
-        let marks = marks_within(&base, text, steps);
         let case = || format!("{head:?} {index:?} {text:?}: {marks:?}");
         assert!(marks.is_sorted_by_key(|m| (m.lines.start, m.staged)), "{}", case());
-        for m in &marks {
+        for m in marks {
             // it does what is seen, and to nothing else
             let (from, of) = if m.staged { (head, &m.old) } else { (text, &m.lines) };
             let out = stage(&base, text, m, index).unwrap();
@@ -303,7 +304,6 @@ mod tests {
             assert_eq!(lines_of(&all), lines_of(to), "{}", case());
             assert!(eol(index).is_none() || eol(index) != eol(to) || all == to, "each byte: {} {all:?}", case());
         }
-        marks.len()
     }
 
     #[test]

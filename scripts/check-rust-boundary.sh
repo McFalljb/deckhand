@@ -46,7 +46,7 @@ ENGINES='.*quickjs.*|boa_engine|deno_core|mozjs.*|(rusty_)?v8'
 found=$(locked Cargo.lock 'gpui.*' | paste -sd' ' -); [ -z "$found" ] || fail gpui "Cargo.lock has $found"
 found=$(locked Cargo.lock "$ENGINES" | paste -sd' ' -); [ -z "$found" ] || fail engines "Cargo.lock has $found"
 found=$(locked window/Cargo.lock "$ENGINES|deckhand-plugin-host" | sed 's/@.*//' | sort | paste -sd' ' -)
-[ "$found" = "quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-runtime quickjs-jit-stdlib quickjs-jit-sys" ] || fail engines "window/Cargo.lock has $found"
+[ "$found" = "quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-stdlib quickjs-jit-sys" ] || fail engines "window/Cargo.lock has $found"
 
 # ---- what the sources say
 

@@ -1,4 +1,5 @@
-// What a test gets the window's scripts with: a build of its own, over the modules it gives them.
+// What a test gets the window's scripts with: a build of its own, over the modules it gives them. And what
+// it reads what they drew with.
 //
 // bun has one registry of modules for all the test files of a run. A stand-in that is put there
 // (`mock.module`, a plugin), and a script that two files import, is therefore every later file's too, and
@@ -29,4 +30,29 @@ export async function load(modules: Record<string, any>, ...files: string[]): Pr
   const module = { exports: {} as any };
   new Function("module", "exports", "require", await outputs[0].text())(module, module.exports, (name: string) => modules[name]);
   return files.map((_, i) => module.exports[`_${i}`]);
+}
+
+/** An element of a stand-in's: what it was made with, and what was called on it. */
+type Drawn = { component: string; args: any[]; calls: { name: string; args: any[] }[] };
+
+/** Every element under one, itself first, wherever it was given. (Most of what a test does is this walk.) */
+export function all(root: { drawn: Drawn }): Drawn[] {
+  const found: Drawn[] = [];
+  const element = (drawn: Drawn) => {
+    found.push(drawn);
+    given(drawn.args);
+    for (const call of drawn.calls) given(call.args);
+  };
+  const given = (values: any[]) => {
+    for (const value of values) {
+      if (typeof value !== "object" || value === null) continue;
+      if (Array.isArray(value)) given(value);
+      else {
+        const { drawn } = value;
+        if (drawn) element(drawn);
+      }
+    }
+  };
+  element(root.drawn);
+  return found;
 }

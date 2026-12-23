@@ -81,10 +81,10 @@ pub fn top(folder: &Path, stop: &dyn Fn() -> bool) -> Result<PathBuf, String> {
 
 /// The checkout the file at `path` is in, and the file's path from the top of it.
 pub fn place(path: &Path) -> Result<(PathBuf, String), String> {
-    let folder = path.parent().and_then(|folder| folder.canonicalize().ok()).ok_or("Its folder is gone")?;
+    let folder = path.parent().and_then(super::real).ok_or("Its folder is gone")?;
     let root = top(&folder, &|| false)?;
     let file = folder.join(path.file_name().unwrap_or_default());
-    let inside = file.strip_prefix(&root).map_err(|_| "This file is not in the checkout")?.to_string_lossy().into_owned();
+    let inside = file.strip_prefix(&root).map(super::slashed).map_err(|_| "This file is not in the checkout")?;
     Ok((root, inside))
 }
 
@@ -819,8 +819,8 @@ fn is_same_file(one: &Path, other: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_same_file(_: &Path, _: &Path) -> bool {
-    false
+fn is_same_file(one: &Path, other: &Path) -> bool {
+    !one.is_symlink() && !other.is_symlink() && deckhand_find::same_file(one, other)
 }
 
 /// How far git is, of what it says on its way: `Receiving objects:  45% (9/20)`.

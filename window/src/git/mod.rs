@@ -41,13 +41,30 @@ impl Head {
     }
 }
 
+/// Where a file or a folder is, with no link on the way, as git takes it.
+fn real(path: &Path) -> Option<PathBuf> {
+    if cfg!(unix) { path.canonicalize().ok() } else { deckhand_find::real_path(path) }
+}
+
+/// A path as git and the panels write one.
+fn slashed(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
+}
+
+/// Why `what` of a file is not told: the guard hides it, which it does with every one where it knows too little.
+fn withheld(what: &str) -> String {
+    let why = if cfg!(unix) { "This file may hold credentials" } else { "Deckhand cannot tell on this system whether this file holds credentials" };
+    format!("{why}: {what}")
+}
+
 /// The file at `path` as HEAD of its checkout has it.
 pub fn head(path: &Path) -> Head {
     // by its name first: nothing of such a file is read
-    const SECRET: &str = "This file may hold credentials: what is in it is not compared";
+    let secret = || Head::none(withheld("what is in it is not compared"));
     let guard = guard();
     if guard.withholds(path) {
-        return Head::none(SECRET);
+        return secret();
     }
     let Some((folder, name)) = place(path) else { return Head::none("The file's folder is gone") };
     let git = |args: &[&OsStr], cap| run(&folder, args, cap);
@@ -65,7 +82,7 @@ pub fn head(path: &Path) -> Head {
         Ok(bytes) => (bytes, None),
         Err(Failed::Exit(_)) => match renamed_from(&folder, &name) {
             // (what it holds came from there)
-            Some(old) if guard.withholds(&top.join(&old)) => return Head::none(SECRET),
+            Some(old) if guard.withholds(&top.join(&old)) => return secret(),
             Some(old) => match git(&["cat-file".as_ref(), "blob".as_ref(), format!("HEAD:{old}").as_ref()], TEXT_MAX) {
                 Ok(bytes) => (bytes, Some(old)),
                 Err(why) => return Head::none(why.to_string()),
@@ -103,13 +120,13 @@ const BINARY: &str = "Git's index has a binary file here: there are no lines to 
 /// Where git keeps the HEAD and the index of the checkout the file at `path` is in.
 pub fn dir(path: &Path) -> Option<PathBuf> {
     let said = text(run(&place(path)?.0, &["rev-parse".as_ref(), "--absolute-git-dir".as_ref()], 1 << 16).ok()?)?;
-    PathBuf::from(said.trim_end_matches('\n')).canonicalize().ok()
+    real(Path::new(said.trim_end_matches('\n')))
 }
 
 /// Whether a change of the file `at`, in one of those folders, may be one of HEAD's or the index's.
 pub fn moves_head(dir: &Path, at: &Path) -> bool {
     let Ok(inside) = at.strip_prefix(dir) else { return false };
-    let name = inside.to_string_lossy();
+    let name = slashed(inside);
     // ("": the watch says that it starts, or that it lost count)
     matches!(&*name, "" | "HEAD" | "index" | "packed-refs") || name.starts_with("refs/heads")
 }
@@ -138,7 +155,7 @@ pub fn stage(path: &Path, head: &str, make: impl FnOnce(&str) -> Result<String, 
     };
     let (is, own) = (top.join(file), folder.join(&name));
     let was = match entry.split(' ').collect::<Vec<_>>()[..] {
-        [mode, was, "0"] if mode.starts_with("100") && (is == own || is.canonicalize().is_ok_and(|is| is == own)) => was,
+        [mode, was, "0"] if mode.starts_with("100") && (is == own || real(&is).is_some_and(|is| is == own)) => was,
         _ => return Err("Git's index has something else in this file's place: use Changes for it".into()),
     };
     let now = run(&folder, &["cat-file".as_ref(), "blob".as_ref(), was.as_ref()], TEXT_MAX).map_err(said)?;
@@ -207,9 +224,9 @@ pub fn discard(root: &Path, patch: &str) -> Result<(), String> {
 /// The folder and the name git knows the file by: where a link leads, as an edit of it does. A file that
 /// is gone still has its folder.
 fn place(path: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
-    let real = match path.canonicalize() {
-        Ok(real) => real,
-        Err(_) => path.parent()?.canonicalize().ok()?.join(path.file_name()?),
+    let real = match real(path) {
+        Some(real) => real,
+        None => real(path.parent()?)?.join(path.file_name()?),
     };
     Some((real.parent()?.to_owned(), real.file_name()?.to_owned()))
 }
@@ -294,7 +311,7 @@ pub mod tests {
         }
 
         pub fn path(&self, name: &str) -> PathBuf {
-            self.0.path().canonicalize().unwrap().join(name)
+            real(self.0.path()).unwrap().join(name)
         }
 
         pub fn write(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
@@ -348,6 +365,7 @@ pub mod tests {
         }
     }
 
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn a_files_text_in_head() {
         let repo = Repo::new();
@@ -386,6 +404,7 @@ pub mod tests {
         assert_eq!(why(head(&outside.path().join("a.rs"))), "This file is not in a Git repository");
     }
 
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn one_change_goes_into_the_index_and_nothing_else_of_the_file() {
         let repo = Repo::new();
@@ -417,6 +436,7 @@ pub mod tests {
         assert_eq!(index(&repo.path("new")), None);
     }
 
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn a_file_is_staged_under_its_own_name_whatever_that_is() {
         let repo = Repo::new();
@@ -441,6 +461,7 @@ pub mod tests {
 
     // The whole way: of all that are pressed at once one is staged, as it was shown, and the others are when
     // what the index has is read again.
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn of_changes_pressed_at_once_one_goes_into_the_index_and_nothing_goes_out() {
         use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
@@ -474,6 +495,7 @@ pub mod tests {
 
     // `git add -N` has the index say that the file is empty, a conflict that it has three texts, and of a file
     // that git does not know there is nothing to compare.
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn a_file_that_is_half_in_the_index() {
         use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
@@ -547,6 +569,7 @@ pub mod tests {
         std::fs::write(tree.join("a.rs"), "other\n").unwrap();
         let there = run::command().arg("-C").arg(&tree).args(["commit", "-qam", "there"]).output().unwrap();
         assert!(there.status.success(), "{there:?}");
+        #[cfg(unix)] // (elsewhere no file is compared with HEAD)
         assert_eq!((head(&file), head(&tree.join("a.rs"))), (has("main\n"), has("other\n")));
         // and is watched where that is
         let (main, other) = (dir(&file).unwrap(), dir(&tree.join("a.rs")).unwrap());
@@ -556,6 +579,7 @@ pub mod tests {
         assert!(moves_head(&other, &other.join("index")) && !moves_head(&other, &main.join("index")));
     }
 
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn a_filter_that_runs_is_named_and_none_is_started() {
         let repo = Repo::new();
@@ -571,6 +595,7 @@ pub mod tests {
     }
 
     // `check-attr` says the same of `filter=set` and of `filter`, which has no driver.
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn a_filter_may_be_called_what_git_calls_no_filter() {
         for name in ["set", "unset", "unspecified", ""] {
@@ -592,6 +617,7 @@ pub mod tests {
     }
 
     // It may have come, or be set up, while the editor is open.
+    #[cfg(unix)] // (elsewhere no file is compared with HEAD, nor staged by its lines)
     #[test]
     fn nothing_is_staged_past_a_filter() {
         let repo = Repo::new();
@@ -612,6 +638,18 @@ pub mod tests {
         assert_eq!(index(&file).as_deref(), Some("text\n"));
         tries().unwrap();
         assert_eq!(index(&file).as_deref(), Some("text\nx\n"));
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn nothing_is_compared_or_staged_where_the_guard_knows_too_little() {
+        let repo = Repo::new();
+        let file = repo.write("a.txt", "one\n");
+        repo.commit();
+        std::fs::write(&file, "two\n").unwrap();
+        assert!(why(head(&file)).contains("cannot tell on this system"));
+        assert!(stage(&file, "one\n", |_| panic!("it is not read")).unwrap_err().contains("cannot tell on this system"));
+        assert_eq!((index(&file).as_deref(), &*std::fs::read_to_string(&file).unwrap()), (Some("one\n"), "two\n"));
     }
 
     #[test]

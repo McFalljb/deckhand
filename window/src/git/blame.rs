@@ -9,16 +9,16 @@ use deckhand_editor::blame::{Blame, BlameCommit};
 
 use super::log::Hides;
 use super::run::{Failed, Git};
-use super::{filter, place};
+use super::{filter, place, withheld};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const SAID_MAX: usize = 32 << 20;
 
 /// Of the file at `path` as `text` has it, saved or not; or why there is none. `hides`: as for a commit's diff.
 pub fn blame(path: &Path, text: &str, hides: Hides, stop: &dyn Fn() -> bool) -> Result<Blame, String> {
-    const SECRET: &str = "This file may hold credentials: who wrote it is not shown";
+    let secret = || Err(withheld("who wrote it is not shown"));
     if hides(path) {
-        return Err(SECRET.into());
+        return secret();
     }
     let (folder, name) = place(path).ok_or("The file's folder is gone")?;
     // (git would run it on the text)
@@ -39,7 +39,7 @@ pub fn blame(path: &Path, text: &str, hides: Hides, stop: &dyn Fn() -> bool) -> 
     // (a line may be from the time when the file had another name)
     let top = super::repo::top(&folder, stop)?;
     if blame.commits.iter().filter_map(|commit| commit.path.as_ref()).any(|name| hides(&top.join(name))) {
-        return Err(SECRET.into());
+        return secret();
     }
     Ok(blame)
 }

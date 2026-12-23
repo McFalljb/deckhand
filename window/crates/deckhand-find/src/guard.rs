@@ -339,7 +339,9 @@ fn id_of(_: &Metadata) -> Option<(u64, u64)> {
 /// Whether the two are names of one file, by a link of either kind too.
 pub fn same_file(a: &Path, b: &Path) -> bool {
     let id = |path: &Path| std::fs::metadata(path).ok().and_then(|file| id_of(&file));
-    a == b || id(a).is_some_and(|a| Some(a) == id(b))
+    // (where nothing tells which file one is, by where it is: a hard link is another then)
+    let is_there = || cfg!(not(unix)) && real_path(a).is_some_and(|a| Some(a) == real_path(b));
+    a == b || id(a).is_some_and(|a| Some(a) == id(b)) || is_there()
 }
 
 #[cfg(unix)]
@@ -388,7 +390,11 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
 
 #[cfg(not(unix))]
 pub fn real_path(path: &Path) -> Option<PathBuf> {
-    path.canonicalize().ok()
+    let real = path.canonicalize().ok()?;
+    // (Windows says `\\?\C:\a`, which git and others do not take: `C:\a`, where that is the same)
+    let plain = real.to_str().and_then(|real| real.strip_prefix(r"\\?\")).map(PathBuf::from);
+    let plain = plain.filter(|plain| plain.is_absolute() && plain.canonicalize().is_ok_and(|is| is == real));
+    Some(plain.unwrap_or(real))
 }
 
 /// Where an open file is, after every link on the way to it.

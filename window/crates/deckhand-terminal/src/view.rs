@@ -82,6 +82,9 @@ pub enum TerminalEvent {
     SearchChanged,
     /// The stream attached, or the terminal went ([`TerminalView::state`]).
     StateChanged(StreamState),
+    /// The user put something in what the program reads: by a key (never Enter or Escape alone), a paste or
+    /// an input method. Text of the core's own goes to the program there and never through a view.
+    Typed,
 }
 
 struct Selecting {
@@ -401,6 +404,14 @@ impl TerminalView {
 
     // ---- input ----
 
+    /// [`Self::input`] that adds to what the user is writing.
+    fn write(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if !bytes.is_empty() && self.stream.takes_input() {
+            cx.emit(TerminalEvent::Typed);
+        }
+        self.input(bytes, cx);
+    }
+
     /// Bytes for the program, as typed: the view goes to the bottom.
     pub fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if bytes.is_empty() {
@@ -425,7 +436,7 @@ impl TerminalView {
         if body.len() < text.len() {
             out.push(b'\r');
         }
-        self.input(&out, cx);
+        self.write(&out, cx);
     }
 
     /// Pastes the clipboard's text. False: it has none.
@@ -493,7 +504,12 @@ impl TerminalView {
                 } else {
                     return; // the window's
                 }
-                self.input(&out, cx);
+                // (Enter sends what is there, Escape adds nothing)
+                if matches!(k.key.as_str(), "enter" | "escape") {
+                    self.input(&out, cx)
+                } else {
+                    self.write(&out, cx)
+                }
                 true
             }
         };
@@ -1482,7 +1498,7 @@ impl EntityInputHandler for TerminalView {
 
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.preedit = None;
-        self.input(text.as_bytes(), cx);
+        self.write(text.as_bytes(), cx);
         cx.notify();
     }
 

@@ -52,9 +52,29 @@ struct Wanted {
     most: usize,
 }
 
-/// It is made anew each time: an account may have come since.
-fn guard() -> Guard {
+/// The folders of the Claude and Codex accounts the user added, as State has them, and whether each was
+/// taken from the list again.
+static ACCOUNTS: Mutex<[Vec<(PathBuf, bool)>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+
+pub fn know_accounts(claude: Vec<(PathBuf, bool)>, codex: Vec<(PathBuf, bool)>) {
+    *ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()) = [claude, codex];
+}
+
+/// The Antigravity accounts' (`agy_accounts_file`, src/core/agy_accounts.odin).
+fn antigravity_accounts(data: &Path) -> Vec<PathBuf> {
+    let list: Value = std::fs::read(data.join("antigravity/accounts.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    list["accounts"].as_array().into_iter().flatten().filter_map(|account| account["dir"].as_str()).map(Into::into).collect()
+}
+
+/// What is never shown. It is made anew each time: an account may have come since.
+pub fn guard() -> Guard {
     let env = Env::process(TEST_HOOKS);
+    let data = user_data_dir().unwrap_or_default();
+    let [claude_accounts, codex_accounts] = ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone().map(|accounts| {
+        // (one that was taken out stays an account as long as a sign-in is there)
+        let signed_in = |dir: &Path| [".credentials.json", ".claude.json", "auth.json"].iter().any(|name| dir.join(name).is_file());
+        accounts.into_iter().filter(|(dir, removed)| !removed || signed_in(dir)).map(|(dir, _)| dir).collect()
+    });
     Guard::new(&Places {
         home: env.get("HOME"),
         pi: env.get("PI_CODING_AGENT_DIR"),
@@ -62,7 +82,10 @@ fn guard() -> Guard {
         codex: env.get("CODEX_HOME"),
         copilot: env.get("COPILOT_HOME"),
         config: env.get("XDG_CONFIG_HOME"),
-        data: user_data_dir().unwrap_or_default(),
+        antigravity_accounts: antigravity_accounts(&data),
+        data,
+        claude_accounts,
+        codex_accounts,
     })
 }
 

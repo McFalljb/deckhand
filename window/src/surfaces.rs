@@ -52,6 +52,7 @@ use crate::TEST_HOOKS;
 use crate::closed_tabs::{self, Closed, ClosedTabs};
 use crate::git::{self, Half, Head};
 use crate::host::AtlasFolder;
+use crate::look;
 use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 
@@ -253,6 +254,15 @@ struct SettingsRow {
     dim_panes_off: bool,
     home_dir: String,
     folders: FoldersRow,
+    claude_accounts: Vec<AccountRow>,
+    codex_accounts: Vec<AccountRow>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AccountRow {
+    dir: PathBuf,
+    removed: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -1649,6 +1659,8 @@ impl Surfaces {
                     let Some(SettingsSection { settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
                     self.dim_panes = !settings.dim_panes_off;
+                    let folders = |accounts: Vec<AccountRow>| accounts.into_iter().map(|a| (a.dir, a.removed)).collect();
+                    look::know_accounts(folders(settings.claude_accounts), folders(settings.codex_accounts));
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
                 "docs" => {

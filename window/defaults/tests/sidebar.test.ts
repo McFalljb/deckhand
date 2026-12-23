@@ -49,7 +49,7 @@ function element(component: string, args: any[]): any {
       if (name === "drawn") return drawn;
       if (NOWHERE.includes(String(name)) || REFUSED.get(component)?.has(String(name))) throw new TypeError(`${component} has no ${String(name)}`);
       return (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: String(name).startsWith("on_") ? [guarded(`${component}.${String(name)}`, given[0])] : given });
+        drawn.calls.push({ name: String(name), args: String(name).startsWith("on_") ? given.map((one) => (typeof one === "function" ? guarded(`${component}.${String(name)}`, one) : one)) : given });
         if (name === "when" && given[0]) given[1](self);
         return self;
       };
@@ -144,7 +144,7 @@ const made = (names: string[], make: (name: string, args: any[]) => any) => Obje
 for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
 // and so do the panels it loaded, which this one shares: they are bound to its runtime
 for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
-mock.module("gpui-kit", () => ({ View: class {} }));
+mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 mock.module("deckhand", () => ({
   store,
@@ -739,6 +739,17 @@ describe("the sidebar's sessions", () => {
     click(/^Fix login/);
     pick("more-session-1", "focus");
     expect(sent).toEqual([REOPEN(2), REOPEN(1)]);
+  });
+
+  test("a right click anywhere on one opens the menu of its ⋯", () => {
+    pick("filter-sessions", "grouped");
+    const boxes = named("div").flatMap((box) => box.calls.filter((call) => call.name === "on_mouse_down").map(({ args: [button, press] }) => ({ button, press, more: all({ drawn: box }).find((one) => String(one.args[0]).startsWith("more-"))! })));
+    expect(boxes.map(({ button, more }) => [button, more.args[0]])).toEqual([["right", "more-group-project-1"], ["right", "more-session-1"], ["right", "more-group-project-2"], ["right", "more-session-2"], ["right", "more-session-3"]]);
+    for (const { press: rightClick, more } of boxes) {
+      const [byKey, byMouse] = [() => press(more.args[0]), () => rightClick({ position: { x: 1, y: 1 } }, cx)].map((open) => (open(), menu().map((one: any) => [one.id, one.label])));
+      expect(byKey.length).toBeGreaterThan(3);
+      expect(byMouse).toEqual(byKey);
+    }
   });
 
   test("by project, each heading with the project's own actions", () => {

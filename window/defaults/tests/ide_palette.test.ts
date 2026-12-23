@@ -1842,7 +1842,12 @@ describe("the explorer's files", () => {
           ticks.forEach((tick) => tick());
           await settle();
           const before = disk.shot();
-          const { rename_path: rename, fs_copy: copies } = answers;
+          const { rename_path: rename, fs_copy: copies, delete_path: trash } = answers;
+          // (the core tells where the folder is that a link leads to)
+          answers.delete_path = (one) => {
+            const { data } = trash(one);
+            return { ok: true, data: { ...data, restore: data.restore.map(({ path, id }: any) => ({ path: path.replace(REPO, "/real"), id })) } };
+          };
           // (the user leaves the question whether it is saved first; a copy has none)
           const comes = (one: any) => come.includes(one.from.split("/").pop());
           answers.rename_path = (one) => (comes(one) ? rename(one) : { ok: false, error: "Not renamed", unsaved: [one.from] });

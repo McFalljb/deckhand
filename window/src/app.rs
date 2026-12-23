@@ -505,8 +505,8 @@ impl WindowHost for Asks<'_, '_> {
             eprintln!("deckhand: core asked the window to quit: {why}");
         }
         // (the core did not hear of a draft when another window took its place: its text can still be copied)
-        let form = self.app.job_form(self.cx);
-        let draft = form.unsaved && !form.given_up;
+        // (and that it was given up was for an update, not for this)
+        let draft = self.app.job_form(self.cx).unsaved;
         self.app.quit_requested = !draft;
         if draft {
             self.app.on_disconnected(why.into(), self.cx);
@@ -5192,6 +5192,14 @@ mod link_tests {
         cx.read_entity(&view, |v, _| assert!(!v.quit_requested && matches!(v.connection, ConnectionState::Disconnected(_))));
         assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
         answer(&mut cx, handle, &view, Choice::Cancel);
+        // … also when the draft was given up for an update that is still to be confirmed
+        form(&mut cx, json!("edit unsaved, given up"));
+        hear(&mut cx, &view, &[QUIT]);
+        draw(&mut cx, handle);
+        cx.read_entity(&view, |v, _| assert!(!v.quit_requested));
+        assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        form(&mut cx, json!("edit unsaved"));
         // ⌘Q, and the Dock's Quit
         let dock = |cx: &mut HeadlessAppContext| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap();
         for quit in [&|cx: &mut HeadlessAppContext| run(cx, "quit"), &dock as &dyn Fn(&mut HeadlessAppContext)] {

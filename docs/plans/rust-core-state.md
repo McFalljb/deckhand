@@ -8,14 +8,17 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 - The user ordered the whole build on 2026-12-22 and answers no questions on the way. Never merge to `main`, never publish a release.
 - Workers and simplifiers: Opus 5.6 high. Reviewers: Astra 6.3 high. Out of quota: wait for the reset.
 - At most three lanes that build at once. Two review rounds per lane, then a simplifier.
+- Two machines: a Mac (window, signing, Keychain, launchd, Mac processes, Mac speed) and a Linux build machine (everything else by default). Each
+  result names its system and commit. How to reach it is in the file outside the repository.
+- `main` is merged in when it matters. In so far: `v0.32.0`, #711. Next: #712 (faster CI), **before W0-A** sets up the Rust jobs.
 - Each lane: own worktree and branch `rust/<lane>`; the orchestrator merges, then removes the worktree and its `target`.
 
 ## Baseline
 - **v1 is the tag `v0.32.0`** (`f01ccf0c2`), the first stable release with the GPUI window. The v1 source is a detached worktree of it.
 - Kept outside the repository, because nothing can make them after W6-D: the v1 programs with test hooks (`-o:none` for the parity
   runner and `-o:speed` for speed comparisons), the last-v1 updater for tests, and the published release files, all with SHA-256.
-- **Not a v1 pass until it is explained:** `close_session_confirms_and_forgets` (`src/core/home_test.odin`). It failed on two of three CI runs
-  around the tag, with only a scene test changed between. If a 0.32.1 follows, merge that tag too.
+- `close_session_confirms_and_forgets` failed by chance in the release's CI. Cause: v1 takes a shell that is still starting for a busy one. The
+  test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
 **Wave 0.** In work: the plan's facts against the tag, the parity list against the tag, W0-D, and the leftovers of U1 and U10.

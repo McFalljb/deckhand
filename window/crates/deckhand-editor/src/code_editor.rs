@@ -22,6 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, SharedString, Subscription, Task, Window, div, point, px, relative};
 
+use crate::blame::{Blame, BlameCommit, Blames};
 use crate::diff_view::DiffView;
 use crate::doc_store::{Comparison, Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
@@ -30,6 +31,7 @@ use crate::git_marks::{GitBase, GitMark};
 use crate::languages;
 use crate::ops::{self, Op};
 
+mod blamed;
 mod peek;
 
 /// A batch of more ops than this goes into the component as one.
@@ -57,6 +59,10 @@ pub enum EditorEvent {
     /// ([`crate::git_marks::stage`]). No other is staged here until [`CodeEditorView::set_git`] is told what
     /// git has then.
     Stage { base: Arc<GitBase>, text: Rope, mark: GitMark },
+    /// It shows who wrote the lines, and has none of the text as it is now: [`CodeEditorView::set_blame`].
+    Blame,
+    /// The user wants to see this commit.
+    Commit(BlameCommit),
 }
 
 pub struct CodeEditorView {
@@ -111,6 +117,10 @@ pub struct CodeEditorView {
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     marks_task: Option<Task<()>>,
+    /// Who wrote the lines, and the number of the text that is of ([`crate::doc_sync::DocSync::text_id`]).
+    blames: Blames,
+    blame: Option<(Rc<Blame>, u64)>,
+    blame_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -195,6 +205,9 @@ impl CodeEditorView {
             gutter,
             ruler,
             marks_task: None,
+            blames: Blames::Off,
+            blame: None,
+            blame_task: None,
             _subscriptions: subscriptions,
         };
         let text = this.doc.read(cx).sync().text().clone();
@@ -419,6 +432,7 @@ impl CodeEditorView {
     /// The text is another: what is worked out from it is again.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.marks_later(cx);
+        self.blame_later(cx);
         if let Some(finding) = &mut self.finding {
             let after = finding.after.take();
             let near = after.or(finding.bar.read(cx).current_match().map(|m| m.start)).unwrap_or(0);
@@ -924,10 +938,25 @@ impl Render for CodeEditorView {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| match view.upgrade() {
-                            Some(view) => view.read(cx).context_menu(menu, cx),
-                            None => menu,
-                        }))
+                        // (reversed: what is beside the text is laid out by the text of this same draw)
+                        .flex()
+                        .flex_row_reverse()
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_hidden()
+                                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| {
+                                    match view.upgrade() {
+                                        Some(view) => view.read(cx).context_menu(menu, cx),
+                                        None => menu,
+                                    }
+                                }))
+                                .children(self.blame_line(cx)),
+                        )
+                        .children(self.blame_column(cx))
                         .children(self.popover(window, cx)),
                 ),
         })
@@ -951,7 +980,9 @@ fn ago(at: i64) -> String {
         ..60 => return "just now".into(),
         s @ ..3600 => (s / 60, "minute"),
         s @ ..86400 => (s / 3600, "hour"),
-        s => (s / 86400, "day"),
+        s @ ..5_184_000 => (s / 86400, "day"),
+        s @ ..31_536_000 => (s / 2_592_000, "month"),
+        s => (s / 31_536_000, "year"),
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }

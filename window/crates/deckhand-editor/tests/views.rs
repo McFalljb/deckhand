@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::desk::Desk;
 use common::{Core, Rng};
+use deckhand_editor::blame::{Blame, BlameCommit, Blames};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
 use deckhand_editor::doc_store::{Comparison, Recover, Recoverable, StoreEvent};
@@ -661,6 +662,50 @@ fn git_marks_follow_the_text_and_are_drawn() {
         // the bars are in the strip left of the line numbers
         assert!(shot.enumerate_pixels().any(|(x, _, p)| x < 40 && near(p)), "no {name} mark drawn");
     }
+}
+
+/// What the first line, which has the caret, shows of who wrote it: from where to where.
+fn blamed(desk: &mut Desk, window: gpui_kit::AnyWindowHandle, view: &Entity<CodeEditorView>) -> Option<(f32, f32)> {
+    let mut shot = |blames| {
+        desk.cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.show_blame(blames, cx);
+                let of = v.document().read(cx).sync().text_id();
+                let commit = BlameCommit { author: "Ada".into(), subject: "word ".repeat(80), ..BlameCommit::default() };
+                v.set_blame(Some(Blame { commits: vec![commit], lines: vec![Some(0); 9] }), of, cx);
+            })
+        });
+        desk.on(window, |_, _| {});
+        desk.cx.capture_screenshot(window).unwrap()
+    };
+    let (without, with) = (shot(Blames::Off), shot(Blames::Line));
+    let points = |pixels: u32| pixels as f32 * 800. / with.width() as f32;
+    // (only there: a scroll bar fades meanwhile)
+    let line = desk.cx.update(|cx| view.read(cx).editor().read(cx).row_bounds(0)).unwrap();
+    let drawn: Vec<u32> =
+        with.enumerate_pixels().filter(|(x, y, p)| (f32::from(line.top())..f32::from(line.bottom())).contains(&points(*y)) && without.get_pixel(*x, *y) != *p).map(|(x, ..)| x).collect();
+    Some((points(*drawn.iter().min()?), points(*drawn.iter().max()?)))
+}
+
+#[test]
+fn who_wrote_a_line_is_beside_its_end_and_never_over_the_line_numbers() {
+    let mut desk = Desk::new(Core::new(&format!("a short line\n{}\n", "long ".repeat(200))));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.on(window, |w, cx| editor.update(cx, |e, cx| e.set_soft_wrap(false, w, cx)));
+    let mut at = |x: f32| {
+        desk.on(window, |_, cx| editor.update(cx, |e, cx| e.set_scroll_offset(point(px(x), px(0.)), cx)));
+        desk.on(window, |_, _| {});
+        assert_eq!(desk.cx.update(|cx| editor.read(cx).scroll_offset().x), px(x), "it is scrolled so");
+        blamed(&mut desk, window, &view)
+    };
+    let (from, to) = at(0.).unwrap();
+    assert!(from > 100. && to > 770., "{from}..{to}");
+    // it goes along with the text, and still has all the room there is
+    let (near, end) = at(-60.).unwrap();
+    assert!((from - near - 60.).abs() < 2. && end > 770., "{near}..{end} of {from}..{to}");
+    // where its line is gone it has no place
+    assert_eq!(at(-300.), None);
 }
 
 #[test]

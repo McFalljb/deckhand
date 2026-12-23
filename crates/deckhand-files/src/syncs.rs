@@ -20,7 +20,7 @@ use crate::{
         make_folder, write_atomic,
     },
 };
-use std::{fs, path::Path, time::SystemTime};
+use std::{fs, time::SystemTime};
 
 const TEXT: [Did; 1] = [Sync(InOrder)];
 const NAME: [Did; 2] = [Named, Sync(Kept)];
@@ -92,6 +92,7 @@ mod databases {
     use std::{
         cell::RefCell,
         ffi::{c_char, c_int},
+        path::Path,
         sync::OnceLock,
         time::Duration,
     };

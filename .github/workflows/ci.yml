@@ -34,7 +34,7 @@ env:
   ODIN_SHA256: 3e6cbc1f247d8d14fe02c3151272d0a5b8d6d77acb7219f5b62914e4d95d97f7
   # and of odin-linux-amd64-dev-2026-09.tar.gz (the linux job)
   ODIN_SHA256_LINUX: 167c3e1d7056419dad2e04bb3bd98715b7ff286d4c125f3c5a5ee337c6254283
-  # window/defaults' tests (devbox.json's bun)
+  # window/defaults' tests, and one of deckhand-files (devbox.json's bun)
   BUN_VERSION: 1.4.2
   HOMEBREW_NO_AUTO_UPDATE: "1"
 
@@ -220,6 +220,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { odin: "false", cef: "false", crates: "true" }
+      # deckhand-files is tested against the script of Pi's extension that shares a file with it
+      - name: Bun
+        run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests and the CLI's own build
         run: scripts/check-rust.sh fmt clippy test cli
       # which tests passed where, for scripts/check-parity.py --ran

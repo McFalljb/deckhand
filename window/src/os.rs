@@ -133,29 +133,45 @@ pub struct About {
     /// its revision then. "": none.
     pub item: String,
     pub rev: u64,
+    /// The words of that question ([`About::words`]): what the window has of its views can be newer than what it
+    /// has of State, where the conversation is.
+    pub asked: u64,
 }
 
 impl About {
-    fn of(meta: &NotifyMeta, core: &str, conversation: &str) -> Self {
+    /// `body`: a notification's, which has the question after these words (`notify_os`, src/core/notify.odin).
+    pub fn words(body: &str) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(body, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    }
+
+    /// Whether it is this question that was asked.
+    pub fn asks(&self, title: &str) -> bool {
+        self.asked == Self::words(&format!("Waiting for you: {title}"))
+    }
+
+    pub fn of(meta: &NotifyMeta, body: &str, core: &str, conversation: &str) -> Self {
         let kind = if meta.job_id.is_empty() { &meta.kind } else { "job" };
         let item = if meta.action_item_rev == 0 { "" } else { &meta.action_item_id };
-        Self { core: core.into(), session: meta.session_id, tab: meta.tab_id, conversation: conversation.into(), kind: kind.into(), item: item.into(), rev: meta.action_item_rev }
+        let asked = if item.is_empty() { 0 } else { Self::words(body) };
+        Self { core: core.into(), session: meta.session_id, tab: meta.tab_id, conversation: conversation.into(), kind: kind.into(), item: item.into(), rev: meta.action_item_rev, asked }
     }
 
     /// `once` makes the tag one of its own: a notification with the tag of another takes its place.
-    fn tag(&self, once: &str) -> SharedString {
-        let Self { core, session, tab, conversation, kind, item, rev } = self;
-        SystemNotification::tag_in(&self.thread(), &format!("{core}|{session}|{tab}|{kind}|{once}|{rev}|{conversation}|{item}"))
+    pub fn tag(&self, once: &str) -> SharedString {
+        let Self { core, session, tab, conversation, kind, item, rev, asked } = self;
+        SystemNotification::tag_in(&self.thread(), &format!("{core}|{session}|{tab}|{kind}|{once}|{rev}|{asked}|{conversation}|{item}"))
     }
 
     /// None: another's, or one that an earlier version showed, of which nobody can say what it is about.
     pub fn of_tag(tag: &str) -> Option<Self> {
         let (_, tag) = SystemNotification::thread_of(tag)?;
-        let mut parts = tag.splitn(8, '|');
+        let mut parts = tag.splitn(9, '|');
         let mut next = || parts.next();
         let (core, session, tab, kind) = (next()?.into(), next()?.parse().ok()?, next()?.parse().ok()?, next()?.into());
         next()?;
-        Some(Self { core, session, tab, kind, rev: next()?.parse().ok()?, conversation: next()?.into(), item: next()?.into() })
+        Some(Self { core, session, tab, kind, rev: next()?.parse().ok()?, asked: next()?.parse().ok()?, conversation: next()?.into(), item: next()?.into() })
     }
 
     /// What it is shown together with.
@@ -378,7 +394,7 @@ impl Machine {
         if self.hush(if meta.front { "notify (front)" } else { "notify" }, &format!("{title} - {body}")) {
             return;
         }
-        let about = About::of(meta, &self.core, conversation);
+        let about = About::of(meta, body, &self.core, conversation);
         let tag = about.tag(&format!("{}.{}", std::process::id(), self.notified));
         cx.show_system_notification(SystemNotification { tag, title: title.to_owned().into(), body: body.to_owned().into(), actions: about.actions() });
     }
@@ -495,16 +511,16 @@ mod tests {
     #[test]
     fn a_tag_says_what_its_notification_is_about() {
         let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), ..Default::default() };
-        let (one, two) = (About::of(&meta, "c", "p").tag("1"), About::of(&meta, "c", "p").tag("2"));
+        let (one, two) = (About::of(&meta, "Waiting for you: Which?", "c", "p").tag("1"), About::of(&meta, "Waiting for you: Which?", "c", "p").tag("2"));
         assert_ne!(one, two, "neither takes the other's place");
         assert_eq!(About::of_tag(&one), Some(About { core: "c".into(), session: 3, tab: 7, conversation: "p".into(), kind: "waiting".into(), ..Default::default() }));
         let asks = NotifyMeta { action_item_id: "q|1".into(), action_item_rev: 2, ..meta };
-        let about = About::of_tag(&About::of(&asks, "c", "p").tag("1")).unwrap();
+        let about = About::of_tag(&About::of(&asks, "Waiting for you: Which?", "c", "p").tag("1")).unwrap();
         assert_eq!((about.item.as_str(), about.rev), ("q|1", 2));
         let unsaid = NotifyMeta { action_item_rev: 0, ..asks };
-        assert_eq!(About::of_tag(&About::of(&unsaid, "c", "p").tag("1")).unwrap().item, "", "no revision to hold an answer to");
+        assert_eq!(About::of_tag(&About::of(&unsaid, "Waiting for you: Which?", "c", "p").tag("1")).unwrap().item, "", "no revision to hold an answer to");
         let job = NotifyMeta { job_id: "a|b".into(), kind: "error".into(), ..Default::default() };
-        assert_eq!(About::of_tag(&About::of(&job, "c", "").tag("1")).unwrap().kind, "job");
+        assert_eq!(About::of_tag(&About::of(&job, "Waiting for you: Which?", "c", "").tag("1")).unwrap().kind, "job");
         assert_eq!([About::of_tag(""), About::of_tag("3|7|waiting|1"), About::of_tag(&SystemNotification::tag_in("", "c|x|1|k|1|0||"))], [None, None, None]);
     }
 

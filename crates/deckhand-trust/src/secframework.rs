@@ -16,33 +16,40 @@ mod darwin;
 use darwin as system;
 
 /// The proof that this process may use the Security framework. A forked process can't make one: the kernel knows that
-/// it hasn't run another program since. And it can't bring one along: it is neither `Send` nor `Sync`, and what goes
-/// through a fork (`deckhand_os::process::fork`) has to be `Send`.
+/// it hasn't run another program since. It shouldn't bring one along: it is neither `Send` nor `Sync`, and what goes
+/// through a fork (`deckhand_os::process::fork`) has to be `Send`. And one that it has all the same, because everything
+/// was copied, names another process: each use looks at that, and then refuses.
 #[derive(Debug)]
-pub struct NotForked(PhantomData<*const ()>);
+pub struct NotForked {
+    process: u32,
+    stays_here: PhantomData<*const ()>,
+}
 
 impl NotForked {
     pub fn proof() -> Option<Self> {
-        system::may_ask().then_some(Self(PhantomData))
+        system::may_ask().then(|| Self { process: std::process::id(), stays_here: PhantomData })
+    }
+    fn holds(&self) -> bool {
+        self.process == std::process::id()
     }
 }
 
 /// Our own signature, and from it what a peer's must be. Read once.
-pub fn own_signature(_: &NotForked) -> OwnSignature {
-    system::own_signature()
+pub fn own_signature(proof: &NotForked) -> OwnSignature {
+    if proof.holds() { system::own_signature() } else { OwnSignature::default() }
 }
 
 /// Whether the process the token names runs the code of one of `ids`, signed as we are. The token must have been read
 /// from the socket before a byte was; a program that was replaced since is found out by it. The user is checked
 /// before this ([`crate::kernel::peer_allowed`]), and on Linux that was all.
-pub fn check_peer(_: &NotForked, tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
-    system::check_peer(tok, ids)
+pub fn check_peer(proof: &NotForked, tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
+    if proof.holds() { system::check_peer(tok, ids) } else { (Decision::NoCode, CodeCheck::default()) }
 }
 
 /// The code in a file, or in a bundle. It finds a wrong file early; the file can still change before it runs, so what
 /// runs then is asked for with [`crate::kernel::code_of_peer`].
-pub fn code_of_file(_: &NotForked, path: &Path) -> Option<CodeIdentity> {
-    system::code_of_file(path)
+pub fn code_of_file(proof: &NotForked, path: &Path) -> Option<CodeIdentity> {
+    if proof.holds() { system::code_of_file(path) } else { None }
 }
 
 #[cfg(target_os = "linux")]

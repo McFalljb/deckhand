@@ -10,7 +10,7 @@ note: required because it appears within the type `PhantomData<*const ()>`
 note: required because it appears within the type `NotForked`
   --> src/secframework.rs
    |
-   | pub struct NotForked(PhantomData<*const ()>);
+   | pub struct NotForked {
    |            ^^^^^^^^^
    = note: required for `&NotForked` to implement `Send`
 note: required by a bound in `fork`
@@ -31,7 +31,7 @@ note: required because it appears within the type `PhantomData<*const ()>`
 note: required because it appears within the type `NotForked`
   --> src/secframework.rs
    |
-   | pub struct NotForked(PhantomData<*const ()>);
+   | pub struct NotForked {
    |            ^^^^^^^^^
 note: required by a bound in `fork`
   --> $WORKSPACE/crates/deckhand-os/src/process.rs

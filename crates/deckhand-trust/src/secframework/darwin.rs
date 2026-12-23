@@ -75,7 +75,8 @@ struct Owned(CFTypeRef);
 
 impl Owned {
     fn new(r: CFTypeRef) -> Option<Owned> {
-        (!r.is_null()).then_some(Owned(r))
+        // not `then_some`: that would make one of null too, and drop it
+        (!r.is_null()).then(|| Owned(r))
     }
 }
 
@@ -238,7 +239,8 @@ pub fn check_peer(tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
 }
 
 pub fn code_of_file(path: &Path) -> Option<CodeIdentity> {
-    let path = path.as_os_str().as_bytes();
+    // the framework would cut it at a zero byte, and judge another file
+    let path = Some(path.as_os_str().as_bytes()).filter(|p| !p.contains(&0))?;
     // SAFETY: every CF object below is checked for null and type before use, and released by Owned.
     unsafe {
         let url = Owned::new(CFURLCreateFromFileSystemRepresentation(std::ptr::null(), path.as_ptr(), path.len() as CFIndex, 0))?;

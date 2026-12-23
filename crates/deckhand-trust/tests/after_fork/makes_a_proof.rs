@@ -4,6 +4,5 @@ use std::marker::PhantomData;
 use deckhand_trust::secframework::NotForked;
 
 fn main() {
-    let made_up = NotForked(PhantomData);
-    let _ = made_up.clone();
+    let _made_up = NotForked { process: 1, stays_here: PhantomData };
 }

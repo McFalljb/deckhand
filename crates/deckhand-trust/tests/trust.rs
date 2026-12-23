@@ -264,7 +264,9 @@ mod live {
         if cfg!(target_os = "macos") {
             assert_eq!(shell.unwrap().identifier, "com.apple.sh");
         }
-        assert_eq!(code_of_file(&proof, "/nonexistent/deckhand-core".as_ref()), None);
+        for no_file in ["/nonexistent/deckhand-core", "", "/bin/sh\0", "/bin/sh\0x"] {
+            assert_eq!(code_of_file(&proof, no_file.as_ref()), None, "{no_file:?}");
+        }
     }
 
     /// With the real framework: ourselves, another identifier, and a program that was replaced since.

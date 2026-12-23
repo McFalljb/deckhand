@@ -243,7 +243,7 @@ fn a_mod_is_drawn_and_pressed_in_its_slot_alone() {
     let own = "ui.Row.new().size_full().align('start').child(div().id('mine').w(400).h(300).flex_none().bg('#0000ff').on_click((_, cx) => { this.n = (this.n ?? 0) + 1; cx.notify(); }).child(text(`pressed ${this.n ?? 0}`)))
         .child(div().w(300).h(300).flex_none().child(deckhand.ModSlot.new('a', { mod: 'tidy', pane: 'main' })))";
     let page = panel("", own);
-    let (mut rig, _gpu) = components::drawn(&page);
+    let mut rig = components::drawn(&page);
     rig.mods(json!([a_mod("tidy", "h1", &[("main.js", &source)])]));
     assert_eq!(rig.problems(), json!({}));
     let slot = rig.update(|shell, _, _| shell.origin_labels())[0].1;
@@ -416,19 +416,19 @@ fn nothing_a_mod_draws_is_drawn_or_opened_outside_its_slot() {
 
     let page = panel("", &format!("div().size_full().relative().child({BOX}.child(deckhand.ModSlot.new('a', {{ mod: 'tidy', pane: 'main' }})))"));
     let init = "this.name = ui.InputState.new('Name', 'some txet'); this.notes = ui.TextAreaState.new('Notes', 'some txet'); this.table = ui.TableState.new(['Run', 'Took'], [200, 90]); this.table.set_rows([{ id: '1', cells: ['a', 'b'] }]);";
-    let (mut rig, gpu) = components::drawn(&page);
+    let mut rig = components::drawn(&page);
     for (name, source) in FOR_MODS {
         rig.mods(json!([a_mod("tidy", name, &[("main.js", &main(init, &format!("div().size_full().child({source})")))])]));
         assert_eq!(rig.problems(), json!({}), "{name}");
         assert!(rig.pane("tidy", "main").contains(name), "{name}: {}", rig.pane("tidy", "main"));
         assert!(!escapes(&mut rig), "{name}");
     }
-    drop((rig, gpu));
+    drop(rig);
 
     // and it would be seen: the window's own panels have these
     if cfg!(target_os = "macos") {
         for source in ["ui.Select.new(this.pick)", "ui.Tooltip.new('over everything').child(div().w(160).h(60))", "ui.Button.new('b').label('x').w_full().tooltip('over everything')"] {
-            let (mut rig, _gpu) =
+            let mut rig =
                 components::drawn(&panel("this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');", &format!("div().size_full().relative().child({BOX}.child({source}))")));
             assert_eq!(rig.problems(), json!({}));
             assert!(escapes(&mut rig), "{source}");

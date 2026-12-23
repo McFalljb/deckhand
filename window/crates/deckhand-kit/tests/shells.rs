@@ -8,7 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
     task::Poll,
     time::Duration,
 };
@@ -21,19 +21,14 @@ use gpui_kit::{
     div, point, px, size,
 };
 
-/// One headless renderer at a time.
-static GPU: Mutex<()> = Mutex::new(());
-
 struct Harness<V: 'static> {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     view: Entity<V>,
-    _gpu: MutexGuard<'static, ()>,
 }
 
 impl<V: Render> Harness<V> {
     fn open(build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> Self {
-        let gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
         let mut cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
         let opening = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -47,7 +42,7 @@ impl<V: Render> Harness<V> {
         let Poll::Ready(opened) = opening.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) else { panic!("the window did not open") };
         let (window, view) = opened.expect("open_window");
         cx.simulate_window_scale_factor_change(window, 1.);
-        Self { cx, window, view, _gpu: gpu }
+        Self { cx, window, view }
     }
 
     fn update<R>(&mut self, f: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R) -> R {

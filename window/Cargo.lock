@@ -3243,7 +3243,6 @@ dependencies = [
  "pollster 1.0.3",
  "postage",
  "profiling",
- "proptest",
  "rand 0.9.5",
  "raw-window-handle",
  "resvg",

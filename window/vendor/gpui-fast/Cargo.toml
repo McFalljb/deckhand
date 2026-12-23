@@ -77,7 +77,7 @@ test-support = [
     "http_client/test-support",
     "wayland",
     "x11",
-    "proptest",
+    # DECKHAND: not "proptest": only gpui::property_test needs it, and the release's off-screen driver has test-support
     "dep:env_logger",
     "dep:futures-concurrency",
     "dep:postage",

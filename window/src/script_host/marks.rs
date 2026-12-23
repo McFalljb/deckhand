@@ -1,4 +1,5 @@
-//! The checks of a script that are about what the window says in passing: a toast, its clipboard, the machines.
+//! The checks of a script that are about what the window says in passing: a toast, a tooltip, its clipboard,
+//! what it showed in the Finder, the machines.
 
 use super::*;
 
@@ -15,6 +16,23 @@ impl Desk<'_> {
             ("assert_clipboard", _) => {
                 let got = self.app.update(self.cx, |app, cx| app.machine().clipboard_text(cx)).unwrap_or_default();
                 let holds = has(&got, &rest.replace("\\n", "\n"));
+                (got, holds)
+            }
+            // what pointing where the pointer is says: a control's tooltip, which is its name when it shows none
+            ("assert_tip", _) => {
+                let got = self.in_drawn(|window| {
+                    let at = window.mouse_position();
+                    let under = window.elements().into_iter().filter(|e| e.visible() && e.bounds().contains(&at));
+                    let own = under.max_by_key(|e| e.path().len())?;
+                    own.description().or_else(|| own.label()).map(str::to_owned)
+                });
+                let got = got.flatten().unwrap_or_default();
+                let holds = got == rest;
+                (got, holds)
+            }
+            ("assert_revealed", _) => {
+                let got = self.app.update(self.cx, |app, _| app.machine().revealed.clone());
+                let holds = has(&got, rest);
                 (got, holds)
             }
             ("assert_rows", Some(("machines", want))) => {

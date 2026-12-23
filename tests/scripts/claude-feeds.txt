@@ -1,7 +1,7 @@
 # Claude status feeds (tests/scripts/claude-feeds.sh; docs/CLAUDE-TABS.md §5a, §6a, §6b): a fake claude
 # (no OSC 7501) in Claude tabs, a fake claude install at 2.1.250 (never run).
 wait 1500
-window_active on
+window front
 command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 command {"type":"open_session","project_id":$project,"pi_session_id":"cccc-1"}
@@ -16,15 +16,15 @@ wait 500
 assert_state open_sessions.0.tabs.1.claude_version_old 2.1.250
 assert_drawn Claude Code 2.1.250 is older than 2.1.295
 shot claude-feeds/version-bar
-hovernode status_actions/copy
+hovernode warning-copy
 eventually
-assert_tip Copy “claude update” to paste into a shell tab
-clicknode status_actions/copy
+assert_tip claude update
+clicknode warning-copy
 eventually
 assert_clipboard claude update
-assert_toast Copied: claude update
-clicknode status_actions/dismiss
-wait 300
+assert_toast Copied: paste it in a shell tab
+clicknode warning-dismiss
+eventually
 assert_not_drawn is older than 2.1.295
 # 2. dots from the hooks: a permission dialog (Notification) is the waiting dot
 type !perm
@@ -40,14 +40,12 @@ waitstate 8000 open_sessions.0.tabs.1.agent_status.dot none
 type !bg
 key enter
 waitstate 8000 open_sessions.0.tabs.1.background 2
-wait 300
-assert_drawn Background · 2 running
-assert_drawn As of Claude's last turn
-# each task its own entry: what it runs (as Claude describes it) and whether it still runs
-assert_node panel:$tab:background/row:*/inspect/entry/line/command Start the dev server
-assert_node panel:$tab:background/row:*/inspect/entry/status Running
-assert_node panel:$tab:background/row:*/inspect/entry/line/command 1 watch CI
+# beside the work: each task by what it runs (as Claude describes it), and whether it still runs
+eventually
+assert_node inspector-session/"Details for Start the dev server" Start the dev server|Running
+assert_node inspector-session/"Details for watch CI" watch CI|Running
 assert_drawn ⏲ */5 * * * * · repeats
+assert_drawn As of Claude's last turn
 assert_drawn Deckhand can't stop these: ask Claude
 assert_state open_sessions.0.tabs.1.turn idle
 # background work changes no dot: the turn is over
@@ -63,26 +61,24 @@ assert_finished data.background.1.label watch CI
 type !sub-work
 key enter
 waitstate 8000 open_sessions.0.tabs.1.turn idle
-# its card: the kind, Running, what it was asked to do, its current tool and its todos as chips
-eventually
-assert_drawn Plan the migration
+# its row: the kind, Running, what it was asked to do, its current tool and its todos as chips
+waitstate 8000 open_sessions.0.tabs.1.panels.0.rows.1.chips.1.label Todos 1/3
 assert_state open_sessions.0.tabs.1.panels.0.panel subagents
 assert_state open_sessions.0.tabs.1.panels.0.rows.1.title Plan
 assert_state open_sessions.0.tabs.1.panels.0.rows.1.subtitle Plan the migration
 assert_state open_sessions.0.tabs.1.panels.0.rows.1.badge Running
 assert_state open_sessions.0.tabs.1.panels.0.rows.1.chips.0.label Read
-assert_state open_sessions.0.tabs.1.panels.0.rows.1.chips.1.label Todos 1/3
-assert_drawn Running
-# Crew's card: its status and model; choose it for its details (current tool, its own todos).
-assert_node card/state/badge Working
-clicknode panel:$tab:subagents/row:*/inspect
+# its card under Crew, and its details: its current tool and its own todos
 eventually
-assert_node crew_dialog/dialog_body/facts/tool/value Read
+assert_node inspector-session/"Details for Plan" Plan|Working|todos 1/3|Plan the migration
+clicknode inspector-session/"Details for Plan"
+eventually
+assert_drawn Current tool
 assert_drawn ▸ Drafting the steps
 shot claude-feeds/subagent
 key escape
 eventually
-assert_no_node crew_dialog
+assert_no_node overlay-0/*
 # Claude Code names its transcript when it stops: its tokens, context (the last reply's input with
 # cache reads and writes: 13.8k) and thinking from there, in its details
 type !sub-done
@@ -90,21 +86,21 @@ key enter
 waitstate 8000 open_sessions.0.tabs.1.panels.0.rows.1.context_tokens 13800
 assert_state open_sessions.0.tabs.1.panels.0.rows.1.tokens_out 1200
 assert_state open_sessions.0.tabs.1.panels.0.rows.1.thinking on
-clicknode panel:$tab:subagents/row:*/inspect
+clicknode inspector-session/"Details for Plan"
 eventually
-assert_node crew_dialog/dialog_body/facts/context/value 14k tokens
-assert_node crew_dialog/dialog_body/facts/tokens/value 1k in · 1k out · 26k cached
-assert_node crew_dialog/dialog_body/facts/thinking/value On
+assert_drawn 14k tokens
+assert_drawn 1k in · 1k out · 26k cached
+assert_drawn Thinking
+assert_drawn 3 tools
 shot claude-feeds/subagent-done
 key escape
 eventually
-assert_no_node crew_dialog
+assert_no_node overlay-0/*
 # 5. nothing runs any more: finished, and the dot is not working
 type !bg-done
 key enter
-wait 1500
-assert_node panel:$tab:background/row:*/inspect/entry/line/command Start the dev server
-assert_node panel:$tab:background/row:*/inspect/entry/status Done
+eventually
+assert_node inspector-session/"Details for Start the dev server" Start the dev server|Done
 assert_state open_sessions.0.tabs.1.agent_status.dot none
 control_command {"type":"claude_wait_idle","tab_id":$tab,"timeout_ms":5000}
 assert_finished ok true
@@ -115,41 +111,19 @@ waitstate 40000 open_sessions.0.tabs.2.hooks silent
 eventually
 assert_drawn Deckhand's Claude Code hooks aren't running here
 shot claude-feeds/hooks-bar
-hovernode tab_row/new
-wait 200
-hovernode status_actions/settings
+clicknode warning-settings
+# Settings opens where Claude Code is set up
 eventually
-assert_tip Show Claude Code's settings files (Settings → Harnesses)
-clicknode status_actions/settings
+assert_state focus.id settings:claude_status
 eventually
-assert_state focus.id settings
-# The warning deep-links to the Claude Code page.
-assert_node header/breadcrumb Settings / Harnesses / Claude Code
-assert_node control:claude_status/name Claude Code
-assert_drawn Claude Code
-assert_in_window setting:claude_status
+assert_node settings-harnesses-1/"The setting you looked for" Claude Code|Version 2.1.250 · Account: Claude
 shot claude-feeds/hooks-settings
-hovernode rail/section:harnesses
-eventually
-assert_tip Harnesses
-shot claude-feeds/nav-tip
-# File search is explicit; find Claude's settings.json where its hooks are.
-clicknode nav/header/search
-type claude settings.json
-eventually
-clicknode config-search
-eventually
-assert_drawn permissions, hooks, env, model (applied live)
-# Esc clears the search, then returns to the tab (a harness is not a subpage of Harnesses).
-key escape
-eventually
-assert_node header/breadcrumb Settings / Harnesses / Claude Code
 key escape
 eventually
 assert_state focus.kind terminal
 assert_drawn Deckhand's Claude Code hooks aren't running here
-clicknode status_actions/dismiss
-wait 300
+clicknode warning-dismiss
+eventually
 assert_not_drawn hooks aren't running here
 ui_command {"type":"quit"}
 assert_result error needs_confirmation

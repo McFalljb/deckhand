@@ -323,9 +323,12 @@ impl<'a> InFile<'a> {
             if std::str::from_utf8(&bytes).is_err() {
                 found.stay("not UTF-8");
             }
+            if let Err(why) = replace::gate(root, guard, &found.path) {
+                found.stay(why);
+            }
             let more: isize = found.hits.iter().filter_map(|hit| hit.edit.as_ref()).map(Edit::grows).sum();
             if bytes.len().saturating_add_signed(more) as u64 > FILE_MAX {
-                found.stay("it would be over 20 MB");
+                found.stay(replace::TOO_LARGE);
             }
             found.digest = replace::digest(&bytes);
         }

@@ -286,18 +286,17 @@ impl Guard {
     /// Opens a file of `root` to read it: never through a link, and not what is hidden, whatever was
     /// swapped for it since it was listed. `None` too for one that is empty, larger than `most` or no file.
     pub fn open(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
-        self.open_really(root, path, most).filter(|(file, _)| file.metadata().is_ok_and(|about| about.len() > 0)).map(|(file, _)| file)
+        self.open_really(root, path, most).filter(|file| file.metadata().is_ok_and(|about| about.len() > 0))
     }
 
-    /// [`Self::open`], also of an empty one: and where the file really is.
-    pub(crate) fn open_really(&self, root: &Path, path: &Path, most: u64) -> Option<(File, PathBuf)> {
+    /// [`Self::open`], also of an empty one.
+    pub(crate) fn open_really(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
         let file = open_as_it_is(path)?;
         let about = file.metadata().ok()?;
         if !about.is_file() || about.len() > most || self.is_sign_in(&about) {
             return None;
         }
-        let real = path_of(&file)?;
-        (real.starts_with(root) && (real == path || !self.hides(&real))).then_some((file, real))
+        (path.starts_with(root) && path_of(&file)? == path).then_some(file)
     }
 }
 
@@ -311,11 +310,17 @@ fn id_of(file: &Metadata) -> Option<(u64, u64)> {
     Some((file.dev(), file.ino()))
 }
 
-/// Neither follows a link nor waits for the other end of a pipe.
+/// No link is followed, on a Mac not one on the way either. (Elsewhere [`path_of`] tells.)
+#[cfg(target_os = "macos")]
+const NO_LINK: i32 = libc::O_NOFOLLOW_ANY;
+#[cfg(all(unix, not(target_os = "macos")))]
+const NO_LINK: i32 = libc::O_NOFOLLOW;
+
+/// A file or a folder; it does not wait for the other end of a pipe.
 #[cfg(unix)]
-fn open_as_it_is(path: &Path) -> Option<File> {
+pub(crate) fn open_as_it_is(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()
+    File::options().read(true).custom_flags(NO_LINK | libc::O_NONBLOCK).open(path).ok()
 }
 
 /// Where a file or a folder really is, with its name as the disk has it. `None`: it is not there.
@@ -444,10 +449,13 @@ mod tests {
         std::fs::hard_link(home.join(".codex/auth.json"), project.join("hard.txt")).unwrap();
         std::os::unix::fs::symlink(project.join("a.txt"), project.join("soft.txt")).unwrap();
         std::os::unix::fs::symlink(home.join(".ssh"), project.join("ssh")).unwrap();
+        std::fs::create_dir(project.join("in")).unwrap();
+        std::fs::write(project.join("in/b.txt"), "text").unwrap();
+        std::os::unix::fs::symlink(project.join("in"), project.join("by")).unwrap();
         let guard = guard(&home, None);
         let opens = |name: &str| guard.open(&project, &project.join(name), 1 << 20).is_some();
-        assert!(opens("a.txt"));
-        for name in ["hard.txt", "soft.txt", "ssh/notes", "empty", "gone", "."] {
+        assert!(opens("a.txt") && opens("in/b.txt"));
+        for name in ["hard.txt", "soft.txt", "ssh/notes", "by/b.txt", "empty", "gone", "."] {
             assert!(!opens(name), "{name}");
         }
         assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");

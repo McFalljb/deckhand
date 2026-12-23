@@ -7,7 +7,7 @@
 //! - `{stop: true}`: what runs stops after the file it is at, and says so in its own answer.
 //!
 //! A file that is open is changed as the user would change it, in one step of its undo: one that was saved
-//! is saved again, one that was not stays unsaved. Any other is written by [`rewrite`]. Either way only the
+//! is saved again, one that was not stays unsaved. Any other is written by [`stage`]. Either way only the
 //! very text that was searched is changed, and what cannot be is left as it is and named.
 //!
 //! The Undo is the same the other way round, of the last replace. It keeps the replaced texts and those in
@@ -31,8 +31,9 @@ use deckhand_editor::{
     ops::Op,
 };
 use deckhand_find::{
-    Job, real_path,
-    replace::{CHANGED, Moved, refusal, rewrite},
+    Job, gate, real_path,
+    replace::{CHANGED, Moved},
+    stage,
 };
 use deckhand_kit::Tone;
 use deckhand_shell::Finds;
@@ -240,7 +241,7 @@ impl Run {
                 Some(path) => (job, Err(Some(path.clone()))),
                 None if stop.load(Ordering::Relaxed) => (job, Err(None)),
                 None => {
-                    let done = rewrite(&root, &guard, &job);
+                    let done = gate(&root, &guard, &job.path).map_err(str::to_owned).and_then(|target| stage(target, &job)?.commit());
                     (job, Ok(done))
                 }
             };
@@ -295,11 +296,12 @@ impl Run {
         })?;
         let (root, own, was) = (self.root.clone(), job.clone(), text.clone());
         let back = cx.background_executor().spawn(async move {
-            // (one that is saved has to be so again: the disk must have the same text, and take another)
-            if !dirty && let Some(why) = refusal(&root, &guard(), &own) {
-                return Err(why);
+            let target = gate(&root, &guard(), &own.path)?;
+            // (one that is saved has to be so again: the disk must have the same text)
+            if !dirty && !target.has(&own.was) {
+                return Err(CHANGED);
             }
-            own.run(was.to_string().as_bytes()).map(|(_, back)| back).ok_or_else(|| CHANGED.to_owned())
+            own.run(was.to_string().as_bytes()).map(|(_, back)| back)
         });
         let back = back.await?;
         while heard.try_recv().is_ok() {} // of before

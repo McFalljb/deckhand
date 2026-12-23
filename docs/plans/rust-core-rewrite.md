@@ -1,8 +1,8 @@
 # Deckhand v2: Clean-Slate Rust Core, Holder, CLI & Plugin Host
 
-> **Status:** proposed. Drafted 2026-12-21; replaces the staged R1/R2/R3 port plan. Checked against `main` `71a1879f` and `feat/gpui-window` `a6ec4bd1`. Revised the same day for the findings of two adversarial reviews. Nothing was built or run for it except one SQLite build probe ([§2.2](#22-crate-choices)). Revised 2026-12-22 for the tooling-friction audit and the agent interface design: the agent surface ([§3.14](#314-agent-surface)), its lanes, and D11–D14; and for project apps ([§3.15](#315-project-apps), D18). Revised once more that day after two final reviews, mainly the switch from v1 ([§4](#4-user-data-preservation-import--cut-over)), agent identity and waiting, and the order of the lanes ([§7](#7-ordered-waves--disjoint-lanes)). **All decisions D1–D19 are resolved** ([§8](#8-decisions)), and there is no separate experiment stage: each lane tries its own unproven part first ([§9](#9-try-first--risks)).
+> **Status:** proposed. Drafted 2026-12-21; replaces the staged R1/R2/R3 port plan. Every fact about v1 was checked again on 2026-12-23 against release tag `v0.32.0` (`f01ccf0c2`), which is v1 for this plan. Revised the same day for the findings of two adversarial reviews. Nothing was built or run for it except one SQLite build probe ([§2.2](#22-crate-choices)). Revised 2026-12-22 for the tooling-friction audit and the agent interface design: the agent surface ([§3.14](#314-agent-surface)), its lanes, and D11–D14; and for project apps ([§3.15](#315-project-apps), D18). Revised once more that day after two final reviews, mainly the switch from v1 ([§4](#4-user-data-preservation-import--cut-over)), agent identity and waiting, and the order of the lanes ([§7](#7-ordered-waves--disjoint-lanes)). **All decisions D1–D19 are resolved** ([§8](#8-decisions)), and there is no separate experiment stage: each lane tries its own unproven part first ([§9](#9-try-first--risks)).
 >
-> **Starts after** the GPUI window PR (`docs/plans/gpui-frontend-rewrite.md`, on `feat/gpui-window` until it merges) has merged and shipped in a stable release.
+> **Started:** the GPUI window (`docs/plans/gpui-frontend-rewrite.md`) merged as PR #710 and shipped in the stable release 0.32.0 on 2026-12-23. That was the condition for Wave 0.
 >
 > **Delivery:** one feature branch, one release. The Rust core, holder, CLI and plugin host ship together with the updated GPUI window, `web/` and `integrations/`. No release mixes Odin and Rust processes.
 
@@ -15,7 +15,7 @@ In this plan, **v1** is today's Odin core, holder, CLI and mod host. **v2** is t
 ## 1. Goal, Invariants & Non-Goals
 
 ### Goal
-Replace all remaining Odin (about 198k production and 134k test lines) with Rust. End with a **full-featured, working Deckhand**: everything the user can get done today, in v2's way ([§5](#5-feature-parity)). Keep **all user content**. Keep **no** v1 protocol, state format or process interop.
+Replace all remaining Odin (at v0.32.0 about 197,000 production and 135,000 test lines) with Rust. End with a **full-featured, working Deckhand**: everything the user can get done today, in v2's way ([§5](#5-feature-parity)). Keep **all user content**. Keep **no** v1 protocol, state format or process interop.
 
 Six design choices carry the plan:
 1. **One synchronous, single-owner core** over explicit I/O traits, in the TigerStyle manner, with no async runtime.
@@ -26,11 +26,11 @@ Six design choices carry the plan:
 6. **One agent interface, generated from the protocol.** Every harness uses the `deckhand` CLI first, a few native tools second, through an adapter of its own ([§3.14](#314-agent-surface)).
 
 ### Prerequisites
-| # | Before Wave 0 | State at `a6ec4bd1` |
+| # | Before Wave 0 | State at v0.32.0 |
 |---|---|---|
-| P1 | GPUI PR merged, including W5-B (Odin window and Lua deletion) and W5-C (core tests moved into `src/core`) | Done on the branch: the Odin window and Lua are deleted, and the browser and shell crates are written. Not merged, and no release has it |
-| P2 | One stable GPUI release shipped | Not yet. Otherwise a regression can't be pinned to the window or the core. That release's tag is the baseline for the inventory, the speed numbers and the last-v1 updater ([Wave 0](#wave-0-foundations)) |
-| P3 | Counts and paths here re-checked at the merge commit | Re-checked at `a6ec4bd1`; needed again at the tag. 897 commits touched `src/core` or `src/holder` in the last 60 days |
+| P1 | GPUI PR merged, including W5-B (Odin window and Lua deletion) and W5-C (core tests moved into `src/core`) | **Met:** PR #710. The Odin window and Lua are gone |
+| P2 | One stable GPUI release shipped | **Met:** 0.32.0, 2026-12-23. Its tag is the baseline for the inventory, the speed numbers and the last-v1 updater ([Wave 0](#wave-0-foundations)). Without a release of its own, a regression couldn't be pinned to the window or the core |
+| P3 | Counts and paths here re-checked at the merge commit | **Met** for this plan, at the tag. The parity list and the inventory are being taken again at the tag (W0-B). 956 commits touched `src/core` or `src/holder` in the 60 days before it, so a 0.32.1 means looking again |
 | P4 | D1–D19 ([§8](#8-decisions)) answered | **Done** on 2026-12-22 |
 
 ### Non-negotiable invariants
@@ -64,29 +64,43 @@ Six design choices carry the plan:
 ### 2.1 What v1 looks like
 | Fact | Evidence | v2 answer |
 |---|---|---|
-| Global state | 525 top-level mutable globals in `src/core`; unit tests need one process per file | One owned `Core` |
-| One giant switch | `apply`, about 1,430 lines (`src/core/commands.odin:1590`) | One typed handler per command |
-| Polling | About 30 `*_tick()` calls every 50 ms, or 500 ms idle (`src/core/core_loop.odin:22-24`) | Deadline queue and event wakeups |
-| Loose threads | About 55 thread starts, 258 atomic uses | Bounded worker slots |
-| `fork` in a threaded core | `src/core/mod_host.odin:1685,1809`; `forkpty` at `src/core/pty_posix.odin:91` | `posix_spawn` and an exec trampoline |
+| Global state | About 520 top-level mutable globals in `src/core`; unit tests need one process per file | One owned `Core` |
+| One giant switch | `apply` in `src/core/commands.odin`, about 1,430 lines | One typed handler per command |
+| Polling | 32 `*_tick()` calls in `core_tick_body` (`src/core/core_loop.odin`), every 50 ms, or 500 ms idle | Deadline queue and event wakeups |
+| Loose threads | 61 thread starts, 258 atomic uses | Bounded worker slots |
+| `fork` in a threaded core | `mod_check_syntax_bytes` and `mod_host_spawn_group` in `src/core/mod_host.odin`; `forkpty` in `pty_spawn` (`src/core/pty_posix.odin`) | `posix_spawn` and an exec trampoline |
 | Hand-copied wire types | Odin, `window/crates/deckhand-wire`, `web/src/wire.ts`, `integrations/pi/lib/protocol.ts` | Generated from `deckhand-protocol` |
 | Hand-written codec | `json_write` 1,706 lines, `json_read` 1,372, plus `jsonguard` | `serde`, with depth and size limits at the frame boundary |
-| Two state streams | `state.subscribe` (154 types) beside `view.*` | `view.*` only |
-| Agent tools written by hand, several times | 32 MCP tools in `tools/deckhand-cli/mcp.odin`, 65 Pi tools under `integrations/pi/extensions/`, the CLI's `manual.md`, its hints in `format.odin`, and two skills. Only the `app_*` tools have one definition (`integrations/pi/lib/app-tools.ts`, since #706) | One catalogue in `deckhand-protocol`; everything else is generated ([§3.14 B](#314-agent-surface)) |
+| Two state streams | `state.subscribe` (19 sections, 154 types) beside `view.*`. The window and `web/` still take both | `view.*` only |
+| Agent tools written by hand, several times | 32 MCP tools in `tools/deckhand-cli/mcp.odin`, 67 Pi tools (63 under `integrations/pi/extensions/`, 4 in `integrations/pi/lib/app-tools.ts`), the CLI's `manual.md`, its hints in `format.odin`, and two skills. Only the `app_*` tools have one definition (`integrations/pi/lib/app-tools.ts`, since #706) | One catalogue in `deckhand-protocol`; everything else is generated ([§3.14 B](#314-agent-surface)) |
 | Per-harness command sprawl | `claude_*`, `pi_*`, `agy_*`, `*_claude_account`, `*_antigravity_account` | One `agent.*` family |
-| Other machines | `ssh … connect` pumps bytes; a hub **takes** the remote's window link (`hub.taken`); ids packed at bit 40 (`src/core/machine_mirror.odin:49`) | QUIC, peer viewers, structured ids |
-| Plugin approval covers part of the package | `mod_snapshot_hash` on the GPUI branch hashes `mod.toml`, `ui/` and `worker/main.js` only; any other file can change unnoticed | Hash and store the whole package |
+| Other machines | `ssh … connect` pumps bytes; a hub **takes** the remote's window link (`hub.taken`); ids packed at bit 40 (`MACHINE_ID_SHIFT`, `src/core/machine_mirror.odin`) | QUIC, peer viewers, structured ids |
+| Plugin approval covers part of the package | `mod_snapshot_hash` (`src/core/mod_host.odin`) hashes `mod.toml`, `ui/` and `worker/main.js` only; any other file can change unnoticed | Hash and store the whole package |
 | Plugin UI boxed into small tables and Markdown | `src/core/mod_surfaces.odin`: 8 panels, 64 rows, 4,096 characters | Real UI code over a reactive store |
 | Services exist for the user only | `src/core/services.odin` is phase P3 of `docs/plans/mods-and-services.md`. Services owned by plugins (P5) and starting at login (P6) were designed, never built | Both ship in v2 |
 
 **Inventory to cover**
-- **Commands:** 465 rows in `COMMAND_SPECS` on `main`, 468 on the GPUI branch; 51 are internal in both. **`COMMAND_SPECS` is the inventory**; `schema/released-v1.json` lists only 417.
-- **Streams:** 14 events, 28 `Window_Op` requests, 21 view selectors plus `queued_answers`.
-- **Odin to remove:** 601 tracked `.odin` files on the GPUI branch. The Odin window and the `vendor/sokol-odin` and `vendor/clay` submodules are already gone there.
-- **Core size:** 244 production files (173,323 lines) in 25 domains.
-- **Local binaries:** core 35.4 MB, holder 472 KB. The 0.31.2 Linux tarball is 11.8 MB.
+- **Commands:** 468 rows in `COMMAND_SPECS` at v0.32.0, 51 of them internal. **`COMMAND_SPECS` is the inventory**; `schema/released-v1.json` lists only the other 417. Three are new with the GPUI window: `explorer_page`, `search_project` and `changes_select`. They move what **one** window or browser shows, and are never saved.
+- **Streams:** 15 events (one, `missed`, only reports a gap), 28 `Window_Op` requests, 21 view selectors plus `queued_answers`. `view.subscribe` (`src/core/view_stream.odin`) also carries `mods.ui_bundle`, leaves the `bundled_only` selectors and what the user looks at out of a mod's stream, and names a browser's checkouts and files by handle (`@<hex>`) instead of by path.
+- **Odin to remove:** 601 tracked `.odin` files. The Odin window and the `vendor/sokol-odin` and `vendor/clay` submodules are already gone.
+- **Core size:** 244 production files (173,494 lines) in the 20 domains of [§5.2](#52-core-domains).
+- **Local binaries:** core 35.4 MB, holder 472 KB. The Linux tarball of 0.32.0 is 11.8 MB. The two binary sizes are from before the tag.
 
-**Already Rust on the GPUI branch, and kept:** edition 2024, toolchain 1.98.1, `ghostty-sys`, `window/crates/deckhand-wire/src/trust/{mod,darwin}.rs`, `transport.rs`, `watcher.rs` and `deckhand-core-client`. `vendor/quickjs-ng` and `src/js_sandbox/{guard.c,prelude.js,conformance_fixture.js}` are also reusable.
+**Already Rust, and kept:** the window (about 109,000 lines with tests, plus 22,000 lines of panels in JavaScript), edition 2024, toolchain 1.98.1. It is a workspace of its own with 11 crates beside the program itself:
+
+| Crate in `window/crates/` | What it holds | In v2 |
+|---|---|---|
+| `ghostty-sys` | libghostty-vt bindings | Moves to `crates/` (W0-A) |
+| `deckhand-wire` | v1's wire by hand; `src/trust/{mod,darwin}.rs`, `src/transport.rs`, `src/watcher.rs` | Replaced by `deckhand-protocol` (W2-F); trust moves to `crates/` (W0-A) |
+| `deckhand-core-client` | Finding, starting and reaching a core: `launch.rs`, `login_env.rs`, `successor.rs`, `paths.rs`, `ctl.rs` | Stays, on v2 (W2-F) |
+| `deckhand-app-tab`, `deckhand-browser`, `deckhand-surfaces` | App tabs, Chromium tabs, shared frames | Stay |
+| `deckhand-terminal`, `deckhand-editor` | Terminal view; editor, diff, Markdown preview and document sync | Stay |
+| `deckhand-find` | Search and replace in a project, symbols, **and a copy of the core's credential rules** (`src/guard.rs`) | Stays |
+| `deckhand-kit`, `deckhand-shell` | Design system and actions; the panels' JavaScript runtime | Stay |
+
+The window's own program does more than draw. It runs `git` itself for branches, fetch, pull, push, history and blame (`window/src/git/`), replaces text across a project with one undo (`window/src/replace.rs`), and keeps the editor's settings (`window/src/editor_file.rs`). That is the window's own work, so v2 doesn't rebuild it, but its rules must agree with the core's. Its patched dependencies (`window/vendor/{gpui-fast,gpui-fast-apple,gpui-fast-macos,gpui-pre-macros}`, `window/crates/deckhand-shell/vendor/gpui-shell`) stay as they are.
+
+`vendor/quickjs-ng` and `src/js_sandbox/{guard.c,prelude.js,conformance_fixture.js}` are also reusable.
 
 ### 2.2 Crate choices
 Versions come from the crates.io index, 2026-12-21. Re-check when pinning in W0-A.
@@ -112,7 +126,7 @@ Versions come from the crates.io index, 2026-12-21. Re-check when pinning in W0-
 `git`, `ssh` and `curl` stay the user's own programs, so their config, proxies and certificates keep working.
 
 **SQLite build**
-- The root `.cargo/config.toml` sets `LIBSQLITE3_FLAGS`, with `force = true`, to the flags of `scripts/build-sqlite.sh:19` that `bundled` lacks: `OMIT_LOAD_EXTENSION=1`, `DQS=0`, `OMIT_DEPRECATED=1`, `OMIT_SHARED_CACHE=1` and `LIKE_DOESNT_MATCH_BLOBS=1`.
+- The root `.cargo/config.toml` sets `LIBSQLITE3_FLAGS`, with `force = true`, to the flags of `DEFS` in `scripts/build-sqlite.sh` that `bundled` lacks: `OMIT_LOAD_EXTENSION=1`, `DQS=0`, `OMIT_DEPRECATED=1`, `OMIT_SHARED_CACHE=1` and `LIKE_DOESNT_MATCH_BLOBS=1`.
 - **The flags can vanish without an error.** Cargo finds that file from the folder it runs in. In a probe, all three features built with these flags, but the same crate built through `--manifest-path` from another folder had none of them. So a W1-C test reads `PRAGMA compile_options` and requires `OMIT_LOAD_EXTENSION`, `DQS=0`, `OMIT_DEPRECATED`, `OMIT_SHARED_CACHE`, `LIKE_DOESNT_MATCH_BLOBS` and `ENABLE_FTS5`. `deckhand-core-serve check` prints the same list, so W6-C can test the shipped binary.
 - `bundled` still lists `ENABLE_LOAD_EXTENSION`; `OMIT_LOAD_EXTENSION` wins. The test requires the second, not the absence of the first.
 - Every connection runs `PRAGMA foreign_keys = ON` when it opens, rather than relying on a build default.
@@ -125,7 +139,7 @@ Deckhand forks `pi-subagents` (MIT, `nicobailon/pi-subagents`) rather than writi
 |---|---|
 | **The fork keeps** | Spawning, workflows, steering and worktrees |
 | **The core owns** | What is true: ids, `Activity`, `wait` and notices ([§3.14](#314-agent-surface)). The fork reports; it never tells the user or another agent that something finished, failed or stalled |
-| **Pin** | A full commit SHA in `integrations/pi/subagents-fork.json`, with the upstream base and the list of carried patches. Never a tag, branch or npm range. Pi installs from git at a ref (`pi install git:…@<sha>`). v1 recommends `npm:pi-subagents@0.84.0` (`src/core/harness_manifest.odin:118-119`) |
+| **Pin** | A full commit SHA in `integrations/pi/subagents-fork.json`, with the upstream base and the list of carried patches. Never a tag, branch or npm range. Pi installs from git at a ref (`pi install git:…@<sha>`). v1 recommends `npm:pi-subagents@0.84.0` (the `pi-subagents` row in `src/core/harness_manifest.odin`) |
 | **Starting base** | **The fork exists:** `McFalljb/pi-subagents`, branch `fix/truthful-run-status`, commit `9e60d826`, on upstream `v0.91.0` (`ada4dc147625ea31552940842c69357b9e1c5483`). It already stops reporting finished work as failed, checks tools before launch, makes `subagent_wait` truthful, and raises attention only on evidence of a stall. No live run has used it yet. W4-J continues from it and re-checks the base |
 | **Upstream first** | A fix that helps any Pi user is offered upstream, carried in the fork until it is merged, then dropped at the next sync. Each patch is marked `upstream` or `deckhand-only`. Opening an upstream PR publishes it, so each needs the user's go-ahead and holds no private transcript |
 | **Fork-only code** | One reporter behind one interface. Without a Deckhand connection it does nothing and the package behaves like upstream. With one, the fork registers only its workflow tool, and the generated `agent_*` tools call into it ([§3.14 C](#314-agent-surface)) |
@@ -177,7 +191,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 | Never both QuickJS engines | every final binary, in both directions |
 | No dependency on `deckhand-core` | every Wave 1 leaf crate, so limits can't form a cycle ([§3.3](#33-limits)) |
 | No `CommandExt::pre_exec` (Clippy `disallowed-methods`) | both workspaces, except tests. The window's three present callers carry an `#[expect]` until W2-F removes them |
-| v1 names (`workspace.json`, `machines.json`, `PI_DESK_`, `pi-desk`) appear only in `import_v1` and its tests | all Rust source. **Staged:** W0-A starts with a list of the ten files in `window/` that use them today, and the list may only shrink. W2-F and W5-B empty it, and W6-D requires it empty. Names in the credential refusal lists stay, since they protect old folders |
+| v1 names (`workspace.json`, `machines.json`, `PI_DESK_`, `pi-desk`) appear only in `import_v1` and its tests | all Rust source. **Staged:** W0-A starts with a list of the files in `window/` that use them today, and the list may only shrink. At v0.32.0 there are eleven: `window/crates/deckhand-core-client/src/{client,ctl,env,launch,login_env,paths}.rs`, `window/crates/deckhand-wire/src/trust/mod.rs`, `window/crates/deckhand-app-tab/src/wire.rs`, `window/crates/deckhand-browser/src/files.rs` and `window/src/{autotest,surfaces}.rs`. W2-F and W5-B empty it, and W6-D requires it empty. Names in the credential refusal lists stay, since they protect old folders |
 
 ### 3.2 The core
 
@@ -348,7 +362,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 | UDP blocked | TLS over TCP with `yamux`, same keys and messages. One lost packet can then stall every stream, so the hub keeps retrying QUIC |
 
 - **Dead-peer detection and migration pull against each other.** At 3–5 s the core marks the link stale and starts a parallel redial, but QUIC's own idle timeout stays at 30 s. Whichever path answers first wins, and an epoch number shuts out the other.
-- **A result never overtakes the state it describes.** QUIC orders bytes within one stream only, so a stalled `view.*` stream could let a result arrive over old state. v1 promises the mirror before the result (`docs/PROTOCOL.md:1988` on `main`, `:2022` on the GPUI branch).
+- **A result never overtakes the state it describes.** QUIC orders bytes within one stream only, so a stalled `view.*` stream could let a result arrive over old state. v1 promises the mirror before the result (`docs/PROTOCOL.md`, *Working on another machine*).
   - Every `result` and `finished` carries `view_rev`: the core's epoch and the last revision given to that link's view stream when the turn committed. A turn that changed nothing for the link repeats the current one.
   - **A result may name something already gone.** `created: 7` can arrive with a newer view that no longer has 7. Clients accept that.
   - The hub delivers it only after applying the view stream **up to that revision**. A `view.full` at or past it counts.
@@ -357,7 +371,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 - **Forwarded ports can't become a way into the network.** The header can't express a host name or address, and port 0 is refused. The hub's listener is on its own loopback too. Only `Caller::User` in the hub's own window may open one, never a browser, agent, plugin or another hub. At most 16 run at once, v1's `PAGE_FORWARDS_MAX`, and each ends when its tab closes, the link drops or the machine is removed.
 - **Resume, ordering and de-duplication are plain synchronous code** in `deckhand-core/src/machines/`, so `World` tests them. The edge only maps channels to streams.
 - **Every viewer is a peer.** The local window, each browser and each hub have their own slot, selection, focus and subscriptions. *Take back*, `hub.taken` and `Viewed_From` disappear. The viewer that last typed in or focused a terminal sets its columns and rows; the others scale or scroll (D3).
-- **This machine's native window is the only tab host.** An agent, the CLI, a job, a plugin or the core itself may cause a window request: `browser_*`, `app_*`, `Mod_UI_Prompt`, `Window_Unsaved_Files`, `Open_Url` and the rest of `Window_Op`. It always goes to the local native window's link, never to a browser or a hub, however many are attached. With no such window it fails at once with `no_window`, or `browser_not_here` for browser commands, as `src/core/tabhost_route.odin:71-84` does today. What a browser or hub user does on their own screen, such as opening a link they clicked, is that client's own job.
+- **This machine's native window is the only tab host.** An agent, the CLI, a job, a plugin or the core itself may cause a window request: `browser_*`, `app_*`, `Mod_UI_Prompt`, `Window_Unsaved_Files`, `Open_Url` and the rest of `Window_Op`. It always goes to the local native window's link, never to a browser or a hub, however many are attached. With no such window it fails at once with `no_window`, or `browser_not_here` for browser commands, as `src/core/tabhost_route.odin` does today (`tab_host_up`). What a browser or hub user does on their own screen, such as opening a link they clicked, is that client's own job.
 - **Ids are structured:** `{ machine_id, id }`, with `machine_id` left out for this machine. The type system replaces v1's bit-packing and its overflow proof.
 - **Remote text stays untrusted:** cleaned and bounded, with snapshots as VT replay only (`src/core/machine_route.odin`, `machine_mirror.odin`).
 - **A hub never drives a third machine** through a remote, and never acts above its user's authority.
@@ -387,7 +401,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 
 ### 3.8 CLI and plugin host
 - **`deckhand-cli` is the default agent interface** ([§3.14 C](#314-agent-surface)) and also covers hooks, the MCP server and the status line. Its commands, flags and help come from the catalogue, linked in as constant data. It stays small and instant: no SQLite, no JS engine, no Tokio, no schema library. It alone is built with the `release-cli` profile, so with `panic = "abort"`; the core and holder keep unwinding, which §3.2 and §3.4 rely on ([§3.1](#31-two-workspaces-15-crates)).
-- **`deckhand do`** runs the sibling `deckhand-plugin-host do`, so the CLI carries no JS engine. **Its script never gets more than its caller has.** In v1 the caller names the script's capabilities itself (`src/core/socket.odin:1530-1545`), so a restricted Atlas could widen its own rights. In v2 they are what was asked for *and* what the caller may do, within the caller's scope. Linux installs must therefore include the plugin host, which v1 leaves out (`src/core/launch_linux.odin:240-251`).
+- **`deckhand do`** runs the sibling `deckhand-plugin-host do`, so the CLI carries no JS engine. **Its script never gets more than its caller has.** In v1 the caller names the script's capabilities itself (`conn_line`, `src/core/socket.odin`), so a restricted Atlas could widen its own rights. In v2 they are what was asked for *and* what the caller may do, within the caller's scope. Linux installs must therefore include the plugin host, which v1 leaves out (`src/core/launch_linux.odin:240-251`).
 - **`deckhand-plugin-host`** keeps supervised workers, budgets, `--config-fd` and `--keepalive-fd`. Plugins always run in this separate process and never get a JIT.
 
 ### 3.9 Performance rules
@@ -431,7 +445,7 @@ The layout and features are those of the GPUI plan's §3, standardised on **plug
 - Each plugin gets a **namespaced JSON key-value store** in the core's SQLite. The namespace comes from the caller's token, never from an argument.
 - **A write streams a `view.delta` for `plugins.<id>.data`**, changed keys only, to the window and `web/`. There it feeds that plugin's Zustand store and no other's. This replaces how v1 fills its fixed tables, bars and Markdown boxes. **What a plugin may show outside its own panel stays** ([§5.2](#52-core-domains)): bars, row and file styles, palette actions, and questions to the user. They are fixed shapes that Deckhand draws, so they get a view field of their own, `plugins.<id>.shown`, which W4-I fills and W1-A types.
 - The worker writes directly. A UI writes through a built-in `PluginAction`, so a plugin without a worker still works.
-- **Works with no window.** A plugin that declares `background = true` keeps the core running. v1's core exits after 10 idle minutes and takes the workers with it (`src/core/core_loop.odin:206-262`).
+- **Works with no window.** A plugin that declares `background = true` keeps the core running. v1's core exits after 10 idle minutes and takes the workers with it (`CORE_IDLE_EXIT`, `src/core/core_loop.odin`).
 - **Agents never see it.** Plugin data is left out of `get_state`, events, MCP, the command log and the memory index. An agent with a shell can still read files on disk, so this blocks injection through Deckhand, not file access.
 - **Limits:** quotas per value and per plugin, and coalesced deltas. A full store refuses the write with a typed error.
 - **Versions:** approving a new version snapshots the store, and revert offers *keep data* or *restore the snapshot*. Removing a plugin asks before deleting its data.
@@ -559,7 +573,7 @@ In v1 each feature brought its own tools, ids and inbox. The audit of 1.24 milli
 |---|---|
 | 1,859 waits answered "Nothing to wait for". 93% of the empty `bg_wait`s came within a second of the finished task's own notice | The shell extension holds the notice until the wait returns, and the wait reports only running tasks |
 | 3,643 "needs attention" notices, 3,077 only because a shell command had been open 240 s. 94% were sent twice | A timer, not evidence, and two delivery paths |
-| 77 of 144 "is now idle" notices listed work still running | Only subagents hold back *idle*, matched by a string prefix (`src/core/peer_pi.odin:197,825`) |
+| 77 of 144 "is now idle" notices listed work still running | Then only subagents held back *idle*. Since #706 shell commands do too, still matched by a string prefix (`pi_has_work_blocker`, `src/core/peer_pi.odin`) |
 | 58 of 76 "unavailable child tools" failures held a finished result | A missing tool fails the whole run |
 | `desk_state` replies average 44 KB, 429 KB at most. `app_call` hit its 50 KB cap 43 times, 39 of them on `tab.describe` | Whole dumps |
 | `panel.set` is 80% of the core's command log | Panels resend every row |
@@ -699,7 +713,7 @@ Each of the five first-class harnesses has a dedicated adapter that uses that ag
 | **When it runs out (D13)** | Switch **only** to the fallback model the user configured. Otherwise the agent is `Parked` until the reset and then continues once. Without a reset time, it waits for the user. If the fallback runs out too, it parks. A harness that can't change model mid-conversation parks |
 
 **F. Restarts and versions**
-- **Peer ownership is stored** by conversation id. In v1 it is a map in memory (`src/core/peer_pi.odin:111`). After any restart an owner finds its peers again, and two live tabs for one conversation can't exist.
+- **Peer ownership is stored** by conversation id. In v1 it is a map in memory (`peer_tabs`, `src/core/peer_pi.odin`). After any restart an owner finds its peers again, and two live tabs for one conversation can't exist.
 - **Each integration's hello carries its version and the tool names it really registered.** The core compares them with what it ships and with every tool its agent profiles and prompts name. A mismatch shows as "2 sessions need a restart", with one button that acts when each is idle. The [agent evals](#agent-evals) check the same on real agents. This catches the December regression, where an old core kept telling workers to call `bg_wait` after `pi-subagents` 0.91 had renamed it.
 - **Prompts name only tools the session has,** because they are filled in from that list.
 - **MCP doesn't answer the tool listing until registration has finished** or failed by name, so a harness that asks once never gets half a list.
@@ -710,8 +724,8 @@ Each of the five first-class harnesses has a dedicated adapter that uses that ag
 An app tab runs a program that draws into Deckhand, such as a Keel game. A project can list its apps in `.deckhand/apps.json`, so that the user and agents open them by name instead of knowing the build command. The file is optional and belongs to the project.
 
 Two v1 rules made it awkward (D18):
-- **Only the session's own folder is read** (`src/core/app_tab_core.odin:144`). A session in `games/engine` can't open an app listed in `games`.
-- **An agent may open only what is listed** (`src/core/app_tab_core.odin:32`). So each one-off preview became an entry that nobody removed. On 2026-12-22 one list held 19 entries: 5 no longer started, and 3 ran the same command.
+- **Only the session's own folder is read** (`app_json_path`, `src/core/app_tab_core.odin`). A session in `games/engine` can't open an app listed in `games`.
+- **An agent may open only what is listed** (`New_App_Tab`, same file). So each one-off preview became an entry that nobody removed. On 2026-12-22 one list held 19 entries: 5 no longer started, and 3 ran the same command.
 
 In v2:
 - **The lookup walks up.** It starts at the session's folder and stops at the outermost Deckhand project that contains it. Nothing above that is read, and a session outside every project reads only its own folder. If two lists use a name, the nearest wins. An app runs relative to the folder whose list declares it, and every listing shows that folder. Files are read as in v1: capped in size, never through a symlink.
@@ -736,7 +750,7 @@ In v2:
 ### 4.1 Rule
 **Content stays where it is, in the format it has. Deckhand's own state is imported once into a new folder.**
 
-- New state lives in `<data dir>/v2/`. The data dir stays `~/Library/Application Support/Deckhand`, or `~/.local/share/deckhand` on Linux (under the account's `getpwuid_r` home, never `$XDG_DATA_HOME`, matching `src/core/platform.odin:111-113` and `window/crates/deckhand-core-client/src/paths.rs:33,94-98` so environment variables cannot redirect the data dir or bypass v1 locks and import).
+- New state lives in `<data dir>/v2/`. The data dir stays `~/Library/Application Support/Deckhand`, or `~/.local/share/deckhand` on Linux (under the account's `getpwuid_r` home, never `$XDG_DATA_HOME`, matching `data_dir_names` and `data_home` in `src/core/platform.odin` and `window/crates/deckhand-core-client/src/paths.rs`, so environment variables cannot redirect the data dir or bypass v1 locks and import).
 - **v1 files are never modified, moved or deleted**, so the import can be repeated and the old app still works on its own files. Content that both use in place ([§4.2](#42-content-used-in-place)) is shared: a note changed in v2 is changed for v1 too.
 - **v2's programs, sockets and system services have names of their own**, so neither version can start, stop or overwrite the other's by accident:
 
@@ -775,18 +789,18 @@ The main folder's subfolders can each be overridden (`src/core/folders.odin`). T
 |---|---|
 | `workspace.json` | Projects, names, pins, order, open sessions with tabs and panes, Claude and Codex history, account folders, folders, appearance and other settings. Old holder ids are dropped |
 | `workspace-ids.json`, `project-harnesses.json`, `harness-overlays.json`, `tool-catalog.json`, `setup-templates.json` | Per-project choices |
-| `instruction-plans/evidence.json` | Per harness and workspace: destination, digests, sources, status and change id (`src/core/tool_catalog.odin:1388-1403`). Without it, v2 couldn't tell an edited managed file from its own |
+| `instruction-plans/evidence.json` | Per harness and workspace: destination, digests, sources, status and change id (`Instruction_Evidence`, `src/core/tool_catalog.odin`). Without it, v2 couldn't tell an edited managed file from its own |
 | `dry_docks.json` | Docks and recipes |
 | `machines.json` | Names, SSH targets, OS. Each shows **Pair again**, since it has no key yet |
 | `antigravity/accounts.json` | Account references only. The file stays live, because Pi's extension edits it too, under `accounts.json.lock` |
-| **`memory-timelines.db`** | **Authoritative** (`src/core/memory_tree.odin:47`): every entry, every summary, **and every block still waiting for its summary, with its revision** (`src/core/memory_tree.odin:70-81,147-158`), copied into a clean schema with foreign keys |
+| **`memory-timelines.db`** | **Authoritative** (`MEMORY_TREE_DB_NAME`, `src/core/memory_tree.odin`): every entry, every summary, **and every block still waiting for its summary, with its revision** (`memory_tree_open`, `memory_tree_check`), copied into a clean schema with foreign keys |
 | `memory-index.db` | Nothing. It is a cache of transcripts and notes: v2 builds a new index in the background and search shows progress |
-| `jobs/<id>/state.json`, job settings | **Every field v1 reads back** (`src/core/jobs.odin:836-871`), so no job runs twice or is silently un-paused: next due time, last start and end, pause and reason, failure streak, last status, skip reason, the hash of the last script output, open handoffs and the sessions they opened, *needs you* items and whether they were handled, recent runs |
+| `jobs/<id>/state.json`, job settings | **Every field v1 reads back** (`job_load`, `src/core/jobs.odin`), so no job runs twice or is silently un-paused: next due time, last start and end, pause and reason, failure streak, last status, skip reason, the hash of the last script output, open handoffs and the sessions they opened, *needs you* items and whether they were handled, recent runs |
 | `recovery/*.djr` | **Unsaved edits**, offered for restore at first launch |
 | `services.json`, `mod-state.json`, `<data dir>/mods/`, `skill-asset-manifests.json` | Definitions and on/off choices; v1 `<data dir>/mods/<id>/` packages are copied into `<data dir>/plugins/<id>/` with `mod.toml` imported as `plugin.toml` (leaving v1 `<data dir>/mods/` untouched; Lua mods ended with the GPUI release). Each item asks for approval once, because v2 hashes whole packages |
 | `ledger.json`, `ledger-backups/`, `adoption-backups/` | Read-only history. The backups stay on disk |
 | `metrics/skill-usage.jsonl`, `metrics/skill-stats.json`, `metrics/*-proposals.json` | Usage history and pending or rejected proposals |
-| `metrics/codex-skill-seen.txt` | Which old Codex and Copilot sessions already counted as a use of a skill. Without it, one re-read transcript could turn a draft skill into an active one (`src/core/skills.odin:930-944,2658-2670`) |
+| `metrics/codex-skill-seen.txt` | Which old Codex and Copilot sessions already counted as a use of a skill. Without it, one re-read transcript could turn a draft skill into an active one (`skill_stat_record_use` and `skills_record_codex_session_uses`, `src/core/skills.odin`) |
 | `metrics/{curator-job-seeded,curator-job-retired,nap-drainer-job-seeded}` | Which of its own jobs Deckhand already created or retired, so one the user deleted doesn't come back (`src/core/jobs.odin:1070-1170`) |
 | Not imported: `tokens.json`, `handover*`, `window-floor`, `update.json`, `grants.json`, `web-devices.json`, `web_push_*`, `usage-salt`, `*.tsv` caches, `claude-hints.json`, `memory-metrics.jsonl`, Antigravity's seen and model caches, the window's `background-core-noticed` | Per-run, security or hint state. Browsers pair again and agent access is granted again (D5). The switch screen **reads** `handover.json` and `update.json`, and never writes them ([§4.5](#45-cut-over)) |
 
@@ -836,7 +850,7 @@ Whether `v2/` exists doesn't say whether it is in use, or whether v1 has run sin
 - **Getting v2:** the installed updater already accepts a signed zip under today's name and `v3` manifest, and it only swaps the app and reopens it (`src/core/update.odin`). v2 keeps that envelope, so the updater needs no compatibility code.
 - **What v2 finds:** v1's updater has moved v1 to `Deckhand.app.old-<v1>` and quit v1's core, but **v1's holder still runs with the user's sessions**. After 20 s without a core (`SUP_LAUNCH_WAIT`) its supervisor starts `<data dir>/core/current` again.
 
-**1. Look, and change nothing.** The v2 window runs `deckhand-core-serve import-v1 --check` from inside its own bundle, **before it writes or starts anything itself**. Today the window writes its guides into `<data dir>/ui/` and makes its runtime folder before it looks for a core (`window/src/app.rs:1645-1653`), and `--ctl` and `shot --attach` start in ways of their own. In v2 all of that waits for this check. v1's data is recognised by its own files (`workspace.json`, `core.lock`, `instance.lock`, `core/`), and v2's by its record, not by the folder being empty. Nothing is installed yet, so `<data dir>/core/current` is still v1's and its supervisor can only ever start v1's own core.
+**1. Look, and change nothing.** The v2 window runs `deckhand-core-serve import-v1 --check` from inside its own bundle, **before it writes or starts anything itself**. Today the window writes its guides into `<data dir>/ui/` and makes its runtime folder before it looks for a core (`run_window` in `window/src/app.rs`, which calls `install_guides`), and `--ctl` and `shot --attach` start in ways of their own. In v2 all of that waits for this check. v1's data is recognised by its own files (`workspace.json`, `core.lock`, `instance.lock`, `core/`), and v2's by its record, not by the folder being empty. Nothing is installed yet, so `<data dir>/core/current` is still v1's and its supervisor can only ever start v1's own core.
 - **Is v1 alive?** Yes, if either lock refuses `LOCK_EX | LOCK_NB`, or if a `<run>/holder-*.sock` accepts a connection. The check sends no byte on it and releases the locks again.
 - **What is running?** The list comes from disk, with no v1 wire:
 
@@ -892,8 +906,8 @@ Only a loss that **nobody planned** is a gap.
 
 `docs/plans/rust-core-parity.toml` (W0-B) has one row for each v1 command, event, window request, view selector, scene, setting and store, for each tool an agent is offered today (Pi extensions and MCP, each now a CLI command, a native tool or both), and for each subcommand of **every** binary: CLI, `deckhand-core-serve`, `deckhand-core` and the mod host. A row says what it became (`kept`, `merged into X`, `changed by plan` with the section or decision, or `legacy` with a reason) and names the test that proves the v2 behaviour. `legacy` needs no test, and means only an old format, name, workaround or inside of v1. Something a person or an agent could do is never `legacy`. `scripts/check-parity.py` fails on a missing row, a finished row without a test that ran and passed, a `changed by plan` that names no real place, or an unplanned loss the user hasn't approved. Open rows are counted after every sub-wave; they fail a lane's own check (`--lane`) and the final gate.
 
-- **The list must outlive v1's source,** because W6-D deletes it. So W0-B freezes what it found in `docs/plans/v1-inventory.json`, at the tag of the shipped GPUI release. While v1's source exists, CI checks source against inventory. Always, it checks inventory against the parity file.
-- **What clients take from `state.subscribe` has rows too,** its side effects included. The GPUI window still gets every tab's lifetime, the confirmation tokens and plugin prompts from it, and on attaching the core replays waiting toasts and reopens editor, Markdown and browser tabs (`src/core/window_link.odin:1078-1092`).
+- **The list must outlive v1's source,** because W6-D deletes it. So W0-B freezes what it found in `docs/plans/v1-inventory.json`, at v0.32.0. While v1's source exists, CI checks source against inventory. Always, it checks inventory against the parity file.
+- **What clients take from `state.subscribe` has rows too,** its side effects included. The GPUI window still gets every tab's lifetime, the confirmation tokens and plugin prompts from it, and on attaching the core replays waiting toasts and reopens editor, Markdown and browser tabs (`link_message`, `src/core/window_link.odin`).
 - **The window program counts as a binary:** its flags, `--ctl`, `shot`, `check`, and actions that exist only in the window.
 - **Every scene gets an owner,** since a scene needs a client and v1's scenes use retired commands such as `connect` and `svc-run`. Window scenes belong to W5-B, browser and phone ones to W5-C, holder and update ones to W5-E, and the rest to W5-F, which also owns the shared runner. Each is rewritten, not just pointed at new binaries.
 
@@ -902,7 +916,7 @@ A list of names isn't enough. A command can exist in v2, have a test, and still 
 
 | # | Rule | Who or what enforces it |
 |---:|---|---|
-| 1 | **What it does is a row, not only its name.** v1's tests (2,161 in Odin at `80d1d947`, plus the window's, web's and integrations' own) and the promises in `docs/GUIDE.md` are read as a checklist of what Deckhand does. Each leads to a v2 test, a planned change, or `legacy`. Tests of v1's insides, such as its codecs and handshakes, are marked `legacy` in groups | `check-parity.py`, in every lane, not only at the end |
+| 1 | **What it does is a row, not only its name.** v1's tests (2,171 in Odin at v0.32.0, plus about 1,090 in the window's Rust and 1,250 in its panels, `web/` and `integrations/`) and the promises in `docs/GUIDE.md` are read as a checklist of what Deckhand does. Each leads to a v2 test, a planned change, or `legacy`. Tests of v1's insides, such as its codecs and handshakes, are marked `legacy` in groups | `check-parity.py`, in every lane, not only at the end |
 | 2 | **A second pair of eyes writes the list.** Before a domain lane starts, an agent that won't build it reads v1's source for that domain and adds what neither tests nor docs mention: limits, refusals, defaults, what happens after a restart, **and what a decision leads to**. The list holds every procedure of v1 that decides something, but in a trial on three unread domains a reader still found 19 of 96 behaviours only hinted at or missing | The orchestrator starts no lane without it |
 | 3 | **For `kept` rows, the test is tried on v1 first** where the result can be seen from outside. The same scenario then runs on v2, and the *outcome* must match: the file is staged, the session is back, the refusal happens. Names, formats and wording don't count. This shows that the test describes something real. **`Changed by plan` rows are tested against this plan, never against v1** | W0-E's runner. `check-parity.py` wants a recorded v1 pass, or the reason there is none, for `kept` rows only |
 | 4 | **The worker can't redefine the job.** A lane fills in a row's test and status, and may mark it `changed by plan` or `legacy` with the reason. An **unplanned** loss or change needs the user's yes. v1's bugs aren't kept: a fix is noted, not asked | `check-parity.py` compares with the branch point and lists every status change in the lane's report. The parity reviewer checks each reason |
@@ -927,35 +941,35 @@ Rows prove the parts. This proves the whole, on the real app, with stand-in agen
 **What this can't catch:** something no test, document or line of source makes plain, such as how a screen feels. That is what the user's own days with it in W6-E are for, and *Go back to the previous Deckhand* stays available.
 
 ### 5.2 Core domains
-Line counts are v1 production lines on `main`.
+Line counts are v1 production lines at v0.32.0. They add up to all of `src/core`: the earlier audit's count per domain, plus what changed in each file since.
 
 | Domain | Lines | v2 module | Lane | Must keep |
 |---|---:|---|---|---|
-| State, views | 12,986 | `model`, `views` | W2-A | Per-caller redaction, per-viewer selection |
-| Commands, wire, socket | 15,708 | `engine`; `deckhand-protocol`; serve | W1-A, W2-A, W2-D | Confirmations, tokens, event replay |
-| Persistence, files | 4,447 | `deckhand-files` | W1-C | Atomic 0600 writes, corrupt files moved aside |
-| Projects, files, git | 10,074 | `workspace` | W3-A | Stage, hunk, commit, worktrees, Dry Docks, Trash and restore |
-| Documents | 2,437 | `docs`; `deckhand-syntax` | W3-A | Revisioned edits, undo, crash journal, **symbol outline** |
+| State, views | 11,726 | `model`, `views` | W2-A | Per-caller redaction, per-viewer selection |
+| Commands, wire, socket | 15,725 | `engine`; `deckhand-protocol`; serve | W1-A, W2-A, W2-D | Confirmations, tokens, event replay |
+| Persistence, files | 4,438 | `deckhand-files` | W1-C | Atomic 0600 writes, corrupt files moved aside |
+| Projects, files, git | 9,918 | `workspace` | W3-A | Stage, hunk, commit, worktrees, Dry Docks, Trash and restore |
+| Documents | 2,574 | `docs`; `deckhand-syntax` | W3-A | Revisioned edits, undo, crash journal, **symbol outline** |
 | Sessions, tabs, panes | 5,230 | `sessions` | W3-B | Split trees, lazy restore, titles, needing-you order |
-| Notifications | 788 | `sessions` | W3-B | Per-group policy, bursts |
-| Harness common | 13,647 | `harness` | W3-C | Detect, install, flags, overlays, hot reload; plus §3.14 E and F |
-| Memory, FTS5, Atlas | 17,466 | `memory`; `deckhand-files` | W3-D | Tiers, curation, naps, isolated SQL, ranking, `search_chats` |
-| Web access, pairing, push | 3,252 | `web`; serve edge | W3-E | Cookie plus key, revoke, Web Push, **page comments and Inspect** |
-| Window link, tab host | 5,349 | `tabhost`; serve | W2-D, W3-E | Browser and app tools, `no_window` replies; plus §3.15 |
-| Terminals, holder client | 7,998 | `terminal`; serve | W2-D, W2-E | Credit, snapshots, adoption, recovery |
-| Claude Code | 7,723 | `claude` | W4-A | Accounts, hooks, status, held prompts, panels |
-| Codex, Antigravity, Copilot | 5,138 | `agents`, `acp` | W4-B | Homes, per-run hooks and MCP, zstd rollouts, installs, **their terminal tabs**; plus §3.14 E |
-| Skills, subagents, instructions | 18,743 | `library` | W4-C | Trust manifests, five-harness export, adoption, tool catalogue, setup templates, instruction plans |
-| Plugins, grants, ledger, safety dial | 13,090 | `plugins`, `ledger` | W4-D, W4-I | Approval by hash, capabilities, quarantine, undo, proposals and rejections (W4-D); styling, actions, bars and the emergency pause (W4-I); plus §3.10 |
-| Pi, peer mail | 7,604 | `pi` | W4-E | Bridge, panels, models, handoff; ask, wait, reply, mute; stored ownership |
-| Jobs, services | 10,014 | `jobs`, `services` | W4-F | Cron, steps, limits, watchdog; run lock, group cleanup; plus §3.11 |
-| Machines | 5,127 | `machines`; serve edge | W4-G | Mirror, routing, install, login, web pages over a link |
+| Notifications | 776 | `sessions` | W3-B | Per-group policy, bursts |
+| Harness common | 13,643 | `harness` | W3-C | Detect, install, flags, overlays, hot reload; plus §3.14 E and F |
+| Memory, FTS5, Atlas | 17,454 | `memory`; `deckhand-files` | W3-D | Tiers, curation, naps, isolated SQL, ranking, `search_chats` |
+| Web access, pairing, push | 3,244 | `web`; serve edge | W3-E | Cookie plus key, revoke, Web Push, **page comments and Inspect** |
+| Window link, tab host | 5,198 | `tabhost`; serve | W2-D, W3-E | Browser and app tools, `no_window` replies; plus §3.15 |
+| Terminals, holder client | 7,950 | `terminal`; serve | W2-D, W2-E | Credit, snapshots, adoption, recovery |
+| Claude Code | 7,717 | `claude` | W4-A | Accounts, hooks, status, held prompts, panels |
+| Codex, Antigravity, Copilot | 5,127 | `agents`, `acp` | W4-B | Homes, per-run hooks and MCP, zstd rollouts, installs, **their terminal tabs**; plus §3.14 E |
+| Skills, subagents, instructions | 18,723 | `library` | W4-C | Trust manifests, five-harness export, adoption, tool catalogue, setup templates, instruction plans |
+| Plugins, grants, ledger, safety dial | 13,662 | `plugins`, `ledger` | W4-D, W4-I | Approval by hash, capabilities, quarantine, undo, proposals and rejections (W4-D); styling, actions, bars and the emergency pause (W4-I); plus §3.10 |
+| Pi, peer mail | 7,619 | `pi` | W4-E | Bridge, panels, models, handoff; ask, wait, reply, mute; stored ownership |
+| Jobs, services | 10,013 | `jobs`, `services` | W4-F | Cron, steps, limits, watchdog; run lock, group cleanup; plus §3.11 |
+| Machines | 5,159 | `machines`; serve edge | W4-G | Mirror, routing, install, login, web pages over a link |
 | Updater, usage | 7,598 | `updates`, `usage` | W4-H | Signature, CDHash, swap and rollback; quotas, cost by role |
 
 ### 5.3 Outside the core
 | Feature | v2 home | Lane | Must keep |
 |---|---|---|---|
-| CLI, hooks, MCP, status line (6,040 lines) | `deckhand-cli` | W1-G, W2-C | Exit codes, hook latency, everything the MCP tools could do. v1 prints JSON by default; in v2 a script asks for it with `--json` |
+| CLI, hooks, MCP, status line (6,114 lines) | `deckhand-cli` | W1-G, W2-C | Exit codes, hook latency, everything the MCP tools could do. v1 prints JSON by default; in v2 a script asks for it with `--json` |
 | Agent interface, status and waiting (new, [§3.14](#314-agent-surface)) | `deckhand-protocol` catalogue; `deckhand-cli`; `deckhand-core::{activity,toolset}`; `integrations/` | W1-A, W1-G, W2-C, W2-H, W5-D | Everything an agent can do today, under one name each |
 | Other ACP agents (new, [§3.14 E](#314-agent-surface)) | `deckhand-core::acp_harness` | W4-K | Nothing in v1. Lower priority |
 | Agent evals (new, [§6](#agent-evals)) | `tests/agent-evals/` | W5-H | Nothing in v1 |

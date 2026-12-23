@@ -1,7 +1,7 @@
 # The Usage dashboard's rows (tests/scripts/usage-section.sh; @RESET@: when Work's 5h window reset).
 # The legacy fold setting must not trigger a read or hide the sidebar button.
 wait 1500
-window_active on
+window front
 assert_state codex_installed true
 command {"type":"add_project","cwd":"$homedir"}
 assert_result ok true
@@ -17,8 +17,7 @@ assert_state usage.1.bars.0.passed true
 assert_state usage.1.bars.0.note reset at @RESET@, no new data
 assert_state usage.1.line wk 30% · 2h ago
 assert_state usage.2.line signed out · 3h ago
-assert_in_window deckhand.navigation/usage
-assert_no_node section:usage
+assert_node "Usage" Usage
 shot usage-section/sidebar
 wait 2000
 assert_state usage.0.tried_at 0
@@ -40,14 +39,13 @@ ui_command {"type":"set_focus","widget":""}
 ui_command {"type":"set_layout","right_open":true}
 unhide
 wait 2500
-assert_no_node section:usage
 assert_state usage.1.tried_at 0
 assert_state usage.2.tried_at 0
 ui_command {"type":"set_layout","right_open":false}
 wait 1500
 assert_state usage.1.tried_at 0
 assert_state usage.2.tried_at 0
-clicknode deckhand.navigation/usage
+clicknode "Usage"
 eventually
 assert_state focus.id usage
 waitstate 60000 usage.1.error failed to fetch codex rate limits: 503
@@ -59,20 +57,18 @@ assert_state usage.1.status ok
 assert_state usage.1.bars.1.percent 30
 assert_state usage.1.stale true
 eventually
-assert_node account:2/head/failed Read failed
-assert_node account:1/bars/bar:1/label/used 42%
-assert_node account:1/bars/bar:2/label/used 18%
-assert_node account:2/bars/bar:1/label/name 5h window
-assert_node account:2/bars/bar:1/label/used No new data
-assert_node account:2/bars/bar:2/label/used 30%
+assert_drawn Could not be read
+assert_drawn 42% used
+assert_drawn 18% used
+assert_drawn No new data
+assert_drawn 30% used
 shot usage-section/details-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot usage-section/details-light
 ui_command {"type":"set_appearance","mode":"dark"}
-# The dialog owns the close action, not the dashboard header.
 key escape
 eventually
-assert_no_node deckhand.usage
-assert_in_window deckhand.navigation/usage
+assert_no_node overlay-0/*
+assert_node "Usage" Usage
 quit

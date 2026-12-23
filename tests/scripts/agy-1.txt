@@ -1,5 +1,5 @@
 # Antigravity tabs, run 1 (tests/scripts/agy.sh): a fake agy (fake-agy.py) that answers as agy 1.5.18
-# does where Deckhand sees it. + New session's picker lists Antigravity; its tab's own OSC 7501
+# does where Deckhand sees it. New session… lists Antigravity; its tab's own OSC 7501
 # status (the start's moment of blocked:kind=auth neither rings nor marks it); a permission is the
 # waiting mark and a bell entry; Deckhand types nothing into it; the palette's New Antigravity tab in
 # a pi session; an exit and Restart; quit (run 2).
@@ -8,35 +8,28 @@ command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 wait 300
 assert_state agy_installed true
-# 1. Projects → New session: choose Antigravity and supply flags in the picker.
-clicknode open:projects
+# 1. Projects → New session…: Antigravity in proj (what is not installed says so)
+clicknode "Projects, 1"
 eventually
-assert_state focus.id picker
-assert_node detail/project/copy/name proj
-clicknode launch/modes/create
+assert_state focus.id picker:projects
+clicknode projects-new
 eventually
-assert_node agent/harnesses pi|Antigravity
-assert_node options/flags_toggle Extra flags
-assert_no_node harnesses/harness:claude
-assert_no_node harnesses/harness:codex
-clicknode harnesses/harness:agy
+assert_node form-body/"Antigravity" Antigravity|Installed
+assert_node form-body/"Claude Code" Claude Code|Missing
+assert_node form-body/"Codex" Codex|Missing
+clicknode form-body/"Antigravity"
 eventually
-assert_no_node options/missing
-assert_node launch/actions/start Start Antigravity in proj
-clicknode options/flags_toggle
-clicknode field:flags/flags
-type --model gemini-test
-wait 200
+assert_node form-submit Start Antigravity
 shot agy/picker
 # Start behind the window: its initial sign-in block must not ring.
-window_active off
-clicknode launch/actions/start
+window back
+clicknode form-submit
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
 assert_state open_sessions.0.tabs.0.kind claude
 assert_state open_sessions.0.tabs.0.harness agy
-waitfor FAKE AGY ARGS OK --model gemini-test 10000
+waitfor FAKE AGY ARGS OK 10000
 waitfor FAKE AGY ENV OK 5000
 assert_not_screen FAKE AGY NO 7501
 # 2. its start: Deckhand answered the query; the sign-in block at its start is held back, its idle
@@ -45,7 +38,7 @@ waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state idle
 assert_state open_sessions.0.tabs.0.agent_status.unseen false
 command {"type":"notifications_list"}
 assert_result data.notifications.# 0
-window_active on
+window front
 shot agy/new-tab
 # 3. a prompt: working, then done
 type say hi
@@ -53,7 +46,7 @@ key enter
 waitfor PROMPT: say hi 10000
 waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state done
 # 4. a permission while the window is behind: the waiting mark and a bell entry
-window_active off
+window back
 type !perm
 key enter
 waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state blocked
@@ -61,7 +54,7 @@ assert_state open_sessions.0.tabs.0.agent_status.dot waiting
 assert_state open_sessions.0.agent_status waiting
 command {"type":"notifications_list","limit":1}
 assert_result data.notifications.0.kind waiting
-window_active on
+window front
 shot agy/permission
 # 5. Deckhand types nothing into it: no held prompt, no generated text (its answer is the user's)
 control_command {"type":"claude_prompt","tab_id":$tab,"text":"from atlas"}
@@ -71,17 +64,15 @@ type y
 key enter
 waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state done
 # 6. a pi session: the palette's New Antigravity tab there
-clicknode open:projects
-eventually
-clicknode resume:aaaa-1
+ui_command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
 eventually
 assert_state open_sessions.# 2
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused overlay-0/*
 type new antigravity tab
 eventually
-assert_palette 0 action:new_agy_tab
+assert_node palette-results/new_agy_tab New Antigravity tab|In the session on screen
 key enter
 eventually
 assert_state open_sessions.1.tabs.# 2
@@ -94,43 +85,21 @@ key enter
 waitstate 10000 open_sessions.1.tabs.1.status exited
 assert_state open_sessions.1.tabs.1.exit code 1
 eventually
-hovernode tab_tools/restart
-eventually
-assert_tip Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)
+assert_drawn Antigravity exited (code 1)
 shot agy/dead-tab
-clicknode tab_tools/restart
+clicknode exit-restart
 waitstate 10000 open_sessions.1.tabs.1.status running
 waitstate 10000 open_sessions.1.tabs.1.agent_status.osc7501.state idle
 # 8. agy's own flags rule: a flag it would take for another conversation is refused
-key k cmd
-eventually
-assert_focused deckhand.palette/query
-type new antigravity tab with flags
-eventually
-assert_palette 0 action:new_agy_tab_flags
-key enter
-eventually
-assert_node launch/actions/start New Antigravity tab
-clicknode field:flags/flags
-type -c
-wait 200
-toast_clear
-clicknode launch/actions/start
-eventually
-assert_toast -c is refused: it would pick another conversation than the tab's
+ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","args":["-c"]}
+assert_result error -c is refused: it would pick another conversation than the tab's
 assert_state open_sessions.1.tabs.# 2
 # 9. agy really signed out: its start's sign-in block is still the latest after 3 s, so it shows
 # (the waiting mark, a bell entry); before that, nothing. Signing in (its idle) clears it. An
 # Antigravity-only session (not saved), then back to the pi session for run 2
-clicknode open:projects
-clicknode launch/modes/create
-clicknode harnesses/harness:agy
-clicknode options/flags_toggle
-clicknode field:flags/flags
-type --agent signed-out
-wait 200
-window_active off
-clicknode launch/actions/start
+window back
+ui_command {"type":"new_claude_session","project_id":$project,"harness":"agy","args":["--agent","signed-out"]}
+assert_result ok true
 eventually
 assert_state open_sessions.# 3
 waitfor FAKE AGY SIGNED OUT 10000
@@ -140,53 +109,48 @@ assert_state open_sessions.2.tabs.0.agent_status.osc7501.state blocked
 command {"type":"notifications_list","limit":1}
 assert_result data.notifications.0.kind waiting
 assert_result data.notifications.0.title Untitled Antigravity session
-window_active on
+window front
 shot agy/signed-out
 type login
 key enter
 waitstate 10000 open_sessions.2.tabs.0.agent_status.osc7501.state idle
-# 10. accounts: add a second Antigravity account; the picker lists both, and a tab on Work runs
+# 10. accounts: add a second Antigravity account in Settings; a session it starts from there runs
 # with its profile (--gemini_dir) in file token storage mode
 key comma cmd
 eventually
-assert_focused nav/header/search
+assert_focused overlay-0/*
 type antigravity accounts
 eventually
-clicknode jump:agy_accounts
-# Accounts now opens one edit form at a time, including Create profile.
-clicknode add-account
+assert_drawn Add Antigravity account…
+key enter
 eventually
-clicknode add-actions/profile
+clicknode agy-account-add
 eventually
-clicknode input:agy_profile
+assert_drawn Add an Antigravity account
+clicknode form-body/"New profile"
 type work
-wait 200
-clicknode new:agy/create
+clicknode form-body/"Name"
+type Work
+shot agy/account-add
+clicknode form-submit
 eventually
 assert_state antigravity_accounts.1.label Work
 assert_state antigravity_accounts.1.source profile
-clicknode nav/done
 eventually
-assert_state focus.kind terminal
-key k cmd
+assert_no_node form-submit
+clicknode agy-account-1-more
+clicknode agy-account-1-start
 eventually
-assert_focused deckhand.palette/query
-type new antigravity tab with flags
+assert_state open_sessions.# 4
+assert_state open_sessions.3.tabs.0.harness agy
 eventually
-assert_palette 0 action:new_agy_tab_flags
-key enter
-eventually
-assert_node launch/actions/start New Antigravity tab
-clicknode accounts/trigger
-eventually
-assert_node accounts/options Default|Work
-clicknode accounts/options/option:2
-clicknode launch/actions/start
-eventually
-assert_state open_sessions.2.tabs.# 2
-assert_state open_sessions.2.tabs.1.harness agy
+assert_no_node overlay-0/*
 waitfor FAKE AGY DIR 10000
-clicknode group:*/row:*/session:$open1
+# your own flags reach agy
+ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","args":["--model","gemini-test"]}
+assert_result ok true
+waitfor FAKE AGY ARGS OK --model gemini-test 10000
+clicknode sessions/"Untitled session*"
 eventually
 assert_state open_sessions.1.id $session
 ui_command {"type":"quit"}

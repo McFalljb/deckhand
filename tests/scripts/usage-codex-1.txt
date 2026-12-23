@@ -3,7 +3,7 @@
 # window shown; Twin is the default's account (one row, both homes); Key has an API key; Out is
 # signed out. Then Refresh usage from the palette and save the legacy fold preference.
 wait 1500
-window_active on
+window front
 command {"type":"add_project","cwd":"$homedir/proj"}
 assert_state codex_installed true
 ui_command {"type":"add_claude_account","dir":"$homedir/codex-work","label":"Work","harness":"codex"}
@@ -17,7 +17,7 @@ eventually
 assert_state sidebar.folded.usage false
 # The sidebar button alone never starts a read.
 assert_state usage.0.tried_at 0
-clicknode deckhand.navigation/usage
+clicknode "Usage"
 eventually
 assert_state focus.id usage
 # every account read (Key last); the twin merged into the default's row
@@ -47,28 +47,30 @@ assert_state usage.2.bars.# 0
 assert_state usage.3.label Key
 assert_state usage.3.note no plan limits (API key)
 eventually
-assert_node account:1/head/plan plus
-assert_node account:1/info/source Codex app-server · 2 homes
-assert_node account:1/bars/bar:1/label/used 42%
-assert_node account:1/bars/bar:2/label/used 18%
-assert_node account:1/credits Credits: none
-assert_node account:2/bars/bar:1/label/name 5h window
-assert_node account:2/bars/bar:1/label/used 85%
-assert_node account:2/bars/bar:2/label/name Weekly
-assert_node account:2/bars/bar:2/label/used 97%
+assert_drawn plus
+assert_drawn 42% used
+assert_drawn 18% used
+assert_drawn Codex · Work
+assert_drawn 5h window
+assert_drawn 85% used
+assert_drawn Weekly
+assert_drawn 97% used
+assert_drawn Signed out
+scrollnode usage-accounts -20
+eventually
+assert_drawn No plan limits (API key)
 shot usage-codex/details
-# The dialog owns the close action, not the dashboard header.
 key escape
 eventually
-assert_no_node deckhand.usage
+assert_no_node overlay-0/*
 # Refresh usage from the palette: every home read again (Key's now fails: its last good read stays)
 replace_in_file $homedir/codex-key/fake-usage.json apikey|error
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused overlay-0/*
 type refresh usage
 eventually
-assert_palette 0 action:refresh_usage
+assert_node palette-results/refresh_usage Refresh usage
 key enter
 waitstate 60000 usage.3.error failed to fetch codex rate limits: 503
 assert_state usage.3.status no_limits
@@ -76,5 +78,5 @@ assert_state usage.1.line wk 97% · now
 # Save the legacy fold preference for the restart.
 ui_command {"type":"set_sidebar_folded","section":"usage","folded":true}
 waitstate 5000 sidebar.folded.usage true
-assert_in_window deckhand.navigation/usage
+assert_node "Usage" Usage
 quit

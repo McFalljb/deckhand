@@ -18,9 +18,13 @@ impl Desk<'_> {
                 let holds = has(&got, &rest.replace("\\n", "\n"));
                 (got, holds)
             }
-            // what pointing where the pointer is says: a control's tooltip, which is its name when it shows none
+            // the tooltip there is; for a control's, which cannot be read, what the control under the pointer says it is
             ("assert_tip", _) => {
                 let got = self.in_drawn(|window| {
+                    let drawn = |t: &test_support::TextSnapshot| t.path().iter().any(|id| id.to_string() == "tooltip-popup");
+                    if let Some(tip) = test_support::texts(window).iter().find(|t| drawn(t)) {
+                        return Some(tip.text().to_owned());
+                    }
                     let at = window.mouse_position();
                     let under = window.elements().into_iter().filter(|e| e.visible() && e.bounds().contains(&at));
                     let own = under.max_by_key(|e| e.path().len())?;

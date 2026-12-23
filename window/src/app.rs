@@ -4659,10 +4659,14 @@ mod link_tests {
         let link = AppLink::connect(&mut cx, &view);
         link.sent();
         let host = cx.read_entity(&view, |v, _| v.host.clone());
-        cx.update(|cx| host.send(9, Request::Ui { origin: Of::Bundled, command: json!({ "type": "claude_status_dismiss", "tab_id": 70 }) }, cx));
-        let sent = link.sent();
+        let mut dismiss = |id: u64, origin: Of| {
+            cx.update(|cx| host.send(id, Request::Ui { origin, command: json!({ "type": "claude_status_dismiss", "tab_id": 70 }) }, cx));
+            link.sent()
+        };
+        let sent = dismiss(9, Of::Bundled);
         assert_eq!((sent.len(), &sent[0]["type"], &sent[0]["command"]), (1, &json!("window.command"), &json!({ "claude_status_dismiss": { "tab_id": 70 } })));
         assert_eq!(sent[0]["id"], "script:9", "its result is the script's");
+        assert_eq!(dismiss(10, Of::Mod("tidy".into()))[0]["type"], "command", "a mod's goes as anybody's, and the core refuses it");
     }
 
     // The rule of the window before this one: a session that started, by the user, on this Mac.

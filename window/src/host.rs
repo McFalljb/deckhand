@@ -134,8 +134,9 @@ pub(crate) fn refusal(command: &Value) -> Option<String> {
 }
 
 /// What a panel may ask that the core takes from the window alone: it is sent as the window's own.
-fn as_the_windows(command: &Value) -> Option<WindowCommand> {
-    match command["type"].as_str()? {
+/// Never for a mod, which the core refuses.
+fn as_the_windows(origin: &Origin, command: &Value) -> Option<WindowCommand> {
+    match command["type"].as_str().filter(|_| !matches!(origin, Origin::Mod(_)))? {
         "claude_status_dismiss" => Some(WindowCommand::ClaudeStatusDismiss { tab_id: command["tab_id"].as_u64()? }),
         _ => None,
     }
@@ -174,7 +175,7 @@ impl HostApi for Host {
         let message = format!("{ID_PREFIX}{id}");
         let refused = match refusal(&command) {
             Some(why) => json!({ "ok": false, "error": why }).to_string(),
-            None if self.link.send(&as_the_windows(&command).map_or_else(|| out::command(&message, &command.to_string(), true, ""), |own| out::window_command(&message, &own, true))) => {
+            None if self.link.send(&as_the_windows(&request.origin(), &command).map_or_else(|| out::command(&message, &command.to_string(), true, ""), |own| out::window_command(&message, &own, true))) => {
                 self.asks(&message, request.origin(), &command);
                 let (app, origin) = (self.app.borrow().clone(), request.origin());
                 return cx.defer(move |cx| drop(app.update(cx, |app, cx| {

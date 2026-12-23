@@ -1857,7 +1857,7 @@ ui_window_view :: proc() -> (view: Ui_Control_Plane) {
 
 // ---- the control_plane section: the core's control plane, to its window ----
 
-FEATURE_CONTROL_PLANE :: "control_plane_v5" // the core sends a window link the control_plane section
+FEATURE_CONTROL_PLANE :: "control_plane_v6" // the core sends a window link the control_plane section
 SECTION_CONTROL_PLANE :: "control_plane"
 
 // The window's (with a separate core): the core's control plane as the state stream last carried it

@@ -125,12 +125,12 @@ assert_drawn Search or run a command
 assert_menu select_all enabled
 type new ses
 eventually
-assert_node overlay-0/card/palette-results/new_menu New session…|Pick a project and a harness
+assert_node overlay-0/card/palette-results/new_session New session|On the project that is selected
 menu select_all
 type zebra
 eventually
-assert_no_node overlay-0/card/palette-results/new_menu
-assert_not_drawn New session…
+assert_no_node overlay-0/card/palette-results/new_session
+assert_not_drawn On the project that is selected
 key escape
 eventually
 assert_state focus.kind terminal

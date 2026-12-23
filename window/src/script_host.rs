@@ -97,7 +97,7 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
         Desk { cx, window, app, queue: links.borrow().clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
     }
     // (a small screen cuts a window down as it opens, as that of GitHub's Macs does: scenes are written for this size)
-    let _ = window.update(cx, |_, window, _| window.resize(size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1))));
+    let _ = window.update(cx, |_, window, _| window.resize(size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)))); // kit-lint-allow: no-raw-size (the window's own size)
     draw_covered(window, app.clone(), cx);
     autotest::spawn(driver, cx, move |driver, cx| {
         let queue = links.borrow().clone();

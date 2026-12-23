@@ -11,7 +11,7 @@ use crate::skew::{CORE_MIN, GENERATION, Skew, skew_check};
 pub const CORE_REFUSED_IDENTITY: &str = "the window's code is not Deckhand's (Wrong_Identity)";
 
 /// The core's control-plane section feature (ui_supervisor.odin's FEATURE_CONTROL_PLANE).
-pub const FEATURE_CONTROL_PLANE: &str = "control_plane_v5";
+pub const FEATURE_CONTROL_PLANE: &str = "control_plane_v6";
 
 /// A hello reply is at most this long (the window gives up past it).
 pub const HELLO_REPLY_MAX: usize = 1 << 20;
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn replies() {
         let ok = HelloReply::parse(
-            r#"{"id":"w","v":1,"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.4.0","features":["challenge_hello","control_plane_v5"],"build":"abc","core":"ff"}}}"#,
+            r#"{"id":"w","v":1,"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.4.0","features":["challenge_hello","control_plane_v6"],"build":"abc","core":"ff"}}}"#,
         )
         .unwrap();
         assert!(ok.has_feature(FEATURE_CONTROL_PLANE) && !ok.has_feature("nope"));

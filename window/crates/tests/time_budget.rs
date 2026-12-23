@@ -17,6 +17,11 @@ pub fn ran() -> Duration {
     std::time::UNIX_EPOCH.elapsed().unwrap()
 }
 
+/// How many times its budget a test may take here.
+pub fn gated(gate: u32) -> u32 {
+    if std::env::var("DECKHAND_PERF_STRICT").is_ok_and(|on| on == "1") { 1 } else { gate }
+}
+
 /// Reports `took`, and fails past `gate` times the budget, or past the budget itself with
 /// DECKHAND_PERF_STRICT=1 (for a quiet machine).
 #[track_caller]
@@ -24,7 +29,7 @@ pub fn expect(label: &str, took: Duration, budget: Duration, gate: u32) {
     if took <= budget {
         return println!("PERF {label}: took {took:?} (budget {budget:?})");
     }
-    let gate = if std::env::var("DECKHAND_PERF_STRICT").is_ok_and(|on| on == "1") { 1 } else { gate };
+    let gate = gated(gate);
     println!("PERF OVER BUDGET {label}: took {took:?} (budget {budget:?}; fails past {gate}x)");
     assert!(took <= budget * gate, "{label} took {took:?}: over {gate}x the budget of {budget:?}");
 }

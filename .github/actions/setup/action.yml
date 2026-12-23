@@ -20,6 +20,10 @@ inputs:
   crates:
     description: install the Rust release rust-toolchain.toml pins, cargo-nextest and cargo-deny (Linux), and restore the root workspace's caches
     default: "false"
+outputs:
+  cargo-cached:
+    description: "'true' when cargo's cache was there (with rust): nothing is saved at the job's end"
+    value: ${{ steps.cargo.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -88,15 +92,6 @@ runs:
           build/web-dist.key
         key: web-dist-v1-node22.18.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/src/**', 'web/tools/**', 'web/build.mjs', 'web/package*.json', 'web/index.html', 'scripts/build-web.sh', 'web/public/**', 'assets/icon/Mark.svg', 'assets/icon/deckhand.svg', 'window/defaults/themes/*.json') }}
 
-    # rustup is on every GitHub runner and reads the pinned release from window/ itself
-    - name: Rust (window/rust-toolchain.toml)
-      if: inputs.rust == 'true'
-      shell: bash
-      # debug builds without debug information (a panic still names its line) and without what only a next
-      # build of the same checkout uses: both make the build and its cache larger
-      run: |
-        cd window && rustup toolchain install && rustc --version
-        printf 'CARGO_PROFILE_DEV_DEBUG=0\nCARGO_INCREMENTAL=0\n' >> "$GITHUB_ENV"
     - name: Libraries the window links (Linux)
       if: inputs.rust == 'true' && runner.os == 'Linux'
       shell: bash
@@ -106,6 +101,7 @@ runs:
           libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libssl-dev pkg-config
     - name: Cache cargo's downloads and the window's dependencies
       if: inputs.rust == 'true'
+      id: cargo
       uses: actions/cache@v4
       with:
         path: |
@@ -113,13 +109,29 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           window/target
-        key: window-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}${{ env.WINDOW_PART }}-${{ hashFiles('window/Cargo.lock', 'window/rust-toolchain.toml', 'window/vendor/**') }}
-    # cargo goes by a file's time, and a checkout makes every file new: it compiled the vendored crates,
-    # and all that uses them, again each time. The cache's key has their contents, so they may look old.
+        key: window-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}${{ env.WINDOW_PART }}-${{ hashFiles('window/Cargo.lock', 'window/Cargo.toml', 'window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'crates/ghostty-sys/build.rs', 'vendor/tree-sitter/grammars/**') }}
+    # rustup is on every GitHub runner and reads the pinned release from window/ itself
+    - name: Rust (window/rust-toolchain.toml)
+      if: inputs.rust == 'true'
+      shell: bash
+      # debug builds without debug information (a panic still names its line) and without what only a next
+      # build of the same checkout uses: both make the build and its cache larger
+      run: |
+        cd window
+        # meanwhile the runner's own cargo unpacks the cached downloads, which takes a Mac 9 s (if it cannot,
+        # the pinned one does)
+        { cargo +stable fetch --locked --target "$(rustc +stable -vV | sed -n 's/^host: //p')" || true; } &
+        rustup toolchain install
+        rustc --version
+        wait
+        printf 'CARGO_PROFILE_DEV_DEBUG=0\nCARGO_INCREMENTAL=0\n' >> "$GITHUB_ENV"
+    # cargo goes by a file's time, and a checkout makes every file new: it compiled the vendored crates
+    # and Tree-sitter's grammars, and all that uses them, again each time. The cache's key has their
+    # contents, so they may look old (a folder too: a build script names the grammars' folders).
     - name: The vendored crates are as old as the cache
       if: inputs.rust == 'true'
       shell: bash
-      run: git ls-files -z window/vendor | xargs -0 touch -t 202001010000
+      run: find window/vendor window/crates/deckhand-shell/vendor window/crates/*/build.rs crates/ghostty-sys/build.rs vendor/tree-sitter/grammars -exec touch -t 202001010000 {} +
 
     # The root workspace (crates/). cargo-nextest and cargo-deny are the releases devbox.json names, by
     # checksum: scripts/check-rust.sh refuses to run any other. cargo-deny looks at every target from one system.

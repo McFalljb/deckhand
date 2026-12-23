@@ -4954,7 +4954,7 @@ row = [
   { id = "store:deckhand-mac", status = "kept", lane = "W1-C", note = "another program's file, a file inside a package, or a name looked for", fp = "135329b43aaae379" },
   { id = "store:deckhand-mod-host", status = "kept", lane = "W4-I", fp = "f6e6e7bdf862e258" },
   { id = "store:deckhand-modexec-", status = "kept", lane = "W4-I", fp = "93e3542e6bea7ff7" },
-  { id = "store:deckhand-sessions", status = "kept", lane = "W5-D", note = "another program's file, a file inside a package, or a name looked for", fp = "5575c4a0674d6d57" },
+  { id = "store:deckhand-sessions", status = "kept", lane = "W5-D", note = "Deckhand's own record of which answers an Antigravity session holds; the fixture has one", fp = "5575c4a0674d6d57" },
   { id = "store:deckhand-shot.png", status = "kept", lane = "W5-B", v2 = "where a picture of the window goes when no path is given", fp = "be1bef409a7f9c04" },
   { id = "store:deckhand-skills", status = "kept", lane = "W5-D", note = "another program's file, a file inside a package, or a name looked for", fp = "973659a63e61f811" },
   { id = "store:deckhand-ui.d.ts", status = "kept", lane = "W5-B", note = "another program's file, a file inside a package, or a name looked for", fp = "d4a591bfda0d744a" },

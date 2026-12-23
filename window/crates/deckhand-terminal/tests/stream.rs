@@ -74,8 +74,10 @@ fn assert_same(a: &mut Terminal, b: &mut Terminal, what: &str) {
     }
 }
 
+/// The default one, made once: it is read from the themes' JSON.
 fn palette() -> TermPalette {
-    TermPalette::default()
+    static ONCE: std::sync::LazyLock<TermPalette> = std::sync::LazyLock::new(TermPalette::default);
+    ONCE.clone()
 }
 
 fn core_terminal(cols: u16, rows: u16) -> Terminal {

@@ -4,7 +4,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{Read as _, Write as _},
     ops::Range,
@@ -19,7 +19,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Stat};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    guard::{Guard, open_as_it_is},
+    guard::{BESIDE, Guard, is_folder_at, open_as_it_is},
     search::{FILE_MAX, Found},
 };
 
@@ -271,6 +271,8 @@ impl Target {
 /// The new file, written beside the one it is for.
 pub struct Staged {
     dir: File,
+    /// Where that is to be still.
+    folder: PathBuf,
     name: OsString,
     beside: String,
     /// The file that was searched, and ours.
@@ -288,13 +290,15 @@ enum Which {
     Ours,
 }
 
-/// What lies beside was just looked at, and is one of the two.
+/// What lies beside was just looked at, and is one of the two. (It is deleted by its name: nobody writes to a
+/// hidden file of that name between the look and that.)
 struct Seen;
 
 /// Where [`Staged::commit`] is: another program may do anything there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Staged,
+    Looked,
     Swapped,
     Checked,
     PutBack,
@@ -307,11 +311,12 @@ pub fn stage(mut target: Target, job: &Job) -> Result<Staged, String> {
     let (text, back) = job.run(&text)?;
     let Target { file, before, dir, name } = target;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let beside = format!(".deckhand-replace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let beside = format!("{BESIDE}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let made = rustix::fs::openat(&dir, &beside, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o600)).map_err(at)?;
     let mut made = File::from(made);
     let ours = rustix::fs::fstat(&made).map_err(at)?;
-    let mut staged = Staged { dir, name, beside, searched: before, ours, written: false, was: job.was, back };
+    let folder = job.path.parent().unwrap_or(Path::new("")).to_owned();
+    let mut staged = Staged { dir, folder, name, beside, searched: before, ours, written: false, was: job.was, back };
     like(&file, &before, &made).and_then(|()| made.write_all(&text)).map_err(|error| error.to_string())?;
     rustix::fs::fsync(&made).map_err(at)?;
     staged.written = true;
@@ -329,37 +334,55 @@ impl Staged {
     fn commit_by(self, at: &mut dyn FnMut(Step)) -> Result<Job, String> {
         use rustix::io::Errno;
         at(Step::Staged);
+        if !is_folder_at(&self.dir, &self.folder) || self.lies(self.beside.as_ref(), Which::Ours).is_none() {
+            return Err(self.kept());
+        }
+        at(Step::Looked);
         self.swap().map_err(|error| match error {
-            Errno::NOENT => CHANGED.to_owned(),
+            Errno::NOENT => self.kept(),
             Errno::NOTSUP | Errno::INVAL => "its disk cannot swap two files".into(),
             error => std::io::Error::from(error).to_string(),
         })?;
         at(Step::Swapped);
-        let searched = self.lies_beside(Which::Searched);
+        let searched = self.lies(self.beside.as_ref(), Which::Searched);
+        if self.lies(&self.name, Which::Ours).is_none() {
+            return Err(self.kept()); // somebody saved it since, or it was not ours that went in
+        }
+        let there = is_folder_at(&self.dir, &self.folder);
         at(Step::Checked);
-        if searched.is_some_and(|seen| self.discard(seen)) {
+        if there && searched.is_some_and(|seen| self.discard(seen)) || !self.is_beside() {
             return Ok(self.back.clone());
         }
         if self.swap().is_ok() {
             at(Step::PutBack);
-            if self.lies_beside(Which::Ours).is_some() {
-                return Err(CHANGED.into()); // (its drop takes ours away)
+            if self.lies(self.beside.as_ref(), Which::Ours).is_none() {
+                // somebody saved it again meanwhile: the newest is the file, and the one before is kept
+                self.swap().ok();
             }
-            // somebody saved it again meanwhile: the newest is the file, and the one before is kept
-            self.swap().ok();
         }
-        let kept = Path::new(&self.back.rel).with_file_name(&self.beside);
-        Err(format!("{CHANGED}, more than once: another text of it is in {}", kept.display()))
+        Err(self.kept())
+    }
+
+    /// Why it was not replaced, and where another text of the file is now. (Ours goes when this is dropped.)
+    fn kept(&self) -> String {
+        if !self.is_beside() || self.lies(self.beside.as_ref(), Which::Ours).is_some() {
+            return CHANGED.into();
+        }
+        format!("{CHANGED}; another text of it is in {}", Path::new(&self.back.rel).with_file_name(&self.beside).display())
+    }
+
+    fn is_beside(&self) -> bool {
+        rustix::fs::statat(&self.dir, &self.beside, AtFlags::SYMLINK_NOFOLLOW).is_ok()
     }
 
     fn swap(&self) -> rustix::io::Result<()> {
         rustix::fs::renameat_with(&self.dir, &self.beside, &self.dir, &self.name, RenameFlags::EXCHANGE)
     }
 
-    /// Whether the file beside is the one that was searched, as it was then (the swap itself is a change of
+    /// Whether the file `name` is the one that was searched, as it was then (the swap itself is a change of
     /// its times), or ours, with our text.
-    fn lies_beside(&self, which: Which) -> Option<Seen> {
-        let file = rustix::fs::openat(&self.dir, &self.beside, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    fn lies(&self, name: &OsStr, which: Which) -> Option<Seen> {
+        let file = rustix::fs::openat(&self.dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?;
         let now = rustix::fs::fstat(&file).ok()?;
         let has = |was: &Digest| {
             let mut text = Vec::new();
@@ -382,7 +405,7 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if let Some(seen) = self.lies_beside(Which::Ours) {
+        if let Some(seen) = self.lies(self.beside.as_ref(), Which::Ours) {
             self.discard(seen);
         }
     }
@@ -726,8 +749,9 @@ mod tests {
         let (_dir, root, guard) = project(&[("run.sh", "\u{feff}foo\r\nfoo\n"), ("one", "foo")]);
         let (file, link) = (root.join("run.sh"), root.join("link"));
         fs::set_permissions(&file, fs::Permissions::from_mode(0o751)).unwrap();
-        let tag = |file: &Path| std::process::Command::new("/usr/bin/xattr").args(["-p", "dev.deckhand.test"]).arg(file).output().unwrap().stdout;
-        assert!(std::process::Command::new("/usr/bin/xattr").args(["-w", "dev.deckhand.test", "kept"]).arg(&file).status().unwrap().success());
+        // (attributes and access lists are kept on a Mac only)
+        let xattr = |args: &[&str]| std::process::Command::new("/usr/bin/xattr").args(args).arg(&file).output().unwrap();
+        assert!(!cfg!(target_os = "macos") || xattr(&["-w", "dev.deckhand.test", "kept"]).status.success());
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let (all, _) = found(&root, &guard, &query("foo", ""));
         assert_eq!(all.len(), 2, "not by the link");
@@ -736,7 +760,7 @@ mod tests {
             assert_eq!(fs::read_to_string(&link).unwrap(), text);
             assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o751);
-            assert_eq!(tag(&file), b"kept\n");
+            assert!(!cfg!(target_os = "macos") || xattr(&["-p", "dev.deckhand.test"]).stdout == b"kept\n");
             assert_eq!(fs::read_dir(&root).unwrap().count(), 3, "nothing is left beside it");
         };
         kept("\u{feff}\r\n\n");
@@ -791,8 +815,9 @@ mod tests {
             fs::set_permissions(root.join("in"), fs::Permissions::from_mode(0o755)).unwrap();
         }
         // what may hold a secret, whoever planned it
-        let (_dir, root, guard) = project(&[(".env", "foo"), (".git/config", "foo")]);
-        for rel in [".env", ".git/config"] {
+        let (_dir, root, guard) = project(&[(".env", "foo"), (".git/config", "foo"), (".deckhand-replace-1-2", "foo")]);
+        assert_eq!(found(&root, &guard, &query("foo", "bar")).0, []);
+        for rel in [".env", ".git/config", ".deckhand-replace-1-2"] {
             let job = Job { path: root.join(rel), rel: rel.into(), was: digest(b"foo"), edits: vec![Edit { at: 0, old: "foo".into(), new: "bar".into() }], typed: false };
             assert!(rewrite(&root, &guard, &job).is_err());
             assert_eq!(fs::read(root.join(rel)).unwrap(), b"foo");
@@ -807,13 +832,22 @@ mod tests {
         Delete,
         Link,
         Folder,
+        /// Its folder goes elsewhere in the project, out of it, or into `.git`; another, a copy or a link
+        /// to it is in its place.
         Parent,
+        Out,
+        Git,
         Mode,
         HardLink,
+        /// The same to what lies beside.
+        BesideWrite,
+        BesideSave,
+        BesideDelete,
     }
 
-    const ACTS: [Act; 8] = [Act::Write, Act::Save, Act::Delete, Act::Link, Act::Folder, Act::Parent, Act::Mode, Act::HardLink];
-    const STEPS: [Step; 4] = [Step::Staged, Step::Swapped, Step::Checked, Step::PutBack];
+    const ACTS: [Act; 13] =
+        [Act::Write, Act::Save, Act::Delete, Act::Link, Act::Folder, Act::Parent, Act::Out, Act::Git, Act::Mode, Act::HardLink, Act::BesideWrite, Act::BesideSave, Act::BesideDelete];
+    const STEPS: [Step; 5] = [Step::Staged, Step::Looked, Step::Swapped, Step::Checked, Step::PutBack];
     const OLD: &str = "a foo\n";
     const NEW: &str = "a bar\n";
 
@@ -824,9 +858,11 @@ mod tests {
         own: PathBuf,
         /// How it left the file.
         left: Vec<u8>,
+        /// What it wrote beside after that was looked at first: it may be the file's text now.
+        beside: Vec<Vec<u8>>,
         /// The texts it wrote, but for those it took away again.
         texts: Vec<String>,
-        /// It changed the file before the swap.
+        /// It changed something before the swap.
         early: bool,
         /// Everything but the file and what lies beside it, as it left it.
         rest: BTreeMap<PathBuf, Vec<u8>>,
@@ -844,9 +880,9 @@ mod tests {
     }
 
     impl Other {
-        fn beside(&self) -> Vec<String> {
+        fn lie_beside(&self) -> Vec<String> {
             let names = fs::read_dir(&self.own).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
-            names.filter(|name| name.starts_with(".deckhand-replace-")).collect()
+            names.filter(|name| name.starts_with(BESIDE)).collect()
         }
 
         fn rest(&self) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -862,14 +898,20 @@ mod tests {
             let mine = format!("mine {n}\n");
             let has = |text: &str, all: &BTreeMap<PathBuf, Vec<u8>>| all.values().any(|one| one == text.as_bytes());
             let before = on_disk(&self.top);
+            let beside = self.lie_beside().first().map_or(self.own.join("none"), |name| self.own.join(name));
+            let save = |file: &Path| {
+                let new = self.top.join(format!("out/new{n}"));
+                fs::write(&new, &mine).unwrap();
+                fs::rename(&new, file).or_else(|_| fs::remove_file(&new).and(Err(std::io::ErrorKind::IsADirectory.into())))
+            };
             let clear = || if file.is_dir() && !file.is_symlink() { fs::remove_dir_all(&file) } else { fs::remove_file(&file) };
             let done = match act {
                 Act::Write => fs::write(&file, &mine),
-                Act::Save => {
-                    let new = self.top.join(format!("out/new{n}"));
-                    fs::write(&new, &mine).unwrap();
-                    fs::rename(&new, &file).or_else(|_| fs::remove_file(&new).and(Err(std::io::ErrorKind::IsADirectory.into())))
-                }
+                Act::Save => save(&file),
+                Act::BesideWrite | Act::BesideSave | Act::BesideDelete if !beside.exists() => Err(std::io::ErrorKind::NotFound.into()),
+                Act::BesideWrite => fs::write(&beside, &mine),
+                Act::BesideSave => save(&beside),
+                Act::BesideDelete => fs::remove_file(&beside),
                 Act::Delete => clear(),
                 Act::Link => {
                     let to = self.top.join(format!("out/linked{n}"));
@@ -881,48 +923,67 @@ mod tests {
                     clear().ok();
                     fs::create_dir(&file).and_then(|()| fs::write(file.join("inner"), &mine))
                 }
-                Act::Parent => {
-                    let aside = self.top.join(format!("p/aside{n}"));
+                Act::Parent | Act::Out | Act::Git => {
+                    let place = if matches!(act, Act::Parent) {
+                        "p/aside"
+                    } else if matches!(act, Act::Out) {
+                        "out/moved"
+                    } else {
+                        "p/.git/moved"
+                    };
+                    let (aside, link) = (self.top.join(format!("{place}{n}")), folder.is_symlink());
                     fs::rename(&folder, &aside).unwrap();
-                    if own {
+                    if own && !link {
                         self.own = aside;
                     }
-                    std::os::unix::fs::symlink(self.top.join("p/by"), &folder)
+                    match act {
+                        Act::Out => fs::create_dir(&folder).and_then(|()| fs::write(&file, OLD)),
+                        Act::Git => std::os::unix::fs::symlink(&self.own, &folder),
+                        _ => std::os::unix::fs::symlink(self.top.join("p/by"), &folder),
+                    }
                 }
                 Act::Mode => fs::set_permissions(&file, fs::Permissions::from_mode(0o700)),
-                Act::HardLink => fs::hard_link(&file, self.top.join(format!("out/name{n}"))),
+                Act::HardLink => fs::hard_link(&file, self.top.join(format!("out/name/{n}"))),
             };
             let after = on_disk(&self.top);
+            let to_beside = matches!(act, Act::BesideWrite | Act::BesideSave | Act::BesideDelete);
             self.texts.retain(|text| !has(text, &before) || has(text, &after));
-            self.texts.extend(has(&mine, &after).then_some(mine));
-            self.early |= done.is_ok() && own && !matches!(act, Act::Parent) && step == Step::Staged;
-            if done.is_ok() && own && !matches!(act, Act::Parent | Act::Mode | Act::HardLink) {
+            // (what it writes beside just before that is deleted is gone: see `Seen`)
+            self.texts.extend((has(&mine, &after) && !(to_beside && step == Step::Checked)).then_some(mine.clone()));
+            self.early |= done.is_ok() && (own || to_beside) && matches!(step, Step::Staged | Step::Looked);
+            if done.is_ok() && own && matches!(act, Act::Write | Act::Save | Act::Delete | Act::Link | Act::Folder) {
                 self.left = state(&file);
+            }
+            if done.is_ok() && matches!(act, Act::BesideWrite | Act::BesideSave) && step != Step::Staged {
+                self.beside.push(mine.into_bytes());
+            }
+            if done.is_ok() && self.early && matches!((act, step), (Act::BesideDelete, Step::Swapped | Step::Checked)) {
+                (self.early, self.left) = (false, OLD.into()); // whatever came out, it was that
             }
             self.rest = self.rest();
         }
     }
 
-    /// What another program does at any step of a commit, and once more at any step: the file is as it was
-    /// shown, or as that program left it, and no text it wrote is gone. (But for one that has the file open
+    /// What another program does at any step of a commit, and once more at any step, to the file, its folder or
+    /// what lies beside: the file is as it was shown, or as that program left it, and no text it wrote is gone. (But for one that has the file open
     /// from before the swap and writes to it after the check: nobody could tell.)
     #[test]
     fn whatever_another_program_does_meanwhile_no_text_of_its_is_lost() {
         let nobody = Guard::new(&crate::Places::default());
         let acts: Vec<Option<(Act, Step)>> = std::iter::once(None).chain(ACTS.iter().flat_map(|act| STEPS.map(|step| Some((*act, step))))).collect();
-        let (mut cases, mut done, mut refused, mut kept, mut reached) = (0, 0, 0, 0, Vec::new());
-        for first in &acts {
+        let row = |first: &Option<(Act, Step)>| {
+            let (mut done, mut refused, mut kept, mut reached) = (0, 0, 0, Vec::new());
             for second in &acts {
                 let case = format!("{first:?}, {second:?}");
                 let dir = tempfile::tempdir().unwrap();
                 let top = dir.path().canonicalize().unwrap();
-                for (file, text) in [("p/in/a.txt", OLD), ("p/in/b.txt", OLD), ("p/by/a.txt", OLD), ("out/c.txt", OLD)] {
+                for (file, text) in [("p/.git/x", ""), ("p/in/a.txt", OLD), ("p/in/b.txt", OLD), ("p/by/a.txt", OLD), ("out/c.txt", OLD), ("out/name/0", "")] {
                     fs::create_dir_all(top.join(file).parent().unwrap()).unwrap();
                     fs::write(top.join(file), text).unwrap();
                 }
                 let root = top.join("p");
                 let job = Job { path: root.join("in/a.txt"), rel: "in/a.txt".into(), was: digest(OLD.as_bytes()), edits: vec![Edit { at: 2, old: "foo".into(), new: "bar".into() }], typed: false };
-                let mut other = Other { own: root.join("in"), top, left: OLD.into(), texts: Vec::new(), early: false, rest: BTreeMap::new(), count: 0 };
+                let mut other = Other { own: root.join("in"), top, left: OLD.into(), beside: Vec::new(), texts: Vec::new(), early: false, rest: BTreeMap::new(), count: 0 };
                 other.rest = other.rest();
                 let staged = stage(gate(&root, &nobody, &job.path).unwrap(), &job).unwrap();
                 let ended = staged.commit_by(&mut |step| {
@@ -933,17 +994,17 @@ mod tests {
                         }
                     }
                 });
-                let (all, now, beside) = (on_disk(&other.top), state(&other.own.join("a.txt")), other.beside());
+                let (all, now, beside) = (on_disk(&other.top), state(&other.own.join("a.txt")), other.lie_beside());
                 match &ended {
                     Ok(back) => {
-                        assert!(!other.early, "{case}: it was not the file that was searched");
+                        assert!(!other.early, "{case}: something was not as it was searched");
                         assert!(now == if other.left == OLD.as_bytes() { NEW.as_bytes() } else { &other.left }, "{case}: {now:?} is not what was shown, nor what was written since");
                         assert_eq!(back.run(NEW.as_bytes()).unwrap().0, OLD.as_bytes());
                         done += 1;
                     }
                     Err(_) => {
-                        assert_eq!(now, other.left, "{case}: neither as it was nor as it was left");
-                        let ours = all.iter().filter(|(path, text)| *text == NEW.as_bytes() && !path.starts_with(other.top.join("out"))).count();
+                        assert!(now == other.left || other.beside.contains(&now), "{case}: {now:?} is neither as it was nor as it was left");
+                        let ours = all.iter().filter(|(path, text)| *text == NEW.as_bytes() && !path.starts_with(other.top.join("out/name"))).count();
                         assert_eq!(ours, 0, "{case}: ours is still there");
                         refused += 1;
                     }
@@ -956,11 +1017,16 @@ mod tests {
                     assert!(ended.as_ref().is_err_and(|why| why.contains(name)), "{case}: {name} is not named in {ended:?}");
                     kept += 1;
                 }
-                cases += 1;
             }
-        }
-        assert_eq!(cases, 1089);
-        assert!(done > 0 && refused > 0 && kept > 0 && STEPS.iter().all(|step| reached.contains(step)), "{done} {refused} {kept}");
+            (done, refused, kept, reached)
+        };
+        let rows: Vec<_> = std::thread::scope(|scope| {
+            let some = acts.chunks(acts.len().div_ceil(8)).map(|some| scope.spawn(|| some.iter().map(row).collect::<Vec<_>>()));
+            some.collect::<Vec<_>>().into_iter().flat_map(|some| some.join().unwrap()).collect()
+        });
+        let (done, refused, kept) = rows.iter().fold((0, 0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1, sum.2 + row.2));
+        assert_eq!(done + refused, 66 * 66);
+        assert!(done > 0 && refused > 0 && kept > 0 && STEPS.iter().all(|step| rows.iter().any(|row| row.3.contains(step))), "{done} {refused} {kept}");
         println!("{done} done, {refused} left, {kept} with a text kept beside");
     }
 }

@@ -28,6 +28,10 @@ const SECRET_FOLDERS: [&str; 16] =
     ["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"];
 const DATA_EXTENSIONS: [&str; 10] = [".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"];
 
+/// How the names of the files start that a replace writes beside the project's: one that is still there may
+/// have the only copy of a text.
+pub const BESIDE: &str = ".deckhand-replace-";
+
 /// Antigravity's sign-in, in a profile's folder.
 const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
 /// Copilot's folders that hold only secrets.
@@ -234,7 +238,12 @@ impl Guard {
     pub fn hides(&self, path: &Path) -> bool {
         let (Some(whole), Some(dir)) = (lower(path), path.parent()) else { return true };
         let name = whole.rsplit('/').next().unwrap_or_default();
-        if names_secret(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.secrets.iter().any(|secret| whole == *secret || under(&whole, secret).is_some()) {
+        if names_secret(name)
+            || name.starts_with(BESIDE)
+            || whole.split('/').any(|part| part == ".git")
+            || self.is_secret_place(&whole)
+            || self.secrets.iter().any(|secret| whole == *secret || under(&whole, secret).is_some())
+        {
             return true;
         }
         let hidden_in = |home: &Home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel));
@@ -325,6 +334,13 @@ const NO_LINK: i32 = libc::O_NOFOLLOW;
 pub(crate) fn open_as_it_is(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     File::options().read(true).custom_flags(NO_LINK | libc::O_NONBLOCK).open(path).ok()
+}
+
+/// Whether the open folder `dir` is still the one at `path`, and no link is on the way there.
+pub(crate) fn is_folder_at(dir: &File, path: &Path) -> bool {
+    let there = open_as_it_is(path).filter(|there| path_of(there).is_some_and(|real| real == path));
+    let id = |file: &File| file.metadata().ok().and_then(|about| id_of(&about));
+    there.is_some_and(|there| id(&there).is_some() && id(&there) == id(dir))
 }
 
 /// Where a file or a folder really is, with its name as the disk has it. `None`: it is not there.

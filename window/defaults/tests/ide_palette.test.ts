@@ -283,6 +283,7 @@ mock.module("deckhand", () => ({
   look,
   git: (request: any) => follow(gits, request),
   pickFolder: async () => chosen,
+  Surface: { new: (...args: any[]) => element("Surface", args) },
   watch,
   run: (id: string) => void ran.push(id),
   toast: (...args: any[]) => void toasts.push(args),
@@ -3268,6 +3269,9 @@ describe("the overlays", () => {
   describe("the welcome", () => {
     const EMPTY = { ...VIEWS, ...NOTHING, desk: { left_tab: "sessions" }, workspaces: { items: [], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/work/gone", missing: true }] } };
 
+    /** What was sent that does something: it reads what the core would install, too. */
+    const told = () => sent.filter(({ type }) => type !== "get_state");
+
     test("the core opens it, whatever there is or is not on the desk", async () => {
       for (const views of [EMPTY, VIEWS]) {
         await open({}, views);
@@ -3287,7 +3291,7 @@ describe("the overlays", () => {
         expect(opened()).toEqual(["welcome"]);
         press("welcome-dismiss");
         await settle();
-        expect([opened(), ui(), sent]).toEqual([[], {}, [{ type: "setup_sheet", open: false }]]);
+        expect([opened(), ui(), told()]).toEqual([[], {}, [{ type: "setup_sheet", open: false }]]);
         show({ navigation: { focus_widget: "" } });
       }
     });
@@ -3307,7 +3311,7 @@ describe("the overlays", () => {
         expect(row("Add gone")).toBeUndefined();
         add();
         await settle();
-        expect([sent, opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }, { type: "setup_sheet", open: false }], []]);
+        expect([told(), opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }, { type: "setup_sheet", open: false }], []]);
       }
       await open({ welcome_open: true }, EMPTY);
       chosen = "/work/site";

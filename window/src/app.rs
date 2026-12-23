@@ -629,6 +629,7 @@ impl DeckhandApp {
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
+            SurfacesEvent::Install(run) => this.set_ui("harness_run", run.as_ui(), cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list (work/notices.js), which goes to its tab first
@@ -4706,6 +4707,28 @@ mod link_tests {
             assert_eq!(now(&mut cx, 0, "sessions", "/p"), (true, false), "after {page}");
         }
         assert!(commands(&link.sent()).iter().all(|c| c["type"] != "set_layout"));
+    }
+
+    // Setup's Install: the core's command goes back to the core as the window's, from Deckhand's own panel alone.
+    #[test]
+    fn only_deckhands_own_panel_has_an_agent_installed() {
+        use deckhand_shell::{HostApi, Origin as Of, Request};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let host = cx.read_entity(&view, |v, _| v.host.clone());
+        let mut ask = |origin: Of, command: Value| {
+            cx.update(|cx| host.send(9, Request::Ui { origin, command }, cx));
+            let sent = link.sent();
+            (sent[0]["type"].clone(), sent[0]["command"].clone())
+        };
+        let install = json!({ "type": "harness_install", "item": "claude", "command": "claude update" });
+        assert_eq!(ask(Of::Bundled, install.clone()), (json!("window.command"), json!({ "harness_install": { "item": "claude", "command": "claude update", "dismiss": false } })));
+        let close = json!({ "type": "harness_install", "item": "", "dismiss": true });
+        assert_eq!(ask(Of::Bundled, close), (json!("window.command"), json!({ "harness_install": { "item": "", "command": "", "dismiss": true } })));
+        for origin in [Of::UserOverride, Of::Mod("tidy".into())] {
+            assert_eq!(ask(origin, install.clone()), (json!("command"), install.clone()), "the core knows no such command of a script");
+        }
     }
 
     // The core takes it from the window alone: a panel's word for it is sent as the window's.

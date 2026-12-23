@@ -36,6 +36,8 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 /// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
 /// ([`crate::HostApi::send`] gets it as any other).
 pub const REVIEW_MOD: &str = "review_mod";
+/// The other command that only the user's own press may send: it runs what installs an agent.
+const HARNESS_INSTALL: &str = "harness_install";
 /// Actions of the window's that write to the user's files by themselves.
 const BY_HAND: [&str; 1] = ["undo_replace"];
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
@@ -352,8 +354,8 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
         // the window's own, not the core's: it puts a prompt over everything
-        if command["type"] == REVIEW_MOD {
-            by_hand("review_mod")?;
+        if let Some(kind) = [REVIEW_MOD, HARNESS_INSTALL].into_iter().find(|kind| command["type"] == *kind) {
+            by_hand(kind)?;
         }
         to.send(request)
     });

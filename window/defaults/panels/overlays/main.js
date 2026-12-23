@@ -36,6 +36,8 @@ const wants = (state, name) => state.ui[name === "welcome" ? "welcome_open" : na
 /** The settings while nothing that shows them is open: always this one, so no change of them draws. */
 const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined, home: undefined });
 
+const NO_RUN = Object.freeze({ term_id: 0, item: "", status: "" });
+
 /** The main folder, as the core's registry of settings has it. */
 const homeOf = (settings) => settings.items?.find((one) => one.id === "main_folder")?.value || "";
 
@@ -78,6 +80,10 @@ export default class Overlays extends View {
     this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
     this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness, home: homeOf(s.settings) } : NO_SETTINGS), shallow);
     this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
+    /** The install that Setup shows. */
+    this.run = watch((s) => /** @type {any} */ (s.ui.harness_run) ?? NO_RUN, shallow);
+    /** What the core would run to install or update each agent; read again when what is known of them changes. */
+    this.plan = [];
     this.recent = watch((s) => (wants(s, "welcome") ? s.workspaces.recent_folders : null));
     this.project = SelectState.new([]);
     this.harness = ""; // "": the default
@@ -136,6 +142,7 @@ export default class Overlays extends View {
         if (text) setUi({ quick_open_text: null });
       }
     }
+    void this.readPlan();
   }
 
   /** Opens a part of the window. The project's files and its search take the keyboard every time they are asked for, open or not: `ide_search_focus` counts. */
@@ -164,8 +171,7 @@ export default class Overlays extends View {
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
     setUi({ [name === "welcome" ? "welcome_open" : name]: null });
-    // told, the core opens it by itself no more
-    if (name === "welcome") return send({ type: "setup_sheet", open: false });
+    if (name === "welcome") return this.setupClosed();
     return this.release(name);
   }
 
@@ -348,6 +354,24 @@ export default class Overlays extends View {
   checkAgain() {
     send({ type: "rescan" });
     send({ type: "set_focus", widget: "setup" });
+  }
+
+  /** Told, the core opens it by itself no more. It refuses, and says why, while an install runs there: then it stays. */
+  async setupClosed() {
+    const { ok } = await send({ type: "setup_sheet", open: false });
+    if (!ok && this.run.value.status === "running") setUi({ welcome_open: true });
+  }
+
+  /** What the core would run for the agents, while Setup is there. It may take a press only as it happens, so it is known before one. */
+  async readPlan() {
+    const now = this.shown.welcome ? [this.settings.value, this.run.value] : null;
+    if (same(now, this.planned)) return;
+    this.planned = now;
+    if (!now) return void (this.plan = []);
+    const { data } = await command({ type: "get_state" });
+    if (this.planned !== now) return;
+    this.plan = data?.focus?.agents ?? [];
+    this.cx.notify();
   }
 
   /** Keeps jobs, memory, Atlas and chats in a folder, which is made if it is not there. Whether it could. */

@@ -7,8 +7,8 @@ else without interrupting a turn.
 ## Start your first session
 
 1. [Install Deckhand](#installing). In [Set up Deckhand](#the-first-run), choose a **Main folder**
-   for notes, chats and jobs. This is **not** the repository you want the agent to work in.
-   Check **Agents on this Mac** if you need to install an agent, then choose **Finish**.
+   for notes, chats and jobs, and press **Use folder**. This is **not** the repository you want the
+   agent to work in. Check **Agents on this Mac** if you need to install an agent, then close it.
 2. In the left sidebar (the **Bridge**), choose **New… → Add project…**. **Browse…** to your
    repository in the Mac's own folder chooser, or paste its full path. Adding a folder doesn't start an agent.
 3. Press **⇧⌘N** for **New session…**. Check the project, machine and agent (called a *harness*),
@@ -232,45 +232,29 @@ Coming from pi-desk: see [From pi-desk to Deckhand](#from-pi-desk-to-deckhand).
 
 ### The first run
 
-The first time Deckhand starts without a main folder, a **Set up Deckhand** dialog opens over the
-window. The orange-capped robot on Setup and the welcome screen is Skipper, Deckhand’s app icon.
-Choose a **Main folder**, then **Finish**. **More options** reveals Chats,
-Accounts and Layout. These steps and the agent checks are optional.
+While Deckhand has no main folder, **Set up Deckhand** opens over the window when it starts, until
+you add a project in it or close it once. The orange-capped robot on it is Skipper, Deckhand’s app
+icon. Every part of it is optional.
 
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
-  to ask. One agent is enough; Settings › **Harnesses** has each one's install and
-  update commands and its accounts. Expand an agent to review the exact command. On the
-  Mac, **Install** or **Update** runs it in Setup’s terminal. Type answers there or press
-  **Control-C** to interrupt it. Setup stays open until the command exits. **Show terminal**
-  reopens its output and **Check again** refreshes the checks. **Copy command** copies it
-  without running it; some package managers only offer that option.
+  to ask. One agent is enough; Settings › **Harnesses** has their accounts. The exact command is
+  under an agent that is missing or too old. **Install** or **Update** runs it in a terminal below
+  the agent: answer it there, or press **Control-C** to stop it. Setup stays open until the command
+  exits, and **Close output** takes the terminal away. The button with two sheets copies the command
+  without running it; some package managers only offer that (**Copy update command**).
+  **Check again** looks for the agents anew. **Install agy…** downloads Antigravity from Google,
+  after asking you.
 - **Main folder**, where your notes, jobs, memory, Atlas's prompt and chats live (see
-  [Your folders](#your-folders)). The field holds the folder already set, else the one Deckhand
-  found, with why: a folder named in pi's global `AGENTS.md` (`~/.pi/agent/AGENTS.md`), else in
-  Claude Code's global `CLAUDE.md` (`~/.claude/CLAUDE.md`, or `$CLAUDE_CONFIG_DIR/CLAUDE.md`),
-  that has a `sessions/` folder. Those two files are the only ones it reads. pi's and Claude
-  Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
-  are never offered. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only the
-  older folder exists. Type any other path
-  (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
-  **Pick…** lists other eligible suggestions when available.
-- **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
-  for `chats/` inside the main folder.
-- **Accounts**: add a Claude Code, Codex or Antigravity folder, rename an account, choose a
-  default or remove it from Deckhand using the account’s **…** menu. **Cancel** discards
-  an unsaved name. Saved account changes apply immediately, even if you
-  later skip the folder choices. Adding a folder does not sign in.
-- **Layout**: check the proposed folders before finishing. Use the tabs to revisit a step.
-  Desktop browsers show a read-only Setup preview in Settings. Choose folders and manage
-  accounts on the Mac named in the preview. Returning to Settings leaves the Mac's Setup alone.
+  [Your folders](#your-folders)). Type a path (`~/…` or `/…`) or click **Browse…**, then **Use
+  folder**. Missing standard folders are made, empty; nothing already there is moved. Jobs stay off
+  until there is one. Settings has the folder for chats, and the others.
+- **Project folder**: the folder you work in. **Add project** keeps it in the sidebar; **Open
+  folder** only looks at its files. **Recent folders** has the ones you opened before.
 
-**Finish** (or Enter in the main field) checks both folders before changing either, makes
-missing standard folders (empty; nothing already there is moved) and closes the dialog.
-If a folder cannot be used, a notice says why. **Skip** (or Esc) closes it for good: jobs stay off, and
-the Jobs tab and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Appearance
-(**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up Deckhand…). Chats go to
-the main folder's `chats/` unless you pick another folder here or in Settings.
+**Dismiss** (or Esc) closes it for good: it opens by itself no more. Reopen it any time from
+Settings › Appearance (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up
+Deckhand…).
 
 ### pi in Deckhand
 
@@ -282,8 +266,8 @@ is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as 
 
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,
-with **Copy update command** (`pi update --self`) and **Dismiss**; the setup sheet says so too, with
-**Update** for the layouts it can update. Update pi,
+with **Copy update command** (`pi update --self`) and **Dismiss**; Set up Deckhand says so too, with
+**Update** where Deckhand can run it. Update pi,
 then restart the tab.
 
 The Todos panel reads [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) and the
@@ -5551,7 +5535,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | About Deckhand |  | |
 | Check for Updates… |  | checks now, whatever the setting ([Updates](#updates)) |
 | Settings… | ⌘, | the Settings page (again: back to the session) |
-| Set up Deckhand… |  | the first-run sheet: coding agents, main folder, chats (see [the first run](#the-first-run)) |
+| Set up Deckhand… |  | the first-run sheet: coding agents, main folder, a project (see [the first run](#the-first-run)) |
 | Edit UI… |  | the kit gallery: every control the window's panels are made of ([Change the window](#change-the-window)) |
 | Hide Deckhand | ⌘H | |
 | Hide Others | ⌥⌘H | |
@@ -5921,8 +5905,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
 | Atlas Inbox: dismiss | D | dismiss the reviewed card and remember the decision |
 | Atlas Inbox: not now | X or Shift+D | dismiss the reviewed card just this once |
-| Set up Deckhand… |  | the first-run sheet (Main, Chats, Accounts, Layout) |
-| Choose the main folder…, Choose the chats folder… | | **Choose…** on the corresponding Setup step opens the Mac folder picker |
+| Set up Deckhand… |  | the first-run sheet (agents, main folder, a project) |
+| Choose the main folder…, Choose the chats folder… | | opens the Mac folder picker |
 | Main folder… |  | pick the main folder |
 | Edit chat instructions |  | the chats folder's AGENTS.md |
 | Pause all jobs, Resume all jobs |  | the kill switch for jobs |

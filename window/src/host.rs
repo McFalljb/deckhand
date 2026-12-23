@@ -138,6 +138,11 @@ pub(crate) fn refusal(command: &Value) -> Option<String> {
 fn as_the_windows(origin: &Origin, command: &Value) -> Option<WindowCommand> {
     match command["type"].as_str().filter(|_| !matches!(origin, Origin::Mod(_)))? {
         "claude_status_dismiss" => Some(WindowCommand::ClaudeStatusDismiss { tab_id: command["tab_id"].as_u64()? }),
+        // Setup's own press (`by_hand`). The core runs it only when its list says the same of the same item.
+        "harness_install" if *origin == Origin::Bundled => {
+            let text = |key: &str| command[key].as_str().unwrap_or_default().to_owned();
+            Some(WindowCommand::HarnessInstall { item: text("item"), command: text("command"), dismiss: command["dismiss"] == true })
+        }
         _ => None,
     }
 }

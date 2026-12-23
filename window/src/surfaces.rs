@@ -286,6 +286,42 @@ struct DocsSection {
     docs_recoverable: Vec<Recoverable>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LiveSection {
+    live: CoreLiveRow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CoreLiveRow {
+    harness: InstallRun,
+}
+
+/// The install or update of an agent that Setup shows. Its terminal is no tab's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct InstallRun {
+    /// 0: there is none
+    pub term_id: u64,
+    pub item: String,
+    pub status: String,
+    exit: ExitRow,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct ExitRow {
+    code: i64,
+}
+
+impl InstallRun {
+    /// `ui.harness_run`, for the panel.
+    pub fn as_ui(&self) -> Value {
+        if self.term_id == 0 { Value::Null } else { json!({ "term_id": self.term_id, "item": self.item, "status": self.status, "code": self.exit.code }) }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct TabRow {
@@ -916,6 +952,8 @@ pub enum SurfacesEvent {
         tab_id: u64,
         comment_id: u64,
     },
+    /// Setup's install started, ended or was closed.
+    Install(InstallRun),
     /// The user wants to see a commit, that wrote a line of the file at `path`.
     Commit {
         path: PathBuf,
@@ -952,6 +990,7 @@ pub struct Surfaces {
     apps: Entity<AppTabs>,
     browsers: Entity<BrowserTabs>,
     terminals: HashMap<u64, Entity<TerminalView>>,
+    install: InstallRun,
     /// the find bars that are open, by their terminals' tabs
     finds: HashMap<u64, Entity<TermFind>>,
     closed: ClosedTabs,
@@ -1042,6 +1081,7 @@ impl Surfaces {
             apps,
             browsers,
             terminals: HashMap::new(),
+            install: InstallRun::default(),
             finds: HashMap::new(),
             closed: ClosedTabs::default(),
             cell: [0.0; 2],
@@ -1721,6 +1761,16 @@ impl Surfaces {
                     look::know_accounts(settings.accounts());
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
+                "live" => {
+                    let Some(LiveSection { live: CoreLiveRow { harness } }) = read(name, section) else { continue };
+                    if harness.term_id != self.install.term_id {
+                        self.terminals.remove(&self.install.term_id);
+                    }
+                    if harness != self.install {
+                        self.install = harness.clone();
+                        cx.emit(SurfacesEvent::Install(harness));
+                    }
+                }
                 "docs" => {
                     let Some(rows) = read::<DocsSection>(name, section) else { continue };
                     self.docs.update(cx, |d, cx| {
@@ -2062,6 +2112,9 @@ impl Surfaces {
     /// The tab's view, by its kind in State. None: not a surface, or one this window can't show.
     pub fn mount(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
         self.window = Some(window.window_handle());
+        if tab_id != 0 && tab_id == self.install.term_id {
+            return Some(self.mount_terminal(tab_id, window, cx).into());
+        }
         let row = self.state.tab(tab_id)?;
         let (path, compared) = row.kind().1.map(|f| (f.path.clone(), f.view.strip_prefix("diff_").map(str::to_owned))).unwrap_or_default();
         let (kind, local) = (row.surface(), self.state.local().any(|(_, t)| t.id == tab_id));
@@ -3686,6 +3739,42 @@ pub mod tests {
         other["live"]["pid"] = json!(101);
         desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"tabs:10": [other]}}));
         assert_eq!(types(&desk.sent()), ["term.attach"], "restarted");
+    }
+
+    #[test]
+    fn the_install_that_setup_shows_has_a_terminal_until_it_is_closed() {
+        let mut desk = Desk::new();
+        desk.state(json!([shell(7)]));
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let log = told.clone();
+        let surfaces = desk.surfaces.clone();
+        desk.cx.update(|cx| {
+            cx.subscribe(&surfaces, move |_, event, _| {
+                if let SurfacesEvent::Install(run) = event {
+                    log.borrow_mut().push(run.as_ui());
+                }
+            })
+            .detach()
+        });
+        let mut hear = |desk: &mut Desk, version: u64, harness: Value| {
+            desk.hear(json!({"type": "state.delta", "version": version, "sections": {"live": {"live": {"harness": harness, "machine": "here"}}}}));
+            told.take()
+        };
+        let run = |status: &str, code: i64| json!({"term_id": 88, "item": "claude", "action": "update", "command": "claude update", "status": status, "exit": {"known": code != 0, "code": code, "signal": 0}});
+        let none = json!({"term_id": 0, "item": "", "action": "none", "command": "", "status": "none", "exit": {"known": false, "code": 0, "signal": 0}});
+        let mounts = |desk: &mut Desk| desk.with(|s, window, cx| s.mount(88, window, cx).is_some());
+        assert!(hear(&mut desk, 2, none.clone()).is_empty() && !mounts(&mut desk));
+        assert_eq!(hear(&mut desk, 3, run("running", 0)), [json!({"term_id": 88, "item": "claude", "status": "running", "code": 0})]);
+        assert!(mounts(&mut desk));
+        desk.sent();
+        desk.with(|s, _, cx| s.set_visible(88, true, cx));
+        let sent = desk.sent();
+        assert_eq!((types(&sent), &sent[0]["tab_id"]), (vec!["term.attach"], &json!(88)));
+        assert!(hear(&mut desk, 4, run("running", 0)).is_empty(), "nothing else");
+        assert_eq!(hear(&mut desk, 5, run("failed", 3))[0]["code"], 3);
+        assert!(mounts(&mut desk), "its output stays");
+        assert_eq!(hear(&mut desk, 6, none), [Value::Null]);
+        assert!(!mounts(&mut desk) && desk.with(|s, _, _| s.terminal(88).is_none()));
     }
 
     #[test]

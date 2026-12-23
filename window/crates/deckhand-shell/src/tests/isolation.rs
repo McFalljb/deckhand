@@ -550,7 +550,7 @@ const CHECKS = {
   bounds: () => throws(() => webcrypto.getRandomValues(new Float64Array(2))) && throws(() => webcrypto.getRandomValues(new Uint8Array(65537))),
   buffer: () => Buffer.from("aGk=", "base64").toString() === "hi" && Buffer.alloc(3).length === 3,
   zlib: () => gunzipSync(gzipSync("text")).toString() === "text" && inflateSync(deflateSync("text")).toString() === "text",
-  path: () => join("a", "..", "b", "c") === "b/c",
+  path: () => join("a", "..", "b", "c") === "b" + SEP + "c",
   url: () => new Url("../x?y=1", "https://example.com/a/b").href === "https://example.com/x?y=1",
   fetch: () => refused(() => fetch("https://example.com/", { method: "POST", body: "x" })) && refused(() => fetch("https://example.com/")),
   websocket: () => refused(() => WebSocket.connect("wss://example.com/")),
@@ -558,7 +558,7 @@ const CHECKS = {
 };
 const wrong = () => Object.entries(CHECKS).filter(([, check]) => { try { return !check(); } catch { return true; } }).map(([name]) => name);
 "#;
-    let source = format!("{imports}{}", panel("", "text(`${Object.keys(CHECKS).length} checked, wrong: [${wrong()}]`)"));
+    let source = format!("{imports}const SEP = {:?};\n{}", std::path::MAIN_SEPARATOR_STR, panel("", "text(`${Object.keys(CHECKS).length} checked, wrong: [${wrong()}]`)"));
     let mut rig = Rig::new(&[], &in_slot("own", "work", &source));
     let shown = rig.tree("own");
     assert!(shown.contains("20 checked, wrong: []"), "{shown}");

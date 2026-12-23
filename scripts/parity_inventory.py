@@ -36,7 +36,7 @@ LOGIC = "v1-logic.json"  # beside it: as large as the rest, and read by another 
 # at v0.32.0, the last v1 release. Lower one only after reading why.
 FLOORS = {
     "acp_method": 16, "agent_profile": 7, "agent_tool": 95, "authority": 477, "caller_kind": 43, "clamp": 605,
-    "cli_kind": 20, "cmd_part": 126, "command": 421, "command_field": 828, "component": 73, "confirm": 56, "control": 986,
+    "cli_kind": 20, "cmd_part": 126, "command": 421, "command_field": 828, "component": 73, "confirm": 56, "control": 1230,
     "default": 36, "default_arg": 1051, "doc": 1167, "env": 117, "event": 13, "extension": 12, "flag": 160, "formal": 8,
     "gateway_rule": 23, "guide": 1411, "harness_hook": 18, "hook": 34, "json_key": 1878, "limit": 1939, "logic": 5664,
     "look": 4, "manual": 27, "menu_item": 136, "message": 2924, "mod_api": 33, "mod_capability": 8, "mod_command": 135,
@@ -597,12 +597,21 @@ def window_panels(inv):
 
     actions = {i["id"].partition(":")[2] for i in inv.items if i["kind"] == "window_action"}
     for src in inv.files("window/defaults/panels/**/*.js", "window/defaults/lib/*.js"):
+        held = []  # what the controls' own items say
         for m in re.finditer(r"[(\[{]", src.code):
             # a list of the actions says again what each action's own item says
             if (tone := re.match(rf'\[\s*"({TONES})",\s*(.*?"((?:[^"\\\\]|\\\\.)*)")', src.text[m.start():])) and "\n" not in tone.group(2):
                 inv.add("pill", f"{src.path}:{slug(tone.group(3), 40)}", src.where(m.start()), f"{tone.group(1)} | {tone.group(2)}")
-            elif (found := control(src, m.start())) and (found[0] not in actions or "=>" in found[1]):
-                inv.add("control", f"{src.path}:{found[0]}", src.where(m.start()), found[1])
+            elif found := control(src, m.start()):
+                name, said, end = found
+                held.append(range(m.start(), end))
+                if name not in actions or "=>" in said:
+                    inv.add("control", f"{src.path}:{name}", src.where(m.start()), said)
+        for m in re.finditer(r'\.(on_\w+|on(?=\("))(\()', src.code):  # and what is done where no control says it: a row, a list, a text field
+            if not any(m.start() in one for one in held):
+                inside = src.inside(m.start(2))
+                event = m.group(1) if m.group(1) != "on" else "on_" + strings(inside)[0]
+                inv.add("control", f"{src.path}:{src.scope(m.start())}:{event}", src.where(m.start()), whole([f"{m.group()}{inside})"]))
         for m in re.finditer(r"\bkey === ", src.code):
             key = next((v for a, _, v in src.literals if a == m.end()), "")
             if re.fullmatch(r"(?:(?:cmd|ctrl|alt|shift)-)+.+|f\d+|enter|escape|space|tab|menu|backspace|delete|left|right|up|down|home|end|pageup|pagedown", key):
@@ -632,28 +641,58 @@ def strings(text):
 TONES = "neutral|accent|info|success|warning|danger"  # a state's colour, before its word: ["danger", "Timed out"]
 PRESSED = r"\b(?:Button|IconButton|Switch|Checkbox|Tabs|SegmentedControl|HeaderTabs|Select|FormModal|FormSheet|ConfirmModal|InlineEditRow|DropArea|CommandPalette|ContextMenu)\.new$"
 TELLS = re.compile(r"\s*\.(label|tooltip|disabled|confirm_label|submit_label|on_\w+)(\()")
+WORD = r"""["`][a-z][\w-]*["`]"""
+ICON = re.compile(rf"(?:[^\"`,]*\?\s*{WORD}\s*:\s*)*{WORD}")  # "play", or one of two: on ? "pause" : "play"
 
 
 def control(src, at):
-    """(its name, what it says and does) of the control whose arguments the bracket at `at` holds; None when it is no control.
+    """(its name, what it says and does, its end) of the control whose arguments the bracket at `at` holds; None when it is no control.
     A control is a piece of the kit that is pressed or chosen from, or, for the panels' own helpers, menus and forms,
-    anything that starts with an id and a label: `button("save", "Save", …)`, `["hide", "Hide", …]`, `{ id: "a", label: "A" }`."""
+    anything that starts with an id and a label: `button("save", "Save", …)`, `["hide", "Hide", …]`, `{ id: "a", label: "A" }`,
+    also with an icon between them: `tool("add", "plus", "Add", …)`; or a helper's id and what it does: `toggle("on", now, () => …)`."""
     inside, before = src.inside(at), src.code[max(0, at - 40):at]
     piece = re.search(PRESSED, before)
     head = re.match(r"""\s*(?:(?:id|key): )?(["`])((?:(?!\1)[^\\\n]|\\.)*)\1\s*,\s*(?:label: )?([^\n]*)""", inside)
     if src.code[at] == "{" and not re.match(r"\s*(?:id|key): .*?, label: ", inside):
         return None
-    if not piece and not (head and re.fullmatch(r"[a-z][\w.:${}()\[\]-]*", head.group(2)) and re.match(r"""[^,]*["`][A-Z$]""", head.group(3))):
-        return None
-    if not piece and re.search(r"\b(?:Icon|Badge|StatusPill|Text|describe|test|it|watch)(?:\.new)?$|=\s*$", before):
-        return None
+    if not piece:
+        if not head or not re.fullmatch(r"[a-z][\w.:${}()\[\]-]*", head.group(2)):
+            return None
+        labelled = re.match(r"""[^,]*["`][A-Z$]""", head.group(3))
+        if not labelled and not (src.code[at] == "(" and helper(arguments(src, at)[1:])):
+            return None
+        if re.search(r"\b(?:Icon|Badge|StatusPill|Text|describe|test|it|watch)(?:\.new)?$|\.(?:on\w*|leave|whileOpen)$|=\s*$", before):
+            return None
     said, end = [src.text[max(0, at - 24):at].split("\n")[-1].split(" ")[-1] + src.text[at] + inside], src.pairs.get(at, at) + 1
-    while piece and (m := re.compile(r"\s*\.\w+(\()").match(src.code, end)):
+    while m := re.compile(r"\s*\.\w+(\()").match(src.code, end):
         if TELLS.match(src.code, end):
             said.append(src.text[end:m.end()].strip() + src.inside(m.start(1)) + ")")
         end = src.pairs.get(m.start(1), m.start(1)) + 1
     name = head.group(2) if head and re.match(r"[a-z]", head.group(2)) else slug(inside, 40)
-    return re.sub(r"\s+", "", name), cut(said, 200, 700)
+    return re.sub(r"\s+", "", name), whole(said), end
+
+
+def arguments(src, at):
+    """The arguments of the call whose bracket is at `at`."""
+    out, start, i, end = [], at + 1, at + 1, src.pairs.get(at, at + 1)
+    while i < end:
+        if src.code[i] == ",":
+            out.append(src.text[start:i].strip())
+            start = i + 1
+        i = src.pairs.get(i, i) + 1
+    return out + [src.text[start:end].strip()]
+
+
+def helper(rest):
+    """Whether what follows an id makes a control: an icon and a label, or something to do."""
+    return len(rest) > 1 and ICON.fullmatch(rest[0]) and re.match(r"""[^,]*["`][A-Z]""", rest[1]) \
+        or any(re.match(r"(?:async\s*)?(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|\w+)\s*=>", a) for a in rest)
+
+
+def whole(said):
+    """Kept short, but a change behind the cut shows too."""
+    short = cut(said, 200, 700)
+    return short if short == cut(said, 1 << 20, 1 << 20) else f"{short} | sha {digest(' '.join(said))}"
 
 
 def window_looks(inv):

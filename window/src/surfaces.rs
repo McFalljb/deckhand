@@ -1106,7 +1106,7 @@ impl Surfaces {
     /// With no core yet: [`Self::on_link_up`] when there is one.
     pub fn new(link: Rc<CoreLink>, options: SurfacesOptions, cx: &mut Context<Self>) -> Self {
         let (tell, heard) = async_channel::unbounded();
-        let folders = CoreFolders::new(options.browser.home.clone(), move |moved| drop(tell.try_send(moved)));
+        let folders = CoreFolders::new(options.browser.home.clone(), move |moved| _ = tell.try_send(moved));
         cx.spawn(async move |this, cx| {
             while let Ok(moved) = heard.recv().await {
                 if this.update(cx, |_, cx| cx.emit(SurfacesEvent::Moved(moved))).is_err() {

@@ -666,7 +666,7 @@ mod tests {
             std::fs::create_dir(folder).unwrap();
         }
         let (tell, told) = mpsc::channel();
-        let mut folders = CoreFolders::new(home, move |moved| drop(tell.send(moved)));
+        let mut folders = CoreFolders::new(home, move |moved| _ = tell.send(moved));
         folders.set(Folders { work: [project.clone()].into(), config: [config.clone()].into() });
         let files = Moved { files: true, git: false };
         assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(files), "it is watched from now on");

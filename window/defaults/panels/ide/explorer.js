@@ -8,7 +8,7 @@ import { pathsToType } from "../../lib/paths.js";
 import { isAgent, sessionOf } from "../work/model.js";
 import { baseName, fileIcon, fileTab, folderOf, pathProblem, sessionHere, sessionOn, statusByPath, statusMark, withinDir } from "./model.js";
 import { openFile } from "./open.js";
-import { Ops, freeName, placeProblem, placesIn } from "./ops.js";
+import { Ops, freeName, placeProblem, placesIn, sameName } from "./ops.js";
 import { Tree } from "./tree.js";
 
 /** The core takes a filter of this many bytes. */
@@ -505,14 +505,15 @@ export class Explorer {
     const answer = clashes.length > 0 ? await this.askClash(clashes, places.length, folder) : "keep";
     if (!answer) return [];
     if (answer === "replace") {
-      const there = new Map(names.map((name) => [name.toLowerCase(), `${folder}/${name}`]));
-      const old = clashes.map((one) => there.get(baseName(one.to).toLowerCase())).filter(Boolean);
-      if (!(await this.ops.trash(root, old))) return [];
+      const there = new Map(names.map((name) => [sameName(name), `${folder}/${name}`]));
+      const old = clashes.map((one) => there.get(sameName(baseName(one.to)))).filter(Boolean);
+      if (old.length > 0 && !(await this.ops.trash(root, old))) return [];
       // (of two with one name the second is still kept beside the first)
       const seen = new Set();
       for (const one of places) {
-        one.clash = one.clash && seen.has(baseName(one.to).toLowerCase());
-        seen.add(baseName(one.to).toLowerCase());
+        const name = sameName(baseName(one.to));
+        one.clash = one.clash && seen.has(name);
+        seen.add(name);
       }
     }
     const taken = [...names];

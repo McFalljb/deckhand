@@ -16,8 +16,8 @@ export const outermost = (paths) => {
   return [...all].filter((path) => path && !isIn(path));
 };
 
-/** macOS takes `A.txt` and `a.txt` for one name. */
-const sameName = (name) => name.normalize("NFC").toLowerCase();
+/** macOS takes `A.txt` and `a.txt` for one name, and an é for one however it is written. */
+export const sameName = (name) => name.normalize("NFC").toLowerCase();
 
 /**
  * Where each of `paths` goes in `folder`, and which of their names are taken there or by one before it.
@@ -100,16 +100,15 @@ export class Ops {
   async did(root, kind, items) {
     if (items.length === 0) return;
     const { undo, redo } = this.of(root);
-    undo.push(await this.stamped(kind, items));
+    undo.push({ kind, items });
     if (undo.length > UNDO_MAX) undo.shift();
     redo.length = 0;
   }
 
-  /** @param {Done["kind"]} kind @param {Item[]} items @returns {Promise<Done>} */
-  async stamped(kind, items) {
-    if (kind === "gone") return { kind, items };
-    const stamps = await fileStamps(items.map((one) => one.path));
-    return { kind, items: items.map((one, i) => ({ ...one, stamp: stamps[i] })) };
+  /** As it is right after it was made or moved: what is written to it while the next ones are is somebody's. @param {Item} item @returns {Promise<Item>} */
+  async stamped(item) {
+    const [stamp] = await fileStamps([item.path]);
+    return { ...item, stamp };
   }
 
   /** A new file or folder. @returns {Promise<string>} its path; `""` when there is none */
@@ -119,7 +118,7 @@ export class Ops {
         const { ok, data } = await this.send({ type: dir ? "create_dir" : "create_file", path });
         if (!ok) return "";
         const made = data?.path ?? path;
-        await this.did(root, "there", [{ path: made }]);
+        await this.did(root, "there", [await this.stamped({ path: made })]);
         return made;
       })) ?? ""
     );
@@ -140,7 +139,7 @@ export class Ops {
     const items = [];
     for (const { from, to } of moves) {
       if (!(await this.send({ type: "rename_path", from, to })).ok) break;
-      items.push({ path: to, from });
+      items.push(await this.stamped({ path: to, from }));
     }
     return items;
   }
@@ -152,7 +151,7 @@ export class Ops {
       for (const { from, to, unique = false } of copies) {
         const { ok, data } = await this.send({ type: "fs_copy", from, to, ...(unique && { unique }) });
         if (!ok) break;
-        items.push({ path: data?.path ?? to });
+        items.push(await this.stamped({ path: data?.path ?? to }));
         skipped.push(...(data?.skipped ?? []).map((one) => one.path));
       }
       await this.did(root, "there", items);
@@ -204,7 +203,7 @@ export class Ops {
       // (nothing else ran meanwhile: it is still the last)
       own[way].pop();
       if (left.length > 0) own[way].push({ kind: done.kind, items: left });
-      if (items.length > 0) own[way === "undo" ? "redo" : "undo"].push(await this.stamped(kind, items));
+      if (items.length > 0) own[way === "undo" ? "redo" : "undo"].push({ kind, items });
       return kind === "gone" ? [] : items.map((one) => one.path);
     });
     return paths ?? [];
@@ -238,7 +237,7 @@ export class Ops {
     const there = [];
     for (const item of items) {
       if (!(await this.send({ type: "restore_path", id: item.id })).ok) break;
-      there.push({ path: item.path });
+      there.push(await this.stamped({ path: item.path }));
     }
     return { kind: "there", items: there, left: items.slice(there.length) };
   }

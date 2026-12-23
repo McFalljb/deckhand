@@ -4,7 +4,9 @@
 
 mod common;
 
-use std::collections::{HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
 
 use common::{Core, Rng, slow_transform, str_apply, str_boundary};
@@ -287,6 +289,12 @@ impl Sim {
 
     fn check(&self) {
         self.sync.check().unwrap();
+        // one number is of one text, whatever was done between
+        thread_local!(static TEXTS: RefCell<HashMap<u64, u64>> = RefCell::default());
+        let mut hash = DefaultHasher::new();
+        self.sync.text().to_string().hash(&mut hash);
+        let hash = hash.finish();
+        assert_eq!(TEXTS.with_borrow_mut(|texts| *texts.entry(self.sync.text_id()).or_insert(hash)), hash, "another text has its number");
     }
 
     /// Everything delivered: one text, byte for byte.

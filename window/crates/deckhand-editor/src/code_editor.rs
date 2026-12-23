@@ -23,7 +23,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::diff_view::DiffView;
-use crate::doc_store::{Document, Recover};
+use crate::doc_store::{Comparison, Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
 use crate::find::{self, FindBar, FindEvent};
 use crate::git_marks::{GitBase, GitMark};
@@ -54,9 +54,9 @@ pub enum EditorEvent {
     Moved,
     /// Something in its title row was clicked: the window's action it stands for.
     Run(&'static str),
-    /// The user stages the change at the caret, or takes it out of the index: the file's text there is to
-    /// be `now`, if it is still `was`.
-    Index { was: String, now: String },
+    /// The user stages this change of the text, or takes it out of the index when it is staged
+    /// ([`crate::git_marks::stage`]).
+    Stage { base: Arc<GitBase>, text: Rope, mark: GitMark },
 }
 
 pub struct CodeEditorView {
@@ -91,14 +91,16 @@ pub struct CodeEditorView {
     goto_bar: Option<(Entity<InputState>, Subscription)>,
     finding: Option<Finding>,
     /// The recoverable text beside the file, in the text's place.
-    comparison: Option<(Rc<str>, Entity<DiffView>)>,
+    comparison: Option<(Comparison, Entity<DiffView>)>,
     /// Discard was pressed once.
     discards: bool,
     /// A save was asked for while an input method composed: it goes when that is over.
     save_after: bool,
     /// Why the last command failed, until the next one works.
     note: Option<SharedString>,
-    /// The file as git has it, what changed since, and the text that is of.
+    /// The file as git has it, as last told.
+    git: Option<Arc<GitBase>>,
+    /// The same, what changed since and in which text: these three are of each other.
     base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
     marked: Rope,
@@ -137,8 +139,8 @@ impl CodeEditorView {
                 cx.defer_in(window, |this, window, cx| this.take_remote(window, cx))
             }),
             cx.subscribe_in(&doc, window, Self::on_sync),
-            cx.observe(&doc, |this, _, cx| {
-                this.follow_recoverable(cx);
+            cx.observe_in(&doc, window, |this, _, window, cx| {
+                this.follow_recoverable(window, cx);
                 this.follow_indent(cx);
                 cx.notify();
             }),
@@ -190,6 +192,7 @@ impl CodeEditorView {
             discards: false,
             save_after: false,
             note: None,
+            git: None,
             base: None,
             marks: Vec::new(),
             marked: Rope::new(),
@@ -331,11 +334,12 @@ impl CodeEditorView {
 
     /// Takes the document's batches into the component; not while an input method composes in it.
     fn take_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.read(cx).is_composing() {
+        let view = self.view;
+        // (the caret blinks and the text scrolls here too: what is typed comes by its own event)
+        if self.editor.read(cx).is_composing() || !self.save_after && !self.doc.read(cx).sync().has_remote(view) {
             return;
         }
         self.absorb(None, window, cx);
-        let view = self.view;
         let batches = self.doc.update(cx, |d, _| d.take_remote(view));
         if !batches.is_empty() {
             for batch in batches {
@@ -472,6 +476,16 @@ impl CodeEditorView {
 
     /// What a key, a menu, the toolbar or the palette asks of the editor.
     pub fn run(&mut self, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = self.comparison().filter(|_| command != CodeCommand::Save) {
+            // (it is what is seen: nothing is done to the text behind it)
+            return diff.update(cx, |diff, cx| match command {
+                CodeCommand::Find | CodeCommand::Replace => diff.find(window, cx),
+                CodeCommand::FindNext | CodeCommand::FindPrevious => diff.find_step(command == CodeCommand::FindPrevious, window, cx),
+                CodeCommand::NextChange => diff.next_hunk(cx),
+                CodeCommand::PreviousChange => diff.previous_hunk(cx),
+                _ => {}
+            });
+        }
         match command {
             CodeCommand::Save => {
                 self.save(window, cx);
@@ -532,9 +546,6 @@ impl CodeEditorView {
 
     /// Opens find, or goes back to it; `replaces`: with the field for what takes the matches' place.
     pub fn find(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, diff)) = &self.comparison {
-            return diff.update(cx, |diff, cx| diff.find(window, cx));
-        }
         let selections = self.editor.read(cx).selections();
         let main = selections[0].0.clone();
         let selected = if main.len() < 1000 { self.shown.slice(main).to_string() } else { String::new() };
@@ -770,26 +781,35 @@ impl CodeEditorView {
 
     // ---- the text the core kept ----
 
-    fn follow_recoverable(&mut self, cx: &mut Context<Self>) {
+    /// What that text changes in the file, while it is in the text's place.
+    pub fn comparison(&self) -> Option<&Entity<DiffView>> {
+        self.comparison.as_ref().map(|(_, diff)| diff)
+    }
+
+    fn follow_recoverable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc.read(cx);
-        let (row, patch) = (doc.recoverable().is_some(), doc.comparison().cloned());
+        let (row, comparison) = (doc.recoverable().is_some(), doc.comparison().cloned());
         self.discards &= row;
-        if self.comparison.as_ref().map(|(patch, _)| patch) == patch.as_ref() {
+        if self.comparison.as_ref().map(|(of, _)| of) == comparison.as_ref() {
             return;
         }
         let path = doc.sync().path().to_owned();
-        self.comparison = patch.map(|patch| {
+        let focused = self.focus_handle(cx).contains_focused(window, cx) || self.finding.as_ref().is_some_and(|f| f.bar.read(cx).is_typing(window, cx));
+        self.comparison = comparison.map(|comparison| {
             let diff = cx.new(|cx| {
                 let mut diff = DiffView::new("", cx);
-                if patch.is_empty() {
-                    diff.set_message(&path, "The kept text is the same as the file.", cx);
-                } else {
-                    diff.set_patch_for_path(&path, &patch, cx);
+                match (&*comparison.patch, comparison.whole) {
+                    ("", true) => diff.set_message(&path, "The kept text is the same as the file.", cx),
+                    ("", false) => diff.set_message(&path, "No difference in the first 4 MB. What comes after them was not compared: Restore shows all of the kept text.", cx),
+                    (patch, _) => diff.set_patch_for_path(&path, patch, cx),
                 }
                 diff
             });
-            (patch, diff)
+            (comparison, diff)
         });
+        if focused {
+            window.focus(&self.focus_handle(cx), cx);
+        }
     }
 
     /// Unsaved text from before the core stopped, and what can be done with it.
@@ -797,7 +817,10 @@ impl CodeEditorView {
         let doc = self.doc.read(cx);
         let row = doc.recoverable()?;
         let (dirty, compares) = (doc.sync().dirty(), self.comparison.is_some());
-        let text = format!("Deckhand kept unsaved text of this file, {}.{}", ago(row.created), if row.diverged { " The file has changed since." } else { "" });
+        let text = match &self.comparison {
+            Some((comparison, _)) if !comparison.whole => "Only the first 4 MB are compared: there may be more changes after them.".to_owned(),
+            _ => format!("Deckhand kept unsaved text of this file, {}.{}", ago(row.created), if row.diverged { " The file has changed since." } else { "" }),
+        };
         let button = |id: &'static str, label: &'static str| KitButton::new(id).ghost().size(ControlSize::Sm).label(label);
         let asks = |what: Recover| {
             let doc = self.doc.clone();
@@ -849,7 +872,10 @@ impl EventEmitter<EditorEvent> for CodeEditorView {}
 
 impl Focusable for CodeEditorView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.read(cx).focus_handle(cx)
+        match self.comparison() {
+            Some(diff) => diff.focus_handle(cx),
+            None => self.editor.read(cx).focus_handle(cx),
+        }
     }
 }
 
@@ -888,7 +914,9 @@ impl Render for CodeEditorView {
             }
         }))
         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-            if this.goto_bar.is_some() {
+            if this.comparison.is_some() {
+                // (its own)
+            } else if this.goto_bar.is_some() {
                 cx.stop_propagation();
                 this.close_goto_bar(window, cx);
             } else if this.close_peek(cx) {

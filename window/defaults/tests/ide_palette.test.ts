@@ -140,7 +140,7 @@ function state(kind: string, args: any[]) {
 
 /** Its rows, which of them is selected, and what opening one tells the panel. */
 function rowList(self: any) {
-  Object.assign(self, { rows: [], chosen: null });
+  Object.assign(self, { rows: [], chosen: null, folded: new Set() });
   self.selected = () => self.chosen;
   self.select = (id: string | null) => void (self.chosen = self.rows.some((one: any) => one.id === id) ? id : null);
   // (gpui-shell's own limit)
@@ -151,15 +151,18 @@ function rowList(self: any) {
   self.set_rows = (rows: any[]) => void ((self.rows = taken(rows)), rows.some((one) => one.id === self.chosen) || (self.chosen = null));
   self.append = (rows: any[]) => void (self.rows = [...self.rows, ...taken(rows)]);
   self.step = (by: number, headings = false) => {
-    const { rows } = self;
-    let at = rows.findIndex((one: any) => one.id === self.chosen);
+    let heading = "";
+    const shown = self.rows.filter((one: any) => (one.heading && (heading = one.id), one.heading || !self.folded.has(heading)));
+    let at = shown.findIndex((one: any) => one.id === self.chosen);
     if (at < 0 && by < 0) at = 0;
-    do at = (at + by + rows.length) % rows.length;
-    while (rows[at].heading && !headings);
-    return (self.chosen = rows[at].id);
+    for (let i = 0; i < shown.length; i++) {
+      at = (at + by + shown.length) % shown.length;
+      if (headings || !shown[at].heading) return (self.chosen = shown[at].id);
+    }
+    return null;
   };
   self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
-  self.fold_all = () => {};
+  self.fold_all = (folded: boolean) => void (self.folded = new Set(folded ? self.rows.filter((one: any) => one.heading).map((one: any) => one.id) : []));
 }
 
 const timers = new Set<() => void>();
@@ -648,6 +651,19 @@ describe("the explorer's tree", () => {
     expect(await again()).toEqual([["find_files"], 1]);
   });
 
+  test("another checkout is asked about at once, also while git's word on the one before is on its way", async () => {
+    let answer!: (result: any) => void;
+    answers.changes_list = ({ path }) => (path === REPO ? new Promise((done) => (answer = done)) : { ok: true, data: { root: path, files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
+    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, files: NOTHING.files });
+    await settle();
+    setUi({ ide_root: "/work/other" });
+    await settle();
+    answer({ ok: true, data: { root: REPO, files: [] } });
+    await settle();
+    expect(of("changes_list").map((one) => one.path)).toEqual([REPO, "/work/other"]);
+    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "Search"]);
+  });
+
   test("git's word that is still being read is asked for again by one timer, without the files", async () => {
     await open({ ...BESIDE, files: { ...BESIDE.files, changes: { repos: [] } } }); // no Changes tab says it
     timers.clear();
@@ -863,7 +879,7 @@ class Disk {
     this.files.set(path, { id: this.next++, text: dir ? "" : text, dir });
   }
   under = (path: string) => [...this.files].filter(([one]) => one === path || one.startsWith(`${path}/`));
-  has = (path: string) => [...this.files.keys()].some((one) => one.toLowerCase() === path.toLowerCase());
+  has = (path: string) => [...this.files.keys()].some((one) => one.normalize("NFC").toLowerCase() === path.normalize("NFC").toLowerCase());
   names = (folder: string) => [...this.files].filter(([path]) => folderOf(path) === folder).map(([path, { dir }]) => ({ name: path.split("/").pop()!, kind: dir ? "dir" : "file" }));
   stamp = (path: string) => {
     const file = this.files.get(path);
@@ -1285,6 +1301,17 @@ describe("the explorer's files", () => {
       }
     });
 
+    test("a name is taken however its letters are written, and one of two alike is no old file to replace", async () => {
+      await open(["docs/", "docs/cafe\u0301.txt"]);
+      const both = async (paths: string[], answer: string) => (await drop(paths, "docs"), press(answer), settle());
+      await both(["/Users/me/caf\u00e9.txt"], "clash-replace");
+      expect(changes()).toEqual([{ type: "delete_path", path: `${REPO}/docs/cafe\u0301.txt`, undoable: true }, { type: "fs_copy", from: "/Users/me/caf\u00e9.txt", to: `${REPO}/docs/caf\u00e9.txt` }]);
+      sent.length = 0;
+      await both(["/a/x.txt", "/b/x.txt"], "clash-replace");
+      expect(changes()).toEqual([{ type: "fs_copy", from: "/a/x.txt", to: `${REPO}/docs/x.txt` }, { type: "fs_copy", from: "/b/x.txt", to: `${REPO}/docs/x.txt`, unique: true }]);
+      expect([disk.has(`${REPO}/docs/x copy.txt`), toasts]).toEqual([true, []]);
+    });
+
     test("rows move to where they are dropped, the Finder's files are copied there", async () => {
       await open();
       await drop([`${REPO}/README.md`, `${REPO}/zoo.txt`], "src");
@@ -1363,6 +1390,19 @@ describe("the explorer's files", () => {
       disk.files.delete(`${REPO}/zoo.txt`);
       await key("cmd-z"); // and can be tried again
       expect(disk.has(`${REPO}/zoo.txt`)).toBe(true);
+    });
+
+    test("each of several is known as it was made, whatever happens to it while the rest are", async () => {
+      await open();
+      const { ops } = view.explorer;
+      const own = answers.fs_copy;
+      answers.fs_copy = async (request: any) => {
+        if (request.to.endsWith("big")) disk.files.get(`${REPO}/small`)!.text = "words"; // saved in an editor
+        return own(request);
+      };
+      await ops.copy(REPO, [{ from: "/a/small", to: `${REPO}/small` }, { from: "/a/big", to: `${REPO}/big` }]);
+      await ops.back(REPO, "undo");
+      expect([disk.has(`${REPO}/small`), toasts]).toEqual([true, [["Not undone: small changed since", "warning"]]]);
     });
 
     test("twenty of them are kept, for each checkout, and a new one ends what could be done again", async () => {
@@ -1929,6 +1969,33 @@ describe("the search", () => {
     expect(store.getState().ui.ide_open).toBe(false);
   });
 
+  test("F4 opens what the files that are folded have, however they were folded", async () => {
+    await open();
+    await find("needle");
+    for (const file of FOUND) search().list.folded.add(`/${file.rel}`);
+    search().list.select(`/${FOUND[1].rel}`);
+    setUi({ ide_search_step: "1 1" });
+    await settle();
+    expect(opened()).toEqual([["src/a.rs", 12, 9, true]]);
+  });
+
+  test("the file in front is another, and the keyboard stays where it is", async () => {
+    const tabs = { main_tab: 70, items: [41, 42].map((id) => ({ id, session: 7, kind: "editor", title: `${id}`, set: "ide", pane: 1 })) };
+    const front = (active: number) => ({ tabs, panes: { sessions: [{ session: 7, ide: { active, focused: 1, panes: [{ id: 1, active }] } }] } });
+    start(Ide, { ide_open: true, ide_tab: "search", ide_follow: true }, { ...VIEWS, ...front(41) });
+    await settle();
+    await find("needle");
+    const { focused } = search().words;
+    show(front(42));
+    await settle();
+    show(front(41));
+    await settle();
+    expect(search().words.focused).toBe(focused);
+    setUi({ ide_search_focus: 1 }); // and it is asked for as ever
+    await settle();
+    expect(search().words.focused).toBe(focused + 1);
+  });
+
   test("F4 with nothing found goes to the search", async () => {
     start(Ide, { ide_open: false });
     setUi({ ide_search_step: "1 1" });
@@ -2086,6 +2153,21 @@ describe("the overlays", () => {
     const file = (rel: string, more: any = {}) => ({ path: `${REPO}/${rel}`, name: rel.split("/").at(-1), folder: rel.split("/").slice(0, -1).join("/"), at: [], recent: false, ...more });
     const answer = async (said: any) => (looks.at(-1)!.say(said), await settle());
     const listed = () => palette().items.map((one: any) => [one.section, one.label]);
+
+    test("closing it stops what is looked up, and opened again it looks anew", async () => {
+      await start();
+      const [first] = looks;
+      palette().shown = false;
+      await settle();
+      expect(first.stopped).toBe(true);
+      setUi({ quick_open: true });
+      await settle();
+      first.say(null); // what was stopped ends, and says nothing
+      await settle();
+      expect([looks.length, looks[1]?.stopped]).toEqual([2, false]);
+      await answer({ files: [file("src/a.rs")] });
+      expect(listed()).toContainEqual(["Files", "a.rs"]);
+    });
     const beside = async (id: string) => {
       palette().shown = false;
       last(named("CommandPalette", palette())[0], "on_aside")(id, cx);

@@ -1379,6 +1379,15 @@ fn a_row_list_is_gone_through_by_keys_and_folds() {
     let step = |h: &mut Harness<ListPage>, forward| h.update(|p, _, cx| p.list.update(cx, |list, cx| list.step(forward, false, cx)).map(|id| id.to_string()));
     assert_eq!([step(&mut h, true), step(&mut h, true), step(&mut h, true), step(&mut h, false)], [at("0.0"), at("0.1"), at("0.0"), at("0.1")]);
 
+    // with all of them folded there is none, and what is selected stays
+    let folded = |h: &mut Harness<ListPage>, folded| h.update(|p, _, cx| p.list.update(cx, |list, cx| list.fold_all(folded, cx)));
+    folded(&mut h, true);
+    assert_eq!((keys(&mut h, "down").0, step(&mut h, true), keys(&mut h, "")), (at("0"), None, (at("0"), vec![])));
+    folded(&mut h, false);
+    assert_eq!(step(&mut h, true), at("0.0"));
+    assert_eq!(keys(&mut h, "down down left"), (at("1"), vec![]));
+    assert_eq!(keys(&mut h, "up"), (at("0.1"), vec![]));
+
     // others: what is folded stays so, and what is gone is not selected
     h.update(|p, _, cx| p.list.update(cx, |list, cx| list.set_rows(hits(3, 1), cx)));
     assert_eq!(keys(&mut h, "down down down"), (at("1"), vec![]));

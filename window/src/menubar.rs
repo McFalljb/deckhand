@@ -109,11 +109,12 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
 /// Binds the actions' shortcuts as they are now, in place of those before.
 pub fn rebind(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>) {
     let new = action_keys(shortcut);
+    let programs = programs_keys(&new, cx);
     let old = std::mem::replace(&mut cx.global_mut::<MenuBar>().keys, new.iter().map(|(keys, _)| keys.clone()).collect());
     let name = RunAction::of(&ACTIONS[0]).name();
     // later bindings win: the old keys run nothing here (another action's binding on them stays), then the new
     let gone = old.into_iter().map(|keys| (keys, Box::new(Unbind(name.into())) as Box<dyn Action>));
-    let bindings: Vec<_> = gone.chain(new.into_iter().map(|(keys, run)| (keys, Box::new(run) as Box<dyn Action>))).filter_map(|(keys, action)| binding(&keys, action, cx)).collect();
+    let bindings: Vec<_> = gone.chain(new.into_iter().map(|(keys, run)| (keys, Box::new(run) as Box<dyn Action>))).filter_map(|(keys, action)| binding(&keys, action, cx)).chain(programs).collect();
     cx.bind_keys(bindings);
     show(cx);
 }
@@ -167,13 +168,18 @@ fn action_keys(shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<(String,
     all
 }
 
+/// A key without ⌘ or ⌥ is for the program in a terminal or an app tab. These go behind the actions' own:
+/// of two bindings the later one wins.
+fn programs_keys(keys: &[(String, RunAction)], cx: &App) -> Vec<KeyBinding> {
+    let theirs = |keys: &str| KeyBinding::load(keys, Box::new(NoAction), KeyBindingContextPredicate::parse("Terminal || AppTab").ok().map(Rc::new), false, None, cx).ok();
+    keys.iter().filter(|(keys, _)| !["cmd", "alt"].iter().any(|held| keys.contains(held))).filter_map(|(keys, _)| theirs(keys)).collect()
+}
+
 /// Every action's shortcut, in the menus or not, and the platform items'. One that does not parse
 /// is left out.
 pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<KeyBinding> {
     let keys = action_keys(shortcut);
-    // a key without ⌘ or ⌥ is for the program in a terminal or an app tab
-    let theirs = |keys: &str| KeyBinding::load(keys, Box::new(NoAction), KeyBindingContextPredicate::parse("Terminal || AppTab").ok().map(Rc::new), false, None, cx).ok();
-    let programs: Vec<_> = keys.iter().filter(|(keys, _)| !["cmd", "alt"].iter().any(|held| keys.contains(held))).filter_map(|(keys, _)| theirs(keys)).collect();
+    let programs = programs_keys(&keys, cx);
     let mut bindings: Vec<_> = keys.into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
     bindings.extend(programs);
     let own: [(&str, Box<dyn Action>); 4] = [("cmd-h", Box::new(Hide)), ("alt-cmd-h", Box::new(HideOthers)), ("cmd-m", Box::new(Minimize)), ("ctrl-cmd-f", Box::new(FullScreen))];
@@ -823,6 +829,70 @@ mod tests {
                 components.filter(|k| menus.contains(k) && !editors.contains(k)).collect()
             });
             assert_eq!(taken, ["shift-cmd-f"].map(|k| Keystroke::parse(k).unwrap().unparse(OperatingSystem::Mac)));
+        }
+    }
+
+    /// Whatever `keys.json` says and however often it is read: in a terminal and in an app a key without ⌘ or
+    /// ⌥ is the program's, and elsewhere it is what the menus say.
+    #[test]
+    fn a_programs_keys_stay_its_own_when_keys_json_is_read_again() {
+        struct Page(Vec<(&'static str, gpui_kit::FocusHandle)>, Rc<RefCell<Vec<String>>>);
+        impl Render for Page {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                gpui_kit::div().size_full().children(self.0.iter().map(|(place, focus)| {
+                    let heard = self.1.clone();
+                    gpui_kit::div().key_context(*place).track_focus(focus).on_key_down(move |e, _, _| heard.borrow_mut().push(e.keystroke.unparse(OperatingSystem::Mac)))
+                }))
+            }
+        }
+        const PLACES: [&str; 3] = ["Terminal", "AppTab", "Page"];
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        let (ran, heard) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let opening = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let (ran, heard) = (ran.clone(), heard.clone());
+            install(cx, defaults, move |command, _| {
+                if let MenuCommand::Run(spec) = command {
+                    ran.borrow_mut().push(spec.id);
+                }
+            });
+            gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|cx| Page(PLACES.map(|place| (place, cx.focus_handle())).into(), heard)))
+        });
+        cx.run_until_parked();
+        let (window, page) = crate::app::ready(opening).unwrap();
+        // what a key runs in each place; None: the program there has it
+        let press = |cx: &mut HeadlessAppContext, keys: &'static str| {
+            PLACES.map(|place| {
+                cx.update_window(window, |_, window, cx| {
+                    let focus = page.read(cx).0.iter().find(|(of, _)| *of == place).unwrap().1.clone();
+                    window.focus(&focus, cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+                })
+                .unwrap();
+                let (ran, heard) = (ran.take(), heard.take());
+                assert_eq!(ran.len() + heard.len(), 1, "{keys} in {place}: {ran:?} {heard:?}");
+                ran.first().copied()
+            })
+        };
+        let theirs = |id| [None, None, Some(id)];
+        let as_shipped = [("f4", theirs("search_next")), ("ctrl--", theirs("go_back")), ("cmd-k", [Some("palette"); 3])];
+        for (keys, runs) in as_shipped {
+            assert_eq!(press(&mut cx, keys), runs, "{keys} as the window opens");
+        }
+        // one that has nothing to do with them, a key of the program's for another, and as it was
+        let users = |spec: &ActionSpec| match spec.id {
+            "palette" => Some("ctrl-p".into()),
+            "go_back" => Some("cmd-f4".into()),
+            _ => defaults(spec),
+        };
+        cx.update(|cx| rebind(cx, users));
+        for (keys, runs) in [("f4", theirs("search_next")), ("ctrl--", [None; 3]), ("cmd-f4", [Some("go_back"); 3]), ("ctrl-p", theirs("palette")), ("cmd-k", [None; 3])] {
+            assert_eq!(press(&mut cx, keys), runs, "{keys} as the user has it");
+        }
+        cx.update(|cx| rebind(cx, defaults));
+        for (keys, runs) in as_shipped.into_iter().chain([("ctrl-p", [None; 3])]) {
+            assert_eq!(press(&mut cx, keys), runs, "{keys} as it was");
         }
     }
 

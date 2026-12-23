@@ -53,9 +53,29 @@ struct Wanted {
     most: usize,
 }
 
-/// It is made anew each time: an account may have come since.
-fn guard() -> Guard {
+/// The folders of the Claude and Codex accounts the user added, as State has them, and whether each was
+/// taken from the list again.
+static ACCOUNTS: Mutex<[Vec<(PathBuf, bool)>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+
+pub fn know_accounts(claude: Vec<(PathBuf, bool)>, codex: Vec<(PathBuf, bool)>) {
+    *ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()) = [claude, codex];
+}
+
+/// The Antigravity accounts' (`agy_accounts_file`, src/core/agy_accounts.odin).
+fn antigravity_accounts(data: &Path) -> Vec<PathBuf> {
+    let list: Value = std::fs::read(data.join("antigravity/accounts.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    list["accounts"].as_array().into_iter().flatten().filter_map(|account| account["dir"].as_str()).map(Into::into).collect()
+}
+
+/// What is never shown. It is made anew each time: an account may have come since.
+pub fn guard() -> Guard {
     let env = Env::process(TEST_HOOKS);
+    let data = user_data_dir().unwrap_or_default();
+    let [claude_accounts, codex_accounts] = ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone().map(|accounts| {
+        // (one that was taken out stays an account as long as a sign-in is there)
+        let signed_in = |dir: &Path| [".credentials.json", ".claude.json", "auth.json"].iter().any(|name| dir.join(name).is_file());
+        accounts.into_iter().filter(|(dir, removed)| !removed || signed_in(dir)).map(|(dir, _)| dir).collect()
+    });
     Guard::new(&Places {
         home: env.get("HOME"),
         pi: env.get("PI_CODING_AGENT_DIR"),
@@ -63,7 +83,10 @@ fn guard() -> Guard {
         codex: env.get("CODEX_HOME"),
         copilot: env.get("COPILOT_HOME"),
         config: env.get("XDG_CONFIG_HOME"),
-        data: user_data_dir().unwrap_or_default(),
+        antigravity_accounts: antigravity_accounts(&data),
+        data,
+        claude_accounts,
+        codex_accounts,
     })
 }
 
@@ -90,7 +113,7 @@ impl Look {
                 Ok(wanted) => {
                     let recent = surfaces.map(|s| s.read(cx).recent_files()).unwrap_or_default();
                     let listed = self.listed.clone();
-                    cx.background_executor().spawn(async move { say(&found, files(&wanted, &recent, &listed)) }).detach();
+                    cx.background_executor().spawn(async move { say(&found, files(&wanted, &recent, &listed, &|| found.is_closed())) }).detach();
                 }
                 Err(error) => say(&found, json!({ "error": error.to_string() })),
             },
@@ -104,14 +127,17 @@ impl Look {
 }
 
 /// (Whoever types on meanwhile waits for the one list: another would take as long.)
-fn files(wanted: &Wanted, recent: &[String], listed: &Mutex<Option<Listed>>) -> Value {
+fn files(wanted: &Wanted, recent: &[String], listed: &Mutex<Option<Listed>>, stop: &(dyn Fn() -> bool + Sync)) -> Value {
     let Ok(root) = wanted.root.canonicalize() else { return json!({ "files": [] }) };
     let mut listed = listed.lock().unwrap_or_else(|broken| broken.into_inner());
     let known = match listed.take().filter(|l| l.root == root && l.since.elapsed() < LISTED) {
         Some(known) => known,
         None => {
             let guard = guard();
-            let files = if guard.refuses_root(&root) { Vec::new() } else { list(&root, &guard, false, &|| false) };
+            let files = if guard.refuses_root(&root) { Vec::new() } else { list(&root, &guard, false, stop) };
+            if stop() {
+                return json!({ "files": [] }); // nobody waits, and these may not be all
+            }
             Listed { root, since: Instant::now(), files }
         }
     };
@@ -202,9 +228,12 @@ mod tests {
             std::fs::write(dir.path().join(file), "").unwrap();
         }
         let listed = Mutex::default();
+        // whoever left before all were found leaves no half of a list to the next
+        files(&Wanted { root: dir.path().into(), text: String::new(), most: 10 }, &[], &listed, &|| true);
+        assert!(listed.lock().unwrap().is_none());
         let path = |file: &str| dir.path().join(file).to_str().unwrap().to_owned();
         let recent = [path("src/domain/list.rs"), "/elsewhere/a.rs".into(), path("gone.rs"), path(".env")];
-        let found = |text: &str| files(&Wanted { root: dir.path().into(), text: text.into(), most: 10 }, &recent, &listed)["files"].as_array().unwrap().clone();
+        let found = |text: &str| files(&Wanted { root: dir.path().into(), text: text.into(), most: 10 }, &recent, &listed, &|| false)["files"].as_array().unwrap().clone();
         let told: Vec<_> = found("").iter().map(|f| (f["name"].as_str().unwrap().to_owned(), f["folder"].as_str().unwrap().to_owned(), f["recent"] == true)).collect();
         assert_eq!(told, [("list.rs".into(), "src/domain".into(), true), ("README.md".into(), String::new(), false), ("main.rs".into(), "src".into(), false)]);
         let main = &found("main")[0];

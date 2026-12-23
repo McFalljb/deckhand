@@ -2493,7 +2493,8 @@ Deckhand has a small code editor with syntax highlighting.
   a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
   the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),
   **Restore** (puts it in the editor, unsaved; your next save asks if the file has changed since) and **Discard**. A file that is gone from
-  disk has to be put back first. What nobody restores is kept for 14 days.
+  disk has to be put back first. What nobody restores is kept for 14 days. Of a text over 4 MB only the
+  first 4 MB are compared, here and with the disk, and the bar or the tab says so.
 - **Find** ⌘F, **Find and replace** ⌥⌘F, **Find next** ⌘G and **Find previous** ⇧⌘G (Enter and ⇧Enter in the
   field too). The buttons beside the field match case, match whole words, take what you type as a
   **regular expression**, and look **only in the selection**. `^` and `$` are the ends of a line; when
@@ -2514,7 +2515,9 @@ Deckhand has a small code editor with syntax highlighting.
   change that is staged has a paler one. Click a mark, or press **⌥F5** (**F7**) for the next change
   and **⌥⇧F5** (**⇧F7**) for the one before, and a popover shows the old lines, with buttons to put
   them back (⌘Z undoes that) and to stage or unstage that change alone. A change is staged as you see
-  it, also when the file is not saved yet. **Esc** closes the popover. A new file has no marks.
+  it, also when the file is not saved yet. Whatever else is staged in the file stays as it is; when the
+  two cannot be told apart, nothing is staged and Deckhand says why. **Esc** closes the popover. A new
+  file has no marks.
 - **To compare a file with the last commit**, click its icon in the toolbar, or run **Diff with HEAD** from the
   Edit menu, the right-click menu or the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
   your typing. It says so when the file is new or was renamed, and says why when there is nothing to

@@ -25,7 +25,7 @@ assert_drawn Asks your login shell again
 shot login-path/refresh-row
 key enter
 eventually
-assert_drawn Shell environment refreshed
+assert_toast Shell environment refreshed
 shot login-path/refreshed
 # a new shell tab gets the new answer
 command {"type":"new_shell_tab","session":$session}

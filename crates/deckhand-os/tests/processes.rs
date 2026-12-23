@@ -59,10 +59,11 @@ fn the_end_of_a_child_is_noticed_and_reaped_once() {
     }
 }
 
-/// As a keeper has them: processes that somebody else started.
+/// As a keeper has them: processes that somebody else started. (A shell gives what it starts with `&` an empty input,
+/// so ours goes along as 3.)
 #[test]
 fn the_end_of_an_adopted_process_is_noticed() {
-    let mut parent = started(Command::new("/bin/sh").args(["-c", "/bin/sh -c 'read y; exit 5' <&0 & echo $!; wait"]));
+    let mut parent = started(Command::new("/bin/sh").args(["-c", "exec 3<&0; /bin/sh -c 'read y; exit 5' <&3 & echo $!; wait"]));
     let mut line = String::new();
     let mut out = parent.stdout.take().unwrap();
     while !line.ends_with('\n') {
@@ -75,6 +76,7 @@ fn the_end_of_an_adopted_process_is_noticed() {
     let mut ends = Ends::new().unwrap();
     ends.watch(adopted).unwrap();
     assert!(reap(adopted).is_err() && life(adopted, birth) == Life::Runs);
+    assert_eq!(ends.read().unwrap(), [], "it waits for us");
     parent.stdin.take().unwrap().write_all(b"\n").unwrap();
     assert!(readable(&ends));
     let told = ends.read().unwrap();

@@ -381,8 +381,6 @@ pub struct DeckhandApp {
     listing: bool,
     /// how the user wants the editors
     editor_file: EditorFile,
-    /// what is on its way into it: the panels show it already
-    editor_asked: VecDeque<serde_json::Map<String, Value>>,
     /// the last of what is done with it, one after another
     editor_work: Option<Task<()>>,
     /// hears of it when another program writes it, at these places
@@ -640,7 +638,6 @@ impl DeckhandApp {
                 holding: None,
                 listing: false,
                 editor_file: EditorFile::open(setup.data_dir.as_deref()),
-                editor_asked: VecDeque::new(),
                 editor_work: None,
                 editor_watch: None,
                 parked: Vec::new(),
@@ -676,7 +673,7 @@ impl DeckhandApp {
         // (what has the keyboard would take ⌃Tab too: a page, a terminal, an app)
         deckhand_kit::hear_keys_first(move |event, window, cx| window.window_handle() == own && keys.update(cx, |app, cx| app.take_key(event, cx)).unwrap_or(false), cx);
         let closing = app.downgrade();
-        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx) && this.has_written(window, cx)).unwrap_or(true));
 
         #[cfg(all(feature = "test-hooks", unix))]
         {
@@ -810,7 +807,7 @@ impl DeckhandApp {
         if EditorSettings::of(cx) != self.editor_file.settings() {
             cx.set_global(self.editor_file.settings().clone());
         }
-        self.show_editor_file(cx);
+        self.set_ui("editor", self.editor_file.view().into(), cx);
         if self.editor_watch.as_ref().is_some_and(|(places, _)| *places != self.editor_file.places()) {
             self.watch_editor_file(cx);
         }
@@ -819,63 +816,49 @@ impl DeckhandApp {
         }
     }
 
-    /// To the panels: as it will be once all that was asked for is in it.
-    fn show_editor_file(&mut self, cx: &mut Context<Self>) {
-        let mut view = self.editor_file.view();
-        view.extend(self.editor_asked.iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
-        self.set_ui("editor", view.into(), cx);
-    }
-
     fn read_editor_file(&mut self, cx: &mut Context<Self>) {
-        self.at_editor_file(EditorFile::read_again, |_, _, _| (), cx);
+        self.at_editor_file(None, |_, _, _| (), cx);
     }
 
     /// The user's own press asks for it: [`deckhand_shell::SET_EDITOR`] with the settings that change. `over` hears
-    /// whether they are in the file; the panels show them until then, and go back if they are not.
+    /// whether they are in the file: until then nothing goes by them, and nobody is shown them.
     pub fn set_editor(&mut self, command: &Value, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
         let mut changes = command.as_object().cloned().unwrap_or_default();
         changes.remove("type");
-        if let Err(why) = EditorFile::may_be(&changes) {
-            return over(self, Err(why), cx);
-        }
-        self.editor_asked.push_back(changes.clone());
-        self.show_editor_file(cx);
-        let unsaved = self.surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default();
-        let change = move |file: &mut EditorFile| {
-            if file.is_among(&unsaved) {
-                return Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME));
-            }
-            file.change(&changes)
-        };
-        let done = |this: &mut Self, done, cx: &mut Context<Self>| {
-            this.editor_asked.pop_front();
-            this.show_editor_file(cx);
-            over(this, done, cx);
-        };
-        self.at_editor_file(change, done, cx);
+        self.at_editor_file(Some(changes), over, cx);
     }
 
-    /// Does `act` with the file once all that was asked for before is done, and not on the window's thread: it
-    /// may have to wait for the disk or for another program.
-    fn at_editor_file<R: Send + 'static>(&mut self, act: impl FnOnce(&mut EditorFile) -> R + Send + 'static, over: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+    /// Makes the changes in the file, or reads it again (`None`), after what was asked for before, and not on the
+    /// window's thread.
+    fn at_editor_file(&mut self, changes: Option<serde_json::Map<String, Value>>, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
         let before = self.editor_work.take();
         self.editor_work = Some(cx.spawn(async move |this, cx| {
             if let Some(before) = before {
                 before.await;
             }
             let Ok(mut file) = this.read_with(cx, |this, _| this.editor_file.clone()) else { return };
-            let (file, done) = cx
-                .background_spawn(async move {
-                    let done = act(&mut file);
-                    (file, done)
-                })
-                .await;
+            let own = file.clone();
+            let held = cx.background_spawn(async move { changes.map(|changes| Ok((own.hold()?, changes))).transpose() }).await;
+            // (what has unsaved text is asked last: the user goes on meanwhile)
+            let Ok(unsaved) = this.read_with(cx, |this, cx| this.surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default()) else { return };
+            let work = cx.background_spawn(async move {
+                let done = held.and_then(|held| match held {
+                    Some(_) if file.is_among(&unsaved) => Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME)),
+                    Some((held, changes)) => file.change(&held, &changes, || ()),
+                    None => {
+                        file.read_again();
+                        Ok(())
+                    }
+                });
+                (file, done)
+            });
+            let (file, done) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let was = std::mem::replace(&mut this.editor_file, file);
-                over(this, done, cx);
                 if this.editor_file != was {
                     this.follow_editor_file(cx);
                 }
+                over(this, done, cx);
             });
         }));
     }
@@ -1622,7 +1605,7 @@ impl DeckhandApp {
                         self.change_job_form(|was| format!("{}{GIVEN_UP}", was.trim_end_matches(GIVEN_UP)), cx);
                         self.command(command, After::GivenUp, cx);
                     }
-                    None if answer.choice() == Choice::Approve => self.leave(notice, window),
+                    None if answer.choice() == Choice::Approve => self.leave(notice, window, cx),
                     _ => {}
                 }
                 After::Nothing
@@ -1704,10 +1687,21 @@ impl DeckhandApp {
     /// Closes the window, or else asks the user.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let may = self.may_close(window, cx);
-        if may {
+        if may && self.has_written(window, cx) {
             window.remove_window();
         }
         may
+    }
+
+    /// Whether nothing is being written of the editor's settings; else the window goes once it is, which is soon.
+    fn has_written(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(work) = self.editor_work.take().filter(|work| !work.is_ready()) else { return true };
+        cx.spawn_in(window, async move |_, cx| {
+            work.await;
+            let _ = cx.update(|window, _| window.remove_window());
+        })
+        .detach();
+        false
     }
 
     /// The Dock, a script or another app asks Deckhand to quit: as ⌘Q does, with the question where the
@@ -1790,14 +1784,16 @@ impl DeckhandApp {
         Ok(())
     }
 
-    fn leave(&mut self, notice: &QuitNotice, window: &mut Window) {
+    fn leave(&mut self, notice: &QuitNotice, window: &mut Window, cx: &mut Context<Self>) {
         self.leaving = true;
         if let Some(dir) = self.data_dir.as_ref().filter(|_| notice.sessions_run_on)
             && let Err(why) = std::fs::write(dir.join(QUIT_NOTICE_FILE), "shown\n")
         {
             eprintln!("Deckhand: {QUIT_NOTICE_FILE}: {why}"); // it is said again next time
         }
-        window.remove_window();
+        if self.has_written(window, cx) {
+            window.remove_window();
+        }
     }
 
     // ---- the core ----
@@ -4323,6 +4319,12 @@ mod link_tests {
         assert_eq!(desk.ui("editor")["tab_size"], 4, "the panels show what is so");
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
         desk.press("cmd-s");
+        // (typed after the press, and before the window gets to write)
+        let answer = desk.ask_editor(json!({"tab_size": 2}));
+        desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
+        desk.cx.run_until_parked();
+        assert!(answer.take().unwrap().unwrap_err().contains("not saved"));
+        desk.press("cmd-s");
         change(&mut desk).unwrap();
         assert!(std::fs::read_to_string(&theirs).unwrap().contains("tab_size"));
     }
@@ -4344,8 +4346,8 @@ mod link_tests {
         }
     }
 
-    /// Another program has the lock: the window goes on, the panels show what was pressed, and it is all written in
-    /// its turn once the lock is let go of. What cannot be written is shown as it was, with the reason.
+    /// Another program has the lock, and is not waited for long: nothing is written, the user hears why, and the
+    /// panels show what is so all the while. The window goes on meanwhile.
     #[test]
     fn a_lock_on_the_editors_settings_does_not_hold_up_the_window() {
         let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
@@ -4359,27 +4361,38 @@ mod link_tests {
         let let_go = std::thread::spawn({
             let free = free.clone();
             move || {
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_secs(3));
                 free.store(true, std::sync::atomic::Ordering::SeqCst);
                 drop(theirs);
             }
         });
-        let asked: Vec<_> = [json!({"tab_size": 2}), json!({"wrap_code": true}), json!({"tab_size": 8})].into_iter().map(|settings| desk.ask_editor(settings)).collect();
-        let shown = desk.ui("editor");
-        assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "the window waited for the lock");
-        assert_eq!((&shown["tab_size"], &shown["wrap_code"], file.exists()), (&json!(8), &json!(true), false));
-        assert!(asked.iter().all(|answer| answer.take().is_none()), "nobody is told that it is done");
+        let answer = desk.ask_editor(json!({"autosave": "leave"}));
+        assert_eq!((desk.ui("editor")["autosave"].clone(), answer.take()), (json!("off"), None), "it is not in force yet");
         desk.cx.run_until_parked();
+        assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "it waited for the lock");
+        assert!(answer.take().unwrap().unwrap_err().contains("Try again"));
+        assert_eq!((desk.ui("editor")["autosave"].clone(), file.exists()), (json!("off"), false));
         let_go.join().unwrap();
-        assert!(asked.iter().all(|answer| answer.take() == Some(Ok(()))));
-        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"tab_size": 8, "wrap_code": true}));
-
-        std::fs::write(&file, "{").unwrap();
-        let answer = desk.ask_editor(json!({"tab_size": 2}));
-        assert_eq!(desk.ui("editor")["tab_size"], 2);
+        // two presses at once are both written
+        let asked = [json!({"tab_size": 2}), json!({"wrap_code": true})].map(|settings| desk.ask_editor(settings));
         desk.cx.run_until_parked();
-        assert!(answer.take().unwrap().unwrap_err().contains("cannot be read"));
-        assert_eq!((&desk.ui("editor")["tab_size"], std::fs::read_to_string(&file).unwrap().as_str()), (&json!(8), "{"));
+        assert!(asked.iter().all(|answer| answer.take() == Some(Ok(()))));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"tab_size": 2, "wrap_code": true}));
+    }
+
+    /// The window goes once what was chosen is in the file.
+    #[test]
+    fn closing_waits_for_a_setting_that_is_being_written() {
+        let desk = &mut Desk::new(json!([[8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        let _asked = desk.ask_editor(json!({"autosave": "leave"}));
+        let view = desk.view.clone();
+        assert!(desk.cx.update_window(desk.handle, |_, window, cx| view.update(cx, |v, cx| v.close(window, cx))).unwrap());
+        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_ok(), "the program would end, and the choice with it");
+        desk.cx.run_until_parked();
+        assert!(std::fs::read_to_string(dir.path().join(editor_file::NAME)).is_ok_and(|text| text.contains("leave")));
+        assert!(desk.cx.update_window(desk.handle, |_, _, _| ()).is_err(), "the window closed");
     }
 
     /// A press in Settings, the file, the panels, and an editor that is open: one is the others'.

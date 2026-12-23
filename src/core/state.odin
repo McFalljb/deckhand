@@ -555,7 +555,7 @@ State :: struct {
 	home:                  u64, // the Home session (open session id; 0 = not made yet): Deckhand's own agent
 	home_open:             bool, // derived mirror: state.home != 0 && state.current_session == state.home
 	last_non_home_session: u64, // core-only: non-Home session remembered when entering Atlas so Set_Home{open=false} returns there
-	home_over_ide:         bool, // core-only: that session's IDE was in front then
+	home_over_ide:         u64, // core-only: the session whose IDE was in front then (0: none)
 	atlas_pending:         int, // live count of pending mod approvals/drift + pending instruction rule proposals (zero disk I/O in core_tick)
 	memory_indexing:       bool, // true while background FTS5 memory_sync worker is running
 	memory_sync_gen:       u64, // monotonic counter incremented each time background memory_sync completes

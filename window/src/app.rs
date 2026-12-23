@@ -4926,7 +4926,10 @@ mod link_tests {
             assert!(turn < deadline, "the script hangs");
             draw(&mut cx, handle);
             match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
-                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(1)), // (a step's limits are of this clock: the core, a real thread, is given many turns)
+                // the core is a real thread, and a step's limits are of the test's clock: were that to go on by the
+                // turn, ten seconds would be over in two. It goes a tenth as fast as the real one, so what ends
+                // a script that hangs is the deadline here
+                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(turn.elapsed() / 10),
                 over => {
                     assert!(turn.elapsed() < crate::script_host::CORE_WAIT, "the quit waited {:?} for a core that was gone", turn.elapsed());
                     break over;

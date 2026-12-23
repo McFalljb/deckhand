@@ -115,7 +115,7 @@ libc.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui-fast-apple.workspace = true
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSGraphics", "NSPasteboard", "NSResponder", "NSSound", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAppearance", "NSApplication", "NSDockTile", "NSGraphics", "NSPasteboard", "NSResponder", "NSSound", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSString", "NSURL"] }
 
 [dev-dependencies]

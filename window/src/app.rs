@@ -28,7 +28,7 @@ use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::{PaneFact, WindowFacts};
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
-use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp, WindowReply, WindowRequest};
+use deckhand_wire::request::{Appearance, NotifyMeta, SetupSheetOp, WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::View;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
@@ -372,8 +372,10 @@ pub struct DeckhandApp {
     mod_prompt: Option<ModPrompt>,
     replied: u64,
     system_light: bool,
-    /// the Dock's now
+    /// the Dock's badge, the window's title and its frame's look now
     badge: usize,
+    title: String,
+    worn: Appearance,
     /// the menu bar is this window's
     menus: bool,
     /// the project's on screen, as they were looked up last
@@ -425,6 +427,10 @@ impl WindowHost for Asks<'_, '_> {
         }
     }
 
+    fn set_appearance(&mut self, mode: Appearance) {
+        self.app.wear(mode, self.cx);
+    }
+
     fn setup_sheet(&mut self, op: SetupSheetOp, text: &str) {
         match op {
             SetupSheetOp::Begin => self.app.set_ui("welcome_open", true.into(), self.cx),
@@ -465,6 +471,7 @@ impl DeckhandApp {
         let app = cx.new(|cx| {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.window_changed(window, cx);
+                this.system_appearance(cx);
                 this.look_up_files(cx); // another program may have made one
                 this.follow_motion(cx);
             })
@@ -472,11 +479,7 @@ impl DeckhandApp {
             cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
             cx.observe_window_display(window, Self::window_changed).detach(); // another screen, or its rate
             cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
-            cx.observe_window_appearance(window, |this, window, _| {
-                this.system_light = is_light(window);
-                this.tell_appearance();
-            })
-            .detach();
+            cx.observe_window_appearance(window, |this, _, cx| this.system_appearance(cx)).detach();
             cx.subscribe_in(&layer, window, |this: &mut Self, _, event, window, cx| match event {
                 ProtectedEvent::Answered(answer) => this.answered(answer, window, cx),
                 ProtectedEvent::EmergencyReset => this.reset_to_shipped(cx),
@@ -533,8 +536,10 @@ impl DeckhandApp {
                 wanted: HashSet::new(),
                 mod_prompt: None,
                 replied: 0,
-                system_light: is_light(window),
+                system_light: is_light(cx),
                 badge: 0,
+                title: String::new(),
+                worn: Appearance::System,
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
@@ -1452,18 +1457,42 @@ impl DeckhandApp {
         }
     }
 
-    /// The Dock's badge, as the views have it now.
-    fn dress(&mut self, cx: &App) {
-        let badge = {
+    /// The Dock's badge, the window's title and its frame's look, as the views have them now.
+    fn dress(&mut self, cx: &mut Context<Self>) {
+        let (badge, title, mode) = {
             fn of(view: &Option<Arc<View>>) -> &Value {
                 view.as_ref().map_or(&Value::Null, |view| &view.value)
             }
             let views = self.shell.read(cx).views();
-            let [sessions, workspaces, settings] = ["sessions", "workspaces", "settings"].map(|name| views.get(name));
-            needing_you(of(&sessions), of(&workspaces), of(&settings))
+            let [sessions, workspaces, settings, status] = ["sessions", "workspaces", "settings", "status"].map(|name| views.get(name));
+            let mode = of(&settings)["appearance"].as_str().and_then(Appearance::from_wire_name);
+            (needing_you(of(&sessions), of(&workspaces), of(&settings)), window_title(of(&sessions), of(&workspaces), of(&status)), mode)
         };
         if std::mem::replace(&mut self.badge, badge) != badge {
             self.machine.badge(badge);
+        }
+        if self.title != title {
+            self.title.clone_from(&title);
+            self.in_window(cx, move |_, window, _| window.set_window_title(&title));
+        }
+        if let Some(mode) = mode {
+            self.wear(mode, cx);
+        }
+    }
+
+    /// The window's frame is light or dark, or as the system is.
+    fn wear(&mut self, mode: Appearance, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.worn, mode) != mode {
+            self.machine.wear(mode);
+            self.system_appearance(cx); // (no window hears of the system while it is made to look otherwise)
+        }
+    }
+
+    /// Whether the system is light now, whatever the window is.
+    fn system_appearance(&mut self, cx: &App) {
+        let light = is_light(cx);
+        if std::mem::replace(&mut self.system_light, light) != light {
+            self.tell_appearance();
         }
     }
 
@@ -1645,7 +1674,7 @@ impl DeckhandApp {
         if full || changed.contains("atlas") {
             self.sync_prompts(cx);
         }
-        if full || ["sessions", "workspaces", "settings"].iter().any(|name| changed.contains(*name)) {
+        if full || ["sessions", "workspaces", "settings", "status"].iter().any(|name| changed.contains(*name)) {
             self.dress(cx);
         }
         if (full || changed.contains("files"))
@@ -1823,8 +1852,8 @@ fn origin_of(origin: deckhand_shell::Origin) -> Origin {
     }
 }
 
-fn is_light(window: &Window) -> bool {
-    matches!(window.appearance(), WindowAppearance::Light | WindowAppearance::VibrantLight)
+fn is_light(cx: &App) -> bool {
+    matches!(cx.window_appearance(), WindowAppearance::Light | WindowAppearance::VibrantLight)
 }
 
 /// How many sessions wait for the user or stopped with an error, for the Dock (`sessions_waiting_count`,
@@ -1839,6 +1868,25 @@ fn needing_you(sessions: &Value, workspaces: &Value, settings: &Value) -> usize 
     let here = |no: &Value| no.as_u64().unwrap_or(0) == 0 || machines.iter().any(|one| one["no"] == *no && one["status"] == "online");
     // (Atlas's own chat waits in no list)
     rows(&sessions["open"]).iter().filter(|one| one["home"] != true && (one["quick"] == "waiting" || one["error"] == true) && here(&one["machine"])).count()
+}
+
+/// Mission Control, the Window menu and a screen reader say it: where the session on screen is, and its title.
+fn window_title(sessions: &Value, workspaces: &Value, status: &Value) -> String {
+    let find = |rows: &Value, key: &str, id: &Value| rows.as_array().into_iter().flatten().find(|one| one[key] == *id).cloned();
+    let text = |v: &Value| v.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    let name = if let Some(session) = find(&sessions["open"], "id", &sessions["current"]) {
+        let project = find(&workspaces["items"], "id", &session["project"]).filter(|one| one["group"] != "chats");
+        let folder = || if session["home"] == true { Path::new(session["cwd"].as_str()?).file_name()?.to_str().map(str::to_owned) } else { None };
+        let place = project.and_then(|one| text(&one["display"])).or_else(folder).unwrap_or_else(|| "Chat".into());
+        let machine = find(&workspaces["machines"], "no", &session["machine"]).and_then(|one| text(&one["name"]));
+        let title = text(&session["title"]).unwrap_or_else(|| "Untitled session".into());
+        machine.into_iter().chain([place, title]).collect::<Vec<_>>().join(" · ")
+    } else if let Some(workspace) = text(&status["workspace"]) {
+        format!("{workspace} · Files")
+    } else {
+        return "Deckhand".into();
+    };
+    format!("{} — Deckhand", name.replace(char::is_control, ""))
 }
 
 fn format_command_result(result: &CommandResult) -> String {
@@ -3901,6 +3949,27 @@ mod link_tests {
         }
         desk.views(focus(""));
         assert_eq!(seen(&mut desk).last(), Some(&false));
+    }
+
+    #[test]
+    fn the_windows_title_and_frame_follow_the_session_and_the_look() {
+        let mut desk = split_desk();
+        let title = |desk: &mut Desk| desk.cx.update_window(desk.handle, |_, window, _| window.window_title()).unwrap();
+        assert_eq!(title(&mut desk), "site · Fix login — Deckhand");
+        let row = json!({"id": 1, "title": "a\u{0}b\nc", "project": 0, "machine": 2, "agent": "pi", "active_tab": 7});
+        desk.views(json!({"sessions": {"current": 1, "open": [row]}, "workspaces": {"items": [], "machines": [{"no": 2, "name": "studio", "status": "online"}]}}));
+        assert_eq!(title(&mut desk), "studio · Chat · abc — Deckhand");
+        desk.views(json!({"sessions": {"current": 0, "open": []}}));
+        assert_eq!(title(&mut desk), "Deckhand");
+
+        let worn = |desk: &mut Desk| desk.cx.update(|cx| desk.view.update(cx, |v, _| std::mem::take(&mut v.machine.did).into_iter().filter(|d| d.starts_with("wear")).collect::<Vec<_>>()));
+        worn(&mut desk);
+        for (mode, does) in [("dark", vec!["wear dark"]), ("dark", vec![]), ("light", vec!["wear light"]), ("system", vec!["wear system"])] {
+            desk.views(json!({"settings": {"appearance": mode}}));
+            assert_eq!(worn(&mut desk), does, "{mode}");
+        }
+        desk.ask(json!({"op": "appearance", "mode": "dark"}));
+        assert_eq!(worn(&mut desk), ["wear dark"]);
     }
 
     #[test]

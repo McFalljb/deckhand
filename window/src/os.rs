@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use deckhand_wire::request::NotifyMeta;
+use deckhand_wire::request::{Appearance, NotifyMeta};
 use deckhand_wire::skew::version_parse;
 use gpui_kit::{App, SystemNotification, SystemNotificationAction};
 #[cfg(not(target_os = "macos"))]
@@ -16,7 +16,7 @@ use objc2::{MainThreadMarker, rc::Retained};
 #[expect(deprecated, reason = "the one form of a list of files that GPUI reads too")]
 use objc2_app_kit::NSFilenamesPboardType;
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSApplication, NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
+use objc2_app_kit::{NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSArray, NSBundle, NSData, NSString, NSURL};
 
@@ -277,6 +277,27 @@ impl Machine {
         #[cfg(target_os = "macos")]
         if let Some(main) = MainThreadMarker::new() {
             NSApplication::sharedApplication(main).dockTile().setBadgeLabel((count > 0).then(|| NSString::from_str(&count.to_string())).as_deref());
+        }
+    }
+
+    /// The frames of the windows are light or dark, whatever the system is. The app's own look is never set:
+    /// it says what the system's is.
+    pub fn wear(&mut self, mode: Appearance) {
+        if self.hush("wear", mode.wire_name()) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(main) = MainThreadMarker::new() {
+            // SAFETY: constants of AppKit's.
+            let name = match mode {
+                Appearance::System => None,
+                Appearance::Light => Some(unsafe { NSAppearanceNameAqua }),
+                Appearance::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
+            };
+            let look = name.and_then(NSAppearance::appearanceNamed);
+            for window in NSApplication::sharedApplication(main).windows() {
+                window.setAppearance(look.as_deref());
+            }
         }
     }
 

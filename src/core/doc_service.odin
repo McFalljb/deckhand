@@ -1166,6 +1166,7 @@ doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		had := d.conflict != nil
 		if err := doc_save_apply(d, c.rev, c.overwrite_disk); err != "" do return fail(err), ch || (d.conflict != nil) != had
 		library_store_note_path_changed(d.key.path, bump_cp = true)
+		settings_after_save(0, d.key.path) // an agent reads it at start: offer a reload
 		return {ok = true, data = doc_json("saved_rev", d.saved_rev, "disk", doc_hash_hex(d.base.hash))}, true
 	case Doc_Reload:
 		d, fr := doc_of(c.doc_id, caller)

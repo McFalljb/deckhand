@@ -4412,6 +4412,7 @@ mod link_tests {
             let Some(command) = host::command_of(action.id, &now) else { continue };
             let allowed = host::refusal(&command).is_none();
             for of in [Of::Bundled, Of::UserOverride] {
+                cx.update(|cx| view.update(cx, |v, cx| v.set_ui("palette_open", false.into(), cx))); // (open, its action closes it)
                 cx.update(|cx| view.update(cx, |_, cx| host.run_action(action, of, cx)));
                 assert_eq!(!commands(&link.sent()).is_empty(), allowed, "{}", action.id);
             }

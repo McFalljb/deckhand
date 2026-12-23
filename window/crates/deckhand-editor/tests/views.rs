@@ -1800,6 +1800,32 @@ fn the_toolbar_steps_back_and_forth() {
     }
 }
 
+struct Narrow(Entity<CodeEditorView>);
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::div().w(px(300.)).h_full().child(self.0.clone())
+    }
+}
+
+#[test]
+fn a_files_long_name_gives_way_to_the_tools() {
+    // what is right of the name in a narrow bar, whatever the name is
+    let tools = |path: &str| {
+        let mut desk = Desk::new(Core::new("one\n"));
+        let doc = desk.document(path, 1);
+        let (window, _) = desk.window(move |window, cx| Narrow(cx.new(|cx| CodeEditorView::new(doc, window, cx))));
+        desk.settle();
+        let save = desk.on(window, |w, _| w.find("editor-save").bounds());
+        assert!(save.right() <= px(300.), "{save:?}");
+        let shot = desk.cx.capture_screenshot(window).unwrap();
+        let scale = shot.width() as f32 / 800.;
+        let at = |v: gpui_kit::Pixels| (f32::from(v) * scale) as u32;
+        image::imageops::crop_imm(&shot, at(save.left()), at(save.top()), at(save.size.width), at(save.size.height)).to_image()
+    };
+    assert!(tools("/p/a.rs") == tools("/p/a-name-that-is-much-too-long-for-this-pane-of-the-window.rs"), "the name is drawn over the tools");
+}
+
 #[test]
 fn a_read_only_file_says_why() {
     let mut core = Core::new("one\r\n\ttwo\r\n");

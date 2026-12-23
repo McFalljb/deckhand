@@ -1,7 +1,9 @@
 //! Text in a project's files, by ripgrep's own crates.
 
 use std::{
-    collections::BTreeMap,
+    cell::OnceCell,
+    collections::{BTreeMap, HashMap},
+    io::Read as _,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -11,7 +13,7 @@ use std::{
 };
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use grep_matcher::Matcher as _;
+use grep_matcher::{Captures, Match, Matcher as _};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use serde::{Deserialize, Serialize};
@@ -20,12 +22,13 @@ use crate::{
     Stop,
     files::{list, threads},
     guard::Guard,
+    replace::{self, Digest, Edit, UNDO_MAX},
 };
 
 /// How many matches one search finds: it says so when there are more.
 pub const HITS_MAX: usize = 10_000;
 /// The editor's own limit (`open_file`, docs/PROTOCOL.md).
-const FILE_MAX: u64 = 20 << 20;
+pub(crate) const FILE_MAX: u64 = 20 << 20;
 /// How many files a thread takes at a time.
 const CHUNK: usize = 32;
 /// How much of a line is shown: before the match, and in all.
@@ -48,6 +51,13 @@ pub struct Query {
     pub exclude: String,
     /// Files git ignores too.
     pub ignored: bool,
+    /// What is to be there instead: every hit has its [`Edit`]. With `regex`, `$1`, `${name}` and `$0` are
+    /// what the groups matched.
+    pub replace: Option<String>,
+    /// The text of the files that are open with unsaved changes, by their real paths: it is looked in, not
+    /// what the disk has.
+    #[serde(skip)]
+    pub unsaved: HashMap<PathBuf, String>,
 }
 
 /// One match.
@@ -61,6 +71,12 @@ pub struct Hit {
     pub text: String,
     /// Where the match is in `text`, in bytes.
     pub at: [usize; 2],
+    /// What would be there instead, as far as it is shown. `None`: it is as it would be, or stays as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// The same in the file, whole.
+    #[serde(skip)]
+    pub edit: Option<Edit>,
 }
 
 /// The matches of one file, in their order.
@@ -69,19 +85,79 @@ pub struct Found {
     pub path: PathBuf,
     pub rel: String,
     pub hits: Vec<Hit>,
+    /// Why nothing in it can be replaced.
+    pub stays: Option<&'static str>,
+    /// Of the text that was looked in, for a replace.
+    #[serde(skip)]
+    pub digest: Digest,
+}
+
+impl Found {
+    fn stay(&mut self, why: &'static str) {
+        self.stays = Some(why);
+        for hit in &mut self.hits {
+            (hit.with, hit.edit) = (None, None);
+        }
+    }
+
+    /// How much an undo of it would keep.
+    fn weight(&self) -> usize {
+        self.hits.iter().filter_map(|hit| hit.edit.as_ref()).map(|edit| size_of::<Edit>() + edit.old.len() + edit.new.len()).sum()
+    }
 }
 
 /// How a search ended.
-#[derive(Clone, Copy, Default, PartialEq, Serialize, Debug)]
+#[derive(Clone, Default, PartialEq, Serialize, Debug)]
 pub struct Done {
     /// It stopped at [`HITS_MAX`].
     pub more: bool,
+    /// What the user may not have meant with the pattern or what replaces it, in one line.
+    pub note: String,
+}
+
+/// See [`Done::note`]: a pattern that matches nothing at all everywhere, and a group it has not.
+fn note(query: &Query, matcher: &RegexMatcher) -> String {
+    let Some(with) = query.replace.as_ref().filter(|_| query.regex) else { return String::new() };
+    if matcher.is_match(b"").unwrap_or(false) {
+        return "The pattern can match nothing at all. Such places stay as they are.".into();
+    }
+    let groups = Groups { count: matcher.capture_count(), missing: OnceCell::new() };
+    let named = |name: &str| {
+        let group = matcher.capture_index(name);
+        if group.is_none() {
+            groups.missing.get_or_init(|| name.into());
+        }
+        group
+    };
+    groups.interpolate(named, b"", with.as_bytes(), &mut Vec::new());
+    groups.missing.get().map(|group| format!("The pattern has no group {group}: nothing is put in for it.")).unwrap_or_default()
+}
+
+/// The groups a pattern has, to hear of one it has not.
+struct Groups {
+    count: usize,
+    missing: OnceCell<String>,
+}
+
+impl Captures for Groups {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn get(&self, group: usize) -> Option<Match> {
+        if group >= self.count {
+            self.missing.get_or_init(|| group.to_string());
+        }
+        None
+    }
 }
 
 /// What the words are looked for by. An error is one line to show.
 pub fn matcher(query: &Query) -> Result<RegexMatcher, String> {
     let mut build = RegexMatcherBuilder::new();
-    build.case_smart(!query.case).word(query.word).fixed_strings(!query.regex).line_terminator(Some(b'\n'));
+    build.case_smart(!query.case).word(query.word).fixed_strings(!query.regex);
+    // `^` and `$` are a line's, and the `\r` before its `\n` is no part of it
+    build.multi_line(true).crlf(true).line_terminator(Some(b'\n'));
     // (the regex crate draws where the mistake is over several lines, and says what it is in the last)
     build.build(&query.text).map_err(|error| error.to_string().trim().lines().last().unwrap_or_default().trim_start_matches("error: ").to_owned())
 }
@@ -128,6 +204,7 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
     let mut files = list(&root, guard, query.ignored, stop);
     files.retain(|rel| include.as_ref().is_none_or(|set| set.is_match(rel)) && !exclude.as_ref().is_some_and(|set| set.is_match(rel)));
 
+    let note = note(query, &matcher);
     let next = AtomicUsize::new(0);
     let enough = AtomicBool::new(false);
     let (files, over) = (&files, || stop() || enough.load(Ordering::Relaxed));
@@ -136,11 +213,11 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
         for _ in 0..threads().min(files.len().div_ceil(CHUNK)) {
             let (send, matcher, next, over, root) = (send.clone(), matcher.clone(), &next, &over, &root);
             scope.spawn(move || {
-                let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_number(true).build();
+                let mut look = InFile::new(query, &matcher);
                 while !over() {
                     let from = next.fetch_add(CHUNK, Ordering::Relaxed);
                     let Some(chunk) = files.get(from..files.len().min(from + CHUNK)).filter(|chunk| !chunk.is_empty()) else { return };
-                    let found = chunk.iter().take_while(|_| !over()).filter_map(|rel| in_file(&mut searcher, &matcher, guard, root, rel)).collect();
+                    let found = chunk.iter().take_while(|_| !over()).filter_map(|rel| look.file(guard, root, rel)).collect();
                     if send.send((from / CHUNK, found)).is_err() {
                         return;
                     }
@@ -151,7 +228,7 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
 
         // the threads are done in any order: what is ahead of its turn waits
         let mut waiting = BTreeMap::new();
-        let (mut turn, mut count, mut more) = (0, 0, false);
+        let (mut turn, mut count, mut more, mut kept) = (0, 0, false, 0);
         let mut ready: Vec<Found> = Vec::new();
         let mut told: Option<Instant> = None;
         for (chunk, found) in receive {
@@ -164,6 +241,11 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
                         file.hits.truncate(HITS_MAX - count);
                     }
                     count += file.hits.len();
+                    kept += file.weight();
+                    if kept > UNDO_MAX {
+                        kept -= file.weight();
+                        file.stay("too much for one Undo");
+                    }
                     if !file.hits.is_empty() {
                         ready.push(file);
                     }
@@ -181,22 +263,101 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
         if !ready.is_empty() && !stop() {
             tell(ready);
         }
-        Ok(Done { more })
+        Ok(Done { more, note })
     })
 }
 
-fn in_file(searcher: &mut Searcher, matcher: &RegexMatcher, guard: &Guard, root: &Path, rel: &str) -> Option<Found> {
-    let path = root.join(rel);
-    let file = guard.open(root, &path, FILE_MAX)?;
-    let mut lines = Lines { matcher, hits: Vec::new(), binary: false };
-    searcher.search_file(matcher, &file, &mut lines).ok()?;
-    (!lines.binary && !lines.hits.is_empty()).then_some(Found { path, rel: rel.into(), hits: lines.hits })
+/// Looks in one file after another.
+struct InFile<'a> {
+    query: &'a Query,
+    matcher: &'a RegexMatcher,
+    /// As it comes from the disk, whatever it is written in.
+    searcher: Searcher,
+    /// Byte for byte: where a match is, is where it is in the file.
+    exact: Searcher,
+}
+
+const BOM: &[u8] = "\u{feff}".as_bytes();
+
+impl<'a> InFile<'a> {
+    fn new(query: &'a Query, matcher: &'a RegexMatcher) -> Self {
+        let mut build = SearcherBuilder::new();
+        build.binary_detection(BinaryDetection::quit(0)).line_number(true);
+        Self { query, matcher, searcher: build.build(), exact: build.bom_sniffing(false).build() }
+    }
+
+    fn file(&mut self, guard: &Guard, root: &Path, rel: &str) -> Option<Found> {
+        let path = root.join(rel);
+        let mut file = guard.open(root, &path, FILE_MAX)?;
+        let unsaved = self.query.unsaved.get(&path);
+        let mut lines = Lines { matcher: self.matcher, query: self.query, from: 0, hits: Vec::new(), binary: false };
+        if self.query.replace.is_none() && unsaved.is_none() {
+            self.searcher.search_file(self.matcher, &file, &mut lines).ok()?;
+            return lines.found(path, rel);
+        }
+        let bytes = match unsaved {
+            Some(text) => text.as_bytes().to_vec(),
+            None => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).ok()?;
+                bytes
+            }
+        };
+        if std::str::from_utf8(&bytes).is_ok() {
+            let text = bytes.strip_prefix(BOM).unwrap_or(&bytes);
+            lines.from = bytes.len() - text.len();
+            self.exact.search_slice(self.matcher, text, &mut lines).ok()?;
+            lines.binary |= !lines.hits.is_empty() && bytes.contains(&0);
+        } else {
+            self.searcher.search_reader(self.matcher, &*bytes, &mut lines).ok()?;
+        }
+        let mut found = lines.found(path, rel)?;
+        if self.query.replace.is_some() {
+            if std::str::from_utf8(&bytes).is_err() {
+                found.stay("not UTF-8");
+            }
+            let more: isize = found.hits.iter().filter_map(|hit| hit.edit.as_ref()).map(Edit::grows).sum();
+            if bytes.len().saturating_add_signed(more) as u64 > FILE_MAX {
+                found.stay("it would be over 20 MB");
+            }
+            found.digest = replace::digest(&bytes);
+        }
+        Some(found)
+    }
 }
 
 struct Lines<'a> {
     matcher: &'a RegexMatcher,
+    query: &'a Query,
+    /// Where in the file it begins to look.
+    from: usize,
     hits: Vec<Hit>,
     binary: bool,
+}
+
+impl Lines<'_> {
+    fn found(self, path: PathBuf, rel: &str) -> Option<Found> {
+        (!self.binary && !self.hits.is_empty()).then(|| Found { path, rel: rel.into(), hits: self.hits, stays: None, digest: Digest::default() })
+    }
+
+    /// What is to be there instead of the match `one` of a line that is at `at` in the file. `None`: the
+    /// same, or what is no text.
+    fn edit(&self, line: &[u8], one: Match, at: usize) -> Option<Edit> {
+        let with = self.query.replace.as_ref()?;
+        let old = std::str::from_utf8(&line[one]).ok()?;
+        let new = if self.query.regex && with.contains('$') {
+            let mut groups = self.matcher.new_captures().ok()?;
+            if !self.matcher.captures_at(line, one.start(), &mut groups).ok()? || groups.as_match() != one {
+                return None;
+            }
+            let mut new = Vec::new();
+            groups.interpolate(|name| self.matcher.capture_index(name), line, with.as_bytes(), &mut new);
+            String::from_utf8(new).ok()?
+        } else {
+            with.clone()
+        };
+        (new != old).then(|| Edit { at: at + one.start(), old: old.into(), new })
+    }
 }
 
 impl Sink for Lines<'_> {
@@ -207,11 +368,14 @@ impl Sink for Lines<'_> {
         let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
         let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
         let line = found.line_number().unwrap_or(1);
+        let at = self.from + found.absolute_byte_offset() as usize;
         self.matcher
             .find_iter(bytes, |one| {
                 if !one.is_empty() {
-                    let (text, at) = excerpt(bytes, one.start(), one.end());
-                    self.hits.push(Hit { line, column: String::from_utf8_lossy(&bytes[..one.start()]).chars().count() + 1, text, at });
+                    let (text, span) = excerpt(bytes, one.start(), one.end());
+                    let edit = self.edit(bytes, one, at);
+                    let with = edit.as_ref().map(|edit| shown(&edit.new));
+                    self.hits.push(Hit { line, column: String::from_utf8_lossy(&bytes[..one.start()]).chars().count() + 1, text, at: span, with, edit });
                 }
                 self.hits.len() <= HITS_MAX
             })
@@ -223,6 +387,16 @@ impl Sink for Lines<'_> {
         self.binary = true;
         Ok(false)
     }
+}
+
+/// As much of a text as a row has room for. A tab, or what else has no width of its own, is a space in a list.
+fn shown(text: &str) -> String {
+    let end = text.floor_char_boundary(LINE_MAX);
+    let mut shown = text[..end].replace(|c: char| c.is_ascii_control(), " ");
+    if end < text.len() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// A line as a narrow list shows it: not indented, and from a little before the match, which is otherwise
@@ -291,6 +465,7 @@ mod tests {
         assert_eq!(places(&root, &guard, Query { case: true, ..query("needle") }), [b.clone(), a1.clone(), a3.clone()]);
         assert_eq!(places(&root, &guard, Query { word: true, ..query("needle") }), [b.clone(), a1.clone(), a2.clone()]);
         assert_eq!(places(&root, &guard, Query { regex: true, ..query(r"needles?\b.*$") }), [b.clone(), a1.clone(), a2.clone()], "to the end of its line");
+        assert_eq!(places(&root, &guard, Query { regex: true, ..query("1;$") }), [at("src/a.rs", 1, 14)], "whatever ends the line");
         assert_eq!(places(&root, &guard, query("needle.")), [], "a point is a point");
         assert_eq!(places(&root, &guard, Query { regex: true, ..query("x*") }), [], "a match of nothing is none");
         assert_eq!(places(&root, &guard, Query { ignored: true, ..query("needle") }), [b, at("out.log", 1, 1), a1, a2, a3], "never .git, a secret or a binary");

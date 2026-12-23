@@ -210,13 +210,18 @@ impl Guard {
     /// Opens a file of `root` to read it: never through a link, and not what is hidden, whatever was
     /// swapped for it since it was listed. `None` too for one that is empty, larger than `most` or no file.
     pub fn open(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
+        self.open_really(root, path, most).filter(|(file, _)| file.metadata().is_ok_and(|about| about.len() > 0)).map(|(file, _)| file)
+    }
+
+    /// [`Self::open`], also of an empty one: and where the file really is.
+    pub(crate) fn open_really(&self, root: &Path, path: &Path, most: u64) -> Option<(File, PathBuf)> {
         let file = open_as_it_is(path)?;
         let about = file.metadata().ok()?;
-        if !about.is_file() || about.len() == 0 || about.len() > most || self.is_sign_in(&about) {
+        if !about.is_file() || about.len() > most || self.is_sign_in(&about) {
             return None;
         }
         let real = path_of(&file)?;
-        (real.starts_with(root) && (real == path || !self.hides(&real))).then_some(file)
+        (real.starts_with(root) && (real == path || !self.hides(&real))).then_some((file, real))
     }
 }
 
@@ -235,6 +240,13 @@ fn id_of(file: &Metadata) -> Option<(u64, u64)> {
 fn open_as_it_is(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()
+}
+
+/// Where a file or a folder really is, with its name as the disk has it. `None`: it is not there.
+#[cfg(unix)]
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    path_of(&File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?)
 }
 
 /// Where an open file is, after every link on the way to it.

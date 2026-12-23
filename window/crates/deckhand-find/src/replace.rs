@@ -1,0 +1,581 @@
+//! Replacing what a search found: which edits a file gets ([`Plan`]), what they make of its text and what
+//! puts it back ([`Job`]), and writing that to a file nobody has open ([`rewrite`]).
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{Read as _, Write as _},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use rustix::fs::{AtFlags, Mode, OFlags, Stat};
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    guard::Guard,
+    search::{FILE_MAX, Found},
+};
+
+/// How much of the texts that were replaced, and of those in their place, one replace keeps for its undo.
+/// What is over it is not replaced.
+pub const UNDO_MAX: usize = 64 << 20;
+
+/// What tells a text from every other.
+pub type Digest = [u8; 32];
+
+pub fn digest(text: &[u8]) -> Digest {
+    Sha256::digest(text).into()
+}
+
+/// At `at`, `new` instead of `old`. In bytes, as all here is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Edit {
+    pub at: usize,
+    pub old: String,
+    pub new: String,
+}
+
+impl Edit {
+    pub fn grows(&self) -> isize {
+        self.new.len() as isize - self.old.len() as isize
+    }
+
+    pub fn end(&self) -> usize {
+        self.at + self.old.len()
+    }
+}
+
+/// What one file gets.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Job {
+    pub path: PathBuf,
+    /// Its path from the folder that was searched.
+    pub rel: String,
+    /// The text the edits are of: no other gets them.
+    pub was: Digest,
+    /// In their order, none over another.
+    pub edits: Vec<Edit>,
+}
+
+impl Job {
+    /// The text with its edits, and the job that makes the text before of it. `None`: `text` is another.
+    pub fn run(&self, text: &[u8]) -> Option<(Vec<u8>, Self)> {
+        if digest(text) != self.was {
+            return None;
+        }
+        let mut out = Vec::with_capacity(text.len());
+        let (mut from, mut back) = (0, Vec::with_capacity(self.edits.len()));
+        for edit in &self.edits {
+            if edit.at < from || text.get(edit.at..edit.end())? != edit.old.as_bytes() {
+                return None;
+            }
+            out.extend_from_slice(&text[from..edit.at]);
+            back.push(Edit { at: out.len(), old: edit.new.clone(), new: edit.old.clone() });
+            out.extend_from_slice(edit.new.as_bytes());
+            from = edit.end();
+        }
+        out.extend_from_slice(&text[from..]);
+        let back = Self { path: self.path.clone(), rel: self.rel.clone(), was: digest(&out), edits: back };
+        Some((out, back))
+    }
+}
+
+/// A place in a file that can be replaced.
+#[derive(Debug)]
+struct Place {
+    line: u64,
+    /// Where it was when it was found: that and the line are its name.
+    column: usize,
+    /// Where it is now, after others of its line were replaced.
+    now: usize,
+    edit: Edit,
+    done: bool,
+}
+
+#[derive(Debug)]
+struct Planned {
+    path: PathBuf,
+    rel: String,
+    was: Digest,
+    places: Vec<Place>,
+}
+
+/// Where a place is now, by the name it was found by.
+pub type Moved = Vec<(String, usize)>;
+
+/// What a search found to replace, and how far that is.
+#[derive(Default, Debug)]
+pub struct Plan {
+    /// Where the folder really is.
+    pub root: PathBuf,
+    files: Vec<Planned>,
+}
+
+impl Plan {
+    pub fn add(&mut self, found: &[Found]) {
+        self.files.extend(found.iter().filter(|file| file.stays.is_none()).map(|file| {
+            let place = |hit: &crate::Hit| Some(Place { line: hit.line, column: hit.column, now: hit.column, edit: hit.edit.clone()?, done: false });
+            Planned { path: file.path.clone(), rel: file.rel.clone(), was: file.digest, places: file.hits.iter().filter_map(place).collect() }
+        }));
+    }
+
+    /// What is left to do, by file. A place's name is `src/a.rs:12:5`, a whole file's `/src/a.rs`. `out`: the
+    /// places that are left out; `only`: the one place or file to do.
+    pub fn jobs(&self, out: &HashSet<String>, only: Option<&str>) -> Vec<Job> {
+        let job = |file: &Planned| {
+            let wanted = |place: &&Place| {
+                let name = format!("{}:{}:{}", file.rel, place.line, place.column);
+                !place.done && only.is_none_or(|only| only == name || only.strip_prefix('/') == Some(&file.rel)) && (only == Some(&name) || !out.contains(&name))
+            };
+            let edits: Vec<Edit> = file.places.iter().filter(wanted).map(|place| place.edit.clone()).collect();
+            (!edits.is_empty()).then(|| Job { path: file.path.clone(), rel: file.rel.clone(), was: file.was, edits })
+        };
+        self.files.iter().filter_map(job).collect()
+    }
+
+    /// `job` was done, and `back` undoes it. The places that are in another column now.
+    pub fn did(&mut self, job: &Job, back: &Job) -> Moved {
+        let Some(file) = self.files.iter_mut().find(|file| file.rel == job.rel && file.was == job.was) else { return Vec::new() };
+        file.was = back.was;
+        let mut moved = Vec::new();
+        let mut edits = job.edits.iter().peekable();
+        // by how much what follows is moved: in the file, and in its line
+        let (mut bytes, mut line, mut columns) = (0, 0, 0);
+        for place in &mut file.places {
+            if place.line != line {
+                (line, columns) = (place.line, 0);
+            }
+            if columns != 0 {
+                place.now = place.now.saturating_add_signed(columns);
+                moved.push((format!("{}:{}:{}", file.rel, place.line, place.column), place.now));
+            }
+            if edits.next_if(|edit| edit.at == place.edit.at).is_some() {
+                place.done = true;
+                bytes += place.edit.grows();
+                columns += place.edit.new.chars().count() as isize - place.edit.old.chars().count() as isize;
+                place.edit.at = place.edit.at.saturating_add_signed(bytes - place.edit.grows());
+            } else {
+                place.edit.at = place.edit.at.saturating_add_signed(bytes);
+            }
+        }
+        debug_assert!(edits.next().is_none(), "what was done was planned");
+        moved
+    }
+
+    /// Where in each file something was put in, and the text that is of.
+    pub fn put_in(&self) -> PutIn {
+        let done = |file: &Planned| file.places.iter().filter(|place| place.done).map(|place| place.edit.at..place.edit.at + place.edit.new.len()).collect::<Vec<_>>();
+        self.files.iter().map(|file| (file.rel.clone(), (file.was, done(file)))).filter(|(_, (_, done))| !done.is_empty()).collect()
+    }
+}
+
+pub type PutIn = HashMap<String, (Digest, Vec<Range<usize>>)>;
+
+/// What a replace just put in is not replaced again when the search for the same runs again by itself:
+/// `foo` is in the `foobar` that took its place.
+pub fn keep_put_in(found: &mut [Found], put_in: &PutIn) {
+    for file in found {
+        let Some((_, done)) = put_in.get(&file.rel).filter(|(was, _)| *was == file.digest) else { continue };
+        for hit in &mut file.hits {
+            if hit.edit.as_ref().is_some_and(|edit| done.iter().any(|done| edit.at < done.end && done.start < edit.end())) {
+                (hit.with, hit.edit) = (None, None);
+            }
+        }
+    }
+}
+
+/// Does `job` to a file of `root` that nobody has open: a file beside it takes its place in one step, with
+/// its mode, its group and its attributes. What undoes it, or why the file is as it was.
+pub fn rewrite(root: &Path, guard: &Guard, job: &Job) -> Result<Job, String> {
+    if guard.hides(&job.path) {
+        return Err("it may hold credentials".into());
+    }
+    let (mut file, real) = guard.open_really(root, &job.path, FILE_MAX).ok_or("it is not there any more")?;
+    let at = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
+    let before = rustix::fs::fstat(&file).map_err(at)?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).map_err(|error| error.to_string())?;
+    let (text, back) = job.run(&text).ok_or(CHANGED)?;
+    if text.len() as u64 > FILE_MAX {
+        return Err("it would be over 20 MB".into());
+    }
+    if before.st_uid != rustix::process::geteuid().as_raw() {
+        return Err("it is another user's".into());
+    }
+    let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else { return Err(CHANGED.into()) };
+    // from here by the open folder: nobody can put another in its place
+    let dir: File = rustix::fs::open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map_err(at)?.into();
+    if rustix::fs::accessat(&dir, name, rustix::fs::Access::WRITE_OK, AtFlags::empty()).is_err() {
+        return Err("it is read-only".into());
+    }
+    let is_still = |before: &Stat| rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|now| same(before, &now));
+    if !is_still(&before) {
+        return Err(CHANGED.into());
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let beside = format!(".deckhand-replace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let made = rustix::fs::openat(&dir, &beside, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o600)).map_err(at)?;
+    let mut made = File::from(made);
+    let written = (|| {
+        like(&file, &before, &made).map_err(|error| error.to_string())?;
+        made.write_all(&text).map_err(|error| error.to_string())?;
+        rustix::fs::fsync(&made).map_err(at)?;
+        // (who wrote to it meanwhile keeps that)
+        if !is_still(&before) {
+            return Err(CHANGED.into());
+        }
+        rustix::fs::renameat(&dir, &beside, &dir, name).map_err(at)
+    })();
+    if written.is_err() {
+        rustix::fs::unlinkat(&dir, &beside, AtFlags::empty()).ok();
+    }
+    written.map(|()| back)
+}
+
+/// Why a file that is not as it was is left alone.
+pub const CHANGED: &str = "it changed meanwhile";
+
+fn same(a: &Stat, b: &Stat) -> bool {
+    let of = |one: &Stat| (one.st_dev, one.st_ino, one.st_size, one.st_mtime, one.st_mtime_nsec, one.st_ctime, one.st_ctime_nsec);
+    of(a) == of(b)
+}
+
+/// Gives `made` what `file` has besides its text.
+fn like(file: &File, about: &Stat, made: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: both files are open throughout, and it takes no state.
+        if unsafe { libc::fcopyfile(file.as_raw_fd(), made.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_ACL | libc::COPYFILE_XATTR) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = file;
+    // (a group the user is not in cannot be given)
+    let _ = rustix::fs::fchown(made, None, Some(rustix::fs::Gid::from_raw(about.st_gid)));
+    Ok(rustix::fs::fchmod(made, Mode::from_raw_mode(about.st_mode))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _};
+
+    use grep_matcher::{Captures as _, Matcher as _};
+    use proptest::{prelude::*, sample::select};
+
+    use super::*;
+    use crate::{
+        Query,
+        files::tests::project,
+        search::{Done, matcher, search},
+    };
+
+    fn query(text: &str, with: &str) -> Query {
+        Query { text: text.into(), replace: Some(with.into()), ..Default::default() }
+    }
+
+    fn regex(text: &str, with: &str) -> Query {
+        Query { regex: true, ..query(text, with) }
+    }
+
+    fn found(root: &Path, guard: &Guard, query: &Query) -> (Vec<Found>, Done) {
+        let mut all = Vec::new();
+        let done = search(&Query { root: root.into(), ..query.clone() }, guard, &|| false, &mut |some| all.extend(some)).unwrap();
+        (all, done)
+    }
+
+    fn plan(root: &Path, found: &[Found]) -> Plan {
+        let mut plan = Plan { root: root.into(), ..Default::default() };
+        plan.add(found);
+        plan
+    }
+
+    /// Every file there is, and its bytes.
+    fn on_disk(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut all = BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap().map(|entry| entry.unwrap()) {
+            match entry.file_type().unwrap() {
+                kind if kind.is_dir() => all.extend(on_disk(&entry.path())),
+                kind if kind.is_file() => drop(all.insert(entry.path(), fs::read(entry.path()).unwrap())),
+                _ => {}
+            }
+        }
+        all
+    }
+
+    /// Replaces all but `out`. What undoes it.
+    fn replace(plan: &mut Plan, guard: &Guard, out: &HashSet<String>, only: Option<&str>) -> (Vec<Job>, Moved) {
+        let (mut undo, mut moved) = (Vec::new(), Vec::new());
+        for job in plan.jobs(out, only) {
+            let back = rewrite(&plan.root, guard, &job).unwrap();
+            moved.extend(plan.did(&job, &back));
+            undo.push(back);
+        }
+        (undo, moved)
+    }
+
+    /// The same by the matcher's own way, line by line. (It would also put something in for a match of nothing.)
+    fn by_line(text: &str, query: &Query) -> String {
+        let matcher = matcher(query).unwrap();
+        let with = query.replace.as_ref().unwrap();
+        let (bom, text) = text.strip_prefix('\u{feff}').map_or(("", text), |rest| ("\u{feff}", rest));
+        let mut out = bom.as_bytes().to_vec();
+        for line in text.split_inclusive('\n') {
+            let own = line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).unwrap_or(line);
+            let own = own.strip_suffix('\r').filter(|_| !line.ends_with("\r\n")).unwrap_or(own);
+            let mut groups = matcher.new_captures().unwrap();
+            let put = |groups: &grep_regex::RegexCaptures, out: &mut Vec<u8>| {
+                if query.regex {
+                    groups.interpolate(|name| matcher.capture_index(name), own.as_bytes(), with.as_bytes(), out);
+                } else {
+                    out.extend_from_slice(with.as_bytes());
+                }
+                true
+            };
+            matcher.replace_with_captures(own.as_bytes(), &mut groups, &mut out, put).unwrap();
+            out.extend_from_slice(&line.as_bytes()[own.len()..]);
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    fn text() -> impl Strategy<Value = String> {
+        let part = select(vec!["foo", "Foo", "o", "bar", "é", "foofoo", " ", "\t", "\n", "\n", "\r\n", "\r", "$1", "."]);
+        (any::<bool>(), prop::collection::vec(part, 0..24)).prop_map(|(bom, parts)| format!("{}{}", if bom { "\u{feff}" } else { "" }, parts.concat()))
+    }
+
+    fn asked() -> impl Strategy<Value = Query> {
+        let words = select(vec![
+            ("foo", false),
+            ("$1", false),
+            (".", false),
+            ("é", false),
+            ("(f)(o+)", true),
+            ("(?P<a>foo)|bar", true),
+            ("^.", true),
+            ("o+$", true),
+            (r"\bfoo\b", true),
+            ("[^ ]+", true),
+            ("(o)(é)?", true),
+        ]);
+        let with = select(vec!["", "foo", "foofoo", "$1", "${a}x", "$0$0", "é$$", "$2$1", "$9-"]);
+        (words, with, any::<bool>(), any::<bool>()).prop_map(|((text, regex), with, case, word)| Query { regex, case, word, ..query(text, with) })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn what_is_shown_is_done_what_is_left_out_stays_and_undo_gives_the_same_bytes(texts in prop::collection::vec(text(), 1..4), query in asked(), chosen in any::<u64>()) {
+            let names: Vec<String> = (0..texts.len()).map(|i| format!("d/{i}.txt")).collect();
+            let files: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(texts.iter().map(String::as_str)).collect();
+            let (_dir, root, guard) = project(&files);
+            let before = on_disk(&root);
+            let (all, _) = found(&root, &guard, &query);
+
+            // a replace finds what a search does
+            let (plain, _) = found(&root, &guard, &Query { replace: None, ..query.clone() });
+            let places = |found: &[Found]| found.iter().flat_map(|file| file.hits.iter().map(|hit| (file.rel.clone(), hit.line, hit.column, hit.text.clone(), hit.at))).collect::<Vec<_>>();
+            prop_assert_eq!(places(&all), places(&plain));
+
+            // what a row says is what the file gets
+            for file in &all {
+                let text = &before[&file.path];
+                for hit in &file.hits {
+                    let old = &hit.text[hit.at[0]..hit.at[1]];
+                    let clean = |text: &str| text.replace(|c: char| c.is_ascii_control(), " ");
+                    match &hit.edit {
+                        Some(edit) => {
+                            prop_assert_eq!(&text[edit.at..edit.end()], edit.old.as_bytes());
+                            prop_assert_eq!((old, hit.with.clone()), (&*clean(&edit.old), Some(clean(&edit.new))));
+                        }
+                        None => prop_assert!(hit.with.is_none()),
+                    }
+                }
+            }
+
+            // in one go
+            let mut one = plan(&root, &all);
+            let (undo, _) = replace(&mut one, &guard, &HashSet::new(), None);
+            let after = on_disk(&root);
+            for (name, text) in names.iter().zip(&texts) {
+                prop_assert_eq!(String::from_utf8(after[&root.join(name)].clone()).unwrap(), by_line(text, &query));
+            }
+            prop_assert!(one.jobs(&HashSet::new(), None).is_empty(), "it is all done");
+            for back in &undo {
+                rewrite(&root, &guard, back).unwrap();
+            }
+            prop_assert_eq!(&on_disk(&root), &before);
+
+            // in two: some are left out, and stay as they are until they are done too
+            let name = |file: &Found, hit: &crate::Hit| format!("{}:{}:{}", file.rel, hit.line, hit.column);
+            let edits: Vec<(String, String, &Edit)> = all.iter().flat_map(|file| file.hits.iter().filter_map(move |hit| Some((file.rel.clone(), name(file, hit), hit.edit.as_ref()?)))).collect();
+            let out: HashSet<String> = edits.iter().enumerate().filter(|(i, _)| chosen >> (i % 64) & 1 == 1).map(|(_, (_, name, _))| name.clone()).collect();
+            let mut two = plan(&root, &all);
+            let (first, moved) = replace(&mut two, &guard, &out, None);
+            let half = on_disk(&root);
+            let moved: HashMap<_, _> = moved.into_iter().collect();
+            for (rel, name, edit) in edits.iter().filter(|(_, name, _)| out.contains(name)) {
+                let mut at = name.rsplitn(3, ':');
+                let (column, line): (usize, usize) = (at.next().unwrap().parse().unwrap(), at.next().unwrap().parse().unwrap());
+                let column = moved.get(name).copied().unwrap_or(column);
+                let text = String::from_utf8(half[&root.join(rel)].clone()).unwrap();
+                let line = text.trim_start_matches('\u{feff}').split('\n').nth(line - 1).unwrap();
+                let there: String = line.chars().skip(column - 1).collect();
+                prop_assert!(there.starts_with(&edit.old), "{} is at {} of {:?}", name, column, line);
+            }
+            let (second, _) = replace(&mut two, &guard, &HashSet::new(), None);
+            prop_assert_eq!(&on_disk(&root), &after);
+            for back in second.iter().chain(&first) {
+                rewrite(&root, &guard, back).unwrap();
+            }
+            prop_assert_eq!(&on_disk(&root), &before);
+        }
+    }
+
+    #[test]
+    fn one_place_or_one_file_is_done_by_its_name() {
+        let (_dir, root, guard) = project(&[("a.txt", "foo foo\nfoo\n"), ("b.txt", "foo\n")]);
+        let (all, _) = found(&root, &guard, &query("foo", "foobar"));
+        let mut plan = plan(&root, &all);
+        let out = HashSet::from(["a.txt:1:5".to_owned()]);
+        let (_, moved) = replace(&mut plan, &guard, &out, Some("a.txt:1:1"));
+        assert_eq!(moved, [("a.txt:1:5".to_owned(), 8)]);
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "foobar foo\nfoo\n");
+        // the search that runs again by itself does not offer what was put in
+        let (mut again, _) = found(&root, &guard, &query("foo", "foobar"));
+        keep_put_in(&mut again, &plan.put_in());
+        let offered: Vec<_> = again.iter().flat_map(|file| file.hits.iter().map(move |hit| (&*file.rel, hit.line, hit.column, hit.edit.is_some()))).collect();
+        assert_eq!(offered, [("a.txt", 1, 1, false), ("a.txt", 1, 8, true), ("a.txt", 2, 1, true), ("b.txt", 1, 1, true)]);
+        replace(&mut plan, &guard, &out, Some("/a.txt"));
+        assert_eq!((fs::read_to_string(root.join("a.txt")).unwrap(), fs::read_to_string(root.join("b.txt")).unwrap()), ("foobar foo\nfoobar\n".into(), "foo\n".into()));
+        // one that was left out is done when it is asked for by itself
+        replace(&mut plan, &guard, &out, Some("a.txt:1:5"));
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "foobar foobar\nfoobar\n");
+    }
+
+    #[test]
+    fn a_pattern_that_may_not_be_meant_is_told() {
+        let (_dir, root, guard) = project(&[("a.txt", "foo\n")]);
+        let said = |query: Query| found(&root, &guard, &query).1.note;
+        assert!(said(regex("x*", "y")).contains("nothing at all"));
+        assert!(said(regex("(o)", "$1$2")).contains("no group 2"));
+        assert!(said(regex("(o)", "$1a")).contains("no group 1a"));
+        for fine in [regex("(?P<n>o)", "${n}$1$0$$"), query("$2", "$2"), Query { replace: None, ..regex("x*", "") }] {
+            assert_eq!(said(fine), "");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_written_as_it_was_read_is_found_and_stays() {
+        let (_dir, root, guard) = project(&[("a.txt", "foo"), (".env", "foo"), (".git/x", "foo")]);
+        fs::write(root.join("latin.txt"), b"foo \xe9\n").unwrap();
+        fs::write(root.join("wide.txt"), [&[0xff, 0xfe][..], &"foo\n".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()].concat()).unwrap();
+        fs::write(root.join("binary"), [&b"foo\n"[..], &vec![b'x'; 200_000], b"\0"].concat()).unwrap();
+        fs::write(root.join("large.txt"), [&b"foo\n"[..], &vec![b'x'; FILE_MAX as usize - 5], b"\n"].concat()).unwrap();
+        fs::write(root.join("larger.txt"), [&b"foo\n"[..], &vec![b'x'; FILE_MAX as usize], b"\n"].concat()).unwrap();
+        let (all, _) = found(&root, &guard, &query("foo", "food"));
+        let stays: Vec<_> = all.iter().map(|file| (&*file.rel, file.stays, file.hits[0].edit.is_some(), file.hits[0].with.is_some())).collect();
+        assert_eq!(
+            stays,
+            [("a.txt", None, true, true), ("large.txt", Some("it would be over 20 MB"), false, false), ("latin.txt", Some("not UTF-8"), false, false), ("wide.txt", Some("not UTF-8"), false, false)]
+        );
+        assert_eq!(plan(&root, &all).jobs(&HashSet::new(), None).len(), 1);
+    }
+
+    #[test]
+    fn what_is_too_much_to_keep_is_not_replaced() {
+        let third = "x".repeat(UNDO_MAX / 4);
+        let (_dir, root, guard) = project(&[("a", &third), ("b", &third), ("c", "xx"), ("d", &third), ("e", &third), ("f", &third)]);
+        let (all, _) = found(&root, &guard, &regex("x+", "y"));
+        let stays: Vec<_> = all.iter().map(|file| (&*file.rel, file.stays.is_some())).collect();
+        assert_eq!(stays, [("a", false), ("b", false), ("c", false), ("d", false), ("e", true), ("f", true)]);
+    }
+
+    /// What is unsaved is looked in, and is what its edits are of.
+    #[test]
+    fn the_text_of_a_file_that_is_open_counts() {
+        let (_dir, root, guard) = project(&[("a.txt", "foo\n"), ("b.txt", "foo\n")]);
+        let unsaved = HashMap::from([(root.join("a.txt"), "é\n foo".to_owned())]);
+        for replace in [None, Some("x".to_owned())] {
+            let (all, _) = found(&root, &guard, &Query { unsaved: unsaved.clone(), replace, ..query("foo", "") });
+            assert_eq!(all.iter().map(|file| (file.hits[0].line, file.hits[0].column)).collect::<Vec<_>>(), [(2, 2), (1, 1)]);
+        }
+        let (all, _) = found(&root, &guard, &Query { unsaved, ..query("foo", "x") });
+        let jobs = plan(&root, &all).jobs(&HashSet::new(), None);
+        assert_eq!(rewrite(&root, &guard, &jobs[0]), Err(CHANGED.into()), "the disk has another text");
+        assert_eq!(jobs[0].run("é\n foo".as_bytes()).unwrap().0, "é\n x".as_bytes());
+    }
+
+    #[test]
+    fn a_file_keeps_what_it_has_besides_its_text() {
+        let (_dir, root, guard) = project(&[("run.sh", "\u{feff}foo\r\nfoo\n"), ("one", "foo")]);
+        let (file, link) = (root.join("run.sh"), root.join("link"));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o751)).unwrap();
+        let tag = |file: &Path| std::process::Command::new("/usr/bin/xattr").args(["-p", "dev.deckhand.test"]).arg(file).output().unwrap().stdout;
+        assert!(std::process::Command::new("/usr/bin/xattr").args(["-w", "dev.deckhand.test", "kept"]).arg(&file).status().unwrap().success());
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let (all, _) = found(&root, &guard, &query("foo", ""));
+        assert_eq!(all.len(), 2, "not by the link");
+        let (undo, _) = replace(&mut plan(&root, &all), &guard, &HashSet::new(), None);
+        let kept = |text: &str| {
+            assert_eq!(fs::read_to_string(&link).unwrap(), text);
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o751);
+            assert_eq!(tag(&file), b"kept\n");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 3, "nothing is left beside it");
+        };
+        kept("\u{feff}\r\n\n");
+        assert_eq!(fs::read(root.join("one")).unwrap(), b"");
+        for back in &undo {
+            rewrite(&root, &guard, back).unwrap();
+        }
+        kept("\u{feff}foo\r\nfoo\n");
+        assert_eq!(fs::read(root.join("one")).unwrap(), b"foo", "out of nothing, too");
+    }
+
+    /// Each of these is done between the search and the replace.
+    #[test]
+    fn what_is_not_as_it_was_found_is_left_alone() {
+        type Change = fn(&Path, &Path);
+        let meanwhile: [(&str, Change); 8] = [
+            ("it changed", |file, _| fs::write(file, "a foo\n").unwrap()),
+            ("it changed, and is as long", |file, _| fs::write(file, "foo?").unwrap()),
+            ("it is gone", |file, _| fs::remove_file(file).unwrap()),
+            ("it is read-only", |file, _| fs::set_permissions(file, fs::Permissions::from_mode(0o444)).unwrap()),
+            ("it is a link", |file, out| {
+                fs::remove_file(file).unwrap();
+                std::os::unix::fs::symlink(out.join("a.txt"), file).unwrap();
+            }),
+            ("its folder is a link that leads out", |file, out| {
+                fs::remove_dir_all(file.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(out, file.parent().unwrap()).unwrap();
+            }),
+            ("it is a folder", |file, _| {
+                fs::remove_file(file).unwrap();
+                fs::create_dir(file).unwrap();
+            }),
+            ("its folder takes no other file", |file, _| fs::set_permissions(file.parent().unwrap(), fs::Permissions::from_mode(0o555)).unwrap()),
+        ];
+        for (what, change) in meanwhile {
+            let (_dir, root, guard) = project(&[("in/a.txt", "foo\n"), ("in/b.txt", "foo\n")]);
+            let (_other, out, _) = project(&[("a.txt", "foo\n")]);
+            let (all, _) = found(&root, &guard, &query("foo", "bar"));
+            let jobs = plan(&root, &all).jobs(&HashSet::new(), None);
+            change(&root.join("in/a.txt"), &out);
+            let before = (on_disk(&root), on_disk(&out));
+            assert!(rewrite(&root, &guard, &jobs[0]).is_err(), "{what}");
+            assert_eq!((on_disk(&root), on_disk(&out)), before, "{what}");
+            fs::set_permissions(root.join("in"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // what may hold a secret, whoever planned it
+        let (_dir, root, guard) = project(&[(".env", "foo"), (".git/config", "foo")]);
+        for rel in [".env", ".git/config"] {
+            let job = Job { path: root.join(rel), rel: rel.into(), was: digest(b"foo"), edits: vec![Edit { at: 0, old: "foo".into(), new: "bar".into() }] };
+            assert!(rewrite(&root, &guard, &job).is_err());
+            assert_eq!(fs::read(root.join(rel)).unwrap(), b"foo");
+        }
+    }
+}

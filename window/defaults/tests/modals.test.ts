@@ -165,7 +165,7 @@ mock.module("deckhand", () => ({
   },
 }));
 
-const { messageTo, refusalOf, sessionRefusal } = (await import("../panels/modals/agents.js")) as any;
+const { messageTo, refusalOf, sessionRefusal, takersOf } = (await import("../panels/modals/agents.js")) as any;
 const { default: Modals, FOCUS } = (await import("../panels/modals/main.js")) as any;
 const { WIDTHS } = (await import("../panels/modals/chrome.js")) as any;
 const { groupOf } = (await import("../panels/modals/fleet.js")) as any;
@@ -1011,6 +1011,18 @@ describe("a message", () => {
     // a chat's Codex is never a peer, so that says nothing of its age
     change((v) => (v.tabs.items = [agent(41, 4, "codex", { peer_supported: false })]));
     expect(refusalOf(store.getState(), store.getState().tabs.items[0])).toBe("");
+  });
+
+  test("it says that a message is held only when it is", () => {
+    const note = (more: any) => {
+      show((v) => (v.tabs.items = [agent(30, 3, "claude", more)]));
+      return takersOf(store.getState())[0].note ?? "";
+    };
+    expect(note({})).toBe("");
+    expect(note({ held_texts: { count: 1 } })).toStartWith("Held until");
+    expect(note({ waiting: true })).toContain("held");
+    show((v) => ((v.tabs.items = [agent(30, 3, "claude")]), (v.sessions.open.find((one: any) => one.id === 3).working = true)));
+    expect(takersOf(store.getState())[0].note).toStartWith("Held until");
   });
 
   test("of several agents one is chosen first: by a click, or with Enter after a search", async () => {

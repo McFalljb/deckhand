@@ -66,6 +66,8 @@ function fateOf(tab, agent, pill) {
   const held = tab.held_texts?.count ?? 0;
   if (held >= HELD_MAX) return { stop: `${held} messages wait for ${agent} already, and no more can.` };
   if (tab.waiting) return { note: `${agent} waits for your answer. This is held until it has that and its turn is over.` };
+  // it goes at once then, unless something is typed in its tab: the answer says so
+  if (held === 0 && ["Idle", "Done"].includes(pill?.[1] ?? "")) return {};
   return { note: `Held until ${agent} is idle and nothing is typed in its tab.${held > 0 ? ` ${held} ${held === 1 ? "waits" : "wait"} already.` : ""}` };
 }
 

@@ -64,6 +64,7 @@
   "search_project": "shift-cmd-f",
   "search_next": "f4",
   "search_prev": "shift-f4",
+  "replace_project": "shift-cmd-h",
   "save_file": "cmd-s",
   "save_all": "alt-cmd-s",
   "find_in_file": "cmd-f",

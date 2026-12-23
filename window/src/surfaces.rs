@@ -20,7 +20,7 @@ use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOp
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
-use deckhand_editor::doc_store::{Comparison, DocStore, Document, Recover, Recoverable, StoreEvent, is_whole};
+use deckhand_editor::doc_store::{Comparison, DocStore, Document, OpenDoc, Recover, Recoverable, StoreEvent, is_whole};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
@@ -1819,12 +1819,32 @@ impl Surfaces {
         !docs.unsaved().is_empty() || !docs.dirty_unseen(cx).is_empty()
     }
 
-    /// Saves every file with unsaved changes, but none that is another on disk by now: its tab asks.
-    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What is typed in any editor is in its document.
+    pub fn absorb_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.files.values().filter_map(|file| file.view.code(cx)).collect();
         for editor in editors {
             editor.update(cx, |e, cx| e.absorb_typed(window, cx));
         }
+    }
+
+    pub fn docs(&self) -> &Entity<DocStore> {
+        &self.docs
+    }
+
+    /// Where the tabs are, once there was one.
+    pub fn window(&self) -> Option<AnyWindowHandle> {
+        self.window
+    }
+
+    /// The files with unsaved changes here, and their texts.
+    pub fn unsaved_texts(&self, cx: &App) -> Vec<(OpenDoc, Rope)> {
+        let docs = self.docs.read(cx);
+        docs.dirty(cx).iter().map(|doc| (docs.file_of(doc, cx), doc.read(cx).sync().text().clone())).collect()
+    }
+
+    /// Saves every file with unsaved changes, but none that is another on disk by now: its tab asks.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.absorb_typed(window, cx);
         let (dirty, unseen) = (self.docs.read(cx).dirty(cx), self.docs.read(cx).dirty_unseen(cx));
         let (asks, saves): (Vec<_>, Vec<_>) = dirty.into_iter().partition(|doc| doc.read(cx).sync().conflict());
         for doc in saves {
@@ -2104,6 +2124,11 @@ impl Surfaces {
 
     fn open_doc(&mut self, path: &str, tab_id: u64, cx: &mut Context<Self>) -> Entity<Document> {
         self.unmount_file(tab_id, false, cx);
+        self.document(path, tab_id, cx)
+    }
+
+    /// The document of a file for a tab, or for none (0): who opens it so closes tab 0 of it again.
+    pub fn document(&mut self, path: &str, tab_id: u64, cx: &mut Context<Self>) -> Entity<Document> {
         let known = self.docs.read(cx).get(path, cx).is_some();
         let doc = self.docs.update(cx, |d, cx| d.open(path, tab_id, cx));
         if !known {
@@ -3016,31 +3041,58 @@ pub mod tests {
         }
     }
 
-    struct Desk {
-        cx: HeadlessAppContext,
+    pub struct Desk {
+        pub cx: HeadlessAppContext,
         window: AnyWindowHandle,
         root: Entity<Bare>,
-        surfaces: Entity<Surfaces>,
+        pub surfaces: Entity<Surfaces>,
         link: Rc<CoreLink>,
         ends: (Arc<Transport>, Transport),
         toasts: Rc<RefCell<Vec<String>>>,
         dir: tempfile::TempDir,
         /// [`Desk::serve`]'s documents, by id
-        texts: BTreeMap<u64, Text>,
+        pub texts: BTreeMap<u64, Text>,
+        /// the rows of them it told last
+        told: Vec<Value>,
     }
 
     /// A document as the core has it.
-    struct Text {
+    pub struct Text {
         path: String,
-        rev: u64,
-        saved: u64,
-        text: Rope,
+        pub rev: u64,
+        pub saved: u64,
+        pub text: Rope,
         disk: Rope,
+        pub readonly: bool,
+        conflict: bool,
+        /// this window's tabs that show it (0: it is open here for no tab), and another's
+        tabs: Vec<u64>,
+        pub elsewhere: Vec<u64>,
+        /// what another writes at its end when a save is refused, once, and whether this window hears of that
+        pub typed_when_refused: Option<(&'static str, bool)>,
+    }
+
+    impl Text {
+        /// One nobody shows. `text`: what is unsaved in it, if anything is.
+        pub fn new(path: &str, disk: &str, text: Option<&str>) -> Self {
+            Self {
+                path: path.into(),
+                rev: if text.is_some() { 2 } else { 1 },
+                saved: 1,
+                text: text.unwrap_or(disk).into(),
+                disk: disk.into(),
+                readonly: false,
+                conflict: false,
+                tabs: Vec::new(),
+                elsewhere: Vec::new(),
+                typed_when_refused: None,
+            }
+        }
     }
 
     impl Desk {
         /// With a core, whose State has been asked for.
-        fn new() -> Self {
+        pub fn new() -> Self {
             let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
             let dir = tempfile::tempdir().unwrap();
             let link = Rc::new(CoreLink::default());
@@ -3064,7 +3116,7 @@ pub mod tests {
                 })
                 .detach();
             });
-            let mut desk = Self { cx, window, root, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new() };
+            let mut desk = Self { cx, window, root, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new(), told: Vec::new() };
             desk.connect(false);
             assert_eq!(types(&desk.sent()), ["state.subscribe"]);
             desk
@@ -3093,14 +3145,14 @@ pub mod tests {
             self.with(|s, _, cx| s.on_link_lost(cx));
         }
 
-        fn with<R>(&mut self, act: impl FnOnce(&mut Surfaces, &mut Window, &mut Context<Surfaces>) -> R) -> R {
+        pub fn with<R>(&mut self, act: impl FnOnce(&mut Surfaces, &mut Window, &mut Context<Surfaces>) -> R) -> R {
             let surfaces = self.surfaces.clone();
             let done = self.cx.update_window(self.window, |_, window, cx| surfaces.update(cx, |s, cx| act(s, window, cx))).unwrap();
             self.cx.run_until_parked();
             done
         }
 
-        fn hear(&mut self, message: Value) -> bool {
+        pub fn hear(&mut self, message: Value) -> bool {
             let text = message.to_string();
             self.with(|s, _, cx| match CoreMsg::parse(&text) {
                 Ok(msg) => s.handle_core_msg(&msg, cx),
@@ -3112,14 +3164,14 @@ pub mod tests {
         }
 
         /// State of one session, 10, on screen, with these tabs.
-        fn state(&mut self, tabs: Value) {
+        pub fn state(&mut self, tabs: Value) {
             let active = tabs[0]["id"].clone();
             let sessions = json!({"open_sessions": [{"id": 10, "machine": 0, "title": "s", "active_tab": active, "comments": []}], "current_session": 10, "home": 0});
             self.hear(json!({"type": "state.full", "version": 1, "state": {"sessions": sessions, "view": {"home_open": false}, "tabs:10": tabs}}));
         }
 
         /// The messages of channel 0 sent since the last call.
-        fn sent(&mut self) -> Vec<Value> {
+        pub fn sent(&mut self) -> Vec<Value> {
             self.cx.run_until_parked();
             self.link.send(r#"{"type":"barrier"}"#);
             let mut sent = Vec::new();
@@ -3141,7 +3193,7 @@ pub mod tests {
         }
 
         /// Does the document commands as the core would, until there are no more. All that was sent.
-        fn serve(&mut self) -> Vec<Value> {
+        pub fn serve(&mut self) -> Vec<Value> {
             let mut all = Vec::new();
             loop {
                 let sent = self.sent();
@@ -3154,27 +3206,46 @@ pub mod tests {
                         c = json!({"type": "doc_reload", "doc_id": c["doc_reload"]["doc_id"]});
                     }
                     let result = self.does(&c);
+                    self.tell_docs(); // (before its answer, as the core does)
                     self.answer(m, result);
                 }
                 all.extend(sent);
             }
         }
 
+        /// State's rows of the documents, when they changed.
+        pub fn tell_docs(&mut self) {
+            let tabs = |d: &Text| d.tabs.iter().chain(&d.elsewhere).copied().filter(|tab| *tab != 0).collect::<Vec<_>>();
+            let row = |(id, d): (&u64, &Text)| json!({"id": id, "path": d.path, "rev": d.rev, "saved_rev": d.saved, "dirty": d.rev != d.saved, "conflict": d.conflict, "tabs": tabs(d)});
+            let rows: Vec<Value> = self.texts.iter().map(row).collect();
+            if rows != self.told {
+                self.told = rows.clone();
+                self.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": rows}}}));
+            }
+        }
+
         fn does(&mut self, c: &Value) -> Value {
-            let id = c["path"].as_str().map_or(c["doc_id"].as_u64(), |path| {
+            // (a link to a file is that file)
+            let real = c["path"].as_str().map(|path| std::fs::canonicalize(path).map_or(path.to_owned(), |real| real.to_str().unwrap().into()));
+            let id = real.as_deref().map_or(c["doc_id"].as_u64(), |path| {
                 let known = self.texts.iter().find(|(_, d)| d.path == path).map(|(id, _)| *id);
                 Some(known.unwrap_or_else(|| {
-                    let (id, text) = (self.texts.len() as u64 + 3, Rope::from(if path.ends_with(".md") { NOTES } else { "one\ntwo\n" }));
-                    self.texts.insert(id, Text { path: path.into(), rev: 1, saved: 1, text: text.clone(), disk: text });
+                    let made = || if path.ends_with(".md") { NOTES } else { "one\ntwo\n" }.to_owned();
+                    let id = self.texts.keys().last().map_or(3, |last| last + 1);
+                    self.texts.insert(id, Text::new(path, &std::fs::read_to_string(path).unwrap_or_else(|_| made()), None));
                     id
                 }))
             });
             let Some((id, d)) = id.and_then(|id| Some((id, self.texts.get_mut(&id)?))) else { return json!({"ok": true}) };
             let data = match c["type"].as_str().unwrap() {
                 "doc_open" => {
+                    let tab = c["tab_id"].as_u64().unwrap_or(0);
+                    d.tabs.retain(|one| *one != tab);
+                    d.tabs.push(tab);
                     let mut snapshot = opened(id, &d.text.to_string());
                     let data = &mut snapshot["data"];
                     (data["rev"], data["saved_rev"], data["dirty"], data["mine_rev"]) = (json!(d.rev), json!(d.saved), json!(d.rev != d.saved), json!(d.rev));
+                    data["readonly"] = json!(d.readonly);
                     return snapshot;
                 }
                 "doc_edit" => {
@@ -3185,7 +3256,26 @@ pub mod tests {
                     json!({"rev": d.rev})
                 }
                 "doc_save" => {
-                    (d.saved, d.disk) = (d.rev, d.text.clone());
+                    if d.path.ends_with("settings.json") && serde_json::from_str::<Value>(&d.text.to_string()).is_err() {
+                        if let Some((ins, heard)) = d.typed_when_refused.take() {
+                            let at = d.text.len();
+                            deckhand_editor::ops::apply(&mut d.text, &[Op::new(at, 0, ins)]);
+                            d.rev += 1;
+                            let patch =
+                                json!({"v": 1, "type": "doc.patch", "doc_id": id, "rev": d.rev, "saved_rev": d.saved, "dirty": true, "origin_serial": "9", "ops": [{"at": at, "del": 0, "ins": ins}]});
+                            assert!(!heard || self.hear(patch));
+                        }
+                        return json!({"ok": false, "error": "not saved: invalid JSON"});
+                    }
+                    // (a file that is there is written, as the core does it)
+                    if let Ok(there) = std::fs::read_to_string(&d.path) {
+                        if d.disk != there {
+                            d.conflict = true;
+                            return json!({"ok": false, "error": "conflict: the file changed on disk"});
+                        }
+                        std::fs::write(&d.path, d.text.to_string()).unwrap();
+                    }
+                    (d.saved, d.disk, d.conflict) = (d.rev, d.text.clone(), false);
                     json!({"saved_rev": d.saved})
                 }
                 "doc_reload" => {
@@ -3193,8 +3283,12 @@ pub mod tests {
                     (d.saved, d.text) = (d.rev, d.disk.clone());
                     json!({"rev": d.rev})
                 }
-                "doc_close" if c["discard"] == true || d.rev == d.saved => {
-                    self.texts.remove(&id);
+                "doc_close" => {
+                    let tab = c["tab_id"].as_u64().unwrap_or(0);
+                    d.tabs.retain(|one| tab != 0 && *one != tab && *one != 0);
+                    if d.tabs.is_empty() && d.elsewhere.is_empty() && (c["discard"] == true || d.rev == d.saved) {
+                        self.texts.remove(&id);
+                    }
                     json!({})
                 }
                 _ => json!({}),
@@ -3206,18 +3300,18 @@ pub mod tests {
             self.with(|s, _, cx| s.docs.read(cx).get(path, cx).unwrap())
         }
 
-        fn text(&mut self, path: &str) -> String {
+        pub fn text(&mut self, path: &str) -> String {
             let doc = self.doc(path);
             self.cx.read_entity(&doc, |d, _| d.sync().text().to_string())
         }
 
-        fn dirty(&mut self, path: &str) -> bool {
+        pub fn dirty(&mut self, path: &str) -> bool {
             let doc = self.doc(path);
             self.cx.read_entity(&doc, |d, _| d.sync().dirty())
         }
 
         /// The user types at the top of the file.
-        fn types_in(&mut self, path: &str) {
+        pub fn types_in(&mut self, path: &str) {
             let doc = self.doc(path);
             self.cx.update(|cx| {
                 doc.update(cx, |d, cx| {
@@ -3296,7 +3390,7 @@ pub mod tests {
         json!({"id": id, "machine": 0, "kind": {"shell_tab": {}}, "title": "zsh", "cwd": "/tmp", "pane": 1, "has_term": true, "live": {"pid": 100, "held_term": 1}})
     }
 
-    fn file(id: u64, path: &str, view: &str) -> Value {
+    pub fn file(id: u64, path: &str, view: &str) -> Value {
         json!({"id": id, "machine": 0, "kind": {"editor_tab": {"path": path, "view": view, "preview": false}}, "title": "f", "pane": 1})
     }
 
@@ -3926,7 +4020,7 @@ pub mod tests {
         let mut desk = Desk::new();
         desk.state(json!([shell(1), file(7, PATH, "file")]));
         desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
-        desk.texts.insert(3, Text { path: PATH.into(), rev: 2, saved: 1, text: Rope::from(typed.as_str()), disk: Rope::from(NOTES) });
+        desk.texts.insert(3, Text::new(PATH, NOTES, Some(&typed)));
         assert_eq!(ask(&mut desk, "control", reload("")), (vec![json!(false)], 0, Some(json!(true))));
         assert_eq!(desk.text(PATH), typed);
     }
@@ -3946,7 +4040,7 @@ pub mod tests {
             let mut desk = Desk::new();
             desk.state(json!([shell(1), markdown(11, PATH)]));
             desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
-            desk.texts.insert(3, Text { path: PATH.into(), rev: 1, saved: 1, text: Rope::from(long.as_str()), disk: Rope::from(long.as_str()) });
+            desk.texts.insert(3, Text::new(PATH, &long, None));
             let opens = command["markdown_open"].is_object();
             desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": if opens { 11 } else { 0 }, "caller": {"kind": "ui"}, "command": command}));
             if opens {
@@ -4703,7 +4797,7 @@ pub mod tests {
         // typed here and not sent yet: the core's word is that nothing is unsaved
         docs(&mut desk, &link, false);
         let path = link.to_str().unwrap().to_owned();
-        desk.texts.insert(70, Text { path: path.clone(), rev: 1, saved: 1, text: Rope::from("one\n"), disk: Rope::from("one\n") });
+        desk.texts.insert(70, Text::new(&path, "one\n", None));
         desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}, {"id": 1, "kind": {"editor_tab": {"path": path}}}]));
         desk.with(|s, window, cx| drop(s.mount_editor(&path, 1, window, cx)));
         desk.serve();
@@ -4868,7 +4962,7 @@ pub mod tests {
         let mut desk = Desk::new();
         let tabs = json!([markdown(11, "/p/notes.md"), file(12, "/p/empty.txt", "file"), file(13, "/p/pic.png", "file"), file(14, "/p/gone.txt", "file")]);
         desk.state(tabs);
-        desk.texts.insert(90, Text { path: "/p/empty.txt".into(), rev: 1, saved: 1, text: Rope::default(), disk: Rope::default() });
+        desk.texts.insert(90, Text::new("/p/empty.txt", "", None));
         let ask = |desk: &mut Desk, tab: u64| {
             let (to, told) = async_channel::unbounded();
             desk.with(|s, _, cx| s.follow_symbols(tab, to, cx));

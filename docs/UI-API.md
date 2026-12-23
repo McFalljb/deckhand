@@ -111,7 +111,9 @@ your own files by a relative path. There is no npm, no network and no file acces
 - `watch(selector)` in `init` draws the view again when what it returns changes, and only then.
 - `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves to its
   answer: look at `ok`. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
-  which every panel sees. None of them works in `render`.
+  which every panel sees. None of them works in `render`. `run("undo_replace")` is only taken in the
+  handler of a click, key or submit, before the first `await`. `replace(…)`, which writes to a
+  project's files, is for Deckhand's own panels only.
 - `pickFolder()` opens the Mac's own folder chooser and resolves to the path, or `null` if it was
   cancelled. Call it in the handler of a click, key or submit, before the first `await`; it rejects
   while another chooser is open. It picks folders of this Mac only.
@@ -318,7 +320,7 @@ you are:
 - It has a QuickJS runtime of its own with 64 MB, and 100 ms for a `render`, 250 ms for an event and
   500 ms to load. One stopped three times is not run again until its files change.
 - `action(id)` runs one of its own actions, as the mod, and only in the handler of your click, key
-  or submit, before the first `await`. `command`, `run`, `toast`, `pickFolder`, `copyFiles`,
+  or submit, before the first `await`. `command`, `run`, `replace`, `toast`, `pickFolder`, `copyFiles`,
   `copiedFiles`, `fileStamps`, `Surface`, `ModSlot`, dialogs, page shells, the file tree, the menu at the
   pointer, the clipboard and links are not for it.
 - It cannot take the keyboard, draw outside its pane or open anything over the window.

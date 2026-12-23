@@ -56,9 +56,15 @@ impl GitMark {
         text.line_start_offset(self.lines.start)..text.line_start_offset(self.lines.end)
     }
 
-    /// Whether the change is at line `row`: one that removed lines is at both it was between.
-    pub fn is_at(&self, row: usize) -> bool {
-        self.lines.contains(&row) || self.lines.is_empty() && (row == self.lines.start || row + 1 == self.lines.start)
+    /// The lines the editor draws it at, or the one it draws it above: it goes by the bytes, and those of an
+    /// empty last line and of what is behind it are the same (`decoration_rows` in gpui-base).
+    pub fn drawn(&self, text: &Rope) -> Range<usize> {
+        let line = |at| {
+            let row = text.offset_to_point(at).row;
+            row + usize::from(text.line_start_offset(row) < at)
+        };
+        let bytes = self.bytes(text);
+        line(bytes.start)..line(bytes.end)
     }
 }
 
@@ -154,6 +160,9 @@ pub fn revert(base: &GitBase, text: &str, mark: &GitMark) -> Op {
     splice(text, &mark.lines, base.before(false), &mark.old)
 }
 
+/// Why a change is not staged when the index is another than the one the user saw.
+pub const STAGED_SINCE: &str = "What is staged of this file has changed since: look at the change again";
+
 /// The index's text once the change `mark` of `text` is staged, or is no more when it is. `now`: what the
 /// index has at the time of writing. Unless that is what the user saw, or already what this would make of it,
 /// it is refused, and why: which of its lines were meant could only be guessed.
@@ -163,7 +172,7 @@ pub fn stage(base: &GitBase, text: &str, mark: &GitMark, now: &str) -> Result<St
     let op = splice(seen, &mark.index, from, of);
     let mut done = seen.to_owned();
     done.replace_range(op.at..op.end(), &op.ins);
-    if now == seen || now == done { Ok(done) } else { Err("What is staged of this file has changed since: look at the change again") }
+    if now == seen || now == done { Ok(done) } else { Err(STAGED_SINCE) }
 }
 
 #[cfg(test)]

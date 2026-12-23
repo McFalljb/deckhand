@@ -40,6 +40,7 @@ use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told of a screen whose rate the system does not say.
@@ -292,6 +293,9 @@ enum Does {
     Reopen,
     /// the project's search, by the core's command, for what is selected in the editor
     Search(Value),
+    /// the project's search with its Replace row, for what is selected in the editor
+    Replace,
+    UndoReplace,
     /// the search's next match (1), or the one before (-1): the IDE panel has them
     Hit(i64),
     /// the terminal scrolls by prompts
@@ -789,6 +793,8 @@ impl DeckhandApp {
                 return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
             }
             "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
+            "replace_project" => return self.transport.is_some().then_some(Does::Replace),
+            "undo_replace" => return self.host.replace.can_undo().then_some(Does::UndoReplace),
             "search_next" => return Some(Does::Hit(1)),
             "search_prev" => return Some(Does::Hit(-1)),
             "goto_symbol" => return editor.then_some(Does::Symbols),
@@ -848,9 +854,20 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
+            Does::Replace => {
+                self.search_steps += 1;
+                let partial = json!({ "ide_open": true, "ide_tab": "search", "ide_search_text": self.selected_words(&script, cx), "ide_replace_focus": self.search_steps });
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial.as_object().cloned().expect("it is one"), cx));
+            }
+            // (a mod can run no action of the window's: this one writes to files)
+            Does::UndoReplace if matches!(script, Some(deckhand_shell::Origin::Mod(_))) => {}
+            Does::UndoReplace => {
+                let Some(surfaces) = self.surfaces.clone() else { return };
+                let this = cx.weak_entity();
+                self.host.replace.undo(surfaces, move |outcome, cx| drop(this.update(cx, |this, cx| this.replaced(outcome, cx))), cx);
+            }
             Does::Search(command) => {
-                let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
-                let words = Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX);
+                let words = self.selected_words(&script, cx);
                 self.set_ui("ide_search_text", words.into(), cx);
                 self.act(Does::Command(command), script, cx);
             }
@@ -945,6 +962,28 @@ impl DeckhandApp {
                 });
             }
         }
+    }
+
+    /// What is selected in the editor on screen, to look for in the project; no mod hears of it.
+    fn selected_words(&self, script: &Option<deckhand_shell::Origin>, cx: &App) -> Option<String> {
+        let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
+        Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX)
+    }
+
+    /// A replace in the project is over, or its undo: the user is told, and the search's panel (`ui.ide_replaced`).
+    pub fn replaced(&mut self, outcome: &Outcome, cx: &mut Context<Self>) {
+        let (tone, said) = outcome.says();
+        let (undo, this) = (!outcome.undo && self.host.replace.can_undo(), cx.weak_entity());
+        self.in_window(cx, move |_, window, cx| {
+            let toast = Toast::new(tone, said).named("replaced").goes(tone == Tone::Success);
+            let action = deckhand_kit::action("undo_replace").expect("it is in ACTIONS");
+            let toast = if undo { toast.action("Undo", move |_, cx| drop(this.update(cx, |this, cx| this.run_action(action, None, cx)))) } else { toast };
+            toast.show(window, cx);
+        });
+        self.search_steps += 1;
+        let told = json!({ "n": self.search_steps, "undone": outcome.undo, "can_undo": self.host.replace.can_undo() });
+        self.set_ui("ide_replaced", told, cx);
+        self.update_menus(cx);
     }
 
     /// Runs `act` for the tab on screen, once whatever runs now is done.
@@ -3299,6 +3338,39 @@ mod link_tests {
     }
 
     #[test]
+    fn a_replace_in_the_project_is_the_users_and_is_undone_from_anywhere_once() {
+        use deckhand_shell::{HostApi as _, Origin};
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("a.txt");
+        std::fs::write(&file, "one one\n").unwrap();
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        desk.blur();
+        desk.press("shift-cmd-h");
+        assert_eq!([desk.ui("ide_open"), desk.ui("ide_tab"), desk.ui("ide_replace_focus")], [json!(true), json!("search"), json!(1)]);
+        assert_eq!(desk.enabled(&["undo_replace"]), [false]);
+
+        let host = desk.cx.read_entity(&desk.view, |v, _| v.host.clone());
+        let ask = |desk: &mut Desk, request: Value, look: bool| {
+            let (tell, told) = async_channel::unbounded();
+            desk.cx.update(|cx| if look { host.look(request, tell, cx) } else { host.replace(request, tell, cx) });
+            desk.settle();
+            std::iter::from_fn(|| told.try_recv().ok()).last().map(|said| serde_json::from_str::<Value>(&said).unwrap()).unwrap()
+        };
+        let plan = ask(&mut desk, json!({"type": "search", "root": project.path(), "text": "one", "replace": "two"}), true)["plan"].clone();
+        assert_eq!(ask(&mut desk, json!({"plan": plan, "out": []}), false)["places"], 2);
+        let text = || std::fs::read_to_string(&file).unwrap();
+        assert_eq!((text(), desk.enabled(&["undo_replace"])), ("two two\n".into(), vec![true]));
+        assert_eq!((&desk.ui("ide_replaced")["can_undo"], &desk.ui("ide_replaced")["undone"]), (&json!(true), &json!(false)));
+        let undo = deckhand_kit::action("undo_replace").unwrap();
+        desk.cx.update(|cx| host.run_action(undo, Origin::Mod("tidy".into()), cx));
+        desk.settle();
+        assert_eq!(text(), "two two\n", "a mod undoes nothing");
+        desk.run("undo_replace");
+        assert_eq!((text(), desk.enabled(&["undo_replace"])), ("one one\n".into(), vec![false]));
+        assert_eq!((&desk.ui("ide_replaced")["can_undo"], &desk.ui("ide_replaced")["undone"]), (&json!(false), &json!(true)));
+    }
+
+    #[test]
     fn a_function_key_is_the_terminals_own() {
         let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
         assert!(desk.focused(7));
@@ -3556,7 +3628,7 @@ mod link_tests {
             let (queue, weak) = (queue.clone(), weak.clone());
             cx.spawn(async move |cx| follow_bridge(queue, weak, cx).await).detach();
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60); // (one turn took 7 s on a busy machine)
         while cx.read_entity(&view, |v, _| v.snapshot.fulls) == 0 {
             assert!(Instant::now() < deadline, "the view never got the core's state");
             cx.run_until_parked();

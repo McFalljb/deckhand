@@ -18,7 +18,7 @@ import { createTempRoot, createWitnesses, withEnv as withEnvBase, withScope } fr
 const TMP = createTempRoot("deckhand-memory-test-");
 
 const stubs: Record<string, string> = {
-	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
+	typebox: "export const Type = new Proxy({}, { get: (_, k) => (...a) => k === 'Object' ? { properties: a[0] } : k === 'Optional' ? a[0] : k === 'String' ? { ...a[0] } : {} });",
 	"@earendil-works/pi-tui": "export const truncateToWidth = (s) => s;",
 	"@earendil-works/pi-coding-agent": 'export const getAgentDir = () => "/tmp";',
 };
@@ -643,6 +643,15 @@ test("memory extension: core RPC tools (search/open, write/remember/refs, skills
 	});
 
 	W.assertAllHit("core RPC contract matrix");
+});
+
+test("memory extension: memory_write's source description offers agents only what the core accepts from them", async () => {
+	await mountMemory({ PI_KIT_NOTES_DIR: mkVault() }, {}, async ({ tool }) => {
+		assert.equal(
+			tool("memory_write").parameters.properties.source.description,
+			"Where it came from: agent (the default, also for something the user told you), tool_output, web, job or pasted. Agents can't set user.",
+		);
+	});
 });
 
 test("memory extension: read-only sessions allow read-only customization tools and refuse every mutating one without calling core", async () => {

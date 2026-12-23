@@ -28,6 +28,10 @@ const SECRET_FOLDERS: [&str; 16] =
     ["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"];
 const DATA_EXTENSIONS: [&str; 10] = [".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"];
 
+/// How the names of the files start that a replace writes beside the project's: one that is still there may
+/// have the only copy of a text.
+pub const BESIDE: &str = ".deckhand-replace-";
+
 /// Antigravity's sign-in, in a profile's folder.
 const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
 /// Copilot's folders that hold only secrets.
@@ -234,7 +238,12 @@ impl Guard {
     pub fn hides(&self, path: &Path) -> bool {
         let (Some(whole), Some(dir)) = (lower(path), path.parent()) else { return true };
         let name = whole.rsplit('/').next().unwrap_or_default();
-        if names_secret(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.secrets.iter().any(|secret| whole == *secret || under(&whole, secret).is_some()) {
+        if names_secret(name)
+            || name.starts_with(BESIDE)
+            || whole.split('/').any(|part| part == ".git")
+            || self.is_secret_place(&whole)
+            || self.secrets.iter().any(|secret| whole == *secret || under(&whole, secret).is_some())
+        {
             return true;
         }
         let hidden_in = |home: &Home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel));
@@ -284,15 +293,17 @@ impl Guard {
     }
 
     /// Opens a file of `root` to read it: never through a link, and not what is hidden, whatever was
-    /// swapped for it since it was listed. `None` too for one that is empty, larger than `most` or no file.
+    /// swapped for it since it was listed. `None` too for one that is larger than `most` or no file.
     pub fn open(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
         let file = open_as_it_is(path)?;
         let about = file.metadata().ok()?;
-        if !about.is_file() || about.len() == 0 || about.len() > most || self.is_sign_in(&about) {
+        if !about.is_file() || about.len() > most || self.is_sign_in(&about) {
             return None;
         }
         let real = path_of(&file)?;
-        (real.starts_with(root) && (real == path || !self.hides(&real))).then_some(file)
+        // (of a file with two names a Mac may say the other, when somebody else has just opened that)
+        let is_there = real == path || (names_of(&about) > 1 && real.starts_with(root) && !self.hides(&real));
+        (path.starts_with(root) && is_there).then_some(file)
     }
 }
 
@@ -312,11 +323,37 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     a == b || id(a).is_some_and(|a| Some(a) == id(b))
 }
 
-/// Neither follows a link nor waits for the other end of a pipe.
 #[cfg(unix)]
-fn open_as_it_is(path: &Path) -> Option<File> {
+fn names_of(file: &Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    file.nlink()
+}
+
+/// No link is followed, on a Mac not one on the way either. (Elsewhere [`path_of`] tells.)
+#[cfg(target_os = "macos")]
+const NO_LINK: i32 = libc::O_NOFOLLOW_ANY;
+#[cfg(all(unix, not(target_os = "macos")))]
+const NO_LINK: i32 = libc::O_NOFOLLOW;
+
+/// A file or a folder; it does not wait for the other end of a pipe.
+#[cfg(unix)]
+pub(crate) fn open_as_it_is(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()
+    File::options().read(true).custom_flags(NO_LINK | libc::O_NONBLOCK).open(path).ok()
+}
+
+/// Whether the open folder `dir` is still the one at `path`, and no link is on the way there.
+pub(crate) fn is_folder_at(dir: &File, path: &Path) -> bool {
+    let there = open_as_it_is(path).filter(|there| path_of(there).is_some_and(|real| real == path));
+    let id = |file: &File| file.metadata().ok().and_then(|about| id_of(&about));
+    there.is_some_and(|there| id(&there).is_some() && id(&there) == id(dir))
+}
+
+/// Where a file or a folder really is, with its name as the disk has it. `None`: it is not there.
+#[cfg(unix)]
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    path_of(&File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?)
 }
 
 /// Where an open file is, after every link on the way to it.
@@ -438,13 +475,32 @@ mod tests {
         std::fs::hard_link(home.join(".codex/auth.json"), project.join("hard.txt")).unwrap();
         std::os::unix::fs::symlink(project.join("a.txt"), project.join("soft.txt")).unwrap();
         std::os::unix::fs::symlink(home.join(".ssh"), project.join("ssh")).unwrap();
+        std::fs::create_dir(project.join("in")).unwrap();
+        std::fs::write(project.join("in/b.txt"), "text").unwrap();
+        std::os::unix::fs::symlink(project.join("in"), project.join("by")).unwrap();
         let guard = guard(&home, None);
         let opens = |name: &str| guard.open(&project, &project.join(name), 1 << 20).is_some();
-        assert!(opens("a.txt"));
-        for name in ["hard.txt", "soft.txt", "ssh/notes", "empty", "gone", "."] {
+        assert!(opens("a.txt") && opens("in/b.txt") && opens("empty"));
+        for name in ["hard.txt", "soft.txt", "ssh/notes", "by/b.txt", "gone", "."] {
             assert!(!opens(name), "{name}");
         }
         assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_two_names_is_there_by_both_while_both_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a"), "text").unwrap();
+        std::fs::hard_link(root.join("a"), root.join("b")).unwrap();
+        let guard = guard(&root.join("me"), None);
+        std::thread::scope(|scope| {
+            for name in ["a", "b"] {
+                let (guard, root) = (&guard, &root);
+                scope.spawn(move || assert!((0..5_000).all(|_| guard.open(root, &root.join(name), 100).is_some()), "{name}"));
+            }
+        });
     }
 
     // As `credential_ids` (src/core/settings_files.odin) has them: each under another name, which says nothing.

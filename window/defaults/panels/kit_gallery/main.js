@@ -75,7 +75,7 @@ export const SECTIONS = [
     specimens: [
       ["table", "Table", "datatable rows columns sort sessions duration tokens"],
       ["tree", "File tree", "treelist treerow contextmenu droparea explorer files folder menu right click git keyboard drag drop"],
-      ["list", "Row list", "rowlist search results headings fold virtual long"],
+      ["list", "Row list", "rowlist search results headings fold virtual long replace strike"],
       ["empty", "Empty state", "emptystate nothing call to action"],
     ],
   },
@@ -274,12 +274,19 @@ export default class KitGallery extends View {
 
     this.confirm = OverlayState.new("modal");
     this.found = RowListState.new("Search results");
+    this.found.set_buttons([
+      { id: "leave", icon: "x", label: "Leave out, Space", key: "space" },
+      { id: "take", icon: "undo-2", label: "Take back in, Space", key: "space", off: true },
+    ]);
     this.found.set_rows([
       { id: "a", label: "main.rs", detail: "src", icon: "file", heading: true, count: 2 },
       { id: "a1", label: "let deck = Deck::new();", at: [4, 8], lead: "12" },
       { id: "a2", label: "deck.open(session)", at: [0, 4], lead: "340" },
       { id: "b", label: "README.md", icon: "file-text", heading: true, count: 1 },
       { id: "b1", label: "A deck for coding agents", at: [2, 6], lead: "3" },
+      { id: "d", label: "tour.md", detail: "docs", icon: "file-text", heading: true, count: 2, acts: true },
+      { id: "d1", label: "Open the deck", at: [9, 13], lead: "7", with: "bridge", acts: true },
+      { id: "d2", label: "The deck is left out", at: [4, 8], lead: "9", with: "bridge", acts: true, off: true },
       { id: "c", label: "Outline", heading: true },
       { id: "c1", label: "Deck" },
       { id: "c2", label: "open", depth: 1 },

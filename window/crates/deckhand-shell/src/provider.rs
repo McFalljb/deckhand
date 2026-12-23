@@ -22,7 +22,7 @@ use crate::{
     components, inspect,
     shell::Shell,
     stamps,
-    surface::{HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
+    surface::{Finds, HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
     telemetry::{Telemetry, Timing},
     trust::{self, Call, Origin, Trust},
 };
@@ -36,6 +36,8 @@ const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 /// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
 /// ([`crate::HostApi::send`] gets it as any other).
 pub const REVIEW_MOD: &str = "review_mod";
+/// Actions of the window's that write to the user's files by themselves.
+const BY_HAND: [&str; 1] = ["undo_replace"];
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
 
 const MOD_HEAP: usize = 64 << 20;
@@ -173,15 +175,15 @@ impl Link {
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
     }
 
-    /// Starts to look something up once the script is done: its number, for [`Self::look_next`].
-    fn look(self: &Rc<Self>, request: Value) -> Result<u64, HostError> {
+    /// Starts `ask` ([`HostApi::look`] or [`HostApi::replace`]) once the script is done: its number, for [`Self::look_next`].
+    fn look(self: &Rc<Self>, request: Value, ask: fn(&dyn HostApi, Value, Finds, &mut App)) -> Result<u64, HostError> {
         let id = self.next.replace(self.next.get() + 1);
         let (found, finds) = async_channel::unbounded();
         let api = self.api.clone();
         later(move |cx| {
             // (it may have been stopped meanwhile)
             if !found.is_closed() {
-                api.look(request, found, cx);
+                ask(&*api, request, found, cx);
             }
         })?;
         let mut looking = self.looking.borrow_mut();
@@ -230,6 +232,12 @@ fn not_while_drawing() -> Result<(), HostError> {
         Some(phase @ (ScopePhase::Render | ScopePhase::Layout)) => Err(HostError::new(format!("not while drawing (the {} phase): do it in an event handler", phase.as_str()))),
         _ => Ok(()),
     }
+}
+
+/// Only what the user just did may ask for `what`.
+fn by_hand(what: &str) -> Result<(), HostError> {
+    let asked = gpui_shell::in_user_gesture();
+    asked.then_some(()).ok_or_else(|| HostError::new(format!("{what} is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`")))
 }
 
 /// Runs `body` when what runs now is done: a script must not find the window half changed.
@@ -336,9 +344,7 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.async_function("action", move |args| {
         let mod_id = args.get(1).and_then(HostValue::as_str);
         let request = trust::gate(&own, Call::Action { mod_id, action_id: args.string(0)? }).map_err(HostError::new)?;
-        if !gpui_shell::in_user_gesture() {
-            return Err(HostError::new("action() is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
-        }
+        by_hand("action()")?;
         to.send(request)
     });
     let (own, to) = (trust.clone(), link.clone());
@@ -346,27 +352,38 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
         // the window's own, not the core's: it puts a prompt over everything
-        if command["type"] == REVIEW_MOD && !gpui_shell::in_user_gesture() {
-            return Err(HostError::new("review_mod is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
+        if command["type"] == REVIEW_MOD {
+            by_hand("review_mod")?;
         }
         to.send(request)
     });
     let (own, to) = (trust.clone(), link.clone());
     let module = module.function("run", move |args| {
         let action = trust::gate_run(&own, args.string(0)?).map_err(HostError::new)?;
+        if BY_HAND.contains(&action.id) {
+            by_hand(action.id)?;
+        }
         let (link, origin) = (to.clone(), own.origin());
         later(move |cx| link.api.run_action(action, origin, cx))?;
         Ok(HostValue::Null)
     });
     let own_panels = matches!(trust, Trust::Bundled);
-    let (to, next, stop) = (link.clone(), link.clone(), link.clone());
+    let (to, does, next, stop) = (link.clone(), link.clone(), link.clone(), link.clone());
     let module = module
         .function("look", move |args| {
             if !own_panels {
                 return Err(HostError::new("only Deckhand's own panels look into files"));
             }
             let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
-            Ok(HostValue::Number(to.look(request)? as f64))
+            Ok(HostValue::Number(to.look(request, |api, request, found, cx| api.look(request, found, cx))? as f64))
+        })
+        .function("replace", move |args| {
+            if !own_panels {
+                return Err(HostError::new("only Deckhand's own panels replace in files"));
+            }
+            by_hand("replace()")?;
+            let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
+            Ok(HostValue::Number(does.look(request, |api, request, told, cx| api.replace(request, told, cx))? as f64))
         })
         .async_function("look_next", move |args| {
             let id = args.number(0)?;
@@ -401,9 +418,7 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let to = link.clone();
     let module = module.async_function("pick_folder", move |_| {
         // it covers the window, and what is chosen in it is the user's word
-        if !gpui_shell::in_user_gesture() {
-            return Err(HostError::new("pickFolder() is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
-        }
+        by_hand("pickFolder()")?;
         to.pick_folder()
     });
     let to = link.clone();

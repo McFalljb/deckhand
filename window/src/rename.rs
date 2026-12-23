@@ -4,7 +4,11 @@
 //! is refused while there is such text, as `{ok: false, error, unsaved: [the files]}`, and `save_and_rename`
 //! ([`deckhand_shell::SAVE_AND_RENAME`]) saves them first.
 
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Component, Path},
+    time::Duration,
+};
 
 use deckhand_editor::doc_sync::{OpEnd, SyncEvent};
 use deckhand_find::real_path;
@@ -27,8 +31,8 @@ pub fn may_wait(surfaces: &Entity<Surfaces>, cx: &mut App) -> bool {
 /// Nothing at `from` has unsaved text any more; or else the answer to who asked.
 pub async fn ready(surfaces: &Entity<Surfaces>, from: String, save: bool, cx: &mut AsyncApp) -> Result<(), Value> {
     let refused = |why: String, files: &[String]| Err(json!({ "ok": false, "error": why, "unsaved": files }));
-    // (the core has the folder it starts from)
-    if !Path::new(&from).is_absolute() {
+    // (the core has the folder it starts from, and its own way with `..`)
+    if !Path::new(&from).is_absolute() || Path::new(&from).components().any(|part| part == Component::ParentDir) {
         return Err(json!({ "ok": false, "error": "Not renamed: say the whole path while a file has unsaved changes" }));
     }
     let mut tried = HashSet::new();
@@ -99,7 +103,7 @@ async fn save_file(surfaces: &Entity<Surfaces>, file: &str, cx: &mut AsyncApp) -
 
 #[cfg(all(test, unix))] // (it makes a link to a folder)
 mod tests {
-    use std::fs;
+    use std::{fs, path::PathBuf};
 
     use super::*;
     use crate::surfaces::tests::{Desk, Text, file};
@@ -151,7 +155,9 @@ mod tests {
             assert_eq!(said["unsaved"], json!([name(whose)]), "{from}: once");
             assert!(said["error"].as_str().unwrap().contains("txt has unsaved changes"), "{from}: {said}");
         }
-        assert!(ask(&mut desk, Path::new("src"), true).is_err(), "nobody knows here which folder that is in");
+        for unsure in [PathBuf::from("src"), root.join("gone/../src/deep/a.txt")] {
+            assert!(ask(&mut desk, &unsure, true).is_err(), "nobody knows here which file the core makes of that: {unsure:?}");
+        }
         assert_eq!(fs::read_to_string(root.join("src/deep/a.txt")).unwrap(), "one\n", "nothing is saved unasked");
 
         for (from, text) in [("src/deep/a.txt", "zero one\n"), ("kept.txt", "two\n")] {

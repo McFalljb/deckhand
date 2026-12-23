@@ -413,6 +413,9 @@ struct JobForm {
 /// with the next change of the form, and that takes it back.
 const GIVEN_UP: &str = ", given up";
 
+/// Why the window has to go when the core does (src/coremain/serve.odin).
+const CORE_QUIT: &str = "Deckhand's background core quit";
+
 /// Whether a command ends the core, and the window with it.
 fn ends_core(command: &Value) -> bool {
     matches!(command["type"].as_str(), Some("quit" | "update_install"))
@@ -504,9 +507,10 @@ impl WindowHost for Asks<'_, '_> {
         if TEST_HOOKS {
             eprintln!("deckhand: core asked the window to quit: {why}");
         }
-        // (the core did not hear of a draft when another window took its place: its text can still be copied)
+        // (the core did not hear of a draft when another window took its place: its text can still be
+        // copied, and that it was given up was for the core's own quit, not for this)
         let form = self.app.job_form(self.cx);
-        let draft = form.unsaved && !form.given_up;
+        let draft = form.unsaved && !(form.given_up && why == CORE_QUIT);
         self.app.quit_requested = !draft;
         if draft {
             self.app.on_disconnected(why.into(), self.cx);
@@ -5192,6 +5196,24 @@ mod link_tests {
         draw(&mut cx, handle);
         cx.read_entity(&view, |v, _| assert!(!v.quit_requested && matches!(v.connection, ConnectionState::Disconnected(_))));
         assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        // … also when the draft was given up for an update that is still to be confirmed
+        form(&mut cx, json!("edit unsaved, given up"));
+        hear(&mut cx, &view, &[QUIT]);
+        draw(&mut cx, handle);
+        cx.read_entity(&view, |v, _| assert!(!v.quit_requested));
+        assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit));
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        // the core's own quit: what the user said yes to, or somebody else's
+        assert!(include_str!("../../src/coremain/serve.odin").contains(&format!("core.window_quit(\"{CORE_QUIT}\")")));
+        for (state, goes) in [("edit unsaved", false), ("edit unsaved, given up", true)] {
+            form(&mut cx, json!(state));
+            hear(&mut cx, &view, &[&QUIT.replace("another Deckhand window attached", CORE_QUIT)]);
+            cx.read_entity(&view, |v, _| assert_eq!(v.quit_requested, goes, "{state}"));
+        }
+        cx.update(|cx| view.update(cx, |v, _| v.quit_requested = false));
+        form(&mut cx, json!("edit unsaved"));
+        draw(&mut cx, handle);
         answer(&mut cx, handle, &view, Choice::Cancel);
         // ⌘Q, and the Dock's Quit
         let dock = |cx: &mut HeadlessAppContext| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap();

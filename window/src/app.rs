@@ -28,7 +28,7 @@ use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::{PaneFact, WindowFacts};
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
-use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
+use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
@@ -1408,6 +1408,16 @@ impl DeckhandApp {
         facts.panes = panes.into_iter().map(|(pane, at)| PaneFact { session, pane, rect: at.map(px).unwrap_or_default(), ..Default::default() }).collect();
     }
 
+    /// The answer to a request that is for a tab. None: it is for the window.
+    fn surface_request(&self, request: &WindowRequest, cx: &mut Context<Self>) -> Option<WindowReply> {
+        let surfaces = self.surfaces.clone()?;
+        if request.op == WindowOp::TermFit {
+            let (places, scale) = (self.places.clone()?, self.link.facts().scale);
+            return surfaces.read(cx).term_fit(request.tab_id, scale, |tab| places.bounds(tab), self.shell.read(cx).work_size(), cx);
+        }
+        surfaces.update(cx, |s, cx| s.window_request(request, cx))
+    }
+
     /// The core went, for now or for good. What the tabs hold stays; what waits for an answer gets
     /// none, and there is nothing to confirm.
     fn link_lost(&mut self, cx: &mut Context<Self>) {
@@ -1543,7 +1553,7 @@ impl DeckhandApp {
                 }
                 CoreMsg::WindowRequest { id, request } => {
                     let transport = self.transport.clone(); // viewed_from lets it go
-                    let surface = self.surfaces.clone().and_then(|s| s.update(cx, |s, cx| s.window_request(&request, cx)));
+                    let surface = self.surface_request(&request, cx);
                     let reply = surface.unwrap_or_else(|| run_request(&mut Asks { app: self, cx }, &request));
                     if !id.is_empty()
                         && let Some(t) = transport
@@ -3120,6 +3130,8 @@ mod link_tests {
         surfaces: Entity<Surfaces>,
         link: AppLink,
         rev: u64,
+        /// what the core was told, beside its commands
+        told: Vec<Value>,
         _dirs: [tempfile::TempDir; 2],
     }
 
@@ -3127,12 +3139,21 @@ mod link_tests {
         fn new(tabs: Value) -> Self {
             let user = tempfile::tempdir().unwrap();
             super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
-            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+            Self::open(tabs, user, WINDOW_MIN)
+        }
+
+        /// With the app's own panels.
+        fn whole(tabs: Value) -> Self {
+            Self::open(tabs, tempfile::tempdir().unwrap(), (1200.0, 800.0))
+        }
+
+        fn open(tabs: Value, user: tempfile::TempDir, size: (f32, f32)) -> Self {
+            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), size);
             let (surfaces, dir) = with_surfaces(&mut cx, handle, &view);
             cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
             cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
             let link = AppLink::connect(&mut cx, &view);
-            let mut desk = Self { cx, handle, view, surfaces, link, rev: 0, _dirs: [user, dir] };
+            let mut desk = Self { cx, handle, view, surfaces, link, rev: 0, told: Vec::new(), _dirs: [user, dir] };
             desk.tabs(tabs);
             desk
         }
@@ -3159,7 +3180,9 @@ mod link_tests {
             let mut asked = Vec::new();
             for _ in 0..8 {
                 draw(&mut self.cx, self.handle);
-                for m in self.link.sent().into_iter().filter(|m| m["type"] == "command") {
+                let (commands, told): (Vec<Value>, Vec<Value>) = self.link.sent().into_iter().partition(|m| m["type"] == "command");
+                self.told.extend(told);
+                for m in commands {
                     let data = match m["command"]["type"].as_str().unwrap() {
                         "doc_open" => {
                             json!({"doc_id": 3, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": "one two one
@@ -3174,6 +3197,29 @@ mod link_tests {
                 }
             }
             asked
+        }
+
+        /// The core's views change so.
+        fn views(&mut self, views: Value) {
+            self.rev += 1;
+            hear(&mut self.cx, &self.view, &[&json!({"type": "view.delta", "rev": self.rev, "views": views}).to_string()]);
+            self.settle();
+        }
+
+        /// The window's facts, as often as they were told since the last call.
+        fn facts(&mut self) -> Vec<WindowFacts> {
+            self.settle();
+            self.told.extract_if(.., |m| m["type"] == "window.facts").map(|m| serde_json::from_value(m["facts"].clone()).unwrap()).collect()
+        }
+
+        /// The answer to a request of the core's.
+        fn ask(&mut self, request: Value) -> Value {
+            self.settle();
+            hear(&mut self.cx, &self.view, &[&json!({"type": "window.request", "id": "q", "request": request}).to_string()]);
+            let sent = self.link.sent();
+            let reply = sent.iter().find(|m| m["type"] == "window.reply").map_or(Value::Null, |m| m["reply"].clone());
+            self.told.extend(sent);
+            reply
         }
 
         fn run(&mut self, id: &str) -> Vec<Value> {
@@ -3643,6 +3689,71 @@ mod link_tests {
         let (mut cx, _, view) = open_app(Launch::None);
         hear(&mut cx, &view, &[QUIT]);
         assert!(cx.read_entity(&view, |v, _| v.quit_requested));
+    }
+
+    /// Session 1 with tab 7 on the left and tab 8 on the right of it.
+    fn split_views() -> Value {
+        json!({
+            "desk": {"current_session": 1, "left_tab": "sessions", "left_open": true, "left_width": 300, "right_open": false},
+            "sessions": {"current": 1, "open": [{"id": 1, "title": "Fix login", "project": 3, "agent": "pi", "active_tab": 7}]},
+            "workspaces": {"items": [{"id": 3, "label": "site", "display": "site"}], "machines": []},
+            "tabs": {"main_tab": 7, "items": [
+                {"id": 7, "session": 1, "set": "session", "pane": 1, "kind": "pi", "title": "pi"},
+                {"id": 8, "session": 1, "set": "session", "pane": 2, "kind": "shell", "title": "shell"},
+            ]},
+            "panes": {"sessions": [{"session": 1, "active": 7, "focused": 1, "zoomed": 0, "panes": [{"id": 1, "active": 7}, {"id": 2, "active": 8}],
+                "layout": {"split": 50, "dir": "right", "per_100k": 60_000, "a": {"pane": 1}, "b": {"pane": 2}}}]},
+        })
+    }
+
+    fn split_desk() -> Desk {
+        let mut desk = Desk::whole(json!([[7, "pi_tab", {}], [8, "shell_tab", {}]]));
+        // (State has the second in a pane of its own too)
+        let row = |id: u64, pane: u64, kind: &str| json!({"id": id, "machine": 0, "cwd": "/w", "pane": pane, "kind": {kind: {}}});
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "version": 2, "sections": {"tabs:1": [row(7, 1, "pi_tab"), row(8, 2, "shell_tab")]}}).to_string()]);
+        desk.views(split_views());
+        desk
+    }
+
+    #[test]
+    fn a_terminal_starts_at_the_size_of_its_pane() {
+        let mut desk = split_desk();
+        // the grid the core gives the program is that of the room where `like` is drawn
+        let fits = |desk: &mut Desk, tab: u64, like: u64| {
+            let (room, scale) = desk.cx.read_entity(&desk.view, |v, _| (v.places.as_ref().unwrap().bounds(like).unwrap().size, v.link.facts().scale));
+            let reply = desk.ask(json!({"op": "term_fit", "tab_id": tab}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            let n = |v: &Value| v.as_f64().unwrap() as f32;
+            let cells = |room: Pixels, cell: &Value| ((f32::from(room) - 24.0) * scale / n(cell)).floor();
+            assert_eq!((n(&reply["cols"]), n(&reply["rows"])), (cells(room.width, &reply["cell"][0]), cells(room.height, &reply["cell"][1])), "{tab}: {reply}");
+            n(&reply["cols"])
+        };
+        // the core asks before it says that there is such a tab, which comes to the pane with the focus
+        let new = fits(&mut desk, 99, 7);
+        assert!(new > fits(&mut desk, 8, 8), "that one is wider");
+
+        // where it was asked before, nothing is told again with each draw
+        desk.facts();
+        for _ in 0..3 {
+            desk.cx.update_window(desk.handle, |_, window, _| window.refresh()).unwrap();
+            desk.settle();
+        }
+        assert!(desk.facts().is_empty());
+
+        // a session that was never split has one pane, without an id
+        let row = json!({"id": 7, "machine": 0, "cwd": "/w", "pane": 0, "kind": {"pi_tab": {}}});
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.delta", "version": 3, "sections": {"tabs:1": [row]}}).to_string()]);
+        let mut views = split_views();
+        views["tabs"]["items"] = json!([{"id": 7, "session": 1, "set": "session", "pane": 0, "kind": "pi", "title": "pi"}]);
+        views["panes"] = json!({"sessions": []});
+        desk.views(views);
+        assert!(fits(&mut desk, 99, 7) > new);
+
+        // and with no session there is the room for one
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "state.full", "state": {"sessions": {"open_sessions": [], "current_session": 0}}}).to_string()]);
+        desk.views(json!({"desk": {"current_session": 0}, "sessions": {"current": 0, "open": []}, "tabs": {"items": []}}));
+        let cols = desk.ask(json!({"op": "term_fit", "tab_id": 99}))["cols"].as_f64().unwrap() as f32;
+        assert!(cols > new, "{cols}");
     }
 
     #[test]

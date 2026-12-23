@@ -42,7 +42,9 @@ use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_ma
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Subscription, Task, WeakEntity, Window, px};
+use gpui_kit::{
+    AnyView, AnyWindowHandle, App, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, Size, Subscription, Task, WeakEntity, Window, px,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -958,8 +960,6 @@ pub struct Surfaces {
     /// the find bars that are open, by their terminals' tabs
     finds: HashMap<u64, Entity<TermFind>>,
     closed: ClosedTabs,
-    /// a terminal's cells (device px)
-    cell: [f32; 2],
     files: HashMap<u64, Mounted>,
     diffs: HashMap<u64, Entity<DiffView>>,
     changes: HashMap<u64, ChangesDiff>,
@@ -1047,7 +1047,6 @@ impl Surfaces {
             terminals: HashMap::new(),
             finds: HashMap::new(),
             closed: ClosedTabs::default(),
-            cell: [0.0; 2],
             files: HashMap::new(),
             diffs: HashMap::new(),
             changes: HashMap::new(),
@@ -1683,15 +1682,29 @@ impl Surfaces {
 
     /// The answer to a window.request that is a surface's to give. None: the owner's.
     pub fn window_request(&self, request: &WindowRequest, cx: &mut App) -> Option<WindowReply> {
-        let terminal = self.terminals.get(&request.tab_id)?;
         match request.op {
-            WindowOp::CopySelection => Some(WindowReply { ok: terminal.update(cx, |t, cx| t.copy(cx)), ..Default::default() }),
-            WindowOp::TermFit => {
-                let (cols, rows) = terminal.read(cx).terminal().map(|t| (t.cols(), t.rows()))?;
-                Some(WindowReply { ok: true, cols, rows, cell: self.cell, ..Default::default() })
-            }
+            WindowOp::CopySelection => Some(WindowReply { ok: self.terminals.get(&request.tab_id)?.update(cx, |t, cx| t.copy(cx)), ..Default::default() }),
             _ => None,
         }
+    }
+
+    /// The grid a tab's terminal starts with: the core asks before its program runs, and so mostly before it says
+    /// that there is such a tab. That one comes to the pane with the focus. `at`: where a tab is drawn; `work`:
+    /// the room for all of the panes.
+    pub fn term_fit(&self, tab_id: u64, scale: f32, at: impl Fn(u64) -> Option<Bounds<Pixels>>, work: Option<Size<Pixels>>, cx: &App) -> Option<WindowReply> {
+        let metrics = Metrics::at(&self.terminal.font, cx.text_system(), scale);
+        let pane_of = |tab_id: u64| {
+            let (session, tab) = self.state.all().find(|(_, t)| t.id == tab_id)?;
+            self.state.all().filter(|(s, t)| (s.id, t.pane) == (session.id, tab.pane)).find_map(|(_, t)| at(t.id)).map(|at| at.size)
+        };
+        // (one that is not on screen keeps the size it has)
+        let has = || self.terminals.get(&tab_id)?.read(cx).terminal().map(|t| (t.cols(), t.rows()));
+        let (cols, rows) = match pane_of(tab_id) {
+            None if let Some(has) = has() => has,
+            room => metrics.fits(room.or_else(|| pane_of(self.active_tab())).or(work)?, self.terminal.padding)?,
+        };
+        let cell = [metrics.cell_w, metrics.cell_h].map(|v| f32::from(v) * metrics.scale);
+        Some(WindowReply { ok: true, cols, rows, cell, ..Default::default() })
     }
 
     // ---- State ----
@@ -2097,8 +2110,6 @@ impl Surfaces {
 
     /// The tab's terminal: its own copy of the core's, attached while the tab is visible.
     pub fn mount_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
-        let metrics = Metrics::of(&self.terminal.font, window);
-        self.cell = [metrics.cell_w, metrics.cell_h].map(|v| f32::from(v) * metrics.scale);
         if let Some(terminal) = self.terminals.get(&tab_id) {
             return terminal.clone();
         }
@@ -3190,7 +3201,7 @@ pub mod tests {
     use deckhand_wire::Kind;
     use deckhand_wire::doc::DocOp;
     use deckhand_wire::transport::Options;
-    use gpui_kit::{AnyWindowHandle, Bounds, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
+    use gpui_kit::{AnyWindowHandle, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
 
     use super::*;
 

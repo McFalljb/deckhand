@@ -158,10 +158,6 @@ where
     ))
 }
 
-pub(super) fn remaining_io_timeout(deadline: Instant, operation: &str) -> Result<Duration, String> {
-    remaining(deadline, operation)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

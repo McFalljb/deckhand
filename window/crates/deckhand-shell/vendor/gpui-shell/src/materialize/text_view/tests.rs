@@ -62,7 +62,7 @@ fn fetch(
     smol::block_on(request_image(
         client,
         capabilities,
-        reqwest::Url::parse("https://images.example/image.png").unwrap(),
+        url::Url::parse("https://images.example/image.png").unwrap(),
     ))
 }
 
@@ -98,7 +98,7 @@ fn document_image_urls_obey_get_grants() {
     ] {
         assert_eq!(image_url(&exact, url).is_ok(), allowed, "{url}");
         assert!(image_url(&Capabilities::new(), url).is_err(), "{url}");
-        if let Ok(parsed) = reqwest::Url::parse(url) {
+        if let Ok(parsed) = url::Url::parse(url) {
             let (client, requests) = recording_client(|_| png_response());
             assert_eq!(
                 smol::block_on(request_image(client, exact.clone(), parsed)).is_ok(),

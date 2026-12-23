@@ -519,6 +519,51 @@ fn contexts_share_no_globals() {
     }
 }
 
+/// The user's own panels have the standard modules that `types/gpui-kit.d.ts` declares; a mod has none.
+#[test]
+fn a_panel_of_the_users_has_the_standard_modules_but_no_network() {
+    let imports = r#"
+import { createHash, randomBytes, randomUUID, webcrypto } from "crypto";
+import { Buffer } from "buffer";
+import { deflateSync, inflateSync, gzipSync, gunzipSync } from "zlib";
+import { join } from "path";
+import { URL as Url } from "url";
+import { WebSocket } from "websocket";
+import { connect } from "net";
+const hash = (name) => createHash(name).update("a").update(new Uint8Array([98, 99])).digest("hex");
+const some = (bytes) => bytes.some((byte) => byte !== 0);
+const refused = (call) => { try { call(); return false; } catch (error) { return error instanceof TypeError && error.message.includes("not granted"); } };
+const throws = (call) => { try { call(); return false; } catch { return true; } };
+const CHECKS = {
+  md5: () => hash("md5") === "900150983cd24fb0d6963f7d28e17f72",
+  sha1: () => hash("sha1") === "a9993e364706816aba3e25717850c26c9cd0d89d",
+  sha256: () => hash("sha256") === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" && hash("SHA-256") === hash("sha256"),
+  sha384: () => hash("sha384").startsWith("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded163"),
+  sha512: () => hash("sha512").startsWith("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea2"),
+  base64: () => createHash("md5").update("abc").digest("base64") === "kAFQmDzST7DWlj99KOF/cg==",
+  digest: () => { const out = createHash("sha256").update("abc").digest(); return out instanceof Buffer && out.toString("hex") === hash("sha256"); },
+  once: () => { const one = createHash("sha1"); one.digest(); return throws(() => one.digest()); },
+  unknown: () => throws(() => createHash("sha0")),
+  bytes: () => { const out = randomBytes(32); return out instanceof Buffer && out.length === 32 && some(out) && out.toString("hex") !== randomBytes(32).toString("hex"); },
+  uuid: () => [randomUUID(), webcrypto.randomUUID()].every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) && randomUUID() !== randomUUID(),
+  values: () => { const all = new Uint32Array(12), into = all.subarray(2, 10); return webcrypto.getRandomValues(into) === into && some(into) && !some(all.subarray(0, 2)) && !some(all.subarray(10)); },
+  bounds: () => throws(() => webcrypto.getRandomValues(new Float64Array(2))) && throws(() => webcrypto.getRandomValues(new Uint8Array(65537))),
+  buffer: () => Buffer.from("aGk=", "base64").toString() === "hi" && Buffer.alloc(3).length === 3,
+  zlib: () => gunzipSync(gzipSync("text")).toString() === "text" && inflateSync(deflateSync("text")).toString() === "text",
+  path: () => join("a", "..", "b", "c") === "b/c",
+  url: () => new Url("../x?y=1", "https://example.com/a/b").href === "https://example.com/x?y=1",
+  fetch: () => refused(() => fetch("https://example.com/", { method: "POST", body: "x" })) && refused(() => fetch("https://example.com/")),
+  websocket: () => refused(() => WebSocket.connect("wss://example.com/")),
+  net: () => refused(() => connect("example.com", 80)),
+};
+const wrong = () => Object.entries(CHECKS).filter(([, check]) => { try { return !check(); } catch { return true; } }).map(([name]) => name);
+"#;
+    let source = format!("{imports}{}", panel("", "text(`${Object.keys(CHECKS).length} checked, wrong: [${wrong()}]`)"));
+    let mut rig = Rig::new(&[], &in_slot("own", "work", &source));
+    let shown = rig.tree("own");
+    assert!(shown.contains("20 checked, wrong: []"), "{shown}");
+}
+
 #[test]
 fn a_mod_has_no_way_out_of_its_pane() {
     let lines = [

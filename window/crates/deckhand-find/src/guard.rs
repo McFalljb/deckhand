@@ -284,19 +284,17 @@ impl Guard {
     }
 
     /// Opens a file of `root` to read it: never through a link, and not what is hidden, whatever was
-    /// swapped for it since it was listed. `None` too for one that is empty, larger than `most` or no file.
+    /// swapped for it since it was listed. `None` too for one that is larger than `most` or no file.
     pub fn open(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
-        self.open_really(root, path, most).filter(|file| file.metadata().is_ok_and(|about| about.len() > 0))
-    }
-
-    /// [`Self::open`], also of an empty one.
-    pub(crate) fn open_really(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
         let file = open_as_it_is(path)?;
         let about = file.metadata().ok()?;
         if !about.is_file() || about.len() > most || self.is_sign_in(&about) {
             return None;
         }
-        (path.starts_with(root) && path_of(&file)? == path).then_some(file)
+        let real = path_of(&file)?;
+        // (of a file with two names a Mac may say the other, when somebody else has just opened that)
+        let is_there = real == path || (names_of(&about) > 1 && real.starts_with(root) && !self.hides(&real));
+        (path.starts_with(root) && is_there).then_some(file)
     }
 }
 
@@ -308,6 +306,12 @@ fn is_at_or_above(dir: &str, homes: &[String]) -> bool {
 fn id_of(file: &Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     Some((file.dev(), file.ino()))
+}
+
+#[cfg(unix)]
+fn names_of(file: &Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    file.nlink()
 }
 
 /// No link is followed, on a Mac not one on the way either. (Elsewhere [`path_of`] tells.)
@@ -454,11 +458,27 @@ mod tests {
         std::os::unix::fs::symlink(project.join("in"), project.join("by")).unwrap();
         let guard = guard(&home, None);
         let opens = |name: &str| guard.open(&project, &project.join(name), 1 << 20).is_some();
-        assert!(opens("a.txt") && opens("in/b.txt"));
-        for name in ["hard.txt", "soft.txt", "ssh/notes", "by/b.txt", "empty", "gone", "."] {
+        assert!(opens("a.txt") && opens("in/b.txt") && opens("empty"));
+        for name in ["hard.txt", "soft.txt", "ssh/notes", "by/b.txt", "gone", "."] {
             assert!(!opens(name), "{name}");
         }
         assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_two_names_is_there_by_both_while_both_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a"), "text").unwrap();
+        std::fs::hard_link(root.join("a"), root.join("b")).unwrap();
+        let guard = guard(&root.join("me"), None);
+        std::thread::scope(|scope| {
+            for name in ["a", "b"] {
+                let (guard, root) = (&guard, &root);
+                scope.spawn(move || assert!((0..5_000).all(|_| guard.open(root, &root.join(name), 100).is_some()), "{name}"));
+            }
+        });
     }
 
     // As `credential_ids` (src/core/settings_files.odin) has them: each under another name, which says nothing.

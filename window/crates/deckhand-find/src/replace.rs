@@ -9,7 +9,10 @@ use std::{
     io::{Read as _, Write as _},
     ops::Range,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Stat};
@@ -36,7 +39,8 @@ pub fn digest(text: &[u8]) -> Digest {
 pub struct Edit {
     pub at: usize,
     pub old: String,
-    pub new: String,
+    /// One text for all the edits of a search, where that is what they are.
+    pub new: Arc<str>,
 }
 
 impl Edit {
@@ -76,7 +80,7 @@ impl Job {
                 return Err(CHANGED);
             }
             out.extend_from_slice(&text[from..edit.at]);
-            back.push(Edit { at: out.len(), old: edit.new.clone(), new: edit.old.clone() });
+            back.push(Edit { at: out.len(), old: edit.new.to_string(), new: edit.old.as_str().into() });
             out.extend_from_slice(edit.new.as_bytes());
             from = edit.end();
         }
@@ -130,6 +134,9 @@ impl Plan {
 
     /// `put_in`: what the plan before this has, for the same search made again ([`keep_put_in`]).
     pub fn add(&mut self, found: &[Found], put_in: &PutIn) {
+        // (they are looked up by their paths)
+        let last = self.files.last().map(|file| &file.rel);
+        assert!(last.into_iter().chain(found.iter().map(|file| &file.rel)).is_sorted_by(|a, b| a < b), "a search tells the files in their order, each once");
         self.files.extend(found.iter().filter(|file| file.stays.is_none()).map(|file| {
             let place = |hit: &crate::Hit| Some(Place { line: hit.line, column: hit.column, now: hit.column, edit: hit.edit.clone()?, done: false });
             let put = put_in.get(&file.rel).filter(|(was, _)| *was == file.digest).map(|(_, put)| put.clone()).unwrap_or_default();
@@ -154,7 +161,8 @@ impl Plan {
 
     /// `job` was done, and `back` undoes it. The places that are in another column now.
     pub fn did(&mut self, job: &Job, back: &Job) -> Moved {
-        let Some(file) = self.files.iter_mut().find(|file| file.rel == job.rel && file.was == job.was) else { return Vec::new() };
+        let at = self.files.binary_search_by(|file| file.rel.cmp(&job.rel));
+        let Some(file) = at.ok().map(|at| &mut self.files[at]).filter(|file| file.was == job.was) else { return Vec::new() };
         file.was = back.was;
         for put in &mut file.put {
             let by = job.edits.iter().take_while(|edit| edit.at < put.start).map(Edit::grows).sum();
@@ -228,7 +236,7 @@ pub fn gate(root: &Path, guard: &Guard, path: &Path) -> Result<Target, &'static 
         return Err("it may hold credentials");
     }
     let gone = "it is not there any more";
-    let file = guard.open_really(root, path, FILE_MAX).ok_or(gone)?;
+    let file = guard.open(root, path, FILE_MAX).ok_or(gone)?;
     let before = rustix::fs::fstat(&file).map_err(|_| gone)?;
     if before.st_nlink != 1 {
         return Err("it has another name too, by a hard link");
@@ -669,14 +677,36 @@ mod tests {
         assert_eq!(stays, [("a", false), ("b", false), ("c", false), ("d", false), ("e", true), ("f", true)]);
     }
 
+    /// The window's thread does this at the end: ten times the files are to take some ten times as long, not
+    /// a hundred.
+    #[test]
+    fn what_was_done_is_found_at_once_among_many_files() {
+        let took = |count: usize| {
+            let edit = Edit { at: 0, old: "foo".into(), new: "bar".into() };
+            let hit = crate::Hit { line: 1, column: 1, text: "foo".into(), at: [0, 3], with: None, edit: Some(edit) };
+            let file = |n| Found { path: PathBuf::new(), rel: format!("some/folder/of/the/project/{n:06}.rs"), hits: vec![hit.clone()], stays: None, digest: digest(b"foo") };
+            let found: Vec<Found> = (0..count).map(file).collect();
+            let mut plan = plan(Path::new(""), &found);
+            let done: Vec<(Job, Job)> = plan.jobs(&HashSet::new(), None).into_iter().map(|job| (job.clone(), job.run(b"foo").unwrap().1)).collect();
+            let since = std::time::Instant::now();
+            assert!(done.iter().all(|(job, back)| plan.did(job, back).is_empty()));
+            let took = since.elapsed();
+            assert!(plan.jobs(&HashSet::new(), None).is_empty());
+            took
+        };
+        let least = |count| (0..3).map(|_| took(count)).min().unwrap();
+        let (few, many) = (least(1_000), least(10_000));
+        assert!(many < few * 40, "{few:?}, then {many:?}");
+    }
+
     /// What is unsaved is looked in, and is what its edits are of.
     #[test]
     fn the_text_of_a_file_that_is_open_counts() {
-        let (_dir, root, guard) = project(&[("a.txt", "foo\n"), ("b.txt", "foo\n")]);
-        let unsaved = HashMap::from([(root.join("a.txt"), "é\n foo".to_owned())]);
+        let (_dir, root, guard) = project(&[("a.txt", "foo\n"), ("b.txt", "foo\n"), ("empty", ""), ("none", "")]);
+        let unsaved = HashMap::from([(root.join("a.txt"), "é\n foo".to_owned()), (root.join("empty"), "foo".to_owned())]);
         for replace in [None, Some("x".to_owned())] {
             let (all, _) = found(&root, &guard, &Query { unsaved: unsaved.clone(), replace, ..query("foo", "") });
-            assert_eq!(all.iter().map(|file| (file.hits[0].line, file.hits[0].column)).collect::<Vec<_>>(), [(2, 2), (1, 1)]);
+            assert_eq!(all.iter().map(|file| (file.hits[0].line, file.hits[0].column)).collect::<Vec<_>>(), [(2, 2), (1, 1), (1, 1)]);
         }
         let (all, _) = found(&root, &guard, &Query { unsaved, ..query("foo", "x") });
         let jobs = plan(&root, &all).jobs(&HashSet::new(), None);

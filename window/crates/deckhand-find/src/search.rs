@@ -1,11 +1,12 @@
 //! Text in a project's files, by ripgrep's own crates.
 
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, HashMap},
     io::Read as _,
     path::{Path, PathBuf},
     sync::{
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -14,7 +15,7 @@ use std::{
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use grep_matcher::{Captures, Match, Matcher as _};
-use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_regex::{RegexCaptures, RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +109,59 @@ impl Found {
     }
 }
 
+const TOO_MUCH: &str = "too much for one Undo";
+
+/// Adds up what one Undo is to keep. Once a file is too much for it, those after that are too.
+#[derive(Default)]
+struct Kept {
+    size: usize,
+    full: bool,
+}
+
+impl Kept {
+    /// How much of `file` it takes.
+    fn take(&mut self, file: &mut Found) -> usize {
+        let weight = file.weight();
+        self.full |= self.size + weight > UNDO_MAX || file.stays == Some(TOO_MUCH);
+        if weight == 0 || self.full {
+            if weight > 0 {
+                file.stay(TOO_MUCH);
+            }
+            return 0;
+        }
+        self.size += weight;
+        weight
+    }
+}
+
+/// How much the threads have found that is not told yet. One that is ahead of its turn waits while that is
+/// more than an Undo keeps: most of it would not be replaced.
+#[derive(Default)]
+struct Ahead {
+    /// whose turn it is, and how much is held
+    now: Mutex<(usize, usize)>,
+    changed: Condvar,
+}
+
+impl Ahead {
+    fn wait(&self, chunk: usize, over: &(dyn Fn() -> bool + Sync)) {
+        let mut now = self.now.lock().expect("no holder panics");
+        while now.0 != chunk && now.1 > UNDO_MAX && !over() {
+            now = self.changed.wait_timeout(now, Duration::from_millis(20)).expect("no holder panics").0;
+        }
+    }
+
+    fn holds(&self, more: usize) {
+        self.now.lock().expect("no holder panics").1 += more;
+    }
+
+    fn told(&self, held: usize) {
+        let mut now = self.now.lock().expect("no holder panics");
+        *now = (now.0 + 1, now.1 - held);
+        self.changed.notify_all();
+    }
+}
+
 /// How a search ended.
 #[derive(Clone, Default, PartialEq, Serialize, Debug)]
 pub struct Done {
@@ -154,6 +208,23 @@ impl Captures for Groups {
         if group >= self.count {
             self.missing.get_or_init(|| group.to_string());
         }
+        None
+    }
+}
+
+/// The groups of a match, to hear how long what is made of them would be, before it is made.
+struct Lengths<'a> {
+    groups: &'a RegexCaptures,
+    sum: Cell<usize>,
+}
+
+impl Captures for Lengths<'_> {
+    fn len(&self) -> usize {
+        self.groups.len()
+    }
+
+    fn get(&self, group: usize) -> Option<Match> {
+        self.sum.set(self.sum.get() + self.groups.get(group).map_or(0, |one| one.len()));
         None
     }
 }
@@ -214,9 +285,10 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
     let note = note(query, &matcher);
     let next = AtomicUsize::new(0);
     let enough = AtomicBool::new(false);
+    let ahead = &Ahead::default();
     let (files, over) = (&files, || stop() || enough.load(Ordering::Relaxed));
     std::thread::scope(|scope| {
-        let (send, receive) = mpsc::channel::<(usize, Vec<Found>)>();
+        let (send, receive) = mpsc::channel::<(usize, Vec<Found>, usize)>();
         for _ in 0..threads().min(files.len().div_ceil(CHUNK)) {
             let (send, matcher, next, over, root) = (send.clone(), matcher.clone(), &next, &over, &root);
             scope.spawn(move || {
@@ -224,8 +296,15 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
                 while !over() {
                     let from = next.fetch_add(CHUNK, Ordering::Relaxed);
                     let Some(chunk) = files.get(from..files.len().min(from + CHUNK)).filter(|chunk| !chunk.is_empty()) else { return };
-                    let found = chunk.iter().take_while(|_| !over()).filter_map(|rel| look.file(guard, root, rel)).collect();
-                    if send.send((from / CHUNK, found)).is_err() {
+                    let (mut found, mut kept) = (Vec::new(), Kept::default());
+                    for rel in chunk.iter().take_while(|_| !over()) {
+                        ahead.wait(from / CHUNK, over);
+                        if let Some(mut file) = look.file(guard, root, rel) {
+                            ahead.holds(kept.take(&mut file));
+                            found.push(file);
+                        }
+                    }
+                    if send.send((from / CHUNK, found, kept.size)).is_err() {
                         return;
                     }
                 }
@@ -235,24 +314,21 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
 
         // the threads are done in any order: what is ahead of its turn waits
         let mut waiting = BTreeMap::new();
-        let (mut turn, mut count, mut more, mut kept) = (0, 0, false, 0);
+        let (mut turn, mut count, mut more, mut kept) = (0, 0, false, Kept::default());
         let mut ready: Vec<Found> = Vec::new();
         let mut told: Option<Instant> = None;
-        for (chunk, found) in receive {
-            waiting.insert(chunk, found);
-            while let Some(found) = waiting.remove(&turn) {
+        for (chunk, found, held) in receive {
+            waiting.insert(chunk, (found, held));
+            while let Some((found, held)) = waiting.remove(&turn) {
                 turn += 1;
+                ahead.told(held);
                 for mut file in found {
                     if count + file.hits.len() > HITS_MAX {
                         more = true;
                         file.hits.truncate(HITS_MAX - count);
                     }
                     count += file.hits.len();
-                    kept += file.weight();
-                    if kept > UNDO_MAX {
-                        kept -= file.weight();
-                        file.stay("too much for one Undo");
-                    }
+                    kept.take(&mut file);
                     if !file.hits.is_empty() {
                         ready.push(file);
                     }
@@ -277,6 +353,7 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
 /// Looks in one file after another.
 struct InFile<'a> {
     query: &'a Query,
+    with: Option<Arc<str>>,
     matcher: &'a RegexMatcher,
     /// As it comes from the disk, whatever it is written in.
     searcher: Searcher,
@@ -290,14 +367,14 @@ impl<'a> InFile<'a> {
     fn new(query: &'a Query, matcher: &'a RegexMatcher) -> Self {
         let mut build = SearcherBuilder::new();
         build.binary_detection(BinaryDetection::quit(0)).line_number(true);
-        Self { query, matcher, searcher: build.build(), exact: build.bom_sniffing(false).build() }
+        Self { query, with: query.replace.as_deref().map(Into::into), matcher, searcher: build.build(), exact: build.bom_sniffing(false).build() }
     }
 
     fn file(&mut self, guard: &Guard, root: &Path, rel: &str) -> Option<Found> {
         let path = root.join(rel);
         let mut file = guard.open(root, &path, FILE_MAX)?;
         let unsaved = self.query.unsaved.get(&path);
-        let mut lines = Lines { matcher: self.matcher, query: self.query, from: 0, hits: Vec::new(), binary: false };
+        let mut lines = Lines { matcher: self.matcher, query: self.query, with: self.with.as_ref(), from: 0, hits: Vec::new(), binary: false, made: 0 };
         if self.query.replace.is_none() && unsaved.is_none() {
             self.searcher.search_file(self.matcher, &file, &mut lines).ok()?;
             return lines.found(path, rel);
@@ -318,6 +395,7 @@ impl<'a> InFile<'a> {
         } else {
             self.searcher.search_reader(self.matcher, &*bytes, &mut lines).ok()?;
         }
+        let made = lines.made;
         let mut found = lines.found(path, rel)?;
         if self.query.replace.is_some() {
             if std::str::from_utf8(&bytes).is_err() {
@@ -327,7 +405,7 @@ impl<'a> InFile<'a> {
                 found.stay(why);
             }
             let more: isize = found.hits.iter().filter_map(|hit| hit.edit.as_ref()).map(Edit::grows).sum();
-            if bytes.len().saturating_add_signed(more) as u64 > FILE_MAX {
+            if made > FILE_MAX as usize || bytes.len().saturating_add_signed(more) as u64 > FILE_MAX {
                 found.stay(replace::TOO_LARGE);
             }
             found.digest = replace::digest(&bytes);
@@ -339,10 +417,14 @@ impl<'a> InFile<'a> {
 struct Lines<'a> {
     matcher: &'a RegexMatcher,
     query: &'a Query,
+    with: Option<&'a Arc<str>>,
     /// Where in the file it begins to look.
     from: usize,
     hits: Vec<Hit>,
     binary: bool,
+    /// How much there is to put in, of all the hits. The file would be no smaller: over [`FILE_MAX`] no more
+    /// of it is made.
+    made: usize,
 }
 
 impl Lines<'_> {
@@ -352,21 +434,36 @@ impl Lines<'_> {
 
     /// What is to be there instead of the match `one` of a line that is at `at` in the file. `None`: the
     /// same, or what is no text.
-    fn edit(&self, line: &[u8], one: Match, at: usize) -> Option<Edit> {
-        let with = self.query.replace.as_ref()?;
+    fn edit(&mut self, line: &[u8], one: Match, at: usize) -> Option<Edit> {
+        let with = self.with?;
         let old = std::str::from_utf8(&line[one]).ok()?;
+        let mut fits = |size: usize| {
+            self.made = self.made.saturating_add(size);
+            self.made <= FILE_MAX as usize
+        };
         let new = if self.query.regex && with.contains('$') {
             let mut groups = self.matcher.new_captures().ok()?;
             if !self.matcher.captures_at(line, one.start(), &mut groups).ok()? || groups.as_match() != one {
                 return None;
             }
-            let mut new = Vec::new();
-            groups.interpolate(|name| self.matcher.capture_index(name), line, with.as_bytes(), &mut new);
-            String::from_utf8(new).ok()?
+            let (group, lengths, mut new) = (|name: &str| self.matcher.capture_index(name), Lengths { groups: &groups, sum: Cell::new(0) }, Vec::new());
+            lengths.interpolate(group, line, with.as_bytes(), &mut new);
+            let size = new.len() + lengths.sum.get();
+            if !fits(size) {
+                return None;
+            }
+            new.clear();
+            new.reserve_exact(size);
+            groups.interpolate(group, line, with.as_bytes(), &mut new);
+            debug_assert_eq!(new.len(), size, "it is as long as was reckoned");
+            std::str::from_utf8(&new).ok()?.into()
         } else {
+            if !fits(with.len()) {
+                return None;
+            }
             with.clone()
         };
-        (new != old).then(|| Edit { at: at + one.start(), old: old.into(), new })
+        (*new != *old).then(|| Edit { at: at + one.start(), old: old.into(), new })
     }
 }
 

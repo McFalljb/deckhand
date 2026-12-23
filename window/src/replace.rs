@@ -378,7 +378,7 @@ impl Run {
                     if *s.text() != text || s.dirty() != dirty || s.conflict() {
                         return Err(CHANGED);
                     }
-                    let ops = job.edits.iter().map(|edit| Op::new(edit.at, edit.old.len(), edit.new.clone())).collect();
+                    let ops = job.edits.iter().map(|edit| Op::new(edit.at, edit.old.len(), &*edit.new)).collect();
                     let view = s.add_view();
                     s.end_burst(); // one step of its own for the undo
                     let took = s.local_edit(view, ops, Instant::now());

@@ -1249,6 +1249,8 @@ impl Render for ProtectedOverlay {
                         p.buttons.push((choice, bounds));
                     }
                 }))
+                // (a script finds it once it can be pressed)
+                .map(|b| if armed { deckhand_kit::seen(b) } else { b.into_any_element() })
         });
 
         let guard = {

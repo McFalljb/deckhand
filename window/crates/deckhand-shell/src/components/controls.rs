@@ -5,7 +5,7 @@ use deckhand_kit::{
     SectionHeader, SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
 };
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FontWeight,
+    AnyElement, App, Div, Entity, FontWeight, TestSupportExt as _,
     component::{
         Disableable as _, Sizable as _, h_flex,
         input::{EditorState, InputState, MoveDown, MoveUp, TextareaState},
@@ -143,7 +143,7 @@ fn styled_text(said: &Said, cx: &App) -> Div {
         Some("semibold") => this.font_weight(FontWeight::SEMIBOLD),
         _ => this,
     };
-    this.when(said.on("mono"), |this| this.font_family(cx.kit().typography().mono_family.clone())).when(!said.on("wrap"), |this| this.truncate()).child(said.arg_text(0))
+    this.when(said.on("mono"), |this| this.font_family(cx.kit().typography().mono_family.clone())).when(!said.on("wrap"), |this| this.truncate()).child(deckhand_kit::read(said.arg_text(0)))
 }
 
 /// `label`, `size` and `disabled` of a field.
@@ -254,7 +254,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                         })
                         .when(!disabled, |this| this.cursor_pointer().when_some(click, |this, click| this.on_click(move |event, window, cx| click.invoke(event, window, cx))))
                 })?;
-                built.finish(this)
+                if deckhand_kit::scripted() { built.finish(this.test_support()) } else { built.finish(this) }
             },
         ),
         component("Card", "A raised box for one thing: a column with a border.", vec![], spacing_methods(), |built| {

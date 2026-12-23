@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::{
     fuzzy::fuzzy_match,
-    primitives::{Button, EmptyState, HighlightedText, ScrollArea, SearchInput, StatusPill, Tone},
+    primitives::{Button, EmptyState, HighlightedText, ScrollArea, SearchInput, StatusPill, Tone, read},
     theme::KitThemeExt as _,
 };
 
@@ -171,7 +171,7 @@ impl RenderOnce for SettingsShell {
                                     .flex_1()
                                     .min_w_0()
                                     .gap(px(s.xxs))
-                                    .child(div().text_size(px(t.xl)).font_weight(FontWeight::SEMIBOLD).child(title))
+                                    .child(div().text_size(px(t.xl)).font_weight(FontWeight::SEMIBOLD).child(read(title)))
                                     .when_some(self.scope, |this, scope| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(scope))),
                             )
                             .when(self.dirty, |this| this.child(StatusPill::new(Tone::Warning, "Unsaved changes")))
@@ -220,8 +220,8 @@ impl RenderOnce for SettingsGroup {
                     v_flex()
                         .gap(px(s.xxs))
                         .text_size(px(t.sm))
-                        .when(!self.title.is_empty(), |this| this.child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(self.title)))
-                        .when_some(self.description, |this, text| this.child(div().text_color(p.text.muted.hsla()).child(text))),
+                        .when(!self.title.is_empty(), |this| this.child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(read(self.title))))
+                        .when_some(self.description, |this, text| this.child(div().text_color(p.text.muted.hsla()).child(read(text)))),
                 )
             })
             .child(v_flex().rounded(radius).border_1().border_color(p.border.subtle.hsla()).bg(p.bg.elevated.hsla()).children(rows))
@@ -266,7 +266,7 @@ impl SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
-        let note = |text: SharedString, color: crate::Color| div().text_size(px(t.sm)).text_color(color.hsla()).child(text);
+        let note = |text: SharedString, color: crate::Color| div().text_size(px(t.sm)).text_color(color.hsla()).child(read(text));
         h_flex()
             .id(self.id)
             .w_full()
@@ -279,7 +279,7 @@ impl RenderOnce for SettingRow {
                     .flex_1()
                     .min_w_0()
                     .gap(px(s.xxs))
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(self.label))
+                    .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(read(self.label)))
                     .when_some(self.description, |this, text| this.child(note(text, p.text.muted)))
                     .when_some(self.error, |this, text| this.child(note(text, p.status.danger))),
             )

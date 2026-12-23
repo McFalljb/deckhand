@@ -41,6 +41,7 @@ KNOWN = {
     "CLAUDE_CODE_PROJECT_DIR_NAME",  # Claude Code's own (the user's env): how it names project folders
     "CODEX_HOME",  # Codex's own (the user's env, as tabs get it): its folder, which the credential guard refuses (codex.odin)
     "COPILOT_HOME",  # Copilot CLI's own (the user's env, as tabs get it): its folder, which the credential guard refuses (copilot.odin)
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT",  # git's own (the user's env): the window's fetch, pull and push add BatchMode to that ssh (window/src/git/run.rs)
     "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES",  # git's own (the user's env): git_toplevel_fast defers to `git` when set (fs_model.odin)
     "NVM_DIR", "FNM_DIR",  # nvm's and fnm's folders as tabs get them: harness binaries looked for there by stat (harness.odin)
     "CFFIXED_USER_HOME",  # browser.odin: only a test-mode check that the scene set it

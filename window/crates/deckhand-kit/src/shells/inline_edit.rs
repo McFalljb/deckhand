@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::{
     overlay::{CONTEXT, CommitOutcome, DismissOverlay, OverlayEvent, OverlayId, OverlayKind, Overlays},
-    primitives::{Button, Input},
+    primitives::{Button, Input, read},
     theme::KitThemeExt as _,
 };
 
@@ -121,10 +121,15 @@ impl InlineEditRow {
 impl Render for InlineEditRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
-        let row =
-            h_flex().id("inline-edit").w_full().min_h(px(32.)).gap(px(s.sm)).text_size(px(t.md)).child(div().w(px(112.)).flex_none().text_color(p.text.secondary.hsla()).child(self.label.clone()));
+        let row = h_flex()
+            .id("inline-edit")
+            .w_full()
+            .min_h(px(32.))
+            .gap(px(s.sm))
+            .text_size(px(t.md))
+            .child(div().w(px(112.)).flex_none().text_color(p.text.secondary.hsla()).child(read(self.label.clone())));
         let Some(id) = self.editing else {
-            return row.child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(self.value.clone())).child(
+            return row.child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(read(self.value.clone()))).child(
                 Button::new("inline-edit-start")
                     .label("Edit")
                     .ghost()

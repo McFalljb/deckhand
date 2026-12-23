@@ -84,6 +84,7 @@ impl Script {
 /// Plays the script the environment names, if it names one.
 pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, queue: Arc<BridgeQueue>, cx: &mut App) {
     let Some(driver) = Driver::from_env(env) else { return };
+    deckhand_kit::show_scripts();
     deckhand_shell::observe_named_elements();
     let data_dir = env.hook(Hook::DataDir);
     if let Some(app) = app.upgrade() {
@@ -315,16 +316,29 @@ impl Desk<'_> {
 
     /// The elements laid out at KEYPATH, from the top.
     fn nodes(&mut self, keypath: &str) -> Vec<ElementSnapshot> {
-        self.in_drawn(|window| window.elements().into_iter().filter(|node| at_keypath(node, keypath)).collect()).unwrap_or_default()
+        self.in_drawn(|window| {
+            let at = |plain| window.elements().into_iter().filter(|node| at_keypath(node, keypath, plain)).collect::<Vec<_>>();
+            // (what a component has in its box is found by the box's id, if nothing has that id itself)
+            Some(at(false)).filter(|found| !found.is_empty()).unwrap_or_else(|| at(true))
+        })
+        .unwrap_or_default()
     }
 }
 
-/// `a/b`: the element `b` somewhere in `a`; `row:*`: any whose id starts with that.
-fn at_keypath(node: &ElementSnapshot, keypath: &str) -> bool {
+/// `a/b`: the element `b` somewhere in `a`; `row:*`: any whose id starts with that; `a/"Its label"`: the one
+/// with that label there.
+/// `plain`: by its ids without a component's own ([`is_plain`]).
+fn at_keypath(node: &ElementSnapshot, keypath: &str, plain: bool) -> bool {
     let is = |id: &str, want: &str| want.strip_suffix('*').map_or(id == want, |start| id.starts_with(start));
-    let mut ids = node.path().iter().rev().map(ToString::to_string);
-    let mut wants = keypath.rsplit('/');
-    ids.next().zip(wants.next()).is_some_and(|(id, want)| is(&id, want)) && wants.all(|want| ids.any(|id| is(&id, want)))
+    let mut ids = node.path().iter().rev().map(ToString::to_string).filter(|id| !plain || is_plain(id));
+    let (within, own) = match keypath.split_once('"') {
+        Some((within, label)) => (within.trim_end_matches('/'), node.label().is_some_and(|own| is(own, label.trim_end_matches('"')))),
+        None => {
+            let (within, id) = keypath.rsplit_once('/').unwrap_or(("", keypath));
+            (within, ids.next().is_some_and(|own| is(&own, id)))
+        }
+    };
+    own && within.rsplit('/').filter(|want| !want.is_empty()).all(|want| ids.any(|id| is(&id, want)))
 }
 
 impl ScriptHost for Desk<'_> {
@@ -462,6 +476,8 @@ impl ScriptHost for Desk<'_> {
             }
             ("screen_hashes", []) => return self.screen_hashes(),
             ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
+            ("menu", [id]) => return self.menu(id),
+            ("tree_dump", [name]) => return self.tree_dump(name),
             _ => {
                 return match self.pane_step(verb, rest) {
                     HostStep::Unknown => self.core_step(verb, rest),
@@ -473,8 +489,77 @@ impl ScriptHost for Desk<'_> {
     }
 
     fn check(&mut self, verb: &str, rest: &str) -> Option<Result<String, String>> {
-        self.pane_check(verb, rest)
+        let args: Vec<&str> = rest.split_whitespace().collect();
+        Some(match (verb, &args[..]) {
+            ("assert_menu", [id, want @ ("enabled" | "disabled" | "checked" | "unchecked")]) => self.menu_item(id).and_then(|(_, enabled, checked)| {
+                let holds = match *want {
+                    "enabled" => enabled,
+                    "disabled" => !enabled,
+                    "checked" => checked,
+                    _ => !checked,
+                };
+                if holds { Ok(format!("{id} {want}")) } else { Err(format!("{id} is not {want}")) }
+            }),
+            ("assert_focused", [path]) => self.focused(path),
+            _ => return self.pane_check(verb, rest),
+        })
     }
+}
+
+/// The menu bar, the keyboard's place and the tree of elements, for the scenes that need them.
+impl Desk<'_> {
+    /// The item `id` as macOS would show it now: what it runs, enabled, checked.
+    fn menu_item(&mut self, id: &str) -> Result<(Box<dyn gpui_kit::Action>, bool, bool), String> {
+        self.in_drawn(|_| ());
+        let (action, enabled, checked) = crate::menubar::item(self.cx, id).ok_or_else(|| format!("no menu has {id}"))?;
+        // (macOS asks the window about each item as its menu opens)
+        let taken = self.in_window(|window, cx| window.is_action_available(&*action, cx)).unwrap_or_default();
+        Ok((action, enabled && taken, checked))
+    }
+
+    /// `menu ID`: a click on that item.
+    fn menu(&mut self, id: &str) -> HostStep {
+        match self.menu_item(id) {
+            Err(why) => HostStep::Failed(format!("menu: {why}")),
+            Ok((_, false, _)) => HostStep::Missing(format!("{id}: it is disabled")),
+            Ok((action, ..)) => {
+                self.in_window(|window, cx| window.dispatch_action(action, cx));
+                HostStep::Done
+            }
+        }
+    }
+
+    /// `assert_focused KEYPATH`: the element there has the keyboard; `-`: none that can be named has it.
+    fn focused(&mut self, keypath: &str) -> Result<String, String> {
+        let focused = self.in_drawn(|window| window.elements().into_iter().filter(|e| e.try_focused() == Ok(Some(true))).collect::<Vec<_>>()).unwrap_or_default();
+        let at: Vec<_> = focused.iter().map(path_of).collect();
+        let holds = if keypath == "-" { focused.is_empty() } else { focused.iter().any(|e| at_keypath(e, keypath, false) || at_keypath(e, keypath, true)) };
+        if holds { Ok(format!("focused {at:?}")) } else { Err(format!("the keyboard is at {at:?}, not {keypath}")) }
+    }
+
+    /// `tree_dump NAME`: what can be named, and then what can be read, in the window now to `build/NAME.txt`,
+    /// to write a scene by.
+    fn tree_dump(&mut self, name: &str) -> HostStep {
+        let lines = self.in_drawn(|window| {
+            let named = window.elements().into_iter().filter(ElementSnapshot::visible);
+            let named = named.map(|e| format!("{} {:?} {:?}", path_of(&e), e.label().unwrap_or_default(), e.value().unwrap_or_default()));
+            let read = test_support::texts(window).into_iter().filter(|t| t.visible()).map(|t| format!("| {}", t.text()));
+            named.chain(read).collect::<Vec<_>>().join("\n")
+        });
+        let path = Path::new("build").join(format!("{name}.txt"));
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, lines.unwrap_or_default()));
+        written.map_or_else(|e| HostStep::Failed(format!("{}: {e}", path.display())), |()| HostStep::Done)
+    }
+}
+
+/// Not an id that only says what kind of view or component something is in.
+fn is_plain(id: &str) -> bool {
+    !id.contains("::") && !id.starts_with("view-") && !id.starts_with("gpui-shell-") && !["window-backdrop", "root"].contains(&id)
+}
+
+/// Its key path, by the ids a scene would name.
+fn path_of(node: &ElementSnapshot) -> String {
+    node.path().iter().map(ToString::to_string).filter(|id| is_plain(id)).collect::<Vec<_>>().join("/")
 }
 
 impl Desk<'_> {

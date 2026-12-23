@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
 use deckhand_core_client::env::Env;
+use deckhand_editor::blame::{Blame, BlameCommit, Blames};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
 use deckhand_editor::doc_store::{Comparison, DocStore, Document, OpenDoc, Recover, Recoverable, StoreEvent, is_whole};
@@ -35,7 +36,7 @@ use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
-use deckhand_wire::watcher::FsWatcher;
+use deckhand_wire::watcher::{CoreFolders, Folders, FsWatcher};
 use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -201,6 +202,9 @@ struct SessionRow {
     title: String,
     /// "files": the session of a project's files alone
     agent: String,
+    /// Atlas's
+    home: bool,
+    cwd: PathBuf,
     active_tab: u64,
     comments: Vec<CommentRow>,
 }
@@ -238,6 +242,47 @@ struct SessionsSection {
 #[serde(default)]
 struct ViewSection {
     home_open: bool,
+    files: FilesRow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FilesRow {
+    checkouts: Vec<CheckoutRow>,
+}
+
+/// The checkout whose files are shown for a project.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CheckoutRow {
+    path: PathBuf,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectsSection {
+    projects: Vec<ProjectRow>,
+    selected_project: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectRow {
+    id: u64,
+    machine: u64,
+    cwd: PathBuf,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LiveSection {
+    live: CoreLiveRow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CoreLiveRow {
+    watch: BTreeSet<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -328,6 +373,8 @@ struct LiveRow {
     app_connected: bool,
     pid: i64,
     held_term: u64,
+    /// the core knows that the prompt holds text of the user's
+    claude_typed: bool,
 }
 
 /// What shows a tab.
@@ -368,6 +415,11 @@ impl TabRow {
         }
     }
 
+    /// An agent's other than pi: one the core types messages for (its `Agent_Tab`).
+    fn takes_messages(&self) -> bool {
+        matches!(self.kind().0, "agent_tab" | "claude_tab" | "agy_tab" | "copilot_tab")
+    }
+
     /// The command that opens it again after it closed, without its session. None: nothing does.
     fn reopens(&self) -> Option<Value> {
         let (name, fields) = self.kind();
@@ -397,6 +449,26 @@ fn is_image(path: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "avif" | "tif" | "tiff")
 }
 
+/// Who wrote the lines of the text in `code`, of the file at `path`, and that text's number. It ends with the task.
+fn blame_of(path: PathBuf, code: &Entity<CodeEditorView>, cx: &App) -> Task<(Result<Blame, String>, u64)> {
+    let sync = code.read(cx).document().read(cx).sync();
+    let of = sync.text_id();
+    if !sync.is_open() {
+        return Task::ready((Err("The file is still being read".into()), of));
+    }
+    let text = sync.text().clone();
+    // (what waits for it holds this, so it goes when nobody does)
+    let (held, waits) = async_channel::bounded::<()>(1);
+    let read = cx.background_spawn(async move {
+        let guard = crate::look::guard();
+        git::blame::blame(&path, &text.to_string(), &|path| guard.withholds(path), &|| waits.is_closed())
+    });
+    cx.foreground_executor().spawn(async move {
+        let _held = held;
+        (read.await, of)
+    })
+}
+
 /// The window's copy of those sections.
 #[derive(Default)]
 struct Replica {
@@ -406,6 +478,11 @@ struct Replica {
     current: u64,
     home: u64,
     home_open: bool,
+    /// the selected project's folder, on this Mac
+    project: Option<PathBuf>,
+    checkouts: Vec<PathBuf>,
+    /// where agents have their settings
+    config: BTreeSet<PathBuf>,
 }
 
 impl Replica {
@@ -867,6 +944,18 @@ impl SurfacesOptions {
     }
 }
 
+/// A commit's file whose diff a panel shows, by what the panel names it by.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct CommitFile {
+    /// a folder of the checkout
+    pub root: PathBuf,
+    pub commit: String,
+    /// from the top of the checkout
+    pub path: String,
+    /// what it was called before
+    pub from: Option<String>,
+}
+
 /// The caret stays this long where it is before that is a place to go back to.
 const STAYS: Duration = Duration::from_millis(150);
 /// A file's symbols are read this long after a change of it.
@@ -885,6 +974,11 @@ pub enum SurfacesEvent {
         tab_id: u64,
         #[allow(dead_code)] // for the list that edits them
         comment_id: u64,
+    },
+    /// The user wants to see a commit, that wrote a line of the file at `path`.
+    Commit {
+        path: PathBuf,
+        commit: BlameCommit,
     },
     /// A clicked link is for this pane of a mod (its row in `contributes.panes`).
     OpenModPane {
@@ -938,6 +1032,17 @@ pub struct Surfaces {
     /// The files of which a change is being staged.
     staging: BTreeSet<String>,
     git_watch: Option<GitWatch>,
+    /// where the editors show who wrote the lines, and git's reading of that, by tab, with the number of the text: the next takes its place
+    blames: Blames,
+    blaming: HashMap<u64, (u64, Task<()>)>,
+    /// the search for the commit that wrote a line: the last one asked for
+    finding_commit: Option<Task<()>>,
+    /// what a commit did to a file, while a panel shows it over the tabs
+    commit: Option<(CommitFile, Entity<DiffView>, Task<()>)>,
+    /// what the core is told of
+    folders: CoreFolders,
+    /// those this core asked for
+    asked_folders: BTreeSet<PathBuf>,
     hunks: HunkWishes,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
@@ -973,6 +1078,7 @@ impl EventEmitter<SurfacesEvent> for Surfaces {}
 impl Surfaces {
     /// With no core yet: [`Self::on_link_up`] when there is one.
     pub fn new(link: Rc<CoreLink>, options: SurfacesOptions, cx: &mut Context<Self>) -> Self {
+        let folders = CoreFolders::new(options.browser.home.clone());
         let docs = cx.new(|_| DocStore::new(Way(link.clone())));
         let apps = cx.new(|cx| AppTabs::new(Way(link.clone()), options.apps, cx));
         let browsers = cx.new(|cx| BrowserTabs::new(Way(link.clone()), options.browser, cx));
@@ -1013,6 +1119,12 @@ impl Surfaces {
             bases: HashMap::new(),
             staging: BTreeSet::new(),
             git_watch: None,
+            blames: Blames::Off,
+            blaming: HashMap::new(),
+            finding_commit: None,
+            commit: None,
+            folders,
+            asked_folders: BTreeSet::new(),
             hunks: HunkWishes::default(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
@@ -1052,7 +1164,11 @@ impl Surfaces {
     pub fn on_link_up(&mut self, same_core: bool, cx: &mut Context<Self>) {
         self.on_link_lost(cx); // the old one's end may not have been heard of
         self.online = true;
+        if !same_core {
+            self.asked_folders.clear();
+        }
         self.link.send(&out::state_subscribe());
+        self.folders.connect(self.link.transport.borrow().clone());
         self.docs.update(cx, |d, cx| d.link_up(same_core, cx)); // (every document changes: its tabs' facts go out)
         self.browsers.update(cx, |b, cx| b.link_up(cx));
         self.apps.update(cx, |a, cx| a.link_up(cx));
@@ -1066,6 +1182,7 @@ impl Surfaces {
         if !std::mem::take(&mut self.online) {
             return;
         }
+        self.folders.connect(None);
         self.calls.clear(); // nobody waits for them
         self.hunks = HunkWishes::default();
         for tab_id in self.diffs.keys() {
@@ -1453,6 +1570,8 @@ impl Surfaces {
             self.compare_with_head(tab_id, TYPING, cx);
         }
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
+        // (it is asked for again once the typing stops)
+        self.blaming.retain(|tab, (of, _)| *tab != tab_id || *of == doc.read(cx).sync().text_id());
         let (open, settled, rev) = {
             let sync = doc.read(cx).sync();
             (sync.is_open() || sync.refused().is_some(), sync.settled(), sync.rev())
@@ -1623,6 +1742,11 @@ impl Surfaces {
                 self.browsers.update(cx, |b, cx| b.message(msg, cx));
                 self.go_to(tab_id, Goto { line: usize::try_from(request.line).unwrap_or(0), column: 1, anchor: request.anchor.clone() }, cx);
             }
+            WindowOp::WatchFolder => {
+                self.asked_folders.insert(PathBuf::from(&request.path));
+                self.watch_folders();
+            }
+            // (`watch_sync`: `live.watch` has them, which comes with the state)
             WindowOp::ViewDrop => self.close_tab(tab_id, cx),
             WindowOp::ViewMoved => self.moved(tab_id, &request.path, cx),
             // (`changes_diff` is for a window in the core's own process: this one has the diff of the core's views)
@@ -1665,6 +1789,15 @@ impl Surfaces {
                 "view" => {
                     let Some(v) = read::<ViewSection>(name, section) else { continue };
                     self.state.home_open = v.home_open;
+                    self.state.checkouts = v.files.checkouts.into_iter().map(|c| c.path).collect();
+                }
+                "projects" => {
+                    let Some(ProjectsSection { projects, selected_project }) = read(name, section) else { continue };
+                    self.state.project = projects.into_iter().find(|p| p.id == selected_project && p.machine == 0).map(|p| p.cwd);
+                }
+                "live" => {
+                    let Some(LiveSection { live }) = read(name, section) else { continue };
+                    self.state.config = live.watch;
                 }
                 "settings" => {
                     let Some(SettingsSection { mut settings }) = read(name, section) else { continue };
@@ -1695,7 +1828,17 @@ impl Surfaces {
             self.sync_tabs(&programs, cx);
             self.note_soon(cx);
         }
+        self.watch_folders();
         cx.notify();
+    }
+
+    /// The core hears of what changes in the folders it asked for, in those of what is open (it asks only when
+    /// it first reads one, which may have been for another window) and where agents have their settings.
+    fn watch_folders(&mut self) {
+        let sessions = self.state.sessions.iter().filter(|s| s.machine == 0 && !s.home).map(|s| &s.cwd);
+        let work = sessions.chain(&self.state.project).chain(&self.state.checkouts).chain(&self.asked_folders);
+        let work = work.filter(|f| f.is_absolute()).cloned().collect();
+        self.folders.set(Folders { work, config: self.state.config.clone() });
     }
 
     /// The tabs are State's: new ones are there to be shown, gone ones close.
@@ -1832,6 +1975,11 @@ impl Surfaces {
         !docs.unsaved().is_empty() || !docs.dirty_unseen(cx).is_empty()
     }
 
+    /// Those files.
+    pub fn unsaved_files(&self, cx: &App) -> Vec<String> {
+        self.docs.read(cx).unsaved_anywhere(cx)
+    }
+
     /// What is typed in any editor is in its document.
     pub fn absorb_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.files.values().filter_map(|file| file.view.code(cx)).collect();
@@ -1914,6 +2062,9 @@ impl Surfaces {
     /// editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard; not for a save.
     /// A preview and a diff have a find of their own.
     pub fn in_editor(&mut self, tab_id: u64, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, diff, _)) = &self.commit {
+            return diff.update(cx, |v, cx| if command == CodeCommand::Find { v.find(window, cx) } else { v.find_step(command == CodeCommand::FindPrevious, window, cx) });
+        }
         let _ = self.mount(tab_id, window, cx);
         let view = self.files.get(&tab_id).map(|m| m.view.clone());
         let back = command == CodeCommand::FindPrevious;
@@ -2050,6 +2201,7 @@ impl Surfaces {
         cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| match event {
             TerminalEvent::OpenLink { link, in_tab } => this.open_terminal_link(tab_id, link, *in_tab, cx),
             TerminalEvent::LinkMenu { link, position } => this.show_link_menu(tab_id, link, *position, window, cx),
+            TerminalEvent::Typed => this.tell_typed(tab_id),
             _ => {}
         })
         .detach();
@@ -2058,6 +2210,15 @@ impl Surfaces {
         }
         self.terminals.insert(tab_id, terminal.clone());
         terminal
+    }
+
+    /// The user writes in an agent's prompt: the core puts no message of its own into it, and no Enter
+    /// after one, until it is sent. Said until State has it, and so again after each prompt.
+    fn tell_typed(&self, tab_id: u64) {
+        let row = self.state.tab(tab_id);
+        if row.is_some_and(|t| t.machine == 0 && t.takes_messages() && !t.live.claude_typed) {
+            self.link.send(&out::window_command("", &WindowCommand::ClaudeTyped { tab_id }, true));
+        }
     }
 
     fn open_terminal_link(&mut self, tab_id: u64, link: &LinkTarget, in_tab: bool, cx: &mut Context<Self>) {
@@ -2184,6 +2345,12 @@ impl Surfaces {
                 }
                 EditorEvent::Run(action) => cx.emit(SurfacesEvent::Run(action)),
                 EditorEvent::Stage { base, text, mark } => this.stage(tab_id, base.clone(), text.clone(), mark.clone(), cx),
+                EditorEvent::Blame => this.read_blame(tab_id, cx),
+                EditorEvent::Commit(commit) => {
+                    if let Some(path) = this.file_path(tab_id).map(PathBuf::from) {
+                        cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() });
+                    }
+                }
             })
             .detach();
             let folder = Path::new(path).parent().unwrap_or(Path::new(""));
@@ -2192,6 +2359,7 @@ impl Surfaces {
             code.update(cx, |e, cx| {
                 e.set_folder(shown, cx);
                 e.set_travels(self.travel.can_go(true), self.travel.can_go(false), cx);
+                e.show_blame(self.blames, cx);
             });
         }
         self.files.insert(
@@ -2337,7 +2505,105 @@ impl Surfaces {
             self.compare(tab_id, cx);
         } else {
             self.read_base(tab_id, cx);
+            if let Some(code) = self.files.get(&tab_id).and_then(|m| m.view.code(cx)) {
+                code.update(cx, |code, cx| code.blame_moved(cx));
+            }
         }
+    }
+
+    /// Who wrote the lines of the tab's file, as its text is here.
+    fn read_blame(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
+        let Some(code) = view.code(cx) else { return };
+        let of = code.read(cx).document().read(cx).sync().text_id();
+        let read = blame_of(PathBuf::from(path), &code, cx);
+        let code = code.downgrade();
+        let reads = cx.spawn(async move |_, cx| {
+            let (blame, of) = read.await;
+            let _ = code.update(cx, |code, cx| code.set_blame(blame.ok(), of, cx));
+        });
+        self.blaming.insert(tab_id, (of, reads));
+    }
+
+    pub fn blames(&self) -> Blames {
+        self.blames
+    }
+
+    /// Who wrote the lines shows in every editor, there and nowhere else; asked for again, no more.
+    pub fn toggle_blame(&mut self, blames: Blames, cx: &mut Context<Self>) {
+        self.blames = if self.blames == blames { Blames::Off } else { blames };
+        for code in self.files.values().filter_map(|m| m.view.code(cx)).collect::<Vec<_>>() {
+            code.update(cx, |code, cx| code.show_blame(self.blames, cx));
+        }
+        if self.blames == Blames::Off {
+            self.blaming.clear();
+        }
+    }
+
+    /// Finds the commit that wrote the line the caret is in, whether the editor shows it or not.
+    pub fn show_commit(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
+        let Some(code) = view.code(cx) else { return };
+        let (path, row) = (PathBuf::from(path), code.read(cx).cursor(cx).0 - 1);
+        let read = blame_of(path.clone(), &code, cx);
+        self.finding_commit = Some(cx.spawn(async move |this, cx| {
+            let (blame, _) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.active_tab() != tab_id {
+                    return; // the user went on
+                }
+                match blame {
+                    Ok(blame) => match blame.at(row) {
+                        Some(commit) => cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() }),
+                        None => cx.emit(SurfacesEvent::Toast("This line is not committed yet".into())),
+                    },
+                    Err(why) => cx.emit(SurfacesEvent::Toast(why)),
+                }
+            });
+        }));
+    }
+
+    // ---- a commit's diff ----
+
+    /// What a commit did to a file, for a panel to show in the place of the tabs.
+    pub fn mount_commit(&mut self, of: CommitFile, cx: &mut Context<Self>) -> Entity<DiffView> {
+        if let Some((_, view, _)) = self.commit.as_ref().filter(|(shown, ..)| *shown == of) {
+            return view.clone();
+        }
+        let view = self.commit.take().map_or_else(|| cx.new(|cx| DiffView::new("", cx)), |(_, view, _)| view);
+        view.update(cx, |v, cx| v.set_message(&of.path, "Reading it…", cx));
+        let asked = of.clone();
+        // (another file, or none: git ends)
+        let (held, waits) = async_channel::bounded::<()>(1);
+        let read = cx.background_spawn(async move {
+            let guard = crate::look::guard();
+            git::log::patch(&asked.root, &asked.commit, &asked.path, asked.from.as_deref(), &|path| guard.withholds(path), &|| waits.is_closed())
+        });
+        let (shows, path) = (view.downgrade(), of.path.clone());
+        let reads = cx.spawn(async move |_, cx| {
+            let _held = held;
+            let read = read.await;
+            let _ = shows.update(cx, |v, cx| match read {
+                Ok(patch) => v.set_patch(&patch, cx),
+                Err(why) => v.set_message(&path, &why, cx),
+            });
+        });
+        self.commit = Some((of, view.clone(), reads));
+        view
+    }
+
+    /// The panel shows it no more.
+    pub fn unmount_commit(&mut self) {
+        self.commit = None;
+    }
+
+    /// The diff that is on screen: a commit's, over the tabs, or the one in the tab.
+    pub fn front_diff(&self, tab_id: u64) -> Option<&Entity<DiffView>> {
+        self.commit.as_ref().map(|(_, view, _)| view).or_else(|| self.diff(tab_id))
+    }
+
+    pub fn shows_commit(&self) -> bool {
+        self.commit.is_some()
     }
 
     /// The user staged a change in the editor, or took one out: `base` is what they saw it against. One at a
@@ -2768,6 +3034,7 @@ impl Surfaces {
     fn unmount_file(&mut self, tab_id: u64, discard: bool, cx: &mut Context<Self>) {
         self.comparing.remove(&tab_id);
         self.heads.remove(&tab_id);
+        self.blaming.remove(&tab_id);
         if self.bases.remove(&tab_id).is_some_and(|of| of.dir.is_some()) {
             self.watch_git(cx);
         }
@@ -3408,7 +3675,7 @@ pub mod tests {
     }
 
     fn opened(doc: u64, text: &str) -> Value {
-        json!({"ok": true, "data": {"doc_id": doc, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": text}})
+        json!({"ok": true, "data": {"doc_id": doc, "rev": 1, "saved_rev": 1, "eol": "\n", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": text}})
     }
 
     // A view that goes while its attach is unanswered can't detach a channel it never heard of.
@@ -4422,6 +4689,123 @@ pub mod tests {
     }
 
     #[test]
+    fn who_wrote_a_line_is_of_the_text_that_is_here() {
+        let repo = crate::git::tests::Repo::new();
+        let path = repo.write("a.rs", "one\ntwo\n").to_string_lossy().into_owned();
+        repo.commit();
+        let first = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let mut desk = Desk::new();
+        desk.state(json!([file(6, &path, "file")]));
+        let view = desk.with(|s, window, cx| s.mount_editor(&path, 6, window, cx));
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let heard = commits.clone();
+        desk.cx.update(|cx| {
+            cx.subscribe(&desk.surfaces, move |_, event, _| {
+                if let SurfacesEvent::Commit { commit, .. } = event {
+                    heard.borrow_mut().push(commit.hash.clone());
+                }
+            })
+            .detach();
+        });
+        let open = desk.commands().remove(0);
+        // (a line is there that is not saved)
+        desk.answer(&open, opened(3, "new\none\ntwo\n"));
+        let said = |desk: &mut Desk| {
+            desk.cx.advance_clock(Duration::from_millis(500));
+            desk.cx.run_until_parked();
+            desk.cx.read_entity(&view, |v, cx| v.blamed_here(cx).map(|said| said.to_string()))
+        };
+        let caret = |desk: &mut Desk, line: usize| desk.with(|_, _, cx| view.update(cx, |v, cx| v.go_to(line, 1, cx)));
+        assert_eq!(said(&mut desk), None, "it is off until it is asked for");
+        desk.with(|s, _, cx| s.toggle_blame(Blames::Line, cx));
+        assert_eq!(said(&mut desk).as_deref(), Some("Not committed yet"));
+        caret(&mut desk, 2);
+        assert!(said(&mut desk).unwrap().ends_with(" · a commit"));
+
+        // the text changes: what was said of another one is gone at once, and comes for this one
+        desk.with(|_, window, cx| view.update(cx, |v, cx| v.editor().clone().update(cx, |e, cx| e.insert("x\n", window, cx))));
+        assert_eq!(desk.cx.read_entity(&view, |v, cx| v.blamed_here(cx)), None);
+        assert!(said(&mut desk).unwrap().ends_with(" · a commit"), "the caret is before what was the second line");
+        let late = Blame { commits: vec![BlameCommit::default()], lines: vec![Some(0); 9] };
+        desk.with(|_, _, cx| view.update(cx, |v, cx| v.set_blame(Some(late), 0, cx)));
+        assert!(said(&mut desk).unwrap().ends_with(" · a commit"), "an answer about another text is let go");
+
+        // the commit of the line, whether it shows or not
+        desk.with(|s, _, cx| s.toggle_blame(Blames::Line, cx));
+        assert_eq!(said(&mut desk), None);
+        desk.with(|s, _, cx| s.show_commit(6, cx));
+        assert_eq!(*commits.borrow(), [first]);
+        caret(&mut desk, 1);
+        desk.with(|s, _, cx| s.show_commit(6, cx));
+        assert_eq!((commits.borrow().len(), desk.toasts.borrow().clone()), (1, vec!["This line is not committed yet".to_owned()]));
+        // who is in another tab by then went on
+        caret(&mut desk, 2);
+        desk.cx.update(|cx| {
+            desk.surfaces.update(cx, |s, cx| {
+                s.show_commit(6, cx);
+                s.state.home_open = true;
+            })
+        });
+        desk.cx.run_until_parked();
+        assert_eq!((commits.borrow().len(), desk.toasts.borrow().len()), (1, 1));
+        // a tab that closes is waited for no more
+        desk.with(|s, _, cx| {
+            s.state.home_open = false;
+            s.toggle_blame(Blames::Line, cx);
+            s.read_blame(6, cx);
+            assert!(s.blaming.contains_key(&6));
+            s.unmount_file(6, false, cx);
+            assert!(s.blaming.is_empty());
+        });
+    }
+
+    #[test]
+    fn why_a_lines_commit_cannot_be_shown_is_said_as_it_is() {
+        let repo = crate::git::tests::Repo::new();
+        repo.write(".gitattributes", "*.big filter=big\n");
+        let files = [(".env", "credentials"), ("a.big", "filter “big”"), ("new.rs", "no commits of this file")].map(|(name, why)| (repo.write(name, "one\n").to_string_lossy().into_owned(), why));
+        repo.git(&["add", ".env", "a.big", ".gitattributes"]);
+        repo.git(&["commit", "-qm", "made"]);
+        repo.git(&["config", "filter.big.clean", "touch ran"]);
+        for (path, why) in files {
+            let mut desk = Desk::new();
+            desk.state(json!([file(6, &path, "file")]));
+            desk.with(|s, window, cx| s.mount_editor(&path, 6, window, cx));
+            desk.with(|s, _, cx| s.show_commit(6, cx));
+            let open = desk.commands().remove(0);
+            desk.answer(&open, opened(3, "one\n"));
+            desk.with(|s, _, cx| s.show_commit(6, cx));
+            let said = desk.toasts.borrow().clone();
+            assert!(said.len() == 2 && said[0].contains("still being read") && said[1].contains(why), "{path}: {said:?}");
+        }
+        assert!(!repo.path("ran").exists());
+    }
+
+    #[test]
+    fn a_commits_file_shows_its_diff_but_not_a_secret() {
+        let repo = crate::git::tests::Repo::new();
+        repo.write("a.rs", "one\n");
+        repo.write(".env", "A=1\n");
+        repo.commit();
+        let mut desk = Desk::new();
+        let of = |path: &str| CommitFile { root: repo.path(""), commit: "HEAD".into(), path: path.into(), from: None };
+        let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let shown = |desk: &mut Desk, path: &str| {
+            let of = CommitFile { commit: commit.clone(), ..of(path) };
+            let view = desk.with(|s, _, cx| s.mount_commit(of.clone(), cx));
+            assert!(desk.with(|s, _, cx| s.mount_commit(of, cx)) == view, "drawn again it is the same");
+            desk.cx.read_entity(&view, |v, _| (v.hunks().len(), v.message().unwrap_or_default().to_owned()))
+        };
+        assert_eq!(shown(&mut desk, "a.rs"), (1, String::new()));
+        assert!(desk.with(|s, _, _| s.shows_commit() && s.front_diff(0).is_some()));
+        let (hunks, why) = shown(&mut desk, ".env");
+        assert!(hunks == 0 && why.contains("credentials"), "{why}");
+        assert!(desk.commands().is_empty(), "the core has no part in it");
+        desk.with(|s, _, _| s.unmount_commit());
+        assert!(desk.with(|s, _, _| s.front_diff(0).is_none()));
+    }
+
+    #[test]
     fn an_editors_marks_are_of_git_as_it_is_now() {
         let repo = crate::git::tests::Repo::new();
         let path = repo.write("a.rs", "one\ntwo\nthree\nfour\n").to_string_lossy().into_owned();
@@ -4505,6 +4889,76 @@ pub mod tests {
         assert!(crate::git::stage(Path::new(&path), text, |_| Ok("x".into())).unwrap_err().contains("binary"));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
+    }
+
+    // The core puts no message, and no Enter, into a prompt the user is writing in: it hears of the writing until
+    // its State says so, and again once that prompt was sent. Of an agent of this Mac's only.
+    #[test]
+    fn the_core_hears_that_an_agents_prompt_is_written_in() {
+        let mut desk = Desk::new();
+        let tab = |id: u64, machine: u64, kind: &str, typed: bool| json!({"id": id, "machine": machine, "kind": {kind: {}}, "has_term": true, "live": {"pid": 100, "claude_typed": typed}});
+        let kinds = [(7, 0, "claude_tab"), (8, 0, "agy_tab"), (9, 0, "copilot_tab"), (11, 0, "agent_tab"), (12, 0, "shell_tab"), (13, 0, "pi_tab"), (14, 2, "claude_tab")];
+        let mut write = |typed: bool| -> Vec<u64> {
+            desk.state(kinds.iter().map(|&(id, machine, kind)| tab(id, machine, kind, typed)).collect());
+            for (id, ..) in kinds {
+                let terminal = desk.with(|s, window, cx| s.mount_terminal(id, window, cx));
+                desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::Typed)));
+            }
+            let sent = desk.sent().into_iter().filter(|m| m["type"] == "window.command");
+            sent.map(|m| m["command"]["claude_typed"]["tab_id"].as_u64().expect("nothing else")).collect()
+        };
+        assert_eq!(write(false), [7, 8, 9, 11]);
+        assert_eq!(write(true), [0; 0], "the core knows");
+        assert_eq!(write(false), [7, 8, 9, 11], "the next prompt");
+    }
+
+    // The core watches no folder itself: it hears of what changes in those it asked for, in those of what is
+    // open here and where agents have their settings, on each link, and nothing of another machine's.
+    #[test]
+    fn the_core_hears_what_changes_in_its_folders() {
+        let mut desk = Desk::new();
+        let top = desk.dir.path().canonicalize().unwrap();
+        let names = ["asked", "session", "project", "checkout", "config", "theirs", "atlas", "other"];
+        let at = names.map(|name| top.join(name));
+        at.iter().for_each(|f| std::fs::create_dir(f).unwrap());
+        let [asked, session, project, checkout, config, theirs, atlas, other] = &at;
+        let state = json!({"type": "state.full", "version": 1, "state": {
+            "sessions": {"open_sessions": [{"id": 10, "cwd": session}, {"id": 11, "machine": 2, "cwd": theirs}, {"id": 12, "home": true, "cwd": atlas}, {"id": 13}], "current_session": 10},
+            "projects": {"projects": [{"id": 1, "cwd": other}, {"id": 2, "cwd": project}], "selected_project": 2},
+            "view": {"files": {"checkouts": [{"base": project, "path": checkout}]}},
+            "live": {"live": {"watch": [config]}},
+        }});
+        // what the core is told in time, by path
+        let heard = |desk: &mut Desk, done: &dyn Fn(&BTreeSet<PathBuf>) -> bool| {
+            let (mut paths, until) = (BTreeSet::new(), std::time::Instant::now() + Duration::from_secs(20));
+            while !done(&paths) && std::time::Instant::now() < until {
+                for m in desk.sent() {
+                    paths.extend(m["command"]["fs_changed"]["paths"].as_array().into_iter().flatten().map(|p| PathBuf::from(p.as_str().unwrap())));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            paths
+        };
+        desk.hear(state.clone());
+        desk.hear(json!({"type": "window.request", "id": "", "request": {"op": "watch_folder", "path": asked}}));
+        let ours = [asked, session, project, checkout, config];
+        assert_eq!(heard(&mut desk, &|told| ours.iter().all(|f| told.contains(*f))), ours.map(PathBuf::clone).into(), "each starts");
+
+        let write = |name: &str| at.iter().for_each(|f| std::fs::write(f.join(name), "x").unwrap());
+        write("one");
+        let files = |name: &str| ours.map(|f| f.join(name));
+        let told = heard(&mut desk, &|told| files("one").iter().all(|f| told.contains(f)));
+        assert!(files("one").iter().all(|f| told.contains(f)), "{told:?}");
+        assert!([theirs, atlas, other].iter().all(|f| !told.iter().any(|p| p.starts_with(f))), "{told:?}");
+
+        // what happens without a link is said once there is one again
+        desk.lost();
+        write("two");
+        std::thread::sleep(Duration::from_millis(500));
+        desk.up(true);
+        desk.hear(state);
+        let told = heard(&mut desk, &|told| files("two").iter().all(|f| told.contains(f)));
+        assert!(files("two").iter().all(|f| told.contains(f)), "{told:?}");
     }
 
     // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.

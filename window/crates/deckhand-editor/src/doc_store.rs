@@ -482,13 +482,6 @@ impl DocStore {
         }
     }
 
-    /// Whether a file for which `is_it` holds has unsaved text, here or in the core.
-    pub fn is_dirty(&self, is_it: impl Fn(&str) -> bool, cx: &App) -> bool {
-        let mut here = self.docs.iter().map(|doc| doc.read(cx).sync());
-        let unseen = |id: u64| !self.docs.iter().any(|doc| doc.read(cx).sync().live_id() == id);
-        here.any(|sync| sync.dirty() && is_it(sync.path())) || self.rows.iter().any(|row| row.dirty && unseen(row.id) && is_it(&row.path))
-    }
-
     /// The document opened by this very `path`; only the core knows whether another path is the same
     /// file, and that may change with any save ([`Document::join`]). One whose last tab is closing is
     /// not it: that one goes.

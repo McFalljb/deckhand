@@ -93,11 +93,11 @@ fn broken(why: &str) -> String {
     format!("{NAME} cannot be read, and is left as it is: {why}. Correct it, or remove it to start again.")
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct EditorFile {
     /// None: there is no data folder.
     path: Option<PathBuf>,
-    /// Where it leads, if it is a link: as it was read last.
+    /// Where it leads, if that is elsewhere: as it was read last.
     real: Option<PathBuf>,
     settings: EditorSettings,
     problem: String,
@@ -116,8 +116,13 @@ impl EditorFile {
 
     /// The file by its name in the data folder, and by the one a link there leads to.
     pub fn places(&self) -> Vec<PathBuf> {
-        let real = self.real.clone().filter(|real| self.path.as_ref().is_some_and(|path| path.is_symlink() && real != path));
-        self.path.iter().cloned().chain(real).collect()
+        self.path.iter().chain(&self.real).cloned().collect()
+    }
+
+    /// Whether it is one of these files, by whatever name. (It looks at the disk.)
+    pub fn is_among(&self, files: &[String]) -> bool {
+        let is_it = |file: &Path| self.places().iter().any(|place| place == file || place.canonicalize().is_ok_and(|real| file.canonicalize().is_ok_and(|file| file == real)));
+        files.iter().any(|file| is_it(Path::new(file)))
     }
 
     /// What is wrong with the file; "": nothing.
@@ -125,12 +130,12 @@ impl EditorFile {
         &self.problem
     }
 
-    /// What panels are told of it.
-    pub fn view(&self) -> Value {
+    /// What panels are told of it: [`KEYS`], as [`Self::change`] takes them, and more.
+    pub fn view(&self) -> Map<String, Value> {
         let mut view: Map<String, Value> = KEYS.iter().map(|(key, _, _, is)| ((*key).into(), is(&self.settings))).collect();
         view.insert("problem".into(), self.problem.clone().into());
         view.insert("path".into(), json!(self.path));
-        view.into()
+        view
     }
 
     /// Whether it is another than when it was read last.
@@ -138,7 +143,7 @@ impl EditorFile {
         let Some(path) = &self.path else { return false };
         let found = find(path);
         if let Ok(found) = &found {
-            self.real = found.as_ref().map(|(_, real)| real.clone());
+            self.real = found.as_ref().map(|(_, real)| real.clone()).filter(|real| path.is_symlink() && real != path);
         }
         let read = found.and_then(|found| found.map_or_else(|| Ok(Default::default()), |(text, _)| read(&text)));
         let (settings, problem) = read.unwrap_or_else(|why| (self.settings.clone(), broken(&why)));
@@ -147,14 +152,8 @@ impl EditorFile {
         other
     }
 
-    /// Sets some of [`KEYS`]. `Err`, and nothing is written: one of them cannot be that, the file is broken, or
-    /// it is not to be had alone.
-    pub fn change(&mut self, changes: &Map<String, Value>) -> Result<(), String> {
-        self.change_after(changes, &mut || ())
-    }
-
-    /// (`read`: called each time the file was read, before it is written)
-    fn change_after(&mut self, changes: &Map<String, Value>, read: &mut dyn FnMut()) -> Result<(), String> {
+    /// Whether [`KEYS`] can be this.
+    pub fn may_be(changes: &Map<String, Value>) -> Result<(), String> {
         let mut tried = EditorSettings::default();
         for (name, value) in changes {
             let (key, take, may_be, _) = KEYS.iter().find(|(key, ..)| key == name).ok_or_else(|| format!("there is no editor setting `{name}`"))?;
@@ -162,6 +161,18 @@ impl EditorFile {
                 return Err(format!("{key} must be {may_be}"));
             }
         }
+        Ok(())
+    }
+
+    /// Sets some of [`KEYS`]. `Err`, and nothing is written: one of them cannot be that, the file is broken, or
+    /// it is not to be had alone. It waits for another Deckhand that writes: not on the window's thread.
+    pub fn change(&mut self, changes: &Map<String, Value>) -> Result<(), String> {
+        self.change_after(changes, &mut || ())
+    }
+
+    /// (`read`: called each time the file was read, before it is written)
+    fn change_after(&mut self, changes: &Map<String, Value>, read: &mut dyn FnMut()) -> Result<(), String> {
+        Self::may_be(changes)?;
         let path = self.path.clone().ok_or("Deckhand has no folder to keep it in")?;
         let folder = path.parent().ok_or("Deckhand has no folder to keep it in")?;
         let not_written = |why: &dyn std::fmt::Display| format!("{NAME} was not written: {why}");

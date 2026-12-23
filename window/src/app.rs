@@ -361,6 +361,10 @@ pub struct DeckhandApp {
     listing: bool,
     /// how the user wants the editors
     editor_file: EditorFile,
+    /// what is on its way into it: the panels show it already
+    editor_asked: VecDeque<serde_json::Map<String, Value>>,
+    /// the last of what is done with it, one after another
+    editor_work: Option<Task<()>>,
     /// hears of it when another program writes it, at these places
     editor_watch: Option<(Vec<PathBuf>, FileWatch)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
@@ -538,6 +542,8 @@ impl DeckhandApp {
                 holding: None,
                 listing: false,
                 editor_file: EditorFile::open(setup.data_dir.as_deref()),
+                editor_asked: VecDeque::new(),
+                editor_work: None,
                 editor_watch: None,
                 parked: Vec::new(),
                 askers: HashMap::new(),
@@ -695,7 +701,7 @@ impl DeckhandApp {
         if EditorSettings::of(cx) != self.editor_file.settings() {
             cx.set_global(self.editor_file.settings().clone());
         }
-        self.set_ui("editor", self.editor_file.view(), cx);
+        self.show_editor_file(cx);
         if self.editor_watch.as_ref().is_some_and(|(places, _)| *places != self.editor_file.places()) {
             self.watch_editor_file(cx);
         }
@@ -704,34 +710,74 @@ impl DeckhandApp {
         }
     }
 
-    fn read_editor_file(&mut self, cx: &mut Context<Self>) {
-        let was = self.editor_file.places();
-        if self.editor_file.read_again() || self.editor_file.places() != was {
-            self.follow_editor_file(cx);
-        }
+    /// To the panels: as it will be once all that was asked for is in it.
+    fn show_editor_file(&mut self, cx: &mut Context<Self>) {
+        let mut view = self.editor_file.view();
+        view.extend(self.editor_asked.iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
+        self.set_ui("editor", view.into(), cx);
     }
 
-    /// The user's own press asks for it: [`deckhand_shell::SET_EDITOR`] with the settings that change.
-    pub fn set_editor(&mut self, command: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+    fn read_editor_file(&mut self, cx: &mut Context<Self>) {
+        self.at_editor_file(EditorFile::read_again, |_, _, _| (), cx);
+    }
+
+    /// The user's own press asks for it: [`deckhand_shell::SET_EDITOR`] with the settings that change. `over` hears
+    /// whether they are in the file; the panels show them until then, and go back if they are not.
+    pub fn set_editor(&mut self, command: &Value, over: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
         let mut changes = command.as_object().cloned().unwrap_or_default();
         changes.remove("type");
-        if self.surfaces.as_ref().is_some_and(|surfaces| surfaces.read(cx).is_unsaved(&self.editor_file.places(), cx)) {
-            return Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME));
+        if let Err(why) = EditorFile::may_be(&changes) {
+            return over(self, Err(why), cx);
         }
-        let was = self.editor_file.view();
-        let done = self.editor_file.change(&changes);
-        if self.editor_file.view() != was {
-            self.follow_editor_file(cx);
-        }
-        done
+        self.editor_asked.push_back(changes.clone());
+        self.show_editor_file(cx);
+        let unsaved = self.surfaces.as_ref().map(|surfaces| surfaces.read(cx).unsaved_files(cx)).unwrap_or_default();
+        let change = move |file: &mut EditorFile| {
+            if file.is_among(&unsaved) {
+                return Err(format!("{} is open with changes that are not saved. Save it first", editor_file::NAME));
+            }
+            file.change(&changes)
+        };
+        let done = |this: &mut Self, done, cx: &mut Context<Self>| {
+            this.editor_asked.pop_front();
+            this.show_editor_file(cx);
+            over(this, done, cx);
+        };
+        self.at_editor_file(change, done, cx);
+    }
+
+    /// Does `act` with the file once all that was asked for before is done, and not on the window's thread: it
+    /// may have to wait for the disk or for another program.
+    fn at_editor_file<R: Send + 'static>(&mut self, act: impl FnOnce(&mut EditorFile) -> R + Send + 'static, over: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let before = self.editor_work.take();
+        self.editor_work = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(mut file) = this.read_with(cx, |this, _| this.editor_file.clone()) else { return };
+            let (file, done) = cx
+                .background_spawn(async move {
+                    let done = act(&mut file);
+                    (file, done)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let was = std::mem::replace(&mut this.editor_file, file);
+                over(this, done, cx);
+                if this.editor_file != was {
+                    this.follow_editor_file(cx);
+                }
+            });
+        }));
     }
 
     /// From now on what another program writes in the file counts at once, also where a link leads.
     fn watch_editor_file(&mut self, cx: &mut Context<Self>) {
         let places = self.editor_file.places();
         let names: Vec<_> = places.iter().filter_map(|place| place.file_name().map(ToOwned::to_owned)).collect();
-        let mut watch = FileWatch::new(EDITOR_FILE_SETTLES, move |path| names.iter().any(|name| path.file_name() == Some(name)), Self::read_editor_file, cx);
-        watch.sync(places.iter().filter_map(|place| place.parent().map(Into::into)).collect());
+        let folders = |places: &[PathBuf]| places.iter().filter_map(|place| place.parent().map(Into::into)).collect();
+        let mut watch = FileWatch::new(EDITOR_FILE_SETTLES, folders, move |path| names.iter().any(|name| path.file_name() == Some(name)), Self::read_editor_file, cx);
+        watch.sync(places.clone());
         self.editor_watch = Some((places, watch));
     }
 
@@ -2853,6 +2899,7 @@ mod tests {
 /// The bridge, the window and the shot over real Unix sockets.
 #[cfg(all(test, unix))]
 mod link_tests {
+    use std::cell::Cell;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
@@ -3823,16 +3870,72 @@ mod link_tests {
         std::fs::write(&theirs, "{}").unwrap();
         std::os::unix::fs::symlink(&theirs, &file).unwrap();
         desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
-        let change = |desk: &mut Desk| desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_editor(&json!({"type": "set_editor", "tab_size": 2}), cx)));
+        let change = |desk: &mut Desk| desk.set_editor(json!({"tab_size": 2}));
         // (by the name it has where the link leads)
         desk.tabs(json!([[7, "editor_tab", {"path": theirs.canonicalize().unwrap()}]]));
         desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "x", cx)).unwrap();
         desk.settle();
         assert!(change(&mut desk).unwrap_err().contains("not saved"));
+        assert_eq!(desk.ui("editor")["tab_size"], 4, "the panels show what is so");
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
         desk.press("cmd-s");
         change(&mut desk).unwrap();
         assert!(std::fs::read_to_string(&theirs).unwrap().contains("tab_size"));
+    }
+
+    impl Desk {
+        /// A press in Settings, up to its answer.
+        fn set_editor(&mut self, settings: Value) -> Result<(), String> {
+            let answer = self.ask_editor(settings);
+            self.cx.run_until_parked();
+            answer.take().expect("an answer")
+        }
+
+        fn ask_editor(&mut self, mut settings: Value) -> Rc<Cell<Option<Result<(), String>>>> {
+            settings["type"] = json!("set_editor");
+            let answer = Rc::new(Cell::new(None));
+            let to = answer.clone();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.set_editor(&settings, move |_, done, _| to.set(Some(done)), cx)));
+            answer
+        }
+    }
+
+    /// Another program has the lock: the window goes on, the panels show what was pressed, and it is all written in
+    /// its turn once the lock is let go of. What cannot be written is shown as it was, with the reason.
+    #[test]
+    fn a_lock_on_the_editors_settings_does_not_hold_up_the_window() {
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(editor_file::NAME);
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.editor_file = EditorFile::open(Some(dir.path()))));
+        // (the lock is of the opened folder, not of the process: this is another program's to the window)
+        let theirs = std::fs::File::open(dir.path()).unwrap();
+        theirs.lock().unwrap();
+        let free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let let_go = std::thread::spawn({
+            let free = free.clone();
+            move || {
+                std::thread::sleep(Duration::from_secs(2));
+                free.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(theirs);
+            }
+        });
+        let asked: Vec<_> = [json!({"tab_size": 2}), json!({"wrap_code": true}), json!({"tab_size": 8})].into_iter().map(|settings| desk.ask_editor(settings)).collect();
+        let shown = desk.ui("editor");
+        assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "the window waited for the lock");
+        assert_eq!((&shown["tab_size"], &shown["wrap_code"], file.exists()), (&json!(8), &json!(true), false));
+        assert!(asked.iter().all(|answer| answer.take().is_none()), "nobody is told that it is done");
+        desk.cx.run_until_parked();
+        let_go.join().unwrap();
+        assert!(asked.iter().all(|answer| answer.take() == Some(Ok(()))));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"tab_size": 8, "wrap_code": true}));
+
+        std::fs::write(&file, "{").unwrap();
+        let answer = desk.ask_editor(json!({"tab_size": 2}));
+        assert_eq!(desk.ui("editor")["tab_size"], 2);
+        desk.cx.run_until_parked();
+        assert!(answer.take().unwrap().unwrap_err().contains("cannot be read"));
+        assert_eq!((&desk.ui("editor")["tab_size"], std::fs::read_to_string(&file).unwrap().as_str()), (&json!(8), "{"));
     }
 
     /// A press in Settings, the file, the panels, and an editor that is open: one is the others'.
@@ -3847,11 +3950,10 @@ mod link_tests {
                 v.watch_editor_file(cx);
             });
         });
-        let change = |desk: &mut Desk, settings: Value| desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_editor(&settings, cx)));
-        change(&mut desk, json!({"type": "set_editor", "autosave": "leave", "final_newline": true})).unwrap();
+        desk.set_editor(json!({"autosave": "leave", "final_newline": true})).unwrap();
         assert_eq!(desk.ui("editor")["autosave"], "leave");
         assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), json!({"autosave": "leave", "final_newline": true}));
-        assert!(change(&mut desk, json!({"type": "set_editor", "autosave": "always"})).is_err());
+        assert!(desk.set_editor(json!({"autosave": "always"})).is_err());
 
         // the keyboard goes to the other tab: the file is saved, and nobody is told so
         assert!(desk.focused(7));

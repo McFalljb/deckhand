@@ -2175,13 +2175,16 @@ impl Surfaces {
     /// Hears of every `.editorconfig` over an open file, by whatever program it is written.
     fn watch_configs(&mut self, cx: &mut Context<Self>) {
         let here = |(id, _): &(&u64, &Mounted)| self.state.tab(**id).is_none_or(|tab| tab.machine == 0);
-        let open = self.files.iter().filter(here).filter(|(_, file)| file.doc.is_some());
-        let folders: BTreeSet<PathBuf> = open.flat_map(|(_, file)| look::config_folders(Path::new(&file.path))).filter(|dir| dir.is_dir()).map(Into::into).collect();
-        if self.config_watch.is_none() && !folders.is_empty() {
-            self.config_watch = Some(FileWatch::new(CONFIG_SETTLES, |path| path.ends_with(CONFIG), Self::read_rules, cx));
+        let open: BTreeSet<PathBuf> = self.files.iter().filter(here).filter(|(_, file)| file.doc.is_some()).map(|(_, file)| PathBuf::from(&file.path)).collect();
+        if self.config_watch.is_none() && !open.is_empty() {
+            let folders = |files: &[PathBuf]| {
+                let all: BTreeSet<&Path> = files.iter().flat_map(|file| look::config_folders(file)).collect();
+                all.into_iter().filter(|dir| dir.is_dir()).map(Into::into).collect()
+            };
+            self.config_watch = Some(FileWatch::new(CONFIG_SETTLES, folders, |path| path.ends_with(CONFIG), Self::read_rules, cx));
         }
         if let Some(watch) = &mut self.config_watch {
-            watch.sync(folders.into_iter().collect());
+            watch.sync(open.into_iter().collect());
         }
     }
 
@@ -2190,10 +2193,9 @@ impl Surfaces {
         self.docs.update(cx, |docs, cx| docs.set_deciding(deciding, cx));
     }
 
-    /// Whether a file has unsaved changes that is at one of these places.
-    pub fn is_unsaved(&self, places: &[PathBuf], cx: &App) -> bool {
-        let is_it = |path: &str| places.iter().any(|place| place == Path::new(path) || place.canonicalize().is_ok_and(|real| Path::new(path).canonicalize().is_ok_and(|path| path == real)));
-        self.docs.read(cx).is_dirty(is_it, cx)
+    /// The files that have unsaved changes, in any window.
+    pub fn unsaved_files(&self, cx: &App) -> Vec<String> {
+        self.docs.read(cx).unsaved_anywhere(cx)
     }
 
     fn insert_file(&mut self, path: &str, tab_id: u64, view: FileView, doc: Option<Entity<Document>>, cx: &mut Context<Self>) {
@@ -3407,7 +3409,7 @@ pub mod tests {
         desk.until("it is gone", |desk| width(desk).is_none());
         // with no file there is nothing to hear of
         desk.state(json!([shell(8)]));
-        desk.with(|s, _, _| assert_eq!(s.config_watch.as_ref().map(FileWatch::folders), Some(0)));
+        desk.with(|s, _, _| assert_eq!(s.config_watch.as_ref().map(|watch| watch.paths().len()), Some(0)));
     }
 
     // A view that goes while its attach is unanswered can't detach a channel it never heard of.

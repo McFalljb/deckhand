@@ -162,13 +162,14 @@ impl HostApi for Host {
             // the window's own too: it keeps them
             let app = self.app.borrow().clone();
             return cx.defer(move |cx| {
-                let _ = app.update(cx, |app, cx| {
-                    let said = match app.set_editor(&command, cx) {
+                let over = move |app: &mut DeckhandApp, done, cx: &mut Context<DeckhandApp>| {
+                    let said = match done {
                         Ok(()) => json!({ "ok": true }),
                         Err(why) => json!({ "ok": false, "error": why }),
                     };
                     app.shell().read(cx).reply(id, &said.to_string());
-                });
+                };
+                let _ = app.update(cx, |app, cx| app.set_editor(&command, over, cx));
             });
         }
         let message = format!("{ID_PREFIX}{id}");

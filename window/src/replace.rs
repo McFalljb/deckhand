@@ -4,7 +4,8 @@
 //! - `{plan, out, only}`: does what the search with that `plan` found ([`crate::look`]), but for the places
 //!   named in `out`; `only`: that one place or file ([`Plan::jobs`] has the names). It answers `{done, of}`
 //!   in files as it goes on, then `{over: true, places, files, left: [[file, why]], moved: {place: column}}`, or `{error}`.
-//! - `{stop: true}`: what runs stops after the file it is at, and says so in its own answer.
+//! - `{stop: true}`: what runs stops after the file it is at, for which it waits no more, and says so in its
+//!   own answer.
 //!
 //! A file that is open is changed as the user would change it, in one step of its undo: one that was saved
 //! is saved again, one that was not stays unsaved. Any other is written by [`stage`] and [`Staged::commit`].
@@ -19,10 +20,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::{Duration, Instant},
 };
 
@@ -51,11 +48,12 @@ use crate::{
 
 /// So many files are made ready at once, and then each is swapped with the old one.
 const AT_ONCE: usize = 16;
-/// The core has this long to answer for a document. It does at once, unless it is gone.
+/// The core has this long to do a file that is open. It does at once, unless it is gone.
 const ANSWERS: Duration = Duration::from_secs(10);
 /// So many files are named in a message.
 const NAMED: usize = 3;
 const NO_ANSWER: &str = "Deckhand's background core does not answer";
+const STOPPED: &str = "it was stopped before Deckhand's core had answered";
 
 #[derive(Deserialize)]
 struct Asked {
@@ -118,8 +116,8 @@ impl Outcome {
 pub struct Replace {
     plan: Planned,
     undo: Rc<RefCell<Option<Undo>>>,
-    /// While one runs: whether it is to stop.
-    stop: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    /// While one runs: closed, it stops.
+    stop: Rc<RefCell<Option<Tell>>>,
 }
 
 impl Replace {
@@ -135,7 +133,7 @@ impl Replace {
     pub fn ask(&self, request: Value, told: Finds, surfaces: Entity<Surfaces>, over: impl FnOnce(&Outcome, &mut App) + 'static, cx: &mut App) {
         if request["stop"] == true {
             if let Some(stop) = &*self.stop.borrow() {
-                stop.store(true, Ordering::Relaxed);
+                stop.close();
             }
             return;
         }
@@ -193,16 +191,16 @@ impl Replace {
         if self.stop.borrow().is_some() {
             return say(json!({ "error": "One replace is still running." }));
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let (stop, heard) = async_channel::unbounded();
         *self.stop.borrow_mut() = Some(stop.clone());
         let running = self.stop.clone();
         cx.spawn(async move |cx| {
             // (a file saved by itself between the look and the edit would be another to the replace)
             cx.update(|cx| surfaces.update(cx, |s, cx| s.hold_saves(true, cx)));
             let held = surfaces.clone();
-            let mut run = Run { root, surfaces, stop, outcome: Outcome { of: jobs.len(), ..Default::default() }, done: Vec::new() };
+            let mut run = Run { root, surfaces, stop, heard, until: cx.background_executor().now(), outcome: Outcome { of: jobs.len(), ..Default::default() }, done: Vec::new() };
             for some in jobs.chunks(AT_ONCE) {
-                if run.stop.load(Ordering::Relaxed) {
+                if run.stop.is_closed() {
                     break;
                 }
                 run.some(some, cx).await;
@@ -222,13 +220,17 @@ impl Replace {
     }
 }
 
-/// What a document says, and `None` when it only changed.
-type Heard = async_channel::Receiver<Option<SyncEvent>>;
+/// Where it is told what a document says, and `None` when that only changed.
+type Tell = async_channel::Sender<Option<SyncEvent>>;
 
 struct Run {
     root: PathBuf,
     surfaces: Entity<Surfaces>,
-    stop: Arc<AtomicBool>,
+    /// Closed: it is to stop, and waits for nothing.
+    stop: Tell,
+    heard: async_channel::Receiver<Option<SyncEvent>>,
+    /// The file it is at is not waited for longer.
+    until: Instant,
     outcome: Outcome,
     /// What was done, and what undoes it.
     done: Vec<(Job, Job)>,
@@ -275,7 +277,7 @@ impl Run {
             self.surfaces.read(cx).docs().read(cx).open_files(cx)
         });
         if open.is_none() {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stop.close();
         }
         open
     }
@@ -286,7 +288,7 @@ impl Run {
         let staged = cx.background_executor().spawn(async move {
             let (open, guard) = (by_place(open), guard());
             let stage = |job: &Job| stage(gate(&root, &guard, &job.path)?, job);
-            let wanted = |job: &Job| !job.typed && !open.contains_key(&job.path) && !stop.load(Ordering::Relaxed);
+            let wanted = |job: &Job| !job.typed && !open.contains_key(&job.path) && !stop.is_closed();
             own.into_iter().map(|job| (wanted(&job).then(|| stage(&job)), job)).collect::<Vec<_>>()
         });
         for (staged, job) in staged.await {
@@ -295,7 +297,7 @@ impl Run {
             let (stop, silent, path, typed) = (self.stop.clone(), open.is_none(), job.path.clone(), job.typed);
             let went = cx.background_executor().spawn(async move {
                 match (by_place(open.unwrap_or_default()).remove(&path), staged) {
-                    _ if stop.load(Ordering::Relaxed) => Went::Stopped,
+                    _ if stop.is_closed() => Went::Stopped,
                     (Some(name), _) => Went::Open(name),
                     (None, Some(staged)) => Went::Over(staged.and_then(Staged::commit)),
                     (None, None) if typed => Went::Over(Err("its unsaved text is gone".into())),
@@ -321,6 +323,7 @@ impl Run {
 
     /// Does `job` to a file that is open: in a tab, or only in the core, which keeps unsaved text.
     async fn in_document(&mut self, name: &str, job: &Job, cx: &mut AsyncApp) -> Result<Job, String> {
+        self.until = cx.background_executor().now() + ANSWERS;
         let known = cx.update(|cx| self.surfaces.read(cx).docs().read(cx).get(name, cx));
         let ours = known.is_none();
         let doc = match known {
@@ -340,8 +343,7 @@ impl Run {
     }
 
     async fn change(&mut self, doc: &Entity<Document>, ours: bool, job: &Job, cx: &mut AsyncApp) -> Result<Job, String> {
-        let (tell, heard) = async_channel::unbounded();
-        let changed = tell.clone();
+        let (tell, changed) = (self.stop.clone(), self.stop.clone());
         let _events = cx.update(|cx| [cx.subscribe(doc, move |_, event: &SyncEvent, _| drop(tell.try_send(Some(event.clone())))), cx.observe(doc, move |_, _| drop(changed.try_send(None)))]);
         // which file it is the core says: the path it was opened by may lead to another by now
         let row = |run: &Self, cx: &mut AsyncApp| cx.update(|cx| run.surfaces.read(cx).docs().read(cx).row(doc, cx).cloned());
@@ -352,7 +354,7 @@ impl Run {
             }
             match row(self, cx) {
                 Some(row) if open => break row.path,
-                _ => drop(self.next(&heard, cx).await.ok_or(NO_ANSWER)?),
+                _ => drop(self.next(cx).await?),
             }
         };
         if Path::new(&place) != job.path {
@@ -379,17 +381,17 @@ impl Run {
         // what was never on the disk does not get there by us, now or when this is undone
         let saves = !dirty && !job.typed;
         back.typed = !saves;
-        while heard.try_recv().is_ok() {} // of before
+        while self.heard.try_recv().is_ok() {} // of before
         let (made, save) = edit(doc, (&text, dirty), &job.edits, saves, cx)?;
-        if let Some(why) = self.settles(doc, save, &heard, cx).await {
+        if let Some(why) = self.settles(doc, save, cx).await {
             // a text that nobody would ever see is not left behind: ours is taken back
             let nobodys = ours && row(self, cx).is_none_or(|row| row.tabs.is_empty()) && cx.read_entity(doc, |d, _| d.sync().tabs().all(|tab| tab == 0));
-            if saves && nobodys && why != NO_ANSWER && edit(doc, (&made, true), &back.edits, false, cx).is_ok() {
+            if saves && nobodys && !self.stop.is_closed() && edit(doc, (&made, true), &back.edits, false, cx).is_ok() {
                 // (the core has it for unsaved until it is saved once more, as the disk has it. What another wrote in
                 // it stays as it is)
-                let settled = self.settles(doc, None, &heard, cx).await.is_none();
+                let settled = self.settles(doc, None, cx).await.is_none();
                 let save = cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| if settled && *s.text() == text { s.save_op(Some(Tidy::default())) } else { None })));
-                let clean = save.is_some() && self.settles(doc, save, &heard, cx).await.is_none();
+                let clean = save.is_some() && self.settles(doc, save, cx).await.is_none();
                 return Err(if clean { why } else { format!("{why}; it stays open with unsaved text") });
             }
             self.outcome.unsaved.push((job.rel.clone(), why));
@@ -398,31 +400,29 @@ impl Run {
     }
 
     /// Waits until the core has the edit, and has saved it if it is to. Why it has not, if so.
-    async fn settles(&mut self, doc: &Entity<Document>, save: Option<u64>, heard: &Heard, cx: &mut AsyncApp) -> Option<String> {
+    async fn settles(&mut self, doc: &Entity<Document>, save: Option<u64>, cx: &mut AsyncApp) -> Option<String> {
         while save.is_some() || !cx.read_entity(doc, |d, _| d.sync().settled()) {
-            match self.next(heard, cx).await {
-                Some(Some(SyncEvent::OpOver { op, end })) if Some(op) == save => {
+            match self.next(cx).await {
+                Ok(Some(SyncEvent::OpOver { op, end })) if Some(op) == save => {
                     return match end {
                         OpEnd::Done(_) => None,
                         OpEnd::Conflict => Some("it changed on disk".into()),
                         OpEnd::Failed(why) => Some(why),
                     };
                 }
-                Some(Some(SyncEvent::Failed(why))) if save.is_none() => return Some(why),
-                Some(_) => {}
-                None => return Some(NO_ANSWER.into()),
+                Ok(Some(SyncEvent::Failed(why))) if save.is_none() => return Some(why),
+                Ok(_) => {}
+                Err(why) => return Some(why.into()),
             }
         }
         None
     }
 
-    /// `None`: the core does not answer, and nothing more is asked of it.
-    async fn next(&mut self, heard: &Heard, cx: &mut AsyncApp) -> Option<Option<SyncEvent>> {
-        let next = heard.recv().with_timeout(ANSWERS, cx.background_executor()).await.ok().and_then(Result::ok);
-        if next.is_none() {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-        next
+    /// `Err`: the user stopped it, or the core does not answer, and nothing more is asked of it.
+    async fn next(&mut self, cx: &mut AsyncApp) -> Result<Option<SyncEvent>, &'static str> {
+        let left = self.until.saturating_duration_since(cx.background_executor().now());
+        let next = self.heard.recv().with_timeout(left, cx.background_executor()).await;
+        next.map_or_else(|_| Err(NO_ANSWER), |heard| heard.or(Err(STOPPED))).inspect_err(|_| _ = self.stop.close())
     }
 }
 
@@ -649,6 +649,32 @@ mod tests {
         assert_eq!(sent(&bench.desk.serve(), "doc_save").len(), 1);
     }
 
+    /// A core that is another by then cannot open the file again: each try is news of the document, and none of
+    /// them an answer. Autosave does not wait for more than one file's time.
+    #[test]
+    fn a_core_that_never_answers_holds_autosave_only_so_long() {
+        let mut bench = Bench::new(&[("a.rs", "foo\n"), ("mine.rs", "one\n")], &["a.rs", "mine.rs"]);
+        let pause = deckhand_editor::settings::EditorSettings { autosave: deckhand_editor::settings::Autosave::Pause, ..Default::default() };
+        bench.desk.cx.update(|cx| bench.desk.surfaces.update(cx, |_, cx| cx.set_global(pause)));
+        let (plan, _) = bench.search("bar");
+        let (tell, _told) = async_channel::unbounded();
+        let (surfaces, ended) = (bench.desk.surfaces.clone(), bench.ended.clone());
+        bench.desk.cx.update(|cx| bench.replace.ask(json!({ "plan": plan }), tell, surfaces, move |outcome, _| *ended.borrow_mut() = Some(outcome.says()), cx));
+        bench.desk.cx.run_until_parked(); // the edit is out
+        let doc = bench.path("a.rs");
+        let doc = bench.desk.with(|s, _, cx| s.docs().read(cx).get(&doc, cx).unwrap());
+        for second in 0..ANSWERS.as_secs() + 1 {
+            assert_eq!(bench.ended.borrow().is_some(), second >= ANSWERS.as_secs(), "{second}");
+            bench.desk.cx.update(|cx| doc.update(cx, |_, cx| cx.notify()));
+            bench.desk.cx.advance_clock(Duration::from_secs(1));
+            bench.desk.cx.run_until_parked();
+        }
+        assert!(bench.said().contains(NO_ANSWER));
+        bench.types("mine.rs", "two\n");
+        bench.desk.cx.advance_clock(Duration::from_secs(5));
+        assert_eq!(sent(&bench.desk.serve(), "doc_save").len(), 1);
+    }
+
     /// Where the document of the file is, before the replace and between it and its undo.
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Doc {
@@ -854,9 +880,10 @@ mod tests {
         ask(&mut bench, json!({"plan": plan, "out": []}), other, surfaces.clone());
         assert!(refused.try_recv().unwrap().contains("still running"));
         ask(&mut bench, json!({"stop": true}), tell, surfaces);
-        bench.desk.serve();
+        bench.desk.cx.run_until_parked();
         assert_eq!(told.try_recv().map(|said| serde_json::from_str::<Value>(&said).unwrap()), Ok(json!({"done": 4, "of": AT_ONCE + 4})));
-        assert_eq!(bench.said(), format!("Replaced 4 places in 4 files. It was stopped: {AT_ONCE} files not reached."));
+        assert_eq!(bench.said(), format!("Replaced 4 places in 4 files. It was stopped: {AT_ONCE} files not reached. Changed but not saved: 03.rs ({STOPPED})."), "it does not wait for the core");
+        bench.desk.serve();
         assert_eq!((bench.disk("03.rs"), bench.disk("04.rs"), bench.disk("19.rs"), bench.beside()), ("bar\n".into(), "foo\n".into(), "foo\n".into(), 0));
 
         // 03.rs is changed here, and nobody says whether the core has it

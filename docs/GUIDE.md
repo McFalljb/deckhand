@@ -2801,7 +2801,8 @@ section is about the Changes tab in a browser.
 - **Refresh** reads the changes again. The tab also refreshes by itself when files change
   (after a short pause) and when you switch to it; "Refreshing…" shows only if it takes a moment.
 
-Deckhand's own git reads never run your repository's hooks; only Commit does. Reading the changes
+Deckhand's own git reads never run your repository's hooks; only Commit and what you do with
+[branches](#branches-fetch-pull-and-push) do. Reading the changes
 does run the repository's configured clean filters (for example git-lfs) on changed files, as
 `git status` does in a terminal.
 

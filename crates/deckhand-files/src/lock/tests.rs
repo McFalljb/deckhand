@@ -113,11 +113,40 @@ fn a_lock_that_another_program_took_over_first_is_given_back() {
     let same_number = || write(&path, other.0.id());
     for faster in [&new_file as &dyn Fn(), &same_number] {
         write(&path, gone());
-        let result = Lock::take_with(&path, NOW(), &mut || faster());
+        let result = Lock::take_with(&path, NOW(), &mut |at| {
+            if at == At::Judged {
+                faster();
+            }
+        });
         assert!(matches!(result, Err(LockError::Held(Some(pid))) if pid == other.0.id()));
         assert_eq!(look(&path).unwrap().unwrap().0.pid, Some(other.0.id()));
         assert_eq!(names(&folder), ["a.json.lock"]);
     }
+}
+
+#[test]
+fn a_lock_that_was_let_go_after_the_look_is_not_an_old_one() {
+    let (folder, path) = place();
+    // by this process, or by one that has ended since
+    for by_us in [true, false] {
+        let mut first = Some(Lock::take(&path, NOW()).unwrap());
+        if !by_us {
+            write(&path, gone());
+        }
+        let mut next = None;
+        let result = Lock::take_with(&path, NOW(), &mut |at| match at {
+            At::Looked if next.is_none() => {
+                drop(first.take());
+                let _ = fs::remove_file(&path);
+                next = Some(Lock::take(&path, NOW()).unwrap());
+            }
+            At::Looked => {}
+            At::Judged => panic!("the next one's lock is moved aside"),
+        });
+        assert!(matches!(result, Err(LockError::Held(Some(pid))) if pid == std::process::id()));
+        assert!(next.unwrap().is_held());
+    }
+    assert!(names(&folder).is_empty());
 }
 
 #[test]

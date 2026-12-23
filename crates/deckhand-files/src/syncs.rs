@@ -2,6 +2,7 @@
 //! every program that runs, so an operation has one at most, and what comes before it is only put in order.
 
 use crate::{
+    accounts::update,
     credentials::{Credentials, Places},
     json_file::JsonFile,
     lock::Lock,
@@ -56,6 +57,10 @@ fn a_file_is_put_in_order_before_its_name_and_kept_once_after_it() {
     }
     assert_eq!(did(|| make_folder(&folder.path().join("x/y/z")).unwrap()), [Sync(Given), Sync(Given), Sync(Kept)]);
     assert_eq!(did(|| make_folder(&folder.path().join("x/y/z")).unwrap()), []);
+    let accounts = folder.path().join("antigravity/accounts.json");
+    let one_update = || did(|| update(&accounts, 1000, SystemTime::now(), |all| all.insert("a".into(), 1.into()).is_none()).unwrap());
+    assert_eq!(one_update(), [&[Sync(Given)][..], &whole].concat(), "a new folder");
+    assert_eq!(one_update(), [], "nothing to change");
     assert_eq!(did(|| drop(Lock::take(&folder.path().join("lock"), SystemTime::now()).unwrap())), []);
 }
 

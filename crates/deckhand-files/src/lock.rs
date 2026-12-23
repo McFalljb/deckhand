@@ -10,7 +10,8 @@
 //!
 //! A lock may also be put back when its program has just finished with it, and a new process can have the number of
 //! one that is gone. So one with this process's own number may be nobody's. Whoever has it holds the file itself with
-//! `flock` too, which tells the two apart.
+//! `flock` too, which tells the two apart. Only one that still has its name is old: whoever is done with a lock
+//! removes it first.
 
 use crate::{
     read::{Links, Of, Over, ReadError, open},
@@ -67,6 +68,15 @@ pub struct Lock {
     _file: File,
 }
 
+/// A step of taking a lock that is there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// Its text was read.
+    Looked,
+    /// Its program is gone, and it is about to be moved aside.
+    Judged,
+}
+
 /// What a lock file says.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Seen {
@@ -78,11 +88,11 @@ struct Seen {
 impl Lock {
     /// Takes the lock at `path`, whose folder has to exist. It never waits.
     pub fn take(path: &Path, now: SystemTime) -> Result<Self, LockError> {
-        Self::take_with(path, now, &mut || {})
+        Self::take_with(path, now, &mut |_| {})
     }
 
-    /// `looked` runs between the look at a lock whose program is gone and moving it aside.
-    fn take_with(path: &Path, now: SystemTime, looked: &mut dyn FnMut()) -> Result<Self, LockError> {
+    /// `at` runs at each step, for the tests.
+    fn take_with(path: &Path, now: SystemTime, at: &mut dyn FnMut(At)) -> Result<Self, LockError> {
         let mine = Litter(beside(path, "new"));
         let mut file = File::options().write(true).create_new(true).mode(0o600).open(&mine.0)?;
         write!(file, "{{\"pid\":{}}}", std::process::id())?;
@@ -96,6 +106,7 @@ impl Lock {
                 Err(_) => {}
             }
             let Some((seen, there)) = look(path)? else { continue }; // gone meanwhile
+            at(At::Looked);
             let is_gone = match seen.pid {
                 Some(pid) if pid == std::process::id() => flock(&there, FlockOperation::NonBlockingLockShared).is_ok(),
                 Some(pid) => !is_alive(pid),
@@ -104,7 +115,12 @@ impl Lock {
             if !is_gone {
                 return Err(LockError::Held(seen.pid));
             }
-            looked();
+            // Its program may have let go of it since the look, and even ended. Then it has no name any more, and what
+            // is at the path now is somebody else's
+            if there.metadata()?.nlink() == 0 {
+                continue;
+            }
+            at(At::Judged);
             let aside = Litter(beside(path, "stale"));
             if std::fs::rename(path, &aside.0).is_err() {
                 continue; // somebody else has moved it

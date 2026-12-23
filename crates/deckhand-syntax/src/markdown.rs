@@ -155,9 +155,8 @@ fn paint_inline(text: &str, colours: &mut [Token], watch: &Watch) -> Result<(), 
             Some(b'`') => {
                 let ticks = rest.iter().take_while(|b| **b == b'`').count();
                 let end = if ticks > 1 || at >= unclosed.code { code(rest, ticks) } else { None };
-                watch.work(end.unwrap_or(if ticks > 1 { PAIR_BYTES } else { 1 }))?;
+                watch.work(end.unwrap_or(rest.len().min(PAIR_BYTES)))?;
                 if ticks == 1 && end.is_none() {
-                    watch.work(rest.len())?;
                     unclosed.code = line.end;
                 }
                 (end.unwrap_or(ticks), end.map(|_| Token::String))

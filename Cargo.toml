@@ -55,6 +55,7 @@ tar = { version = "0.4.47", default-features = false }
 
 # keys, hashes and signatures
 aes-gcm = "0.11.1"
+base64 = "0.23.1"
 ed25519-dalek = "3.0.0"
 hkdf = "0.13.0"
 p256 = "0.14.0"

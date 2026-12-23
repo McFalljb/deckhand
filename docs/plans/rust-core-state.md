@@ -15,7 +15,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   names its default machine, each report where its heavy runs ran. Each
   result names its system and commit. How to reach it is in the file outside the repository.
 - **`main` is merged in:** faster tests and CI at the first quiet point after they land there, without waiting for a v1 release. In so far: `v0.32.0`, #711, #712
-  (the faster CI, which W0-A builds on), #713 (Chromium), #714 (the window's tests in half the time).
+  (the faster CI, which W0-A builds on), #713 (Chromium), #714 (the window's tests in half the time), #717 (`v0.32.2`, the app opens on Macs without nix) and #718.
 - **The baseline follows v1** (user, 2026-12-23). At each new v1 release, compare it with the baseline. If something that ships from `src/`, `window/`, `web/` or
   `integrations/` changed what a user or an agent can do, the baseline moves to that tag: inventory again, settle the new and changed rows only, rebuild the v1
   source worktree and the kept test-hook builds, record again only the v1 passes it touches. If only tests or CI changed, the name moves and one line says so.
@@ -24,18 +24,20 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Baseline
 - **v1 is the tag `v0.32.0`** (`f01ccf0c2`), the first stable release with the GPUI window. The v1 source is a detached worktree of it.
-- **The baseline is now called `v0.32.1`** (`15a044e68`, already in this branch), the last v1 that users have. It ships a newer Chromium and no other change in
-  its sources, so the inventory, the v1 worktree and the kept builds made at `v0.32.0` stand. Its published files are kept too; W6-C's test from the last v1
-  release uses them.
+- **The baseline is now called `v0.32.2`** (`6ba421f89`, in this branch), the last v1 that users have. Compared on 2026-12-23: since `v0.32.0` it ships a newer
+  Chromium and a right link to macOS's libiconv, and no other change in what a user or an agent can do, so the inventory, the v1 worktree and the kept builds
+  made at `v0.32.0` stand. The published files of all three are kept; W6-C's test from the last v1 release uses the last ones.
+- `main` has one more fix, not released yet (#718: the window hears what the core said last, though its own write failed first). It is in the window's own
+  code and came with the merge. W2-F keeps it when it moves the window to the new protocol.
 - Kept outside the repository, because nothing can make them after W6-D: the v1 programs with test hooks (`-o:none` for the parity
   runner and `-o:speed` for speed comparisons), the last-v1 updater for tests, and the published release files, all with SHA-256.
 - `close_session_confirms_and_forgets` failed by chance in the release's CI. Cause: v1 takes a shell that is still starting for a busy one. The
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 1 is being built.** Of Wave 0, only U10's last step is open. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
-In work: W1-A (part 1), W1-B, W1-C, W1-D, W1-E and W1-F.
-Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 and 3 and W1-G.
+**Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
+The branch is green in CI at `8e0a32410` (W1-B, `main` up to #718, the linking check on both systems). Merged: W1-E, W1-B, W1-F. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review).
+Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, then W1-A's part 3 (catalogue, `Activity`) and W1-G; their briefs are written.
 
 ## Lanes
 | Lane | Branch | State |
@@ -46,15 +48,15 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-D fixtures | merged (`b37de8448`) | two review rounds, all findings fixed. `tests/import-v1`: 184 variants, 183 judged by v1 itself, 0 wrong on macOS and Linux. `tests/readonly-corpus`: 260 commands, 0 wrong on macOS |
 | W0-F Chromium | merged to `main` (#713), and from there into this branch | done: Chromium 156.0.8078.149, with a weekly check for newer builds. The other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B) |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
-| W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |
-| W1-B trust, holder wire, OS | `rust/w1-b` | built (`11ab1761e`). First review round: blocked, 13 findings, all accepted, none against the design; fix round in work. The reviewers only read, they ran nothing: the second round runs it |
+| W1-A protocol | `rust/w1-a`, `rust/w1-a-fixes` | part 1's first review: blocked, 13 findings, all accepted (v1 arguments and results that got lost, documents, large views, numbers, negotiation); being fixed on `rust/w1-a-fixes` with a check over every argument and result field of v1. Part 2 (authority, policy, Z3) in work on `rust/w1-a`. The orchestrator merges the two; then a second review, then part 3 (agent catalogue, `Activity`) |
+| W1-B trust, holder wire, OS | merged | done: both review rounds fixed, 14 more planted faults of the orchestrator's all caught, no parity row open. Its CI run was green but for 15 tests of the window's git code on Windows, which #714 broke and this branch corrects (*Found on the way*) |
 | W1-C files and stores | `rust/w1-c` | built (`75c2824f0`). First review round: blocked, 14 findings, all accepted; fix round in work, with git's `safe.directory` and moved submodules kept as in v1. Second round to come, with runs |
-| W1-D syntax | `rust/w1-d` | in work, U1 first |
-| W1-E release signing | `rust/w1-e` | built (`5e578ea20`), signs byte for byte as v1. First review round: three fixes, in work. Second round to come, with runs |
-| W1-F JS sandbox | `rust/w1-f` | built (`e1464efa7`). First review round: fixes in work. Astra left out trying to break out of the sandbox, so Neon does the second round whole, with runs |
+| W1-D syntax | `rust/w1-d` | built (`4ca815e20`), green on GitHub's Mac and Linux. First review: blocked, five findings, all accepted: time and memory of hostile texts aren't really bounded, and four of the Markdown code and its tests. Fix round in work |
+| W1-E release signing | merged (`d637ddabe`) | both review rounds done; green on GitHub's Mac and Linux at `d73220467`; no parity row open. For W6-C: how to pack the archive is in plan §3.6 |
+| W1-F JS sandbox | merged | done: approved in the second review; the time limit holds while a regular expression is compiled, 34 patterns of the orchestrator's own stop within 111 ms of 100. Full CI green, Windows included (which also proves the corrected git tests). Known: no test holds the two guards against using a dead engine |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
-| U10 crashes mid-message | `rust/spike-u10` (local) | answered; results are in the plan (§3.4, §9). Second review done (Neon, at `be42d2d8b`): approve with fixes; the messages hold, the checker accepted evidence of another child or holder. The last step is in work: evidence per child, then two full runs. Until those are green its numbers are provisional. Keep the branch and its worktree until W2-B has taken over its wire tests |
-| U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
+| U10 crashes mid-message | `rust/spike-u10` (local, `faacd1b2b`) | done: two full runs green with the stricter checker at `6b1a83585`; results are in the plan (§3.4, §9). Keep the branch and its worktree until W2-B has taken over its wire tests and faults |
+| U1 size | in W1-D | answered, plan §9 |
 
 ## Interfaces between lanes
 - `tests/parity/v1-passes.json` (W0-E writes, W0-B's check reads): `{"scenarios": {"<name>": {"digest": "<sha256>",
@@ -86,6 +88,23 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
   still works without the proof of not being forked; remove it there.
 - From W1-C. For W3-A: stage with `UpdateIndex` (`--add --remove -z --stdin`); the user's own commit doesn't go through the launcher, since it must run their
   hooks; ask the user when `Found::is_redirected`. For W3-D: an agent's SQL has no `LIKE` or `GLOB`, but `instr()`. `accounts::update` never waits: try again.
+- CI for a lane: `gh workflow run ci.yml --ref rust/LANE -f rust_only=true` (one Mac job instead of six). Pushing a lane's branch starts nothing by itself. A lane that touches something the window is built with (`deckhand-trust`, `vendor/quickjs-ng`, whatever `window/Cargo.lock` names) needs the full run, without `rust_only`: only that builds the window on Windows.
+- macOS 15 (GitHub's) refuses what macOS 27 allows: a folder its owner can't write can't be renamed there. A pass on the user's Mac is no proof for older systems.
+- Second reviews are done by a worker with the reviewers' model in a throwaway worktree (`WAVE-breaker.md` in the private working folder): the reviewer role can't change files, so it never planted a fault or ran an attack of its own.
+- For W2-A and W2-B: `Framed::next` gives a message together with its own descriptor, and nothing is read past it. Call `next` after every read; `room` panics otherwise. A dense stream of tiny frames costs 1.5 µs each.
+- **Windows runs only by hand and at night**, on `main` too. So #714's shared pair of test repositories failed there unseen: git doubles each `\` of a path in its configuration, and the copy
+  looked for single ones. Corrected in `window/src/git/repo/tests.rs`; `main` was told.
+- **What a program loads:** the `libc` crate makes every Rust program ask for libiconv, and nix's linker takes nix's. `deckhand-os/build.rs` points at macOS's own. Before a merge
+  run `scripts/check-rust.sh links` on a Mac under devbox: GitHub's Macs have no nix and can't show it. On Linux only CI's build is fit for others; W6-C packs that one.
+- **Merging lanes:** the parity list conflicts when two lanes close neighbouring rows. Merge it row by row, never by hand (a script beside the orchestrator's briefs does it).
+- **Compile time:** the tests of `deckhand-protocol` took over 5 minutes of CPU and 5 GB on `rust/w1-a-fixes`; its worker looks for the cause. Every later lane builds that crate.
+- **Syncs:** `File::sync_all` on a Mac flushes the whole drive for every program (about 15 ms, and all others wait). One for each operation at most, counted in the tests; loops with
+  syncs only on Linux or on a RAM disk.
+- For W3-A: syntax runs on a bounded number of background workers; a text that ran out of time stays plain and isn't read again until it changes.
+- A test ends what it starts, also when it fails: a guard right after the spawn, and children that end by themselves. For every lane with real processes (W2-B, W2-E, W4-G, the simulator's real runs).
+- For W2-A and W2-B: call `Links::next` until it is empty before the next read; if the answer to an `INPUT_IF_IDLE` is lost, its outcome is unknown.
+- For W2-A and W3-B, macOS: a shell whose file was replaced by an update counts as another program, so text that needs an idle shell is refused there.
+- For the lanes that read agents' files (W4-A, W4-B, W5-D): v1 reads transcripts nested 128 deep, mends bad UTF-8 in them and takes comments in Pi's settings; `deckhand-protocol` does none of that.
 - For W3-A: edits *inside* a submodule: open each submodule that `deckhand-files` lists as a repository of its own, by the same rules, so that they show as in v1.
 - From W1-E. For W4-G: `newer_than: None` when pairing; choose `max_unpacked` and a limit for the packed size (v1: 128 MB); check the code requirement after
   unpacking on a Mac; sync before switching. For W4-H: `update_signatures` and `update_sig_file_format` are covered, their rows are yours. For W6-C: the

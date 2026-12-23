@@ -1,12 +1,15 @@
-//! The designated-requirement checks on macOS (src/trust/code_darwin.odin): our own signature
-//! (SecCodeCopySelf), and a peer's code by its audit token (SecCodeCopyGuestWithAttributes, then
-//! SecCodeCheckValidity(kSecCSStrictValidate) against peer_requirement), with the kernel's
-//! code-signing flags for that exact image (csops_audittoken).
+//! macOS's Security framework: our own signature (`SecCodeCopySelf`), a peer's code by its audit token
+//! (`SecCodeCopyGuestWithAttributes`, then `SecCodeCheckValidity` against [`peer_requirement`]) with the kernel's flags
+//! for that very program, and a file's code (`SecStaticCode…`).
 
 use std::ffi::{c_char, c_int, c_long, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::OnceLock;
 
-use super::{AuditToken, CodeCheck, Decision, OwnSignature, mode_of_signature, peer_code_allowed, peer_requirement};
+use super::{AuditToken, CodeCheck, CodeIdentity, Decision, OwnSignature};
+use crate::kernel::code_flags;
+use crate::{mode_of_signature, peer_code_allowed, peer_requirement};
 
 type CFTypeRef = *const c_void;
 type CFIndex = c_long;
@@ -37,6 +40,7 @@ unsafe extern "C" {
     fn CFArrayGetValueAtIndex(a: CFTypeRef, i: CFIndex) -> CFTypeRef;
     fn CFNumberGetValue(n: CFTypeRef, kind: CFIndex, out: *mut c_void) -> u8;
     fn CFStringCreateWithBytes(alloc: CFTypeRef, bytes: *const u8, n: CFIndex, encoding: u32, external: u8) -> CFTypeRef;
+    fn CFURLCreateFromFileSystemRepresentation(alloc: CFTypeRef, path: *const u8, n: CFIndex, is_dir: u8) -> CFTypeRef;
     fn CFStringGetCString(s: CFTypeRef, buf: *mut c_char, size: CFIndex, encoding: u32) -> u8;
 }
 
@@ -54,10 +58,8 @@ unsafe extern "C" {
     fn SecCodeCheckValidity(code: CFTypeRef, flags: u32, req: CFTypeRef) -> OSStatus;
     fn SecRequirementCreateWithString(text: CFTypeRef, flags: u32, req: *mut CFTypeRef) -> OSStatus;
     fn SecCertificateCopyData(cert: CFTypeRef) -> CFTypeRef;
-}
-
-unsafe extern "C" {
-    fn csops_audittoken(pid: c_int, ops: u32, buf: *mut c_void, size: usize, token: *mut AuditToken) -> c_int;
+    fn SecStaticCodeCreateWithPath(url: CFTypeRef, flags: u32, code: *mut CFTypeRef) -> OSStatus;
+    fn SecStaticCodeCheckValidity(code: CFTypeRef, flags: u32, req: CFTypeRef) -> OSStatus;
 }
 
 const ERR_SEC_CS_NO_SUCH_CODE: OSStatus = -67065; // the token's process exec'd since, or exited
@@ -67,14 +69,14 @@ const K_CF_NUMBER_SINT64_TYPE: CFIndex = 4;
 const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
 const K_SEC_CS_STRICT_VALIDATE: u32 = 1 << 4;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-const CS_OPS_STATUS: u32 = 0;
 
 /// A CF object we own (released on drop).
 struct Owned(CFTypeRef);
 
 impl Owned {
     fn new(r: CFTypeRef) -> Option<Owned> {
-        (!r.is_null()).then_some(Owned(r))
+        // not `then_some`: that would make one of null too, and drop it
+        (!r.is_null()).then(|| Owned(r))
     }
 }
 
@@ -115,15 +117,17 @@ fn requirement_make(text: &str) -> Option<Owned> {
     Owned::new(req)
 }
 
-fn kernel_flags(tok: &AuditToken) -> Option<u32> {
-    let mut t = *tok;
-    let mut flags: u32 = 0;
-    // SAFETY: flags is a writable u32 of the size passed; t is a valid audit token.
-    let rc = unsafe { csops_audittoken(tok.val[5] as c_int, CS_OPS_STATUS, (&mut flags as *mut u32).cast(), 4, &mut t) };
-    (rc == 0).then_some(flags)
+/// Whether this process has run a program since it was forked.
+pub fn may_ask() -> bool {
+    const PROC_FLAG_EXEC: u32 = 0x4000;
+    // SAFETY: a proc_bsdinfo of zeros is a valid one.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdinfo>() as c_int;
+    // SAFETY: `info` is writable and of the size that is said.
+    let n = unsafe { libc::proc_pidinfo(std::process::id() as c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    n == size && info.pbi_flags & PROC_FLAG_EXEC != 0
 }
 
-/// Our own signature and its mode (§5.4), read once per process.
 pub fn own_signature() -> OwnSignature {
     static OWN: OnceLock<OwnSignature> = OnceLock::new();
     OWN.get_or_init(own_signature_read).clone()
@@ -220,18 +224,38 @@ fn code_check_token(tok: &AuditToken, requirement: &str) -> CodeCheck {
         }
     }
     // the kernel's flags for that very image (the token's pidversion); none if it is gone
-    match kernel_flags(tok) {
+    match code_flags(tok) {
         Some(f) => out.flags = f,
         None => out.found = false,
     }
     out
 }
 
-/// The designated-requirement check of a peer, by the audit token read at connect: its code must
-/// be one of ids, signed as we are.
-pub fn peer_dr_check(tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
+pub fn check_peer(tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
     let own = own_signature();
     let Some(req) = peer_requirement(&own, ids) else { return (Decision::NoCode, CodeCheck::default()) };
     let got = code_check_token(tok, &req);
     (peer_code_allowed(&own, ids, &got), got)
+}
+
+pub fn code_of_file(path: &Path) -> Option<CodeIdentity> {
+    // the framework would cut it at a zero byte, and judge another file
+    let path = Some(path.as_os_str().as_bytes()).filter(|p| !p.contains(&0))?;
+    // SAFETY: every CF object below is checked for null and type before use, and released by Owned.
+    unsafe {
+        let url = Owned::new(CFURLCreateFromFileSystemRepresentation(std::ptr::null(), path.as_ptr(), path.len() as CFIndex, 0))?;
+        let mut code: CFTypeRef = std::ptr::null();
+        if SecStaticCodeCreateWithPath(url.0, 0, &mut code) != 0 {
+            return None;
+        }
+        let code = Owned::new(code)?;
+        let mut info: CFTypeRef = std::ptr::null();
+        if SecCodeCopySigningInformation(code.0, K_SEC_CS_SIGNING_INFORMATION, &mut info) != 0 {
+            return None;
+        }
+        let info = Owned::new(info)?;
+        let identifier = cf_string(CFDictionaryGetValue(info.0, kSecCodeInfoIdentifier));
+        let valid = SecStaticCodeCheckValidity(code.0, K_SEC_CS_STRICT_VALIDATE, std::ptr::null()) == 0;
+        (!identifier.is_empty()).then_some(CodeIdentity { valid, identifier })
+    }
 }

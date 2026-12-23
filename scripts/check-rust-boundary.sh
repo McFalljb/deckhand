@@ -62,7 +62,6 @@ uses pre_exec 'pre_exec *\(|::pre_exec' '
 1 window/crates/deckhand-core-client/src/login_env.rs
 ' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
 uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
-3 crates/deckhand-trust/src/lib.rs
 6 window/crates/deckhand-app-tab/src/wire.rs
 1 window/crates/deckhand-browser/src/files.rs
 1 window/crates/deckhand-core-client/src/client.rs

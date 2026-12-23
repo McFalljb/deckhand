@@ -11,6 +11,11 @@ on:
     paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md", "docs/plans/rust-core-parity.toml", "docs/plans/v1-*.json"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      rust_only:
+        description: Only the root Rust workspace and its rules (one Mac instead of six), for a lane of the v2 work
+        type: boolean
+        default: false
   schedule: # nightly on main: the window on Linux and Windows too
     - cron: "43 6 * * *"
 
@@ -28,6 +33,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  RUST_ONLY: ${{ inputs.rust_only }} # .github/scripts/ci-lanes.sh
   # build.sh and tests/unit.py use Odin's undocumented -internal-module-per-file for test/debug builds: re-check it when bumping
   ODIN_VERSION: dev-2026-09
   # sha256 of odin-macos-arm64-dev-2026-09.tar.gz (the release asset). Update with ODIN_VERSION.
@@ -223,8 +229,8 @@ jobs:
       # deckhand-files is tested against the script of Pi's extension that shares a file with it
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
-      - name: Format, Clippy, tests and the CLI's own build
-        run: scripts/check-rust.sh fmt clippy test cli
+      - name: Format, Clippy, tests, the CLI's own build, and what the programs load
+        run: scripts/check-rust.sh fmt clippy test cli links
       # which tests passed where, for scripts/check-parity.py --ran
       - uses: actions/upload-artifact@v4
         if: always()
@@ -253,6 +259,8 @@ jobs:
         run: scripts/check-rust.sh boundary deny
       - name: Each of those rules refuses what is planted
         run: tests/check-rust-boundary-test.sh
+      - name: A program that loads what only its own machine has is refused
+        run: sh tests/check-linked-libs-test.sh
 
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:
@@ -311,6 +319,7 @@ jobs:
   # The small packages (src/js_sandbox, tools/deckhand-cli) run in `unit checks`. More shards: more
   # rows, each I/N of the same N.
   unit:
+    if: ${{ !inputs.rust_only }}
     runs-on: macos-15 # arm64
     timeout-minutes: 15
     strategy:
@@ -357,6 +366,7 @@ jobs:
           if-no-files-found: ignore
 
   unit-checks:
+    if: ${{ !inputs.rust_only }}
     runs-on: macos-15 # arm64
     timeout-minutes: 15
     name: unit checks
@@ -383,6 +393,7 @@ jobs:
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   # Two jobs at once: the core's unit tests (the longest build and run) and the rest.
   linux-core:
+    if: ${{ !inputs.rust_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     name: linux (core unit tests)
@@ -553,6 +564,7 @@ jobs:
           PY
 
   linux:
+    if: ${{ !inputs.rust_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -679,6 +691,7 @@ jobs:
   # the core, the holder, the CLI and the mod host: ./build.sh); two run the scenes on that build. On
   # a pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
   scenes-build:
+    if: ${{ !inputs.rust_only }}
     runs-on: macos-15
     timeout-minutes: 30
     name: scenes build

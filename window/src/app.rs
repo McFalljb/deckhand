@@ -1787,7 +1787,12 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         eprintln!("Deckhand: {note}");
     }
     let launch = Launch::from_args(app_args);
-    gpui_kit::application().with_assets(DeckhandAssets).run(move |cx: &mut App| {
+    let quiet = cfg!(target_os = "macos") && Env::process(TEST_HOOKS).quiet();
+    let mut application = gpui_kit::application().with_assets(DeckhandAssets);
+    if quiet {
+        application = application.with_windowing(gpui_kit::WindowingRequest::Headless); // (on macOS: an app without a Dock icon, which can have windows)
+    }
+    application.run(move |cx: &mut App| {
         init(cx);
         let (defaults_dir, follow) = host::defaults_dir();
         let data_dir = user_data_dir();
@@ -1804,8 +1809,8 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
-            focus: true,
-            show: true,
+            focus: !quiet,
+            show: !quiet,
             // GPUI's own limits are 30 frames a second while another app is in front, and 60 on a hot
             // Mac: an app tab that is on screen shows every frame. Nothing is drawn that did not change.
             inactive_frame_interval: None,

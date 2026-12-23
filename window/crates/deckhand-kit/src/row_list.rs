@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    primitives::{Badge, ControlSize, IconButton, Tone},
+    primitives::{Badge, ControlSize, IconButton, Tone, seen},
     theme::KitThemeExt as _,
     tree::same_key,
 };
@@ -398,7 +398,7 @@ impl RowList {
                 let shown = h_flex().absolute().right_0().top_0().h_full().px(px(s.xs)).rounded(cx.kit().radius_sm()).bg(ground).children(buttons);
                 this.child(shown.when(!selected, |this| this.invisible().group_hover(GROUP, |style| style.visible())))
             })
-            .into_any_element()
+            .map(seen)
     }
 }
 

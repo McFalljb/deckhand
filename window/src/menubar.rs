@@ -736,6 +736,7 @@ mod tests {
 
     /// All of an editor's keys, with the menus installed: in the text each is the editor's, whatever the
     /// menus have it for, and elsewhere it is what the menus say. For a file's editor and the kit's own.
+    #[cfg(target_os = "macos")] // (its keys are the Mac's)
     #[test]
     fn an_editors_keys_are_its_own_before_the_menus() {
         use deckhand_editor::{code_editor::CodeEditorView, doc_store::DocStore, doc_sync::DocCommand};

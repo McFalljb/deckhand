@@ -688,7 +688,7 @@ mod tests {
             let mut room = Room::default();
             room.tree(&tree).unwrap();
             let (counted, written) = (SVG_TEXT_MAX - room.left, svg_text(&tree).unwrap().len());
-            assert!(counted <= written + 100 && counted * 10 >= written * 9 - 10_000, "{counted} counted, {written} written: {}", &body[..60]);
+            assert!(counted <= written + 100 && counted * 10 + 10_000 >= written * 9, "{counted} counted, {written} written: {}", &body[..60]);
         }
     }
 

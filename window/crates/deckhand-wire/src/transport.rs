@@ -610,6 +610,8 @@ fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, mut check: Option<P
         let n = match conn.read(&mut chunk) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // Linux's end of a socket whose peer left something of ours unread: what it said before stands
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => 0,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => match conn.wait(Ready::Read, &shared.stop) {
                 Ok(true) => continue,
                 Ok(false) => return,
@@ -767,7 +769,11 @@ mod tests {
         b.write_all(&bytes).unwrap();
         let got = recv_all(&t, 3);
         assert_eq!(got.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![D, 200, Kind::Close as u8]);
-        assert!(woke.load(Ordering::SeqCst) > 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while woke.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "woken after the frames are there");
+            std::thread::yield_now();
+        }
         // EOF: every frame before it, then PeerClosed
         encode(&mut bytes, 0, Kind::Data, b"{}");
         b.write_all(&bytes[bytes.len() - HEADER_SIZE - 2..]).unwrap();

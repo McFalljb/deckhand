@@ -286,7 +286,8 @@ fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
 
 #[test]
 fn a_palette_that_asks_waits_for_what_is_found() {
-    for (keys, said) in [(["b", "enter"], "typed b, ran b"), (["b", "cmd-enter"], "typed b, beside b")] {
+    let aside = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    for (keys, said) in [(["b", "enter"], "typed b, ran b"), (["b", aside], "typed b, beside b")] {
         let page = panel(
             "this.palette = ui.PaletteState.new('Any file', 'asks'); this.said = []; this.found = async (text) => { await command({ type: 'close_session', session_id: 3 }); this.palette.set_items([{ id: text, label: `${text}.rs`, section: 'Files', at: [0, 1] }]); this.palette.settle(); this.cx.notify(); }; this.cx = cx; this.palette.open();",
             "ui.Stack.new().size_full().child(text(`said ${this.said.join(', ')}`))

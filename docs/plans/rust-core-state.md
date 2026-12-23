@@ -36,7 +36,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
-The branch is green in CI at `70e24aca0` (W1-B, W1-E, W1-F, `main` up to #718); `ecb6514fd` with `main` up to #722 is running (51440151054). Merged: W1-E, W1-B, W1-F. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review).
+The branch is green in CI at `ecb6514fd` (W1-B, W1-E, W1-F, `main` up to #722; run 51440151054). Merged: W1-E, W1-B, W1-F. In work: W1-A (fixes of part 1 on `rust/w1-a-fixes`, part 2 on `rust/w1-a`), W1-C and W1-D (fixes after their first review).
 Next: second reviews of W1-C and W1-D, both W1-A branches merged and reviewed, then W1-A's part 3 (catalogue, `Activity`) and W1-G; their briefs are written.
 
 ## Lanes

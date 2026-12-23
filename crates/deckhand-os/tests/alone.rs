@@ -4,16 +4,23 @@
 #![cfg(unix)]
 
 use std::io::ErrorKind;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use deckhand_os::process::{Ends, Exit, fork, reap, reset_signals};
-use deckhand_os::{poll, pty};
-use rustix::process::Pid;
+use deckhand_os::{fd, poll, pty, sock};
+use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
+use started::Guard;
 
-const TESTS: [(&str, fn()); 3] = [
+mod started;
+
+const TESTS: &[(&str, fn())] = &[
+    ("an_end_is_told_once_whatever_was_forked", an_end_is_told_once_whatever_was_forked),
+    ("descriptors_that_did_not_all_arrive_are_refused", descriptors_that_did_not_all_arrive_are_refused),
+    #[cfg(target_os = "linux")]
+    ("a_program_started_meanwhile_gets_nothing", a_program_started_meanwhile_gets_nothing),
     ("a_fork_beside_another_thread_is_refused", a_fork_beside_another_thread_is_refused),
     ("a_child_that_panics_ends_there", a_child_that_panics_ends_there),
     ("a_program_on_a_terminal", a_program_on_a_terminal),
@@ -22,7 +29,7 @@ const TESTS: [(&str, fn()); 3] = [
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let has = |arg: &str| args.iter().any(|a| a == arg);
-    for (name, test) in TESTS {
+    for &(name, test) in TESTS {
         if has("--ignored") {
         } else if has("--list") {
             println!("{name}: test");
@@ -68,11 +75,13 @@ fn a_fork_beside_another_thread_is_refused() {
             child => break child.unwrap(),
         }
     };
+    let _guard = Guard(child);
     assert_eq!(ended(child), Exit { code: Some(7), signal: None });
 }
 
 fn a_child_that_panics_ends_there() {
     let child = fork((), |()| panic!("on purpose")).unwrap();
+    let _guard = Guard(child);
     assert_eq!(ended(child), Exit { code: Some(101), signal: None });
 }
 
@@ -89,6 +98,7 @@ fn a_program_on_a_terminal() {
         panic!("{}", Command::new("/bin/sh").args(["-c", script]).exec());
     })
     .unwrap();
+    let _guard = Guard(child);
     let mut seen = String::new();
     let mut until = |word: &str| {
         while !seen.contains(word) {
@@ -111,4 +121,86 @@ fn a_program_on_a_terminal() {
     assert!(pty::line_editing(&term.ours));
     rustix::io::write(&term.ours, b"\n").unwrap();
     assert_eq!(ended(child), Exit { code: None, signal: Some(libc::SIGINT) }, "{seen}");
+}
+
+/// The child still has copies of all that the parent watches with, until it becomes another program.
+fn an_end_is_told_once_whatever_was_forked() {
+    let mut ends = Ends::new().unwrap();
+    let watched = fork(std::process::id(), wait_to_be_killed).unwrap();
+    let _guard = Guard(watched);
+    ends.watch(watched).unwrap();
+    let with_copies = fork(std::process::id(), wait_to_be_killed).unwrap();
+    let _guard = Guard(with_copies);
+    kill_process(watched, Signal::KILL).unwrap();
+    assert!(readable(&ends));
+    assert_eq!(ends.read().unwrap().iter().map(|e| e.0).collect::<Vec<_>>(), [watched]);
+    let news = poll::wait(&[poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }], Some(Duration::from_millis(50))).unwrap();
+    assert!(news.is_empty(), "told again");
+    kill_process(with_copies, Signal::KILL).unwrap();
+    for child in [watched, with_copies] {
+        assert_eq!(ended(child), Exit { code: None, signal: Some(9) });
+    }
+}
+
+/// Or until the test program is gone.
+fn wait_to_be_killed(parent: u32) -> ! {
+    while std::os::unix::process::parent_id() == parent {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::process::exit(1)
+}
+
+/// This process may have two more, and five are sent.
+fn descriptors_that_did_not_all_arrive_are_refused() {
+    let open = || std::fs::read_dir("/dev/fd").unwrap().count();
+    let (a, b) = sock::pair().unwrap();
+    let (_reader, writer) = fd::pipe().unwrap();
+    sock::send(&a, b"x", &[writer.as_fd(); 5]).unwrap();
+    let before = open();
+    let was = getrlimit(Resource::Nofile);
+    let next = writer.try_clone().unwrap().as_raw_fd() as u64; // the lowest number that is free
+    setrlimit(Resource::Nofile, Rlimit { current: Some(next + 2), ..was }).unwrap();
+    let got = sock::receive(&b, &mut [0; 8]);
+    setrlimit(Resource::Nofile, was).unwrap();
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(open(), before, "those that did arrive are closed");
+}
+
+/// Another thread forks at any moment while descriptors are made, as `Command` does. The copy has no other than those
+/// that a started program may have.
+#[cfg(target_os = "linux")]
+fn a_program_started_meanwhile_gets_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    /// How many it would pass on. Only system calls, as is right between a fork and an exec.
+    fn passed_on() -> i32 {
+        // SAFETY: it asks for a number's flags, and says so if nothing is open there.
+        (0..200).filter(|n| matches!(unsafe { libc::fcntl(*n, libc::F_GETFD) }, flags @ 0.. if flags & libc::FD_CLOEXEC == 0)).count() as i32
+    }
+    let makers: [(&str, fn()); 3] = [("a pipe", || drop(fd::pipe())), ("a pair", || drop(sock::pair())), ("a socket", || drop(sock::connect("/nowhere".as_ref())))];
+    let expected = passed_on();
+    for (what, make) in makers {
+        let stop = AtomicBool::new(false);
+        let leaks = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !stop.load(SeqCst) {
+                    make();
+                }
+            });
+            let mut leaks = 0;
+            for _ in 0..500 {
+                // SAFETY: the child makes system calls only, and ends.
+                match unsafe { libc::fork() } {
+                    // SAFETY: it ends the child, and nothing else.
+                    0 => unsafe { libc::_exit(i32::from(passed_on() != expected)) },
+                    child => {
+                        let child = Guard(Pid::from_raw(child).unwrap());
+                        leaks += ended(child.0).code.unwrap();
+                    }
+                }
+            }
+            stop.store(true, SeqCst);
+            leaks
+        });
+        assert_eq!(leaks, 0, "{what} in {leaks} of 500 copies");
+    }
 }

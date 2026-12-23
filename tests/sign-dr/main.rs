@@ -5,7 +5,7 @@
 //! sign-dr-check mode            our own kind of signature: "SelfSigned", …
 //! sign-dr-check req ID          the requirement that a peer with identifier ID must meet
 //! sign-dr-check peer ID PEER    runs PEER, whose input is the socket: the decision on its code, and its version
-//! sign-dr-check exec ID PEER    the same, then PEER becomes /bin/sleep and the token from before is asked about again:
+//! sign-dr-check exec ID PEER    the same, then PEER becomes /bin/cat and the token from before is asked about again:
 //!                               that decision, and its status
 //! ```
 //! PEER is the script's `peer.c`: it writes a byte, reads one, then becomes the program in its arguments, if any.
@@ -14,6 +14,17 @@
 fn main() {
     eprintln!("sign-dr-check: only macOS signs programs");
     std::process::exit(2);
+}
+
+/// Killed and reaped however this program goes on. If this program is killed itself, PEER's input ends, and so does PEER.
+#[cfg(target_os = "macos")]
+struct Peer(std::process::Child);
+#[cfg(target_os = "macos")]
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -35,14 +46,14 @@ fn main() {
         }
         ["req", id] => return println!("{}", peer_requirement(&own_signature(&proof), &[id]).expect("a requirement")),
         ["peer", id, peer] => (&[][..], id, peer),
-        ["exec", id, peer] => (&["/bin/sleep", "60"][..], id, peer),
+        ["exec", id, peer] => (&["/bin/cat"][..], id, peer),
         _ => {
             eprintln!("usage: sign-dr-check mode | req ID | peer ID PEER | exec ID PEER");
             std::process::exit(2);
         }
     };
     let (mut ours, theirs) = UnixStream::pair().expect("a socket pair");
-    let mut child = std::process::Command::new(peer).args(then_exec).stdin(OwnedFd::from(theirs)).spawn().expect("PEER starts");
+    let _peer = Peer(std::process::Command::new(peer).args(then_exec).stdin(OwnedFd::from(theirs)).spawn().expect("PEER starts"));
     ours.read_exact(&mut [0]).expect("a byte from PEER");
     let (before, token) = peer_read_token(ours.as_raw_fd());
     let (decision, code) = check_peer(&proof, &token, &[id]);
@@ -55,6 +66,4 @@ fn main() {
         let (decision, code) = check_peer(&proof, &token, &[id]);
         println!("{} {}", decision.odin_name(), code.status);
     }
-    child.kill().expect("PEER is ours");
-    child.wait().expect("PEER ends");
 }

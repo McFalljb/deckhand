@@ -185,7 +185,8 @@ mod live {
 
     use super::*;
 
-    /// A shell with the other end of the socket as its input. It is killed at the end.
+    /// A shell with the other end of the socket as its input. It is killed at the end, and if this program is killed
+    /// itself, its input ends.
     struct Shell(UnixStream, Child);
     impl Shell {
         fn run(script: &str) -> Self {
@@ -196,8 +197,8 @@ mod live {
     }
     impl Drop for Shell {
         fn drop(&mut self) {
-            self.1.kill().unwrap();
-            self.1.wait().unwrap();
+            let _ = self.1.kill();
+            let _ = self.1.wait();
         }
     }
 
@@ -285,7 +286,7 @@ mod live {
         assert_eq!(check_peer(&proof, &tok, &["dev.deckhand.other"]).0, Decision::WrongIdentity);
         assert!(core_peer_check(a.as_raw_fd()).is_err(), "we aren't the core");
 
-        let mut shell = Shell::run("printf x >&0; read y; exec /bin/sleep 60");
+        let mut shell = Shell::run("printf x >&0; read y; exec /bin/cat");
         shell.0.read_exact(&mut [0]).unwrap();
         let (before, tok) = peer_read_token(shell.0.as_raw_fd());
         assert_eq!(before.pid, shell.1.id() as i32);

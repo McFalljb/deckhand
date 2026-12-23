@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use deckhand_os::{fd, poll, process, pty, sock, wake};
 use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 
+mod started;
+
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()
 }
@@ -28,6 +30,7 @@ fn passed(count: usize) -> (io::PipeReader, Vec<OwnedFd>, OwnedFd) {
 fn a_started_program_gets_no_received_descriptor() {
     let (mut reader, fds, _link) = passed(3);
     let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let _guard = started::Guard(rustix::process::Pid::from_child(&child));
     drop(fds);
     // it still runs, and has none of them
     assert_eq!(reader.read(&mut [0]).unwrap(), 0);

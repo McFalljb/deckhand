@@ -1,0 +1,30 @@
+{
+  "scales": {"confinement":["none","sandboxed","read_only","not_known"],"control":["own_work","workspace","deckhand"],"decision":["deny","ask","allow"],"level":["strict","balanced","free"],"reach":["own_session","same_project","linked_projects","all_local","paired_machines"],"role":["atlas","tab_agent","job"]},
+  "examples": [
+    {"carried":"own_session","place":"own_session","reach":"own_session"},
+    {"carried":null,"place":"same_project","reach":"own_session"},
+    {"carried":null,"place":"linked_projects","reach":"own_session"},
+    {"carried":null,"place":"all_local","reach":"own_session"},
+    {"carried":null,"place":"paired_machines","reach":"own_session"},
+    {"carried":"same_project","place":"own_session","reach":"same_project"},
+    {"carried":"same_project","place":"same_project","reach":"same_project"},
+    {"carried":null,"place":"linked_projects","reach":"same_project"},
+    {"carried":null,"place":"all_local","reach":"same_project"},
+    {"carried":null,"place":"paired_machines","reach":"same_project"},
+    {"carried":"linked_projects","place":"own_session","reach":"linked_projects"},
+    {"carried":"linked_projects","place":"same_project","reach":"linked_projects"},
+    {"carried":"same_project","place":"linked_projects","reach":"linked_projects"},
+    {"carried":null,"place":"all_local","reach":"linked_projects"},
+    {"carried":null,"place":"paired_machines","reach":"linked_projects"},
+    {"carried":"all_local","place":"own_session","reach":"all_local"},
+    {"carried":"all_local","place":"same_project","reach":"all_local"},
+    {"carried":"all_local","place":"linked_projects","reach":"all_local"},
+    {"carried":"all_local","place":"all_local","reach":"all_local"},
+    {"carried":null,"place":"paired_machines","reach":"all_local"},
+    {"carried":"paired_machines","place":"own_session","reach":"paired_machines"},
+    {"carried":"paired_machines","place":"same_project","reach":"paired_machines"},
+    {"carried":"paired_machines","place":"linked_projects","reach":"paired_machines"},
+    {"carried":"paired_machines","place":"all_local","reach":"paired_machines"},
+    {"carried":"all_local","place":"paired_machines","reach":"paired_machines"}
+  ]
+}

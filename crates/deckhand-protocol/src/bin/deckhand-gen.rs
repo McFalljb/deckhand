@@ -2,15 +2,17 @@
 //!
 //!     cargo run -p deckhand-protocol --features export --bin deckhand-gen [-- --check]
 
-use std::{env, path::Path, process::ExitCode};
+use std::{env, io, path::Path, process::ExitCode};
 
-use deckhand_protocol::r#gen::{FOLDER, stale, write};
+use deckhand_protocol::r#gen::{FOLDER, differing, smt, stale, write, write_these};
 
 fn main() -> ExitCode {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(FOLDER);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (folder, proofs) = (root.join(FOLDER), root.join(smt::FOLDER));
+    let all_stale = || -> io::Result<_> { Ok([stale(&folder)?, differing(&proofs, &smt::files())?].concat()) };
     let done = match env::args().skip(1).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => write(&folder).map(|()| vec![]),
-        ["--check"] => stale(&folder),
+        [] => write(&folder).and_then(|()| write_these(&proofs, &smt::files())).map(|()| vec![]),
+        ["--check"] => all_stale(),
         _ => {
             eprintln!("usage: deckhand-gen [--check]");
             return ExitCode::from(2);

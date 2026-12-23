@@ -3,6 +3,7 @@
 
 pub mod agent;
 mod schema;
+pub mod smt;
 mod typescript;
 
 use std::{
@@ -19,11 +20,10 @@ pub fn files() -> BTreeMap<&'static str, String> {
     [("protocol.schema.json", schema::protocol()), ("protocol.gen.ts", typescript::protocol()), ("deckhand.d.ts", typescript::plugin_sdk())].into()
 }
 
-/// The files in `folder` that aren't what they should be: missing, changed by hand, or nobody's.
-pub fn stale(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let files = files();
+/// Those of `files` that aren't in `folder` as they should be: missing, or changed by hand.
+pub fn differing(folder: &Path, files: &BTreeMap<&'static str, String>) -> io::Result<Vec<PathBuf>> {
     let mut stale = vec![];
-    for (name, text) in &files {
+    for (name, text) in files {
         let path = folder.join(name);
         match fs::read(&path) {
             Ok(found) if found == text.as_bytes() => {}
@@ -32,6 +32,13 @@ pub fn stale(folder: &Path) -> io::Result<Vec<PathBuf>> {
             Err(why) => return Err(why),
         }
     }
+    Ok(stale)
+}
+
+/// The files in `folder` that aren't what they should be: missing, changed by hand, or nobody's.
+pub fn stale(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let files = files();
+    let mut stale = differing(folder, &files)?;
     let there = match fs::read_dir(folder) {
         Ok(there) => there.collect::<io::Result<Vec<_>>>()?,
         Err(why) if why.kind() == io::ErrorKind::NotFound => vec![],
@@ -49,6 +56,10 @@ pub fn stale(folder: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// Writes every file. One that nobody makes any more is left for a person to delete.
 pub fn write(folder: &Path) -> io::Result<()> {
+    write_these(folder, &files())
+}
+
+pub fn write_these(folder: &Path, files: &BTreeMap<&'static str, String>) -> io::Result<()> {
     fs::create_dir_all(folder)?;
-    files().iter().try_for_each(|(name, text)| fs::write(folder.join(name), text))
+    files.iter().try_for_each(|(name, text)| fs::write(folder.join(name), text))
 }

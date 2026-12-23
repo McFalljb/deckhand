@@ -2,17 +2,19 @@
 
 use std::{fs, path::Path};
 
-use deckhand_protocol::r#gen::{FOLDER, files, stale, write};
+use deckhand_protocol::r#gen::{FOLDER, differing, files, smt, stale, write};
 
 #[test]
 fn the_committed_files_are_up_to_date() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(FOLDER);
-    assert_eq!(stale(&folder).unwrap(), Vec::<std::path::PathBuf>::new(), "run: cargo run -p deckhand-protocol --features export --bin deckhand-gen");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let found = [stale(&root.join(FOLDER)).unwrap(), differing(&root.join(smt::FOLDER), &smt::files()).unwrap()].concat();
+    assert_eq!(found, Vec::<std::path::PathBuf>::new(), "run: cargo run -p deckhand-protocol --features export --bin deckhand-gen");
 }
 
 #[test]
 fn the_same_bytes_every_time() {
     assert_eq!(files(), files());
+    assert_eq!(smt::files(), smt::files());
 }
 
 #[test]

@@ -24,15 +24,15 @@ const LINES_SEEN: usize = 12;
 impl CodeEditorView {
     /// The file as git has it; None: no marks (it is in no repository, is new, or is no text there).
     pub fn set_git(&mut self, base: Option<GitBase>, cx: &mut Context<Self>) {
-        if self.base.as_deref() != base.as_ref() {
-            self.base = base.map(Arc::new);
+        if self.git.as_deref() != base.as_ref() {
+            self.git = base.map(Arc::new);
             self.marks_now(Duration::ZERO, cx);
         }
     }
 
     /// Whether changes can be gone to: git has the file.
     pub fn has_git(&self) -> bool {
-        self.base.is_some()
+        self.git.is_some()
     }
 
     pub(super) fn marks_later(&mut self, cx: &mut Context<Self>) {
@@ -41,9 +41,8 @@ impl CodeEditorView {
     }
 
     fn marks_now(&mut self, after: Duration, cx: &mut Context<Self>) {
-        let Some(base) = self.base.clone() else {
-            self.marks_task = None;
-            self.peek = None;
+        let Some(base) = self.git.clone() else {
+            (self.marks_task, self.base, self.peek) = (None, None, None);
             if !self.marks.is_empty() {
                 self.marks.clear();
                 self.show_marks(cx);
@@ -54,13 +53,13 @@ impl CodeEditorView {
         let wait = cx.background_executor().timer(after);
         self.marks_task = Some(cx.spawn(async move |this, cx| {
             wait.await;
-            let of = text.clone();
+            let (of, git) = (text.clone(), base.clone());
             let marks = cx.background_executor().spawn(async move { git_marks(&base, &text.to_string()) }).await;
             let _ = this.update(cx, |this, cx| {
                 // (staged, or committed: the popover is of the same lines, if they are a change still)
                 let open = this.peek.and_then(|ix| this.marks.get(ix)).map(|m| m.lines.clone());
                 this.peek = open.and_then(|lines| marks.iter().position(|m| m.lines == lines));
-                (this.marks, this.marked) = (marks, of);
+                (this.marks, this.marked, this.base) = (marks, of, Some(git));
                 this.show_marks(cx);
                 cx.notify();
             });
@@ -106,7 +105,7 @@ impl CodeEditorView {
     pub fn step_change(&mut self, back: bool, cx: &mut Context<Self>) {
         let n = self.marks.len();
         if n == 0 {
-            self.note = Some(if self.base.is_some() { "No changes since the last commit" } else { "Git has no earlier text of this file" }.into());
+            self.note = Some(if self.has_git() { "No changes since the last commit" } else { "Git has no earlier text of this file" }.into());
             return cx.notify();
         }
         let row = self.cursor(cx).0 - 1;
@@ -149,13 +148,11 @@ impl CodeEditorView {
     /// Stages the change as it is here, saved or not; one that is staged goes out of the index.
     pub fn stage_change(&mut self, cx: &mut Context<Self>) {
         let Some((base, ix)) = self.base.clone().zip(self.change_here(cx)) else { return self.no_change(cx) };
-        match (&base.index, git_marks::stage(&base, &self.shown.to_string(), &self.marks, ix)) {
-            (Some(was), Some(now)) => cx.emit(EditorEvent::Index { was: was.clone(), now }),
-            _ => {
-                self.note = Some("Git's index does not have this file: stage it in Changes".into());
-                cx.notify();
-            }
+        if base.index.is_none() {
+            self.note = Some("Git's index does not have this file: stage it in Changes".into());
+            return cx.notify();
         }
+        cx.emit(EditorEvent::Stage { base, text: self.shown.clone(), mark: self.marks[ix].clone() });
     }
 
     fn no_change(&mut self, cx: &mut Context<Self>) {

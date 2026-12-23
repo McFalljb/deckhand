@@ -22,7 +22,7 @@ use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
 use deckhand_editor::doc_store::{Comparison, DocStore, Document, Recover, Recoverable, StoreEvent, is_whole};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
-use deckhand_editor::git_marks::GitBase;
+use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_find::{Symbol, symbols};
@@ -2135,7 +2135,7 @@ impl Surfaces {
                     this.tell_place(tab_id, cx);
                 }
                 EditorEvent::Run(action) => cx.emit(SurfacesEvent::Run(action)),
-                EditorEvent::Index { was, now } => this.set_index(tab_id, was.clone(), now.clone(), cx),
+                EditorEvent::Stage { base, text, mark } => this.stage(tab_id, base.clone(), text.clone(), mark.clone(), cx),
             })
             .detach();
             let folder = Path::new(path).parent().unwrap_or(Path::new(""));
@@ -2288,11 +2288,14 @@ impl Surfaces {
         }
     }
 
-    /// The user staged a change in the editor, or took one out: the file's text in the index is to be `now`.
-    fn set_index(&mut self, tab_id: u64, was: String, now: String, cx: &mut Context<Self>) {
+    /// The user staged a change in the editor, or took one out: of the index as it is by then.
+    fn stage(&mut self, tab_id: u64, base: Arc<GitBase>, text: Rope, mark: GitMark, cx: &mut Context<Self>) {
         let Some(Mounted { path, .. }) = self.files.get(&tab_id) else { return };
         let file = PathBuf::from(path);
-        let done = cx.background_spawn(async move { git::set_index(&file, &was, &now) });
+        let done = cx.background_spawn(async move {
+            let made = |index: &str| git_marks::stage(&GitBase { head: base.head.clone(), index: Some(index.to_owned()) }, &text.to_string(), &mark);
+            git::stage(&file, &base.head, |index| made(index).map_err(Into::into))
+        });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -2944,10 +2947,10 @@ pub mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
+    use deckhand_editor::doc_store::COMPARE_MAX;
     use deckhand_editor::ops::Op;
     use deckhand_wire::Kind;
     use deckhand_wire::doc::DocOp;
-    use deckhand_editor::doc_store::COMPARE_MAX;
     use deckhand_wire::transport::Options;
     use gpui_kit::{AnyWindowHandle, Bounds, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
 
@@ -3522,9 +3525,6 @@ pub mod tests {
         assert_eq!((shown(&mut desk), desk.toasts.borrow().len()), (None, 1));
         ask(&mut desk, Recover::Compare, "compare", json!({"ok": true, "data": {"text": "one\nnew\n", "disk": "one\n", "diverged": false, "missing": false}}));
         assert!(shown(&mut desk).unwrap().contains("\n+new"), "what the kept text adds to the file");
-        ask(&mut desk, Recover::Restore, "restore", json!({"ok": true}));
-        desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"docs": {"docs": [], "docs_recoverable": []}}}));
-        assert_eq!(shown(&mut desk), None);
         // the core gives the start of a long text: that is not said to be all of it
         let whole = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().unwrap().whole);
         assert!(whole(&mut desk));
@@ -3532,6 +3532,9 @@ pub mod tests {
             ask(&mut desk, Recover::Compare, "compare", json!({"ok": true, "data": {"text": cut, "disk": cut}}));
             assert_eq!((shown(&mut desk).as_deref(), whole(&mut desk)), (Some(""), false));
         }
+        ask(&mut desk, Recover::Restore, "restore", json!({"ok": true}));
+        desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"docs": {"docs": [], "docs_recoverable": []}}}));
+        assert_eq!(shown(&mut desk), None);
     }
 
     // The core waits 10 s for a call's answer: every one gets one, and exactly one.
@@ -4165,9 +4168,6 @@ pub mod tests {
         let changed = |desk: &mut Desk| desk.cx.read_entity(&view, |v, _| v.hunks().iter().map(|h| h.patch.clone()).collect::<String>());
         assert!(changed(&mut desk).contains("-2\n+two\n"), "{}", changed(&mut desk));
 
-        // the bar's button, in the file's own tab
-        let doc = desk.with(|s, _, cx| s.docs.read(cx).get("/p/a.rs", cx).unwrap());
-        desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.compare("disk"))));
         // a file so long that the core gives its start alone
         desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 8, "caller": {"kind": "ui"}, "command": {"diff_file": {"tab_id": 6, "against": "disk"}}}));
         let asked = desk.commands().remove(0);
@@ -4175,6 +4175,9 @@ pub mod tests {
         desk.cx.run_until_parked();
         assert!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).unwrap().contains("first 4 MB"));
 
+        // the bar's button, in the file's own tab
+        let doc = desk.with(|s, _, cx| s.docs.read(cx).get("/p/a.rs", cx).unwrap());
+        desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.compare("disk"))));
         let asked = desk.commands().remove(0);
         desk.answer(&asked, json!({"ok": true, "data": {"against": "disk", "text": "1\ntwo\n"}}));
         let sent = desk.commands();
@@ -4255,6 +4258,16 @@ pub mod tests {
             assert_eq!(marks(&mut desk), [(0..1, false), (3..4, staged)]);
             assert_eq!(repo.git(&["show", ":a.rs"]), index);
         }
+        // both, one right after the other: neither is lost
+        desk.with(|_, _, cx| {
+            view.update(cx, |v, cx| {
+                v.stage_change(cx);
+                v.go_to(1, 1, cx);
+                v.stage_change(cx);
+            })
+        });
+        assert_eq!(marks(&mut desk), [(0..1, true), (3..4, true)]);
+        assert_eq!(repo.git(&["show", ":a.rs"]), text);
         assert!(desk.toasts.borrow().is_empty());
 
         // a commit made elsewhere: what is on screen follows, and the rest once it is
@@ -4272,13 +4285,15 @@ pub mod tests {
         desk.with(|s, _, cx| s.set_visible(6, true, cx));
         assert_eq!(marks(&mut desk), []);
 
-        // the change went between the look and the press: nothing is staged, and the user is told
+        // the lines went from the index between the look and the press: nothing is staged, and the user is told
         repo.write("a.rs", "x\n");
         repo.git(&["add", "-A"]);
-        desk.with(|s, _, cx| s.set_index(6, text.into(), "y\n".into(), cx));
+        let base = GitBase { head: text.into(), index: Some(text.into()) };
+        let mark = git_marks::git_marks(&base, "1\ntwo\nthree\nfour\n").remove(0);
+        desk.with(|s, _, cx| s.stage(6, Arc::new(base), "1\ntwo\nthree\nfour\n".into(), mark, cx));
         desk.cx.run_until_parked();
         assert_eq!(repo.git(&["show", ":a.rs"]), "x\n");
-        assert!(desk.toasts.borrow()[0].contains("try again"));
+        assert!(desk.toasts.borrow()[0].contains("else is staged"));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
     }
@@ -4492,8 +4507,7 @@ pub mod tests {
         assert!(desk.commands().iter().all(|c| c["command"]["type"] != "changes_stage_hunk"), "git is still at it");
         // (as the core does it)
         let whole = std::fs::read_to_string(repo.path("a.rs")).unwrap();
-        let index = |repo: &crate::git::tests::Repo| crate::git::index(&repo.path("a.rs")).unwrap();
-        crate::git::set_index(&repo.path("a.rs"), &index(&repo), &whole.replace("TWO", "two")).unwrap();
+        repo.stage("a.rs", &whole.replace("TWO", "two"));
         answer(&mut desk, &sent[0], "finished", json!({"ok": true}));
         let sent = hunk_commands(&mut desk, true);
         assert!(sent.len() == 1 && sent[0]["command"]["hunk"].as_str().unwrap().starts_with("@@ -20,4 +20,4 @@"), "{sent:?}");
@@ -4539,6 +4553,14 @@ pub mod tests {
         // one that is typed in keeps its file as it is: in a browser, or in a document nobody shows
         std::fs::write(&file, &was).unwrap();
         let path = file.to_str().unwrap().to_owned();
+        let docs = |dirty: bool, tabs: Value| json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [{"id": 70, "path": path, "tabs": tabs, "dirty": dirty}]}}});
+        for tabs in [json!([5]), json!([])] {
+            desk.hear(docs(true, tabs));
+            tell_changes(&mut desk, &repo, false, json!({"diff_notice": "again"}));
+            assert_eq!((press(&mut desk), press(&mut desk)), (was.clone(), was.clone()));
+            assert!(desk.toasts.borrow_mut().pop().unwrap().contains("unsaved text"));
+        }
+        desk.hear(docs(false, json!([])));
         desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}, {"id": 1, "kind": {"editor_tab": {"path": path}}}]));
         desk.with(|s, window, cx| drop(s.mount_editor(&path, 1, window, cx)));
         desk.serve();
@@ -4553,14 +4575,6 @@ pub mod tests {
     fn window_requests_reach_their_surface() {
         let mut desk = Desk::new();
         let path = desk.dir.path().join("a.md").to_string_lossy().into_owned();
-        let docs = |dirty: bool, tabs: Value| json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [{"id": 70, "path": path, "tabs": tabs, "dirty": dirty}]}}});
-        for tabs in [json!([5]), json!([])] {
-            desk.hear(docs(true, tabs));
-            tell_changes(&mut desk, &repo, false, json!({"diff_notice": "again"}));
-            assert_eq!((press(&mut desk), press(&mut desk)), (was.clone(), was.clone()));
-            assert!(desk.toasts.borrow_mut().pop().unwrap().contains("unsaved text"));
-        }
-        desk.hear(docs(false, json!([])));
         desk.state(json!([{"id": 11, "kind": {"markdown_tab": {"path": path}}}, shell(7)]));
         let ask = |desk: &mut Desk, request: Value| {
             assert!(!desk.hear(json!({"type": "window.request", "id": "q", "request": request})), "the owner answers");

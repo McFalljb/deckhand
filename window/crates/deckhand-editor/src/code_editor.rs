@@ -53,9 +53,9 @@ pub enum EditorEvent {
     Moved,
     /// Something in its title row was clicked: the window's action it stands for.
     Run(&'static str),
-    /// The user stages the change at the caret, or takes it out of the index: the file's text there is to
-    /// be `now`, if it is still `was`.
-    Index { was: String, now: String },
+    /// The user stages this change of the text, or takes it out of the index when it is staged
+    /// ([`crate::git_marks::stage`]).
+    Stage { base: Arc<GitBase>, text: Rope, mark: GitMark },
 }
 
 pub struct CodeEditorView {
@@ -93,7 +93,9 @@ pub struct CodeEditorView {
     save_after: bool,
     /// Why the last command failed, until the next one works.
     note: Option<SharedString>,
-    /// The file as git has it, what changed since, and the text that is of.
+    /// The file as git has it, as last told.
+    git: Option<Arc<GitBase>>,
+    /// The same, what changed since and in which text: these three are of each other.
     base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
     marked: Rope,
@@ -175,6 +177,7 @@ impl CodeEditorView {
             discards: false,
             save_after: false,
             note: None,
+            git: None,
             base: None,
             marks: Vec::new(),
             marked: Rope::new(),

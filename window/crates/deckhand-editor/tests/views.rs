@@ -12,7 +12,7 @@ use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
 use deckhand_editor::doc_store::{Comparison, Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::DocCommand;
-use deckhand_editor::git_marks::{GitBase, GitMarkKind};
+use deckhand_editor::git_marks::{self, GitBase, GitMarkKind};
 use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
 use deckhand_editor::local_images::{self, IMAGES_MAX, LocalImages, Places};
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
@@ -612,8 +612,8 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     let heard = staging.clone();
     desk.cx.update(|cx| {
         cx.subscribe(&view, move |_, event, _| {
-            if let EditorEvent::Index { was, now } = event {
-                heard.borrow_mut().push((was.clone(), now.clone()));
+            if let EditorEvent::Stage { base, text, mark } = event {
+                heard.borrow_mut().push((base.index.clone().unwrap(), git_marks::stage(base, &text.to_string(), mark).unwrap()));
             }
         })
         .detach()
@@ -676,6 +676,41 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     assert_eq!(peeked(&mut desk), None);
     desk.on(window, |_, cx| view.update(cx, |v, cx| v.stage_change(cx)));
     assert!(staging.borrow().is_empty(), "nor before the marks are of the new text");
+}
+
+// HEAD moves to a much shorter text while the popover is open: the window draws before the marks of that are made.
+#[test]
+fn the_marks_and_what_git_has_are_always_of_each_other() {
+    let lines = |n: usize| (0..n).map(|n| format!("{n}\n")).collect::<String>();
+    let mut desk = Desk::new(Core::new(&lines(30).replace("28\n", "x\n")));
+    let (window, view) = desk.editor("/p/a.txt");
+    let git = |head: String| Some(GitBase { index: Some(head.clone()), head });
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git(lines(30)), cx)));
+    desk.wait(Duration::from_millis(1));
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).peeked().map(|m| m.old.clone())), Some(28..29));
+    let staging = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = staging.clone();
+    desk.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let EditorEvent::Stage { base, mark, .. } = event {
+                heard.borrow_mut().push((base.head.clone(), mark.old.clone()));
+            }
+        })
+        .detach()
+    });
+    desk.on(window, |w, cx| {
+        view.update(cx, |v, cx| v.set_git(git(lines(2)), cx));
+        w.render_frame(cx);
+        view.update(cx, |v, cx| v.stage_change(cx));
+    });
+    assert_eq!(*staging.borrow(), [(lines(30), 28..29)], "what is seen is what is pressed");
+    desk.wait(Duration::from_millis(1));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| m.old.clone()).collect::<Vec<_>>()), [2..2]);
+    // no git any more: no marks at once, and none come late
+    desk.cx.update(|cx| view.update(cx, |v, cx| (v.set_git(git(lines(3)), cx), v.set_git(None, cx))));
+    desk.wait(Duration::from_millis(300));
+    assert!(desk.cx.update(|cx| view.read(cx).marks().is_empty() && !view.read(cx).has_git()));
 }
 
 #[test]

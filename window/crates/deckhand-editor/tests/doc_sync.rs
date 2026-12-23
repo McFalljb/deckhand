@@ -153,11 +153,11 @@ fn changes_are_each_their_own() {
     // a large text with a change at each end is still two changes
     let large = "a line of some length\n".repeat(20_000);
     assert_eq!(find(&large, &format!("X{large}Y")).len(), 2);
-    // a huge one may be told more coarsely when time is up, but is right and soon done
+    // a huge one takes too long, and is told as one: right all the same
     let huge = large.repeat(10);
-    let (start, to) = (Instant::now(), format!("X{huge}Y"));
-    assert_eq!(str_apply(&huge, &find(&huge, &to)), to);
-    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    let to = format!("X{huge}Y");
+    let (ops, exact) = ops::changes_within(&Rope::from_str(&huge), &Rope::from_str(&to), 1000);
+    assert!(!exact && ops.len() == 1 && str_apply(&huge, &ops) == to);
 }
 
 #[test]
@@ -182,8 +182,34 @@ enum Down {
     Reply(u64, CommandResult),
 }
 
+/// How far each search for a difference of two texts gets.
+enum Search {
+    Whole,
+    GivesUp,
+    /// After so many steps.
+    After(usize),
+    /// It gives up anywhere.
+    AtRandom(Rng),
+}
+
+impl Search {
+    fn all(seed: u64) -> [Self; 3] {
+        [Self::Whole, Self::GivesUp, Self::AtRandom(Rng(!seed))]
+    }
+
+    fn steps(&mut self) -> usize {
+        match self {
+            Self::Whole => ops::DIFF_STEPS,
+            Self::GivesUp => 0,
+            Self::After(steps) => *steps,
+            Self::AtRandom(rng) => rng.below(200),
+        }
+    }
+}
+
 struct Sim {
     core: Core,
+    search: Search,
     sync: DocSync,
     views: Vec<(ViewId, String)>,
     up: VecDeque<(u64, DocCommand)>,
@@ -218,6 +244,7 @@ impl Sim {
         let views = (0..views).map(|_| (sync.add_view(), String::new())).collect();
         Self {
             core: Core::new(text),
+            search: Search::Whole,
             sync,
             views,
             up: VecDeque::new(),
@@ -233,6 +260,7 @@ impl Sim {
     }
 
     fn poll(&mut self) {
+        self.sync.diff_steps = self.search.steps();
         while let Some(m) = self.sync.poll(self.now) {
             assert!(self.linked);
             // what is sent is what the core decodes
@@ -268,6 +296,7 @@ impl Sim {
     }
 
     fn window_step(&mut self) {
+        self.sync.diff_steps = self.search.steps();
         match self.down.pop_front() {
             Some(Down::Patch(p)) => {
                 let (rev, before) = (self.sync.rev(), self.sync.counts.patches);
@@ -387,10 +416,10 @@ fn ends(events: &[SyncEvent]) -> Vec<(u64, OpEnd)> {
 fn any_interleaving_ends_with_the_cores_bytes() {
     let mut ended = [0; 3];
     let (mut total, mut stale, mut refusals, mut lost, mut lost_patches, mut conflicts, mut held) = (Counts::default(), 0, 0, 0, 0, 0, 0);
-    for seed in 0..3000u64 {
+    for (seed, search) in (0..3000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed);
         let text = random_text(&mut rng, 6);
-        let mut s = Sim::new(&text, 1 + rng.below(2));
+        let mut s = Sim { search, ..Sim::new(&text, 1 + rng.below(2)) };
         if rng.chance(20) {
             s.core.history_max = 2; // stale bases
         }
@@ -470,13 +499,14 @@ fn any_interleaving_ends_with_the_cores_bytes() {
 }
 
 /// Exactly once: with inserts only, each one typed (here or by an agent) is in the text once, over
-/// links lost at any moment, with replies the window never got.
+/// links lost at any moment, with replies the window never got. However little is found of what a
+/// snapshot changed: nobody is asked, as nothing can be lost.
 #[test]
 fn every_insert_lands_exactly_once_over_lost_links() {
     let mut lost = 0;
-    for seed in 0..1500u64 {
+    for (seed, search) in (0..1500u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed ^ 0xABCD);
-        let mut s = Sim::new("start\r\né", 2);
+        let mut s = Sim { search, ..Sim::new("start\r\né", 2) };
         let mut tokens = Vec::new();
         for i in 0..50 {
             let token = char::from_u32(0xE000 + i).unwrap().to_string(); // one character: no later insert splits it
@@ -509,9 +539,10 @@ fn every_insert_lands_exactly_once_over_lost_links() {
         for t in &tokens {
             assert_eq!(s.core.text.matches(t.as_str()).count(), 1, "seed {seed}: {t:?} in {:?}", s.core.text);
         }
+        assert_eq!(s.held, 0, "seed {seed}");
         lost += s.lost_replies;
     }
-    assert!(lost > 100, "{lost}");
+    assert!(lost > 300, "{lost}");
 }
 
 // ---- what each command does, one at a time ----
@@ -589,9 +620,9 @@ fn a_save_takes_no_space_that_somebody_put_a_word_behind() {
 #[test]
 fn a_save_never_writes_what_was_tidied_on_another_text() {
     let (mut total, mut lost, mut told) = (Tidied::default(), 0, 0);
-    for seed in 0..3000u64 {
+    for (seed, search) in (0..3000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed ^ 0x71D7);
-        let mut s = Sim::new("one  \ntwo \n  \nthree", 1);
+        let mut s = Sim { search, ..Sim::new("one  \ntwo \n  \nthree", 1) };
         s.words = true;
         // what is older cannot be taken back (and over a lost link the core could not say what it has of the window's)
         let short = seed % 5 == 0;
@@ -1083,7 +1114,7 @@ fn a_snapshot_keeps_a_pending_deletion_in_a_long_line() {
     assert!(s.core.text == format!("X{a}{c}Y"), "{} bytes, b {:?}", s.core.text.len(), s.core.text.find('b'));
 }
 
-/// Far too much around the line to find it byte by byte in time.
+/// Far too much around the line to find it byte by byte.
 #[test]
 fn a_snapshot_keeps_a_pending_deletion_in_a_line_that_became_huge() {
     let words = |tag: &str| (0..200 << 10).step_by(8).map(|i| format!("{tag}{i:06} ")).collect::<String>();
@@ -1099,29 +1130,29 @@ fn a_snapshot_keeps_a_pending_deletion_in_a_line_that_became_huge() {
     ];
     for (line, at, theirs, want) in cases {
         let mut s = opened(&line);
+        s.search = Search::After(100_000);
         s.drop_link();
         s.edit(0, vec![Op::new(at, 1, "")]);
         s.agent(AGENT_HIGH, vec![Op::new(0, line.len(), theirs)]);
         s.link(true);
         s.poll();
         s.core_step();
-        let start = Instant::now();
         s.window_step();
-        assert!(start.elapsed() < Duration::from_secs(1), "{line:?}: {:?}", start.elapsed());
         s.check();
         s.settle();
         assert!(s.core.text == want && s.held == 0, "{line:?}: {} bytes for {}, held {}", s.core.text.len(), want.len(), s.held);
     }
 }
 
-/// When it cannot be told in time where the unsent edits go, they are not dropped: the user decides.
+/// When it cannot be told whether what was taken out here is there still, it does not come back: the user
+/// decides.
 #[test]
 fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
     let mut rng = Rng(14);
     let mut noise = || (0..200_000).map(|_| ["a", "b", "c", "d"][rng.below(4)]).collect::<String>();
     let (ours, theirs) = (noise(), noise());
     let (from, to) = (Rope::from_str(&ours), Rope::from_str(&theirs));
-    let (ops, exact) = ops::changes_checked(&from, &to);
+    let (ops, exact) = ops::changes_within(&from, &to, ops::DIFF_STEPS);
     assert!(!exact && str_apply(&ours, &ops) == theirs);
     for typed in [false, true] {
         let mut s = opened(&ours);
@@ -1151,8 +1182,8 @@ fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
 #[test]
 fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
     let base = "abcdefghijklmnop";
-    let mut both = 0;
-    for seed in 0..2000u64 {
+    let (mut both, mut asked, mut coarse) = (0, 0, 0);
+    for (seed, search) in (0..2000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed);
         let mut batch = |tags: &[&str]| {
             let mut at = 0;
@@ -1170,15 +1201,24 @@ fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
         let (mine, theirs) = (batch(&["", "", ""]), batch(&["X", "", "YZ", "W"]));
         let gone: Vec<char> = mine.iter().flat_map(|o| base[o.at..o.end()].chars()).collect();
         let want: String = str_apply(base, &theirs).chars().filter(|c| !gone.contains(c)).collect();
+        let ours = str_apply(base, &mine);
         let mut s = opened(base);
+        s.search = search;
         s.drop_link();
         s.edit(0, mine);
         s.agent(AGENT_HIGH, theirs);
         s.settle();
+        if s.held > 0 {
+            // not told where each change is: the user was asked, and kept the text here
+            assert!(s.core.text == ours && !matches!(s.search, Search::Whole), "seed {seed}");
+            asked += 1;
+            continue;
+        }
         assert_eq!(s.core.text, want, "seed {seed}");
+        coarse += usize::from(!matches!(s.search, Search::Whole));
         both += usize::from(!gone.is_empty() && want.contains(['X', 'Y', 'W']));
     }
-    assert!(both > 1000, "{both}");
+    assert!(both > 1000 && asked > 1000 && coarse > 500, "{both} {asked} {coarse}");
 }
 
 // ---- a core that restarted, and a file that changed meanwhile ----
@@ -1280,7 +1320,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     let mut noise = || (0..100_000).map(|_| ["a", "b", "c", "d"][rng.below(4)]).collect::<String>();
     let held = format!("{}X{}", noise(), noise());
     let disk = format!("{}X{}", noise(), noise());
-    assert!(!ops::changes_checked(&Rope::from_str(&held), &Rope::from_str(&disk)).1);
+    assert!(!ops::changes_within(&Rope::from_str(&held), &Rope::from_str(&disk), ops::DIFF_STEPS).1);
     // Put held unsaved edits into the restarted-core conflict state
     let mut s = opened("base");
     s.edit(0, vec![Op::new(0, 4, held.clone())]);
@@ -1300,7 +1340,7 @@ fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
     s.steps();
     s.check();
     // Must stay held (Conflict) rather than silently absorbing the deletion and restoring X
-    assert!(s.sync.conflict(), "should stay held when diff times out");
+    assert!(s.sync.conflict(), "should stay held when the search gives up");
     assert!(s.sync.take_events().contains(&SyncEvent::Conflict));
     assert!(!s.sync.text().to_string().contains('X'), "deleted middle character must not return");
     assert!(s.sync.text() == without_x.as_str());
@@ -1509,9 +1549,10 @@ fn a_file_that_changes_again_leaves_the_text_that_waits() {
 fn text_that_waits_for_the_user_is_the_users_alone() {
     let mut ends = [0; 4];
     let mut moved = 0;
-    for seed in 0..1000u64 {
+    for (seed, search) in (0..1000u64).flat_map(|seed| Search::all(seed).map(|search| (seed, search))) {
         let mut rng = Rng(seed);
         let mut s = moved_on();
+        s.search = search;
         let mut mine = s.views[0].1.clone();
         for _ in 0..25 {
             match rng.below(100) {
@@ -1585,7 +1626,7 @@ fn text_that_waits_for_the_user_is_the_users_alone() {
             }
         }
     }
-    assert!(moved > 500 && ends.iter().all(|n| *n > 100), "{moved} {ends:?}");
+    assert!(moved > 1500 && ends.iter().all(|n| *n > 100), "{moved} {ends:?}");
 }
 
 #[test]

@@ -333,6 +333,8 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("find_next"),
             Run("find_prev"),
             Titled("search_project", "Project Search…"),
+            Titled("replace_project", "Project Replace…"),
+            Run("undo_replace"),
             Run("search_next"),
             Run("search_prev"),
             Titled("browser_find", "Find in page"),
@@ -349,6 +351,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("prev_change"),
             Run("revert_change"),
             Run("stage_change"),
+            Sub("Git", &[Run("git_branches"), Run("git_sync"), Separator, Run("git_history"), Run("file_history"), Separator, Run("toggle_blame"), Run("toggle_blame_all"), Run("show_commit")]),
             Separator,
             Run("filter"),
         ],
@@ -737,6 +740,7 @@ mod tests {
 
     /// All of an editor's keys, with the menus installed: in the text each is the editor's, whatever the
     /// menus have it for, and elsewhere it is what the menus say. For a file's editor and the kit's own.
+    #[cfg(target_os = "macos")] // (its keys are the Mac's)
     #[test]
     fn an_editors_keys_are_its_own_before_the_menus() {
         use deckhand_editor::{code_editor::CodeEditorView, doc_store::DocStore, doc_sync::DocCommand};

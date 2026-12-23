@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use deckhand_find::symbols::{self, Symbol};
 use deckhand_kit::code::edits::{Change, Edit};
@@ -21,8 +21,9 @@ use gpui_kit::component::input::{
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
+use gpui_kit::{App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, SharedString, Subscription, Task, Window, div, point, px, relative};
 
+use crate::blame::{Blame, BlameCommit, Blames};
 use crate::diff_view::DiffView;
 use crate::doc_store::{Comparison, Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
@@ -32,6 +33,7 @@ use crate::languages;
 use crate::ops::{self, Op};
 use crate::settings::EditorSettings;
 
+mod blamed;
 mod peek;
 
 /// A batch of more ops than this goes into the component as one.
@@ -56,8 +58,13 @@ pub enum EditorEvent {
     /// Something in its title row was clicked: the window's action it stands for.
     Run(&'static str),
     /// The user stages this change of the text, or takes it out of the index when it is staged
-    /// ([`crate::git_marks::stage`]).
+    /// ([`crate::git_marks::stage`]). No other is staged here until [`CodeEditorView::set_git`] is told what
+    /// git has then.
     Stage { base: Arc<GitBase>, text: Rope, mark: GitMark },
+    /// It shows who wrote the lines, and has none of the text as it is now: [`CodeEditorView::set_blame`].
+    Blame,
+    /// The user wants to see this commit.
+    Commit(BlameCommit),
 }
 
 pub struct CodeEditorView {
@@ -105,11 +112,21 @@ pub struct CodeEditorView {
     base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
     marked: Rope,
+    /// How often the marks were made: a press is of those it began on.
+    made: usize,
     /// The mark whose popover is open.
     peek: Option<usize>,
+    /// A button of the popover is held down.
+    pressed: bool,
+    /// A change is being staged: what git has is not read again yet.
+    staging: bool,
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     marks_task: Option<Task<()>>,
+    /// Who wrote the lines, and the number of the text that is of ([`crate::doc_sync::DocSync::text_id`]).
+    blames: Blames,
+    blame: Option<(Rc<Blame>, u64)>,
+    blame_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,10 +214,16 @@ impl CodeEditorView {
             base: None,
             marks: Vec::new(),
             marked: Rope::new(),
+            made: 0,
             peek: None,
+            pressed: false,
+            staging: false,
             gutter,
             ruler,
             marks_task: None,
+            blames: Blames::Off,
+            blame: None,
+            blame_task: None,
             _subscriptions: subscriptions,
         };
         let text = this.doc.read(cx).sync().text().clone();
@@ -304,6 +327,11 @@ impl CodeEditorView {
         &self.marks
     }
 
+    /// Why the last command did nothing, as the row over the text says it.
+    pub fn note(&self) -> Option<&SharedString> {
+        self.note.as_ref()
+    }
+
     // ---- between the component and the document ----
 
     /// Takes what the user did in the component to the document. The component's events come when
@@ -323,7 +351,8 @@ impl CodeEditorView {
         let fixes = eol_fixes(&ops, &eol);
         let ops = if fixes.is_empty() { ops } else { ops::compose(&ops, &fixes) };
         let view = self.view;
-        if self.doc.update(cx, |d, cx| d.act(cx, |s| s.local_edit(view, ops, Instant::now()))) {
+        let now = cx.background_executor().now();
+        if self.doc.update(cx, |d, cx| d.act(cx, |s| s.local_edit(view, ops, now))) {
             self.apply(&fixes, false, window, cx);
         } else {
             self.doc.update(cx, |d, _| d.take_remote(view));
@@ -336,8 +365,11 @@ impl CodeEditorView {
     /// Takes the document's batches into the component; not while an input method composes in it.
     fn take_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.view;
-        // (the caret blinks and the text scrolls here too: what is typed comes by its own event)
-        if self.editor.read(cx).is_composing() || !self.save_after && !self.doc.read(cx).sync().has_remote(view) {
+        let editor = self.editor.read(cx);
+        // The caret blinks and the text scrolls here too. What is typed comes by its own event, but of a
+        // composition that is given up none does: it has taken out what was selected, and so the text is shorter.
+        let idle = !self.save_after && editor.text().len() == self.shown.len() && !self.doc.read(cx).sync().has_remote(view);
+        if editor.is_composing() || idle {
             return;
         }
         self.absorb(None, window, cx);
@@ -448,6 +480,7 @@ impl CodeEditorView {
     /// The text is another: what is worked out from it is again.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.marks_later(cx);
+        self.blame_later(cx);
         if let Some(finding) = &mut self.finding {
             let after = finding.after.take();
             let near = after.or(finding.bar.read(cx).current_match().map(|m| m.start)).unwrap_or(0);
@@ -888,7 +921,13 @@ impl Render for CodeEditorView {
             let sync = self.doc.read(cx).sync();
             (sync.readonly() || !sync.is_open(), sync.refused().map(|why| SharedString::from(why.to_owned())))
         };
-        let root = v_flex().size_full().bg(cx.theme().background).key_context(&*format!("{CODE_CONTEXT} {FILE_CONTEXT}"));
+        let root = v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .key_context(&*format!("{CODE_CONTEXT} {FILE_CONTEXT}"))
+            .capture_any_mouse_up(cx.listener(|this, _, _, _| this.pressed = false))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.pressed = false))
+            .capture_key_up(cx.listener(|this, _, _, _| this.pressed = false));
         if let Some(why) = refused {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(why);
         }
@@ -947,10 +986,25 @@ impl Render for CodeEditorView {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| match view.upgrade() {
-                            Some(view) => view.read(cx).context_menu(menu, cx),
-                            None => menu,
-                        }))
+                        // (reversed: what is beside the text is laid out by the text of this same draw)
+                        .flex()
+                        .flex_row_reverse()
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_hidden()
+                                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| {
+                                    match view.upgrade() {
+                                        Some(view) => view.read(cx).context_menu(menu, cx),
+                                        None => menu,
+                                    }
+                                }))
+                                .children(self.blame_line(cx)),
+                        )
+                        .children(self.blame_column(cx))
                         .children(self.popover(window, cx)),
                 ),
         })
@@ -974,7 +1028,9 @@ fn ago(at: i64) -> String {
         ..60 => return "just now".into(),
         s @ ..3600 => (s / 60, "minute"),
         s @ ..86400 => (s / 3600, "hour"),
-        s => (s / 86400, "day"),
+        s @ ..5_184_000 => (s / 86400, "day"),
+        s @ ..31_536_000 => (s / 2_592_000, "month"),
+        s => (s / 31_536_000, "year"),
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }

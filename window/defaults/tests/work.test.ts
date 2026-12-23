@@ -1426,6 +1426,15 @@ describe("nothing on screen", () => {
     expect((store.getState() as any).ui.ide_tab).toBe("tree");
   });
 
+  test("what a commit did to a file is over the tabs, until it is closed", async () => {
+    const commit = { root: "/r", hash: "abc", short: "a", subject: "why", path: "src/a.rs", from: "b.rs" };
+    start({ desk: {}, ui: { ide_open: true, ide_tab: "history", ide_commit: commit } });
+    expect(named("Surface").map((one) => one.args)).toEqual([["commit-diff", { kind: "diff", root: "/r", commit: "abc", path: "src/a.rs", from: "b.rs" }]]);
+    await press("commit-close");
+    expect((store.getState() as any).ui.ide_commit ?? null).toBeNull();
+    expect(named("Surface")).toHaveLength(0);
+  });
+
   test("an empty store draws", () => {
     store = createDeckhandStore();
     watching = [];

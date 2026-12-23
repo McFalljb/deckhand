@@ -44,7 +44,7 @@ pub use menu::{ContextMenu, MenuEvent, MenuItem};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
-pub use row_list::{ListRow, RowList, RowListEvent};
+pub use row_list::{ListRow, RowButton, RowList, RowListEvent};
 pub use shells::*;
 pub use theme::{
     ActiveTheme, Area, AreaColors, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, enter_area, installed_mono,

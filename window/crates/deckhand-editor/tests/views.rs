@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::desk::Desk;
 use common::{Core, Rng};
+use deckhand_editor::blame::{Blame, BlameCommit, Blames};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
 use deckhand_editor::doc_store::{Comparison, Recover, Recoverable, StoreEvent};
@@ -23,7 +24,10 @@ use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
 use gpui_kit::component::input::{GutterColumn, InputHitArea};
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, Context, Entity, EntityInputHandler as _, Focusable as _, Rgba, SvgRenderer, Window, canvas, point, px, size};
+use gpui_kit::{
+    App, Context, Entity, EntityInputHandler as _, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, Rgba, SvgRenderer, Window, canvas,
+    point, px, size,
+};
 
 const AGENT: u64 = 3 << 56;
 
@@ -660,6 +664,50 @@ fn git_marks_follow_the_text_and_are_drawn() {
     }
 }
 
+/// What the first line, which has the caret, shows of who wrote it: from where to where.
+fn blamed(desk: &mut Desk, window: gpui_kit::AnyWindowHandle, view: &Entity<CodeEditorView>) -> Option<(f32, f32)> {
+    let mut shot = |blames| {
+        desk.cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.show_blame(blames, cx);
+                let of = v.document().read(cx).sync().text_id();
+                let commit = BlameCommit { author: "Ada".into(), subject: "word ".repeat(80), ..BlameCommit::default() };
+                v.set_blame(Some(Blame { commits: vec![commit], lines: vec![Some(0); 9] }), of, cx);
+            })
+        });
+        desk.on(window, |_, _| {});
+        desk.cx.capture_screenshot(window).unwrap()
+    };
+    let (without, with) = (shot(Blames::Off), shot(Blames::Line));
+    let points = |pixels: u32| pixels as f32 * 800. / with.width() as f32;
+    // (only there: a scroll bar fades meanwhile)
+    let line = desk.cx.update(|cx| view.read(cx).editor().read(cx).row_bounds(0)).unwrap();
+    let drawn: Vec<u32> =
+        with.enumerate_pixels().filter(|(x, y, p)| (f32::from(line.top())..f32::from(line.bottom())).contains(&points(*y)) && without.get_pixel(*x, *y) != *p).map(|(x, ..)| x).collect();
+    Some((points(*drawn.iter().min()?), points(*drawn.iter().max()?)))
+}
+
+#[test]
+fn who_wrote_a_line_is_beside_its_end_and_never_over_the_line_numbers() {
+    let mut desk = Desk::new(Core::new(&format!("a short line\n{}\n", "long ".repeat(200))));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.on(window, |w, cx| editor.update(cx, |e, cx| e.set_soft_wrap(false, w, cx)));
+    let mut at = |x: f32| {
+        desk.on(window, |_, cx| editor.update(cx, |e, cx| e.set_scroll_offset(point(px(x), px(0.)), cx)));
+        desk.on(window, |_, _| {});
+        assert_eq!(desk.cx.update(|cx| editor.read(cx).scroll_offset().x), px(x), "it is scrolled so");
+        blamed(&mut desk, window, &view)
+    };
+    let (from, to) = at(0.).unwrap();
+    assert!(from > 100. && to > 770., "{from}..{to}");
+    // it goes along with the text, and still has all the room there is
+    let (near, end) = at(-60.).unwrap();
+    assert!((from - near - 60.).abs() < 2. && end > 770., "{near}..{end} of {from}..{to}");
+    // where its line is gone it has no place
+    assert_eq!(at(-300.), None);
+}
+
 #[test]
 fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     const HEAD: &str = "one\ntwo\nthree\nfour\nfive\nsix\n";
@@ -673,7 +721,9 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     desk.cx.update(|cx| {
         cx.subscribe(&view, move |_, event, _| {
             if let EditorEvent::Stage { base, text, mark } = event {
-                heard.borrow_mut().push((base.index.clone().unwrap(), git_marks::stage(base, &text.to_string(), mark).unwrap()));
+                let index = base.index.clone().unwrap();
+                let made = git_marks::stage(base, &text.to_string(), mark, &index).unwrap();
+                heard.borrow_mut().push((index, made));
             }
         })
         .detach()
@@ -720,6 +770,33 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     desk.on(window, |w, cx| w.click("peek-stage", cx));
     assert_eq!(staging.borrow_mut().pop(), Some((one.into(), HEAD.into())));
 
+    // what is staged is not put back in the text: it would stay in the index, unseen
+    let text = desk.core.text.clone();
+    desk.on(window, |w, cx| w.click("peek-revert", cx));
+    desk.on(window, |w, cx| view.update(cx, |v, cx| v.revert_change(w, cx)));
+    desk.settle();
+    assert_eq!((desk.core.text.clone(), peeked(&mut desk)), (text, Some((1..2, true))));
+
+    // staged and changed again: what is not staged is meant first, and goes back to what is; both are gone to
+    desk.on(window, |w, cx| w.press("escape", cx));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git("one\nTWO\nthree\nfour\nfive\nsix\n"), cx)));
+    desk.wait(Duration::from_millis(1));
+    let at = mark(&mut desk);
+    click(&mut desk, at);
+    assert_eq!(peeked(&mut desk), Some((1..2, false)));
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert_eq!(peeked(&mut desk), Some((1..2, true)));
+    desk.on(window, |w, cx| w.press("shift-f7", cx));
+    desk.on(window, |w, cx| w.click("peek-revert", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "one\nTWO\nthree\nfour\nfive\nsix\nseven\n");
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git(HEAD), cx)));
+    desk.wait(Duration::from_millis(300));
+    let at = mark(&mut desk);
+    click(&mut desk, at);
+
     // the old lines come back as an edit the user can undo; the keyboard is in the text
     desk.on(window, |w, cx| w.click("peek-revert", cx));
     desk.settle();
@@ -736,6 +813,268 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     assert_eq!(peeked(&mut desk), None);
     desk.on(window, |_, cx| view.update(cx, |v, cx| v.stage_change(cx)));
     assert!(staging.borrow().is_empty(), "nor before the marks are of the new text");
+}
+
+// A press is of what it began on: when something else is staged there before the button is let go it does
+// nothing and says so, once, whether the new marks are drawn by then or not.
+#[test]
+fn a_press_ends_when_the_marks_are_others_before_it_does() {
+    const HEAD: &str = "a\nb\nc\n";
+    let git = |index: &str| Some(GitBase { head: HEAD.into(), index: Some(index.into()) });
+    for button in ["peek-stage", "peek-revert"] {
+        for (drawn, key) in [(true, false), (false, false), (true, true)] {
+            let mut desk = Desk::new(Core::new(HEAD));
+            let (window, view) = desk.editor("/p/a.txt");
+            desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git("a\nB\nc\n"), cx)));
+            desk.wait(Duration::from_millis(1));
+            let staging = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let heard = staging.clone();
+            desk.cx.update(|cx| {
+                cx.subscribe(&view, move |_, event, _| {
+                    if let EditorEvent::Stage { base, .. } = event {
+                        heard.borrow_mut().push(base.index.clone().unwrap());
+                    }
+                })
+                .detach()
+            });
+            desk.on(window, |w, cx| w.press("f7", cx));
+            let position = desk.on(window, |w, _| w.find(button).bounds().center());
+            if key {
+                // (the keyboard comes to it as it does to the others of a window)
+                for _ in 0..40 {
+                    if desk.on(window, |w, _| w.find(button).focused()) == Some(true) {
+                        break;
+                    }
+                    desk.on(window, |w, cx| w.focus_next(cx));
+                }
+                assert_eq!(desk.on(window, |w, _| w.find(button).focused()), Some(true));
+            }
+            let event = |down: bool| match (key, down) {
+                (true, true) => PlatformInput::KeyDown(KeyDownEvent { keystroke: Keystroke::parse("space").unwrap(), is_held: false, prefer_character_input: false }),
+                (true, false) => PlatformInput::KeyUp(KeyUpEvent { keystroke: Keystroke::parse("space").unwrap() }),
+                (false, true) => PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }),
+                (false, false) => PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }),
+            };
+            desk.on(window, |w, cx| w.hover(button, cx));
+            desk.cx.update_window(window, |_, w, cx| w.dispatch_event(event(true), cx)).unwrap();
+            let up = std::rc::Rc::new(std::cell::RefCell::new((!drawn).then(|| event(false))));
+            let ends = up.clone();
+            desk.cx.update(|cx| {
+                // (as the marks are new, and the window not drawn since)
+                cx.observe(&view, move |_, cx| {
+                    if let Some(event) = ends.take() {
+                        window.update(cx, |_, w, cx| w.dispatch_event(event, cx)).unwrap();
+                    }
+                })
+                .detach()
+            });
+            desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git("a\nD\nc\n"), cx)));
+            desk.wait(Duration::from_millis(1));
+            if drawn {
+                desk.cx.update_window(window, |_, w, cx| w.dispatch_event(event(false), cx)).unwrap();
+            }
+            assert!(up.borrow().is_none());
+            desk.settle();
+            assert_eq!((staging.borrow().len(), &*desk.core.text), (0, HEAD), "{button}, drawn {drawn}, key {key}");
+            let note = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).note().map(|n| n.to_string()));
+            assert_eq!(note(&mut desk).as_deref(), Some(git_marks::STAGED_SINCE), "{button}, drawn {drawn}, key {key}");
+            // the next one is of the new marks
+            desk.on(window, |w, cx| w.click(button, cx));
+            desk.settle();
+            let done = if button == "peek-stage" { staging.borrow().first().cloned() } else { Some(desk.core.text.clone()) };
+            assert_eq!(done.as_deref(), Some("a\nD\nc\n"), "{button}");
+            // and that press is over: marks that come after it end none
+            desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git("a\nE\nc\n"), cx)));
+            desk.wait(Duration::from_millis(300));
+            assert_eq!(note(&mut desk), None, "{button}, drawn {drawn}, key {key}");
+        }
+    }
+}
+
+// So does one an agent's edit ends, and one let go while the new marks are made.
+#[test]
+fn a_press_ends_when_the_text_or_what_git_has_is_another_before_it_does() {
+    const TEXT: &str = "a\nb\nc\n";
+    let git = |index: &str| Some(GitBase { head: "a\nB\nc\n".into(), index: Some(index.into()) });
+    for (edit, button, why) in [(true, "peek-revert", "The text has changed since"), (true, "peek-stage", "The text has changed since"), (false, "peek-stage", "is being read again")] {
+        let mut desk = Desk::new(Core::new(TEXT));
+        let (window, view) = desk.editor("/p/a.txt");
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git("a\nB\nc\n"), cx)));
+        desk.wait(Duration::from_millis(1));
+        let staged = std::rc::Rc::new(std::cell::Cell::new(false));
+        let heard = staged.clone();
+        desk.cx.update(|cx| cx.subscribe(&view, move |_, event, _| heard.set(heard.get() || matches!(event, EditorEvent::Stage { .. }))).detach());
+        desk.on(window, |w, cx| w.press("f7", cx));
+        let position = desk.on(window, |w, _| w.find(button).bounds().center());
+        desk.on(window, |w, cx| w.hover(button, cx));
+        let down = PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() });
+        desk.cx.update_window(window, |_, w, cx| w.dispatch_event(down, cx)).unwrap();
+        if edit {
+            desk.on(window, |w, cx| view.update(cx, |v, cx| v.editor().update(cx, |e, cx| e.replace("x", w, cx))));
+        } else {
+            desk.cx.update(|cx| view.update(cx, |v, cx| (v.set_git(git("a\nD\nc\n"), cx), cx.notify())));
+        }
+        // (drawn, and nothing that waits is run)
+        desk.cx.update_window(window, |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+        let up = PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() });
+        desk.cx.update_window(window, |_, w, cx| w.dispatch_event(up, cx)).unwrap();
+        desk.settle();
+        assert_eq!((staged.get(), desk.core.text.replace('x', "")), (false, TEXT.to_owned()), "{button}");
+        let note = desk.cx.update(|cx| view.read(cx).note().map(|n| n.to_string()));
+        assert!(note.as_ref().is_some_and(|note| note.contains(why)), "{button}: {note:?}");
+    }
+}
+
+/// Where the strong mark of removed lines is in the picture: its middle, its top and its bottom.
+fn removed_mark(desk: &mut Desk, window: gpui_kit::AnyWindowHandle, palette: &EditorPalette) -> (gpui_kit::Pixels, f32, f32) {
+    desk.on(window, |_, _| {});
+    let shot = desk.cx.capture_screenshot(window).unwrap();
+    let scale = shot.width() as f32 / 800.;
+    let c = Rgba::from(palette.removed);
+    let want = [c.r, c.g, c.b].map(|v| (v * 255.).round() as i32);
+    let drawn: Vec<_> = shot.enumerate_pixels().filter(|(x, _, p)| (*x as f32) < 40. * scale && (0..3).all(|i| (p[i] as i32 - want[i]).abs() <= 6)).map(|(x, y, _)| (x, y)).collect();
+    (px(drawn[drawn.len() / 2].0 as f32 / scale), drawn[0].1 as f32 / scale, drawn.last().unwrap().1 as f32 / scale)
+}
+
+// At an empty last line, what was removed before it and behind it is drawn at one place: what is not staged is
+// on top there, and is what a press on it and the commands at either line are of.
+#[test]
+fn what_is_drawn_on_top_at_an_empty_last_line_is_what_is_meant() {
+    let palette = EditorPalette::default();
+    let mut desk = Desk::new(Core::new("a\n"));
+    desk.cx.update(|cx| palette.install(cx));
+    let (window, view) = desk.editor("/p/a.txt");
+    let base = GitBase { head: "a\nD\n\nE".into(), index: Some("a\n\nE".into()) };
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(base), cx)));
+    desk.wait(Duration::from_millis(1));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| (m.lines.clone(), m.staged)).collect::<Vec<_>>()), [(1..1, true), (2..2, false)]);
+    let (x, top, bottom) = removed_mark(&mut desk, window, &palette);
+    for y in [top, (top + bottom) / 2. - 1., (top + bottom) / 2. + 1., bottom] {
+        desk.on(window, |w, cx| w.press("escape", cx));
+        desk.on(window, |w, cx| w.drag(point(x, px(y)), point(x, px(y)), cx));
+        assert_eq!(desk.cx.update(|cx| view.read(cx).peeked().map(|m| (m.lines.clone(), m.staged))), Some((2..2, false)), "{y} of {top}..{bottom}");
+    }
+    desk.on(window, |w, cx| w.press("escape", cx));
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = heard.clone();
+    desk.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let EditorEvent::Stage { mark, .. } = event {
+                hears.borrow_mut().push(mark.staged);
+            }
+        })
+        .detach()
+    });
+    for line in [1, 2] {
+        desk.on(window, |_, cx| view.update(cx, |v, cx| (v.go_to(line, 1, cx), v.stage_change(cx))));
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(GitBase { head: "a\nD\n\nE".into(), index: Some("a\n\nE".into()) }), cx)));
+    }
+    assert_eq!(*heard.borrow(), [false, false]);
+}
+
+// Lines taken out of the middle of what is staged: the mark of that is on top, and is what a press on it and
+// the commands at either line are of. A press beside it is on the staged one.
+#[test]
+fn what_is_drawn_on_top_is_what_is_meant() {
+    let palette = EditorPalette::default();
+    for act in ["press", "stage", "revert"] {
+        let mut desk = Desk::new(Core::new("a\nB1\nB3\nc\n"));
+        desk.cx.update(|cx| palette.install(cx));
+        let (window, view) = desk.editor("/p/a.txt");
+        let base = GitBase { head: "a\nb\nc\n".into(), index: Some("a\nB1\nB2\nB3\nc\n".into()) };
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(base), cx)));
+        desk.wait(Duration::from_millis(1));
+        let peeked = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).peeked().map(|m| (m.lines.clone(), m.staged)));
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let hears = heard.clone();
+        desk.cx.update(|cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let EditorEvent::Stage { base, text, mark } = event {
+                    *hears.borrow_mut() = git_marks::stage(base, &text.to_string(), mark, base.index.as_ref().unwrap()).ok();
+                }
+            })
+            .detach()
+        });
+        match act {
+            "press" => {
+                let (x, top, bottom) = removed_mark(&mut desk, window, &palette);
+                let rows = desk.on(window, |_, cx| [1, 2].map(|row| view.read(cx).editor().read(cx).row_bounds(row).unwrap().center().y));
+                let mut press = |y| {
+                    desk.on(window, |w, cx| w.press("escape", cx));
+                    desk.on(window, |w, cx| w.drag(point(x, y), point(x, y), cx));
+                    peeked(&mut desk)
+                };
+                for y in [top, (top + bottom) / 2., bottom] {
+                    assert_eq!(press(px(y)), Some((2..2, false)), "{y} of {top}..{bottom}");
+                }
+                for y in rows {
+                    assert_eq!(press(y), Some((1..3, true)));
+                }
+            }
+            "stage" => {
+                desk.on(window, |_, cx| view.update(cx, |v, cx| (v.go_to(2, 1, cx), v.stage_change(cx))));
+                assert_eq!(heard.borrow().as_deref(), Some("a\nB1\nB3\nc\n"));
+            }
+            _ => {
+                desk.on(window, |w, cx| view.update(cx, |v, cx| (v.go_to(3, 1, cx), v.revert_change(w, cx))));
+                desk.settle();
+                assert_eq!(desk.core.text, "a\nB1\nB2\nB3\nc\n");
+            }
+        }
+    }
+}
+
+// What the index has behind the last line of the text is at that line, to see, to put back and to stage.
+#[test]
+fn a_change_behind_the_last_line_has_its_popover_there() {
+    for (staged, button) in [(false, "peek-stage"), (true, "peek-stage"), (false, "peek-revert")] {
+        let mut desk = Desk::new(Core::new("a\nb"));
+        let (window, view) = desk.editor("/p/a.txt");
+        let base = GitBase { head: "a\nb\n".into(), index: Some("a\nb\nindex-only".into()) };
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(base), cx)));
+        desk.wait(Duration::from_millis(1));
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let hears = heard.clone();
+        desk.cx.update(|cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let EditorEvent::Stage { base, text, mark } = event {
+                    *hears.borrow_mut() = git_marks::stage(base, &text.to_string(), mark, base.index.as_ref().unwrap()).ok();
+                }
+            })
+            .detach()
+        });
+        for _ in 0..=usize::from(staged) {
+            desk.on(window, |w, cx| w.press("f7", cx));
+        }
+        assert_eq!(desk.cx.update(|cx| view.read(cx).peeked().map(|m| (m.lines.clone(), m.staged))), Some((2..2, staged)));
+        let (last, top) = desk.on(window, |w, cx| (view.read(cx).editor().read(cx).row_bounds(1).unwrap(), w.find(button).bounds().top()));
+        assert!((last.bottom()..last.bottom() + last.size.height).contains(&top), "right below the last line: {top:?} {last:?}");
+        desk.on(window, |w, cx| w.click(button, cx));
+        desk.settle();
+        if button == "peek-stage" {
+            assert_eq!(heard.borrow().as_deref(), Some(if staged { "a\nb\n" } else { "a\nb" }));
+        } else {
+            assert_eq!(desk.core.text, "a\nb\nindex-only");
+        }
+    }
+}
+
+// A browser's edits are on their way here: the core's word that the file is unsaved counts until they are.
+#[test]
+fn a_file_is_unsaved_when_the_core_is_ahead_and_says_so() {
+    let mut desk = Desk::new(Core::new("one\n"));
+    desk.editor("/p/a.txt");
+    let store = desk.store.clone();
+    let tell = |desk: &mut Desk, ahead: u64, dirty: bool| {
+        let row = deckhand_editor::doc_sync::DocRow { path: "/p/a.txt".into(), rev: desk.core.rev + ahead, dirty, ..desk.core.row() };
+        desk.cx.update(|cx| {
+            store.update(cx, |s, cx| s.on_rows(&[row], cx));
+            store.read(cx).unsaved_anywhere(cx)
+        })
+    };
+    assert!(tell(&mut desk, 0, false).is_empty());
+    assert_eq!(tell(&mut desk, 1, true), ["/p/a.txt"]);
+    assert!(tell(&mut desk, 1, false).is_empty());
 }
 
 // HEAD moves to a much shorter text while the popover is open: the window draws before the marks of that are made.
@@ -764,7 +1103,7 @@ fn the_marks_and_what_git_has_are_always_of_each_other() {
         w.render_frame(cx);
         view.update(cx, |v, cx| v.stage_change(cx));
     });
-    assert_eq!(*staging.borrow(), [(lines(30), 28..29)], "what is seen is what is pressed");
+    assert!(staging.borrow().is_empty(), "what is seen is not what git has any more");
     desk.wait(Duration::from_millis(1));
     assert_eq!(desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| (m.old.start, m.old.end)).collect::<Vec<_>>()), [(2, 2)]);
     // no git any more: no marks at once, and none come late
@@ -809,6 +1148,61 @@ fn a_composition_replaces_nothing_an_agent_changed_meanwhile() {
     desk.settle();
     assert_eq!(desk.core.text, "a日本bcD");
     assert_eq!(desk.shown(&view), desk.core.text);
+}
+
+/// An input method that is given up tells of no edit, though a selection it took the place of is gone: the
+/// document has what is seen, however it ends, and an undo has the words back.
+#[test]
+fn a_composition_given_up_leaves_the_document_what_is_seen() {
+    const WAS: &str = "hello world\n";
+    // what the input method and the keys do, one after the other: "" gives up, "<" and "^" are keys
+    let ways: [&[&str]; 8] = [&["ni", ""], &["ni", "n", ""], &["ni", "^", ""], &["ni", "^"], &["ni", "<"], &["ni", "<", ""], &[""], &["ni", "", "に", ""]];
+    for (steps, selects, at_once, remote) in ways.iter().flat_map(|w| (0..8).map(move |n| (*w, n & 1 > 0, n & 2 > 0, n & 4 > 0))) {
+        let how = format!("{steps:?} selects {selects} at once {at_once} remote {remote}");
+        let mut desk = Desk::new(Core::new(WAS));
+        let (window, view) = desk.editor("/p/a.txt");
+        let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+        desk.on(window, |w, cx| {
+            editor.update(cx, |e, cx| {
+                e.focus(w, cx);
+                e.set_selected_range(if selects { 0..5 } else { 5..5 }, cx);
+            })
+        });
+        let mark = |text: &str, w: &mut Window, cx: &mut App| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, text, None, w, cx));
+        let step = |step: &str, w: &mut Window, cx: &mut App| match step {
+            "<" => w.press("backspace", cx),
+            "^" => w.press("escape", cx),
+            text => mark(text, w, cx),
+        };
+        if at_once {
+            // (nobody sees it compose)
+            desk.on(window, |w, cx| steps.iter().for_each(|s| step(s, w, cx)));
+        }
+        for (n, s) in steps.iter().enumerate().filter(|_| !at_once) {
+            desk.on(window, |w, cx| step(s, w, cx));
+            if n == 0 && remote {
+                desk.agent(AGENT, vec![Op::new(11, 0, "!")]);
+            }
+        }
+        desk.settle();
+        let shown = desk.shown(&view);
+        assert_eq!(shown, desk.core.text, "{how}");
+        assert_eq!(shown.contains('!'), remote && !at_once, "{how}");
+        assert_eq!(desk.unsaved().is_empty(), shown == WAS, "{how}: {shown:?}");
+        if steps == ["ni", ""] {
+            assert_eq!(shown.replace('!', ""), if selects { " world\n" } else { WAS }, "{how}");
+        }
+        // whatever is typed next goes where it is seen, and undone the words are there
+        desk.on(window, |w, cx| w.input("x", cx));
+        desk.settle();
+        assert_eq!(desk.shown(&view), desk.core.text, "{how}");
+        for _ in 0..4 {
+            desk.on(window, |w, cx| w.press("cmd-z", cx));
+            desk.settle();
+        }
+        assert_eq!(desk.shown(&view), desk.core.text, "{how}");
+        assert_eq!(desk.core.text.replace('!', ""), WAS, "{how}");
+    }
 }
 
 #[test]

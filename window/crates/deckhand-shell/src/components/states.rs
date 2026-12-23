@@ -10,7 +10,7 @@ use std::{
 
 use deckhand_kit::{
     ACTIONS, CodeEditor, CommandPalette, CommitOutcome, ContextMenu, DataTable, InlineEditEvent, InlineEditRow, LeaveList, ListRow, MenuEvent, MenuItem, OverlayEvent, OverlayId, OverlayKind,
-    Overlays, PaletteEvent, PaletteItem, RowList, RowListEvent, Select, SelectOption, TableCell, TableColumn, TableRow, TreeScroll, primitives::SelectOptions, shells::DataTableState,
+    Overlays, PaletteEvent, PaletteItem, RowButton, RowList, RowListEvent, Select, SelectOption, TableCell, TableColumn, TableRow, TreeScroll, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, EntityInputHandler as _, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
@@ -206,6 +206,7 @@ pub(super) struct TableSlot {
 pub(super) struct RowListSlot {
     pub list: Entity<RowList>,
     pub on_open: Slot,
+    pub on_act: Slot,
     _subscription: Rc<Subscription>,
 }
 
@@ -515,23 +516,39 @@ fn list_row(one: &ComponentDataValue) -> anyhow::Result<ListRow> {
         depth: if let ComponentDataValue::Number(depth) = field(one, "depth") { *depth as usize } else { 0 },
         heading: *field(one, "heading") == ComponentDataValue::Boolean(true),
         count: if let ComponentDataValue::Number(count) = field(one, "count") { Some(*count as usize) } else { None },
+        with: optional_string(field(one, "with"), "what a row's match is replaced with")?,
+        acts: *field(one, "acts") == ComponentDataValue::Boolean(true),
+        off: *field(one, "off") == ComponentDataValue::Boolean(true),
+        trail: optional_string(field(one, "trail"), "a row's trail")?,
+    })
+}
+
+fn row_button(one: &ComponentDataValue) -> anyhow::Result<RowButton> {
+    Ok(RowButton {
+        id: string(field(one, "id"), "a button's id")?,
+        icon: icon(&string(field(one, "icon"), "a button's icon")?),
+        label: string(field(one, "label"), "a button's label")?,
+        key: string(field(one, "key"), "a button's key")?,
+        off: *field(one, "off") == ComponentDataValue::Boolean(true),
     })
 }
 
 fn row_list() -> StateDescriptor {
-    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void";
+    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean; trail?: string }[]): void";
     let rows = |args: &[ComponentDataValue]| list(arg(args, 0), "the rows")?.iter().map(list_row).collect::<anyhow::Result<Vec<_>>>();
     let id = |id: Option<&SharedString>| id.map_or(ComponentDataValue::Null, |id| ComponentDataValue::String(id.to_string()));
     StateDescriptor::new("RowListState", "RowListState", vec![text("label")], |arguments, window, cx| {
         let list = cx.new(|cx| RowList::new(initial(arguments, 0), cx));
         let on_open = Slot::default();
-        let told = on_open.clone();
-        let subscription = window.subscribe(&list, cx, move |_, RowListEvent::Open { id, aside }, window, cx| {
-            tell(&told, &[ComponentCallbackArgument::String(id.to_string()), ComponentCallbackArgument::Boolean(*aside)], window, cx);
+        let on_act = Slot::default();
+        let (told, acted) = (on_open.clone(), on_act.clone());
+        let subscription = window.subscribe(&list, cx, move |_, event, window, cx| match event {
+            RowListEvent::Open { id, aside } => tell(&told, &[ComponentCallbackArgument::String(id.to_string()), ComponentCallbackArgument::Boolean(*aside)], window, cx),
+            RowListEvent::Act { id, button } => tell(&acted, &[id, button].map(|text| ComponentCallbackArgument::String(text.to_string())), window, cx),
         });
-        Ok(Box::new(RowListSlot { list, on_open, _subscription: Rc::new(subscription) }))
+        Ok(Box::new(RowListSlot { list, on_open, on_act, _subscription: Rc::new(subscription) }))
     })
-    .with_documentation("The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.")
+    .with_documentation("The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in. `with` is to be there instead of that part, which is struck out. A row that `acts` has the list's buttons (`set_buttons`: `key` does the same to the selected row, `off` is one for the rows that are left out); `off` leaves it out, `set_off` too, of a heading all that is in it. `remove` takes a row away, or a heading with all that is in it.")
     .with_methods(vec![
         StateMethodDescriptor::new::<RowListSlot>("set_rows", ROWS, move |slot, args, _, cx| {
             let rows = rows(args)?;
@@ -557,6 +574,21 @@ fn row_list() -> StateDescriptor {
         StateMethodDescriptor::new::<RowListSlot>("open_selected", "(aside?: boolean): void", |slot, args, _, cx| {
             let aside = *arg(args, 0) == ComponentDataValue::Boolean(true);
             slot.list.update(cx, |list, cx| list.open_selected(aside, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<RowListSlot>("set_buttons", "(buttons: { id: string; icon: string; label: string; key: string; off?: boolean }[]): void", |slot, args, _, cx| {
+            let buttons = list(arg(args, 0), "the buttons")?.iter().map(row_button).collect::<anyhow::Result<Vec<_>>>()?;
+            slot.list.update(cx, |list, cx| list.set_buttons(buttons, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<RowListSlot>("set_off", "(id: string, off: boolean): void", |slot, args, _, cx| {
+            let (id, off) = (string(arg(args, 0), "a row's id")?, *arg(args, 1) == ComponentDataValue::Boolean(true));
+            slot.list.update(cx, |list, cx| list.set_off(&id, off, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<RowListSlot>("remove", "(id: string): void", |slot, args, _, cx| {
+            let id = string(arg(args, 0), "a row's id")?;
+            slot.list.update(cx, |list, cx| list.remove(&id, cx));
             NOTHING
         }),
         StateMethodDescriptor::new::<RowListSlot>("fold_all", "(folded: boolean): void", |slot, args, _, cx| {

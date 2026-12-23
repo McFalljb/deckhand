@@ -98,20 +98,23 @@ declare module "deckhand-ui" {
    */
   export const TableState: { (columns: Array<string>, widths: Array<number>, numeric?: Array<string>): TableState; new: (columns: Array<string>, widths: Array<number>, numeric?: Array<string>) => TableState };
   /**
-   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in. `with` is to be there instead of that part, which is struck out. A row that `acts` has the list's buttons (`set_buttons`: `key` does the same to the selected row, `off` is one for the rows that are left out); `off` leaves it out, `set_off` too, of a heading all that is in it. `remove` takes a row away, or a heading with all that is in it.
    */
   export interface RowListState { readonly __gpuiComponentState: unique symbol;
-    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
-    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number }[]): void;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean; trail?: string }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; depth?: number; heading?: boolean; count?: number; with?: string; acts?: boolean; off?: boolean; trail?: string }[]): void;
     selected(): string | null;
     select(id: string | null): void;
     step(by: number, headings?: boolean): string | null;
     open_selected(aside?: boolean): void;
+    set_buttons(buttons: { id: string; icon: string; label: string; key: string; off?: boolean }[]): void;
+    set_off(id: string, off: boolean): void;
+    remove(id: string): void;
     fold_all(folded: boolean): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in.
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number; `depth` moves it in. `with` is to be there instead of that part, which is struck out. A row that `acts` has the list's buttons (`set_buttons`: `key` does the same to the selected row, `off` is one for the rows that are left out); `off` leaves it out, `set_off` too, of a heading all that is in it. `remove` takes a row away, or a heading with all that is in it.
    */
   export const RowListState: { (label: string): RowListState; new: (label: string) => RowListState };
   /**
@@ -2150,11 +2153,15 @@ declare module "deckhand-ui" {
   /**
    * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
    */
-  export type RowListElement = Omit<NativeElement, "on_open" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type RowListElement = Omit<NativeElement, "on_open" | "on_act" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.
      */
     on_open(handler: (id: string, aside: boolean, cx: Context) => void): RowListElement;
+    /**
+     * Runs when a button of a row is pressed, or its key.
+     */
+    on_act(handler: (id: string, button: string, cx: Context) => void): RowListElement;
     /**
      * Not available on this component: `RowList` does not declare `disabled`, and the runtime refuses it.
      */

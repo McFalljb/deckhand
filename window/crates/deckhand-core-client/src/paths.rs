@@ -74,7 +74,10 @@ const TESTS: bool = cfg!(any(test, feature = "test-support"));
 /// Stops a test that was about to get this user's own home or data folder, where their Deckhand may be
 /// running: it is to say a folder of its own, with HOME or DECKHAND_DATA_DIR in an `Env::fixed(true, ..)`.
 fn not_this_users(path: &Path) {
-    let Some(home) = real_home().filter(|_| TESTS) else { return };
+    if !TESTS {
+        return;
+    }
+    let Some(home) = real_home() else { return };
     let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (home, path) = (real(Path::new(&home)), real(path));
     let (new, old) = data_dir_names(&home);
@@ -313,8 +316,12 @@ mod tests {
         fs::create_dir_all(old.join("run")).unwrap();
         let holder = std::os::unix::net::UnixListener::bind(old.join("run/holder-0a1b2c3d.sock")).unwrap();
         assert_eq!(data_dir(&env).unwrap(), old);
-        drop(holder); // its socket file stays, but nothing answers
-        assert_eq!(data_dir(&env).unwrap(), new);
+        drop(holder); // its socket file stays, but nothing answers (once no child of another test, just forked, has it)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while data_dir(&env).unwrap() != new {
+            assert!(std::time::Instant::now() < deadline, "the old folder is still taken");
+            std::thread::yield_now();
+        }
         // old a link to new (the bundle id flip's move): new, even while a core answers there
         fs::remove_dir_all(&old).unwrap();
         symlink(&new, &old).unwrap();

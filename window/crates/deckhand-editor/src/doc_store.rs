@@ -2,8 +2,9 @@
 //! [`DocSink`], and [`DocStore`] has one of them per file, whatever number of views and tabs show it.
 
 use std::cell::{Ref, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use deckhand_wire::doc::DocPatch;
 use deckhand_wire::result::CommandResult;
@@ -76,7 +77,7 @@ pub struct Document {
     rules_asked: (u64, u64),
     /// A save waits for them, no longer than this.
     rules_wait: Option<Task<()>>,
-    /// The user is asked whether text here may go.
+    /// The user is asked whether text here may go, or has files changed on the disk.
     deciding: bool,
     /// The editors that show it, and the one of them with the keyboard.
     editors: Vec<(ViewId, WeakEntity<EditorState>)>,
@@ -390,7 +391,7 @@ impl Document {
         if let Some((first, _)) = &self.same_as {
             return first.clone().update(cx, |d, cx| d.pump(cx));
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let mut sync = self.sync.borrow_mut();
         while let Some((id, command)) = sync.poll(now) {
             if !self.sink.send(&format!("{ID_PREFIX}{id}"), &command) {
@@ -426,12 +427,30 @@ pub enum StoreEvent {
     Recover(Entity<Document>, Recover),
 }
 
+/// A file that is open.
+#[derive(Clone, Debug)]
+pub struct OpenDoc {
+    /// The path it was opened by here, or else the core's: [`DocStore::get`] finds it by that.
+    pub name: String,
+    /// Where the core says it is.
+    real: Option<String>,
+}
+
+impl OpenDoc {
+    /// Where it is. Before the core has said so the disk is asked: not on the window's thread.
+    pub fn place(&self) -> Option<PathBuf> {
+        self.real.as_ref().map(PathBuf::from).or_else(|| deckhand_find::real_path(Path::new(&self.name)))
+    }
+}
+
 pub struct DocStore {
     sink: Rc<dyn DocSink>,
     docs: Vec<Entity<Document>>,
     online: bool,
     /// The user is asked whether text may go: [`Self::set_deciding`].
     deciding: bool,
+    /// So many change files on the disk now: [`Self::hold_saves`].
+    holds: usize,
     unsaved: Vec<String>,
     /// State.docs as last told: a document finds its row here when the core has said its id.
     rows: Vec<DocRow>,
@@ -445,7 +464,7 @@ impl EventEmitter<StoreEvent> for DocStore {}
 impl DocStore {
     /// With no link yet: [`Self::link_up`] when there is one.
     pub fn new(sink: impl DocSink + 'static) -> Self {
-        Self { sink: Rc::new(sink), docs: Vec::new(), online: false, deciding: false, unsaved: Vec::new(), rows: Vec::new(), rows_old: false, recoverable: Vec::new() }
+        Self { sink: Rc::new(sink), docs: Vec::new(), online: false, deciding: false, holds: 0, unsaved: Vec::new(), rows: Vec::new(), rows_old: false, recoverable: Vec::new() }
     }
 
     /// The document of the file at `path` for editor tab `tab` (0: not a tab's), opened if need be.
@@ -458,7 +477,7 @@ impl DocStore {
         if !self.online {
             sync.link_lost();
         }
-        let doc = cx.new(|cx| Document { deciding: self.deciding, ..Document::new(sync, self.sink.clone(), cx) });
+        let doc = cx.new(|cx| Document { deciding: self.deciding || self.holds > 0, ..Document::new(sync, self.sink.clone(), cx) });
         cx.observe(&doc, |this, _, cx| this.recount(cx)).detach();
         cx.subscribe(&doc, |this, doc, event: &SyncEvent, cx| {
             if *event == SyncEvent::Closed {
@@ -477,8 +496,19 @@ impl DocStore {
     /// A prompt asks the user whether to close or to discard: until it is answered nothing is saved by itself.
     pub fn set_deciding(&mut self, deciding: bool, cx: &mut Context<Self>) {
         self.deciding = deciding;
+        self.tell_deciding(cx);
+    }
+
+    /// The user has the project's files changed on the disk, by git or a replace: until all that is over nothing
+    /// is saved by itself either, under what is being written. Each start has its end.
+    pub fn hold_saves(&mut self, hold: bool, cx: &mut Context<Self>) {
+        self.holds = if hold { self.holds + 1 } else { self.holds.checked_sub(1).expect("it began") };
+        self.tell_deciding(cx);
+    }
+
+    fn tell_deciding(&self, cx: &mut Context<Self>) {
         for doc in &self.docs {
-            doc.update(cx, |d, cx| d.set_deciding(deciding, cx));
+            doc.update(cx, |d, cx| d.set_deciding(self.deciding || self.holds > 0, cx));
         }
     }
 
@@ -501,7 +531,8 @@ impl DocStore {
         let Some(id) = id.strip_prefix(ID_PREFIX).and_then(|n| n.parse().ok()) else { return false };
         for doc in &self.docs {
             let was = doc.read(cx).sync().live_id();
-            if !doc.update(cx, |d, _| d.sync.borrow_mut().on_reply(id, Some(result), Instant::now())) {
+            let at = cx.background_executor().now();
+            if !doc.update(cx, |d, _| d.sync.borrow_mut().on_reply(id, Some(result), at)) {
                 continue;
             }
             let now = doc.read(cx).sync().live_id();
@@ -583,10 +614,33 @@ impl DocStore {
         &self.unsaved
     }
 
-    /// The files with unsaved changes in any window, a browser's or one nobody has open now.
+    /// What the core says of a document, once it has.
+    pub fn row(&self, doc: &Entity<Document>, cx: &App) -> Option<&DocRow> {
+        let id = doc.read(cx).sync().live_id();
+        self.rows.iter().find(|r| id != 0 && r.id == id && !r.path.is_empty())
+    }
+
+    /// The file of a document that is here.
+    pub fn file_of(&self, doc: &Entity<Document>, cx: &App) -> OpenDoc {
+        OpenDoc { name: doc.read(cx).sync().path().to_owned(), real: self.row(doc, cx).map(|row| row.path.clone()) }
+    }
+
+    /// Every file that is open, here or only in the core. `None`: there is no link, and nobody knows.
+    pub fn open_files(&self, cx: &App) -> Option<Vec<OpenDoc>> {
+        let mut open: Vec<_> = self.docs.iter().filter(|d| !d.read(cx).sync().closing()).map(|d| self.file_of(d, cx)).collect();
+        let here = |row: &DocRow| open.iter().any(|file| file.real.as_ref() == Some(&row.path));
+        let others: Vec<_> = self.rows.iter().filter(|r| !here(r)).map(|r| OpenDoc { name: r.path.clone(), real: Some(r.path.clone()) }).collect();
+        open.extend(others);
+        (self.online && !self.rows_old).then_some(open)
+    }
+
+    /// The files with unsaved changes in any window, a browser's or one nobody has open now: by the paths
+    /// they have here and by the core's, which may be another name of the same file. The core's word counts
+    /// where nobody has it open here, or its text is on the way.
     pub fn unsaved_anywhere(&self, cx: &App) -> Vec<String> {
-        let here = |id: u64| self.docs.iter().any(|d| d.read(cx).sync().live_id() == id);
-        self.unsaved.iter().cloned().chain(self.rows.iter().filter(|r| r.dirty && !here(r.id)).map(|r| r.path.clone())).collect()
+        let here = |id: u64| self.docs.iter().map(|d| d.read(cx).sync()).find(|s| s.live_id() == id);
+        let dirty = |r: &&DocRow| here(r.id).map_or(r.dirty, |s| (s.dirty() || r.dirty && r.rev > s.rev()) && !s.discarding());
+        self.unsaved.iter().chain(self.rows.iter().filter(dirty).map(|r| &r.path)).cloned().collect()
     }
 
     /// Every open document with unsaved changes.

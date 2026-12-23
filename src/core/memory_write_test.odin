@@ -14,6 +14,7 @@ import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 // Cross-file mutex shared with memory_snapshot_test.odin and memory_curate_test.odin.
 @(private = "package")
@@ -736,6 +737,52 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 }
 
 // ---- 4. Verifiable L2 refs: syntax validator, zero L0 budget tax, preservation lifecycle, and expect_hash E2E ----
+
+// Chats without a title never take one of the Recent Sessions places, whichever source they come from.
+@(test)
+memory_loaded_recent_sessions_skip_untitled :: proc(t: ^testing.T) {
+	fx, alloc := mw_fx_init(t, "loaded-untitled")
+	context.allocator = alloc
+
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
+	for i in 0 ..< 6 {
+		append(&state.claude_history, Agent_Record{id = fmt.tprintf("hist-untitled-%d", i), cwd = fx.proj_a, project = fx.proj_a, title = i == 0 ? " \n" : "", used = i64(1700000900 - i), harness = .Claude})
+	}
+	append(&state.claude_history, Agent_Record{id = "hist-titled", cwd = fx.proj_a, project = fx.proj_a, title = "History chat", used = 1700000100, harness = .Claude})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.open_sessions,
+		Open_Session{id = 1, cwd = fx.proj_a, agent = .Pi, pi_session_id = "open-untitled"},
+		Open_Session{id = 2, cwd = fx.proj_a, agent = .Pi, pi_session_id = "open-titled", title = "Open chat"},
+	)
+
+	// More untitled pi and more Claude rows than the index query's row limit, all newer than the titled closed
+	// pi sessions. The two listed chats' own rows have no title, but still give their handles; the Claude
+	// rows only have the history chat's id in their folder's name.
+	db, err := memory_open_db(memory_db_path())
+	if !testing.expectf(t, err == "" && db != nil, "open db: %s", err) do return
+	add_row :: proc(t: ^testing.T, db: ^sq.DB, path, harness, session_id, title, proj: string, ts: int) {
+		testing.expect_value(t, sq.exec(db, fmt.tprintf(`
+			INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, canonical_project, session_id, title, mtime_ns, size, updated_at)
+				VALUES ('%s', 'transcript', '%s', '', '', '%s', '%s', '%s', '%s', 1, 1, 1);
+			INSERT INTO session_stats(source_path, date_ts) VALUES ('%s', %d);
+		`, path, harness, proj, proj, session_id, title, path, ts)), "")
+	}
+	proj := scope_canonical_project(fx.proj_a)
+	for i in 0 ..< 40 do add_row(t, db, fmt.tprintf("/tmp/untitled-%d.jsonl", i), "pi", fmt.tprintf("sess_%016x", i + 1), i % 2 == 0 ? "" : PI_TRANSCRIPT_UNTITLED, proj, 1796000000 + i)
+	for i in 0 ..< 40 do add_row(t, db, fmt.tprintf("/tmp/hist-titled/other-%d.jsonl", i), "claude", fmt.tprintf("sess_c%015x", i + 1), "Other Claude chat", proj, 1796001000 + i)
+	add_row(t, db, "/tmp/2026_open-titled.jsonl", "pi", "sess_d", PI_TRANSCRIPT_UNTITLED, proj, 1795000003)
+	add_row(t, db, "/tmp/hist-titled.jsonl", "claude", "sess_a", "", proj, 1796000100)
+	add_row(t, db, "/tmp/closed-1.jsonl", "pi", "sess_b", "Closed chat one", proj, 1795000002)
+	add_row(t, db, "/tmp/closed-2.jsonl", "pi", "sess_c", "Closed chat two", proj, 1795000001)
+	sq.close(db)
+
+	r := run_command(Memory_Loaded{}, Caller{kind = .UI})
+	o, ok := mw_check_loaded(t, r)
+	if !ok do return
+	got := make([dynamic]string, context.temp_allocator)
+	for v in o["recent_sessions"].(json.Array) do append(&got, fmt.tprintf("%s %s", mw_str(v.(json.Object), "title"), mw_str(v.(json.Object), "session_id")))
+	testing.expect_value(t, strings.join(got[:], "|", context.temp_allocator), "History chat sess_a|Open chat sess_d|Closed chat one sess_b|Closed chat two sess_c")
+}
 
 @(test)
 memory_refs_validation_budget_and_lifecycle :: proc(t: ^testing.T) {

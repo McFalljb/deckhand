@@ -1385,7 +1385,21 @@ fn a_scroll_area_shows_the_child_that_is_chosen_and_then_leaves_the_scroll_to_th
 struct ListPage {
     list: Entity<RowList>,
     opened: Rc<RefCell<Vec<(String, bool)>>>,
+    acted: Rc<RefCell<Vec<String>>>,
     _opened: Subscription,
+}
+
+impl ListPage {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let list = cx.new(|cx| RowList::new("Found", cx));
+        let (opened, acted) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let (log, did) = (opened.clone(), acted.clone());
+        let _opened = cx.subscribe(&list, move |_, _, event, _| match event {
+            RowListEvent::Open { id, aside } => log.borrow_mut().push((id.to_string(), *aside)),
+            RowListEvent::Act { id, button } => did.borrow_mut().push(format!("{button} {id}")),
+        });
+        Self { list, opened, acted, _opened }
+    }
 }
 
 impl Render for ListPage {
@@ -1402,13 +1416,7 @@ fn hits(files: usize, hits: usize) -> Vec<ListRow> {
 
 #[test]
 fn a_row_list_is_gone_through_by_keys_and_folds() {
-    let mut h = Harness::open(|_, cx| {
-        let list = cx.new(|cx| RowList::new("Found", cx));
-        let opened = Rc::new(RefCell::new(Vec::new()));
-        let log = opened.clone();
-        let _opened = cx.subscribe(&list, move |_, _, RowListEvent::Open { id, aside }, _| log.borrow_mut().push((id.to_string(), *aside)));
-        ListPage { list, opened, _opened }
-    });
+    let mut h = Harness::open(|_, cx| ListPage::new(cx));
     h.update(|p, window, cx| {
         p.list.update(cx, |list, cx| {
             list.set_rows(hits(2, 2), cx);
@@ -1457,4 +1465,61 @@ fn a_row_list_is_gone_through_by_keys_and_folds() {
     let (at, _) = h.find(selected).expect("the selected row is in sight");
     h.mouse(at, at, |_, _, _| {});
     assert_eq!(h.update(|p, _, _| p.opened.borrow().clone()), [("70.7".to_string(), false)]);
+}
+
+#[test]
+fn a_rows_buttons_are_its_own_and_rows_are_left_out_and_go() {
+    let mut h = Harness::open(|_, cx| ListPage::new(cx));
+    h.update(|p, window, cx| {
+        p.list.update(cx, |list, cx| {
+            let button = |id: &'static str, key: &'static str, off| RowButton { id: id.into(), icon: IconName::Replace.into(), label: id.into(), key: key.into(), off };
+            list.set_buttons(vec![button("replace", "shift-enter", false), button("leave", "space", false), button("take", "space", true)], cx);
+            let mut rows = hits(2, 3);
+            for row in &mut rows {
+                (row.acts, row.count) = (row.id != "0.1", row.heading.then_some(3));
+                if !row.heading {
+                    (row.spans, row.with) = (std::iter::once(0..1).collect(), Some("new".into()));
+                }
+            }
+            list.set_rows(rows, cx);
+        });
+        window.focus(&p.list.focus_handle(cx), cx);
+    });
+    let keys = |h: &mut Harness<ListPage>, keys| {
+        h.keys(keys);
+        h.update(|p, _, _| std::mem::take(&mut *p.acted.borrow_mut()))
+    };
+    let does = |h: &mut Harness<ListPage>, act: fn(&mut RowList, &mut Context<RowList>)| h.update(|p, _, cx| p.list.update(cx, act));
+    let selected = |h: &mut Harness<ListPage>| h.update(|p, _, cx| p.list.read(cx).selected().map(|id| id.to_string()).unwrap_or_default());
+
+    assert_eq!(keys(&mut h, "down down space shift-enter"), ["leave 0.0", "replace 0.0"]);
+    assert_eq!(keys(&mut h, "down space shift-enter"), [""; 0], "nothing can be done to that one");
+    does(&mut h, |list, cx| list.set_off(&"0.0".into(), true, cx));
+    assert_eq!(keys(&mut h, "up space shift-enter"), ["take 0.0"]);
+    assert_eq!(keys(&mut h, "up space"), ["leave 0"], "one of its rows is not left out");
+    does(&mut h, |list, cx| list.set_off(&"0.2".into(), true, cx));
+    assert_eq!(keys(&mut h, "space"), ["take 0"], "all that can be are");
+    does(&mut h, |list, cx| list.set_off(&"0".into(), false, cx));
+    assert_eq!(keys(&mut h, "space down space"), ["leave 0", "leave 0.0"]);
+
+    // a row that goes leaves its place to the next, and the last takes its heading along
+    does(&mut h, |list, cx| list.remove(&"0.0".into(), cx));
+    assert_eq!(selected(&mut h), "0.1");
+    does(&mut h, |list, cx| list.remove(&"0.1".into(), cx));
+    does(&mut h, |list, cx| list.remove(&"0.2".into(), cx));
+    assert_eq!(selected(&mut h), "1");
+    assert_eq!(keys(&mut h, "down down down up shift-enter"), ["replace 1.1"]);
+    does(&mut h, |list, cx| list.remove(&"1".into(), cx));
+    assert_eq!((selected(&mut h), keys(&mut h, "down space")), (String::new(), vec![]));
+    assert_eq!(h.update(|p, _, _| p.opened.borrow().len()), 0);
+
+    // a heading with nothing that can be done in it is as it was left
+    does(&mut h, |list, cx| {
+        let mut rows = hits(1, 1);
+        rows[0].acts = true;
+        list.set_rows(rows, cx);
+    });
+    assert_eq!(keys(&mut h, "down space"), ["leave 0"]);
+    does(&mut h, |list, cx| list.set_off(&"0".into(), true, cx));
+    assert_eq!(keys(&mut h, "space"), ["take 0"]);
 }

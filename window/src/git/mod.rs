@@ -2,20 +2,25 @@
 //! to stage one change of it. (The core lists the changes and stages files; the changes of a file that is
 //! being edited are those of the text that is here.)
 //!
-//! Every call runs git and waits for it: never on the window's thread. As the core does
-//! (`GIT_FLAGS`, src/core/changes_run.odin), with names that are no patterns, without optional locks, the repository's hooks or its
-//! file-system monitor, and never for longer than [`TIMEOUT`].
+//! Its parts: [`run`] starts git, [`repo`] has the branches and what goes to the other side and comes
+//! from it, [`act`] does that when the user asks, [`log`] has the commits and [`blame`] whose each line is.
+//!
+//! Every call runs git and waits for it: never on the window's thread.
+
+pub mod act;
+pub mod blame;
+pub mod log;
+pub mod repo;
+pub mod run;
 
 use std::ffi::OsStr;
-use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, PoisonError};
+
+use run::{Failed, Git};
 
 use crate::look::guard;
 
-const TIMEOUT: Duration = Duration::from_secs(5);
 /// More of a file than this is not compared.
 const TEXT_MAX: usize = 16 << 20;
 
@@ -77,19 +82,23 @@ pub fn head(path: &Path) -> Head {
         Ok(Some(filter)) => return Head::none(format!("The Git {filter} changes this file as it is committed: HEAD does not have its text")),
         Err(why) => return Head::none(format!("Whether a Git filter changes this file cannot be told. {why}")),
     }
-    match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Head::Text { text, from },
-        _ => Head::none("HEAD has a binary file here: there are no lines to compare"),
+    match lines(bytes) {
+        Some(text) => Head::Text { text, from },
+        None => Head::none("HEAD has a binary file here: there are no lines to compare"),
     }
 }
 
-/// The text of the file at `path` in the index. None: it has none there, or the file is in a conflict.
-pub fn index(path: &Path) -> Option<String> {
-    let (folder, name) = place(path)?;
+/// The text of the file at `path` in the index. None: it has none there, or the file is in a conflict. An
+/// error: it is a binary file there.
+pub fn index(path: &Path) -> Result<Option<String>, &'static str> {
+    let Some((folder, name)) = place(path) else { return Ok(None) };
     let mut object = std::ffi::OsString::from(":./");
     object.push(name);
-    text(run(&folder, &["cat-file".as_ref(), "blob".as_ref(), &object], TEXT_MAX).ok()?)
+    let Ok(bytes) = run(&folder, &["cat-file".as_ref(), "blob".as_ref(), &object], TEXT_MAX) else { return Ok(None) };
+    lines(bytes).map(Some).ok_or(BINARY)
 }
+
+const BINARY: &str = "Git's index has a binary file here: there are no lines to stage";
 
 /// Where git keeps the HEAD and the index of the checkout the file at `path` is in.
 pub fn dir(path: &Path) -> Option<PathBuf> {
@@ -133,18 +142,18 @@ pub fn stage(path: &Path, head: &str, make: impl FnOnce(&str) -> Result<String, 
         _ => return Err("Git's index has something else in this file's place: use Changes for it".into()),
     };
     let now = run(&folder, &["cat-file".as_ref(), "blob".as_ref(), was.as_ref()], TEXT_MAX).map_err(said)?;
-    let now = text(now).ok_or("Git's index has a binary file here: there are no lines to stage")?;
+    let now = lines(now).ok_or(BINARY)?;
     let new = make(&now)?;
     if new == now {
         return Ok(());
     }
     // (made of what the index has: no filter has a part in it)
-    let new = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), Some(&new), 1 << 16).map_err(said)?;
+    let new = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), &new, 1 << 16).map_err(said)?;
     // A patch between two objects git has, by their full names, needs none of their lines: git looks that
     // the entry is `was` still, and writes, holding the index's lock. The mode stays.
     let name = quoted(file);
     let patch = format!("diff --git \"a/{name}\" \"b/{name}\"\nindex {was}..{}\nBinary files differ\n", String::from_utf8_lossy(&new).trim());
-    give(top, &["apply", "--cached"].map(OsStr::new), Some(&patch), 1 << 16).map(drop).map_err(|why| match why {
+    give(top, &["apply", "--cached"].map(OsStr::new), &patch, 1 << 16).map(drop).map_err(|why| match why {
         Failed::Exit(said) if said.contains("does not match") => "What is staged of the file changed meanwhile: try again".into(),
         Failed::Exit(said) if said.contains("index.lock") => "Another Git command is at work in this checkout: try again".into(),
         why => why.to_string(),
@@ -192,7 +201,7 @@ pub fn hunk_now(root: &Path, path: &str, half: Half, start: usize, body: &str) -
 /// out only where the file still has its lines.
 pub fn discard(root: &Path, patch: &str) -> Result<(), String> {
     let args = ["apply", "-R", "--whitespace=nowarn"].map(OsStr::new);
-    give(root, &args, Some(patch), 1 << 16).map(drop).map_err(|why| why.to_string())
+    give(root, &args, patch, 1 << 16).map(drop).map_err(|why| why.to_string())
 }
 
 /// The folder and the name git knows the file by: where a link leads, as an edit of it does. A file that
@@ -223,12 +232,13 @@ fn renamed_from(folder: &Path, name: &OsStr) -> Option<String> {
 
 /// What stands between the file and what is committed of it, if git has something to do there.
 fn filter(folder: &Path, name: &OsStr) -> Result<Option<String>, Failed> {
-    let said = run(folder, &["check-attr", "-z", "filter", "ident", "working-tree-encoding", "--"].iter().map(OsStr::new).chain([name]).collect::<Vec<_>>(), 1 << 16)?;
-    let said = String::from_utf8_lossy(&said);
+    // (all it has: asked by name, one it does not have is "unspecified", which may be a filter's name too)
+    let said = run(folder, &["check-attr", "-z", "-a", "--"].iter().map(OsStr::new).chain([name]).collect::<Vec<_>>(), 1 << 16)?;
+    let said = text(said).ok_or_else(|| Failed::Exit("the file's attributes are no text".into()))?;
     // <path>\0<attribute>\0<value>\0 of each
     for one in said.split_terminator('\0').collect::<Vec<_>>().chunks(3) {
         match one[1..] {
-            [_, "" | "unspecified" | "unset"] | ["filter" | "working-tree-encoding", "set"] => {}
+            // ("set" and "unset" are what git says of one without a name, and may be names)
             ["filter", name] => {
                 for what in ["clean", "process"] {
                     match run(folder, &["config".as_ref(), "--get".as_ref(), format!("filter.{name}.{what}").as_ref()], 1 << 16) {
@@ -238,7 +248,9 @@ fn filter(folder: &Path, name: &OsStr) -> Result<Option<String>, Failed> {
                     }
                 }
             }
-            [what, _] => return Ok(Some(format!("attribute “{what}”"))),
+            ["ident" | "working-tree-encoding", "" | "unspecified" | "unset"] | ["working-tree-encoding", "set"] => {}
+            [what @ ("ident" | "working-tree-encoding"), _] => return Ok(Some(format!("attribute “{what}”"))),
+            [_, _] => {}
             _ => return Err(Failed::Exit("it did not say what the file's attributes are".into())),
         }
     }
@@ -249,91 +261,19 @@ fn text(bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Why git gave no answer.
-#[derive(Debug)]
-enum Failed {
-    /// What it said as it ended
-    Exit(String),
-    TimedOut,
-    TooBig,
-    NotStarted(String),
-}
-
-impl std::fmt::Display for Failed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Exit(said) => write!(f, "Git failed: {}", said.lines().last().unwrap_or("it did not say why").trim_start_matches("fatal: ")),
-            Self::TimedOut => write!(f, "Git took too long"),
-            Self::TooBig => write!(f, "The file is too large to compare"),
-            Self::NotStarted(why) => write!(f, "Git could not be started: {why}"),
-        }
-    }
-}
-
-fn git() -> Command {
-    #[allow(unused_mut)]
-    let mut git = Command::new("git");
-    // (devbox, which runs the tests, points Apple's git at a developer folder that has none)
-    #[cfg(test)]
-    git.env_remove("DEVELOPER_DIR");
-    git
+/// The text of a file. None: it is a binary one.
+fn lines(bytes: Vec<u8>) -> Option<String> {
+    text(bytes).filter(|text| !text.contains('\0'))
 }
 
 /// What git prints in `folder`: at most `cap` bytes.
 fn run(folder: &Path, args: &[&OsStr], cap: usize) -> Result<Vec<u8>, Failed> {
-    give(folder, args, None, cap)
+    Git::looks(folder).run(args, cap)
 }
 
 /// The same, with `input` for it to read.
-fn give(folder: &Path, args: &[&OsStr], input: Option<&str>, cap: usize) -> Result<Vec<u8>, Failed> {
-    let mut git = git();
-    git.args(["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C"]).arg(folder).args(args);
-    // the repository is the folder's, whatever this program was started from
-    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"] {
-        git.env_remove(name);
-    }
-    git.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = git.spawn().map_err(|why| Failed::NotStarted(why.to_string()))?;
-    let until = Instant::now() + TIMEOUT;
-    let out = reads(child.stdout.take(), cap);
-    let said = reads(child.stderr.take(), 1 << 16);
-    if let Some((mut pipe, input)) = child.stdin.take().zip(input.map(str::to_owned)) {
-        std::thread::spawn(move || drop(pipe.write_all(input.as_bytes())));
-    }
-    let printed = match out.recv_timeout(TIMEOUT) {
-        Ok(printed) if printed.len() <= cap => printed,
-        ended => {
-            stop(&mut child);
-            return Err(if ended.is_ok() { Failed::TooBig } else { Failed::TimedOut });
-        }
-    };
-    let said = said.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_else(|_| {
-        let _ = child.kill();
-        Vec::new()
-    });
-    match child.wait() {
-        Ok(status) if status.success() => Ok(printed),
-        Ok(_) => Err(Failed::Exit(String::from_utf8_lossy(&said).trim().to_owned())),
-        Err(why) => Err(Failed::Exit(why.to_string())),
-    }
-}
-
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Reads all of a pipe on a thread of its own, so that neither fills up; one byte over `cap` at most.
-fn reads(pipe: Option<impl Read + Send + 'static>, cap: usize) -> mpsc::Receiver<Vec<u8>> {
-    let (tell, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(cap as u64 + 1).read_to_end(&mut all);
-        }
-        let _ = tell.send(all);
-    });
-    heard
+fn give(folder: &Path, args: &[&OsStr], input: &str, cap: usize) -> Result<Vec<u8>, Failed> {
+    Git::looks(folder).reads(input).run(args, cap)
 }
 
 #[cfg(test)]
@@ -365,7 +305,7 @@ pub mod tests {
         }
 
         pub fn git(&self, args: &[&str]) -> String {
-            let out = git().arg("-C").arg(self.0.path()).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            let out = run::command().arg("-C").arg(self.0.path()).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         }
@@ -382,6 +322,10 @@ pub mod tests {
             self.git(&["add", "-A"]);
             self.git(&["commit", "-q", "-m", "a commit"]);
         }
+    }
+
+    fn index(path: &Path) -> Option<String> {
+        super::index(path).unwrap()
     }
 
     fn has(text: &str) -> Head {
@@ -486,10 +430,10 @@ pub mod tests {
         assert_eq!(repo.git(&["status", "--porcelain", "folder/only"]), " D folder/only\n");
     }
 
-    // The whole way, with texts of a few lines that are often alike: what comes into the index is what was
-    // there with the change that was pressed, else it stays; several at once each get their turn.
+    // The whole way: of all that are pressed at once one is staged, as it was shown, and the others are when
+    // what the index has is read again.
     #[test]
-    fn changes_pressed_at_once_all_go_into_the_index_and_nothing_goes_out() {
+    fn of_changes_pressed_at_once_one_goes_into_the_index_and_nothing_goes_out() {
         use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
         let repo = Repo::new();
         let lines = |change: &[(usize, &str)]| (1..=40).map(|n| change.iter().find(|c| c.0 == n).map_or(format!("line {n}\n"), |c| format!("{}\n", c.1))).collect::<String>();
@@ -499,21 +443,55 @@ pub mod tests {
         repo.commit();
         repo.stage("a.txt", &lines(&[own]));
         repo.stage("b.txt", "B\n");
-        let changes: Vec<_> = (0..8).map(|n| (n * 5 + 2, ["one", "two", "same", "same", "three", "four", "same", "five"][n])).collect();
-        let text = lines(&changes);
-        // (as the editor saw it before the first press)
-        let base = GitBase { head: was.clone(), index: index(&file) };
-        let marks = git_marks(&base, &text);
-        assert_eq!(marks.len(), 8);
-        std::thread::scope(|all| {
-            for mark in &marks {
-                all.spawn(|| stage(&file, &was, |index| staged(&GitBase { index: Some(index.into()), ..base.clone() }, &text, mark).map_err(Into::into)).unwrap());
-            }
-        });
-        let mut all = changes.clone();
+        let mut all: Vec<_> = (0..8).map(|n| (n * 5 + 2, ["one", "two", "same", "same", "three", "four", "same", "five"][n])).collect();
         all.push(own);
+        let text = lines(&all);
+        for left in (1..=8).rev() {
+            let base = GitBase { head: was.clone(), index: index(&file) };
+            let marks: Vec<_> = git_marks(&base, &text).into_iter().filter(|m| !m.staged).collect();
+            assert_eq!(marks.len(), left);
+            let press = |mark| stage(&file, &was, |now| staged(&base, &text, mark, now).map_err(Into::into)).is_ok();
+            let done = std::thread::scope(|all| {
+                let pressed: Vec<_> = marks.iter().map(|mark| all.spawn(move || press(mark))).collect();
+                pressed.into_iter().map(|one| one.join().unwrap()).collect::<Vec<_>>()
+            });
+            let one = marks.iter().zip(&done).find(|(_, done)| **done).unwrap().0;
+            assert_eq!(done.iter().filter(|done| **done).count(), 1);
+            assert_eq!(index(&file).as_deref(), staged(&base, &text, one, base.index.as_ref().unwrap()).as_deref().ok());
+        }
         assert_eq!(index(&file).unwrap(), lines(&all));
         assert_eq!(index(&repo.path("b.txt")).as_deref(), Some("B\n"));
+    }
+
+    // `git add -N` has the index say that the file is empty, a conflict that it has three texts, and of a file
+    // that git does not know there is nothing to compare.
+    #[test]
+    fn a_file_that_is_half_in_the_index() {
+        use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
+        let repo = Repo::new();
+        let file = repo.write("a.txt", "a\nb\n");
+        repo.commit();
+        repo.git(&["rm", "-q", "--cached", "a.txt"]);
+        assert_eq!(index(&file), None);
+        repo.write("a.txt", "a\nB\n");
+        repo.write("new.txt", "a\n");
+        assert_eq!(head(&repo.path("new.txt")), Head::New);
+        repo.git(&["add", "-N", "a.txt", "new.txt"]);
+        assert_eq!(head(&repo.path("new.txt")), Head::New);
+        for (up, out) in [(false, "a\nB\n"), (true, "a\nb\n")] {
+            let base = GitBase { head: "a\nb\n".into(), index: index(&file) };
+            let mark = git_marks(&base, "a\nB\n").into_iter().find(|m| m.staged == up).unwrap();
+            stage(&file, &base.head, |now| staged(&base, "a\nB\n", &mark, now).map_err(Into::into)).unwrap();
+            assert_eq!(index(&file).as_deref(), Some(out));
+        }
+
+        let entry = repo.git(&["ls-files", "-s", "a.txt"]);
+        let object = entry.split(' ').nth(1).unwrap();
+        repo.git(&["update-index", "--force-remove", "a.txt"]);
+        let sides: String = (1..=3).map(|side| format!("100644 {object} {side}\ta.txt\n")).collect();
+        give(&repo.path(""), &["update-index", "--index-info"].map(OsStr::new), &sides, 1 << 16).unwrap();
+        assert_eq!((repo.git(&["ls-files", "-u"]).lines().count(), index(&file)), (3, None));
+        assert!(stage(&file, "a\nb\n", |_| panic!("which one?")).unwrap_err().contains("in a conflict"));
     }
 
     #[test]
@@ -558,7 +536,7 @@ pub mod tests {
         let tree = away.path().join("tree");
         repo.git(&["worktree", "add", "-q", "-b", "other", tree.to_str().unwrap()]);
         std::fs::write(tree.join("a.rs"), "other\n").unwrap();
-        let there = git().arg("-C").arg(&tree).args(["commit", "-qam", "there"]).output().unwrap();
+        let there = run::command().arg("-C").arg(&tree).args(["commit", "-qam", "there"]).output().unwrap();
         assert!(there.status.success(), "{there:?}");
         assert_eq!((head(&file), head(&tree.join("a.rs"))), (has("main\n"), has("other\n")));
         // and is watched where that is
@@ -581,6 +559,27 @@ pub mod tests {
         repo.git(&["config", "filter.shout.smudge", &format!("touch '{}'; cat", ran.display())]);
         assert!(why(head(&file)).contains("“shout”"));
         assert!(!ran.exists());
+    }
+
+    // `check-attr` says the same of `filter=set` and of `filter`, which has no driver.
+    #[test]
+    fn a_filter_may_be_called_what_git_calls_no_filter() {
+        for name in ["set", "unset", "unspecified", ""] {
+            let repo = Repo::new();
+            let file = repo.write("a.txt", "text\n");
+            repo.commit();
+            repo.git(&["config", &format!("filter.{name}.clean"), "tr a-z A-Z"]);
+            assert_eq!(head(&file), has("text\n"), "{name}: it is not this file's");
+            repo.write(".gitattributes", format!("*.txt filter={name}\n"));
+            assert_ne!(repo.git(&["hash-object", "a.txt"]), repo.git(&["hash-object", "--no-filters", "a.txt"]), "{name}: git runs it");
+            assert!(why(head(&file)).contains(&format!("“{name}”")));
+            assert!(stage(&file, "text\n", |_| panic!("it is not read")).is_err());
+            repo.git(&["config", "--unset", &format!("filter.{name}.clean")]);
+            for off in [format!("filter={name}"), "filter".into(), "-filter".into(), "!filter".into()] {
+                repo.write(".gitattributes", format!("*.txt {off}\n"));
+                assert_eq!(head(&file), has("text\n"), "{off}: nothing runs");
+            }
+        }
     }
 
     // It may have come, or be set up, while the editor is open.

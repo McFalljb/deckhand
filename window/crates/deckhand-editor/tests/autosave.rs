@@ -338,6 +338,25 @@ fn nothing_is_saved_while_the_user_is_asked_whether_it_may_go() {
     }
 }
 
+/// Git, or a replace, changes files on the disk, and another begins before it ends.
+#[test]
+fn nothing_is_saved_by_itself_while_files_are_changed_on_the_disk() {
+    let mut p = page("a\n", |s| s.autosave = Autosave::Pause);
+    p.types("x");
+    let store = p.desk.store.clone();
+    let hold = |p: &mut Page, on| p.desk.cx.update(|cx| store.update(cx, |s, cx| s.hold_saves(on, cx)));
+    hold(&mut p, true);
+    hold(&mut p, true);
+    p.deciding(true);
+    p.deciding(false);
+    hold(&mut p, false);
+    p.after(PAUSE * 5);
+    assert_eq!(p.disk(), "a\n");
+    hold(&mut p, false);
+    p.after(PAUSE);
+    assert_eq!(p.disk(), "xa\n");
+}
+
 /// What another client typed is not this user's to save, also when they pressed Undo over it.
 #[test]
 fn an_undo_that_changed_nothing_owes_no_save() {
@@ -407,7 +426,8 @@ fn a_refused_one_takes_back_only_what_it_was_for() {
 /// The rules are being read again: the ones before are nothing to save by.
 #[test]
 fn no_save_goes_by_rules_that_may_be_old() {
-    let saved_by = |answers: &dyn Fn(&mut Document, u64, u64, &mut gpui_kit::Context<Document>)| {
+    type Answers = fn(&mut Document, u64, u64, &mut gpui_kit::Context<Document>);
+    let saved_by = |answers: Answers| {
         let mut p = page("a  \n", |s| s.trim_spaces = true);
         p.types("x");
         p.desk.settle();
@@ -419,10 +439,12 @@ fn no_save_goes_by_rules_that_may_be_old() {
         p.desk.settle();
         p.disk().to_owned()
     };
-    let trim = |on| FileRules { trim_spaces: Some(on), ..Default::default() };
-    assert_eq!(saved_by(&|d, _, last, cx| d.set_rules(last, trim(false), cx)), "xa  \n");
-    assert_eq!(saved_by(&|d, _, last, cx| d.set_rules(last, FileRules::default(), cx)), "xa\n", "the same as before");
-    assert_eq!(saved_by(&|d, first, _, cx| d.set_rules(first, trim(true), cx)), "a  \n", "only the last counts");
+    fn trim(on: bool) -> FileRules {
+        FileRules { trim_spaces: Some(on), ..Default::default() }
+    }
+    assert_eq!(saved_by(|d, _, last, cx| d.set_rules(last, trim(false), cx)), "xa  \n");
+    assert_eq!(saved_by(|d, _, last, cx| d.set_rules(last, FileRules::default(), cx)), "xa\n", "the same as before");
+    assert_eq!(saved_by(|d, first, _, cx| d.set_rules(first, trim(true), cx)), "a  \n", "only the last counts");
     // none comes: each save waits its time, and goes as it is
     let mut p = page("a  \n", |s| s.trim_spaces = true);
     p.desk.cx.update(|cx| p.doc.update(cx, |d, _| d.ask_rules()));

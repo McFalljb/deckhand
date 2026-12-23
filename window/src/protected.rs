@@ -2251,6 +2251,7 @@ mod tests {
     }
 
     /// Every key of the answer stays in the prompt, and only the user's Enter or click sends it.
+    #[cfg(target_os = "macos")] // (its keys are the Mac's)
     #[test]
     fn what_a_mod_asks_for_is_typed_here_and_sent_as_typed() {
         let typed = |rig: &mut Rig| rig.with(|l, _, _| (l.typed.text.clone(), l.typed.caret));
@@ -2335,6 +2336,7 @@ mod tests {
         assert_eq!(ime(&mut rig, false, "x"), Default::default(), "nothing is typed there");
     }
 
+    #[cfg(target_os = "macos")] // (its keys are the Mac's)
     #[test]
     fn an_item_is_picked_by_key_filter_or_click() {
         let items: Vec<String> = (0..40).map(|i| format!("Branch {i}")).chain(["fix/\u{202e}Login".into()]).collect();

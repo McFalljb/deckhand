@@ -48,6 +48,7 @@ export default class Work extends View {
     this.changes = watch((s) => s.files?.changes?.count ?? 0);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen
     this.atlas = watch((s) => (s.desk.home_open ? { name: s.atlas.name, waits: waitsOf(s) } : null), shallow); // while it is on screen
+    this.ideCommit = watch((s) => /** @type {any} */ (s.ui.ide_commit) ?? null); // what a commit did to a file (ide/history.js)
     this.ideNote = watch((s) => /** @type {any} */ (s.ui.ide_note) ?? null); // why the IDE cannot show a change here
 
     this.renaming = OverlayState.new("modal");
@@ -93,8 +94,9 @@ export default class Work extends View {
     const notices = this.notices.render(session, session && this.focusedTab());
     if (session && !session.home) work.child(this.header(session));
     if (notices) work.child(notices).child(Divider.new());
-    const note = this.ideNote.value;
-    if (note) work.child(EmptyState.new(note.title).icon("replace").description(note.text).action(Button.new("note-explorer").label("Show the explorer").on_click(() => setUi({ ide_tab: "tree" }))));
+    const [note, commit] = [this.ideNote.value, this.ideCommit.value];
+    if (commit) work.child(this.commitDiff(commit));
+    else if (note) work.child(EmptyState.new(note.title).icon("replace").description(note.text).action(Button.new("note-explorer").label("Show the explorer").on_click(() => setUi({ ide_tab: "tree" }))));
     else work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
     work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
     const shut = session && this.rail.value;
@@ -435,6 +437,26 @@ export default class Work extends View {
     const front = this.modFront;
     if (front?.over !== pane.active || !this.hasMods(pane)) return undefined;
     return this.modPanes.value.find((one) => one.mod === front.mod && one.pane === front.pane);
+  }
+
+  /** What a commit did to a file, over the tabs until it is closed. */
+  commitDiff({ root, hash, short, subject, path, from }) {
+    const close = () => setUi({ ide_commit: null });
+    const box = div().flex_1().min_h_0().w_full().flex().flex_col();
+    box.on_key_down((event, cx) => event.keystroke === "escape" && (cx.stop_propagation(), close()));
+    return box
+      .child(
+        Row.new()
+          .h(STRIP)
+          .flex_none()
+          .spacing("sm")
+          .inset("md", "none")
+          .child(Text.new(short).size("sm").ink("muted").mono().flex_none())
+          .child(Text.new(subject).size("sm").flex_1().min_w_0().truncate())
+          .child(IconButton.new("commit-close", "close", "Back to the tabs (Esc)").size("sm").variant("ghost").on_click(close)),
+      )
+      .child(Divider.new())
+      .child(div().flex_1().min_h_0().w_full().child(Surface.new("commit-diff", { kind: "diff", root, commit: hash, path, ...(from && { from }) })));
   }
 
   /** What a tab shows. Its id is the tab's own, so the window keeps the same one wherever the tab goes. */

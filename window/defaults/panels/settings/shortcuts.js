@@ -113,6 +113,7 @@ export const SHORTCUTS = [
       ["search_project", "Search in project…", "shift-cmd-f"],
       ["search_next", "Next search result", "f4"],
       ["search_prev", "Previous search result", "shift-f4"],
+      ["replace_project", "Replace in project…", "shift-cmd-h"],
     ],
   ],
   [

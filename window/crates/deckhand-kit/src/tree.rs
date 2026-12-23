@@ -38,7 +38,7 @@ const LEVEL: f32 = 12.;
 #[action(namespace = deckhand_kit, no_json, no_register)]
 struct TreeKey(SharedString);
 
-fn same_key(written: &str, stroke: &Keystroke) -> bool {
+pub(crate) fn same_key(written: &str, stroke: &Keystroke) -> bool {
     let (here, os) = if cfg!(target_os = "macos") { (written.to_string(), OperatingSystem::Mac) } else { (written.replace("cmd-", "ctrl-"), OperatingSystem::Linux) };
     Keystroke::parse_with_os(&here, os).is_ok_and(|key| key.modifiers == stroke.modifiers && key.key == stroke.key)
 }

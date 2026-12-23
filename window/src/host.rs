@@ -19,7 +19,7 @@ use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, Sha
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
-use crate::surfaces::{CoreLink, Surfaces};
+use crate::surfaces::{CommitFile, CoreLink, Surfaces};
 
 /// The ids of the commands scripts send.
 const ID_PREFIX: &str = "script:";
@@ -36,11 +36,15 @@ pub struct Host {
     /// message ids, whose each is and what it asks.
     asking: RefCell<BTreeMap<String, (Origin, Value)>>,
     look: crate::look::Look,
+    pub replace: crate::replace::Replace,
+    git: crate::git::act::Acts,
 }
 
 impl Host {
     pub fn new(link: Rc<CoreLink>) -> Self {
-        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default(), look: crate::look::Look::default() }
+        let look = crate::look::Look::default();
+        let replace = crate::replace::Replace::new(look.plan.clone());
+        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default(), look, replace, git: crate::git::act::Acts::default() }
     }
 
     /// `command` went to the core as message `id`, for a script of `origin`.
@@ -213,6 +217,17 @@ impl HostApi for Host {
         self.look.ask(request, found, places.map(|places| places.surfaces.clone()), cx);
     }
 
+    fn replace(&self, request: Value, told: Finds, cx: &mut App) {
+        let (places, app) = (self.places.borrow().clone(), self.app.borrow().clone());
+        let Some(places) = places else { return };
+        self.replace.ask(request, told, places.surfaces.clone(), move |outcome, cx| drop(app.update(cx, |app, cx| app.replaced(outcome, cx))), cx);
+    }
+
+    fn git(&self, request: Value, found: Finds, cx: &mut App) {
+        let places = self.places.borrow().clone();
+        self.git.ask(request, found, places.map(|places| places.surfaces.clone()), cx);
+    }
+
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {
         let app = self.app.borrow().clone();
         cx.defer(move |cx| drop(app.update(cx, |app, cx| app.run_action(action, Some(origin), cx))));
@@ -225,6 +240,17 @@ impl SurfaceHost for Host {
         let (Some(places), false) = (places, matches!(req.kind, SurfaceKind::ModSlot { .. })) else {
             return note("Nothing runs here now", cx);
         };
+        if req.props["commit"].is_string() {
+            // (a mod reads no files by a panel's piece)
+            let of = serde_json::from_value::<CommitFile>(req.props).ok().filter(|_| !matches!(req.origin, Origin::Mod(_)));
+            let Some(of) = of else { return note("This commit cannot be shown", cx) };
+            let surfaces = places.surfaces.clone();
+            let held = surfaces.downgrade();
+            let _ = window.use_keyed_state(req.id, cx, |_, cx| {
+                cx.on_release(move |_: &mut (), cx| drop(held.update(cx, |s, _| s.unmount_commit()))).detach();
+            });
+            return div().size_full().child(surfaces.update(cx, |s, cx| s.mount_commit(of, cx))).into_any_element();
+        }
         let number = |key: &str| req.props[key].as_u64().unwrap_or(0);
         let wants = Wants { tab: Some(number("tab_id")).filter(|id| *id != 0).unwrap_or(number("tab")), session: number("session") };
         let place = window.use_keyed_state(req.id.clone(), cx, |_, cx| {

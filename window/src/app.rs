@@ -19,6 +19,7 @@ use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
+use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::settings::EditorSettings;
@@ -46,6 +47,7 @@ use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::recent_tabs::{self, Press, RecentTabs};
+use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 use crate::watch::FileWatch;
 
@@ -292,6 +294,14 @@ enum Does {
     SaveAll,
     /// the files whose unsaved text the core kept
     Recovered,
+    /// something of git in the IDE panel: `ui.ide_git_ask` says what
+    Git(&'static str),
+    /// the commits of a file, and one of them
+    History(PathBuf),
+    /// who wrote the lines shows here, or no more
+    Blame(Blames),
+    /// the commit that wrote the line at the caret
+    ShowCommit,
     /// the file on screen, in the Finder
     Reveal(String),
     /// ...of the page on screen
@@ -306,6 +316,9 @@ enum Does {
     Recent,
     /// the project's search, by the core's command, for what is selected in the editor
     Search(Value),
+    /// the project's search with its Replace row, for what is selected in the editor
+    Replace,
+    UndoReplace,
     /// the search's next match (1), or the one before (-1): the IDE panel has them
     Hit(i64),
     /// the terminal scrolls by prompts
@@ -334,6 +347,10 @@ pub struct DeckhandApp {
     asked: HashMap<String, After>,
     /// how often the user went through the search's results
     search_steps: u64,
+    /// how often something was asked of git in the IDE panel
+    git_asks: u64,
+    /// where the file is whose commits are asked for
+    placing: Option<(u64, Task<()>)>,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
@@ -557,6 +574,8 @@ impl DeckhandApp {
                 files: ProjectFiles::default(),
                 files_gen: 0,
                 explorer_asks: 0,
+                git_asks: 0,
+                placing: None,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
@@ -613,6 +632,8 @@ impl DeckhandApp {
     fn start_surfaces(&mut self, options: SurfacesOptions, window: &mut Window, cx: &mut Context<Self>) {
         let surfaces = cx.new(|cx| Surfaces::new(self.link.clone(), options, cx));
         cx.observe_in(&surfaces, window, |this, _, window, cx| {
+            let tab = this.active_tab(cx);
+            this.placing.take_if(|(of, _)| *of != tab); // the user went on
             this.follow_focus(window, cx);
             this.follow_recent(window, cx);
             this.update_menus(cx);
@@ -621,6 +642,7 @@ impl DeckhandApp {
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
+            SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list, which the focus on its tab brings up
             SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
@@ -1015,7 +1037,9 @@ impl DeckhandApp {
 
     fn does(&self, id: &str, now: &Now, cx: &App) -> Option<Does> {
         let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
-        let kind = shown.as_ref().map(|(_, _, kind)| *kind);
+        // (also where there is no tab under it)
+        let commit = self.surfaces.as_ref().is_some_and(|s| s.read(cx).shows_commit());
+        let kind = if commit { Some(SurfaceKind::Diff) } else { shown.as_ref().map(|(_, _, kind)| *kind) };
         let editor = matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown));
         match id {
             "quit" => return Some(Does::Close),
@@ -1038,11 +1062,27 @@ impl DeckhandApp {
             "stage_change" | "revert_change" if kind == Some(SurfaceKind::Diff) => {
                 let (surfaces, tab, _) = shown?;
                 let (n, does) = if id == "stage_change" { (0, Does::Diff(|d, window, cx| d.act(0, window, cx))) } else { (1, Does::Diff(|d, window, cx| d.act(1, window, cx))) };
-                return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
+                return surfaces.front_diff(tab)?.read(cx).can_act(n).then_some(does);
             }
             "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
+            "replace_project" => return self.transport.is_some().then_some(Does::Replace),
+            "undo_replace" => return self.host.replace.can_undo().then_some(Does::UndoReplace),
             "search_next" => return Some(Does::Hit(1)),
             "search_prev" => return Some(Does::Hit(-1)),
+            "git_branches" | "git_sync" | "git_history" => {
+                return Some(Does::Git(match id {
+                    "git_branches" => "branches",
+                    "git_sync" => "sync",
+                    _ => "history",
+                }));
+            }
+            "file_history" => {
+                let (surfaces, tab, _) = shown?;
+                return surfaces.file_path(tab).map(|path| Does::History(path.into()));
+            }
+            "toggle_blame" => return Some(Does::Blame(Blames::Line)),
+            "toggle_blame_all" => return Some(Does::Blame(Blames::All)),
+            "show_commit" => return editor.then_some(Does::ShowCommit),
             "goto_symbol" => return editor.then_some(Does::Symbols),
             "go_back" | "go_forward" => return self.surfaces.as_ref()?.read(cx).can_go(id == "go_back").then(|| Does::Go(id == "go_back")),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
@@ -1100,9 +1140,20 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
+            Does::Replace => {
+                self.search_steps += 1;
+                let partial = json!({ "ide_open": true, "ide_tab": "search", "ide_search_text": self.selected_words(&script, cx), "ide_replace_focus": self.search_steps });
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial.as_object().cloned().expect("it is one"), cx));
+            }
+            // (a mod can run no action of the window's: this one writes to files)
+            Does::UndoReplace if matches!(script, Some(deckhand_shell::Origin::Mod(_))) => {}
+            Does::UndoReplace => {
+                let Some(surfaces) = self.surfaces.clone() else { return };
+                let this = cx.weak_entity();
+                self.host.replace.undo(surfaces, move |outcome, cx| drop(this.update(cx, |this, cx| this.replaced(outcome, cx))), cx);
+            }
             Does::Search(command) => {
-                let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
-                let words = Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX);
+                let words = self.selected_words(&script, cx);
                 self.set_ui("ide_search_text", words.into(), cx);
                 self.act(Does::Command(command), script, cx);
             }
@@ -1129,6 +1180,21 @@ impl DeckhandApp {
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
             Does::Recovered => self.open_recovered(cx),
+            Does::Git(what) => {
+                self.ask_no_history(cx);
+                self.ask_git(json!({ "what": what }), cx);
+            }
+            Does::History(path) => self.show_history(path, None, cx),
+            Does::Blame(blames) => {
+                if let Some(surfaces) = &self.surfaces {
+                    surfaces.update(cx, |s, cx| s.toggle_blame(blames, cx));
+                }
+                self.update_menus(cx);
+            }
+            Does::ShowCommit => {
+                self.ask_no_history(cx);
+                self.in_tab(cx, |surfaces, tab, _, cx| surfaces.show_commit(tab, cx));
+            }
             Does::Reveal(path) => {
                 if !self.machine.reveal(&path, cx) {
                     self.toast(Tone::Danger, format!("There is no {path}"), cx);
@@ -1140,7 +1206,7 @@ impl DeckhandApp {
                 }
             }),
             Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
-                if let Some(diff) = surfaces.diff(tab).cloned() {
+                if let Some(diff) = surfaces.front_diff(tab).cloned() {
                     diff.update(cx, |d, cx| act(d, window, cx));
                 }
             }),
@@ -1207,6 +1273,28 @@ impl DeckhandApp {
         }
     }
 
+    /// What is selected in the editor on screen, to look for in the project; no mod hears of it.
+    fn selected_words(&self, script: &Option<deckhand_shell::Origin>, cx: &App) -> Option<String> {
+        let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
+        Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX)
+    }
+
+    /// A replace in the project is over, or its undo: the user is told, and the search's panel (`ui.ide_replaced`).
+    pub fn replaced(&mut self, outcome: &Outcome, cx: &mut Context<Self>) {
+        let (tone, said) = outcome.says();
+        let (undo, this) = (!outcome.undo && self.host.replace.can_undo(), cx.weak_entity());
+        self.in_window(cx, move |_, window, cx| {
+            let toast = Toast::new(tone, said).named("replaced").goes(tone == Tone::Success);
+            let action = deckhand_kit::action("undo_replace").expect("it is in ACTIONS");
+            let toast = if undo { toast.action("Undo", move |_, cx| drop(this.update(cx, |this, cx| this.run_action(action, None, cx)))) } else { toast };
+            toast.show(window, cx);
+        });
+        self.search_steps += 1;
+        let told = json!({ "n": self.search_steps, "undone": outcome.undo, "can_undo": self.host.replace.can_undo() });
+        self.set_ui("ide_replaced", told, cx);
+        self.update_menus(cx);
+    }
+
     /// Runs `act` for the tab on screen, once whatever runs now is done.
     /// Opens each file whose unsaved text the core kept: its editor says what can be done with that.
     fn open_recovered(&mut self, cx: &mut Context<Self>) {
@@ -1220,6 +1308,44 @@ impl DeckhandApp {
             let more = if gone.len() > 1 { format!(" and {} more", gone.len() - 1) } else { String::new() };
             self.toast(Tone::Warning, format!("{path}{more} is gone from disk. Put a file back there to get its text."), cx);
         }
+    }
+
+    /// Has the IDE panel do it (`askedOfGit`, ide/main.js).
+    fn ask_git(&mut self, mut ask: Value, cx: &mut Context<Self>) {
+        self.git_asks += 1;
+        ask["n"] = self.git_asks.into();
+        let mut partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_git_ask".into(), ask.clone())]);
+        if ask["what"] == "history" {
+            partial.insert("ide_tab".into(), "history".into());
+        }
+        self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+    }
+
+    /// What was asked for before is not waited for any more: something else is.
+    fn ask_no_history(&mut self, cx: &mut Context<Self>) {
+        self.placing = None;
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, _| s.find_no_commit());
+        }
+    }
+
+    fn active_tab(&self, cx: &App) -> u64 {
+        self.surfaces.as_ref().map_or(0, |surfaces| surfaces.read(cx).active_tab())
+    }
+
+    /// The commits of the file at `path`, and one of them. What was asked for last is shown.
+    fn show_history(&mut self, path: PathBuf, commit: Option<BlameCommit>, cx: &mut Context<Self>) {
+        self.ask_no_history(cx);
+        let placed = cx.background_spawn(async move { crate::git::repo::place(&path) });
+        let places = cx.spawn(async move |this, cx| {
+            let placed = placed.await;
+            let (hash, was) = commit.map(|commit| (commit.hash, commit.path)).unzip();
+            let _ = this.update(cx, |this, cx| match placed {
+                Ok((root, path)) => this.ask_git(json!({ "what": "history", "root": root, "path": path, "hash": hash, "was": was.flatten() }), cx),
+                Err(why) => this.toast(Tone::Info, why, cx),
+            });
+        });
+        self.placing = Some((self.active_tab(cx), places));
     }
 
     fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
@@ -1248,6 +1374,7 @@ impl DeckhandApp {
             "dim_panes" => settings["dim_panes_off"] == false,
             "edit_ui" => self.gallery_open(cx),
             "inspect_ui" => self.inspect_open(cx),
+            "toggle_blame" | "toggle_blame_all" => self.surfaces.as_ref().is_some_and(|s| s.read(cx).blames() == if *id == "toggle_blame" { Blames::Line } else { Blames::All }),
             "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
             id if now.is_on(id) == Some(true) => true,
             id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
@@ -3553,6 +3680,58 @@ mod link_tests {
         assert_eq!(desk.enabled(&["next_change", "revert_change"]), [false; 2]);
     }
 
+    // It is over the work area, whether a tab is there or not.
+    #[test]
+    fn a_commits_diff_has_its_keys_without_a_tab() {
+        let mut desk = Desk::new(json!([]));
+        let keys = ["find_in_file", "find_next", "next_change", "prev_change"];
+        let can = |desk: &mut Desk| desk.cx.read_entity(&desk.view, |v, cx| keys.map(|id| v.does(id, &v.now(cx), cx).is_some()));
+        assert_eq!(can(&mut desk), [false; 4]);
+        let of: crate::surfaces::CommitFile = serde_json::from_value(json!({"root": "/nowhere", "commit": "0123456", "path": "a.rs"})).unwrap();
+        desk.cx.update(|cx| desk.surfaces.update(cx, |s, cx| drop(s.mount_commit(of, cx))));
+        assert_eq!(can(&mut desk), [true; 4]);
+        // and ⌃Tab goes on from under it to the tab used last (which closes it: ide/main.js)
+        let tabs = |front: u64| if front == 7 { json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]) } else { json!([[8, "shell_tab", {}], [7, "editor_tab", {"path": FILE}]]) };
+        desk.tabs(tabs(8));
+        desk.tabs(tabs(7));
+        assert_eq!(desk.press("ctrl-tab"), [] as [Value; 0]);
+        assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 8})]);
+    }
+
+    // The editor's question about one file is over once there is another.
+    #[test]
+    fn of_two_files_whose_history_is_asked_for_the_last_is_shown() {
+        let repo = crate::git::tests::Repo::new();
+        let [a, b] = ["a.rs", "b.rs"].map(|name| repo.write(name, "one\n"));
+        let mut desk = Desk::new(json!([]));
+        desk.cx.update(|cx| {
+            desk.view.update(cx, |v, cx| {
+                v.show_history(a, None, cx);
+                v.show_history(b, Some(BlameCommit { hash: "abc".into(), path: Some("old.rs".into()), ..BlameCommit::default() }), cx);
+            })
+        });
+        desk.settle();
+        let ask = desk.ui("ide_git_ask");
+        assert_eq!((&ask["path"], &ask["hash"], &ask["was"], &ask["n"]), (&json!("b.rs"), &json!("abc"), &json!("old.rs"), &json!(1)));
+        // nor is it waited for when the user asks for the branch's, or goes to another tab
+        let ask_then = |desk: &mut Desk, then: &dyn Fn(&mut DeckhandApp, &mut Context<DeckhandApp>)| {
+            desk.cx.update(|cx| {
+                desk.view.update(cx, |v, cx| {
+                    v.show_history(repo.path("a.rs"), None, cx);
+                    then(v, cx);
+                })
+            });
+            desk.settle();
+            desk.ui("ide_git_ask")
+        };
+        assert_eq!(ask_then(&mut desk, &|v, cx| v.act(Does::Git("history"), None, cx)), json!({"what": "history", "n": 2}));
+        let goes_on = |v: &mut DeckhandApp, cx: &mut Context<DeckhandApp>| {
+            let state = json!({"type": "state.full", "state": {"sessions": {"open_sessions": [{"id": 1, "active_tab": 7}], "current_session": 1}, "tabs:1": []}}).to_string();
+            v.surfaces.clone().unwrap().update(cx, |s, cx| s.handle_core_msg(&CoreMsg::parse(&state).unwrap(), cx));
+        };
+        assert_eq!(ask_then(&mut desk, &goes_on), json!({"what": "history", "n": 2}));
+    }
+
     #[test]
     fn the_projects_search_looks_for_what_is_selected() {
         let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
@@ -3568,6 +3747,39 @@ mod link_tests {
             desk.press(keys);
             assert_eq!(desk.ui("ide_search_step"), step);
         }
+    }
+
+    #[test]
+    fn a_replace_in_the_project_is_the_users_and_is_undone_from_anywhere_once() {
+        use deckhand_shell::{HostApi as _, Origin};
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("a.txt");
+        std::fs::write(&file, "one one\n").unwrap();
+        let mut desk = Desk::new(json!([[8, "shell_tab", {}]]));
+        desk.blur();
+        desk.press("shift-cmd-h");
+        assert_eq!([desk.ui("ide_open"), desk.ui("ide_tab"), desk.ui("ide_replace_focus")], [json!(true), json!("search"), json!(1)]);
+        assert_eq!(desk.enabled(&["undo_replace"]), [false]);
+
+        let host = desk.cx.read_entity(&desk.view, |v, _| v.host.clone());
+        let ask = |desk: &mut Desk, request: Value, look: bool| {
+            let (tell, told) = async_channel::unbounded();
+            desk.cx.update(|cx| if look { host.look(request, tell, cx) } else { host.replace(request, tell, cx) });
+            desk.settle();
+            std::iter::from_fn(|| told.try_recv().ok()).last().map(|said| serde_json::from_str::<Value>(&said).unwrap()).unwrap()
+        };
+        let plan = ask(&mut desk, json!({"type": "search", "root": project.path(), "text": "one", "replace": "two"}), true)["plan"].clone();
+        assert_eq!(ask(&mut desk, json!({"plan": plan, "out": []}), false)["places"], 2);
+        let text = || std::fs::read_to_string(&file).unwrap();
+        assert_eq!((text(), desk.enabled(&["undo_replace"])), ("two two\n".into(), vec![true]));
+        assert_eq!((&desk.ui("ide_replaced")["can_undo"], &desk.ui("ide_replaced")["undone"]), (&json!(true), &json!(false)));
+        let undo = deckhand_kit::action("undo_replace").unwrap();
+        desk.cx.update(|cx| host.run_action(undo, Origin::Mod("tidy".into()), cx));
+        desk.settle();
+        assert_eq!(text(), "two two\n", "a mod undoes nothing");
+        desk.run("undo_replace");
+        assert_eq!((text(), desk.enabled(&["undo_replace"])), ("one one\n".into(), vec![false]));
+        assert_eq!((&desk.ui("ide_replaced")["can_undo"], &desk.ui("ide_replaced")["undone"]), (&json!(false), &json!(true)));
     }
 
     #[test]
@@ -4013,6 +4225,11 @@ mod link_tests {
         // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
         assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
         assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
+        // git is asked by the IDE panel, each time anew; a file's commits are of its own checkout
+        for (n, (id, what)) in [("git_branches", "branches"), ("git_sync", "sync"), ("git_history", "history")].into_iter().enumerate() {
+            assert_eq!((desk.run(id), desk.ui("ide_git_ask")), (vec![], json!({"what": what, "n": n + 1})));
+        }
+        assert_eq!((desk.ui("ide_open"), desk.ui("ide_tab")), (json!(true), json!("history")));
         // the project's files take the keyboard each time, whether the drawer is open or not
         for n in 1..=2 {
             assert_eq!(desk.press("shift-cmd-e"), [] as [Value; 0]);
@@ -4168,7 +4385,7 @@ mod link_tests {
             let (queue, weak) = (queue.clone(), weak.clone());
             cx.spawn(async move |cx| follow_bridge(queue, weak, cx).await).detach();
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60); // (one turn took 7 s on a busy machine)
         while cx.read_entity(&view, |v, _| v.snapshot.fulls) == 0 {
             assert!(Instant::now() < deadline, "the view never got the core's state");
             cx.run_until_parked();

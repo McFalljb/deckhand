@@ -3,7 +3,11 @@
 //!
 //! - `{type: "search", root, text, case, word, regex, include, exclude, ignored}`: text in the project's
 //!   files ([`deckhand_find::Query`]). It answers `{files: [{path, rel, count, rest, hits: [{line, column, text, at}]}]}`
-//!   as it finds them, no more than [`PORTION`] hits at a time (`rest`: more of the file before), then `{done: true, more}`, or `{error}` for words or globs that are wrong.
+//!   as it finds them, no more than [`PORTION`] hits at a time (`rest`: more of the file before), then `{done: true, more, note, plan}`, or `{error}` for words or globs that are wrong.
+//!   A file with unsaved changes in the editor is looked through as it is there. With `replace`, what is to
+//!   be there instead, a hit has `with` when that is another text, a file `stays` (why) when nothing in it can
+//!   be replaced, and `plan` is the number to replace it by ([`crate::replace`]). `again`: it is the search
+//!   before, and what was put in since is not offered.
 //! - `{type: "files", root, text, most}`: the project's files whose names or paths answer `text` best, or
 //!   for none the ones the user was in last. It answers `{files: [{path, name, folder, at, recent}]}` once;
 //!   `at` is what matched of the name, in bytes.
@@ -11,23 +15,28 @@
 //!   ([`Surfaces::follow_symbols`]). It answers `{symbols: [{name, kind, line, column, depth, detail}], at}` now
 //!   and at each change, and `{at}` when the caret goes to another of them, until it is stopped; `at` is the
 //!   place in `symbols` of the one it is in, or null.
+//! - `{type: "git_state" | "git_branches" | "git_name" | "git_log" | "git_commit", root, …}`: what git has of a
+//!   checkout, once ([`git::act::answer`]).
 
 use std::{
     ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use deckhand_core_client::env::Env;
 use deckhand_editor::settings::FileRules;
-use deckhand_find::{Found, Guard, Places, Query, list, score, search};
+use deckhand_find::{Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
 use deckhand_shell::Finds;
 use gpui_kit::{App, Entity};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{TEST_HOOKS, app::user_data_dir, surfaces::Surfaces};
+use crate::{TEST_HOOKS, app::user_data_dir, git, surfaces::Surfaces};
 
 /// The list of a project's files is made again after this: a file may have come.
 const LISTED: Duration = Duration::from_secs(5);
@@ -43,7 +52,12 @@ struct Listed {
 pub struct Look {
     /// of the project that was looked in last
     listed: Arc<Mutex<Option<Listed>>>,
+    /// what the last search that is to replace found
+    pub plan: Planned,
 }
+
+/// A plan by its number: another search is another.
+pub type Planned = Arc<Mutex<Option<(u64, Plan)>>>;
 
 #[derive(Deserialize)]
 struct Wanted {
@@ -125,9 +139,18 @@ fn say(found: &Finds, what: Value) {
 
 impl Look {
     pub fn ask(&self, request: Value, found: Finds, surfaces: Option<Entity<Surfaces>>, cx: &mut App) {
+        let again = request["again"] == true;
         match request["type"].as_str() {
             Some("search") => match serde_json::from_value::<Query>(request) {
-                Ok(query) => cx.background_executor().spawn(async move { look_for(&query, &found) }).detach(),
+                Ok(mut query) => {
+                    let unsaved = surfaces.map(|s| s.read(cx).unsaved_texts(cx)).unwrap_or_default();
+                    let plan = self.plan.clone();
+                    let look = async move {
+                        query.unsaved = unsaved.into_iter().filter_map(|(file, text)| Some((file.place()?, text.to_string()))).collect();
+                        look_for(&query, again, &plan, &found);
+                    };
+                    cx.background_executor().spawn(look).detach();
+                }
                 Err(error) => say(&found, json!({ "error": error.to_string() })),
             },
             Some("files") => match serde_json::from_value::<Wanted>(request) {
@@ -142,6 +165,9 @@ impl Look {
                 Some(surfaces) => surfaces.update(cx, |s, cx| s.follow_symbols(request["tab"].as_u64().unwrap_or(0), found, cx)),
                 None => say(&found, json!({ "symbols": [] })),
             },
+            Some(kind) if kind.starts_with("git_") => {
+                cx.background_executor().spawn(async move { say(&found, git::act::answer(&request, &|| found.is_closed())) }).detach();
+            }
             _ => say(&found, json!({ "error": "there is nothing of that kind to look up" })),
         }
     }
@@ -192,19 +218,34 @@ fn portions(files: Vec<Found>) -> Vec<Value> {
                 size = 0;
             }
             size += hits.len();
-            own.push(json!({ "path": file.path, "rel": file.rel, "count": file.hits.len(), "rest": i > 0, "hits": hits }));
+            own.push(json!({ "path": file.path, "rel": file.rel, "count": file.hits.len(), "rest": i > 0, "hits": hits, "stays": file.stays }));
         }
     }
     out.push(json!({ "files": own }));
     out
 }
 
-fn look_for(query: &Query, found: &Finds) {
-    let ended = search(query, &guard(), &|| found.is_closed(), &mut |files| portions(files).into_iter().for_each(|some| say(found, some)));
+fn look_for(query: &Query, again: bool, planned: &Planned, found: &Finds) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut plan = Plan::new(query.root.canonicalize().unwrap_or_default());
+    let put_in = planned.lock().unwrap_or_else(|broken| broken.into_inner()).as_ref().filter(|_| again).map(|(_, plan)| plan.put_in()).unwrap_or_default();
+    let ended = search(query, &guard(), &|| found.is_closed(), &mut |mut files| {
+        if query.replace.is_some() {
+            keep_put_in(&mut files, &put_in);
+            plan.add(&files, &put_in);
+        }
+        portions(files).into_iter().for_each(|some| say(found, some));
+    });
     say(
         found,
         match ended {
-            Ok(done) => json!({ "done": true, "more": done.more }),
+            Ok(done) => {
+                let number = query.replace.is_some().then(|| NEXT.fetch_add(1, Ordering::Relaxed));
+                if let Some(number) = number.filter(|_| !found.is_closed()) {
+                    *planned.lock().unwrap_or_else(|broken| broken.into_inner()) = Some((number, plan));
+                }
+                json!({ "done": true, "more": done.more, "note": done.note, "plan": number })
+            }
             Err(why) => json!({ "error": why }),
         },
     );
@@ -218,7 +259,13 @@ mod tests {
 
     #[test]
     fn what_is_found_comes_in_portions() {
-        let file = |rel: &str, hits: usize| Found { path: rel.into(), rel: rel.into(), hits: (0..hits).map(|i| Hit { line: i as u64 + 1, column: 1, text: "x".into(), at: [0, 1] }).collect() };
+        let file = |rel: &str, hits: usize| Found {
+            path: rel.into(),
+            rel: rel.into(),
+            hits: (0..hits).map(|i| Hit { line: i as u64 + 1, column: 1, text: "x".into(), at: [0, 1], with: None, edit: None }).collect(),
+            stays: None,
+            digest: Default::default(),
+        };
         let told = portions(vec![file("a", 3), file("b", 2 * PORTION + 1), file("c", 1)]);
         let said: Vec<Vec<_>> =
             told.iter().map(|some| some["files"].as_array().unwrap().iter().map(|f| (f["rel"].as_str().unwrap(), f["rest"] == true, f["hits"].as_array().unwrap().len())).collect()).collect();

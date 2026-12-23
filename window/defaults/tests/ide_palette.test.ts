@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -163,6 +163,18 @@ function rowList(self: any) {
   };
   self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
   self.fold_all = (folded: boolean) => void (self.folded = new Set(folded ? self.rows.filter((one: any) => one.heading).map((one: any) => one.id) : []));
+  self.set_buttons = (buttons: any[]) => void (self.buttons = buttons);
+  const under = (id: string) => {
+    const at = self.rows.findIndex((one: any) => one.id === id);
+    const next = self.rows.findIndex((one: any, i: number) => i > at && one.heading);
+    return self.rows[at]?.heading ? self.rows.slice(at, next < 0 ? undefined : next) : self.rows.slice(at, at + 1);
+  };
+  self.set_off = (id: string, off: boolean) => under(id).forEach((one: any) => one.acts && (one.off = off));
+  self.remove = (id: string) => {
+    const gone = under(id);
+    self.rows = self.rows.filter((one: any) => !gone.includes(one));
+    self.rows = self.rows.filter((one: any, i: number, rows: any[]) => !one.heading || (rows[i + 1] && !rows[i + 1].heading));
+  };
 }
 
 const timers = new Set<() => void>();
@@ -241,19 +253,35 @@ let stamps: (path: string) => any = () => null;
 /** What the panels looked up in the files, and what each is told: `null` is its end. */
 type Look = { request: any; stopped: boolean; say: (said: any) => void };
 let looks: Look[] = [];
-function look(request: any) {
+/** What git says of a checkout, by the kind of the question; nothing, where a test does not say. */
+let gitSays: Record<string, (request: any) => any> = {};
+let gitLooks: Look[] = [];
+/** What the user had git do, and what each is told. */
+let gits: Look[] = [];
+const ofGit = (request: any) => {
+  const own: Look = { request, stopped: false, say() {} };
+  gitLooks.push(own);
+  const said = gitSays[request.type]?.(request);
+  return { next: async () => said ?? null, stop: () => void (own.stopped = true) };
+};
+const look = (request: any) => (String(request.type).startsWith("git_") ? ofGit(request) : follow(looks, request));
+function follow(all: Look[], request: any) {
   const [told, heard]: [any[], ((said: any) => void)[]] = [[], []];
   const say = (said: any) => void (heard.shift() ?? ((one: any) => told.push(one)))(said);
   const own: Look = { request, stopped: false, say };
-  looks.push(own);
+  all.push(own);
   return { next: () => new Promise((done) => (own.stopped ? done(null) : told.length > 0 ? done(told.shift()) : heard.push(done))), stop: () => void ((own.stopped = true), heard.splice(0).forEach((one) => one(null))) };
 }
+/** What was asked to be replaced, and what the panel is told of it. */
+let replaces: Look[] = [];
 mock.module("deckhand", () => ({
+  replace: (request: any) => follow(replaces, request),
   copyFiles: (paths: string[]) => void (board = [...paths]),
   copiedFiles: async () => board,
   fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
   setUi,
   look,
+  git: (request: any) => follow(gits, request),
   pickFolder: async () => chosen,
   watch,
   run: (id: string) => void ran.push(id),
@@ -370,6 +398,10 @@ beforeEach(() => {
   stamps = () => null;
   keyboard = null;
   looks = [];
+  replaces = [];
+  gits = [];
+  gitSays = {};
+  gitLooks = [];
 });
 
 describe("the panels' files", () => {
@@ -391,7 +423,7 @@ describe("the panels' files", () => {
   test("every command they name is the core's; what the types lack, the protocol has", () => {
     const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
-    const looked = ["search", "files", "symbols"]; // `look`'s, which are no commands
+    const looked = ["search", "files", "symbols", "git_state", "git_branches", "git_name", "git_log", "git_commit"]; // `look`'s, which are no commands
     expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !looked.includes(type))).toEqual([]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
@@ -413,9 +445,9 @@ describe("the explorer", () => {
     expect(named("Text", "deckhand")).toHaveLength(1);
     expect(last(button("ide-checkout"), "label")).toBe("main");
     const tabs = () => named("Tabs", "ide-tabs")[0];
-    expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "Search"]);
-    last(tabs(), "on_select")(2, cx);
-    expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 2]);
+    expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "History", "Search"]);
+    last(tabs(), "on_select")(3, cx);
+    expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 3]);
     press("ide-close");
     expect(store.getState().ui.ide_open).toBe(false);
   });
@@ -661,7 +693,7 @@ describe("the explorer's tree", () => {
     answer({ ok: true, data: { root: REPO, files: [] } });
     await settle();
     expect(of("changes_list").map((one) => one.path)).toEqual([REPO, "/work/other"]);
-    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "Search"]);
+    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "History", "Search"]);
   });
 
   test("git's word that is still being read is asked for again by one timer, without the files", async () => {
@@ -863,6 +895,479 @@ describe("the checkouts", () => {
     expect(sent).toEqual([{ type: "list_worktrees", path: REPO }]);
     expect(ids()).toContain("switch:/work/fix");
     expect(menu().items.some((one: any) => one.id === `switch:${REPO}`)).toBe(false);
+  });
+});
+
+describe("the branch, and the other side", () => {
+  const STATE = { root: REPO, branch: "main", head: "a1b2c3d", upstream: "origin/main", ahead: 0, behind: 0, target: "origin/main", unpushed: 0, remotes: ["origin"], why: null, doing: null, conflicts: 0, seen: { on: "refs/heads/main", at: "a1b2c3d", remote: "origin", upstream: { at: "1" } } };
+  const { seen } = STATE;
+  const branch = (name: string, more: any = {}) => ({ name, ref: `refs/${more.remote ? "remotes" : "heads"}/${name}`, commit: `c-${name}`, own: name, remote: null, here: false, tree: null, upstream: null, at: 1_700_000_000, subject: "a commit", merged: false, ...more });
+  const open = async (state: any = {}, views: any = {}, ui: any = {}) => {
+    gitSays.git_state = () => ({ state: { ...STATE, ...state } });
+    start(Ide, { ide_open: true, ide_tab: "changes", ...ui }, { ...VIEWS, desk: { ...VIEWS.desk, current_session: 7 }, ...views });
+    await settle();
+  };
+  const asked = () => gits.map((one) => one.request);
+  const end = async (said: any) => (gits.at(-1)!.say({ state: STATE, ...said }), gits.at(-1)!.say(null), settle());
+  const choose = async (palette: any, id: string) => {
+    expect([palette.shown, palette.items.filter((one: any) => !one.disabled).map((one: any) => one.id)]).toEqual([true, expect.arrayContaining([id])]);
+    palette.shown = false;
+    last(named("CommandPalette", palette)[0], "on_run")(id, cx);
+    await settle();
+  };
+  const told = () => named("FormModal", view.branch.telling)[0];
+  const words = (one: Drawn) => one.calls.flatMap((call) => call.args).filter((arg) => arg?.drawn).flatMap(all).filter((drawn) => drawn.component === "Text").map((drawn) => drawn.args[0]);
+  /** An agent of the session on screen that works in this checkout. */
+  const AT_WORK = { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => (one.id === 7 ? { ...one, cwd: `${REPO}/src`, working: true } : one)) } };
+
+  test("one button does the next step, and it alone reaches the network", async () => {
+    const step = async (state: any) => {
+      await open(state);
+      for (const tick of ticks) tick();
+      await settle();
+      expect(asked()).toEqual([]); // nothing by itself
+      const next = button("git-next");
+      if (!next) return null;
+      press("git-next");
+      const [request] = asked();
+      gits = [];
+      return [next.component === "Button" ? last(next, "label") : next.args[2], request.do];
+    };
+    expect(await step({})).toEqual(["Fetch: see what is new on origin, and change nothing here", "fetch"]);
+    expect(await step({ behind: 2 })).toEqual(["Pull 2", "pull"]);
+    expect(await step({ ahead: 3, unpushed: 3 })).toEqual(["Push 3", "push"]);
+    expect(await step({ ahead: 3, unpushed: 3, behind: 1 })).toEqual(["Pull 1", "pull"]);
+    expect(await step({ upstream: null, unpushed: null })).toEqual(["Publish", "push"]);
+    expect(await step({ branch: null, upstream: null, target: null, unpushed: null })).toEqual(["Fetch: see what is new on origin, and change nothing here", "fetch"]);
+    expect(await step({ head: null, upstream: null, target: null, unpushed: null, remotes: [], seen: { ...seen, remote: null } })).toBeNull();
+    expect(await step({ doing: "rebase" })).toBeNull();
+  });
+
+  test("it says how far it is, it stops, and a second thing waits", async () => {
+    await open({ unpushed: 1, ahead: 1 });
+    press("git-next");
+    gits[0].say({ progress: 40 });
+    await settle();
+    expect([named("Text", "Pushing 40%").length, button("git-next")]).toEqual([1, undefined]);
+    view.branch.start(view.branch.state, { do: "fetch" });
+    press("git-stop");
+    expect(asked()).toEqual([{ do: "push", root: REPO, seen }, { do: "stop", root: REPO }]);
+    gits[0].say({ ok: false, kind: "stopped", why: "Stopped", state: { ...STATE, unpushed: 1 } });
+    gits[0].say(null);
+    await settle();
+    expect([toasts.at(-1), last(button("git-next"), "label")]).toEqual([["Stopped", "neutral"], "Push 1"]);
+  });
+
+  test("while an agent works in this checkout, what changes its files is asked about first", async () => {
+    await open({ behind: 1 }, AT_WORK);
+    press("git-next");
+    expect([asked(), view.branch.asking.shown]).toEqual([[], true]);
+    expect(named("ConfirmModal", view.branch.asking)[0].args[2]).toContain("“Port the renderer” is working");
+    last(named("ConfirmModal", view.branch.asking)[0], "on_confirm")(cx);
+    expect(asked()).toEqual([{ do: "pull", root: REPO, seen }]);
+    // a push changes nothing here; nor does one that works in a checkout inside this one matter
+    await open({ unpushed: 1 }, AT_WORK);
+    press("git-next");
+    expect(asked().at(-1)).toEqual({ do: "push", root: REPO, seen });
+    await open({ behind: 1 }, { ...AT_WORK, files: { ...FILES, worktrees: [{ path: REPO, current: true }, { path: `${REPO}/src` }] } });
+    gits = [];
+    press("git-next");
+    expect(asked()).toEqual([{ do: "pull", root: REPO, seen }]);
+  });
+
+  test("when both sides have commits, the user says how they are joined", async () => {
+    const fetched = { ...seen, upstream: { at: "2" } };
+    const apart = async () => {
+      await open({ behind: 2, ahead: 1 });
+      press("git-next");
+      await end({ ok: false, kind: "apart", why: "Both sides have commits of their own", state: { ...STATE, behind: 2, ahead: 1, seen: fetched } });
+      gits = [];
+    };
+    await apart();
+    expect(words(told()).join()).toContain("main has 1 commit of its own, and origin/main has 2");
+    last(told(), "on_submit")(cx);
+    expect(asked()).toEqual([{ do: "join", root: REPO, how: "merge", seen: fetched }]);
+    await apart();
+    press("git-rebase");
+    expect(asked()).toEqual([{ do: "join", root: REPO, how: "rebase", seen: fetched }]);
+    // one that stops is left as git does, with a way back that is asked about
+    const doing = { ...STATE, doing: "rebase", conflicts: 1 };
+    gitSays.git_state = () => ({ state: doing });
+    await end({ ok: false, kind: "conflict", why: "1 file is in conflict", state: doing });
+    expect(named("Text", "Rebase: 1 file in conflict")).toHaveLength(1);
+    press("git-abort");
+    expect(asked()).toHaveLength(1);
+    last(named("ConfirmModal", view.branch.asking)[0], "on_confirm")(cx);
+    expect(asked().at(-1)).toEqual({ do: "abort", root: REPO, seen });
+  });
+
+  test("each refusal says what gets the user on", async () => {
+    const refused = async (said: any) => {
+      await open({ unpushed: 1, ahead: 1 });
+      sent.length = ran.length = 0;
+      press("git-next");
+      await end({ ok: false, ...said, state: { ...STATE, unpushed: 1, ahead: 1 } });
+    };
+    await refused({ kind: "pull_first", why: "" });
+    expect([toasts.at(-1), last(button("git-next"), "label")]).toEqual([["origin/main has commits that are not here. Pull first.", "warning"], "Pull"]);
+    await refused({ kind: "sign_in", why: "Git needs a password or a key", said: "fatal: could not read Username" });
+    last(told(), "on_submit")(cx);
+    expect([told().args[1], of("new_shell_tab")]).toEqual(["Git needs to sign in", [{ type: "new_shell_tab", session: 7, cwd: REPO }]]);
+    await refused({ kind: "unsaved", why: "", files: ["src/a.rs"] });
+    last(told(), "on_submit")(cx);
+    expect([words(told()).includes("src/a.rs"), ran]).toEqual([true, ["save_all"]]);
+    await refused({ kind: "in_the_way", why: "", files: ["src/a.rs", "b.md"] });
+    expect(words(told())).toEqual(expect.arrayContaining(["src/a.rs", "b.md"]));
+    await refused({ kind: "would_lose", why: "Git does not have these files, and would write over them", files: ["local"] });
+    expect(words(told())).toEqual(["Git does not have these files, and would write over them:", "local", expect.stringContaining("in a terminal")]);
+    await refused({ kind: "moved", why: "This checkout is on wip now. Nothing was done: look again" });
+    expect(toasts.at(-1)).toEqual(["This checkout is on wip now. Nothing was done: look again", "warning"]);
+    await refused({ kind: "failed", why: "no such thing", said: "fatal: no such thing\nmore" });
+    expect(words(told()).filter((text: string) => text.includes("no such thing"))).toEqual(["fatal: no such thing"]);
+    sent.length = 0;
+    last(told(), "on_submit")(cx);
+    expect(of("new_shell_tab")).toHaveLength(1);
+  });
+
+  test("the branches are in the menu of the one it is on", async () => {
+    const BRANCHES = [
+      branch("main", { here: true, upstream: "refs/remotes/origin/main" }),
+      branch("fix/parser", { tree: "/work/fix" }),
+      branch("--odd", { merged: true }),
+      branch("wip"),
+      branch("origin/main", { remote: "origin", own: "main" }),
+      branch("team/x/feat/new", { remote: "team/x", own: "feat/new" }),
+      branch("mine", { upstream: "refs/remotes/origin/theirs" }), // (here under another name)
+      branch("origin/theirs", { remote: "origin", own: "theirs" }),
+      branch("origin/wip"), // (one of this repository is called so)
+      branch("origin/wip", { remote: "origin", own: "wip", upstream: null }),
+      ...Array.from({ length: 300 }, (_, i) => branch(`old/${i}`)),
+    ];
+    gitSays.git_branches = () => ({ branches: BRANCHES });
+    const ask = async () => {
+      await open({}, { files: { ...FILES, worktrees: [{ path: REPO, branch: "main", current: true }, { path: "/work/fix", branch: "fix/parser" }] } });
+      gits = [];
+      sent.length = 0;
+      press("ide-checkout");
+      await settle();
+    };
+    const { menu } = (await ask(), view.checkouts);
+    const ids = menu.items.map((one: any) => one.id);
+    // one that is checked out elsewhere is gone to there, and one of the other side's that is here already is not offered again
+    expect(ids.filter((id: string) => /^(switch|branch|remote):(?!refs.heads.old)/.test(id))).toEqual(["branch:refs/heads/--odd", "branch:refs/heads/wip", "branch:refs/heads/mine", "branch:refs/heads/origin/wip", "switch:/work/fix", "remote:refs/remotes/team/x/feat/new"]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain("branch:refs/heads/old/299");
+    await choose(menu, "branch:refs/heads/origin/wip");
+    expect(asked()).toEqual([{ do: "switch", root: REPO, branch: { ref: "refs/heads/origin/wip", commit: "c-origin/wip" }, seen }]);
+    await ask();
+    await choose(view.checkouts.menu, "remote:refs/remotes/team/x/feat/new");
+    expect(asked()).toEqual([{ do: "create", root: REPO, name: "feat/new", from: { ref: "refs/remotes/team/x/feat/new", commit: "c-team/x/feat/new" }, follows: true, seen }]);
+    await ask();
+    await choose(view.checkouts.menu, "branch-delete");
+    expect(view.branch.goners.items.map((one: any) => one.id)).toEqual(["refs/heads/--odd"]);
+    await choose(view.branch.goners, "refs/heads/--odd");
+    expect([asked(), sent]).toEqual([[{ do: "delete", root: REPO, branch: { ref: "refs/heads/--odd", commit: "c---odd" }, seen }], []]);
+  });
+
+  test("git says of a new branch's name whether it takes it, and a late word is not of another name", async () => {
+    await open();
+    view.branch.startNew(view.branch.state, [branch("wip")]);
+    const { naming, name, from } = view.branch;
+    const form = () => named("FormModal", naming)[0];
+    gitSays.git_name = (request: any) => ({ problem: request.name.includes("..") ? "Git takes no branch of this name" : null });
+    name.set_value("a..b");
+    await settle();
+    last(form(), "on_submit")(cx);
+    expect([words(form()), last(form(), "submit_disabled"), asked()]).toEqual([["Git takes no branch of this name"], true, []]);
+    let late = (_: any) => {};
+    const says = gitSays.git_name;
+    gitSays.git_name = () => new Promise((resolve) => (late = resolve));
+    name.set_value("a..");
+    gitSays.git_name = says;
+    name.set_value("good");
+    expect(last(form(), "submit_disabled")).toBe(true);
+    await settle();
+    late({ problem: "Git takes no branch of this name" });
+    await settle();
+    expect(last(form(), "submit_disabled")).toBe(false);
+    from.set_value("refs/heads/wip");
+    last(form(), "on_submit")(cx);
+    expect(asked()).toEqual([{ do: "create", root: REPO, name: "good", from: { ref: "refs/heads/wip", commit: "c-wip" }, seen }]);
+  });
+});
+
+describe("a press is about the checkout it was made in", () => {
+  const [A, B] = [REPO, "/work/other"];
+  const stateOf = (root: string, more: any = {}) => ({ root, branch: "main", head: "a", upstream: "origin/main", ahead: 1, behind: 1, target: "origin/main", unpushed: 1, remotes: ["origin"], why: null, doing: null, conflicts: 0, seen: { at: `of ${root}`, remote: "origin", upstream: { at: "1" } }, ...more });
+  const asked = () => gits.map((one) => one.request);
+  const open = async (more: any = {}) => {
+    gitSays.git_state = ({ root }) => ({ state: stateOf(root, more) });
+    gitSays.git_branches = () => ({ branches: [] });
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    start(Ide, { ide_open: true, ide_tab: "changes" }, VIEWS);
+    await settle();
+  };
+  const go = async (root: string) => (setUi({ ide_root: root }), await settle(), tick(), await settle());
+  const tick = () => ticks.forEach((one) => one());
+  const end = async (own: Look, said: any) => (own.say(said), own.say(null), settle());
+
+  test("a late answer opens nothing over another one, and marks nothing there", async () => {
+    await open();
+    press("git-next");
+    const [pull] = gits;
+    await go(B);
+    expect(view.branch.state.root).toBe(B);
+    await end(pull, { ok: false, kind: "apart", why: "Both sides have commits of their own", state: stateOf(A) });
+    expect([view.branch.telling.shown, view.branch.state.root, toasts.at(-1)]).toEqual([false, B, ["The pull failed in deckhand: Both sides have commits of their own", "warning"]]);
+    // a push refused there does not have this one pull first
+    await open({ behind: 0 });
+    press("git-next");
+    const push = gits.at(-1)!;
+    await go(B);
+    await end(push, { ok: false, kind: "pull_first", why: "", state: stateOf(A, { behind: 0 }) });
+    expect(last(button("git-next"), "label")).toBe("Push 1");
+    await go(A);
+    expect(last(button("git-next"), "label")).toBe("Pull");
+  });
+
+  test("a dialog goes with its checkout, and does nothing in another", async () => {
+    await open();
+    press("git-next");
+    await end(gits[0], { ok: false, kind: "apart", why: "", state: stateOf(A) });
+    const { telling, asking } = view.branch;
+    const merge = last(named("FormModal", telling)[0], "on_submit");
+    expect(telling.shown).toBe(true);
+    await go(B);
+    expect(telling.shown).toBe(false);
+    merge(cx);
+    expect([gits.length, toasts.at(-1)?.[1]]).toEqual([1, "info"]);
+    await open({ doing: "merge" });
+    press("git-abort");
+    const abort = last(named("ConfirmModal", asking)[0] ?? named("ConfirmModal", view.branch.asking)[0], "on_confirm");
+    await go(B);
+    expect(view.branch.asking.shown).toBe(false);
+    const before = gits.length;
+    abort(cx);
+    expect(gits).toHaveLength(before);
+  });
+
+  test("the window's own actions ask of the checkout on screen, as it is now", async () => {
+    await open({ behind: 0, unpushed: 1 });
+    setUi({ ide_open: false });
+    await settle();
+    gitSays.git_state = ({ root }) => ({ state: stateOf(root, { behind: 0, unpushed: 5 }) });
+    setUi({ ide_open: true, ide_root: B, ide_git_ask: { what: "sync", n: 1 } });
+    await settle();
+    expect([view.branch.menu.shown, view.branch.items[0].detail]).toEqual([true, "Push 5 commits to origin/main"]);
+    view.branch.items[0].on(cx);
+    expect(asked().at(-1)).toEqual({ do: "push", root: B, seen: stateOf(B).seen });
+    // a repository without a commit has no branch yet, and may have a new one
+    await open({ head: null });
+    setUi({ ide_git_ask: { what: "branches", n: 2 } });
+    await settle();
+    expect(view.checkouts.items.map((one: any) => one.id)).toContain("branch-new");
+  });
+
+  test("git that is slow for once hides nothing, and what is not waited for any more ends", async () => {
+    await open();
+    press("git-next");
+    gitSays.git_state = () => ({ error: "Git took too long" });
+    tick();
+    await settle();
+    expect([view.branch.state.root, button("git-stop") !== undefined]).toEqual([A, true]);
+    gitSays.git_state = () => new Promise(() => {});
+    tick();
+    await settle();
+    await go(B);
+    expect(gitLooks.filter((one) => one.request.type === "git_state" && one.request.root === A).at(-1)!.stopped).toBe(true);
+  });
+
+  test("a fetch and a push say what they did", async () => {
+    const said = async (does: string, before: any, after: any, more: any = {}) => {
+      await open(before);
+      view.branch.start(view.branch.state, { do: does });
+      await end(gits.at(-1)!, { ok: true, state: stateOf(A, after), ...more });
+      return toasts.at(-1)[0];
+    };
+    const at = (commit: string) => ({ at: `of ${A}`, remote: "origin", upstream: { at: commit } });
+    expect(await said("fetch", { behind: 3 }, { behind: 3 })).toBe("Fetched origin: nothing new on origin/main");
+    expect(await said("fetch", { behind: 3 }, { behind: 5, seen: at("2") })).toBe("Fetched origin: 2 new commits on origin/main");
+    expect(await said("fetch", { behind: 3 }, { behind: 1, seen: at("2") })).toBe("Fetched origin: origin/main is another now");
+    expect(await said("fetch", { upstream: null, behind: 0 }, { upstream: null, behind: 0 })).toBe("Fetched origin");
+    expect(await said("push", {}, { target: "origin/main" }, { to: "fork/review" })).toBe("Pushed to fork/review");
+  });
+
+  test("what cannot be read once it is done is not said to be as before, and is asked for again", async () => {
+    for (const [does, says] of [["fetch", "Fetched"], ["pull", "Pulled"], ["push", "Pushed"]]) {
+      await open();
+      view.branch.start(view.branch.state, { do: does });
+      const reads = () => gitLooks.filter((one) => one.request.type === "git_state").length;
+      const before = reads();
+      await end(gits.at(-1)!, { ok: true, state: null, to: "origin/main" });
+      expect([toasts.at(-1)[0], reads()]).toEqual([says, before + 1]);
+    }
+  });
+});
+
+describe("the history", () => {
+  const commit = (n: number) => ({ hash: `hash-${n}`, short: `h${n}`, author: "Ada", at: 1_700_000_000, subject: `step ${n}`, refs: [] });
+  const WHOLE = { hash: "hash-1", short: "h1", author: "Ada", email: "", at: 1, message: "step 1\n\nwhy", merge: false, count: 2, files: [{ path: "src/new.rs", from: "src/old.rs", status: "R", added: 1, removed: 0 }, { path: "b.md", status: "A", added: null, removed: null }] };
+  let log: any[] = [];
+  const open = async (ui: any = {}) => {
+    log = [];
+    gitSays.git_state = () => ({ state: { root: REPO, branch: "main", head: "a", upstream: null, ahead: 0, behind: 0, target: null, unpushed: null, remotes: [], why: null, doing: null, conflicts: 0, seen: { remote: null, upstream: null } } });
+    gitSays.git_log = (request) => (log.push(request), { commits: request.text === "none" ? [] : [commit(request.skip + 1), commit(request.skip + 2)], more: request.skip === 0 });
+    gitSays.git_commit = ({ hash }) => (hash === "gone" ? { error: "This repository does not have this commit" } : { commit: { ...WHOLE, hash } });
+    start(Ide, { ide_open: true, ide_tab: "history", ...ui }, VIEWS);
+    await settle();
+  };
+  const rows = () => view.commits.list.rows.map((one: any) => one.id);
+  const choose = async (list: any, id: string) => (last(named("RowList", list)[0], "on_open")(id, false, cx), settle());
+  const shown = () => (store.getState() as any).ui.ide_commit;
+  const escape = async () => {
+    const box = named("div").find((one) => last(one, "on_key_down") && all({ drawn: one } as any).some((inner) => inner.component === "RowList"))!;
+    last(box, "on_key_down")({ keystroke: "escape" }, cx);
+    await settle();
+  };
+
+  test("it comes a page at a time, and is searched when the typing stops", async () => {
+    await open();
+    expect([log.length, log[0], rows()]).toEqual([1, expect.objectContaining({ type: "git_log", root: REPO, text: "", skip: 0 }), ["hash-1", "hash-2", "/more"]]);
+    await choose(view.commits.list, "/more");
+    expect([log[1].skip, rows()]).toEqual([2, ["hash-1", "hash-2", "hash-3", "hash-4"]]);
+    view.commits.words.set_value("no");
+    view.commits.words.set_value("none");
+    expect(log).toHaveLength(2);
+    await typed();
+    expect([log.length, log[2].text, titles()]).toEqual([3, "none", ["No matches"]]);
+  });
+
+  test("a commit shows its message and its files, and a file its diff until the user goes to a tab", async () => {
+    await open();
+    await choose(view.commits.list, "hash-2");
+    expect([named("Text", "step 1").length, named("Text", "why").length, view.commits.files.rows.map((one: any) => one.id)]).toEqual([1, 1, ["src/new.rs", "b.md"]]);
+    await choose(view.commits.files, "src/new.rs");
+    expect(shown()).toEqual({ root: REPO, hash: "hash-2", short: "h1", subject: "step 1", path: "src/new.rs", from: "src/old.rs" });
+    press("history-copy");
+    expect(copied).toBe("hash-2");
+    // Escape goes back a step at a time
+    await escape();
+    expect([shown(), view.commits.commit?.hash]).toEqual([undefined, "hash-2"]);
+    await escape();
+    expect(view.commits.commit).toBeNull();
+    for (const leave of [() => setUi({ ide_tab: "changes" }), () => setUi({ ide_open: false }), () => show({ desk: { ...VIEWS.desk, active_tab: 99 } })]) {
+      await open();
+      await choose(view.commits.list, "hash-1");
+      await choose(view.commits.files, "b.md");
+      expect(shown()?.path).toBe("b.md");
+      leave();
+      await settle();
+      expect(shown()).toBeUndefined();
+    }
+  });
+
+  test("the editor asks for a file's commits and for one of them, in the checkout the file is of", async () => {
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    await open({ ide_tab: "tree" });
+    setUi({ ide_tab: "history", ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 1 } });
+    await settle();
+    expect([log.at(-1).path, shown()?.path, store.getState().ui.ide_git_ask, store.getState().ui.ide_root]).toEqual(["src/new.rs", "src/new.rs", undefined, undefined]);
+    press("history-all");
+    await settle();
+    expect(log.at(-1).path).toBeUndefined();
+    setUi({ ide_git_ask: { what: "history", root: "/work/other", path: "x.rs", hash: null, n: 2 } });
+    await settle();
+    expect([store.getState().ui.ide_root, log.at(-1)]).toEqual(["/work/other", expect.objectContaining({ root: "/work/other", path: "x.rs" })]);
+    // a line from before the file had this name
+    gitSays.git_commit = ({ hash }) => ({ commit: { ...WHOLE, hash, files: [{ path: "src/old.rs", status: "A", added: 1, removed: 0 }] } });
+    setUi({ ide_root: null, ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", was: "src/old.rs", hash: "hash-1", n: 3 } });
+    await settle();
+    expect([log.at(-1).path, shown()?.path, view.commits.list.selected()]).toEqual(["src/new.rs", "src/old.rs", "hash-1"]);
+    // the list may be read after the commit is
+    let late = (_: any) => {};
+    gitSays.git_log = () => new Promise((resolve) => (late = resolve));
+    setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", was: "src/old.rs", hash: "hash-7", n: 4 } });
+    await settle();
+    late({ commits: [commit(1), commit(7)], more: false });
+    await settle();
+    expect(view.commits.list.selected()).toBe("hash-7");
+    gitSays.git_commit = () => ({ error: "This repository does not have this commit" });
+    // a commit that is not there leaves what is shown
+    await view.commits.show("gone");
+    expect(toasts.at(-1)).toEqual(["This repository does not have this commit", "danger"]);
+  });
+
+  test("a page that could not be read can be asked for again", async () => {
+    const reads = () => log.length;
+    await open();
+    const says = gitSays.git_log;
+    gitSays.git_log = () => ({ error: "Git took too long" });
+    await choose(view.commits.list, "/more");
+    expect([toasts.at(-1), rows()]).toEqual([["Git took too long", "danger"], ["hash-1", "hash-2", "/more"]]);
+    gitSays.git_log = says;
+    await choose(view.commits.list, "/more");
+    expect(rows()).toHaveLength(4);
+    // the first one too: by the button, by Enter, and when the tab is gone to again
+    const agains = [() => press("history-again"), () => view.commits.words.fire("submit"), async () => (setUi({ ide_tab: "changes" }), await settle(), setUi({ ide_tab: "history" }))];
+    for (const again of agains) {
+      gitSays.git_log = () => ({ error: "Git took too long" });
+      view.commits.start();
+      await settle();
+      expect(titles()).toEqual(["No history to show"]);
+      gitSays.git_log = says;
+      const before = reads();
+      await again();
+      await settle();
+      expect([reads(), rows()[0]]).toEqual([before + 1, "hash-1"]);
+    }
+  });
+
+  test("a commit that comes when it is not waited for any more is let go, and git ends", async () => {
+    for (const leave of [() => setUi({ ide_root: "/work/other" }), escape, () => setUi({ ide_open: false })]) {
+      await open();
+      answers.changes_list = () => ({ ok: true, data: { files: [] } });
+      let late = (_: any) => {};
+      gitSays.git_commit = () => new Promise((resolve) => (late = resolve));
+      await choose(view.commits.list, "hash-1");
+      await leave();
+      await settle();
+      expect(gitLooks.filter((one) => one.request.type === "git_commit").at(-1)!.stopped).toBe(true);
+      late({ commit: WHOLE });
+      await settle();
+      expect(view.commits.commit).toBeNull();
+    }
+    // another file's commits, or the whole branch's
+    for (const path of ["b.rs", ""]) {
+      await open();
+      let late = (_: any) => {};
+      gitSays.git_commit = () => new Promise((resolve) => (late = resolve));
+      setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 1 } });
+      await settle();
+      setUi({ ide_git_ask: { what: "history", root: REPO, path, hash: null, n: 2 } });
+      await settle();
+      expect(gitLooks.filter((one) => one.request.type === "git_commit").at(-1)!.stopped).toBe(true);
+      late({ commit: WHOLE });
+      await settle();
+      expect([view.commits.path, view.commits.commit, shown()]).toEqual([path, null, undefined]);
+    }
+    // the first of two waits still for where the checkout is
+    await open();
+    const state = gitSays.git_state({});
+    let known = (_: any) => {};
+    gitSays.git_state = () => new Promise((resolve) => (known = resolve));
+    setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 3 } });
+    await settle();
+    setUi({ ide_git_ask: { what: "history", n: 4 } });
+    await settle();
+    known(state);
+    await settle();
+    expect([view.commits.path, view.commits.commit, shown()]).toEqual(["", null, undefined]);
+    // the keyboard is not left in a list that is gone
+    await open();
+    await choose(view.commits.list, "hash-1");
+    const { focused } = view.commits.words;
+    await escape();
+    expect(view.commits.words.focused).toBe(focused + 1);
   });
 });
 
@@ -2061,10 +2566,219 @@ describe("the search", () => {
     setUi({ ide_root: "/work/other" });
     await settle();
     expect(looks.at(-1)!.request).toMatchObject({ root: "/work/other", text: "needle" });
-    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "Search"]);
+    expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "History", "Search"]);
     await find("other");
     expect(of("changes_list")).toEqual([{ type: "changes_list", path: "/work/other" }]);
   });
+});
+
+describe("replacing what the search found", () => {
+  const hit = (line: number, column: number, at: number[], instead: string | undefined = "pin") => ({ line, column, text: "needle needle", at, ...(instead !== undefined && { with: instead }) });
+  const FOUND = [
+    { path: `${REPO}/a.rs`, rel: "a.rs", count: 3, stays: null, hits: [hit(1, 1, [0, 6]), hit(1, 8, [7, 13]), hit(5, 1, [0, 6])] },
+    { path: `${REPO}/src/b.rs`, rel: "src/b.rs", count: 1, stays: null, hits: [hit(2, 1, [0, 6])] },
+    { path: `${REPO}/old.txt`, rel: "old.txt", count: 1, stays: "not UTF-8", hits: [{ line: 1, column: 1, text: "needle", at: [0, 6] }] },
+  ];
+  const search = () => view.search;
+  const answer = async (plan: number, found: any[] = FOUND, more = false, note = "") => {
+    await typed();
+    looks.at(-1)!.say({ files: found });
+    looks.at(-1)!.say({ done: true, more, note, plan });
+    looks.at(-1)!.say(null);
+    await settle();
+  };
+  const open = async () => {
+    start(Ide, { ide_open: true, ide_tab: "search" });
+    await settle();
+    search().words.set_value("needle");
+    await answer(0, FOUND.map((file) => ({ ...file, stays: undefined, hits: file.hits.map(({ line, column, text, at }: any) => ({ line, column, text, at })) })));
+    press("search-replace");
+    search().with.set_value("pin");
+    await answer(7);
+  };
+  const all = () => last(button("search-replace-all"), "label");
+  const act = (id: string, name: string) => last(named("RowList")[0], "on_act")(id, name, cx);
+  const row = (id: string) => search().list.rows.find((one: any) => one.id === id);
+  const rows = () => search().list.rows.map((one: any) => one.id);
+  const ends = async (end: any) => {
+    replaces.at(-1)!.say({ done: 1, of: 2 });
+    replaces.at(-1)!.say({ over: true, places: 1, files: 1, left: [], moved: {}, ...end });
+    replaces.at(-1)!.say(null);
+    await settle();
+  };
+
+  test("each place shows what would be there, and the one button says how much that is", async () => {
+    await open();
+    expect(looks.at(-1)!.request).toMatchObject({ text: "needle", replace: "pin" });
+    expect([row("a.rs:1:1"), row("old.txt:1:1")]).toMatchObject([{ with: "pin", acts: true }, { label: "needle" }]);
+    expect([row("old.txt:1:1").acts, row("/old.txt").acts, row("/old.txt").detail]).toEqual([undefined, undefined, "Not replaced: not UTF-8"]);
+    expect(all()).toBe("Replace 4 in 2 files");
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 7, out: [] }]);
+  });
+
+  test("a place or a file is left out and taken back in, and stays so while the new words change", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    act("a.rs:1:8", "leave");
+    act("/src/b.rs", "leave");
+    act("old.txt:1:1", "leave");
+    expect([all(), row("a.rs:1:8").off, row("/src/b.rs").off]).toEqual(["Replace 2 in 1 file", true, true]);
+    act("/src/b.rs", "take");
+    expect(all()).toBe("Replace 3 in 2 files");
+    search().with.set_value("pins");
+    expect(last(button("search-replace-all"), "disabled")).toBe(true); // what is shown is for the old words
+    press("search-replace-all");
+    act("a.rs:1:1", "replace");
+    expect(replaces).toEqual([]);
+    await answer(8);
+    expect([all(), row("a.rs:1:8").off]).toEqual(["Replace 3 in 2 files", true]);
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 8, out: ["a.rs:1:8"] }]);
+    await ends({});
+    search().words.set_value("other");
+    await answer(9);
+    expect(all()).toBe("Replace 4 in 2 files"); // another search leaves nothing out
+  });
+
+  test("one place goes from the list, and what is left of its line is looked at again", async () => {
+    await open();
+    act("a.rs:5:1", "replace");
+    expect(replaces[0].request).toEqual({ plan: 7, out: [], only: "a.rs:5:1" });
+    const asked = looks.length;
+    await ends({});
+    expect([looks.length, rows(), all()]).toEqual([asked, ["/a.rs", "a.rs:1:1", "a.rs:1:8", "/src/b.rs", "src/b.rs:2:1", "/old.txt", "old.txt:1:1"], "Replace 3 in 2 files"]);
+    // (one of what is left can be taken back in by itself)
+    act("/a.rs", "leave");
+    act("a.rs:1:1", "take");
+    expect(all()).toBe("Replace 2 in 2 files");
+    act("a.rs:1:8", "take");
+    act("/src/b.rs", "replace");
+    await ends({});
+    expect([looks.length, rows(), all()]).toEqual([asked, ["/a.rs", "a.rs:1:1", "a.rs:1:8", "/old.txt", "old.txt:1:1"], "Replace 2 in 1 file"]);
+    act("a.rs:1:8", "leave");
+    act("a.rs:1:1", "replace");
+    await ends({ moved: { "a.rs:1:8": 5 } });
+    expect(looks.at(-1)!.request).toMatchObject({ again: true, replace: "pin" });
+    await answer(8, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }]);
+    expect(row("a.rs:1:5").off).toBe(true); // it is where it is now
+  });
+
+  test("a file that was left as it is says why, and the undo has the choices of before", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    press("search-replace-all");
+    act("a.rs:1:8", "take"); // not while it runs
+    expect(button("search-undo")).toBeUndefined();
+    press("search-stop");
+    expect(replaces.at(-1)!.request).toEqual({ stop: true });
+    replaces.pop();
+    await ends({ left: [["src/b.rs", "it changed meanwhile"]], moved: { "a.rs:1:8": 5 } });
+    setUi({ ide_replaced: { n: 1, undone: false, can_undo: true } });
+    await answer(8, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }, FOUND[1]]);
+    expect([row("/src/b.rs").detail, row("a.rs:1:5").off]).toEqual(["Not replaced: it changed meanwhile", true]);
+    press("search-undo");
+    expect(ran).toEqual(["undo_replace"]);
+    setUi({ ide_replaced: { n: 2, undone: true, can_undo: false } });
+    await settle();
+    expect(looks.at(-1)!.request.again).toBeUndefined();
+    await answer(9);
+    expect([row("a.rs:1:8").off, all(), row("/src/b.rs").detail, button("search-undo")]).toEqual([true, "Replace 3 in 2 files", "src", undefined]);
+  });
+
+  test("other words while it runs are looked for at its end, and an error is said", async () => {
+    await open();
+    press("search-replace-all");
+    const { length } = looks;
+    search().words.set_value("other");
+    await typed();
+    expect(looks.length).toBe(length);
+    replaces[0].say({ error: "it is gone" });
+    replaces[0].say(null);
+    await settle();
+    expect([toasts, looks.length, looks.at(-1)!.request.text, looks.at(-1)!.request.again]).toEqual([[["it is gone", "danger"]], length + 1, "other", undefined]);
+  });
+
+  test("a search asked for while one place is replaced comes after it, and offers nothing of what was put in", async () => {
+    await open();
+    act("a.rs:1:8", "leave");
+    act("a.rs:5:1", "replace");
+    const { length } = looks;
+    press("search-again");
+    await settle();
+    expect([looks.length, button("search-replace-all") !== undefined, last(button("search-replace-all"), "disabled")]).toEqual([length, true, true]);
+    await ends({});
+    expect([looks.length, looks.at(-1)!.request.again]).toEqual([length + 1, true]);
+    await answer(8, [{ ...FOUND[0], hits: [hit(1, 1, [0, 6]), hit(1, 8, [7, 13]), { line: 5, column: 1, text: "needle", at: [0, 6] }] }, FOUND[1]]);
+    expect(all()).toBe("Replace 2 in 2 files"); // as the list shows: the one that was done is no part of it
+    press("search-replace-all");
+    expect(replaces.at(-1)!.request).toEqual({ plan: 8, out: ["a.rs:1:8"] });
+    // other words to put in, meanwhile: what is left out is so where it is now
+    search().with.set_value("pins");
+    await typed();
+    await ends({ moved: { "a.rs:1:8": 5 } });
+    expect(looks.at(-1)!.request).toMatchObject({ replace: "pins" });
+    await answer(9, [{ ...FOUND[0], count: 1, hits: [hit(1, 5, [4, 10])] }]);
+    expect([row("a.rs:1:5").off, all()]).toEqual([true, "Replace"]);
+  });
+
+  test("a file that is left out is so with all that is found in it later", async () => {
+    await open();
+    const nothing = { line: 1, column: 8, text: "needle needle", at: [7, 13] }; // it is there already, in other letters
+    const file = (hits: any[], more: any = {}) => ({ ...FOUND[0], count: 2, hits, ...more });
+    search().with.set_value("Needle");
+    await typed();
+    looks.at(-1)!.say({ files: [file([nothing, hit(2, 1, [0, 6])], { count: 3 })] });
+    await settle();
+    act("/a.rs", "leave");
+    act("a.rs:2:1", "take"); // not before the others are here: they would come in with it
+    looks.at(-1)!.say({ files: [file([hit(5, 1, [0, 6])], { count: 3, rest: true }), FOUND[1]] });
+    looks.at(-1)!.say({ done: true, more: false, note: "", plan: 8 });
+    looks.at(-1)!.say(null);
+    await settle();
+    expect([row("/a.rs").off, row("a.rs:5:1").off, all()]).toEqual([true, true, "Replace 1 in 1 file"]);
+    search().with.set_value("pin");
+    await answer(9, [file([hit(1, 8, [7, 13]), hit(5, 1, [0, 6])]), FOUND[1]]);
+    expect([row("a.rs:1:8").off, all()]).toEqual([true, "Replace 1 in 1 file"]);
+    press("search-replace-all");
+    expect(replaces.map((one) => one.request)).toEqual([{ plan: 9, out: ["/a.rs"] }]);
+    await ends({});
+    await answer(10, [file([hit(1, 8, [7, 13]), hit(5, 1, [0, 6])]), FOUND[1]]);
+    // one of it is taken back in: the others stay out
+    act("a.rs:5:1", "take");
+    expect([row("a.rs:1:8").off, all()]).toEqual([true, "Replace 2 in 2 files"]);
+    press("search-replace-all");
+    expect(replaces.at(-1)!.request).toEqual({ plan: 10, out: ["a.rs:1:8"] });
+  });
+
+  test("more than there is room for, and a pattern that may not be meant, are said", async () => {
+    await open();
+    search().with.set_value("$2");
+    await answer(8, FOUND, true, "The pattern has no group 2: nothing is put in for it.");
+    expect([named("Text", "There are more. Only those shown are replaced."), named("Text", "The pattern has no group 2: nothing is put in for it.")].map((one) => one.length)).toEqual([1, 1]);
+  });
+
+  test("⇧⌘H opens the row and has the keyboard in it, once there is something to look for", async () => {
+    start(Ide, { ide_open: false });
+    setUi({ ide_open: true, ide_tab: "search", ide_search_text: null, ide_replace_focus: 1 });
+    await settle();
+    expect([search().on.replace, search().words.focused, search().with.focused ?? 0]).toEqual([true, 1, 0]);
+    setUi({ ide_search_text: "chosen", ide_replace_focus: 2 });
+    await settle();
+    expect([search().words.value(), looks.at(-1)!.request.replace, search().with.focused]).toEqual(["chosen", "", 1]);
+    setUi({ ide_search_focus: 1 });
+    await settle();
+    expect([search().words.focused, search().with.focused]).toEqual([2, 1]);
+  });
+});
+
+test("the palette undoes a replace by the press itself, before anything is waited for", async () => {
+  start(Overlays, { palette_open: true });
+  await settle();
+  last(named("CommandPalette")[0], "on_run")("undo_replace", cx);
+  expect(ran).toEqual(["undo_replace"]);
+  await settle();
+  expect(ran).toEqual(["undo_replace"]);
 });
 
 test("no state is in two places, whichever tab the IDE shows", async () => {

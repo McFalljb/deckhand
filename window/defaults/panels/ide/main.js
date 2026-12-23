@@ -1,6 +1,6 @@
 // The IDE drawer: the files of the checkout on screen, its changes, and a search through it. The core
-// reads the files and runs git; this draws what it says and sends what the user asks for. The search is
-// the window's own (search.js).
+// reads the files and has the changes; this draws what it says and sends what the user asks for. The search
+// is the window's own (search.js), and so are branches, fetch, pull and push (git.js) and the commits (history.js).
 // `ui.ide_open` shows it (layouts/main.json), `ui.ide_tab` is its tab.
 
 import { View, div } from "gpui-kit";
@@ -9,8 +9,12 @@ import {
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
+import { treeOf } from "../work/model.js";
 import { Checkouts } from "./checkouts.js";
 import { Explorer } from "./explorer.js";
+import { Git } from "./git.js";
+import { headOf } from "./git_model.js";
+import { History } from "./history.js";
 import { TABS, baseName, changeGroups, changeRows, checkout, committed, fileTab, fileToOpen, findChange, repoRoot, sessionFor, sessionHere, sessionOn, stagedWithAll, statusBadge, uncommitted } from "./model.js";
 import { Outline } from "./outline.js";
 import { Search } from "./search.js";
@@ -49,32 +53,39 @@ export default class Ide extends View {
     this.at = watch(checkout, shallow);
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
-    this.checkouts = new Checkouts(send);
+    this.branch = new Git(cx, { send, root: () => this.at.value.root, moved: () => this.moved() });
+    this.checkouts = new Checkouts(send, this.branch);
     this.explorer = new Explorer(cx, { send, root: () => this.at.value.root, repo: () => this.repo(), changed: () => this.said().files, ask: () => void this.ask() });
     // the file in front, while the Explorer follows it, and what the window's own actions ask of it
     this.front = watch((s) => (s.ui.ide_open === true && s.ui.ide_follow === true ? (fileTab(s)?.id ?? 0) : 0));
     this.wish = watch((s) => JSON.stringify(s.ui.explorer_ask ?? "")); // (its text: `ui` is another object after every change)
+    this.gitWish = watch((s) => JSON.stringify(s.ui.ide_git_ask ?? ""));
     // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
     // while it is closed nothing of it is drawn, so no draw sees that it was.
-    let [open, times, shown, session, where] = [false, 0, "", sessionOn(store.getState()), ""];
+    let [open, times, shown, session, where, over] = [false, 0, "", sessionOn(store.getState()), "", 0];
     this.called = watch((s) => {
-      const { ide_open, ide_root, ide_tab, ide_note } = s.ui;
+      const { ide_open, ide_root, ide_tab, ide_note, ide_commit } = s.ui;
       const { root } = checkout(s);
       const now = `${ide_open === true} ${root}`;
       // a menu is of one checkout, and so is a name that is being written, while the drawer is open
       if (now !== shown) {
         this.checkouts.leave();
+        this.commits?.stop(); // (the first time there is none yet)
         this.explorer.dropNaming();
       }
       const moved = sessionOn(s) !== session;
       [shown, session] = [now, sessionOn(s)];
       // (the session that a change is about to be shown in is no other)
       if (ide_root && (ide_open !== true || (moved && !this.opening))) this.letGo(ide_root, moved);
-      if (ide_note && (ide_open !== true || ide_tab !== "changes" || moved || root !== where)) this.unsay(ide_note);
+      if (ide_note && (ide_open !== true || ide_tab !== "changes" || moved || root !== where)) this.unsay("ide_note", ide_note);
+      // a commit's diff is over the tabs until the user goes to one
+      const front = treeOf(s)?.active || s.desk?.active_tab || 0;
+      if (ide_commit && (ide_open !== true || ide_tab !== "history" || moved || root !== where || front !== over)) this.unsay("ide_commit", ide_commit);
+      over = front;
       if (root !== where) [this.choosing, this.chosen, where] = [null, NONE_CHOSEN, root];
       if (s.ui.ide_open === true && !open) times++;
       open = s.ui.ide_open === true;
-      return `${times} ${s.ui.ide_search_focus ?? 0}`;
+      return `${times} ${s.ui.ide_search_focus ?? 0} ${s.ui.ide_replace_focus ?? 0}`;
     });
 
     /** What `changes_list` last said of `this.at`: shown while the core does not stream it. `top`: where its paths start. */
@@ -100,9 +111,10 @@ export default class Ide extends View {
 
     this.outline = new Outline(cx, send);
     // the file it is of, while it can be seen
-    this.outlined = watch((s) => (s.ui.ide_open === true && !["changes", "search"].includes(String(s.ui.ide_tab)) ? (fileTab(s)?.id ?? 0) : 0));
+    this.outlined = watch((s) => (s.ui.ide_open === true && !["changes", "history", "search"].includes(String(s.ui.ide_tab)) ? (fileTab(s)?.id ?? 0) : 0));
     this.folded = watch((s) => s.ui.ide_outline_folded === true);
 
+    this.commits = new History(cx, () => this.at.value.root);
     this.search = new Search(cx, send, () => this.at.value.root);
     // `search_next` and `search_prev`: "3 -1", each press counted. They work while the drawer is closed.
     let pressed = store.getState().ui.ide_search_step;
@@ -112,6 +124,14 @@ export default class Ide extends View {
       const by = Number(String(pressed).split(" ")[1]);
       Promise.resolve().then(() => this.search.step(by));
     });
+    // `undo_replace` works from anywhere too, and what it did is looked at here
+    let replaced = store.getState().ui.ide_replaced;
+    watch(({ ui }) => {
+      if (ui.ide_replaced === replaced) return;
+      replaced = ui.ide_replaced;
+      Promise.resolve().then(() => this.search.replaced(replaced));
+    });
+    this.replacing = store.getState().ui.ide_replace_focus; // `replace_project`, each press counted
 
     this.ask();
     cx.timer.every(ASK_EVERY, () => this.ask());
@@ -128,9 +148,16 @@ export default class Ide extends View {
     });
   }
 
-  /** Takes back what the big area says of a folder without a session. As `letGo`: not from within a selector. */
-  unsay(note) {
-    Promise.resolve().then(() => store.getState().ui.ide_note === note && setUi({ ide_note: null }));
+  /** Takes back what the big area shows in the place of the tabs. As `letGo`: not from within a selector. */
+  unsay(key, what) {
+    Promise.resolve().then(() => store.getState().ui[key] === what && setUi({ [key]: null }));
+  }
+
+  /** The checkout is on another branch or commit. */
+  moved() {
+    void this.ask();
+    if (store.getState().ui.ide_tab === "history") this.commits.start();
+    else this.commits.asked = ""; // it is read when it is shown
   }
 
   // ---- git ----
@@ -139,9 +166,10 @@ export default class Ide extends View {
   async ask(files = true) {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
-    if (files && ide_open && !["changes", "search"].includes(String(ide_tab))) void this.explorer.refresh();
-    // (Search needs no more than the count in the tab's name)
-    if (this.asking || !ide_open || !root || (ide_tab === "search" && this.listed.root === root) || this.streamed()) return;
+    if (files && ide_open) void this.branch.refresh();
+    if (files && ide_open && !["changes", "history", "search"].includes(String(ide_tab))) void this.explorer.refresh();
+    // (Search and History need no more than the count in the tab's name)
+    if (this.asking || !ide_open || !root || (["history", "search"].includes(String(ide_tab)) && this.listed.root === root) || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
     const { ok, data, error = "" } = await command({ type: "changes_list", path: root });
@@ -480,6 +508,12 @@ export default class Ide extends View {
     ];
   }
 
+  committedThere() {
+    const box = div().flex_1().min_h_0().w_full().flex().flex_col();
+    box.on_key_down((event, cx) => event.keystroke === "escape" && this.commits.leave(cx) && cx.stop_propagation());
+    return [box.children(this.commits.render())];
+  }
+
   // ---- the drawer ----
 
   /** What a change of the checkout or of the tab asks for, and being opened or called again. After the draw: a draw sends nothing. */
@@ -487,22 +521,28 @@ export default class Ide extends View {
     const { root } = this.at.value;
     const tab = TABS[this.tab.value];
     const called = this.called.value;
-    const [front, wish] = [this.front.value, this.wish.value];
+    const [front, wish, gitWish] = [this.front.value, this.wish.value, this.gitWish.value];
     const { seen } = this;
     const outlined = this.outlined.value;
     if (outlined !== this.outline.own.tab) this.cx.timer.after(0, () => void this.outline.follow(outlined));
-    if (seen?.root === root && seen.tab === tab && seen.called === called && seen.front === front && seen.wish === wish) return;
+    if (seen?.root === root && seen.tab === tab && seen.called === called && seen.front === front && seen.wish === wish && seen.gitWish === gitWish) return;
     const moved = seen !== undefined && seen.root !== root;
-    this.seen = { root, tab, called, front, wish };
+    this.seen = { root, tab, called, front, wish, gitWish };
     // By a timer, which is this view's. What a promise does is done with whichever panel was drawn first, and
     // what an answer draws again is then that one.
     this.cx.timer.after(0, () => {
       if (tab === "search" && (seen?.tab !== tab || seen.called !== called)) {
-        const words = store.getState().ui.ide_search_text;
+        const { ide_search_text: words, ide_replace_focus } = store.getState().ui;
         if (words) setUi({ ide_search_text: null });
-        this.search.call(words);
+        this.search.call(words, ide_replace_focus !== this.replacing);
+        this.replacing = ide_replace_focus;
       }
       if (moved) this.search.start();
+      const git = JSON.parse(gitWish);
+      if (git && gitWish !== seen?.gitWish) {
+        setUi({ ide_git_ask: null }); // it is asked once
+        void this.askedOfGit(git);
+      } else if (tab === "history" && (seen?.tab !== tab || moved || seen.called !== called)) this.commits.call();
       const { what } = JSON.parse(wish);
       if (what && wish !== seen?.wish) {
         setUi({ explorer_ask: null }); // it is asked once
@@ -513,8 +553,29 @@ export default class Ide extends View {
     });
   }
 
+  /** What the window's own actions and the editor ask (`ui.ide_git_ask`). `was`: what the file was called in that commit. */
+  async askedOfGit({ what, root = "", path = "", hash = "", was = "" }) {
+    const here = this.at.value;
+    if (what === "branches" && here.root) return void this.checkouts.open(here.root, here.name);
+    if (what !== "history") {
+      await this.branch.known(); // (the drawer may just have opened, on another checkout)
+      if (this.at.value.root === here.root) this.branch.openMenu();
+      return;
+    }
+    const turn = this.commits.newer();
+    const now = root && (await this.branch.known())?.root;
+    if (this.commits.turn !== turn) return;
+    // a file of another checkout: the drawer goes there
+    if (root && root !== now) setUi({ ide_root: root });
+    this.commits.of(path);
+    this.commits.words.focus(); // its arrow keys go through the list
+    if (hash) await this.commits.show(hash, was || path);
+  }
+
   render() {
-    const { root, name, branch } = this.at.value;
+    const { root, name } = this.at.value;
+    // (git itself is asked more often than the core tells of another branch)
+    const branch = this.branch.state && this.branch.of === root ? headOf(this.branch.state) : this.at.value.branch;
     const tab = this.tab.value;
     const count = this.changes().files.length;
     this.follow();
@@ -528,20 +589,32 @@ export default class Ide extends View {
           .flex_none()
           .spacing("sm")
           .inset("md", "sm")
-          .child(Text.new(name || "IDE").weight("semibold").min_w_0().truncate())
-          .child(
-            Row.new()
-              .flex_1()
-              .min_w_0()
-              .overflow_hidden()
-              .when(branch !== "", (row) => row.child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name)))),
-          )
+          .child(Text.new(name || "IDE").weight("semibold").flex_1().min_w_0().truncate())
           .child(IconButton.new("ide-close", "close", "Close the IDE").size("sm").on_click(() => setUi({ ide_open: false }))),
       )
-      .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
+      .when(branch !== "", (panel) =>
+        // (a row of its own: a branch's name is long, and the drawer may be narrow)
+        panel.child(
+          Row.new()
+            .flex_none()
+            .spacing("xs")
+            .inset("sm", "none")
+            .child(
+              Row.new()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Branches, other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
+            )
+            .children(this.branch.bar()),
+        ),
+      )
+      .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "History", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())
-      .children(root ? [() => [...this.explorer.render(), ...this.outline.render(this.folded.value)], () => this.changed(), () => this.search.render()][tab]() : [none])
+      .children(root ? this.branch.notice() : [])
+      .children(root ? [() => [...this.explorer.render(), ...this.outline.render(this.folded.value)], () => this.changed(), () => this.committedThere(), () => this.search.render()][tab]() : [none])
       .children(this.checkouts.render())
-      .children(this.explorer.layers());
+      .children(this.explorer.layers())
+      .children(this.branch.layers());
   }
 }

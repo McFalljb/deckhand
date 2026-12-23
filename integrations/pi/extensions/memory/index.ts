@@ -1050,7 +1050,7 @@ export default function memory(pi: ExtensionAPI) {
 				id: Type.Optional(Type.String({ description: "Entry id (mem_..., required for update/supersede/archive)" })),
 				version: Type.Optional(Type.Number({ description: "Expected version N for compare-and-swap (required for update/supersede/archive)" })),
 				kind: Type.Optional(Type.Union([Type.Literal("fact"), Type.Literal("preference"), Type.Literal("lesson"), Type.Literal("project")], { description: "Entry kind: fact, preference, lesson, or project" })),
-				source: Type.Optional(Type.String({ description: "Provenance source: user, agent, tool_output, web, job, or pasted" })),
+				source: Type.Optional(Type.String({ description: "Where it came from: agent (the default, also for something the user told you), tool_output, web, job or pasted. Agents can't set user." })),
 				project: Type.Optional(Type.String({ description: "Optional project tag" })),
 				refs: Type.Optional(Type.String({ description: "Optional comma-separated verifiable L2 citations (sess_<16hex>[#<turn>|<start>-<end>|<turn>@<6hex>]; max 2 Loaded, 4 Recall)" })),
 				why: Type.Optional(Type.String({ description: "Reason for the change (recorded in ledger)" })),

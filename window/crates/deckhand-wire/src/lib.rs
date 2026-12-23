@@ -19,11 +19,11 @@ pub mod request;
 pub mod result;
 pub mod skew;
 pub mod transport;
-pub mod trust;
 pub mod view_store;
 pub mod watcher;
 
 pub use commands::WindowCommand;
+pub use deckhand_trust as trust;
 pub use frame::{Frame, Kind, OwnedFrame, Stream};
 pub use msg::CoreMsg;
 pub use request::{WindowHost, WindowReply, WindowRequest, run_request};

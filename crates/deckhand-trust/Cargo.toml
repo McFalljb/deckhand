@@ -1,0 +1,17 @@
+[package]
+name = "deckhand-trust"
+description = "Who may talk to whom: the peer of a socket, and its code signature."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sha1_smol.workspace = true

@@ -1,0 +1,38 @@
+//! Everything Deckhand knows and decides (docs/plans/rust-core-rewrite.md §3.2). One thread owns it, and
+//! it reaches the system only through the traits it is given: `clippy.toml` beside this crate's manifest
+//! bans files, sockets, programs, threads, clocks, the environment and hash maps.
+// (tests may read their fixtures; the build without them is checked all the same)
+#![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_types))]
+
+#[cfg(panic = "abort")]
+compile_error!("deckhand-core catches panics, so it can't be built with panic = \"abort\" (the profile `release-cli` is the CLI's)");
+
+pub mod acp;
+pub mod acp_harness;
+pub mod activity;
+pub mod agents;
+pub mod claude;
+pub mod docs;
+pub mod engine;
+pub mod harness;
+pub mod jobs;
+pub mod launch;
+pub mod ledger;
+pub mod library;
+pub mod limits;
+pub mod machines;
+pub mod memory;
+pub mod model;
+pub mod pi;
+pub mod plugins;
+pub mod policy;
+pub mod services;
+pub mod sessions;
+pub mod tabhost;
+pub mod terminal;
+pub mod toolset;
+pub mod updates;
+pub mod usage;
+pub mod views;
+pub mod web;
+pub mod workspace;

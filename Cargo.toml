@@ -1,0 +1,96 @@
+# Deckhand v2: the core, the session holder, the CLI, the plugin host and what they share
+# (docs/plans/rust-core-rewrite.md §3.1). The window is a workspace of its own in window/; it uses
+# deckhand-protocol, deckhand-trust and ghostty-sys from here by path.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["window"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# the workspace's own crates
+deckhand-core = { path = "crates/deckhand-core" }
+deckhand-files = { path = "crates/deckhand-files" }
+deckhand-holder = { path = "crates/deckhand-holder" }
+deckhand-holder-wire = { path = "crates/deckhand-holder-wire" }
+deckhand-os = { path = "crates/deckhand-os" }
+deckhand-protocol = { path = "crates/deckhand-protocol" }
+deckhand-release = { path = "crates/deckhand-release" }
+deckhand-syntax = { path = "crates/deckhand-syntax" }
+deckhand-trust = { path = "crates/deckhand-trust" }
+ghostty-sys = { path = "crates/ghostty-sys" }
+
+# the network edge: only deckhand-serve may use these (scripts/check-rust-boundary.sh)
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
+# (platform-verifier is off: peers' keys are pinned)
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+tokio = { version = "~1.53.4", features = ["io-util", "net", "rt", "sync", "time"] } # the LTS line
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake"] } # axum's
+yamux = "0.14.1"
+
+# data
+jiff = "1.1.1"
+rusqlite = { version = "0.44.0", features = ["backup", "bundled", "hooks"] } # its flags: .cargo/config.toml
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml_edit = "0.25.22"
+tree-sitter = "0.27.3"
+ts-rs = "12.0.1"
+zstd = { version = "0.14.6", default-features = false }
+
+# keys, hashes and signatures
+aes-gcm = "0.11.1"
+ed25519-dalek = "3.0.0"
+hkdf = "0.13.0"
+p256 = "0.14.0"
+sha1_smol = "1.0.1" # what names a certificate in a code requirement
+sha2 = "0.11.3"
+
+# the system
+libc = "0.2.192"
+process-wrap = { version = "11.1.0", default-features = false, features = ["process-group", "std"] }
+rustix = { version = "1.1.7", features = ["event", "fs", "net", "pipe", "process", "pty", "stdio", "termios", "time"] }
+security-framework = "3.7.0"
+
+# tests and builds
+cc = "1.15.0"
+itf = "0.4.0"
+proptest = "1.12.0"
+proptest-state-machine = "0.9.0"
+tempfile = "3.27.0"
+trybuild = "1.0.128"
+
+# Every crate has `[lints] workspace = true`. What may not be called is in clippy.toml, and for the
+# core in crates/deckhand-core/clippy.toml.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# Enough for a backtrace's lines, not for a debugger's variables: a smaller `target` in every worktree.
+[profile.dev]
+debug = "line-tables-only"
+
+# The core and the holder catch a panic at their boundaries, so everything but the CLI unwinds. Cargo
+# can't set this for one package, so the CLI has a profile of its own:
+# cargo build --profile release-cli -p deckhand-cli
+[profile.release]
+panic = "unwind"
+
+[profile.release-cli]
+inherits = "release"
+panic = "abort"

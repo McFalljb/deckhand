@@ -1,0 +1,29 @@
+[package]
+name = "deckhand-holder"
+description = "The session holder: it keeps terminals, services and agents alive while the core restarts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "deckhand-core"
+path = "src/main.rs"
+
+[dependencies]
+deckhand-holder-wire.workspace = true
+deckhand-os.workspace = true
+deckhand-trust.workspace = true
+libc.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+itf.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

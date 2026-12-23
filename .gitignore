@@ -1,4 +1,5 @@
 /build/
+/target/
 /toolchain/
 /vendor/libghostty-vt/*.log
 .DS_Store

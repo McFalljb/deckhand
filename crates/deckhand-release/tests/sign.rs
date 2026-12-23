@@ -45,13 +45,17 @@ fn signs_what_v1_signs_byte_for_byte() {
     assert_eq!(key().sign(&zip), ZIP_SIG);
     let tar = Manifest { version: version("1.2.3"), asset: Asset::Core(Target::LinuxX86_64), digest: digest(TAR) };
     assert_eq!(key().sign(&tar), TAR_SIG);
+    let ten = Manifest { digest: digest(b"ten bytes!"), ..tar };
+    assert!(ten.to_string().contains("\nsize 10\nsha256 "), "{ten}");
 }
 
 #[test]
 fn takes_what_v1_signed() {
     let key: PublicKey = PUBLIC.parse().expect("a key");
     assert_eq!(key.check_app(version("1.2.3"), &digest(ZIP), ZIP_SIG), Ok(cdhash()));
-    assert_eq!(key.check_core(version("1.2.3"), Target::LinuxX86_64, &digest(TAR), TAR_SIG), Ok(()));
+    for sig in [TAR_SIG, &TAR_SIG.replace("none", "NONE")] {
+        assert_eq!(key.check_core(version("1.2.3"), Target::LinuxX86_64, &digest(TAR), sig), Ok(()));
+    }
 }
 
 #[test]
@@ -223,6 +227,13 @@ fn names_say_version_and_system() {
     ] {
         assert_eq!(parse_core_name(bad), None, "{bad:?}");
     }
+}
+
+#[test]
+fn this_program_knows_what_it_was_built_for() {
+    let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { std::env::consts::ARCH };
+    let here = format!("{}-{arch}", std::env::consts::OS);
+    assert_eq!(Target::HERE, Target::ALL.into_iter().find(|t| t.to_string() == here));
 }
 
 /// Gives a few bytes at a time and is interrupted in between, as a pipe or a slow disk may.

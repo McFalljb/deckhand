@@ -11,6 +11,8 @@
 #                       src/holderwire, src/corewire, src/parsers, src/trust), every guard
 #                       (test_guards), and the fake app for app tabs (build/fake-app, tests/fake-app/);
 #                       TEST_JOBS bounds build/check jobs
+#   ./build.sh test --changed [BASE]   only the test jobs, crates and test files that what changed since BASE
+#                       (default: main's merge base) can affect (tests/changed.py)
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
 #   ./build.sh test build [PKG]   CI (ci.yml): only what the unit tests run (their binaries, the mod
 #                       host, the hooks holder; with a package, that package's), for
@@ -28,7 +30,7 @@
 # feature): no test mode, no DECKHAND_* overrides, no --print-token. Scenes need the hooks: build
 # again without it before running them.
 # Needs: odin, clang (Xcode command line tools), the Rust release in window/rust-toolchain.toml (rustup
-# or devbox: pinned_cargo). Does NOT need Zig: libghostty-vt
+# or devbox: scripts/window_cargo.py). Does NOT need Zig: libghostty-vt
 # comes prebuilt from vendor/libghostty-vt/ (see scripts/build-ghostty.sh). The zstd decoder the
 # core links (src/zstd) is compiled from vendor/zstd/ into build/zstd/ (scripts/build-zstd.sh), and
 # SQLite (src/sqlite, read only) from vendor/sqlite/ into build/sqlite/ (scripts/build-sqlite.sh).
@@ -58,6 +60,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 mkdir -p build
+: > build/.metadata_never_index # (nothing here for Spotlight)
 
 # PID and every process under it, children before parents (a background job's compile ignores
 # SIGINT, and a grandchild outlives a killed parent: the whole tree is listed first, then stopped)
@@ -90,25 +93,28 @@ build_fake_render() {
 build_fake_app() {
   build_frames
   build_fake_render
-  check_link_minos tests/fake-app
-  odin build tests/fake-app -out:build/fake-app -minimum-os-version:$MACOS_MIN
+  python3 scripts/odin_build.py fake-app tests/fake-app -minimum-os-version:$MACOS_MIN -show-system-calls > build/.fake-app-link.txt 2>&1 ||
+    { cat build/.fake-app-link.txt; return 1; }
+  if [ -e build/.fake-app.new ]; then linked_minos build/.fake-app-link.txt; fi
+  python3 scripts/odin_build.py --installed fake-app
+  touch build/fake-app # (tests/scenes.py goes by its time)
 }
 
 # every native object linked into a build (the foreign imports, as Odin passes them to
 # the linker) must target MACOS_MIN or older: scripts/check-minos.sh lists the ones that
-# don't. Checked before linking, so a failure leaves the last good binary. Odin's own
+# don't. Checked before the binary is moved into place, so a failure leaves the last good one. Odin's own
 # objects are built for MACOS_MIN (-minimum-os-version).
-check_link_minos() { # odin build args (package and defines)
+linked_minos() { # FILE: what odin build … -show-system-calls printed
+  set -- $(grep -oE '"[^"]+\.(a|o|dylib)"' "$1" | tr -d '"' | while read -r f; do if [ -e "$f" ]; then echo "$f"; fi; done)
+  if [ $# = 0 ]; then echo "check-minos: found no link inputs"; return 1; fi
+  scripts/check-minos.sh $MACOS_MIN "$@"
+}
+check_link_minos() { # NAME PACKAGE
   # a package that doesn't compile is left to the build itself to report; only the linker flags
   # are wanted, so the cheapest build that prints them
-  pkg=${1##*/}
-  flags=$(odin build "$@" -out:build/.minos-probe-"$pkg" -o:none $ODIN_MODULE_PER_FILE -minimum-os-version:$MACOS_MIN -print-linker-flags 2>/dev/null) || return 0
-  set --
-  for f in $(printf '%s\n' "$flags" | grep -oE '"[^"]+\.(a|o|dylib)"' | tr -d '"'); do
-    if [ -e "$f" ]; then set -- "$@" "$f"; fi # Odin's own objects are not written yet
-  done
-  if [ $# = 0 ]; then echo "check-minos: found no link inputs"; exit 1; fi
-  scripts/check-minos.sh $MACOS_MIN "$@"
+  python3 scripts/odin_build.py "$1" "$2" -o:none $ODIN_MODULE_PER_FILE -minimum-os-version:$MACOS_MIN -show-system-calls > "build/.$1.txt" 2>&1 || return 0
+  if [ -e "build/.$1.new" ]; then linked_minos "build/.$1.txt"; fi
+  python3 scripts/odin_build.py --installed "$1"
 }
 if [ "$MODE" = fake-app ]; then
   if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
@@ -125,14 +131,23 @@ if [ ! -f "$GHOSTTY_LIB" ]; then
   exit 1
 fi
 
+# what the compiles need, made at once (`prepared` waits for all of it)
+prepare_pids=
+prepare() { "$@" & prepare_pids="$prepare_pids $!"; }
+prepared() {
+  _pr_failed=0
+  for _pr_pid in $prepare_pids; do wait "$_pr_pid" || _pr_failed=1; done
+  prepare_pids=
+  [ $_pr_failed = 0 ] || exit 1
+}
 # the zstd decoder (vendor/zstd/zstddeclib.c) the core links, for MACOS_MIN: build/zstd/libzstddec.a
-scripts/build-zstd.sh
+prepare scripts/build-zstd.sh
 # SQLite (vendor/sqlite/sqlite3.c) the core links, read only, for MACOS_MIN: build/sqlite/libsqlite3.a
-scripts/build-sqlite.sh
+prepare scripts/build-sqlite.sh
 # QuickJS-NG (vendor/quickjs-ng) for `deckhand do` and the mod host (src/js_sandbox): build/libquickjs.a
-scripts/build-quickjs.sh
+prepare scripts/build-quickjs.sh
 # Tree-sitter and the editor grammars, also linked by the headless core
-scripts/build-tree-sitter.sh
+prepare scripts/build-tree-sitter.sh
 # CEF (docs/BROWSER.md §1.5, §1.6): the pinned distribution (scripts/fetch-cef.sh) and the helper
 # (src/native/cef_helper.c), against CEF's C API headers only: no C++ wrapper, no CMake. The shim
 # (src/native/cef_macos.m) is compiled into the window by window/crates/deckhand-browser/build.rs.
@@ -164,7 +179,7 @@ if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   if [ "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" = 1 ] && [ "$MODE" != debug ]; then OPT="-o:speed $ODIN_MODULE_PER_FILE"; fi
 fi
 # the browser client (web/, docs/PROTOCOL.md §5b) into web/dist/, which the core embeds
-scripts/build-web.sh
+prepare scripts/build-web.sh
 if [ $WITH_CEF = 1 ]; then
   CEF=$(scripts/fetch-cef.sh)
   if [ ! -f build/cef_helper ] || [ src/native/cef_helper.c -nt build/cef_helper ] || [ vendor/cef/VERSION -nt build/cef_helper ]; then
@@ -175,41 +190,39 @@ if [ $WITH_CEF = 1 ]; then
   # build/deckhand (the wrapper, or a bare binary from a DECKHAND_NO_CEF build) stays until
   # bundle-app.sh rewrites it: a failed compile leaves the last working command in place
 fi
+case "$MODE" in debug|release|run) sign_resolve ;; esac # (meanwhile)
+prepared
+# NAME PACKAGE FLAGS...: compiles build/.NAME.new, unless build/NAME is what it would make already
+# (scripts/odin_build.py; never skipped for a release)
+odin_new() { python3 scripts/odin_build.py "$@"; }
 # supervised sandboxed mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
 # Built beside (build/.deckhand-mod-host.new): install_new moves it in
 build_mod_host() {
-  _mh_stamp="$(odin version 2>/dev/null || true)|$MODE"
-  rm -f build/.deckhand-mod-host.new build/.deckhand-mod-host.stamp.new
-  if [ "$MODE" = test ] && [ -x build/deckhand-mod-host ] \
-     && [ "$(cat build/deckhand-mod-host.stamp 2>/dev/null || :)" = "$_mh_stamp" ] \
-     && [ ! build/libquickjs.a -nt build/deckhand-mod-host ] \
-     && [ -z "$(find tools/deckhand-mod-host src/js_sandbox src/jsonguard -newer build/deckhand-mod-host 2>/dev/null)" ]; then
-    return 0
-  fi
-  odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN
-  printf '%s\n' "$_mh_stamp" > build/.deckhand-mod-host.stamp.new
+  odin_new deckhand-mod-host tools/deckhand-mod-host $OPT -minimum-os-version:$MACOS_MIN
 }
 # NAME...: build/.NAME.new (where built) renamed to build/NAME, each one atomic; a binary is never
 # rewritten in place (a holder running build/deckhand-core keeps its file: a signed binary changed
 # in place is killed at its next page-in). Called once every job passed, so a failed build leaves
 # the last good set, not a mix.
-install_new() {
-  for _in in "$@"; do
-    if [ -e "build/.$_in.new" ]; then mv -f "build/.$_in.new" "build/$_in"; fi
-  done
-}
+install_new() { python3 scripts/odin_build.py --installed "$@"; }
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
 # (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
 # (build/claude-code; bundle-app.sh copies both into the app)
 build_cli() {
-  rm -f build/.deckhand-cli.new
-  odin build tools/deckhand-cli -out:build/.deckhand-cli.new $OPT -minimum-os-version:$MACOS_MIN
+  odin_new deckhand-cli tools/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
 }
 build_claude() { # after build_cli and build_mod_host
+  integrations_made same && return 0
   rm -rf build/claude-code build/copilot
   cp -R integrations/claude-code build/claude-code
   cp -R integrations/copilot build/copilot
   build_pi
+  integrations_made done
+}
+integrations_made() { # same|done: scripts/made.py
+  python3 scripts/made.py "$1" integrations build/claude-code build/copilot build/pi -- integrations/claude-code integrations/copilot build.sh \
+    integrations/pi/extensions integrations/pi/lib integrations/pi/skills integrations/pi/prompts integrations/pi/rules \
+    integrations/pi/extensions.json integrations/pi/package.json integrations/pi/README.md
 }
 # pi tabs (src/core/pi_integration.odin, docs/HARNESSES.md): Deckhand's pi integration, loaded per tab
 # with `pi -e`, next to the binary (build/pi; bundle-app.sh copies it into the app). Its tests stay
@@ -228,8 +241,9 @@ build_pi() {
 # Built and signed beside it, then renamed in (install_new): a holder running build/deckhand-core (a scene's)
 # keeps its file (a signed binary changed in place is killed at its next page-in).
 build_core() {
-  rm -f build/.deckhand-core.new build/.deckhand-core-serve.new
-  odin build src/holder -out:build/.deckhand-core.new $OPT -minimum-os-version:$MACOS_MIN
+  sign_resolve
+  export SIGNED_AS="$SIGN_AS" # (another identity: made again)
+  odin_new deckhand-core src/holder $OPT -minimum-os-version:$MACOS_MIN
   # the separate core (src/coremain: `deckhand-core-serve serve`, the core package headless; its
   # own executable: see src/coremain/main.odin), with its Obj-C shim (App Nap, the Trash), which
   # is linked only here, never into src/core
@@ -238,21 +252,26 @@ build_core() {
     rm -f build/dh_coremain.a
     ar rcs build/dh_coremain.a build/dh_coremain.o
   fi
-  odin build src/coremain -out:build/.deckhand-core-serve.new $OPT -minimum-os-version:$MACOS_MIN $DEFINES
-  sign_resolve
-  sign_code -i dev.deckhand.core build/.deckhand-core.new
-  sign_code -i dev.deckhand.core build/.deckhand-core-serve.new
+  odin_new deckhand-core-serve src/coremain $OPT -minimum-os-version:$MACOS_MIN $DEFINES -show-system-calls > build/.core-link.txt 2>&1 ||
+    { cat build/.core-link.txt; return 1; }
+  if [ -e build/.deckhand-core.new ]; then sign_code -i dev.deckhand.core build/.deckhand-core.new; fi
+  if [ -e build/.deckhand-core-serve.new ]; then
+    linked_minos build/.core-link.txt
+    sign_code -i dev.deckhand.core build/.deckhand-core-serve.new
+  fi
 }
 # test builds only: the holder with its test hooks (src/holder/keeper.odin) for the re-exec tests,
 # and the same binary signed with another identifier (the swapped binary they must refuse); ad hoc,
 # so CI and every Mac test the same thing (the checks look at the identifier, not the signer)
 build_core_hooks() {
-  rm -f build/.deckhand-core-hooks.new build/.deckhand-core-swapped.new
-  odin build src/holder -out:build/.deckhand-core-hooks.new -define:DECKHAND_TEST_HOOKS=true -minimum-os-version:$MACOS_MIN
-  codesign -f -s - -i dev.deckhand.core build/.deckhand-core-hooks.new 2>/dev/null
-  cp build/.deckhand-core-hooks.new build/.deckhand-core-swapped.new
+  odin_new deckhand-core-hooks src/holder -define:DECKHAND_TEST_HOOKS=true -minimum-os-version:$MACOS_MIN
+  if [ -e build/.deckhand-core-hooks.new ]; then
+    codesign -f -s - -i dev.deckhand.core build/.deckhand-core-hooks.new 2>/dev/null
+    install_new deckhand-core-hooks
+  fi
+  rm -f build/.deckhand-core-swapped.new
+  cp build/deckhand-core-hooks build/.deckhand-core-swapped.new
   codesign -f -s - -i dev.deckhand.swapped build/.deckhand-core-swapped.new 2>/dev/null
-  mv -f build/.deckhand-core-hooks.new build/deckhand-core-hooks
   mv -f build/.deckhand-core-swapped.new build/deckhand-core-swapped
 }
 
@@ -452,46 +471,36 @@ test_runner_tests() {
   python3 -B tests/memory_bench_test.py -q
   # the unit test runner's per-process timeout and process-group kill
   python3 -B tests/unit_test.py -q
-  # what CI runs the window's tests with
+  # what the window's tests run with
   python3 -B tests/window_test.py -q
+  # what a build leaves out, and what --changed does
+  python3 -B tests/build_cache_test.py -q
+  python3 -B tests/changed_test.py -q
   # every package and vendored archive is named where it is tested, cached and released
   python3 -B tests/build_wiring_test.py -q
   # the weekly check of the pinned Chromium, on a recorded index
   python3 -B tests/check-cef-pin-test.py -q
 }
-# cargo for the workspace of MANIFEST, with the Rust release window/rust-toolchain.toml pins (the root's too): the cargo on PATH when it is
-# that one (rustup reads the file by the folder), else devbox.json's
-pinned_cargo() ( # MANIFEST COMMAND ARGS...
-  cd window
-  want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-  _manifest=$1 _cmd=$2; shift 2
-  set -- cargo "$_cmd" --manifest-path "$ROOT/$_manifest" "$@" # (devbox runs it in $ROOT)
-  case "$(cargo --version 2>/dev/null)" in "cargo $want "*) exec "$@" ;; esac
-  command -v devbox >/dev/null 2>&1 && exec devbox run -q -- "$@"
-  echo "build.sh: the window needs Rust $want (window/rust-toolchain.toml): install rustup or devbox" >&2
-  exit 1
-)
 # the window's own compile, beside the installed one: installed once every job passed
 build_window() {
   rm -f build/.deckhand-app.new
   # shellcheck disable=SC2086 # a list of flags
-  pinned_cargo window/Cargo.toml build $CARGO_ARGS
-  cp "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new
+  python3 scripts/window_cargo.py --keep build build $CARGO_ARGS
+  /bin/cp -c "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new 2>/dev/null || cp "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new
   # deckhand-browser/build.rs only warns when it builds a stub instead of the browser
-  if [ $WITH_CEF = 1 ] && ! LC_ALL=C grep -aqF "Chromium Embedded Framework.framework" build/.deckhand-app.new; then
+  if [ $WITH_CEF = 1 ] && ! python3 -c 'import mmap, sys; f = open(sys.argv[1], "rb"); sys.exit(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ).find(b"Chromium Embedded Framework.framework") < 0)' build/.deckhand-app.new; then
     echo "build.sh: the window was built without CEF (deckhand-browser's warning above says why)"
     return 1
   fi
 }
 # every crate of window/ (deckhand-app-tab's tests drive build/fake-app); a short TMPDIR, as tests/unit.py's: a Unix socket's path in macOS's default
-# one is too long
+# one is too long. (not --workspace: that takes in the vendored gpui-shell too, whose default features pull in
+# the other GPUI backend, which Rust 1.98.1 does not compile)
 test_window() {
   build_fake_app
-  # our crates by name: --workspace takes in the vendored gpui-shell too, whose default features pull in
-  # the other GPUI backend, which Rust 1.98.1 does not compile
-  TMPDIR=/tmp pinned_cargo window/Cargo.toml test --locked -p 'deckhand*'
+  TMPDIR=/tmp python3 tests/window.py "$@"
   # the crates it shares with the core
-  pinned_cargo Cargo.toml test --locked -p ghostty-sys -p deckhand-trust
+  python3 scripts/window_cargo.py --manifest Cargo.toml test --locked -p ghostty-sys -p deckhand-trust
 }
 # the bundled panels, themes, keys and layout
 test_window_defaults() (
@@ -507,12 +516,13 @@ test_unit_build() { # [package (tests/unit.py --package); the mod host with src/
   _unit_mh=
   if [ "${1:-src/core}" = src/core ]; then build_mod_host & _unit_mh=$!; fi
   python3 tests/unit.py --build-only ${1:+--package "$1"}
-  if [ -n "$_unit_mh" ]; then wait $_unit_mh; install_new deckhand-mod-host deckhand-mod-host.stamp; fi
+  if [ -n "$_unit_mh" ]; then wait $_unit_mh; install_new deckhand-mod-host; fi
 }
 test_unit() {
   test_unit_build
   wait_job hooks
-  python3 tests/unit.py --no-build --shard "$1" --timing-after build/test/.checks-done --timing-after-pid $$
+  _unit_shard=$1; shift
+  python3 tests/unit.py --no-build --shard "$_unit_shard" --timing-after build/test/.checks-done --timing-after-pid $$ "$@"
 }
 # `test checks`: the packages CI's unit job (src/core only) leaves out
 test_unit_small() {
@@ -526,18 +536,16 @@ case "$MODE" in
     # one per core (a debug compile keeps several busy: a 3-core CI runner took longer all at once)
     cpus=$(sysctl -n hw.logicalcpu)
     TEST_JOBS=$((cpus < 8 ? cpus : 8))
-    sign_resolve
     job_init build/jobs
     test_start window build_window
     test_start core build_core
-    test_start minos check_link_minos src/coremain $DEFINES
     test_start cli build_cli
     test_start mod-host build_mod_host
     test_wait || { job_times; exit 1; }
     trap - INT TERM HUP
     job_times
     # every job passed: the whole set moves in together
-    install_new deckhand-cli deckhand-mod-host deckhand-mod-host.stamp deckhand-core deckhand-core-serve
+    install_new deckhand-cli deckhand-mod-host deckhand-core deckhand-core-serve
     mv -f build/.deckhand-app.new "$OUT"
     build_claude ;;
   test)
@@ -548,7 +556,12 @@ case "$MODE" in
     case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
     # shard I/N: the unit tests' share I of N (tests/unit.py --shard); shard 1 runs every other job.
     # `build`: only the unit tests' build half (test_unit_build); `checks`: shard 1 without the unit tests
-    part=all unit_pkg=
+    part=all unit_pkg= changed=
+    if [ "${2:-}" = --changed ]; then
+      changed=$(python3 tests/changed.py ${3:+"$3"})
+      printf 'build.sh test --changed:\n%s\n' "$changed"
+      set -- "$1"
+    fi
     case "${2:-}" in build|checks) part=$2; unit_pkg=${3:-}; set -- "$1" 1/1 ;; esac
     shard=${2:-1/1}
     shard_i=${shard%/*} shard_n=${shard#*/}
@@ -563,30 +576,40 @@ case "$MODE" in
     # TEST_JOBS=1 cannot deadlock
     job_init build/test unit
     rm -f build/test/.checks-done
+    # NAME FUNCTION ARGS...: starts it, unless --changed left it out (then with its arguments there)
+    test_job() {
+      _tj_name=$1; shift
+      if [ -n "$changed" ]; then
+        _tj_line=$(printf '%s\n' "$changed" | grep -E "^$_tj_name( |\$)") || return 0
+        # shellcheck disable=SC2086 # a list of arguments
+        set -- "$@" ${_tj_line#"$_tj_name"}
+      fi
+      test_start "$_tj_name" "$@"
+    }
     # the holder with test hooks, which the unit tests and the holder's own (wires) run: first
-    test_start hooks build_core_hooks
+    test_job hooks build_core_hooks
     # The unit tests are the longest job: then, and their tests start as soon as their binaries
     # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
     case $part in
-      all) test_start unit test_unit "$shard" ;;
-      build) test_start unit-build test_unit_build $unit_pkg ;;
+      all) test_job unit test_unit "$shard" ;;
+      build) test_job unit-build test_unit_build $unit_pkg ;;
     esac
     if [ "$shard_i" = 1 ] && [ $part != build ]; then
       # DECKHAND_CI_MAC_UNIT=1 (set only by ci.yml's macOS unit job) skips checks already covered by
       # dedicated jobs (window, window-defaults, pi, core-boundary, linux). Local
       # runs stay 100% full.
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
-        test_start window test_window
-        test_start window-defaults test_window_defaults
-        test_start javascript scripts/test-js.sh
+        test_job window test_window
+        test_job window-defaults test_window_defaults
+        test_job javascript scripts/test-js.sh
       fi
-      [ $part != checks ] || test_start unit-small test_unit_small
-      test_start guards test_guards
-      test_start link-check check_link_minos src/coremain
-      test_start wires test_wires
-      test_start runner-tests test_runner_tests
-      test_start targets test_targets
-      test_start bindings test_bindings
+      [ $part != checks ] || test_job unit-small test_unit_small
+      test_job guards test_guards
+      test_job link-check check_link_minos minos-probe src/coremain
+      test_job wires test_wires
+      test_job runner-tests test_runner_tests
+      test_job targets test_targets
+      test_job bindings test_bindings
     fi
     # every job but the unit tests done (the unit job is not counted): their timing group may start
     while [ "$test_active_count" -gt 0 ]; do
@@ -602,14 +625,18 @@ case "$MODE" in
   *) echo "usage: ./build.sh [release|debug|run|test|fake-app|scenes ARGS]"; exit 1 ;;
 esac
 
+verify_app() {
+  codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; return 1; }
+}
 if [ $WITH_CEF = 1 ]; then
   scripts/bundle-app.sh "$CEF" "$MACOS_MIN"
-  # the whole bundle, Deckhand Core.app in it, sealed as macOS will check it (under a second)
-  codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; exit 1; }
   # what the app ships: the CEF framework (prebuilt) and the helpers
-  scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
+  prepare scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
+  # the whole bundle, Deckhand Core.app in it, sealed as macOS will check it (under a second)
+  prepare verify_app
   # nothing it loads is outside it, but what is part of macOS: it opens on any Mac
   scripts/check-linked-libs.sh build/Deckhand.app
+  prepared
 elif [ "$MODE" != test ]; then
   # a bare binary (DECKHAND_NO_CEF): sign with the window identifier so the separate core accepts it,
   # and link build/pi-desk for older scripts

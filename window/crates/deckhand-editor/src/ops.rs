@@ -396,6 +396,9 @@ impl Look {
                     let y = (from as isize - k) as usize;
                     let run = match (from < n && y < m, back) {
                         (false, _) => 0,
+                        // (most of the time: asked first, as a build that is not optimized is slow to begin the rest)
+                        (_, false) if old[from] != new[y] => 0,
+                        (_, true) if old[n - from - 1] != new[m - y - 1] => 0,
                         (_, false) => old[from..].iter().zip(&new[y..]).take_while(|p| p.0 == p.1).count(),
                         (_, true) => old[..n - from].iter().rev().zip(new[..m - y].iter().rev()).take_while(|p| p.0 == p.1).count(),
                     };

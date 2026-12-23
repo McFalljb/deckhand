@@ -71,8 +71,13 @@ fn split(said: &[u8]) -> Vec<String> {
 
 /// The top folder of the checkout `folder` is in.
 pub fn top(folder: &Path, stop: &dyn Fn() -> bool) -> Result<PathBuf, String> {
-    match At::new(folder, stop).line(&["rev-parse", "--show-toplevel"]) {
-        Ok(Some(said)) => Ok(PathBuf::from(said)),
+    asked(folder, stop, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
+
+/// What git says of the checkout `folder` is in.
+fn asked(folder: &Path, stop: &dyn Fn() -> bool, args: &[&str]) -> Result<String, String> {
+    match At::new(folder, stop).line(args) {
+        Ok(Some(said)) => Ok(said),
         Err(Failed::Exit(why)) if why.contains("not a git repository") || why.contains("must be run in a work tree") => Err("This folder is not in a Git repository".into()),
         Ok(None) => Err("This folder is not in a Git repository".into()),
         Err(why) => Err(why.to_string()),
@@ -243,34 +248,44 @@ struct Doing {
     from: Option<String>,
 }
 
-fn doing(at: &At) -> Result<Option<Doing>, Failed> {
-    let dir = PathBuf::from(at.line(&["rev-parse", "--absolute-git-dir"])?.unwrap_or_default());
+/// Where git keeps what it has of the checkout.
+fn dir_of(at: &At) -> Result<PathBuf, Failed> {
+    Ok(PathBuf::from(at.line(&["rev-parse", "--absolute-git-dir"])?.unwrap_or_default()))
+}
+
+/// `dir`: [`dir_of`].
+fn doing(dir: &Path) -> Option<Doing> {
     for folder in ["rebase-merge", "rebase-apply"] {
         let folder = dir.join(folder);
         if folder.is_dir() {
             let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default().trim().to_owned();
             if folder.join("applying").exists() {
-                return Ok(Some(Doing { what: "am", of: String::new(), branch: None, stashed: false, from: None }));
+                return Some(Doing { what: "am", of: String::new(), branch: None, stashed: false, from: None });
             }
             let from = read("orig-head");
             let branch = read("head-name").strip_prefix("refs/heads/").map(str::to_owned);
-            return Ok(Some(Doing { what: "rebase", of: format!("{from} {}", read("onto")), branch, stashed: folder.join("autostash").exists(), from: Some(from) }));
+            return Some(Doing { what: "rebase", of: format!("{from} {}", read("onto")), branch, stashed: folder.join("autostash").exists(), from: Some(from) });
         }
     }
     let marks = [("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")];
-    Ok(marks.into_iter().find_map(|(mark, what)| {
+    marks.into_iter().find_map(|(mark, what)| {
         let of = std::fs::read_to_string(dir.join(mark)).ok()?.trim().to_owned();
         Some(Doing { what, of, branch: None, stashed: dir.join("MERGE_AUTOSTASH").exists(), from: None })
-    }))
+    })
 }
 
 pub fn state(folder: &Path, stop: &dyn Fn() -> bool) -> Result<State, String> {
-    let root = top(folder, stop)?;
-    stands(&At::new(&root, stop)).map_err(|why| why.to_string())
+    let both = asked(folder, stop, &["rev-parse", "--show-toplevel", "--absolute-git-dir"])?;
+    // (more lines than two: a folder has one in its name)
+    let (root, dir) = match both.split('\n').collect::<Vec<_>>()[..] {
+        [root, dir] => (root.into(), dir.into()),
+        _ => (top(folder, stop)?, dir_of(&At::new(folder, stop)).map_err(|why| why.to_string())?),
+    };
+    stands(&At::new(&root, stop), &dir).map_err(|why| why.to_string())
 }
 
-fn stands(at: &At) -> Result<State, Failed> {
-    let doing = doing(at)?;
+fn stands(at: &At, dir: &Path) -> Result<State, Failed> {
+    let doing = doing(dir);
     let on = at.line(&["symbolic-ref", "-q", "HEAD"])?;
     let commit = at.commit("HEAD")?;
     let branch = on.as_deref().and_then(|on| on.strip_prefix("refs/heads/")).map(str::to_owned);
@@ -308,12 +323,15 @@ fn stands(at: &At) -> Result<State, Failed> {
         }
         match target(&branch, &said, &state.remotes, &settings) {
             Ok(mut to) => {
-                to.at = match &seen.upstream {
-                    Some(upstream) if upstream.known == to.known => upstream.at.clone(),
-                    _ => at.commit(&to.known)?,
-                };
-                if let Some(known) = &to.at {
-                    state.unpushed = at.line(&["rev-list", "--count", &format!("{known}..{commit}"), "--"])?.and_then(|count| count.parse().ok());
+                match &seen.upstream {
+                    // (git counted what that does not have already)
+                    Some(upstream) if upstream.known == to.known => (to.at, state.unpushed) = (upstream.at.clone(), upstream.at.as_ref().map(|_| state.ahead)),
+                    _ => {
+                        to.at = at.commit(&to.known)?;
+                        if let Some(known) = &to.at {
+                            state.unpushed = at.line(&["rev-list", "--count", &format!("{known}..{commit}"), "--"])?.and_then(|count| count.parse().ok());
+                        }
+                    }
                 }
                 state.target = Some(to.name());
                 seen.target = Some(to);
@@ -709,7 +727,7 @@ pub fn push(now: &State, watch: &mut Watch) -> Result<String, Trouble> {
 /// Back to before the merge or the rebase that stopped.
 pub fn abort(now: &State) -> Done {
     let at = At::new(&now.root, &|| false);
-    let Some(Doing { what: what @ ("merge" | "rebase"), stashed, from, .. }) = doing(&at)? else {
+    let Some(Doing { what: what @ ("merge" | "rebase"), stashed, from, .. }) = doing(&dir_of(&at)?) else {
         return Err(refused("There is no merge or rebase to abort"));
     };
     if stashed {

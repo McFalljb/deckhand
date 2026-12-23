@@ -82,6 +82,12 @@ plist() { # PATH EXECUTABLE ID NAME [LSUIElement]
 mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources"
 plist "$C/Info.plist" "$NAME" "$ID" "$NAME"
 cp assets/icon/Deckhand.icns "$C/Resources/Deckhand.icns"
+# what follows is laid out and signed again only when it would come out different (scripts/made.py; a
+# release always does it)
+made() { # same|done
+  python3 scripts/made.py "$1" defaults "$C/Resources/window" -- window/defaults scripts/bundle-app.sh
+}
+if ! made same; then
 # what the window reads at run time; its own tests stay behind
 rm -rf "$C/Resources/window"
 mkdir -p "$C/Resources/window/defaults"
@@ -89,6 +95,9 @@ for f in AGENTS.md assets keys.json layouts lib package.json panels themes tscon
   cp -R "window/defaults/$f" "$C/Resources/window/defaults/$f"
 done
 find "$C/Resources/window/defaults" -name '*.test.ts' -delete
+chmod -R a+rX "$C/Resources/window"
+made done
+fi
 
 # licences (THIRD_PARTY_NOTICES.md): Deckhand's, the notices, CEF's and Chromium's credits
 L="$C/Resources/licenses"
@@ -113,7 +122,11 @@ if [ "$(cat build/.cef-signed-as 2>/dev/null)" != "$SIGN_AS" ]; then
   printf '%s\n' "$SIGN_AS" > build/.cef-signed-as
 fi
 
+made() {
+  python3 scripts/made.py "$1" helpers "$C/Frameworks/$NAME Helper"*.app -- build/cef_helper scripts/bundle-app.sh scripts/sign.sh
+}
 # helpers: one binary, five bundles (Chromium picks them by name)
+if ! made same; then
 for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   name="$NAME Helper$kind"
   suffix=$(printf %s "$kind" | tr -d ' ()' | tr '[:upper:]' '[:lower:]')
@@ -124,7 +137,10 @@ for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   fi
   plist "$h/Contents/Info.plist" "$name" "$ID.helper${suffix:+.$suffix}" "$name" ui_element
   sign_code "$h"
+  chmod -R a+rX "$h"
 done
+made done
+fi
 
 # Claude Code tabs (src/core/claude.odin): the CLI next to the binary (signed before the app: nested
 # code is signed inside out) and the plugin in Resources (sealed with the app's resources)
@@ -135,9 +151,19 @@ if [ -f build/deckhand-cli ] && [ -d build/claude-code ]; then
   # across the update) run …/MacOS/pi-desk-cli by its absolute path (PI_DESK_CLI, a read-only
   # tab's guard hook). Kept until 0.2.0 at least (docs/DEVELOPING.md, "The rename").
   ln -sfn deckhand-cli "$C/MacOS/pi-desk-cli"
-  rm -rf "$C/Resources/claude-code" "$C/Resources/copilot"
-  cp -R build/claude-code "$C/Resources/claude-code"
-  [ -d build/copilot ] && cp -R build/copilot "$C/Resources/copilot"
+  made() {
+    python3 scripts/made.py "$1" app-integrations "$C/Resources/claude-code" "$C/Resources/copilot" "$C/Resources/pi" -- \
+      build/claude-code build/copilot build/pi scripts/bundle-app.sh
+  }
+  if ! made same; then
+    rm -rf "$C/Resources/claude-code" "$C/Resources/copilot" "$C/Resources/pi"
+    cp -R build/claude-code "$C/Resources/claude-code"
+    [ -d build/copilot ] && cp -R build/copilot "$C/Resources/copilot"
+    # pi tabs (src/core/pi_integration.odin): the pi integration in Resources, loaded with `pi -e`
+    [ -d build/pi ] && cp -R build/pi "$C/Resources/pi"
+    chmod -R a+rX "$C/Resources"
+    made done
+  fi
 fi
 # Deckhand Core.app (docs/plans/background-core.md §7.1, §10.3 M4-A): the session holder as its
 # main executable, the CLI and the integrations, identifier dev.deckhand.core, which holder_install
@@ -148,7 +174,11 @@ fi
 # out and signed beside (build/.core-app.new), then renamed in; the old one is removed after (its
 # running binary keeps its file until it exits).
 CORE_APP="$C/Helpers/Deckhand Core.app"
-if [ -f build/deckhand-core ]; then
+made() {
+  python3 scripts/made.py "$1" core-app "$CORE_APP" -- build/deckhand-core build/deckhand-cli build/deckhand-mod-host \
+    build/deckhand-core-serve build/pi build/claude-code build/copilot scripts/bundle-app.sh scripts/sign.sh
+}
+if [ -f build/deckhand-core ] && ! made same; then
   mkdir -p "$C/Helpers"
   N="build/.core-app.new/Deckhand Core.app"
   rm -rf build/.core-app.new
@@ -168,14 +198,11 @@ if [ -f build/deckhand-core ]; then
   [ -d "$CORE_APP" ] && mv "$CORE_APP" "$CORE_APP.old"
   mv "$N" "$CORE_APP"
   rm -rf "$CORE_APP.old" build/.core-app.new
+  chmod -R a+rX "$CORE_APP"
+  made done
 fi
 # the bare holder of builds before Deckhand Core.app (removing it is safe while one runs)
 rm -f "$C/Helpers/deckhand-core"
-# pi tabs (src/core/pi_integration.odin): the pi integration in Resources, loaded with `pi -e`
-if [ -d build/pi ]; then
-  rm -rf "$C/Resources/pi"
-  cp -R build/pi "$C/Resources/pi"
-fi
 
 # Ensure macOS Dock / LaunchServices / iconservicesagent can always read Deckhand.icns
 # and Info.plist even when built under a restrictive umask (e.g. umask 077).

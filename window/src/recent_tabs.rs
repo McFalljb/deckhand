@@ -5,6 +5,7 @@ use gpui_kit::{Keystroke, Modifiers, OperatingSystem};
 
 /// The order, the last first; and the walk while there is one.
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct RecentTabs {
     /// Tabs of every session that were on screen with the keyboard, before the user. The others are not in it.
     seen: Vec<u64>,
@@ -12,6 +13,7 @@ pub struct RecentTabs {
 }
 
 /// The tabs the user goes through: they stay in this order while ⌃ is held.
+#[cfg_attr(test, derive(Clone))]
 struct Walk {
     session: u64,
     tabs: Vec<u64>,
@@ -180,58 +182,65 @@ mod tests {
     fn the_order_is_when_the_user_looked_last_whatever_opens_and_closes() {
         let all: Vec<Does> =
             (1..=4).flat_map(|tab| [Does::Opens(tab), Does::Goes(tab), Does::Closes(tab)]).chain([(1, false), (2, false), (1, true), (4, false)].map(|(n, back)| Does::Tabs(n, back))).collect();
-        let mut reached = (0u32, 0u32, 0u32);
-        // (the first two are open, and the user looks at 1)
-        let mut start = Model { open: vec![1, 2], ..Default::default() };
-        start.look(1);
-        for code in 0..all.len().pow(5) {
-            let mut model = start.clone();
-            let mut tabs = RecentTabs::default();
-            tabs.saw(1);
-            let mut path = Vec::new();
-            for i in 0..5u32 {
-                let does = all[code / all.len().pow(i) % all.len()];
-                path.push(does);
-                match does {
-                    Does::Opens(tab) if !model.open.contains(&tab) => model.open.push(tab),
-                    Does::Goes(tab) if model.open.contains(&tab) => {
-                        model.look(tab);
-                        tabs.saw(tab);
-                    }
-                    // (the one on screen closes: the window shows another, which is looked at)
-                    Does::Closes(tab) if model.open.len() > 1 && model.open.contains(&tab) => {
-                        model.open.retain(|own| *own != tab);
-                        model.looked.remove(&tab);
-                        tabs.keep(|tab| model.open.contains(&tab));
-                        if model.now == tab {
-                            let next = model.open[0];
-                            model.look(next);
-                            tabs.saw(next);
-                        }
-                    }
-                    Does::Tabs(n, back) => {
-                        let order = model.order();
-                        assert_eq!(order[0], model.now, "{path:?}");
-                        let began = tabs.begin(7, &model.beside(), model.now, back);
-                        assert_eq!(began, order.len() > 1, "{path:?}");
-                        if !began {
-                            assert_eq!(tabs.choose(), None);
-                            reached.0 += 1;
-                            break;
-                        }
-                        (1..n).for_each(|_| tabs.step(back));
-                        assert_eq!(tabs.walk().unwrap().1, order, "{path:?}");
-                        let want = order[if back { order.len() - n % order.len() } else { n } % order.len()];
-                        assert_eq!(tabs.choose(), Some(want), "{path:?}");
-                        reached.1 += u32::from(!model.looked.contains_key(&want));
-                        reached.2 += u32::from(want == model.now);
-                        model.look(want);
-                        tabs.saw(want);
-                    }
-                    _ => break, // (nothing happens: a shorter path has it)
+        /// Goes on from `model` and `tabs`, which `path` led to, each way there is.
+        fn on(all: &[Does], path: &mut Vec<Does>, model: &Model, tabs: &RecentTabs, reached: &mut (u32, u32, u32)) {
+            for does in all {
+                let (mut model, mut tabs) = (model.clone(), tabs.clone());
+                path.push(*does);
+                if step(*does, path, &mut model, &mut tabs, reached) && path.len() < 5 {
+                    on(all, path, &model, &tabs, reached);
                 }
+                path.pop();
             }
         }
+        /// Whether something happened, and there is a tab to go to.
+        fn step(does: Does, path: &[Does], model: &mut Model, tabs: &mut RecentTabs, reached: &mut (u32, u32, u32)) -> bool {
+            match does {
+                Does::Opens(tab) if !model.open.contains(&tab) => model.open.push(tab),
+                Does::Goes(tab) if model.open.contains(&tab) => {
+                    model.look(tab);
+                    tabs.saw(tab);
+                }
+                // (the one on screen closes: the window shows another, which is looked at)
+                Does::Closes(tab) if model.open.len() > 1 && model.open.contains(&tab) => {
+                    model.open.retain(|own| *own != tab);
+                    model.looked.remove(&tab);
+                    tabs.keep(|tab| model.open.contains(&tab));
+                    if model.now == tab {
+                        let next = model.open[0];
+                        model.look(next);
+                        tabs.saw(next);
+                    }
+                }
+                Does::Tabs(n, back) => {
+                    let order = model.order();
+                    assert_eq!(order[0], model.now, "{path:?}");
+                    let began = tabs.begin(7, &model.beside(), model.now, back);
+                    assert_eq!(began, order.len() > 1, "{path:?}");
+                    if !began {
+                        assert_eq!(tabs.choose(), None);
+                        reached.0 += 1;
+                        return false;
+                    }
+                    (1..n).for_each(|_| tabs.step(back));
+                    assert_eq!(tabs.walk().unwrap().1, order, "{path:?}");
+                    let want = order[if back { order.len() - n % order.len() } else { n } % order.len()];
+                    assert_eq!(tabs.choose(), Some(want), "{path:?}");
+                    reached.1 += u32::from(!model.looked.contains_key(&want));
+                    reached.2 += u32::from(want == model.now);
+                    model.look(want);
+                    tabs.saw(want);
+                }
+                _ => return false, // (nothing happens: a shorter path has it)
+            }
+            true
+        }
+        // (the first two are open, and the user looks at 1)
+        let (mut model, mut tabs) = (Model { open: vec![1, 2], ..Default::default() }, RecentTabs::default());
+        model.look(1);
+        tabs.saw(1);
+        let mut reached = (0, 0, 0);
+        on(&all, &mut Vec::new(), &model, &tabs, &mut reached);
         assert!(reached.0 > 0 && reached.1 > 0 && reached.2 > 0, "alone, to one never seen, all the way around: {reached:?}");
     }
 

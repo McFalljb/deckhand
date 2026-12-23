@@ -354,7 +354,7 @@ pub fn connect(d: &mut Dial<'_>, decide: impl FnOnce(&Link) -> Result<Option<&'s
     // the successor is the old core's to start: this one redial never launches; the caller's
     // launch stays for later reconnects (a crash)
     let launch = d.launch.take();
-    let r = d.dial();
+    let r = d.dial().and_then(successor);
     d.launch = launch;
     r.map_err(|e| DialError { handed_over: true, ..e })
 }
@@ -734,8 +734,8 @@ mod tests {
         assert_eq!(handover_to(Skew::CoreNewerGeneration, false, Some(bundled), false, yes, ok_install), Ok(Some("current")));
     }
 
-    /// A core that takes its handover and goes; `comes`: its successor is there then.
-    fn core_handed_over(run: &Path, comes: bool) -> std::thread::JoinHandle<String> {
+    /// A core that takes its handover and goes; `comes`: what its successor says, if one is there then.
+    fn core_handed_over(run: &Path, comes: Option<&'static str>) -> std::thread::JoinHandle<String> {
         write_token(run);
         let at = run.to_path_buf();
         let older = r#"{"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.3.0"}}}"#;
@@ -757,8 +757,8 @@ mod tests {
             let mut w: &UnixStream = s;
             w.write_all(&reply).unwrap();
             std::fs::remove_file(at.join(CORE_SOCK)).unwrap();
-            if comes {
-                fake_core(&at, READY, |_| {});
+            if let Some(reply) = comes {
+                fake_core(&at, reply, |_| {});
             }
             s.shutdown(std::net::Shutdown::Both).unwrap(); // the old core goes
         })
@@ -769,7 +769,7 @@ mod tests {
     #[test]
     fn a_successor_that_is_slow_is_known_as_one() {
         let t = short_tmp();
-        let old = core_handed_over(t.path(), false);
+        let old = core_handed_over(t.path(), None);
         let mut launch = || panic!("the successor is not this window's to launch");
         let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
         (d.peer_check, d.other_login, d.start_wait) = (any_peer, never_other, Duration::from_millis(100));
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn connect_hands_an_older_core_over_and_dials_its_successor() {
         let t = short_tmp();
-        let old = core_handed_over(t.path(), true);
+        let old = core_handed_over(t.path(), Some(READY));
         let mut launched = 0;
         let mut launch = || {
             launched += 1;
@@ -823,6 +823,15 @@ mod tests {
             let said = successor(link).err().map(|e| (e.why, e.slow, e.newer_generation));
             assert_eq!(said, core_skew_message(skew).map(|why| (why.into(), false, skew == Skew::CoreNewerGeneration)));
             core.join().unwrap();
+
+            // also at the first dial after the handover
+            let t = short_tmp();
+            let old = core_handed_over(t.path(), Some(reply));
+            let mut d = Dial::new(t.path(), "0.4.0", None);
+            (d.peer_check, d.other_login) = (any_peer, never_other);
+            let said = connect(&mut d, OLDER_TO_CURRENT, Duration::from_secs(60)).map(|_| ()).map_err(|e| (e.why, e.slow, e.handed_over));
+            assert_eq!(said, core_skew_message(skew).map_or(Ok(()), |why| Err((why.into(), false, true))));
+            old.join().unwrap();
         }
     }
 

@@ -15,7 +15,7 @@ import unittest.mock
 from pathlib import Path
 
 OLD_BUILD = 1577836800
-ONE, TWO, OLD = "1" * 16, "2" * 16, "0" * 16
+ONE, TWO, OLD, OURS = "1" * 16, "2" * 16, "0" * 16, "f" * 16
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import odin_build
@@ -160,11 +160,11 @@ class Kept(unittest.TestCase):
         if target:
             for path, text in {
                 "debug/.cargo-lock": "", ".rustc_info.json": "{}", "debug/incremental/kit-1/x": "", "debug/deckhand": "ours",
-                f"debug/deps/libserde-{ONE}.rlib": "serde", f"debug/deps/libdeckhand_kit-{ONE}.rlib": "ours", f"debug/deps/deckhand-{ONE}": "ours", f"debug/deps/libghostty_sys-{ONE}.rlib": "ours",
+                f"debug/deps/libserde-{ONE}.rlib": "serde", f"debug/deps/libdeckhand_kit-{OURS}.rlib": "ours", f"debug/deps/deckhand-{OURS}": "ours", f"debug/deps/libghostty_sys-{OURS}.rlib": "ours",
                 f"debug/deps/libserde-{OLD}.rlib": "an older one", f"debug/deps/libproptest-{TWO}.rlib": "tests",
-                f"debug/build/gpui-{ONE}/output": f"cargo::metadata=root={root}/window/vendor/gpui", f"debug/build/deckhand-editor-{ONE}/output": "", f"debug/build/ghostty-sys-{ONE}/output": f"{root}",
+                f"debug/build/gpui-{ONE}/output": f"cargo::metadata=root={root}/window/vendor/gpui", f"debug/build/deckhand-editor-{ONE}/output": "", f"debug/build/ghostty-sys-{OURS}/output": f"{root}",
                 f"debug/.fingerprint/serde-{ONE}/lib-serde": "", f"debug/.fingerprint/deckhand-editor-{ONE}/run-build-script-build-script-build": "",
-                f"debug/.fingerprint/deckhand-editor-{TWO}/lib-deckhand_editor": "", f"debug/.fingerprint/ghostty-sys-{ONE}/run-build-script-build-script-build": "",
+                f"debug/.fingerprint/deckhand-editor-{OURS}/lib-deckhand_editor": "", f"debug/.fingerprint/ghostty-sys-{OURS}/run-build-script-build-script-build": "",
             }.items():
                 (root / "window/target" / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / "window/target" / path).write_text(text)
@@ -243,10 +243,19 @@ class Kept(unittest.TestCase):
         said.write_text("cargo:rerun-if-changed=src/its-own.c\n")
         self.assertTrue(self.keep(one))
 
-    def test_what_a_build_used_is_read_from_what_cargo_says(self):
-        self.assertEqual(window_cargo.used([
-            "   Compiling serde", json.dumps({"reason": "compiler-artifact", "filenames": [f"/t/debug/deps/libserde-{ONE}.rlib", f"/t/debug/deps/libserde-{ONE}.rmeta"]}),
-            json.dumps({"reason": "build-script-executed", "out_dir": f"/t/debug/build/ring-{TWO}/out"}), json.dumps({"reason": "build-finished"})]), {ONE, TWO})
+    def test_what_a_build_used_is_all_but_our_own_crates(self):
+        def used(folder, kind, file, source="path+file://"):
+            said = {"package_id": f"{source}{folder}#0.1.0", "target": {"kind": [kind]}, "filenames": [f"/t/debug/deps/{file}-{ONE}"]}
+            ran = {"package_id": f"{source}{folder}#0.1.0", "out_dir": f"/t/debug/build/{file}-{TWO}/out"}
+            return window_cargo.used(["   Compiling it", json.dumps({"reason": "build-finished"}), json.dumps(ran if kind == "ran" else said)], self.top)
+        window = f"{self.top}/window"
+        for folder, kind, file in [(window, "bin", "deckhand"), (f"{window}/crates/deckhand-kit", "lib", "libdeckhand_kit"), (f"{window}/crates/deckhand-app-tab", "test", "app_tab"),
+                                   (f"{window}/crates/deckhand-editor", "lib", "libdeckhand_editor"), (f"{window}/crates/ghostty-sys", "ran", "ghostty-sys")]:
+            self.assertEqual(used(folder, kind, file), set(), file)
+        for folder, kind, file in [(f"{window}/vendor/gpui-fast", "lib", "libgpui"), (f"{window}/crates/deckhand-shell/vendor/gpui-shell", "lib", "libgpui_shell"), (f"{window}/crates/deckhand-editor", "custom-build", "build_script_build")]:
+            self.assertEqual(used(folder, kind, file), {ONE}, file)
+        self.assertEqual(used(f"{window}/crates/deckhand-editor", "ran", "deckhand-editor"), {TWO})
+        self.assertEqual(used("https://github.com/rust-lang/crates.io-index", "lib", "libserde", "registry+"), {ONE})
 
     def test_each_kind_of_build_is_kept_once_and_the_old_go(self):
         one = self.checkout("one")

@@ -38,10 +38,8 @@ OLD = 1577836800  # 2020-01-01
 # the sources in the repository that the kept dependencies are made of: folders, then files
 FOLDERS = ["window/vendor", "window/crates/deckhand-shell/vendor"] + [f"vendor/tree-sitter/grammars/{name}/src" for name in ("dockerfile", "ini", "objc", "odin")]
 FILES = ["window/Cargo.lock", "window/Cargo.toml", "window/rust-toolchain.toml", "window/crates/deckhand-editor/build.rs", "window/crates/deckhand-find/build.rs"]
-# our crates, by the names cargo gives their files; of these two only the build script is kept, which
-# compiles the grammars and names no folder of the checkout
-OURS = re.compile(r"(lib)?(deckhand|ghostty[_-]sys)([_-]|\b)")
-GRAMMARS = ("deckhand-editor-", "deckhand-find-")
+# of these crates of ours the build script is kept, which compiles the grammars and names no folder of the checkout
+GRAMMARS = ("deckhand-editor", "deckhand-find")
 # an object file of an incremental build: its crate, the part of it, and the build
 OBJECT = re.compile(r"(.+-[0-9a-f]{16})\.[0-9a-z]+\.([0-9a-z]+)\.rcgu\.o")
 
@@ -186,24 +184,20 @@ def wanted(kind, root=ROOT, kept=None):
     return bool(kept) and not (kinds.exists() and kind in kinds.read_text().split())
 
 
-def used(messages):
-    """The hashes of all that a build is made of, from cargo's --message-format=json."""
-    found = set()
+def used(messages, root=ROOT):
+    """The hashes of the dependencies a build is made of, from cargo's --message-format=json: all but our own
+    crates (the packages in window/ that are not in a vendor folder)."""
+    found, window = set(), os.path.realpath(root / "window")
     for line in messages:
         said = json.loads(line) if line.startswith("{") else {}
+        if folder := re.search(r"file://([^#?]*)", said.get("package_id", "")):
+            inside = os.path.relpath(os.path.realpath(folder[1]), window).split("/")
+            script = "out_dir" in said or "custom-build" in said["target"]["kind"]
+            if inside[0] != ".." and "vendor" not in inside and not (inside[-1] in GRAMMARS and script):
+                continue
         for path in [*said.get("filenames", []), said.get("out_dir", "")]:
             found.update(re.findall(r"-([0-9a-f]{16})(?=[/.]|$)", path))
     return found
-
-
-def ours(path):
-    """Whether this file or folder of target/debug/{deps,build,.fingerprint} is of a crate of ours and not kept."""
-    if not OURS.match(path.name):
-        return False
-    if path.name.startswith(GRAMMARS) and path.parent.name in ("build", ".fingerprint"):
-        # (the script, its run and what it wrote; not the crate itself)
-        return path.parent.name == ".fingerprint" and not any("build-script" in name for name in os.listdir(path))
-    return True
 
 
 def strangers(debug, root):
@@ -244,7 +238,7 @@ def keep(kind, before, hashes, root=ROOT, kept=None):
                     to = new / "debug" / folder
                     to.mkdir(parents=True, exist_ok=True)
                     wanted = [path for path in (target / "debug" / folder).iterdir()
-                              if (found := re.search(r"-([0-9a-f]{16})(\.|$)", path.name)) and found[1] in hashes and not ours(path) and not (to / path.name).exists()]
+                              if (found := re.search(r"-([0-9a-f]{16})(\.|$)", path.name)) and found[1] in hashes and not (to / path.name).exists()]
                     for some in range(0, len(wanted), 500):
                         clone(wanted[some : some + 500], to)
                 clone([target / ".rustc_info.json"], new / ".rustc_info.json")

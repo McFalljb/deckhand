@@ -1,0 +1,150 @@
+//! The tables of the memory. Notes are in files that the user can read (`<owner>.md`), and nothing here replaces
+//! them.
+//!
+//! - [`STORE`] is what exists nowhere else: who owns a file of notes, what was forgotten, which project and account
+//!   a chat belongs to, and v1's history. It survives a power cut.
+//! - [`INDEX`] is a cache of the notes, chats and skills, built from their files. Losing it loses nothing.
+//!
+//! An `owner` or a `chat` of the index is the id of one in the store. Times are seconds since 1970.
+
+use super::Schema;
+
+/// `memory.db`.
+pub const STORE: Schema = Schema { id: 0x4468_6d73, steps: &[STORE_1] };
+
+/// `memory-index.db`.
+pub const INDEX: Schema = Schema { id: 0x4468_6d69, steps: &[INDEX_1] };
+
+const STORE_1: &str = "
+-- Whose a note is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
+-- What nobody can say is unknown, and only the user and Atlas see it.
+CREATE TABLE owner (
+  id   INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('everyone', 'folder', 'project', 'unknown')),
+  path TEXT CHECK (substr(path, 1, 1) = '/'),
+  -- the name of its file of notes, without the end
+  file TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (file <> '' AND instr(file, '/') = 0),
+  CHECK ((kind IN ('folder', 'project')) = (path IS NOT NULL)),
+  UNIQUE (kind, path)
+) STRICT;
+CREATE UNIQUE INDEX owner_without_path ON owner (kind) WHERE path IS NULL;
+INSERT INTO owner (kind, file) VALUES ('everyone', 'everyone'), ('unknown', 'unknown');
+
+-- A chat by its harness's own name for it. Written when it is first seen, and kept when the index is built again
+-- or its worktree is gone. Two accounts with different texts under one name are two chats.
+CREATE TABLE chat (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- (the index has it too: never given twice)
+  harness      TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'copilot', 'pi', 'antigravity')),
+  conversation TEXT NOT NULL CHECK (conversation <> ''),
+  account      TEXT NOT NULL, -- empty: the harness's own
+  owner        INTEGER NOT NULL REFERENCES owner (id),
+  first_seen   INTEGER NOT NULL,
+  UNIQUE (harness, conversation, account)
+) STRICT;
+CREATE INDEX chat_owner ON chat (owner);
+
+-- What was forgotten, without its text: nobody can save it again, and no import brings it back.
+CREATE TABLE forgotten (
+  id    INTEGER PRIMARY KEY,
+  owner INTEGER REFERENCES owner (id), -- NULL: whoever's it is, like what v1 forgot
+  text  BLOB CHECK (length(text) = 32), -- the SHA-256 of the text as it is compared
+  note  TEXT CHECK (note <> ''), -- the note of v1 that it was
+  at    INTEGER NOT NULL,
+  CHECK (text IS NOT NULL OR note IS NOT NULL)
+) STRICT;
+CREATE UNIQUE INDEX forgotten_text ON forgotten (text, ifnull(owner, 0)) WHERE text IS NOT NULL;
+CREATE UNIQUE INDEX forgotten_note ON forgotten (note) WHERE note IS NOT NULL;
+CREATE INDEX forgotten_owner ON forgotten (owner);
+
+-- What v1 kept beside its notes, word for word. The user and Atlas can open it, and no search finds it.
+CREATE TABLE history (
+  id       INTEGER PRIMARY KEY,
+  owner    INTEGER NOT NULL REFERENCES owner (id),
+  kind     TEXT NOT NULL CHECK (kind IN ('summary', 'waiting', 'archived')),
+  source   TEXT NOT NULL UNIQUE, -- its place in v1, so a second import adds nothing twice
+  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+  at       INTEGER NOT NULL,
+  text     TEXT,
+  CHECK ((kind = 'waiting') = (text IS NULL)) -- a block that still waited for its summary
+) STRICT;
+CREATE INDEX history_owner ON history (owner);
+";
+
+const INDEX_1: &str = "
+-- A file that was read, up to which byte, and what it was then.
+CREATE TABLE source (
+  id       INTEGER PRIMARY KEY,
+  path     TEXT NOT NULL UNIQUE,
+  file     INTEGER NOT NULL, -- its inode
+  size     INTEGER NOT NULL,
+  modified INTEGER NOT NULL, -- in nanoseconds
+  read_to  INTEGER NOT NULL DEFAULT 0 CHECK (read_to >= 0)
+) STRICT;
+
+CREATE TABLE chat (
+  id           INTEGER PRIMARY KEY,
+  source       INTEGER NOT NULL REFERENCES source (id) ON DELETE CASCADE,
+  parent       INTEGER REFERENCES chat (id) ON DELETE SET NULL, -- the chat that started this helper
+  owner        INTEGER NOT NULL,
+  account      TEXT NOT NULL,
+  harness      TEXT NOT NULL,
+  model        TEXT NOT NULL DEFAULT '',
+  role         TEXT NOT NULL DEFAULT '', -- a helper's
+  title        TEXT NOT NULL DEFAULT '',
+  started      INTEGER NOT NULL,
+  ended        INTEGER NOT NULL,
+  turns        INTEGER NOT NULL DEFAULT 0,
+  failed_calls INTEGER NOT NULL DEFAULT 0,
+  CHECK (parent <> id)
+) STRICT;
+CREATE INDEX chat_source ON chat (source);
+CREATE INDEX chat_parent ON chat (parent);
+CREATE INDEX chat_newest ON chat (owner, ended);
+
+-- What a search finds. Each has all that decides who may see it, so the query asks and nothing is filtered after it.
+CREATE TABLE piece (
+  id      INTEGER PRIMARY KEY,
+  source  INTEGER NOT NULL REFERENCES source (id) ON DELETE CASCADE,
+  kind    TEXT NOT NULL CHECK (kind IN ('note', 'skill', 'speech', 'tool')),
+  owner   INTEGER NOT NULL,
+  account TEXT NOT NULL,
+  chat    INTEGER REFERENCES chat (id) ON DELETE CASCADE,
+  turn    INTEGER,
+  author  TEXT NOT NULL DEFAULT '',
+  at      INTEGER NOT NULL,
+  title   TEXT NOT NULL DEFAULT '',
+  body    TEXT NOT NULL,
+  CHECK ((kind IN ('speech', 'tool')) = (chat IS NOT NULL AND turn IS NOT NULL))
+) STRICT;
+CREATE INDEX piece_source ON piece (source);
+CREATE INDEX piece_chat ON piece (chat, turn);
+CREATE INDEX piece_owner ON piece (owner, kind, at);
+
+-- What a note has besides. Its id is what the user's file says, so two may have the same.
+CREATE TABLE note (
+  piece     INTEGER PRIMARY KEY REFERENCES piece (id) ON DELETE CASCADE,
+  id        TEXT NOT NULL CHECK (id <> ''),
+  revision  BLOB NOT NULL CHECK (length(revision) = 32), -- the SHA-256 of its line
+  is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
+  is_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_locked IN (0, 1)),
+  error     TEXT CHECK (error <> '') -- the exact error that it answers
+) STRICT;
+CREATE INDEX note_id ON note (id);
+CREATE INDEX note_pinned ON note (piece) WHERE is_pinned;
+CREATE INDEX note_error ON note (error) WHERE error IS NOT NULL;
+
+-- The words of the pieces, for `MATCH` and `bm25`. It holds no text of its own and follows by itself.
+CREATE VIRTUAL TABLE words USING fts5 (
+  title, body, content = 'piece', content_rowid = 'id', tokenize = 'porter unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER piece_added AFTER INSERT ON piece BEGIN
+  INSERT INTO words (rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+CREATE TRIGGER piece_removed AFTER DELETE ON piece BEGIN
+  INSERT INTO words (words, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+END;
+CREATE TRIGGER piece_changed AFTER UPDATE OF id, title, body ON piece BEGIN
+  INSERT INTO words (words, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+  INSERT INTO words (rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+";

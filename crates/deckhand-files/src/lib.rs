@@ -6,5 +6,7 @@ pub mod parsers;
 pub mod read;
 pub mod save;
 pub mod sealed;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 pub mod transcript;
 pub mod write;

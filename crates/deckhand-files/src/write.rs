@@ -3,7 +3,7 @@
 //! # What survives a power cut
 //! A crash of the core loses nothing that was written. A power cut loses what the disk still had in its own
 //! memory, unless the write waits for it: 4.6 ms on a Mac, against 0.2 ms for a write that doesn't
-//! ([`Lasts`]; for a database, [`crate::sqlite::Lasts`]).
+//! ([`Lasts`]). A database takes the same choice when it is opened.
 //!
 //! | Store | Survives | Why |
 //! |---|---|---|
@@ -13,7 +13,7 @@
 //! | Plugin approvals, permissions, paired machines, keys | a power cut | a lost *no* would be a *yes* again |
 //! | `accounts.json` | a power cut | another program edits it too, and it is rarely written |
 //! | Package copies | a power cut | the approval names their hash, and is written after them |
-//! | Notes, and `memory-notes.db` (owners, forgotten notes, a chat's project) | a power cut | nothing else has it |
+//! | Notes, and `memory.db` (owners, forgotten notes, a chat's project) | a power cut | nothing else has it |
 //! | `plugin-store.db` | a power cut | it is the plugin's only copy |
 //! | `memory-index.db` | a crash | a cache: damaged or empty, it is built again |
 //! | Hints, caches, window sizes and other per-run files | a crash | the same |

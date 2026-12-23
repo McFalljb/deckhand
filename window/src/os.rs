@@ -147,10 +147,12 @@ impl Machine {
         {
             let _ = cx;
             // SAFETY: a constant of AppKit's.
-            return self.board().stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string());
+            self.board().stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string())
         }
         #[cfg(not(target_os = "macos"))]
-        cx.read_from_clipboard().and_then(|item| item.text())
+        {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

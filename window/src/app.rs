@@ -6037,11 +6037,13 @@ mod link_tests {
         let theirs = std::fs::File::open(dir.path()).unwrap();
         theirs.lock().unwrap();
         let free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (enough, waits) = mpsc::channel::<()>();
         let let_go = std::thread::spawn({
             let free = free.clone();
             move || {
-                std::thread::sleep(Duration::from_secs(3));
-                free.store(true, std::sync::atomic::Ordering::SeqCst);
+                if waits.recv_timeout(Duration::from_secs(3)).is_err() {
+                    free.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 drop(theirs);
             }
         });
@@ -6051,6 +6053,7 @@ mod link_tests {
         assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "it waited for the lock");
         assert!(answer.take().unwrap().unwrap_err().contains("Try again"));
         assert_eq!((desk.ui("editor")["autosave"].clone(), file.exists()), (json!("off"), false));
+        enough.send(()).unwrap();
         let_go.join().unwrap();
         // two presses at once are both written
         let asked = [json!({"tab_size": 2}), json!({"wrap_code": true})].map(|settings| desk.ask_editor(settings));

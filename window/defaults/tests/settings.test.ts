@@ -2483,6 +2483,27 @@ describe("the setup checklist", () => {
     expect(sent).toEqual([]);
   });
 
+  test("offers the main folder the core found, and says how; what is typed stays, and so does what is set", async () => {
+    const found = { path: "/notes", why: "named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder" };
+    const why = () => named("Text", `Found: ${found.why}.`).length;
+    await setup({ ui: { welcome_open: true, welcome_folder: found } });
+    expect([view.mainFolder.value(), why(), last(form(), "submit_disabled"), last(form(), "submit_label")]).toEqual(["/notes", 1, false, "Use folder"]);
+    expect(now.ui.welcome_folder).toBeNull();
+    view.mainFolder.set_value("/mine");
+    await settle();
+    expect(why()).toBe(0);
+    // it opens by itself before the core has said, or is asked for again while it is open
+    setUi({ welcome_folder: found });
+    await settle();
+    expect(view.mainFolder.value()).toBe("/mine");
+    view.mainFolder.set_value("");
+    setUi({ welcome_folder: { path: "~/Deckhand", why: "" } });
+    await settle();
+    expect([view.mainFolder.value(), why()]).toEqual(["~/Deckhand", 0]);
+    await submit();
+    expect(sent).toEqual([{ type: "set_home_dir", path: "~/Deckhand", create: true }]);
+  });
+
   test("sets the main folder, and then adds the project", async () => {
     await setup();
     expect(last(form(), "submit_disabled")).toBe(true);

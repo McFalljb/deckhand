@@ -64,7 +64,7 @@ export default class Overlays extends View {
     this.asked = false; // for the core's Files tab, which is not on yet
     // This is always on screen: what only a layer needs is watched while that layer is open, and is one
     // and the same value while it is not. Else every step of every agent would draw this again.
-    this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text].join());
+    this.wanted = watch((s) => [...Object.keys(this.layers).filter((name) => wants(s, name)), s.ui.quick_open_text, JSON.stringify(s.ui.welcome_folder)].join());
     this.items = {
       palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
       folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
@@ -106,6 +106,7 @@ export default class Overlays extends View {
     this.welcomeFolder.on("change", (_, cx) => cx.notify());
     this.mainFolder = InputState.new("~/Deckhand");
     this.mainFolder.on("change", (_, cx) => cx.notify());
+    this.offeredFolder = { path: "", why: "" }; // what the core found to be the main folder
   }
 
   // ---- opening and closing ----
@@ -141,6 +142,13 @@ export default class Overlays extends View {
         const asks = !("close" in state) || (name === "new_menu_open" && this.isDraft());
         if (asks) setUi({ [name]: true });
         if ("close" in state) asks ? state.close() : state.dismiss();
+      }
+      // the main folder the core offers: what is typed there by now stays
+      const folder = /** @type {{ path: string, why: string } | undefined} */ (store.getState().ui.welcome_folder);
+      if (name === "welcome" && wanted && folder) {
+        this.offeredFolder = folder;
+        if (!this.mainFolder.value()) this.mainFolder.set_value(folder.path);
+        setUi({ welcome_folder: null });
       }
       // what is typed in it already: `@` for a symbol
       if (name === "quick_open" && wanted) {

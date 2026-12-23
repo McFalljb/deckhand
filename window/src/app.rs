@@ -428,9 +428,14 @@ impl WindowHost for Asks<'_, '_> {
         }
     }
 
-    fn setup_sheet(&mut self, op: SetupSheetOp, text: &str) {
+    fn setup_sheet(&mut self, op: SetupSheetOp, path: &str, text: &str) {
         match op {
-            SetupSheetOp::Begin => self.app.set_ui("welcome_open", true.into(), self.cx),
+            SetupSheetOp::Begin => {
+                if !path.is_empty() {
+                    self.app.set_ui("welcome_folder", json!({ "path": path, "why": text }), self.cx);
+                }
+                self.app.set_ui("welcome_open", true.into(), self.cx);
+            }
             SetupSheetOp::Failed => self.app.toast(Tone::Danger, text.to_owned(), self.cx),
             // the welcome says no error, and shows the harnesses as the core has them
             SetupSheetOp::ClearError | SetupSheetOp::DetectAgain => {}

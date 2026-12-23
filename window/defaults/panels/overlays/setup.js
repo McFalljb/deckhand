@@ -53,6 +53,7 @@ export function agents(view) {
 export function mainFolder(view) {
   const typed = view.mainFolder.value().trim();
   const { home } = view.settings.value;
+  const { path, why } = view.offeredFolder;
   return Stack.new()
     .spacing("xs")
     .child(Text.new("Main folder").weight("medium"))
@@ -63,5 +64,6 @@ export function mainFolder(view) {
         .child(browseButton("setup-browse", (path) => view.mainFolder.set_value(path)))
         .child(Button.new("setup-main-folder").label(home ? "Change" : "Use folder").disabled(typed === "" || typed === home).on_click(() => void view.useMainFolder(typed))),
     )
+    .when(Boolean(why) && typed === path, (it) => it.child(small(`Found: ${why}.`)))
     .child(small(home ? `Now ${home}. Nothing is moved when you change it.` : "Deckhand keeps jobs, memory, Atlas and chats in it. It is made if it is not there."));
 }

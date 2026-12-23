@@ -7,7 +7,8 @@
 Where it reads them:
   commands   src/core/command_table.odin, COMMAND_SPECS
   arguments  schema/released-v1.json, which v1 made from its own structs; of v1's internal messages, and of what
-             it lets only its window send, the words of the table's `args`
+             it lets only its window send, the words of the table's `args`. Then what the command's row in
+             docs/PROTOCOL.md has besides
   answers    COMMAND_RESULT_META in src/core/command_schema.odin, and what docs/PROTOCOL.md writes as `data` in the
              command's row, since many schemas say no more than "an object"
   refusals   the codes that v1's source gives in `data.code`, put at the commands whose rows name them. Those
@@ -102,6 +103,12 @@ def fields_of_text(text, at, path=""):
     return found, at
 
 
+def arguments_of_row(row):
+    """Of its second column, without the values that an argument can have."""
+    column = re.sub(r"\([^)]*\)", "", re.split(r"(?<!\\)\|", row)[2])
+    return re.findall(r"`([a-z_][a-z_0-9]*)`", re.sub(r":\s*(`\w+`\s*(\\\|\s*)?)+", "", column))
+
+
 def answers_of_row(row):
     found = []
     for m in re.finditer(r"`?data`?(?:\.([a-z_]+))?`?[^{}`|]{0,24}`?(?=[\[{])", row):
@@ -149,6 +156,7 @@ def text(source):
         more_args, more_fields = BY_HAND.get(name, ([], []))
         taken += [(a, False) for a in more_args if a not in dict(taken)]
         inside = {a.split(".")[0] for a in more_args if "." in a}
+        taken += [(a, False) for row in docs.get(name, []) if row.startswith(f"| `{name}` |") for a in arguments_of_row(row) if a not in dict(taken) and a not in inside]
         created, schema = metas.get(name, (False, {}))
         fields = ["created_id"] * created + fields_of_schema(schema) + more_fields
         for row in docs.get(name, []):

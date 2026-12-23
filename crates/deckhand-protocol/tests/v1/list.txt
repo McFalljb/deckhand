@@ -992,6 +992,7 @@ changes_discard
   arg path!
   arg confirm
   arg second
+  arg status
 changes_commit
   arg tab_id!
   arg message!
@@ -1467,6 +1468,7 @@ claude_prompt
 claude_wait_idle
   arg tab_id!
   arg timeout_ms
+  arg prompt_id
   field background.kind
   field background.label
   field background_count
@@ -2618,6 +2620,7 @@ mod_propose
   arg manifest_toml!
   arg worker_js
   arg why
+  arg base_hash
   field applied
   field decision
   field why

@@ -36,7 +36,7 @@ use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
-use deckhand_wire::watcher::{CoreFolders, Folders, FsWatcher};
+use deckhand_wire::watcher::{CoreFolders, Folders, FsWatcher, Moved};
 use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -999,6 +999,8 @@ pub enum SurfacesEvent {
     },
     /// Setup's install started, ended or was closed.
     Install(InstallRun),
+    /// Files came or went in the folders of what is open, or git's own did.
+    Moved(Moved),
     /// The user wants to see a commit, that wrote a line of the file at `path`.
     Commit {
         path: PathBuf,
@@ -1103,7 +1105,16 @@ impl EventEmitter<SurfacesEvent> for Surfaces {}
 impl Surfaces {
     /// With no core yet: [`Self::on_link_up`] when there is one.
     pub fn new(link: Rc<CoreLink>, options: SurfacesOptions, cx: &mut Context<Self>) -> Self {
-        let folders = CoreFolders::new(options.browser.home.clone());
+        let (tell, heard) = async_channel::unbounded();
+        let folders = CoreFolders::new(options.browser.home.clone(), move |moved| drop(tell.try_send(moved)));
+        cx.spawn(async move |this, cx| {
+            while let Ok(moved) = heard.recv().await {
+                if this.update(cx, |_, cx| cx.emit(SurfacesEvent::Moved(moved))).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let docs = cx.new(|_| DocStore::new(Way(link.clone())));
         let apps = cx.new(|cx| AppTabs::new(Way(link.clone()), options.apps, cx));
         let browsers = cx.new(|cx| BrowserTabs::new(Way(link.clone()), options.browser, cx));
@@ -1225,6 +1236,8 @@ impl Surfaces {
         }
         self.docs.update(cx, |d, cx| d.link_lost(cx));
         self.browsers.update(cx, |b, cx| b.link_lost(cx));
+        // (the next core's State has it, if it still runs: Setup does not wait for that)
+        self.set_install(InstallRun::default(), cx);
         for terminal in self.terminals.values() {
             terminal.update(cx, |t, cx| t.disconnected(cx));
         }
@@ -1236,8 +1249,6 @@ impl Surfaces {
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
         self.link_handlers.clear();
         for one in list(&bundle["mods"]) {
-        // (the next core's State has it, if it still runs: Setup does not wait for that)
-        self.set_install(InstallRun::default(), cx);
             let (Some(mod_id), panes) = (one["id"].as_str(), list(&one["contributes"]["panes"])) else { continue };
             for handler in list(&one["contributes"]["link_handlers"]) {
                 let text = |key: &str| handler[key].as_str().filter(|text| !text.is_empty());
@@ -1865,6 +1876,16 @@ impl Surfaces {
         cx.notify();
     }
 
+    fn set_install(&mut self, run: InstallRun, cx: &mut Context<Self>) {
+        if run.term_id != self.install.term_id {
+            self.terminals.remove(&self.install.term_id);
+        }
+        if run != self.install {
+            self.install = run.clone();
+            cx.emit(SurfacesEvent::Install(run));
+        }
+    }
+
     /// The core hears of what changes in the folders it asked for, in those of what is open (it asks only when
     /// it first reads one, which may have been for another window) and where agents have their settings.
     fn watch_folders(&mut self) {
@@ -1876,16 +1897,6 @@ impl Surfaces {
 
     /// The tabs are State's: new ones are there to be shown, gone ones close.
     fn sync_tabs(&mut self, programs: &HashMap<u64, (bool, i64, u64)>, cx: &mut Context<Self>) {
-    fn set_install(&mut self, run: InstallRun, cx: &mut Context<Self>) {
-        if run.term_id != self.install.term_id {
-            self.terminals.remove(&self.install.term_id);
-        }
-        if run != self.install {
-            self.install = run.clone();
-            cx.emit(SurfacesEvent::Install(run));
-        }
-    }
-
         let now: BTreeSet<u64> = self.state.all().map(|(_, t)| t.id).collect();
         for tab_id in std::mem::replace(&mut self.listed, now.clone()).difference(&now) {
             self.drop_tab(*tab_id, false, cx); // nobody was asked: the core keeps unsaved text
@@ -3320,6 +3331,7 @@ fn follow(view: &Entity<MarkdownView>, document: &str, text: Rope, url: &str, cx
 
 #[cfg(all(test, unix))]
 pub mod tests {
+    use std::cell::Cell;
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
@@ -3875,6 +3887,13 @@ pub mod tests {
         assert!(mounts(&mut desk), "its output stays");
         assert_eq!(hear(&mut desk, 6, none), [Value::Null]);
         assert!(!mounts(&mut desk) && desk.with(|s, _, _| s.terminal(88).is_none()));
+        // without a core nobody waits for one, and the next says whether it still runs
+        assert_eq!(hear(&mut desk, 7, run("running", 0)).len(), 1);
+        desk.lost();
+        assert_eq!(told.take(), [Value::Null]);
+        assert!(!mounts(&mut desk));
+        desk.up(true);
+        assert_eq!(hear(&mut desk, 8, run("running", 0))[0]["status"], "running");
     }
 
     #[test]
@@ -3887,13 +3906,6 @@ pub mod tests {
             {"id": 9, "kind": {"changes_tab": {"root": "/p"}}}, {"id": 11, "kind": {"markdown_tab": {"path": "/p/a.md"}}},
             {"id": 12, "kind": {"browser_tab": {"url": "https://a.test"}}, "title": "A", "pane": 2},
             {"id": 13, "kind": {"app_tab": {"argv": ["/bin/false"], "cwd": "/p", "app_status": "exited", "exit_code": 1}}},
-        // without a core nobody waits for one, and the next says whether it still runs
-        assert_eq!(hear(&mut desk, 7, run("running", 0)).len(), 1);
-        desk.lost();
-        assert_eq!(told.take(), [Value::Null]);
-        assert!(!mounts(&mut desk));
-        desk.up(true);
-        assert_eq!(hear(&mut desk, 8, run("running", 0))[0]["status"], "running");
             {"id": 14, "kind": {"atlas_view_tab": {"view": "jobs"}}}, {"id": 15, "kind": null}, {"id": 16, "kind": {"tab_of_a_newer_core": {}}}
         ]);
         desk.state(tabs.clone());
@@ -4996,6 +5008,9 @@ pub mod tests {
     #[test]
     fn the_core_hears_what_changes_in_its_folders() {
         let mut desk = Desk::new();
+        let moved = Rc::new(Cell::new(0));
+        let (counts, surfaces) = (moved.clone(), desk.surfaces.clone());
+        desk.cx.update(|cx| cx.subscribe(&surfaces, move |_, event, _| counts.set(counts.get() + u32::from(matches!(event, SurfacesEvent::Moved(_))))).detach());
         let top = desk.dir.path().canonicalize().unwrap();
         let names = ["asked", "session", "project", "checkout", "config", "theirs", "atlas", "other"];
         let at = names.map(|name| top.join(name));
@@ -5029,6 +5044,8 @@ pub mod tests {
         let told = heard(&mut desk, &|told| files("one").iter().all(|f| told.contains(f)));
         assert!(files("one").iter().all(|f| told.contains(f)), "{told:?}");
         assert!([theirs, atlas, other].iter().all(|f| !told.iter().any(|p| p.starts_with(f))), "{told:?}");
+        desk.cx.run_until_parked();
+        assert!(moved.get() > 0, "the window hears of them too");
 
         // what happens without a link is said once there is one again
         desk.lost();

@@ -299,11 +299,49 @@ pub struct Folders {
     pub config: BTreeSet<PathBuf>,
 }
 
+/// What changed in the user's folders that a list of files or the name of a branch would show. What is
+/// written to a file that was there already is neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moved {
+    /// something came, went or has another name
+    pub files: bool,
+    /// git's own folder: its HEAD, a branch, the index
+    pub git: bool,
+}
+
+impl Moved {
+    fn seen(work: &BTreeSet<PathBuf>, paths: &[String], flags: &[u32]) -> Self {
+        let mut this = Self::default();
+        for (path, flags) in paths.iter().zip(flags) {
+            let path = Path::new(path);
+            if !work.iter().any(|folder| path.starts_with(folder)) {
+                continue;
+            }
+            let mut inside = path.components().skip_while(|part| part.as_os_str() != ".git");
+            if inside.next().is_some() {
+                // (an object alone is nothing until a branch has it)
+                this.git |= inside.next().is_none_or(|part| part.as_os_str() != "objects");
+            } else {
+                this.files |= flags & FSE_STRUCTURE != 0;
+            }
+        }
+        this
+    }
+}
+
+impl std::ops::BitOrAssign for Moved {
+    fn bitor_assign(&mut self, more: Self) {
+        (self.files, self.git) = (self.files | more.files, self.git | more.git);
+    }
+}
+
 /// The way to the core, and what it is still to hear when there is none for a while.
 #[derive(Default)]
 struct Way {
     core: Option<Arc<Transport>>,
     unsaid: Batch,
+    /// those of [`Folders::work`] that are watched, by their real paths
+    work: BTreeSet<PathBuf>,
 }
 
 impl Way {
@@ -335,14 +373,16 @@ pub struct CoreFolders {
     home: PathBuf,
     now: Folders,
     way: Arc<Mutex<Way>>,
+    moved: Arc<dyn Fn(Moved) + Send + Sync>,
     /// None: there was nothing to watch yet
     thread: Option<mpsc::Sender<Folders>>,
 }
 
 impl CoreFolders {
-    /// `home`: the user's, which is never watched itself, nor a folder it is in.
-    pub fn new(home: PathBuf) -> Self {
-        Self { home, now: Folders::default(), way: Arc::default(), thread: None }
+    /// `home`: the user's, which is never watched itself, nor a folder it is in. `moved` hears of the user's
+    /// folders alone, on the watcher's thread.
+    pub fn new(home: PathBuf, moved: impl Fn(Moved) + Send + Sync + 'static) -> Self {
+        Self { home, now: Folders::default(), way: Arc::default(), moved: Arc::new(moved), thread: None }
     }
 
     /// The core, or none: what is seen meanwhile is kept for the next one.
@@ -358,11 +398,11 @@ impl CoreFolders {
             return;
         }
         self.now = folders;
-        let (home, way) = (&self.home, &self.way);
+        let (home, way, moved) = (&self.home, &self.way, &self.moved);
         let thread = self.thread.get_or_insert_with(|| {
             let (tell, told) = mpsc::channel();
-            let (home, way) = (home.clone(), way.clone());
-            let started = std::thread::Builder::new().name("deckhand-folders".into()).spawn(move || follow(&told, &home, way));
+            let (home, way, moved) = (home.clone(), way.clone(), moved.clone());
+            let started = std::thread::Builder::new().name("deckhand-folders".into()).spawn(move || follow(&told, &home, way, moved));
             started.inspect_err(|why| eprintln!("Deckhand: folders are not watched: {why}")).ok();
             tell
         });
@@ -371,11 +411,17 @@ impl CoreFolders {
 }
 
 /// Watches what it is told until nobody can tell it any more.
-fn follow(told: &mpsc::Receiver<Folders>, home: &Path, way: Arc<Mutex<Way>>) {
+fn follow(told: &mpsc::Receiver<Folders>, home: &Path, way: Arc<Mutex<Way>>, moved: Arc<dyn Fn(Moved) + Send + Sync>) {
+    let own = way.clone();
     let sink = Box::new(move |seen| {
         let mut way = held(&way);
+        let of = if let WindowCommand::FsChanged { paths, flags } = &seen { Moved::seen(&way.work, paths, flags) } else { Moved::default() };
         way.keep(seen);
         way.say();
+        drop(way);
+        if of != Moved::default() {
+            moved(of);
+        }
     });
     let mut watcher = match FsWatcher::new(SETTLES, sink) {
         Ok(watcher) => watcher,
@@ -397,6 +443,7 @@ fn follow(told: &mpsc::Receiver<Folders>, home: &Path, way: Arc<Mutex<Way>>) {
             found.filter(|f| !home.starts_with(f)).collect()
         };
         let (work, config) = (real(&want.work), real(&want.config));
+        held(&own).work.clone_from(&work);
         let before = watcher.roots.clone();
         failed.extend(watcher.sync(&work.union(&config).cloned().collect::<Vec<_>>()));
         // What the core read of one before, for a window that is gone or before this one watched, may be old. (Of
@@ -556,7 +603,7 @@ mod tests {
         let home = dir.path().canonicalize().unwrap();
         let (project, late) = (home.join("code"), home.join("late"));
         std::fs::create_dir(&project).unwrap();
-        let mut folders = CoreFolders::new(home.clone());
+        let mut folders = CoreFolders::new(home.clone(), |_| {});
         let way = folders.way.clone();
         let told = move |want: &Path| {
             let until = Instant::now() + Duration::from_secs(20);
@@ -578,5 +625,55 @@ mod tests {
         held(&folders.way).unsaid = Batch::default();
         std::fs::write(late.join("a"), "x").unwrap();
         assert_eq!(told(&late.join("a")), [late.join("a")].into());
+    }
+
+    // A panel reads its folders again for it, so it is told of nothing else.
+    #[test]
+    fn only_what_a_list_or_a_branch_would_show_has_moved() {
+        let work: BTreeSet<PathBuf> = [PathBuf::from("/p"), "/q".into()].into();
+        let of = |path: &str, flags: u32| {
+            let Moved { files, git } = Moved::seen(&work, &[path.into()], &[flags]);
+            (files, git)
+        };
+        let came = FSE_ITEM_CREATED | FSE_ITEM_IS_FILE;
+        for (path, flags, moved) in [
+            ("/p/a.rs", came, (true, false)),
+            ("/q/src/a.rs", FSE_ITEM_RENAMED | FSE_ITEM_MODIFIED, (true, false)),
+            ("/p", FSE_MUST_SCAN_SUBDIRS, (true, false)),
+            ("/p/a.rs", FSE_ITEM_MODIFIED | FSE_ITEM_XATTR_MOD, (false, false)),
+            ("/p", FSE_WATCH_INSTALLED, (false, false)),
+            ("/home/.claude/a.json", came, (false, false)),
+            ("/pp/a.rs", came, (false, false)),
+            ("/p/.git/HEAD", FSE_ITEM_RENAMED, (false, true)),
+            ("/p/.git/index", FSE_ITEM_MODIFIED, (false, true)),
+            ("/p/sub/.git", FSE_MUST_SCAN_SUBDIRS, (false, true)),
+            ("/p/.git/objects/ab/cdef", came, (false, false)),
+            ("/p/.gitignore", came, (true, false)),
+        ] {
+            assert_eq!(of(path, flags), moved, "{path} {flags:x}");
+        }
+        let both = Moved::seen(&work, &["/p/a".into(), "/p/.git/HEAD".into(), "/p/b".into()], &[came, came, FSE_ITEM_MODIFIED]);
+        assert_eq!(both, Moved { files: true, git: true });
+    }
+
+    // From the disk to who hears of it: the user's folder, and not the agents' settings.
+    #[test]
+    fn a_new_file_in_a_checkout_is_told_of_and_one_in_the_settings_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (project, config) = (home.join("code"), home.join(".claude"));
+        for folder in [&project, &config] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let (tell, told) = mpsc::channel();
+        let mut folders = CoreFolders::new(home, move |moved| drop(tell.send(moved)));
+        folders.set(Folders { work: [project.clone()].into(), config: [config.clone()].into() });
+        let files = Moved { files: true, git: false };
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(files), "it is watched from now on");
+        while told.recv_timeout(Duration::from_millis(500)).is_ok() {}
+        std::fs::write(config.join("a.json"), "x").unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(1)), Err(RecvTimeoutError::Timeout));
+        std::fs::write(project.join("a"), "x").unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(files));
     }
 }

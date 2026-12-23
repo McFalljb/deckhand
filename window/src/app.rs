@@ -30,6 +30,7 @@ use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
 use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
 use deckhand_wire::result::{CommandResult, WireResult};
+use deckhand_wire::watcher::Moved;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
@@ -193,8 +194,10 @@ enum ConnectionState {
     Detached(String),
 }
 
-/// So long files may go on changing before what shows them reads them again.
-const TOUCHED_FOR: Duration = Duration::from_millis(50);
+/// What Deckhand did to several files is read again once.
+const OURS_FOR: Duration = Duration::from_millis(50);
+/// Others are done with the files when nothing moved for this long. (The watcher says it every 50 ms.)
+const OTHERS_FOR: Duration = Duration::from_millis(150);
 
 /// `deckhand [--claude] DIR` (src/main.odin's init_separate and launch_start): DIR's project, then
 /// one new session in it.
@@ -387,10 +390,13 @@ pub struct DeckhandApp {
     menus: bool,
     /// the project's on screen, as they were looked up last
     files: ProjectFiles,
-    /// How often files of this Mac changed: `ui.files_touched`, at which the IDE panel reads them again.
-    files_touched: u64,
-    /// said after a moment, for all that changed until then
-    touched_soon: Option<gpui_kit::Task<()>>,
+    /// How often files of this Mac came or went, and how often git's own folder changed: `ui.files_touched` and
+    /// `ui.git_touched`, at which the IDE panel reads them again.
+    touched: [u64; 2],
+    /// what moved and is not said yet
+    moved: Moved,
+    /// says it; and whether that is for what was done in Deckhand
+    moved_soon: Option<(bool, gpui_kit::Task<()>)>,
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
     /// How often the Explorer was asked for something, so that the same again is another.
@@ -528,11 +534,12 @@ impl WindowHost for Asks<'_, '_> {
     }
 
     fn files_deleted(&mut self, _under: &str) {
-        self.app.files_touched(self.cx);
+        self.app.files_moved(Moved { files: true, git: false }, true, self.cx);
     }
 
-    fn path_changed(&mut self, _path: &str, _changes_refresh: bool) {
-        self.app.files_touched(self.cx);
+    /// `git_done`: the core did what the user asked of git there. (That one's folder may be watched by nobody.)
+    fn path_changed(&mut self, _path: &str, git_done: bool) {
+        self.app.files_moved(Moved { files: true, git: git_done }, true, self.cx);
     }
 
     fn sound(&mut self, name: &str) {
@@ -641,8 +648,9 @@ impl DeckhandApp {
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
-                files_touched: 0,
-                touched_soon: None,
+                touched: [0; 2],
+                moved: Moved::default(),
+                moved_soon: None,
                 explorer_asks: 0,
                 git_asks: 0,
                 first_state: {
@@ -718,6 +726,7 @@ impl DeckhandApp {
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
             SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
+            SurfacesEvent::Moved(moved) => this.files_moved(*moved, false, cx),
             SurfacesEvent::Install(run) => this.set_ui("harness_run", run.as_ui(), cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
@@ -766,19 +775,28 @@ impl DeckhandApp {
         self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(field.into(), value)]), cx));
     }
 
-    /// Files of this Mac changed, by whomever: what the window read itself is read again, once for many.
-    fn files_touched(&mut self, cx: &mut Context<Self>) {
-        if self.touched_soon.is_some() {
+    /// Files of this Mac moved: what the window read itself is read again, once for many. `ours`: it was done in
+    /// Deckhand and shows at once. What others do is said when they are done: a build or a checkout makes
+    /// thousands of files.
+    fn files_moved(&mut self, moved: Moved, ours: bool, cx: &mut Context<Self>) {
+        self.moved |= moved;
+        if matches!(self.moved_soon, Some((true, _))) {
             return;
         }
-        self.touched_soon = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOUCHED_FOR).await;
+        let soon = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(if ours { OURS_FOR } else { OTHERS_FOR }).await;
             drop(this.update(cx, |this, cx| {
-                this.touched_soon = None;
-                this.files_touched += 1;
-                this.set_ui("files_touched", this.files_touched.into(), cx);
+                this.moved_soon = None;
+                let Moved { files, git } = std::mem::take(&mut this.moved);
+                for (name, moved, times) in [("files_touched", files, 0), ("git_touched", git, 1)] {
+                    if moved {
+                        this.touched[times] += 1;
+                        this.set_ui(name, this.touched[times].into(), cx);
+                    }
+                }
             }));
-        }));
+        });
+        self.moved_soon = Some((ours, soon));
     }
 
     /// From now on the core's requests reach this Mac; `quiet`: for a scene script, which only hears of them.
@@ -5022,19 +5040,46 @@ mod link_tests {
     }
 
     #[test]
-    fn files_that_changed_are_read_again_at_once_and_once_for_many() {
+    fn files_that_moved_are_read_again_once_for_many_and_at_once_for_deckhands_own() {
         let (mut cx, _, view) = open_app(Launch::None);
         let _link = AppLink::connect(&mut cx, &view);
-        let touched = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["files_touched"].clone());
-        let ask = |op: &str| json!({ "type": "window.request", "id": "q", "request": { "op": op, "path": "/p/a.txt" } }).to_string();
-        for (n, ops) in [(1, vec!["path_changed", "path_changed", "files_deleted"]), (2, vec!["files_deleted"])] {
-            let before = touched(&cx);
-            hear(&mut cx, &view, &ops.iter().map(|op| ask(op)).collect::<Vec<_>>().iter().map(|text| &**text).collect::<Vec<_>>());
-            assert_eq!(touched(&cx), before);
-            cx.advance_clock(TOUCHED_FOR);
+        let touched = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| ["files_touched", "git_touched"].map(|name| v.shell.read(cx).state()["ui"][name].as_u64().unwrap_or_default()));
+        let pass = |cx: &mut HeadlessAppContext, time: Duration| {
+            cx.advance_clock(time);
             cx.run_until_parked();
-            assert_eq!(touched(&cx), n);
+        };
+        let others = |cx: &mut HeadlessAppContext, files, git| cx.update(|cx| view.update(cx, |v, cx| v.files_moved(Moved { files, git }, false, cx)));
+        let ask = |op: &str, count: u64| json!({ "type": "window.request", "id": "q", "request": { "op": op, "path": "/p/a.txt", "count": count } }).to_string();
+
+        let own = [ask("path_changed", 0), ask("path_changed", 0), ask("files_deleted", 0)];
+        hear(&mut cx, &view, &own.each_ref().map(|text| &**text));
+        assert_eq!(touched(&cx), [0, 0]);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [1, 0]);
+        hear(&mut cx, &view, &[&ask("path_changed", 1)]);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [2, 1], "the core did something of git");
+
+        // a build: it is said when it is done
+        for _ in 0..60 {
+            others(&mut cx, true, false);
+            pass(&mut cx, Duration::from_millis(50));
         }
+        assert_eq!(touched(&cx), [2, 1]);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [3, 1]);
+        others(&mut cx, false, true);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [3, 2]);
+
+        // the user's own does not wait for the others
+        others(&mut cx, true, false);
+        hear(&mut cx, &view, &[&ask("path_changed", 0)]);
+        others(&mut cx, false, true);
+        pass(&mut cx, OURS_FOR);
+        assert_eq!(touched(&cx), [4, 3]);
+        pass(&mut cx, OTHERS_FOR);
+        assert_eq!(touched(&cx), [4, 3], "and nothing is said twice");
     }
 
     // The core's own rule (`setup_due`, src/core/folders.odin), asked once in the window's life.

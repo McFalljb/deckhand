@@ -31,6 +31,8 @@ export class Tree {
     this.ignored = true;
     /** The open folders of each checkout: it has them still when it comes back. @type {Map<string, Set<string>>} */
     this.opened = new Map();
+    /** When a reading of the open folders ended last. */
+    this.ended = 0;
     this.reset();
   }
 
@@ -45,6 +47,10 @@ export class Tree {
     this.drawn = null;
     /** Which question this is: an answer to an older one is dropped. */
     this.gen = (this.gen ?? 0) + 1;
+    /** The reading of the open folders that is under way, and the one after it. @type {Promise<void> | undefined} */
+    this.reading = undefined;
+    /** @type {Promise<void> | undefined} */
+    this.next = undefined;
   }
 
   get open() {
@@ -65,7 +71,24 @@ export class Tree {
     if (asked) this.changed();
     if (!root) return;
     if (query) await (asked || !this.retry ? this.find() : undefined); // it is asked again by itself
-    else await Promise.all([root, ...this.open].map((path) => this.read(path)));
+    else await this.readOpen();
+  }
+
+  /** One reading at a time, and one more for all that asked meanwhile: the core reads each folder on the thread it does everything on. */
+  readOpen() {
+    const { gen, reading } = this;
+    if (reading)
+      return (this.next ??= reading.then(() => {
+        if (gen !== this.gen) return; // (another checkout has readings of its own)
+        this.next = undefined;
+        return this.readOpen();
+      }));
+    const own = Promise.all([this.root, ...this.open].map((path) => this.read(path))).then(() => {
+      if (this.reading !== own) return;
+      this.reading = undefined;
+      this.ended = Date.now();
+    });
+    return (this.reading = own);
   }
 
   async read(path) {

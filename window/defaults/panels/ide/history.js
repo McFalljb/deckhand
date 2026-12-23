@@ -39,6 +39,7 @@ export class History {
     this.waiting = null; // for the typing to stop
     this.looking = null;
     this.reading = null; // of one commit
+    this.turn = 0; // counts what was asked for: a file, a commit or a checkout
     this.asked = ""; // what the list is of, or is about to be
     this.root = ""; // and the checkout, with the commit under it
     /** The commit under the list. @type {Whole | null} */
@@ -82,8 +83,16 @@ export class History {
   /** Nobody waits for git any more. What was not read is asked for again when this is on screen. */
   stop() {
     if (this.looking) this.asked = "";
-    for (const look of [this.looking, this.reading]) look?.stop();
-    [this.looking, this.reading] = [null, null];
+    this.looking?.stop();
+    this.looking = null;
+    this.newer();
+  }
+
+  /** Something else is asked for: the commit that is read for what was asked before is not shown any more. Says the turn. */
+  newer() {
+    this.reading?.stop();
+    this.reading = null;
+    return ++this.turn;
   }
 
   /** Reads the first page. The rows there are stay until there are others. */
@@ -130,6 +139,7 @@ export class History {
 
   /** Of one file, or of the whole branch. */
   of(path) {
+    this.newer();
     this.path = path;
     this.words.set_value("");
     this.start();
@@ -144,12 +154,10 @@ export class History {
 
   /** Shows a commit under the list; `path`: with what it did to this file in the big area. */
   async show(hash, path = "") {
-    this.reading?.stop();
-    const root = this.rootOf();
-    const reading = look({ type: "git_commit", root, hash });
-    this.reading = reading;
-    const said = await reading.next();
-    if (this.reading !== reading) return;
+    const turn = this.newer();
+    this.reading = look({ type: "git_commit", root: this.rootOf(), hash });
+    const said = await this.reading.next();
+    if (this.turn !== turn) return;
     this.reading = null;
     if (!said?.commit) return void toast(said?.error ?? "This commit cannot be read", "danger");
     this.commit = said.commit;
@@ -177,8 +185,7 @@ export class History {
   }
 
   close(cx) {
-    this.reading?.stop();
-    this.reading = null;
+    this.newer();
     this.commit = null;
     this.words.focus(); // the list of its files had the keyboard, and is gone
     if (store.getState().ui.ide_commit) setUi({ ide_commit: null });

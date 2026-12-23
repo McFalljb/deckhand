@@ -1190,6 +1190,17 @@ describe("a press is about the checkout it was made in", () => {
     expect(await said("fetch", { upstream: null, behind: 0 }, { upstream: null, behind: 0 })).toBe("Fetched origin");
     expect(await said("push", {}, { target: "origin/main" }, { to: "fork/review" })).toBe("Pushed to fork/review");
   });
+
+  test("what cannot be read once it is done is not said to be as before, and is asked for again", async () => {
+    for (const [does, says] of [["fetch", "Fetched"], ["pull", "Pulled"], ["push", "Pushed"]]) {
+      await open();
+      view.branch.start(view.branch.state, { do: does });
+      const reads = () => gitLooks.filter((one) => one.request.type === "git_state").length;
+      const before = reads();
+      await end(gits.at(-1)!, { ok: true, state: null, to: "origin/main" });
+      expect([toasts.at(-1)[0], reads()]).toEqual([says, before + 1]);
+    }
+  });
 });
 
 describe("the history", () => {
@@ -1319,6 +1330,32 @@ describe("the history", () => {
       await settle();
       expect(view.commits.commit).toBeNull();
     }
+    // another file's commits, or the whole branch's
+    for (const path of ["b.rs", ""]) {
+      await open();
+      let late = (_: any) => {};
+      gitSays.git_commit = () => new Promise((resolve) => (late = resolve));
+      setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 1 } });
+      await settle();
+      setUi({ ide_git_ask: { what: "history", root: REPO, path, hash: null, n: 2 } });
+      await settle();
+      expect(gitLooks.filter((one) => one.request.type === "git_commit").at(-1)!.stopped).toBe(true);
+      late({ commit: WHOLE });
+      await settle();
+      expect([view.commits.path, view.commits.commit, shown()]).toEqual([path, null, undefined]);
+    }
+    // the first of two waits still for where the checkout is
+    await open();
+    const state = gitSays.git_state({});
+    let known = (_: any) => {};
+    gitSays.git_state = () => new Promise((resolve) => (known = resolve));
+    setUi({ ide_git_ask: { what: "history", root: REPO, path: "src/new.rs", hash: "hash-1", n: 3 } });
+    await settle();
+    setUi({ ide_git_ask: { what: "history", n: 4 } });
+    await settle();
+    known(state);
+    await settle();
+    expect([view.commits.path, view.commits.commit, shown()]).toEqual(["", null, undefined]);
     // the keyboard is not left in a list that is gone
     await open();
     await choose(view.commits.list, "hash-1");

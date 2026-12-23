@@ -486,6 +486,7 @@ mod tests {
     use proptest::{prelude::*, sample::select};
 
     use super::*;
+    use crate::time_budget::ran;
     use crate::{
         Query,
         files::tests::project,
@@ -754,13 +755,6 @@ mod tests {
     /// a hundred.
     #[test]
     fn what_was_done_is_found_at_once_among_many_files() {
-        // (this thread's own time: others may be busy)
-        let now = || {
-            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: it writes one timespec.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) }, 0);
-            now.tv_sec * 1_000_000_000 + now.tv_nsec
-        };
         let took = |count: usize| {
             let edit = Edit { at: 0, old: "foo".into(), new: "bar".into() };
             let hit = crate::Hit { line: 1, column: 1, text: "foo".into(), at: [0, 3], with: None, edit: Some(edit) };
@@ -768,9 +762,9 @@ mod tests {
             let found: Vec<Found> = (0..count).map(file).collect();
             let mut plan = plan(Path::new(""), &found);
             let done: Vec<(Job, Job)> = plan.jobs(&HashSet::new(), None).into_iter().map(|job| (job.clone(), job.run(b"foo").unwrap().1)).collect();
-            let since = now();
+            let since = ran();
             assert!(done.iter().all(|(job, back)| plan.did(job, back).is_empty()));
-            let took = now() - since;
+            let took = ran() - since;
             assert!(plan.jobs(&HashSet::new(), None).is_empty());
             took
         };
@@ -785,9 +779,9 @@ mod tests {
             let done = |plan: &mut Plan, text: &str| {
                 let job = plan.jobs(&HashSet::new(), None).remove(0);
                 let (text, back) = job.run(text.as_bytes()).unwrap();
-                let since = now();
+                let since = ran();
                 plan.did(&job, &back);
-                (String::from_utf8(text).unwrap(), now() - since)
+                (String::from_utf8(text).unwrap(), ran() - since)
             };
             let mut first = plan(Path::new(""), &found("y", 1, &text));
             let (text, _) = done(&mut first, &text);
@@ -800,7 +794,7 @@ mod tests {
         for took in [&took as &dyn Fn(usize) -> _, &again] {
             let least = |count| (0..3).map(|_| took(count)).min().unwrap();
             let (few, many) = (least(1_000), least(10_000));
-            assert!(many < few * 50, "{few} ns, then {many}");
+            assert!(many < few * 50, "{few:?}, then {many:?}");
         }
     }
 

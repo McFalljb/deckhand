@@ -562,8 +562,11 @@ export default class Ide extends View {
       if (this.at.value.root === here.root) this.branch.openMenu();
       return;
     }
+    const turn = this.commits.newer();
+    const now = root && (await this.branch.known())?.root;
+    if (this.commits.turn !== turn) return;
     // a file of another checkout: the drawer goes there
-    if (root && root !== (await this.branch.known())?.root) setUi({ ide_root: root });
+    if (root && root !== now) setUi({ ide_root: root });
     this.commits.of(path);
     this.commits.words.focus(); // its arrow keys go through the list
     if (hash) await this.commits.show(hash, was || path);

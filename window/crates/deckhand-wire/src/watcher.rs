@@ -11,7 +11,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,8 @@ use notify::event::{CreateKind, MetadataKind, ModifyKind, RemoveKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::commands::WindowCommand;
+use crate::msg::out;
+use crate::transport::Transport;
 
 pub const FSE_MUST_SCAN_SUBDIRS: u32 = 0x0000_0001;
 pub const FSE_USER_DROPPED: u32 = 0x0000_0002;
@@ -81,7 +84,13 @@ pub fn flags_of(ev: &Event) -> u32 {
     f
 }
 
-/// Events in, one batch out: paths coalesced (their flags OR'd), in the order first seen. A watch
+/// Past so many paths a batch tells only the folders they are in, each to be read again. Their folders and
+/// no higher: the core drops a listing for a change in that very folder.
+const BATCH_PATHS: usize = 4096;
+/// Paths in one message.
+const MESSAGE_PATHS: usize = 1024;
+
+/// Events in, batches out: paths coalesced (their flags OR'd), in the order first seen. A watch
 /// root's FSE_WATCH_INSTALLED stays an entry of its own (editor_watch.odin queues it apart from
 /// the stream's events), never OR'd into a real event's flags for the same path.
 #[derive(Default, Debug)]
@@ -89,6 +98,8 @@ pub struct Batch {
     /// (path, installed): installed is the FSE_WATCH_INSTALLED entry
     order: Vec<(String, bool)>,
     flags: BTreeMap<(String, bool), u32>,
+    /// only folders until it is empty again
+    folders: bool,
 }
 
 impl Batch {
@@ -96,7 +107,20 @@ impl Batch {
         if flags & FSE_WATCH_INSTALLED != 0 {
             self.add_entry(path, true, FSE_WATCH_INSTALLED);
         }
-        self.add_entry(path, false, flags & !FSE_WATCH_INSTALLED);
+        let flags = flags & !FSE_WATCH_INSTALLED;
+        // (one that is to be read again as a whole is a folder already)
+        let to_folder = self.folders && flags != 0 && flags & FSE_MUST_SCAN_SUBDIRS == 0;
+        match Path::new(path).parent().and_then(Path::to_str).filter(|_| to_folder) {
+            Some(folder) => self.add_entry(folder, false, FSE_MUST_SCAN_SUBDIRS),
+            None => self.add_entry(path, false, flags),
+        }
+        if !self.folders && self.order.len() > BATCH_PATHS {
+            self.folders = true;
+            let mut flags = std::mem::take(&mut self.flags);
+            for key in std::mem::take(&mut self.order) {
+                self.add(&key.0, flags.remove(&key).unwrap_or_default());
+            }
+        }
     }
 
     fn add_entry(&mut self, path: &str, installed: bool, flags: u32) {
@@ -117,15 +141,15 @@ impl Batch {
         self.order.is_empty()
     }
 
-    /// The Fs_Changed this batch is (None: empty).
+    /// The next Fs_Changed of this batch (None: it is empty).
     pub fn take(&mut self) -> Option<WindowCommand> {
         if self.order.is_empty() {
+            self.folders = false;
             return None;
         }
-        let keys = std::mem::take(&mut self.order);
-        let flags = keys.iter().map(|k| self.flags[k]).collect();
+        let keys: Vec<_> = self.order.drain(..self.order.len().min(MESSAGE_PATHS)).collect();
+        let flags = keys.iter().filter_map(|k| self.flags.remove(k)).collect();
         let paths = keys.into_iter().map(|(p, _)| p).collect();
-        self.flags.clear();
         Some(WindowCommand::FsChanged { paths, flags })
     }
 }
@@ -205,9 +229,9 @@ impl FsWatcher {
                         }
                     }
                     q.first = None;
-                    let cmd = q.batch.take();
+                    let mut batch = std::mem::take(&mut q.batch);
                     drop(q);
-                    if let Some(c) = cmd {
+                    while let Some(c) = batch.take() {
                         sink(c);
                     }
                 }
@@ -246,16 +270,6 @@ impl FsWatcher {
         }
         failed
     }
-
-    /// One more folder (watch_folder).
-    pub fn add(&mut self, folder: &Path) -> Result<(), String> {
-        let mut all: Vec<PathBuf> = self.roots.iter().cloned().collect();
-        all.push(folder.to_path_buf());
-        match self.sync(&all).into_iter().next() {
-            Some((_, why)) => Err(why),
-            None => Ok(()),
-        }
-    }
 }
 
 impl Drop for FsWatcher {
@@ -268,10 +282,139 @@ impl Drop for FsWatcher {
     }
 }
 
+// ---- the core's folders ----
+
+/// How long the changes of one moment are gathered (src/editor_watch.odin's stream did as long).
+const SETTLES: Duration = Duration::from_millis(50);
+/// A folder that cannot be watched, as one that is not there: tried again after this, then twice as long.
+const AGAIN_FIRST: Duration = Duration::from_secs(1);
+const AGAIN_MOST: Duration = Duration::from_secs(60);
+
+/// What the core is to hear of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folders {
+    /// the user's: a project's, a session's
+    pub work: BTreeSet<PathBuf>,
+    /// where agents have their settings (`state.live.watch`)
+    pub config: BTreeSet<PathBuf>,
+}
+
+/// The way to the core, and what it is still to hear when there is none for a while.
+#[derive(Default)]
+struct Way {
+    core: Option<Arc<Transport>>,
+    unsaid: Batch,
+}
+
+impl Way {
+    fn say(&mut self) {
+        while let Some(core) = &self.core
+            && let Some(seen) = self.unsaid.take()
+        {
+            if core.send_json(&out::window_command("", &seen, true)).is_err() {
+                self.core = None; // (the link says itself that it ended)
+                self.keep(seen);
+            }
+        }
+    }
+
+    fn keep(&mut self, seen: WindowCommand) {
+        if let WindowCommand::FsChanged { paths, flags } = seen {
+            paths.iter().zip(flags).for_each(|(path, flags)| self.unsaid.add(path, flags));
+        }
+    }
+}
+
+fn held(way: &Mutex<Way>) -> MutexGuard<'_, Way> {
+    way.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Tells the core what changes in the folders it is to hear of: it watches none itself. The watching, the
+/// looking at the disk and the sending are on threads of its own.
+pub struct CoreFolders {
+    home: PathBuf,
+    now: Folders,
+    way: Arc<Mutex<Way>>,
+    /// None: there was nothing to watch yet
+    thread: Option<mpsc::Sender<Folders>>,
+}
+
+impl CoreFolders {
+    /// `home`: the user's, which is never watched itself, nor a folder it is in.
+    pub fn new(home: PathBuf) -> Self {
+        Self { home, now: Folders::default(), way: Arc::default(), thread: None }
+    }
+
+    /// The core, or none: what is seen meanwhile is kept for the next one.
+    pub fn connect(&self, core: Option<Arc<Transport>>) {
+        let mut way = held(&self.way);
+        way.core = core;
+        way.say();
+    }
+
+    /// Exactly these from now on. The same ones again are nothing new.
+    pub fn set(&mut self, folders: Folders) {
+        if folders == self.now {
+            return;
+        }
+        self.now = folders;
+        let (home, way) = (&self.home, &self.way);
+        let thread = self.thread.get_or_insert_with(|| {
+            let (tell, told) = mpsc::channel();
+            let (home, way) = (home.clone(), way.clone());
+            let started = std::thread::Builder::new().name("deckhand-folders".into()).spawn(move || follow(&told, &home, way));
+            started.inspect_err(|why| eprintln!("Deckhand: folders are not watched: {why}")).ok();
+            tell
+        });
+        let _ = thread.send(self.now.clone()); // (no thread: said already)
+    }
+}
+
+/// Watches what it is told until nobody can tell it any more.
+fn follow(told: &mpsc::Receiver<Folders>, home: &Path, way: Arc<Mutex<Way>>) {
+    let sink = Box::new(move |seen| {
+        let mut way = held(&way);
+        way.keep(seen);
+        way.say();
+    });
+    let mut watcher = match FsWatcher::new(SETTLES, sink) {
+        Ok(watcher) => watcher,
+        Err(why) => return eprintln!("Deckhand: folders are not watched: {why}"),
+    };
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let (mut want, mut again, mut said) = (Folders::default(), None::<Duration>, BTreeSet::new());
+    loop {
+        match again.map_or_else(|| told.recv().map_err(|_| RecvTimeoutError::Disconnected), |wait| told.recv_timeout(wait)) {
+            Ok(folders) => (want, again) = (told.try_iter().last().unwrap_or(folders), None),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let mut failed = Vec::new();
+        // by their real paths, as the core has them. A stream over all of the home folder is every program's
+        // every write.
+        let mut real = |folders: &BTreeSet<PathBuf>| -> BTreeSet<PathBuf> {
+            let found = folders.iter().filter_map(|f| f.canonicalize().map_err(|why| failed.push((f.clone(), why.to_string()))).ok());
+            found.filter(|f| !home.starts_with(f)).collect()
+        };
+        let (work, config) = (real(&want.work), real(&want.config));
+        let before = watcher.roots.clone();
+        failed.extend(watcher.sync(&work.union(&config).cloned().collect::<Vec<_>>()));
+        // What the core read of one before, for a window that is gone or before this one watched, may be old. (Of
+        // the agents' settings it would say that they changed.)
+        for new in work.iter().filter(|f| watcher.roots.contains(*f) && !before.contains(*f)) {
+            watcher.shared.add(&new.to_string_lossy(), FSE_MUST_SCAN_SUBDIRS);
+        }
+        again = (!failed.is_empty()).then(|| again.map_or(AGAIN_FIRST, |wait| (wait * 2).min(AGAIN_MOST)));
+        for (folder, why) in failed {
+            if said.insert(folder.clone()) {
+                eprintln!("Deckhand: {} is not watched: {why}", folder.display());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use notify::event::{AccessKind, DataChange, RenameMode};
 
     use super::*;
@@ -371,6 +514,69 @@ mod tests {
         // a folder that does not exist is reported, not watched
         let missing = root.join("nope");
         assert_eq!(w.sync(std::slice::from_ref(&missing)).len(), 1);
-        assert!(w.add(&missing).is_err());
+    }
+
+    // Any order of events in a batch: every change is told, by its own path or by its folder to be read again,
+    // in messages of a bounded size; a storm does not grow the batch past what it is in.
+    #[test]
+    fn a_storm_is_told_by_folder() {
+        for (folders, files) in [(1, 9), (3, MESSAGE_PATHS), (40, BATCH_PATHS / 40), (40, BATCH_PATHS), (BATCH_PATHS + 7, 3)] {
+            let mut b = Batch::default();
+            b.add("/p", FSE_WATCH_INSTALLED);
+            let mut most = 0;
+            for file in 0..files {
+                for folder in 0..folders {
+                    b.add(&format!("/p/{folder}/{file}"), FSE_ITEM_CREATED);
+                    most = most.max(b.order.len());
+                }
+            }
+            // (what was made of files once is not made of folders again: a batch kept for the next core)
+            let mut kept = Way::default();
+            while let Some(seen) = b.take() {
+                kept.keep(seen);
+            }
+            assert!(b.is_empty() && !b.folders && b.flags.is_empty());
+            let mut told = BTreeMap::new();
+            while let Some(WindowCommand::FsChanged { paths, flags }) = kept.unsaid.take() {
+                assert!(paths.len() <= MESSAGE_PATHS && paths.len() == flags.len());
+                told.extend(paths.into_iter().zip(flags));
+            }
+            let storm = folders * files >= BATCH_PATHS;
+            assert_eq!(told.remove("/p"), Some(FSE_WATCH_INSTALLED));
+            assert_eq!(told.len(), if storm { folders } else { folders * files }, "{folders} x {files}");
+            assert!(told.iter().all(|(path, flags)| (path.matches('/').count(), *flags) == if storm { (2, FSE_MUST_SCAN_SUBDIRS) } else { (3, FSE_ITEM_CREATED) }));
+            assert!(most <= BATCH_PATHS.max(folders) + 1, "{most}");
+        }
+    }
+
+    // Neither the home folder nor one it is in is watched, whoever asks; one that is not there yet is, once it is.
+    #[test]
+    fn folders_too_wide_are_left_and_late_ones_come() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (project, late) = (home.join("code"), home.join("late"));
+        std::fs::create_dir(&project).unwrap();
+        let mut folders = CoreFolders::new(home.clone());
+        let way = folders.way.clone();
+        let told = move |want: &Path| {
+            let until = Instant::now() + Duration::from_secs(60);
+            loop {
+                let seen: BTreeSet<PathBuf> = held(&way).unsaid.order.iter().map(|(path, _)| path.into()).collect();
+                if seen.contains(want) || Instant::now() > until {
+                    return seen;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let want = Folders { work: [&project, &late, &home, &PathBuf::from("/")].map(Clone::clone).into(), config: BTreeSet::new() };
+        folders.set(want.clone());
+        assert_eq!(told(&project), [project.clone()].into());
+        std::fs::create_dir(&late).unwrap();
+        assert_eq!(told(&late), [project.clone(), late.clone()].into());
+        // the same again starts nothing
+        folders.set(want);
+        held(&folders.way).unsaid = Batch::default();
+        std::fs::write(late.join("a"), "x").unwrap();
+        assert_eq!(told(&late.join("a")), [late.join("a")].into());
     }
 }

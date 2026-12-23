@@ -2849,7 +2849,7 @@ In the Mac window's IDE, click the branch in the header, or run **Switch branch�
   that Git ignores, you see which files are in the way and nothing is done. While a file of the checkout has unsaved text, nothing that changes
   files runs; **Save all** is offered. If an agent is working in the checkout, you are asked first.
 - What you press is about what you saw. If the branch or its commits are others by then, because an agent or a
-  terminal changed them, nothing is done and you are told what is different.
+  terminal changed them, or a remote has another address, nothing is done and you are told what is different.
 
 Beside the branch is how far it is from the one it follows (**↑** yours, **↓** theirs) and a button for
 the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull or push…**) has all of them.
@@ -2871,7 +2871,7 @@ the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull 
 ### History and blame
 
 **History** in the Mac window's IDE has the commits of the branch, newest first. Search by words of the message,
-an author or the start of a hash. Choose a commit for its message and files, and a file for what the commit did
+an author's name or address, or the start of a hash. Choose a commit for its message and files, and a file for what the commit did
 to it, in the big area. **Esc** goes back a step. The copy button copies the whole hash.
 **Show the history of this file**, in the editor's menus and the palette, has the commits of one file, also under
 the names it had before.

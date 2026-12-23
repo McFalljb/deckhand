@@ -336,7 +336,7 @@ pub struct DeckhandApp {
     /// how often something was asked of git in the IDE panel
     git_asks: u64,
     /// where the file is whose commits are asked for
-    placing: Option<Task<()>>,
+    placing: Option<(u64, Task<()>)>,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
@@ -588,6 +588,8 @@ impl DeckhandApp {
     fn start_surfaces(&mut self, options: SurfacesOptions, window: &mut Window, cx: &mut Context<Self>) {
         let surfaces = cx.new(|cx| Surfaces::new(self.link.clone(), options, cx));
         cx.observe_in(&surfaces, window, |this, _, window, cx| {
+            let tab = this.active_tab(cx);
+            this.placing.take_if(|(of, _)| *of != tab); // the user went on
             this.follow_focus(window, cx);
             this.update_menus(cx);
         })
@@ -926,7 +928,10 @@ impl DeckhandApp {
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
             Does::Recovered => self.open_recovered(cx),
-            Does::Git(what) => self.ask_git(json!({ "what": what }), cx),
+            Does::Git(what) => {
+                self.ask_no_history(cx);
+                self.ask_git(json!({ "what": what }), cx);
+            }
             Does::History(path) => self.show_history(path, None, cx),
             Does::Blame(blames) => {
                 if let Some(surfaces) = &self.surfaces {
@@ -934,7 +939,10 @@ impl DeckhandApp {
                 }
                 self.update_menus(cx);
             }
-            Does::ShowCommit => self.in_tab(cx, |surfaces, tab, _, cx| surfaces.show_commit(tab, cx)),
+            Does::ShowCommit => {
+                self.ask_no_history(cx);
+                self.in_tab(cx, |surfaces, tab, _, cx| surfaces.show_commit(tab, cx));
+            }
             Does::Reveal(path) => {
                 if !self.machine.reveal(&path, cx) {
                     self.toast(Tone::Danger, format!("There is no {path}"), cx);
@@ -1053,17 +1061,31 @@ impl DeckhandApp {
         self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
     }
 
+    /// What was asked for before is not waited for any more: something else is.
+    fn ask_no_history(&mut self, cx: &mut Context<Self>) {
+        self.placing = None;
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, _| s.find_no_commit());
+        }
+    }
+
+    fn active_tab(&self, cx: &App) -> u64 {
+        self.surfaces.as_ref().map_or(0, |surfaces| surfaces.read(cx).active_tab())
+    }
+
     /// The commits of the file at `path`, and one of them. What was asked for last is shown.
     fn show_history(&mut self, path: PathBuf, commit: Option<BlameCommit>, cx: &mut Context<Self>) {
+        self.ask_no_history(cx);
         let placed = cx.background_spawn(async move { crate::git::repo::place(&path) });
-        self.placing = Some(cx.spawn(async move |this, cx| {
+        let places = cx.spawn(async move |this, cx| {
             let placed = placed.await;
             let (hash, was) = commit.map(|commit| (commit.hash, commit.path)).unzip();
             let _ = this.update(cx, |this, cx| match placed {
                 Ok((root, path)) => this.ask_git(json!({ "what": "history", "root": root, "path": path, "hash": hash, "was": was.flatten() }), cx),
                 Err(why) => this.toast(Tone::Info, why, cx),
             });
-        }));
+        });
+        self.placing = Some((self.active_tab(cx), places));
     }
 
     fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
@@ -3414,6 +3436,23 @@ mod link_tests {
         desk.settle();
         let ask = desk.ui("ide_git_ask");
         assert_eq!((&ask["path"], &ask["hash"], &ask["was"], &ask["n"]), (&json!("b.rs"), &json!("abc"), &json!("old.rs"), &json!(1)));
+        // nor is it waited for when the user asks for the branch's, or goes to another tab
+        let ask_then = |desk: &mut Desk, then: &dyn Fn(&mut DeckhandApp, &mut Context<DeckhandApp>)| {
+            desk.cx.update(|cx| {
+                desk.view.update(cx, |v, cx| {
+                    v.show_history(repo.path("a.rs"), None, cx);
+                    then(v, cx);
+                })
+            });
+            desk.settle();
+            desk.ui("ide_git_ask")
+        };
+        assert_eq!(ask_then(&mut desk, &|v, cx| v.act(Does::Git("history"), None, cx)), json!({"what": "history", "n": 2}));
+        let goes_on = |v: &mut DeckhandApp, cx: &mut Context<DeckhandApp>| {
+            let state = json!({"type": "state.full", "state": {"sessions": {"open_sessions": [{"id": 1, "active_tab": 7}], "current_session": 1}, "tabs:1": []}}).to_string();
+            v.surfaces.clone().unwrap().update(cx, |s, cx| s.handle_core_msg(&CoreMsg::parse(&state).unwrap(), cx));
+        };
+        assert_eq!(ask_then(&mut desk, &goes_on), json!({"what": "history", "n": 2}));
     }
 
     #[test]

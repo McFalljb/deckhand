@@ -308,6 +308,8 @@ enum After {
     Answered { text: String, working: bool },
     /// about the session holder from another build
     Holder,
+    /// what is shown already ([`optimistic_open`]): refused, it is closed again
+    Opened([&'static str; 2]),
 }
 
 /// What an action does in this window now.
@@ -1545,7 +1547,8 @@ impl DeckhandApp {
             Does::Command(command) => match script.as_ref().and_then(|_| host::refusal(&command)) {
                 Some(why) => self.toast(Tone::Danger, why, cx),
                 None => {
-                    if let Some((flag, pending)) = optimistic_open(&command) {
+                    let opened = optimistic_open(&command);
+                    if let Some((flag, pending)) = opened {
                         let partial = serde_json::Map::from_iter([(flag.into(), true.into()), (pending.into(), true.into())]);
                         self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
                     }
@@ -1553,7 +1556,8 @@ impl DeckhandApp {
                     if self.asks_first(&origin, &command, cx) {
                         return;
                     }
-                    let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
+                    let after = opened.map_or(After::Nothing, |(flag, pending)| After::Opened([flag, pending]));
+                    let id = self.command_of(origin.clone(), &command, after, cx);
                     self.note_close(id.as_deref(), &origin, &command, cx);
                     self.note_start(id.as_deref(), &origin, &command);
                 }
@@ -2060,6 +2064,10 @@ impl DeckhandApp {
             After::Nothing | After::Type { .. } => return,
             After::Answered { text, .. } => return self.reply_failed(text.clone(), NO_CORE, cx),
             After::Holder => self.holder_answered = 0,
+            After::Opened(flags) => {
+                let closed = flags.map(|flag| (flag.to_owned(), Value::Null)).into_iter().collect();
+                return self.shell.update(cx, |shell, cx| shell.set_ui(closed, cx));
+            }
             After::GivenUp => return self.draft_counts(cx),
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
@@ -7498,6 +7506,21 @@ mod link_tests {
             assert_eq!(desk.ui("settings_open") == true, open);
             assert_eq!(press(&mut desk), [asked]);
         }
+    }
+
+    // It is shown before the core answers. While an agent is installed in Setup the core refuses it, and it goes.
+    #[test]
+    fn what_the_core_refuses_to_open_is_closed_again() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        desk.settle();
+        let key = gpui_kit::Keystroke::parse("cmd-,").unwrap();
+        desk.cx.update_window(desk.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        assert_eq!(desk.ui("settings_open"), json!(true));
+        let sent = desk.link.sent();
+        let id = &sent.iter().find(|m| m["command"] == json!({"type": "set_focus", "widget": "settings"})).unwrap()["id"];
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "result", "id": id, "request_id": 9, "result": {"ok": false, "error": "an install is running"}}).to_string()]);
+        desk.settle();
+        assert_eq!([desk.ui("settings_open"), desk.ui("settings_pending")], [Value::Null, Value::Null]);
     }
 
     // The inspector goes with a page and comes back after it, and what the user set stays.

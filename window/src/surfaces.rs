@@ -297,6 +297,8 @@ struct SettingsRow {
     agent_name: String,
     /// as the core has it: they are dimmed unless the user turned that off
     dim_panes_off: bool,
+    /// what the session holder has runs on without the core
+    keep_sessions: bool,
     home_dir: String,
     folders: FoldersRow,
     claude_accounts: Vec<AccountRow>,
@@ -345,6 +347,7 @@ struct TabRow {
     agent: String,
     question: bool,
     waiting: bool,
+    status: String,
 }
 
 /// The fields of every kind that are needed here.
@@ -373,6 +376,8 @@ struct LiveRow {
     app_connected: bool,
     pid: i64,
     held_term: u64,
+    /// the session holder keeps its program
+    held: bool,
     /// the core knows that the prompt holds text of the user's
     claude_typed: bool,
 }
@@ -1065,6 +1070,7 @@ pub struct Surfaces {
     listed: BTreeSet<u64>,
     terminal: TerminalOptions,
     dim_panes: bool,
+    keep_sessions: bool,
     atlas_folder: AtlasFolder,
     online: bool,
     next_command: u64,
@@ -1139,6 +1145,7 @@ impl Surfaces {
             listed: BTreeSet::new(),
             terminal: options.terminal,
             dim_panes: false,
+            keep_sessions: false,
             atlas_folder: AtlasFolder::default(),
             online: false,
             next_command: 1,
@@ -1802,6 +1809,7 @@ impl Surfaces {
                     let Some(SettingsSection { mut settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
                     self.dim_panes = !settings.dim_panes_off;
+                    self.keep_sessions = settings.keep_sessions;
                     look::know_accounts(settings.accounts());
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
@@ -1906,6 +1914,12 @@ impl Surfaces {
     }
 
     /// The tab that has the user's focus in the session on screen (0: none).
+    /// How many programs of this Mac end with the core (`quit_would_stop`, src/core/state.odin).
+    pub fn ends_with_core(&self) -> usize {
+        let runs = |t: &TabRow| t.status == "running" && matches!(t.surface(), SurfaceKind::Terminal | SurfaceKind::App);
+        self.state.local().filter(|(_, t)| runs(t) && !(self.keep_sessions && t.live.held)).count()
+    }
+
     pub fn active_tab(&self) -> u64 {
         self.session_tab(if self.state.home_open { self.state.home } else { self.state.current })
     }

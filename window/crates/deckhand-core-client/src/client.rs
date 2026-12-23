@@ -67,9 +67,8 @@ pub struct DialError {
     pub why: String,
     /// it waited its whole start wait and no core said its hello (a reconnect's one final failure)
     pub timed_out: bool,
-    /// a core from before the bundle id flip refused this window: its pid and start time (the
-    /// window may offer to restart it). It passed the peer check, and the socket tied the pid to it.
-    pub refused_identity: Option<(i32, i64)>,
+    /// a core from before the bundle id flip refused this window: its pid (the user is told which it is)
+    pub refused_identity_pid: Option<i32>,
     /// the core is of a newer generation, and it was not said to hand it over
     pub newer_generation: bool,
     /// the core runs in an ended GUI login (#202): its pid and start time (0: not known); no hello
@@ -146,8 +145,8 @@ fn hello(d: &Dial<'_>, mut s: UnixStream, token: &str) -> Result<Link, DialError
         }
     };
     let reply = HelloReply::parse(&String::from_utf8_lossy(&buf[..nl])).map_err(|e| {
-        let refused = matches!(e, HelloError::Refused { identity: true, .. });
-        DialError { refused_identity: login::proc_start(peer.pid).filter(|_| refused).map(|start| (peer.pid, start)), ..DialError::new(e.to_string()) }
+        let pid = matches!(e, HelloError::Refused { identity: true, .. }).then_some(peer.pid);
+        DialError { refused_identity_pid: pid, ..DialError::new(e.to_string()) }
     })?;
     s.set_read_timeout(None).map_err(|_| closed())?; // the transport's reads block
     let initial = buf[nl + 1..].to_vec();
@@ -532,8 +531,7 @@ mod tests {
         d.other_login = never_other;
         let e = d.dial().err().unwrap();
         assert!(e.why.starts_with("the background core refused this window"), "{}", e.why);
-        let me = std::process::id() as i32;
-        assert_eq!(e.refused_identity, Some((me, login::proc_start(me).unwrap())));
+        assert_eq!(e.refused_identity_pid, Some(std::process::id() as i32));
         core.join().unwrap();
     }
 

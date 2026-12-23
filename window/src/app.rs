@@ -18,9 +18,9 @@ use deckhand_core_client::args::{AppArgs, ShotArgs};
 use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
-use deckhand_core_client::login::{CORE_OTHER_LOGIN_STOP_WAIT, CORE_OTHER_LOGIN_TOAST, login_stop_pid};
+use deckhand_core_client::login::CORE_OTHER_LOGIN_TOAST;
 #[cfg(unix)]
-use deckhand_core_client::paths::{CORE_PREVIOUS, core_serve_of, core_use_previous_set, data_dir, runtime_dir};
+use deckhand_core_client::paths::{core_use_previous_serve, core_use_previous_set, data_dir, runtime_dir};
 #[cfg(unix)]
 use deckhand_core_client::supervise::{SuperviseStatus, holder_supervise_ask};
 #[cfg(unix)]
@@ -28,7 +28,7 @@ use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::blame::{BlameCommit, Blames};
 use deckhand_editor::code_editor::is_markdown;
 use deckhand_editor::diff_view::DiffView;
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, EscapeOutcome, OverlayKind, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
@@ -72,6 +72,7 @@ const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 const SEARCH_WORDS_MAX: usize = 200;
 /// What a question takes as its answer, in bytes (ACTION_ITEM_ANSWER_TEXT_MAX, src/core/action_items.odin).
 const ANSWER_MAX: usize = 4096;
+const NO_CORE: &str = "Deckhand is not connected to its background core";
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
 /// So many recovered files open at once; the next time, the next ones.
 const RECOVERED_MAX: usize = 10;
@@ -285,7 +286,9 @@ enum After {
     /// what Inspect UI waits for, by its ticket
     Inspect(u64),
     /// the reply that was typed in a notification; `working`: the agent was, and hears of it later
-    Answered { about: About, working: bool },
+    Answered { text: String, working: bool },
+    /// about the session holder from another build
+    Holder,
 }
 
 /// What an action does in this window now.
@@ -340,6 +343,8 @@ enum Does {
     PreviousCore,
     /// the view that another machine or a browser took
     TakeBack,
+    /// the palette, with no core to have its focus on it
+    Palette,
     /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
     Explorer(&'static str),
     /// the file of the user's that this action is for opens, once the disk said where it is
@@ -396,8 +401,12 @@ pub struct DeckhandApp {
     replied: u64,
     /// the notifications that were clicked, or replied to, before the core said what there is
     notices: Vec<(About, Option<String>)>,
-    /// the session holder from another build that the core asks about, and the one that was answered here
-    /// (their pids): each is asked about once
+    /// this link's core said what there is
+    told: bool,
+    /// the notification to follow, once the user let go of what is typed in a dialog
+    going: Option<About>,
+    /// the session holder from another build that the core asks about, and the one (its pid) that was
+    /// answered here, unless the core did not take that
     other_holder: Option<CoreQuestion>,
     holder_answered: i64,
     /// the core can upgrade the session holder in place to the one that was just built
@@ -650,6 +659,8 @@ impl DeckhandApp {
                 mod_prompt: None,
                 replied: 0,
                 notices: Vec::new(),
+                told: false,
+                going: None,
                 other_holder: None,
                 holder_answered: 0,
                 holder_restart: false,
@@ -792,104 +803,111 @@ impl DeckhandApp {
 
     /// The user clicked a notification, or wrote a reply in it.
     fn notice_answered(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) {
-        let Some(about) = About::of_tag(&response.tag) else { return };
         let reply = response.typed().map(|(_, text)| text.to_owned());
         if reply.is_none() {
             cx.activate(true);
         }
-        self.notices.push((about, reply));
+        match (About::of_tag(&response.tag), reply) {
+            (Some(about), reply) => self.notices.push((about, reply)),
+            (None, Some(text)) => self.reply_failed(text, "it is not known what this notification was about. Answer in Deckhand", cx),
+            (None, None) => {}
+        }
         self.follow_notices(cx);
     }
 
-    /// Does what the notifications ask for, once the core said what there is: a click may have started
-    /// Deckhand.
+    /// Does what the notifications ask for, once this core said what there is: a click may have started
+    /// Deckhand. Of another core's, the numbers may be another session's by now: nothing is done.
     fn follow_notices(&mut self, cx: &mut Context<Self>) {
         let over = matches!(self.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
-        if !over && (self.transport.is_none() || self.snapshot.fulls == 0) {
+        if !over && (self.transport.is_none() || !self.told) {
             return;
         }
         for (about, reply) in std::mem::take(&mut self.notices) {
+            let known = !over && !about.core.is_empty() && about.core == self.core_id;
             match reply {
-                _ if over => self.notice_failed(&about, reply.is_some(), "Deckhand is not connected to its background core", cx),
-                Some(text) => self.reply_to_notice(about, &text, cx),
-                None => self.go_to_notice(&about, cx),
+                Some(text) if over => self.reply_failed(text, NO_CORE, cx),
+                Some(text) if !known => self.reply_failed(text, "Deckhand's background core is not the one that asked. Answer in Deckhand", cx),
+                Some(text) => self.reply_to_notice(&about, text, cx),
+                None if known => self.in_window(cx, |this, window, cx| this.leave_for(about, window, cx)),
+                None => {}
             }
         }
     }
 
-    /// The reply did not arrive, or there is nothing to go to. Who replied may not look at the window.
-    fn notice_failed(&mut self, about: &About, reply: bool, why: &str, cx: &mut Context<Self>) {
-        let said = if reply { format!("Reply not sent: {why}") } else { why.to_owned() };
-        if reply {
-            let meta = NotifyMeta { session_id: about.session, tab_id: about.tab, kind: about.kind.clone(), ..Default::default() };
-            self.machine.notify("Reply not sent", why, &meta, self.link.facts().active, cx);
+    /// The reply did not arrive: that is said also to who does not look at the window, and the text is there
+    /// to be copied.
+    fn reply_failed(&mut self, text: String, why: &str, cx: &mut Context<Self>) {
+        self.machine.notify("Reply not sent", why, &NotifyMeta::default(), self.link.facts().active, cx);
+        let (said, this) = (format!("Reply not sent: {why}"), cx.weak_entity());
+        self.in_window(cx, move |_, window, cx| {
+            let copy = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.machine.clipboard_set(&text, cx)));
+            Toast::new(Tone::Danger, said).action("Copy Reply", copy).show(window, cx);
+        });
+    }
+
+    /// To what a notification is about, once nothing that is typed is lost by it.
+    fn leave_for(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
+        let (job, shell) = (self.job_form(cx), self.shell.read(cx));
+        let overlays = shell.overlays().clone();
+        let first = overlays.read(cx).stack().layers().first().copied();
+        for (what, typed) in [
+            ("comment", self.inspect.read(cx).is_composing()),
+            ("job", job.unsaved && !job.dialog && shell.canvas_page_open()),
+            ("edit", first.is_some_and(|layer| layer.dirty && layer.kind == OverlayKind::InlineEdit)), // (closing it asks nothing)
+        ] {
+            if typed {
+                return self.toast(Tone::Info, format!("Save or discard your {what} first"), cx);
+            }
         }
-        self.toast(Tone::Danger, said, cx);
-    }
-
-    /// The rows of a view, of this session.
-    fn rows_of(&self, view: &str, list: &str, session: u64, cx: &App) -> Vec<Value> {
-        let view = self.shell.read(cx).views().get(view);
-        let rows = view.as_ref().and_then(|view| view.value[list].as_array());
-        rows.into_iter().flatten().filter(|row| row["session"] == session).cloned().collect()
-    }
-
-    fn session_row(&self, session: u64, cx: &App) -> Option<Value> {
-        let view = self.shell.read(cx).views().get("sessions")?;
-        view.value["open"].as_array()?.iter().find(|row| row["id"] == session).cloned()
+        let asks = first.is_some_and(|first| matches!(overlays.update(cx, |overlays, cx| overlays.request_close(first.id, window, cx)), EscapeOutcome::ConfirmDiscard(_)));
+        if asks { self.going = Some(about) } else { self.go_to_notice(&about, cx) }
     }
 
     /// To what a notification is about: the session, though its tab closed since.
     fn go_to_notice(&mut self, about: &About, cx: &mut Context<Self>) {
-        let session = (about.session != 0).then(|| self.session_row(about.session, cx)).flatten();
-        let commands = match session {
+        let views = self.shell.read(cx).views();
+        let [sessions, tabs, navigation] = ["sessions", "tabs", "navigation"].map(|name| views.get(name));
+        let row = sessions.as_ref().and_then(|view| rows(view, "open").find(|row| row["id"] == about.session));
+        let mut commands = match row.filter(|_| about.session != 0) {
             Some(row) if row["home"] == true => return,
             Some(row) => {
-                let (session, needs) = (about.session, row["attention_tier"] == "needs_you");
-                let tabs = self.rows_of("tabs", "items", session, cx);
+                let needs = row["attention_tier"] == "needs_you";
+                let own = || tabs.iter().flat_map(|view| rows(view, "items")).filter(|tab| tab["session"] == about.session);
                 let waits = |tab: &&Value| needs && (tab["waiting"] == true || tab["question"] == true || tab["agent"] == "error");
-                let tab = tabs.iter().find(|tab| tab["id"] == about.tab).or_else(|| tabs.iter().find(waits)).map(|tab| json!({ "type": "focus_tab", "tab_id": tab["id"] }));
+                let tab = own().find(|tab| tab["id"] == about.tab).or_else(|| own().find(waits)).map(|tab| json!({ "type": "focus_tab", "tab_id": tab["id"] }));
                 // (one whose agent exited starts again, unless it waits for the user)
-                let to = json!({ "type": "focus_session", "session": session, "reopen": !needs });
-                [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": session }))].into_iter().flatten().collect()
+                let to = json!({ "type": "focus_session", "session": about.session, "reopen": !needs });
+                [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": about.session }))].into_iter().flatten().collect()
             }
             None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "jobs" })],
-            None if about.kind == "atlas" => vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })],
-            None if about.session != 0 => return self.notice_failed(about, false, "That session is closed", cx),
+            None if about.kind == "atlas" => vec![], // (a page of the window's, below)
+            None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
             None => return,
         };
-        self.uncover(cx);
+        // the pages that are over the work go
+        if navigation.is_some_and(|view| view.value["focus_widget"].as_str().is_some_and(|widget| !widget.is_empty())) {
+            commands.insert(0, json!({ "type": "set_focus", "widget": "" }));
+        }
+        let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
+        let mut ui = serde_json::Map::from_iter(pages);
+        if about.session == 0 && about.kind == "atlas" {
+            ui.extend([("atlas_open".into(), true.into()), ("atlas_tab".into(), "inbox".into())]);
+        }
+        self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
         for command in commands {
             self.command(&command, After::Nothing, cx);
         }
     }
 
-    /// Closes what is over the work: a dialog with a draft in it asks first.
-    fn uncover(&mut self, cx: &mut Context<Self>) {
-        let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
-        self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter(pages), cx));
-        if self.now(cx).view("navigation")["focus_widget"].as_str().is_some_and(|widget| !widget.is_empty()) {
-            self.command(&json!({ "type": "set_focus", "widget": "" }), After::Nothing, cx);
-        }
-        let overlays = self.shell.read(cx).overlays().clone();
-        self.in_window(cx, move |_, window, cx| {
-            overlays.update(cx, |overlays, cx| {
-                if let Some(first) = overlays.stack().layers().first().map(|layer| layer.id) {
-                    overlays.request_close(first, window, cx);
-                }
-            })
-        });
-    }
-
     /// Answers the question a notification was about, if it is still the one that was shown
     /// (3968ede7's src/notifications.odin).
-    fn reply_to_notice(&mut self, about: About, text: &str, cx: &mut Context<Self>) {
+    fn reply_to_notice(&mut self, about: &About, text: String, cx: &mut Context<Self>) {
         if text.trim().is_empty() {
             return;
         }
-        match self.reply_of(&about, text, cx) {
-            Ok((command, working)) => self.command(&command, After::Answered { about, working }, cx),
-            Err(why) => self.notice_failed(&about, true, why, cx),
+        match self.reply_of(about, &text, cx) {
+            Ok((command, working)) => self.command(&command, After::Answered { text, working }, cx),
+            Err(why) => self.reply_failed(text, why, cx),
         }
     }
 
@@ -898,17 +916,18 @@ impl DeckhandApp {
         if text.len() > ANSWER_MAX {
             return Err("it is too long (4096 bytes at most). Answer in Deckhand");
         }
-        let session = self.session_row(about.session, cx).ok_or("that session is closed")?;
+        let views = self.shell.read(cx).views();
+        let [sessions, tabs, agents] = ["sessions", "tabs", "agents"].map(|name| views.get(name));
+        let session = sessions.iter().flat_map(|view| rows(view, "open")).find(|row| row["id"] == about.session).ok_or("that session is closed")?;
         if session["machine"] != 0 {
             return Err("that session is on another machine. Answer in Deckhand");
         }
-        let tabs = self.rows_of("tabs", "items", about.session, cx);
-        let tab = tabs.iter().find(|tab| tab["id"] == about.tab).ok_or("that tab is closed")?;
+        let tab = tabs.iter().flat_map(|view| rows(view, "items")).find(|tab| tab["session"] == about.session && tab["id"] == about.tab).ok_or("that tab is closed")?;
         if tab["status"] != "running" {
             return Err("that tab exited");
         }
-        let agents = self.rows_of("agents", "items", about.session, cx);
-        let items = agents.iter().filter(|row| row["tab"] == about.tab).filter_map(|row| row["action_items"].as_array()).flatten();
+        let agent = agents.iter().flat_map(|view| rows(view, "items")).find(|row| row["session"] == about.session && row["tab"] == about.tab);
+        let items = agent.and_then(|row| row["action_items"].as_array()).into_iter().flatten();
         let item = items.into_iter().find(|item| item["id"] == about.item.as_str()).ok_or("this question is no longer open")?;
         if item["status"] != "open" {
             return Err("this question was already answered");
@@ -972,6 +991,13 @@ impl DeckhandApp {
         }
         if prompting {
             self.inspect.update(cx, |inspect, cx| inspect.interrupt(cx));
+        }
+        if self.going.is_some() {
+            let stack = self.shell.read(cx).overlays().read(cx).stack();
+            let (gone, asked) = (stack.layers().is_empty(), stack.discard_prompt().is_some());
+            if let Some(about) = self.going.take_if(|_| !asked).filter(|_| gone) {
+                self.go_to_notice(&about, cx); // (else the user keeps editing)
+            }
         }
         self.update_menus(cx);
     }
@@ -1053,6 +1079,7 @@ impl DeckhandApp {
             "inspect_ui" => return Some(Does::InspectUi),
             "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
             "use_previous_core" => return self.transport.is_some().then_some(Does::PreviousCore),
+            "palette" if matches!(self.connection, ConnectionState::ViewedElsewhere(_)) => return Some(Does::Palette),
             "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
@@ -1245,7 +1272,11 @@ impl DeckhandApp {
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
             Does::RestartHolder => drop(self.link.send(&out::window_command("", &WindowCommand::HolderRestart {}, true))),
-            Does::PreviousCore => self.offer_previous(cx),
+            Does::PreviousCore => {
+                let ends = self.surfaces.as_ref().map_or(0, |s| s.read(cx).ends_with_core());
+                self.ask_about_core(CoreQuestion::GoBack { ends }, cx);
+            }
+            Does::Palette => self.set_ui("palette_open", true.into(), cx),
             Does::TakeBack => {
                 #[cfg(unix)]
                 self.dial_again(DialHow::Reconnect, cx);
@@ -1272,15 +1303,6 @@ impl DeckhandApp {
                 });
             }
         }
-    }
-
-    /// Asks whether to go back to the core from before the last update, if one is installed.
-    fn offer_previous(&mut self, cx: &mut Context<Self>) {
-        #[cfg(unix)]
-        let there = self.data_dir.as_deref().is_some_and(|data| core_serve_of(data, CORE_PREVIOUS).is_some());
-        #[cfg(not(unix))]
-        let there = false;
-        if there { self.ask_about_core(CoreQuestion::GoBack, cx) } else { self.toast(Tone::Info, "No earlier background core is installed", cx) }
     }
 
     /// What is selected in the editor on screen, to look for in the project; no mod hears of it.
@@ -1435,7 +1457,7 @@ impl DeckhandApp {
             let waiting = waiting.filter(|m| this.reviewed.get(&m.id) != Some(&m.hash) && !this.wanted.contains(&m.id));
             let reviews: Vec<ModReview> = waiting.chain(wanted).collect();
             let mod_prompt = this.mod_prompt.clone().filter(|p| p.request_id != this.replied);
-            let other_holder = this.other_holder.clone();
+            let other_holder = this.other_holder.clone().filter(|q| !matches!(q, CoreQuestion::OtherHolder { pid, .. } if *pid == this.holder_answered));
             let asked = std::mem::replace(&mut this.reviewing, reviews.iter().map(|m| m.id.clone()).collect());
             layer.update(cx, |layer, cx| {
                 for id in asked.difference(&this.reviewing) {
@@ -1558,7 +1580,12 @@ impl DeckhandApp {
             }
             Prompt::Core(question) => {
                 self.answered_of_core(question, answer.choice(), cx);
-                After::Nothing
+                if let CoreQuestion::OtherHolder { pid, .. } = question {
+                    self.holder_answered = *pid;
+                    After::Holder
+                } else {
+                    After::Nothing
+                }
             }
         };
         let command = match (&after, answer.choice()) {
@@ -1579,16 +1606,12 @@ impl DeckhandApp {
     }
 
     fn answered_of_core(&mut self, question: &CoreQuestion, choice: Choice, cx: &mut Context<Self>) {
-        if let CoreQuestion::OtherHolder { pid, .. } = question {
-            (self.other_holder, self.holder_answered) = (None, *pid);
-        }
         #[cfg(unix)]
         if choice == Choice::Approve {
             match *question {
                 CoreQuestion::KeepsStopping { .. } => self.dial_again(DialHow::Previous, cx),
                 CoreQuestion::Newer => self.dial_again(DialHow::HandOver, cx),
-                CoreQuestion::Renamed { pid, start } => self.dial_again(DialHow::Restart { pid, start }, cx),
-                CoreQuestion::GoBack | CoreQuestion::OtherHolder { .. } => {} // the core's to do
+                CoreQuestion::GoBack { .. } | CoreQuestion::OtherHolder { .. } => {} // the core's to do
             }
         }
         #[cfg(not(unix))]
@@ -1631,7 +1654,8 @@ impl DeckhandApp {
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
             After::Nothing | After::Type { .. } => return,
-            After::Answered { about, .. } => return self.notice_failed(&about.clone(), true, "Deckhand is not connected to its background core", cx),
+            After::Answered { text, .. } => return self.reply_failed(text.clone(), NO_CORE, cx),
+            After::Holder => self.holder_answered = 0,
             After::GivenUp => return self.draft_counts(cx),
             After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
@@ -1805,6 +1829,8 @@ impl DeckhandApp {
         }
         self.core_id.clone_from(&info.core_id);
         self.core_pid = info.peer_pid;
+        self.machine.core.clone_from(&info.core_id);
+        self.told = false;
         if TEST_HOOKS {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
@@ -1853,7 +1879,7 @@ impl DeckhandApp {
             match after {
                 After::Reviewed(id) => drop(self.reviewed.remove(&id)),
                 After::Inspect(ticket) => self.tell_inspect(ticket, None, cx),
-                After::Answered { about, .. } => self.notice_failed(&about, true, "the core went before it said that it has it. Look in Deckhand", cx),
+                After::Answered { text, .. } => self.reply_failed(text, "the core went before it said that it has it. Look in Deckhand", cx),
                 _ => {}
             }
         }
@@ -1867,7 +1893,7 @@ impl DeckhandApp {
             }
         }
         self.host.link_lost();
-        self.other_holder = None;
+        (self.other_holder, self.holder_answered, self.going) = (None, 0, None); // (if it still wants to know, it asks again)
         (self.mod_prompt, self.replied) = (None, 0); // (another core counts its requests from the start)
         self.shell.read(cx).link_lost();
         if let Some(surfaces) = &self.surfaces {
@@ -2026,6 +2052,7 @@ impl DeckhandApp {
             }
         }
         if full {
+            self.told = true;
             self.follow_notices(cx);
         }
         if full || changed.contains("atlas") {
@@ -2103,7 +2130,7 @@ impl DeckhandApp {
         }
         if let Some(confirmations) = confirmations {
             let Confirmations { pending_confirmations, holder_ask } = confirmations.unwrap_or_default();
-            let pid = holder_ask["pid"].as_i64().filter(|pid| *pid != 0 && *pid != self.holder_answered);
+            let pid = holder_ask["pid"].as_i64().filter(|pid| *pid != 0);
             self.other_holder = pid.map(|pid| CoreQuestion::OtherHolder { pid, sessions: holder_ask["sessions"].as_i64().unwrap_or(0) });
             let before = std::mem::replace(&mut self.parked, pending_confirmations);
             let ids: HashSet<u64> = self.parked.iter().filter_map(|c| c["id"].as_u64()).collect();
@@ -2164,11 +2191,11 @@ impl DeckhandApp {
         {
             return self.tell_inspect(ticket, result.ok.then_some(result.created_id), cx);
         }
-        if let After::Answered { about, working } = after {
+        if let After::Answered { text, working } = after {
             return match (result.ok, working) {
                 (true, true) => self.toast(Tone::Success, "Reply queued for the end of the turn", cx),
                 (true, false) => self.toast(Tone::Success, "Reply sent", cx),
-                (false, _) => self.notice_failed(&about, true, if result.error.is_empty() { "the core refused it" } else { &result.error }, cx),
+                (false, _) => self.reply_failed(text, if result.error.is_empty() { "the core refused it" } else { &result.error }, cx),
             };
         }
         // (one to confirm first comes as a prompt, from the state)
@@ -2192,7 +2219,7 @@ impl DeckhandApp {
                 Some(id)
             }
             None => {
-                self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx);
+                self.toast(Tone::Danger, NO_CORE, cx);
                 self.answer_failed(&after, cx);
                 None
             }
@@ -2209,6 +2236,11 @@ impl DeckhandApp {
         self.sent.insert(id.clone(), (command["type"].as_str().unwrap_or_default().into(), Instant::now()));
         Some(id)
     }
+}
+
+/// The rows of a list in a view.
+fn rows<'a>(view: &'a deckhand_wire::view_store::View, list: &str) -> impl Iterator<Item = &'a Value> + use<'a> {
+    view.value[list].as_array().into_iter().flatten()
 }
 
 /// The parked command again, with its token (confirm_gate, src/core/commands.odin): the core runs it
@@ -2716,8 +2748,6 @@ enum DialHow {
     Reconnect,
     /// as the first, and the core of a newer generation is handed over too
     HandOver,
-    /// ...once the earlier version's core that refused this window is stopped
-    Restart { pid: i32, start: i64 },
     /// ...with the core from before the last update, from now on
     Previous,
 }
@@ -2739,32 +2769,26 @@ impl CoreHome {
         Ok(Self { env, data, run })
     }
 
-    /// What the user said yes to, before the dial.
-    fn prepare(&self, how: DialHow) -> Result<(), String> {
-        match how {
-            DialHow::Restart { pid, start } if !login_stop_pid(pid, start, CORE_OTHER_LOGIN_STOP_WAIT) => {
-                Err(format!("The earlier background core (pid {pid}) could not be stopped. Quit it in Activity Monitor (deckhand-core-serve), then open Deckhand again"))
-            }
-            DialHow::Previous => {
-                core_use_previous_set(&self.data)?;
-                // (no answer: the dial launches it itself)
-                holder_supervise_ask(&self.run, "use_previous");
-                Ok(())
-            }
-            _ => Ok(()),
+    /// Notes that the user wants the core from before the last update, if there still is none that runs.
+    /// `ask`: the session holder's supervisor, about its core.
+    fn go_back(&self, ask: impl Fn(&str) -> Option<SuperviseStatus>) -> Result<(), String> {
+        if ask("status").is_some_and(|st| st.previous && !st.core) {
+            core_use_previous_set(&self.data)?;
+            ask("use_previous"); // (no answer: the dial launches it itself)
         }
+        Ok(())
     }
 }
 
 /// What the user can do about a dial that failed for good, if anything (main.odin's init_separate).
-/// `ask`: the session holder's supervisor, about its core.
+/// `ask`: the session holder's supervisor, about its core. `chosen`: the previous core is what failed.
 #[cfg(unix)]
-fn way_back(e: &DialError, ask: impl FnOnce() -> Option<SuperviseStatus>) -> Option<CoreQuestion> {
+fn way_back(e: &DialError, chosen: bool, ask: impl FnOnce() -> Option<SuperviseStatus>) -> Option<CoreQuestion> {
     if e.newer_generation {
         return Some(CoreQuestion::Newer);
     }
-    if let Some((pid, start)) = e.refused_identity {
-        return Some(CoreQuestion::Renamed { pid, start });
+    if chosen || e.refused_identity_pid.is_some() {
+        return None;
     }
     ask().filter(|st| st.previous && !st.core).map(|st| CoreQuestion::KeepsStopping { crashes: st.crashes })
 }
@@ -2773,11 +2797,13 @@ fn way_back(e: &DialError, ask: impl FnOnce() -> Option<SuperviseStatus>) -> Opt
 fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, DialError> {
     use deckhand_core_client::client::{self, CORE_HANDOVER_WAIT, Dial, handover_to};
     use deckhand_core_client::launch::{LaunchSpec, client_core_launch, core_install};
-    use deckhand_core_client::paths::{core_serve_bin_find, core_use_previous_serve};
+    use deckhand_core_client::paths::core_serve_bin_find;
 
     let failed = |why: String| DialError { why, ..Default::default() };
     let home = CoreHome::of_this_user().map_err(failed)?;
-    home.prepare(how).map_err(failed)?;
+    if how == DialHow::Previous {
+        home.go_back(|op| holder_supervise_ask(&home.run, op)).map_err(failed)?;
+    }
     let CoreHome { env, data, run } = home;
     let exe = std::env::current_exe().unwrap_or_default();
     let bundled = core_serve_bin_find(&exe);
@@ -3019,7 +3045,8 @@ impl CoreDialer for CoreDial {
     }
 
     fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
-        way_back(e, || holder_supervise_ask(&CoreHome::of_this_user().ok()?.run, "status"))
+        let home = CoreHome::of_this_user().ok()?;
+        way_back(e, core_use_previous_serve(&home.data).is_some(), || holder_supervise_ask(&home.run, "status"))
     }
 }
 
@@ -3062,7 +3089,13 @@ fn run_bridge(tx: &BridgeQueue, dialer: &mut dyn CoreDialer) {
 
 #[cfg(unix)]
 fn give_up(tx: &BridgeQueue, dialer: &mut dyn CoreDialer, e: DialError) {
-    if tx.push(BridgeEvent::Disconnected(e.why.clone()))
+    // (this window cannot tell well enough that it is that process still, to stop it itself)
+    let quit = |pid| {
+        format!(
+            "The background core of an earlier Deckhand runs, and does not accept this version. Quit deckhand-core-serve (pid {pid}) in Activity Monitor, then open Deckhand again. Any terminal or agent that the session holder does not keep ends with it"
+        )
+    };
+    if tx.push(BridgeEvent::Disconnected(e.refused_identity_pid.map_or_else(|| e.why.clone(), quit)))
         && let Some(question) = dialer.way_back(&e)
     {
         tx.push(BridgeEvent::Ask(question));
@@ -3436,7 +3469,7 @@ mod link_tests {
             (self.script)(self.dials.len() - 1)
         }
         fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
-            way_back(e, || self.supervisor.clone())
+            way_back(e, false, || self.supervisor.clone())
         }
         fn now(&self) -> Instant {
             self.started + self.paused
@@ -3527,14 +3560,12 @@ mod link_tests {
     fn a_dial_that_fails_for_good_asks_what_can_be_done() {
         let status = |core, previous| Some(SuperviseStatus { core, crashes: 6, gave_up: true, previous });
         let newer = DialError { newer_generation: true, ..dial_error("no", false) };
-        let refused = DialError { refused_identity: Some((9, 8)), ..dial_error("no", false) };
         for (error, supervisor, asks) in [
             (dial_error("no", true), status(false, true), Some(CoreQuestion::KeepsStopping { crashes: 6 })),
             (dial_error("no", true), status(false, false), None), // no earlier core to go to
             (dial_error("no", true), status(true, true), None),   // it runs: this window has another trouble
             (dial_error("no", true), None, None),
             (newer, None, Some(CoreQuestion::Newer)),
-            (refused, status(false, true), Some(CoreQuestion::Renamed { pid: 9, start: 8 })),
         ] {
             let mut want = vec!["disconnected: no".to_string()];
             want.extend(asks.map(|question| format!("asks: {question:?}")));
@@ -3545,6 +3576,14 @@ mod link_tests {
             assert_eq!(events.iter().filter(|e| e.starts_with("asks")).count(), want.len() - 1, "a core that was there: {events:?}");
             assert!(events.ends_with(&want[1..]), "{events:?}");
         }
+        // the one that was chosen, and failed too, is not offered again
+        assert_eq!(way_back(&dial_error("no", true), true, || status(false, true)), None);
+
+        // one from before the app identifier changed is the user's to end: which it is is said
+        let refused = DialError { refused_identity_pid: Some(4711), ..dial_error("no", false) };
+        let mut dialer = ScriptedDialer { supervisor: status(false, true), ..ScriptedDialer::new(|_| Err(refused.clone())) };
+        let events = bridge_events(&mut dialer);
+        assert!(matches!(&events[..], [said] if said.contains("(pid 4711)") && said.contains("session holder does not keep ends")), "{events:?}");
     }
 
     /// A window whose dials all fail, or end, as `script` says, and how each was dialled.
@@ -3567,7 +3606,7 @@ mod link_tests {
                     self.0
                 }
                 fn way_back(&mut self, e: &DialError) -> Option<CoreQuestion> {
-                    way_back(e, || Some(SuperviseStatus { previous: true, ..Default::default() }))
+                    way_back(e, false, || Some(SuperviseStatus { previous: true, ..Default::default() }))
                 }
             }
             let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
@@ -3600,13 +3639,9 @@ mod link_tests {
     // It is dialled another way only because the user said so in Deckhand's own prompt.
     #[test]
     fn only_a_yes_dials_another_way() {
-        let refused = || Err(DialError { refused_identity: Some((9, 8)), ..dial_error("no", false) });
         let newer = || Err(DialError { newer_generation: true, ..dial_error("no", false) });
-        let rows: [(fn() -> _, CoreQuestion, DialHow); 3] = [
-            (refused, CoreQuestion::Renamed { pid: 0, start: 0 }, DialHow::Restart { pid: 9, start: 8 }),
-            (newer, CoreQuestion::Newer, DialHow::HandOver),
-            (|| Err(dial_error("no", true)), CoreQuestion::KeepsStopping { crashes: 0 }, DialHow::Previous),
-        ];
+        let rows: [(fn() -> _, CoreQuestion, DialHow); 2] =
+            [(newer, CoreQuestion::Newer, DialHow::HandOver), (|| Err(dial_error("no", true)), CoreQuestion::KeepsStopping { crashes: 0 }, DialHow::Previous)];
         for (script, question, how) in rows {
             let key = Some(Prompt::Core(question).key());
             for yes in [false, true] {
@@ -3634,6 +3669,10 @@ mod link_tests {
         assert_eq!(d.ended(1), [DialHow::Initial]);
         d.cx.advance_clock(Duration::from_secs(120));
         assert_eq!(d.ended(1).len(), 1, "never by itself");
+        let palette = |d: &Dialling| d.cx.read_entity(&d.view, |v, cx| v.shell.read(cx).ui("palette_open"));
+        assert_ne!(palette(&d), Some(json!(true)));
+        d.run("palette");
+        assert_eq!(palette(&d), Some(json!(true)), "with no core to have its focus on it");
         d.run("take_back");
         assert_eq!(d.ended(2), [DialHow::Initial, DialHow::Reconnect]);
 
@@ -3645,7 +3684,7 @@ mod link_tests {
 
     /// Folders of a core as `deckhand-core-serve install` leaves them, with this many versions.
     fn core_versions(data: &Path, count: usize) {
-        use deckhand_core_client::paths::{CORE_CURRENT, core_serve_rel, core_versions_dir};
+        use deckhand_core_client::paths::{CORE_CURRENT, CORE_PREVIOUS, core_serve_rel, core_versions_dir};
         let versions = core_versions_dir(data);
         for (link, key) in [(CORE_CURRENT, "two"), (CORE_PREVIOUS, "one")].into_iter().take(count) {
             let serve = versions.join(key).join(core_serve_rel());
@@ -3658,25 +3697,33 @@ mod link_tests {
     #[test]
     fn the_core_before_the_last_update_is_used_by_a_yes() {
         let handover = json!({ "type": "core_handover", "to": "previous" });
-        for (versions, choice, want) in [(2, Choice::Approve, vec![handover]), (2, Choice::Cancel, vec![]), (1, Choice::Approve, vec![])] {
-            let data = tempfile::tempdir().unwrap();
-            core_versions(data.path(), versions);
+        for (choice, want) in [(Choice::Approve, vec![handover]), (Choice::Cancel, vec![])] {
             let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
             let link = AppLink::connect(&mut cx, &view);
             link.sent();
-            cx.update(|cx| {
-                view.update(cx, |v, cx| {
-                    v.data_dir = Some(data.path().to_owned());
-                    v.run_action(deckhand_kit::action("use_previous_core").unwrap(), None, cx);
-                })
-            });
+            cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("use_previous_core").unwrap(), None, cx)));
             draw(&mut cx, handle);
-            assert_eq!(prompt(&cx, &view), (versions == 2).then(|| Prompt::Core(CoreQuestion::GoBack).key()));
+            assert_eq!(prompt(&cx, &view), Some(Prompt::Core(CoreQuestion::GoBack { ends: 0 }).key()));
             assert!(commands(&link.sent()).is_empty(), "nothing before the answer");
-            if versions == 2 {
-                answer(&mut cx, handle, &view, choice);
-            }
+            answer(&mut cx, handle, &view, choice);
             assert_eq!(commands(&link.sent()), want);
+        }
+
+        // what ends with the core is counted, as the core counts it (quit_would_stop)
+        let mut desk = Desk::new(json!([[1, "shell_tab", {}]]));
+        let tab = |id: u64, machine: u64, kind: &str, status: &str, held: bool| json!({ "id": id, "machine": machine, "kind": { kind: {} }, "status": status, "live": { "held": held } });
+        let tabs = json!([
+            tab(1, 0, "shell_tab", "running", true),
+            tab(2, 0, "shell_tab", "running", false),
+            tab(3, 0, "pi_tab", "running", false),
+            tab(4, 0, "shell_tab", "exited", false),
+            tab(5, 0, "editor_tab", "running", false),
+            tab(6, 2, "shell_tab", "running", false),
+        ]);
+        for (keeps, ends) in [(true, 2), (false, 3)] {
+            let state = json!({ "sessions": { "open_sessions": [{ "id": 1, "active_tab": 1 }], "current_session": 1 }, "tabs:1": tabs, "settings": { "settings": { "keep_sessions": keeps } } });
+            hear(&mut desk.cx, &desk.view, &[&json!({ "type": "state.full", "state": state }).to_string()]);
+            assert_eq!(desk.cx.read_entity(&desk.surfaces, |s, _| s.ends_with_core()), ends, "{keeps}");
         }
 
         // with no core to ask, the dial does it: the choice is on disk, and stays
@@ -3684,14 +3731,21 @@ mod link_tests {
         let home = CoreHome { env: Env::fixed(false, &[]), data: data.path().to_owned(), run: data.path().join("run") };
         let holds = || deckhand_core_client::paths::core_use_previous_serve(data.path()).is_some();
         core_versions(data.path(), 1);
-        assert!(home.prepare(DialHow::Previous).is_err() && !holds(), "there is none");
+        let status = |core, previous| Some(SuperviseStatus { core, previous, ..Default::default() });
+        assert!(home.go_back(|_| status(false, true)).is_err() && !holds(), "there is none");
         std::fs::remove_dir_all(deckhand_core_client::paths::core_versions_dir(data.path())).unwrap();
         core_versions(data.path(), 2);
-        for how in [DialHow::Initial, DialHow::Reconnect, DialHow::HandOver] {
-            home.prepare(how).unwrap();
-            assert!(!holds(), "{how:?}");
+        // the answer may come late: a core runs by now, or nobody knows
+        for now in [status(true, true), status(false, false), None] {
+            let asked = RefCell::new(Vec::new());
+            let ask = |op: &str| {
+                asked.borrow_mut().push(op.to_owned());
+                now.clone()
+            };
+            home.go_back(ask).unwrap();
+            assert_eq!((holds(), asked.into_inner()), (false, vec!["status".to_owned()]));
         }
-        home.prepare(DialHow::Previous).unwrap();
+        home.go_back(|_| status(false, true)).unwrap();
         assert!(holds());
     }
 
@@ -3728,6 +3782,16 @@ mod link_tests {
         answer(&mut cx, handle, &view, Choice::Cancel);
         assert_eq!(commands(&link.sent()), [json!({ "type": "holder_replace", "stop": false })]);
         assert_eq!(hears(&mut cx, ask("state.delta", 41)), None, "it was answered");
+        // the link goes before the core said that it has the answer: it is asked again, and not told by itself
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        link = AppLink::connect(&mut cx, &view);
+        assert_eq!(hears(&mut cx, ask("state.full", 41)), asked);
+        assert!(commands(&link.sent()).is_empty());
+        // and so it is when the core does not take it
+        answer(&mut cx, handle, &view, Choice::Approve);
+        let sent = link.sent().into_iter().find(|m| m["type"] == "command").unwrap();
+        assert_eq!(hears(&mut cx, json!({ "type": "result", "id": sent["id"], "result": { "ok": false, "error": "no" } }).to_string()), asked);
+        assert!(commands(&link.sent()).is_empty());
 
         // it is there to ask about only while the core asks
         assert_eq!(hears(&mut cx, ask("state.delta", 42)), asked);
@@ -3932,7 +3996,7 @@ mod link_tests {
 
     impl AppLink {
         fn connect(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) -> Self {
-            Self::connect_to(CoreInfo::default(), cx, view)
+            Self::connect_to(CoreInfo { core_id: "c".into(), ..Default::default() }, cx, view)
         }
 
         fn connect_to(info: CoreInfo, cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) -> Self {
@@ -4173,10 +4237,12 @@ mod link_tests {
         assert_eq!(with(json!({"theme": "warm", "appearance": "dark", "text_size": "small", "term_text_pt": 0})), (12., 11., 14., false, false));
     }
 
-    /// What the user did with a notification of this tag: a click on it, or a reply.
+    /// What the user did with a notification of this tag, of the core `c`: a click on it, or a reply.
     fn notice(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, tag: &str, reply: Option<&str>) {
-        let response =
-            SystemNotificationResponse { tag: gpui_kit::SystemNotification::tag_in("deckhand.general", tag), action_id: reply.map(|text| SystemNotificationResponse::with_text("reply", text)) };
+        let response = SystemNotificationResponse {
+            tag: gpui_kit::SystemNotification::tag_in("deckhand.general", &format!("c|{tag}")),
+            action_id: reply.map(|text| SystemNotificationResponse::with_text("reply", text)),
+        };
         cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&response, cx)));
         cx.run_until_parked();
     }
@@ -4210,7 +4276,6 @@ mod link_tests {
             ("3|9|waiting|1|0|", vec![to(3, true), read(3)]),  // another session's
             ("4|0|waiting|1|0|", vec![to(4, false), tab(9), read(4)]),
             ("0|0|job|1|0|", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
-            ("0|0|atlas|1|0|", vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })]),
             ("5|0|waiting|1|0|", vec![]),
             ("99|7|waiting|1|0|", vec![]), // closed: said, below
             ("0|0|info|1|0|", vec![]),
@@ -4221,10 +4286,117 @@ mod link_tests {
         }
         assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.len()), 0, "a click has the window in front of it");
 
-        // what was over the work goes
+        // what was over the work goes, and the core's own focus on it
+        hear(&mut cx, &view, &[r#"{"type":"view.delta","rev":2,"views":{"navigation":{"focus_widget":"settings"}}}"#]);
+        notice(&mut cx, &view, "3|0|waiting|1|0|", None);
+        assert!(commands(&link.sent()).starts_with(&[json!({ "type": "set_focus", "widget": "" }), to(3, true), read(3)]));
+        notice(&mut cx, &view, "0|0|atlas|1|0|", None);
+        assert_eq!(cx.read_entity(&view, |v, cx| ["atlas_open", "atlas_tab"].map(|field| v.shell.read(cx).ui(field))), [Some(json!(true)), Some(json!("inbox"))]);
         cx.update(|cx| view.update(cx, |v, cx| v.set_ui("settings_open", true.into(), cx)));
         notice(&mut cx, &view, "3|7|waiting|1|0|", None);
         assert_eq!(cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["settings_open"].clone()), false);
+    }
+
+    // Nothing is left, hidden or marked read before the user let go of what is typed.
+    #[test]
+    fn a_clicked_notification_loses_nothing_that_is_typed() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        hear(&mut cx, &view, &[&asking(json!({}))]);
+        let ui = |cx: &HeadlessAppContext, field: &str| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"][field].clone());
+        let set = |cx: &mut HeadlessAppContext, field: &'static str, to: Value| {
+            cx.update(|cx| view.update(cx, |v, cx| v.set_ui(field, to, cx)));
+            draw(cx, handle);
+            draw(cx, handle);
+        };
+        let overlays = cx.read_entity(&view, |v, cx| v.shell.read(cx).overlays().clone());
+        let stack = |cx: &HeadlessAppContext| cx.read_entity(&overlays, |o, _| (o.stack().layers().iter().any(|l| l.dirty), o.stack().discard_prompt().is_some()));
+        let click = |cx: &mut HeadlessAppContext| {
+            link.sent();
+            notice(cx, &view, "3|7|waiting|1|0|", None);
+            draw(cx, handle);
+            commands(&link.sent())
+        };
+
+        // the form of a new session, over Settings
+        set(&mut cx, "settings_open", json!(true));
+        set(&mut cx, "new_menu_open", json!(true));
+        for _ in 0..20 {
+            if stack(&cx).0 {
+                break;
+            }
+            for key in ["tab", "a"] {
+                let key = gpui_kit::Keystroke { key_char: (key == "a").then(|| "a".into()), ..gpui_kit::Keystroke::parse(key).unwrap() };
+                cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+            }
+            draw(&mut cx, handle);
+        }
+        assert_eq!(stack(&cx), (true, false), "something is typed");
+        assert_eq!((click(&mut cx), stack(&cx)), (vec![], (true, true)));
+        cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.escape(window, cx))).unwrap(); // Keep Editing
+        draw(&mut cx, handle);
+        assert_eq!((commands(&link.sent()), stack(&cx)), (vec![], (true, false)));
+        assert_eq!([ui(&cx, "settings_open"), ui(&cx, "new_menu_open")], [true, true]);
+        assert_eq!(click(&mut cx), [] as [Value; 0]);
+        cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.confirm_discard(window, cx))).unwrap();
+        draw(&mut cx, handle);
+        let sent = commands(&link.sent());
+        assert!(sent.contains(&json!({ "type": "focus_tab", "tab_id": 7 })), "{sent:?}");
+        assert_eq!((ui(&cx, "settings_open"), stack(&cx)), (json!(false), (false, false)));
+
+        // a job that is written on its page
+        set(&mut cx, "jobs_open", json!(true));
+        set(&mut cx, "job_form", json!("edit unsaved"));
+        assert_eq!((click(&mut cx), ui(&cx, "jobs_open")), (vec![], json!(true)));
+        set(&mut cx, "job_form", json!("edit"));
+        assert_eq!((click(&mut cx).len(), ui(&cx, "jobs_open")), (3, json!(false)));
+    }
+
+    // Another core gives the same numbers to other sessions, and its questions have the same names.
+    #[test]
+    fn a_notification_is_the_cores_that_raised_it() {
+        let core = |id: &str| CoreInfo { core_id: id.into(), ..Default::default() };
+        let question = asking(json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open" }));
+        let tag = "3|7|waiting|1|1|ai-1";
+        let old = SystemNotificationResponse { tag: "3|7|waiting|1".into(), action_id: Some(SystemNotificationResponse::with_text("reply", "Yes")) };
+        for other in ["d", ""] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let failed = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.did.len());
+            let link = AppLink::connect_to(core("c"), &mut cx, &view);
+            hear(&mut cx, &view, &[&question]);
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            drop(link);
+            // what this window has is still the other core's
+            let link = AppLink::connect_to(core(other), &mut cx, &view);
+            link.sent();
+            notice(&mut cx, &view, tag, Some("Yes"));
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 0), "it waits for what this core says");
+            hear(&mut cx, &view, &[&question]);
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 1), "{other:?}");
+            notice(&mut cx, &view, tag, None);
+            // one of an earlier version says too little
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&old, cx)));
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 2));
+            // and so does one of a core that does not say which it is
+            let unnamed = SystemNotificationResponse { tag: gpui_kit::SystemNotification::tag_in("g", &format!("|{tag}")), ..old.clone() };
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&unnamed, cx)));
+            assert_eq!((commands(&link.sent()), failed(&cx)), (vec![], 3));
+
+            // what was typed can be copied
+            let copied = |cx: &mut HeadlessAppContext| {
+                #[cfg(target_os = "macos")]
+                return cx.read_entity(&view, |v, _| v.machine.clipboard().0);
+                #[cfg(not(target_os = "macos"))]
+                return cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            };
+            cx.advance_clock(Duration::from_secs(1));
+            draw(&mut cx, handle);
+            let spots = (0..WINDOW_MIN.1 as i32 / 8).flat_map(|y| (0..40).map(move |x| gpui_kit::point(px(WINDOW_MIN.0 - 8. * x as f32), px(8. * y as f32))));
+            assert!(spots.into_iter().any(|spot| {
+                click(&mut cx, handle, spot);
+                copied(&mut cx).as_deref() == Some("Yes")
+            }));
+        }
     }
 
     #[test]

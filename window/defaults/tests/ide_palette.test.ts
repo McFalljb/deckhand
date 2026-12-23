@@ -2848,7 +2848,7 @@ describe("replacing what the search found", () => {
   });
 });
 
-test.each(["undo_replace", "take_back"])("the palette does %s by the press itself, before anything is waited for", async (id) => {
+test.each(["undo_replace", "take_back", "restart_session_holder"])("the palette does %s by the press itself, before anything is waited for", async (id) => {
   start(Overlays, { palette_open: true });
   await settle();
   last(named("CommandPalette")[0], "on_run")(id, cx);

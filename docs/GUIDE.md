@@ -619,9 +619,10 @@ says "Deckhand lost its background core", with the reason, how the connection en
 its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
 comes up), the window offers **Use Previous Core** (the one from before the last update). The palette's
 **Use previous core** does the same at any time, after it asked you; that choice holds until you
-install another version. A running core that is newer than the app you opened, or one from before
-Deckhand's app identifier changed, is only replaced after you say so in the window's question; your
-sessions in the session holder keep running.
+install another version. A running core that is newer than the app you opened is only replaced after
+you say so in the window's question. Your sessions in the session holder keep running; any terminal
+or agent that it does not keep ends, and the question says so. One from before Deckhand's app
+identifier changed is yours to end: the window says which process it is.
 
 **Settings that change this** (in Settings › Sessions & files and the palette; only you can change
 them):
@@ -4821,7 +4822,8 @@ what happened while you were looking elsewhere. To see what still needs a respon
   tab (or to the Jobs tab for a job notification). When a waiting session has a single open action
   item that accepts free text, its notification also offers an inline **Reply** action so you can
   answer right from Notification Center; if the question changed or was answered meanwhile, or your
-  reply does not arrive, another notification says so. Pacing: at most one per session every 10 seconds, and in a
+  reply does not arrive, another notification says so, and the window has **Copy Reply**. (Once Deckhand's
+  background core restarted, the notifications from before only open Deckhand.) Pacing: at most one per session every 10 seconds, and in a
   burst the first two, then one "N sessions need you" summary. A build run from the repo (no app
   bundle) bounces the Dock icon instead. A job's finished run raises one only with its own
   `notify: always` ([Jobs](#jobs)). Upgrading keeps what you had: the old **Also notify in macOS**

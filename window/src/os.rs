@@ -121,6 +121,8 @@ fn may_open(url: &str) -> bool {
 /// What a notification is about: its tag carries it, so that a click finds its way after a restart too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct About {
+    /// The core it came from, as its hello says it: another gives the same numbers to other sessions.
+    pub core: String,
     pub session: u64,
     pub tab: u64,
     pub kind: String,
@@ -131,25 +133,26 @@ pub struct About {
 }
 
 impl About {
-    fn of(meta: &NotifyMeta) -> Self {
+    fn of(meta: &NotifyMeta, core: &str) -> Self {
         let kind = if meta.job_id.is_empty() { &meta.kind } else { "job" };
         let item = if meta.action_item_rev == 0 { "" } else { &meta.action_item_id };
-        Self { session: meta.session_id, tab: meta.tab_id, kind: kind.into(), item: item.into(), rev: meta.action_item_rev }
+        Self { core: core.into(), session: meta.session_id, tab: meta.tab_id, kind: kind.into(), item: item.into(), rev: meta.action_item_rev }
     }
 
     /// `once` makes the tag one of its own: a notification with the tag of another takes its place.
     fn tag(&self, once: &str) -> SharedString {
-        let Self { session, tab, kind, item, rev } = self;
-        SystemNotification::tag_in(&self.thread(), &format!("{session}|{tab}|{kind}|{once}|{rev}|{item}"))
+        let Self { core, session, tab, kind, item, rev } = self;
+        SystemNotification::tag_in(&self.thread(), &format!("{core}|{session}|{tab}|{kind}|{once}|{rev}|{item}"))
     }
 
+    /// None: another's, or one that an earlier version showed, of which nobody can say what it is about.
     pub fn of_tag(tag: &str) -> Option<Self> {
         let (_, tag) = SystemNotification::thread_of(tag)?;
-        let mut parts = tag.splitn(6, '|');
+        let mut parts = tag.splitn(7, '|');
         let mut next = || parts.next();
-        let (session, tab, kind) = (next()?.parse().ok()?, next()?.parse().ok()?, next()?.into());
+        let (core, session, tab, kind) = (next()?.into(), next()?.parse().ok()?, next()?.parse().ok()?, next()?.into());
         next()?;
-        Some(Self { session, tab, kind, rev: next()?.parse().ok()?, item: next()?.into() })
+        Some(Self { core, session, tab, kind, rev: next()?.parse().ok()?, item: next()?.into() })
     }
 
     /// What it is shown together with.
@@ -177,6 +180,8 @@ pub struct Machine {
     #[cfg(target_os = "macos")]
     own_board: OnceLock<Retained<NSPasteboard>>,
     notified: u64,
+    /// whose notifications it shows ([`About::core`])
+    pub core: String,
     /// what a quiet one would have done
     #[cfg(test)]
     pub did: Vec<String>,
@@ -189,6 +194,7 @@ impl Machine {
             #[cfg(target_os = "macos")]
             own_board: OnceLock::new(),
             notified: 0,
+            core: String::new(),
             #[cfg(test)]
             did: Vec::new(),
         }
@@ -369,7 +375,7 @@ impl Machine {
         if self.hush(if meta.front { "notify (front)" } else { "notify" }, &format!("{title} - {body}")) {
             return;
         }
-        let about = About::of(meta);
+        let about = About::of(meta, &self.core);
         let tag = about.tag(&format!("{}.{}", std::process::id(), self.notified));
         cx.show_system_notification(SystemNotification { tag, title: title.to_owned().into(), body: body.to_owned().into(), actions: about.actions() });
     }
@@ -484,17 +490,17 @@ mod tests {
     #[test]
     fn a_tag_says_what_its_notification_is_about() {
         let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), ..Default::default() };
-        let (one, two) = (About::of(&meta).tag("1"), About::of(&meta).tag("2"));
+        let (one, two) = (About::of(&meta, "c").tag("1"), About::of(&meta, "c").tag("2"));
         assert_ne!(one, two, "neither takes the other's place");
-        assert_eq!(About::of_tag(&one), Some(About { session: 3, tab: 7, kind: "waiting".into(), ..Default::default() }));
+        assert_eq!(About::of_tag(&one), Some(About { core: "c".into(), session: 3, tab: 7, kind: "waiting".into(), ..Default::default() }));
         let asks = NotifyMeta { action_item_id: "q|1".into(), action_item_rev: 2, ..meta };
-        let about = About::of_tag(&About::of(&asks).tag("1")).unwrap();
+        let about = About::of_tag(&About::of(&asks, "c").tag("1")).unwrap();
         assert_eq!((about.item.as_str(), about.rev), ("q|1", 2));
         let unsaid = NotifyMeta { action_item_rev: 0, ..asks };
-        assert_eq!(About::of_tag(&About::of(&unsaid).tag("1")).unwrap().item, "", "no revision to hold an answer to");
+        assert_eq!(About::of_tag(&About::of(&unsaid, "c").tag("1")).unwrap().item, "", "no revision to hold an answer to");
         let job = NotifyMeta { job_id: "a|b".into(), kind: "error".into(), ..Default::default() };
-        assert_eq!(About::of_tag(&About::of(&job).tag("1")).unwrap().kind, "job");
-        assert_eq!([About::of_tag(""), About::of_tag(&SystemNotification::tag_in("", "x|1|k|1|0|"))], [None, None]);
+        assert_eq!(About::of_tag(&About::of(&job, "c").tag("1")).unwrap().kind, "job");
+        assert_eq!([About::of_tag(""), About::of_tag("3|7|waiting|1"), About::of_tag(&SystemNotification::tag_in("", "c|x|1|k|1|0|"))], [None, None, None]);
     }
 
     #[cfg(target_os = "macos")]

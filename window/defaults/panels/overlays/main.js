@@ -177,8 +177,8 @@ export default class Overlays extends View {
   /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
   async choose(name, id, aside = false) {
     const go = name === "quick_open" && this.find.chosen(id, aside);
-    // what writes to files or takes the view is the press's own to ask for: before anything is waited for
-    const at_once = id === "undo_replace" || id === "take_back";
+    // (the window's BY_HAND: the press's own to ask for, before anything is waited for)
+    const at_once = ["undo_replace", "take_back", "restart_session_holder"].includes(id);
     if (at_once) run(id);
     await this.closed(name);
     if (go) return void (await go());

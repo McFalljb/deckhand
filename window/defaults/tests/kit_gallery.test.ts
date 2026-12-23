@@ -46,6 +46,7 @@ function state(kind: string, args: any[]) {
     },
     on: (_: string, handler: (event: any, cx: any) => void) => heard.push(handler) > 0,
     set_rows: (rows: any[]) => void (self.rows = rows),
+    set_buttons: () => {},
     set_items: (items: any[]) => void (self.items = items),
     open: () => void (self.shown = true),
     is_open: () => self.shown,

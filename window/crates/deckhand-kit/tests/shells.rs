@@ -1416,7 +1416,7 @@ fn a_rows_buttons_are_its_own_and_rows_are_left_out_and_go() {
             for row in &mut rows {
                 (row.acts, row.count) = (row.id != "0.1", row.heading.then_some(3));
                 if !row.heading {
-                    (row.spans, row.with) = (vec![0..1], Some("new".into()));
+                    (row.spans, row.with) = (std::iter::once(0..1).collect(), Some("new".into()));
                 }
             }
             list.set_rows(rows, cx);

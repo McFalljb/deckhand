@@ -1869,21 +1869,18 @@ describe("Atlas opens and closes", () => {
     expect(everything).toContainEqual({ type: "focus_tab", tab_id: 91 });
     await front(91);
     expect(page()).toBe("");
-    // away with a shell in front, and ⌘J: the chat too; what comes to the front on the way in was asked for
-    await front(99);
-    slice("atlas", { open: false });
-    await settle();
-    everything.length = 0;
-    slice("atlas", { open: true });
-    await settle();
-    expect([page(), everything.at(-1)]).toEqual(["", { type: "focus_tab", tab_id: 91 }]);
-    await front(91);
-    slice("atlas", { open: false });
-    await settle();
-    everything.length = 0;
-    slice("atlas", { open: true });
-    await front(99);
-    expect([page(), everything]).toEqual(["", []]);
+    // a notification's way to a tab that is not a page, also the one that was left in front, and with a page over the
+    // work: that tab. (⌘J and the Atlas button ask for the chat's own: `Does::AtlasChat`.)
+    for (const [left, atlas_open] of [[99, false], [99, true], [91, true]] as const) {
+      await front(left);
+      slice("atlas", { open: false });
+      setUi({ atlas_open });
+      await settle();
+      everything.length = 0;
+      slice("atlas", { open: true });
+      await front(99);
+      expect([left, page(), everything.filter((one) => one.type === "focus_tab")]).toEqual([left, "", []]);
+    }
     // away with a page in front, and ⌘J: the chat; to a page's tab from elsewhere: that page
     await front(92);
     slice("atlas", { open: false });

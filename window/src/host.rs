@@ -635,7 +635,7 @@ pub struct Now {
 }
 
 impl Now {
-    pub const VIEWS: [&'static str; 7] = ["status", "settings", "tabs", "panes", "sessions", "workspaces", "files"];
+    pub const VIEWS: [&'static str; 8] = ["status", "settings", "tabs", "panes", "sessions", "workspaces", "files", "atlas"];
 
     pub fn of(views: &ViewStore, files: ProjectFiles) -> Self {
         Self { views: Self::VIEWS.into_iter().filter_map(|name| Some((name, views.get(name)?))).collect(), files }

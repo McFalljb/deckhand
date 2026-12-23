@@ -313,6 +313,8 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
+    /// Atlas's session, and its chat's tab whichever was left in front there
+    AtlasChat,
     /// back to where the user was in the files (true), or forward
     Go(bool),
     /// ⌘P opens on the symbols of the file on screen
@@ -1456,6 +1458,7 @@ impl DeckhandApp {
             // (its key pressed again puts it away)
             "palette" if self.shell.read(cx).palette_open() => return Some(Does::Dismiss),
             "settings" if self.shell.read(cx).settings_open() => return Some(Does::Dismiss),
+            "toggle_agent" if now.view("status")["home_open"] != true => return self.transport.is_some().then_some(Does::AtlasChat),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             "restart_session_holder" => return (self.holder_restart && self.transport.is_some()).then_some(Does::RestartHolder),
@@ -1561,6 +1564,13 @@ impl DeckhandApp {
                     self.note_start(id.as_deref(), &origin, &command);
                 }
             },
+            Does::AtlasChat => {
+                let tab = self.now(cx).view("atlas")["tab"].as_u64().filter(|tab| *tab != 0);
+                self.act(Does::Command(json!({ "type": "set_home", "open": true })), script.clone(), cx);
+                if let Some(tab) = tab {
+                    self.act(Does::Command(json!({ "type": "focus_tab", "tab_id": tab })), script, cx);
+                }
+            }
             Does::Replace => {
                 self.search_steps += 1;
                 let partial = json!({ "ide_open": true, "ide_tab": "search", "ide_search_text": self.selected_words(&script, cx), "ide_replace_focus": self.search_steps });
@@ -5593,6 +5603,23 @@ mod link_tests {
             v.surfaces.clone().unwrap().update(cx, |s, cx| s.handle_core_msg(&CoreMsg::parse(&state).unwrap(), cx));
         };
         assert_eq!(ask_then(&mut desk, &goes_on), json!({"what": "history", "n": 2}));
+    }
+
+    // ⌘J, the Atlas button and ⌘K, whatever tab of Atlas's was left in front. Nothing else that opens it moves its tab.
+    #[test]
+    fn toggle_atlas_is_its_chat_and_back() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
+        let show = |desk: &mut Desk, open: bool, tab: u64| {
+            let views = json!({"status": {"home_open": open}, "atlas": {"open": open, "tab": tab}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.full", "rev": 1, "views": views}).to_string()]);
+        };
+        let opens = json!({"type": "set_home", "open": true});
+        show(&mut desk, false, 0);
+        assert_eq!(desk.press("cmd-j"), vec![opens.clone()], "its first time: it has no tab yet");
+        show(&mut desk, false, 91);
+        assert_eq!(desk.press("cmd-j"), [opens, json!({"type": "focus_tab", "tab_id": 91})]);
+        show(&mut desk, true, 91);
+        assert_eq!(desk.run("toggle_agent"), [json!({"type": "set_home", "open": false})]);
     }
 
     #[test]

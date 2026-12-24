@@ -311,6 +311,19 @@ fn what_one_hook_says_counts_in_its_order() {
     assert_eq!([state(&[begins.clone(), lists.clone()]), state(&[begins, ends, lists])], ["waiting_on_background", "idle"]);
 }
 
+/// A hook whose clock is ahead counts as of the moment when it came. Otherwise nothing that is said after it would count.
+#[test]
+fn no_hook_speaks_from_the_future() {
+    let (mut activity, mut ids) = (one(), Ids::default());
+    let mut says = |ms: u64, began: u64, fact: Value| {
+        let report = Report::Saw { fact: serde_json::from_value(fact).unwrap(), began: Some(now(began).clock) };
+        activity.report(now(ms), report, &mut ids).unwrap();
+        serde_json::to_value(activity.state(Wall::at(ms as i64))).unwrap()["state"].clone()
+    };
+    assert_eq!(says(1, 90_000, json!({ "fact": "turn_began" })), "working");
+    assert_eq!(says(2, 2, json!({ "fact": "turn_ended", "how": "finished" })), "idle");
+}
+
 /// A subagent can be asked something more after it stopped, and goes on under its name.
 #[test]
 fn an_id_stays_with_the_run_it_was_given_to() {

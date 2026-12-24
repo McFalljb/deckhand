@@ -304,15 +304,21 @@ fn a_word_that_is_shown_keeps_its_tilde() {
     }
 }
 
+/// What this thread has computed: on a busy machine a long text waits more often than a short one.
+fn cpu_time() -> std::time::Duration {
+    rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime).try_into().unwrap()
+}
+
 /// A text sixteen times as long may take that much longer, and some. Work for each pair would take 256 times as long.
 #[test]
 fn a_long_text_takes_as_long_as_its_length() {
     let lines = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
     let group = |text: &str| drop(shell::without_group(&shell::words(text, Mode::Meaning)));
     type Case<'a> = (&'a str, &'a dyn Fn(usize) -> String, &'a dyn Fn(&str));
-    let cases: [Case; 11] = [
+    let cases: [Case; 12] = [
         ("keys", &|n| lines(n, &|n| format!("k{n}: 1\n")), &|text| drop(front::parse_flat(text).unwrap())),
         ("one list", &|n| format!("[{}]", "a, ".repeat(n)), &|text| drop(front::list(text))),
+        ("a list before spaces", &|n| format!("[{}{}]", "a,".repeat(n), " ".repeat(n)), &|text| drop(front::list(text))),
         ("block lists", &|n| "- a\n".repeat(n), &|text| drop(front::block_list(&front::lines(text), 0))),
         ("tables", &|n| lines(n, &|n| format!("[m.k{n}]\n")), &|text| drop(toml::table_names(text, "m"))),
         ("unclosed values", &|n| "a = [\n".repeat(n), &|text| assert_eq!(toml::digest(text, |_, _| false).len(), 32)),
@@ -327,9 +333,9 @@ fn a_long_text_takes_as_long_as_its_length() {
         let fastest = |n: usize| {
             let text = text(n);
             let once = || {
-                let start = std::time::Instant::now();
+                let start = cpu_time();
                 read(&text);
-                start.elapsed()
+                cpu_time() - start
             };
             (0..5).map(|_| once()).min().unwrap()
         };

@@ -93,11 +93,20 @@ impl Shows {
 impl Done {
     pub fn read(of: CommandName, reply: Value, large: BTreeMap<String, Arc<[u8]>>) -> Made<Self> {
         let it = Self { of, reply, large };
-        // (with streams that nobody gets)
-        it.whole(|bytes| Streamed::new(Channel::MIN, bytes))?;
+        it.is_one().or_else(|Wrong(why)| wrong(format_args!("a reply to {of}: {why}")))?;
         Ok(it)
     }
-    fn whole(&self, mut stream: impl FnMut(&Arc<[u8]>) -> Streamed) -> Made<Typed> {
+    fn is_one(&self) -> Made<()> {
+        if let Some(place) = stream_in(&self.reply, "") {
+            return wrong(format_args!("no stream comes for {place}: its bytes belong in `large`"));
+        }
+        // (with streams that nobody gets)
+        let whole = self.whole(|bytes| Streamed::new(Channel::MIN, bytes))?;
+        let read = |text: &str| Replied::new(self.of, &serde_json::from_str(text).or_else(|error| wrong(why(&error)))?).map(|it| json(&it)["reply"].take()).or_else(|why| wrong(why.0));
+        reads(&whole, read).map(drop)
+    }
+    /// With what is said of its streams.
+    fn whole(&self, mut stream: impl FnMut(&Arc<[u8]>) -> Streamed) -> Made<Value> {
         let mut reply = self.reply.clone();
         for (place, bytes) in &self.large {
             let Some((parent, field)) = place.rsplit_once('/') else { return wrong(format_args!("{place:?} is no place in a reply: it begins with a /")) };
@@ -108,31 +117,70 @@ impl Done {
                 _ => return wrong(format_args!("the reply has no place {place}")),
             }
         }
-        let read = Replied::new(self.of, &Typed::of(&reply)).or_else(|why| wrong(format_args!("a reply to {}: {}", self.of, why.0)))?;
-        let read = json(&read)["reply"].take();
-        nothing_else(&reply, &read, "").or_else(|Wrong(why)| wrong(format_args!("a reply to {}: {why}", self.of)))?;
-        Ok(Typed::of(&read))
+        Ok(reply)
+    }
+}
+/// The place of the first thing in it that says of a stream.
+fn stream_in(value: &Value, at: &str) -> Option<String> {
+    if serde_json::from_value::<Streamed>(value.clone()).is_ok() {
+        return Some(at.into());
+    }
+    match value {
+        Value::Object(fields) => fields.iter().find_map(|(name, it)| stream_in(it, &field(at, name))),
+        Value::Array(items) => items.iter().enumerate().find_map(|(n, it)| stream_in(it, &format!("{at}/{n}"))),
+        _ => None,
     }
 }
 
+/// What is wrong, without a line and a column: they are of no text that anybody sees.
+pub fn why(error: &serde_json::Error) -> String {
+    let why = error.to_string();
+    why.rsplit_once(" at line ").map_or(why.clone(), |(why, _)| why.into())
+}
 fn json(value: &impl serde::Serialize) -> Value {
     serde_json::to_value(value).expect("it is JSON")
 }
-fn read<T: serde::Serialize + serde::de::DeserializeOwned>(given: &Value) -> Made<T> {
-    let it: T = serde_json::from_value(given.clone()).or_else(wrong)?;
-    nothing_else(given, &json(&it), "")?;
-    Ok(it)
+/// Something of the protocol's that a test made up.
+pub fn read<T: serde::Serialize + serde::de::DeserializeOwned>(given: &Value) -> Made<T> {
+    let it = reads(given, |text| serde_json::from_str::<T>(text).map(|it| json(&it)).or_else(|error| wrong(why(&error))))?;
+    Ok(serde_json::from_value(it).expect("it was read"))
 }
-/// The protocol passes over a field that it doesn't know. In a test that is a mistake.
-fn nothing_else(given: &Value, read: &Value, at: &str) -> Made<()> {
+/// What a test made up, as the protocol reads it. `read` gives that as it is written. The protocol passes over a field that it
+/// doesn't know, for a later build can have it. In a test that is a mistake.
+fn reads(given: &Value, read: impl Fn(&str) -> Made<Value>) -> Made<Value> {
+    let is = read(&given.to_string())?;
+    let mut nulls = vec![];
+    nothing_else(given, &is, "", &mut nulls)?;
+    // (a `null` says of a field that there is none, and it isn't written. So it is said twice. A field that is known can't be:
+    // nothing is read then, or without what the field is in. Of one that isn't known nobody sees a thing.)
+    for (at, name) in nulls {
+        const NULL: &str = "\u{e000}";
+        let mut twice = given.clone();
+        *twice.pointer_mut(&at).expect("it is there") = NULL.into();
+        let twice = twice.to_string().replace(&json(&NULL).to_string(), &format!("null,{}:null", json(&name)));
+        if read(&twice).is_ok_and(|twice| twice == is) {
+            return wrong(format_args!("there is no field {at}"));
+        }
+    }
+    Ok(is)
+}
+fn nothing_else(given: &Value, read: &Value, at: &str, nulls: &mut Vec<(String, String)>) -> Made<()> {
     match (given, read) {
-        (Value::Object(given), Value::Object(read)) => given.iter().filter(|(_, it)| !it.is_null()).try_for_each(|(name, it)| match read.get(name) {
-            Some(read) => nothing_else(it, read, &format!("{at}/{name}")),
-            None => wrong(format_args!("there is no field {at}/{name}")),
+        (Value::Object(given), Value::Object(read)) => given.iter().try_for_each(|(name, it)| match read.get(name) {
+            Some(read) => nothing_else(it, read, &field(at, name), nulls),
+            None if it.is_null() => {
+                nulls.push((field(at, name), name.clone()));
+                Ok(())
+            }
+            None => wrong(format_args!("there is no field {}", field(at, name))),
         }),
-        (Value::Array(given), Value::Array(read)) => given.iter().zip(read).enumerate().try_for_each(|(n, (given, read))| nothing_else(given, read, &format!("{at}/{n}"))),
+        (Value::Array(given), Value::Array(read)) => given.iter().zip(read).enumerate().try_for_each(|(n, (given, read))| nothing_else(given, read, &format!("{at}/{n}"), nulls)),
         _ => Ok(()),
     }
+}
+/// The place of a field (RFC 6901).
+fn field(at: &str, name: &str) -> String {
+    format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"))
 }
 
 // ---- commands
@@ -183,7 +231,7 @@ pub(crate) fn does(cx: &mut Cx<'_>, known: Option<Does>) -> Outcome<Typed> {
         Then::Done(done) => {
             let link = cx.link();
             let reply = done.whole(|bytes| cx.stream(link, bytes.clone()));
-            Ok(reply.expect("it was read").into())
+            Ok(Typed::of(&reply.expect("it was read")).into())
         }
         Then::Refused(refusal) => Err(refusal),
         Then::Later { did } => {
@@ -361,12 +409,9 @@ impl StandIn {
     }
     /// Its links are lost without a word, and the views stay. `keeps_store`: otherwise the next core finds none.
     pub fn restart(&mut self, keeps_store: bool, version: Option<Line>) {
-        let (shows, run) = (Shows::of(self.desk.model()), self.desk.core.run().get());
+        let shows = Shows::of(self.desk.model());
         if !keeps_store {
-            let mut world = self.desk.there.0.borrow_mut();
-            world.store.clear();
-            // (what every core counts its runs by: the time, if the store knows of none)
-            world.ahead = run + 1;
+            self.desk.there.0.borrow_mut().store.clear();
         }
         self.desk.setup.version = version.or(self.desk.setup.version.take());
         self.desk.restart(Ends::Killed);
@@ -453,12 +498,12 @@ impl StandIn {
     /// Something that a domain says by itself.
     pub fn send(&mut self, link: LinkId, message: &Value) -> Made<()> {
         use CoreMessage as M;
-        let made = match read_core(&write(message)) {
-            Ok(FromCore::Message(made)) => made,
+        match read_core(&write(message)) {
+            Ok(FromCore::Message(_)) => {}
             Ok(_) => return wrong("the core has no such message"),
             Err(why) => return wrong(why.0),
-        };
-        nothing_else(message, &json(&made), "")?;
+        }
+        let made: CoreMessage = read(message)?;
         if !matches!(made, M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) | M::TerminalAttached(_) | M::TerminalGone(_) | M::News(_) | M::PluginBundles(_) | M::Toast(_)) {
             return wrong(format_args!("only the engine says {}", message["type"]));
         }

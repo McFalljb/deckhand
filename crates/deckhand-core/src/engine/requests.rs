@@ -7,7 +7,7 @@
 //! the request itself ends it.
 
 use deckhand_protocol::{
-    authority::{AcceptToken, may_answer},
+    authority::{AcceptToken, may_answer, offers},
     caller::Caller,
     command::{
         Command, CommandName, Replied,
@@ -113,11 +113,27 @@ impl Record {
     fn began(asked: &Asked) -> Self {
         Self { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }
     }
+    /// Without what was said, for whoever couldn't ask for that now: they were given less since. That it was done they may
+    /// know, or refused and with which code.
+    fn told_to(&self, model: &Model, who: &Caller) -> Self {
+        let end = match &self.end {
+            End::Over(answer) if !offers(who.asker(&Given(model)), self.command) => match answer {
+                Final::Ok(_) => End::Untold,
+                Final::Refused(WithRefusal { refusal }) => End::Over(refusal.only_code().into()),
+            },
+            end => end.clone(),
+        };
+        Self { end, ..self.clone() }
+    }
+    /// What became of it: whoever asks hears no more than that.
+    pub fn nobody_can_tell(&self) -> bool {
+        matches!(&self.end, End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted)
+    }
     fn outcome(&self, see: &See<'_>) -> RequestOutcomeReply {
         let untold = || Replied::Untold(self.command.as_str().into());
         match &self.end {
             End::Running => RequestOutcomeReply::Running(NoAnswer {}),
-            End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted => RequestOutcomeReply::Unknown(NoAnswer {}),
+            _ if self.nobody_can_tell() => RequestOutcomeReply::Unknown(NoAnswer {}),
             End::Over(Final::Refused(WithRefusal { refusal })) => RequestOutcomeReply::Refused(RefusedRequest { command: OrNew::Known(self.command), refusal: see.refusal(refusal.clone()) }),
             End::Over(Final::Ok(WithReply { reply })) => done(Replied::new(self.command, reply).unwrap_or_else(|_| untold())),
             End::Untold => done(untold()),
@@ -194,7 +210,7 @@ impl Core {
         let first = live.map(|it| (&it.caller, it.command.name())).or_else(|| record.map(|record| (&record.by, record.command)));
         match first {
             Some(first) if first != (&asked.caller, asked.command.name()) => Known::Over(Refusal::new(ErrorCode::RequestReused, "Another request had this id.").into()),
-            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.again())),
+            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.told_to(&self.model, &asked.caller).again())),
             None if own.never_ran(asked.id) => Known::Not,
             None => Known::Over(nobody_knows("It was sent before, and nobody can tell whether it was done.").into()),
         }
@@ -325,9 +341,13 @@ impl Question {
             detail: None,
         }
     }
-    /// Whoever asked, and whoever could have agreed to it. The user at this machine may drop any.
+    /// Whoever asked, and whoever could have agreed to it. The user at this machine may drop any. Nobody whom the table of
+    /// authority doesn't let say no at all: the gate would refuse them.
     fn may_cancel(&self, model: &Model, who: &Caller) -> bool {
-        self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(who.asker(&Given(model)), self.asked.command.name(), &self.seen.about)
+        let given = Given(model);
+        let asker = who.asker(&given);
+        let its = self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(asker, self.asked.command.name(), &self.seen.about);
+        its && offers(asker, CommandName::ConfirmCancel)
     }
 }
 
@@ -400,7 +420,7 @@ impl Handle for RequestOutcome {
             return Ok(mine(&request.whole.asked.caller, RequestOutcomeReply::Running(NoAnswer {})).into());
         }
         if let Some(record) = own.requests.get(&self.request) {
-            return Ok(mine(&record.by, record.outcome(&cx.see())).into());
+            return Ok(mine(&record.by, record.told_to(cx.model, cx.caller).outcome(&cx.see())).into());
         }
         Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
     }

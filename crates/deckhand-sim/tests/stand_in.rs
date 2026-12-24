@@ -132,6 +132,15 @@ fn what_cant_be_is_wrong_and_nothing_of_it_is_done() {
             json!({ "do": "send", "link": 1, "message": { "type": "terminal.gone", "tab": "tab_1", "refusal": { "code": "gone", "message": "x" }, "why": 1 } }),
             &[r#"{"is":"wrong","why":"there is no field /why"}"#, DONE],
         ),
+        // Also one that is `null`. A field that there is may be.
+        (json!({ "do": "show", "views": { "notifications": { "unread": 1, "rows": [], "colour": null } } }), &[r#"{"is":"wrong","why":"there is no field /notifications/colour"}"#, DONE]),
+        (json!({ "do": "send", "link": 1, "message": { "type": "toast", "text": "x", "tone": "info", "a/b": null } }), &[r#"{"is":"wrong","why":"there is no field /a~1b"}"#, DONE]),
+        (json!({ "do": "send", "link": 1, "message": { "type": "doc.patch", "doc": "doc_1", "rev": 1, "by": "1", "changes": [], "saved": null } }), &[r#"…\"doc.patch\"…"#, DONE]),
+        (json!({ "do": "end_link", "link": 1, "why": { "code": "busy", "message": "x", "colour": null } }), &[r#"{"is":"wrong","why":"there is no field /colour"}"#, DONE]),
+        (
+            json!({ "do": "end_link", "link": 1, "why": { "code": "busy", "message": "x", "detail": { "kind": "quota", "harness": "pi", "account": null, "colour": null } } }),
+            &[r#"{"is":"wrong","why":"there is no field /detail/colour"}"#, DONE],
+        ),
         (json!({ "do": "begin", "large_view": 1 << 30 }), &[r#"{"is":"wrong","why":"a message has at most…"#, DONE]),
     ];
     talk.extend(wrong.iter().cloned());
@@ -142,6 +151,8 @@ fn what_cant_be_is_wrong_and_nothing_of_it_is_done() {
         json!({ "do": "does", "views": { "tabs": {} }, "then": { "how": "done", "reply": { "tab": 1 } } }),
         json!({ "do": "does", "views": { "tabs": {} }, "then": { "how": "done", "reply": {}, "large": { "/text": "eA==" } } }),
         json!({ "do": "does", "views": { "tabz": {} }, "then": { "how": "done", "reply": {} } }),
+        json!({ "do": "does", "views": { "tabs": {} }, "then": { "how": "done", "reply": { "tab": null } } }),
+        json!({ "do": "does", "then": { "how": "refused", "refusal": { "code": "busy", "message": "No.", "colour": "red" } } }),
     ]) {
         talk.push((close(1, seq), &[r#"{"is":"runs",…}"#]));
         talk.push((does, refused));
@@ -156,9 +167,12 @@ fn a_command_does_what_the_test_says() {
     talk.push((subscribe(1, &["tabs", "confirmations"]), &[r#"…view.full…"#, DONE]));
     let ask_first = |words: Option<&str>| json!({ "do": "ask_first", "command": "tab.close", "words": words });
     let more: &[(Value, &'static [&'static str])] = &[
-        // Refused, it has moved nothing.
+        // Refused, it has moved nothing. (A field that there is may be `null`, wherever it is.)
         (close(1, 1), &[r#"{"is":"runs",…}"#]),
-        (json!({ "do": "does", "views": { "tabs": {} }, "then": { "how": "refused", "refusal": { "code": "busy", "message": "No." } } }), &[r#"…\"type\":\"result\"…\"rev\":1}…\"busy\"…"#, DONE]),
+        (
+            json!({ "do": "does", "views": { "tabs": {} }, "then": { "how": "refused", "refusal": { "code": "busy", "message": "No.", "lift": null, "detail": { "kind": "quota", "harness": "pi", "account": null } } } }),
+            &[r#"…\"type\":\"result\"…\"rev\":1}…\"busy\"…\"quota\"…"#, DONE],
+        ),
         // The user is asked, and says yes; the view of it comes first.
         (ask_first(Some("npm would end.")), &[DONE]),
         (close(1, 2), &[r#"…view.delta…npm would end…\"may_cancel\":true…"#, r#"…\"state\":\"needs_confirmation\"…npm would end…"#, DONE]),
@@ -197,13 +211,36 @@ fn what_is_too_large_comes_as_a_stream() {
             json!({ "do": "does", "then": { "how": "done", "reply": { "kind": "png" }, "large": { "/image": "AAEC" } } }),
             &[r#"…\"image\":{\"bytes\":3,\"channel\":2,…"#, r#"{"is":"stream","link":1,"channel":2,"bytes":"AAEC"}"#, DONE],
         ),
+        // Its bytes have to be there: what a reply says of a stream is the engine's.
+        (command(1, 9, json!({ "type": "doc.image", "doc": "doc_1", "source": "a.png" })), &[r#"{"is":"runs",…}"#]),
+        (
+            json!({ "do": "does", "then": { "how": "done", "reply": { "kind": "png", "image": { "bytes": 3, "channel": 2, "hash": "05".repeat(32) } } } }),
+            &[r#"{"is":"wrong","why":"a reply to doc.image: no stream comes for /image: its bytes belong in `large`"}"#, r#"…\"internal\"…"#, DONE],
+        ),
+        // Each of them, where there are two.
+        (command(1, 10, json!({ "type": "doc.recover", "copy": "c", "action": "compare" })), &[r#"{"is":"runs",…}"#]),
+        (
+            json!({ "do": "does", "then": { "how": "done", "reply": { "disk": { "bytes": 3, "channel": 2, "hash": "05".repeat(32) } }, "large": { "/text": "AAEC" } } }),
+            &[r#"{"is":"wrong","why":"a reply to doc.recover: no stream comes for /disk: its bytes belong in `large`"}"#, r#"…\"internal\"…"#, DONE],
+        ),
         // One that is told of again comes without its stream, and one that ended meanwhile never had one.
         (command(1, 2, json!({ "type": "doc.image", "doc": "doc_1", "source": "a.png" })), &[r#"{"is":"runs",…}"#]),
         (json!({ "do": "does", "then": { "how": "later" } }), &[r#"…\"pending\"…"#, DONE]),
         (json!({ "do": "close", "link": 1 }), &[DONE]),
         (json!({ "do": "finish", "request": "req_…_2", "does": { "then": { "how": "done", "reply": { "kind": "png" }, "large": { "/image": "AAEC" } } } }), &[DONE]),
         (open(2), &[DONE]),
-        (hello(2, 0), &[r#"…\"again\":{\"after\":0,\"up_to\":3}…"#, r#"…\"serial\":1,…"#, r#"…\"serial\":2,…"#, r#"…\"finished\"…\"serial\":3,…\"channel\":3,…"#, DONE]),
+        (
+            hello(2, 0),
+            &[
+                r#"…\"again\":{\"after\":0,\"up_to\":5}…"#,
+                r#"…\"serial\":1,…"#,
+                r#"…\"serial\":2,…"#,
+                r#"…\"serial\":3,…"#,
+                r#"…\"serial\":4,…"#,
+                r#"…\"finished\"…\"serial\":5,…\"channel\":3,…"#,
+                DONE,
+            ],
+        ),
     ];
     talk.extend(more.iter().cloned());
     holds(&talk);
@@ -234,9 +271,9 @@ fn a_restart_ends_every_link_and_keeps_what_was_stored() {
         (outcome(2, 6, 3), &[r#"…{\"state\":\"not_run\"}…"#, DONE]),
         (json!({ "do": "restart", "keeps_store": false }), &[r#"{"is":"ended","link":2}"#, DONE]),
         (open(3), &[DONE]),
-        // A new store, and still a later run of the core. The version stays.
-        (hello(3, 0), &[r#"…\"epoch\":\"3\"…\"version\":\"2.0\"…"#, DONE]),
-        (subscribe(3, &["tabs"]), &[r#"…{\"epoch\":\"3\",\"rev\":1},\"views\":{\"tabs\":{}}…"#, DONE]),
+        // A new store, and a clock that stood still: its runs begin anew. The version stays.
+        (hello(3, 0), &[r#"…\"epoch\":\"1\"…\"version\":\"2.0\"…"#, DONE]),
+        (subscribe(3, &["tabs"]), &[r#"…{\"epoch\":\"1\",\"rev\":1},\"views\":{\"tabs\":{}}…"#, DONE]),
     ]);
     holds(&talk);
 }

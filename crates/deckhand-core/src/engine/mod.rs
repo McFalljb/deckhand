@@ -132,7 +132,8 @@ pub struct Setup {
 #[derive(Debug)]
 pub struct Broken;
 
-/// Somebody at a link, who tells something.
+/// Somebody at a link, who tells something, and whose run of a client it is.
+#[derive(Debug, Clone, PartialEq)]
 struct By {
     caller: Caller,
     token: Option<Sha256>,
@@ -214,12 +215,15 @@ impl Core {
             not_before: Moment(0),
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
-        // Whoever asked before can come back to hear what became of it.
+        // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
+        // can tell anyway, and then as they were sent. (In which order they were answered, the store doesn't know.)
         let until = core.io.now().mono.after(CLIENT_WAIT);
-        for (id, record) in core.model.engine.requests.iter() {
-            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).before.push_back(*id);
+        let mut before: Vec<_> = core.model.engine.requests.iter().collect();
+        before.sort_by_key(|(_, record)| !record.nobody_can_tell());
+        for (id, record) in before {
+            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
         }
-        core.forget_too_many().expect("its rows are its own");
+        core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
         Ok(core)
     }
 
@@ -340,7 +344,7 @@ impl Core {
                 self.io.note(&format!("a message of {caller:?} can't be read: {}", bad.refusal.code()));
                 match bad.waits {
                     Waits::Request(id) if self.client_of(link) == Some(id.client) => {
-                        self.say(id, &caller, |_| Said::Final(Finally { answer: bad.refusal.into() }));
+                        self.ends_at_once(id, &caller, bad.refusal.into());
                         Ok(())
                     }
                     Waits::Request(_) | Waits::Somebody => self.end_link(link, Refusal::new(ErrorCode::BadMessage, bad.refusal.message())),
@@ -369,7 +373,7 @@ impl Core {
                 match agent {
                     Ok(agent) => self.command(Asked::new(&self.model, it.id, agent, None, it.command, self.unit)),
                     Err(refusal) => {
-                        self.say(it.id, &caller, |_| Said::Final(Finally { answer: refusal.into() }));
+                        self.ends_at_once(it.id, &caller, refusal.into());
                         Ok(())
                     }
                 }
@@ -434,10 +438,18 @@ impl Core {
             }
             Known::Waits => Ok(()),
             Known::Over(answer) => {
-                self.say(id, &asked.caller, |_| Said::Final(Finally { answer }));
+                self.ends_at_once(id, &asked.caller, answer);
                 Ok(())
             }
         }
+    }
+    /// The answer to a message of which nothing is done. If it names a request that still runs, there is none: whoever waits
+    /// for that would take it for its own.
+    fn ends_at_once(&mut self, id: RequestId, caller: &Caller, answer: Final) {
+        if self.life.get(id).is_some() {
+            return self.io.note(&format!("{caller:?} sent something else as {id}, which still runs"));
+        }
+        self.say(id, caller, |_| Said::Final(Finally { answer }));
     }
     /// The command of a request, or of its part, from its beginning.
     fn does(&mut self, id: RequestId) -> Ran {
@@ -878,8 +890,8 @@ impl Core {
         for (client, it) in clients {
             assert!(!it.has_too_many(), "too many answers are kept for a client");
             assert!(self.life.of_client(*client).count() <= limits::PENDING_PER_CLIENT_MAX, "too many requests of a client wait");
-            let stored = own.requests.iter().filter(|(id, _)| id.client == *client && self.life.get(**id).is_none()).count();
-            assert!(stored <= limits::ANSWERS_KEPT_MAX, "too many answers of a client are stored");
+            let mut stored = own.requests.iter().filter(|(id, _)| id.client == *client && self.life.get(**id).is_none());
+            assert!(stored.all(|(id, _)| it.keeps(*id)), "the store has something that is kept for nobody");
         }
         for (_, question) in own.asks.iter().filter(|(_, question)| !question.asked.caller.is_user()) {
             assert!(own.asks.iter().filter(|(_, other)| other.asked.caller == question.asked.caller).count() <= limits::ASKS_PER_CALLER_MAX, "too many questions of a caller");

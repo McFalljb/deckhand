@@ -800,9 +800,10 @@ export type AdoptionRow = { backup: AdoptionId, name: Line, kind: Line, at: Wall
 export type AdoptionsReply = { backups: Array<AdoptionRow>, };
 /**
  * The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
- * number twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those
- * requests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new
- * one, and brings them.
+ * number twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its
+ * hello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all
+ * that comes now is new. What comes again names its streams, and they don't come a second time. Every answer after `up_to`
+ * is a new one, and brings them. (All of it: `message`, 4.)
  */
 export type Again = { after: Count, up_to: Count, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
@@ -1289,7 +1290,7 @@ export type ClientId = string;
  */
 export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
 /**
- * Which run of the client this link is of. `received`: the serial of the last answer that it has, 0 at first.
+ * Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
  */
 export type ClientRun = { id: ClientId, received: Count, };
 export type ClientView = { caller: Caller, };
@@ -2706,7 +2707,7 @@ export type QuotaFact = { resets?: Wall, account?: Line, };
 export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
 export type ReadMode = "text" | "outline" | "html";
 /**
- * Every answer up to this serial arrived, and needn't be kept.
+ * Every answer up to this serial arrived, none is missing, and they needn't be kept.
  */
 export type Received = { serial: Count, };
 /**
@@ -2725,10 +2726,10 @@ export type RecoverableRow = { path: FileArg, rev: Count, at: Wall, bytes: Count
 export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
 export type Rect = { x: number, y: number, w: number, h: number, };
 /**
- * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
- * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
- * sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
- * is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+ * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without
+ * naming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).
+ * Whoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never
+ * large: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
  */
 export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
 /**
@@ -3424,7 +3425,7 @@ export type ViewPanelCollapse = { panel: Line, collapsed: boolean, };
 /**
  * Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
  * A result names the one it needs, and nobody is given the result before they have it.
- * `epoch` goes up with every start of the core. (It is first, since it counts first.)
+ * `epoch` goes up with every start of the core, but for one case: `message`, 9. (It is first, since it counts first.)
  */
 export type ViewRev = { epoch: Serial, rev: Count, };
 export type ViewSidebar = { view: SidebarView, };

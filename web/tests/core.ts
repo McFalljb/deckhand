@@ -72,6 +72,84 @@ export class Clock {
 }
 const turn = () => new Promise<void>((done) => setImmediate(done));
 
+// ---- the judge
+
+/** Whether a page keeps to the protocol. It knows only what goes by on the wires and what the core did, and no state of
+ *  either end. So it says the same whatever core is at the other end. */
+class Judge {
+  /** What a page did that it may not. */
+  readonly wrong: string[] = [];
+  private readonly links = new Map<Wire, { run: string; isIn: boolean; terminals: Set<number> }>();
+  /** Of each run of a page: the serials of the answers that arrived. */
+  private readonly answers = new Map<string, Set<number>>();
+  private readonly commands = new Map<RequestId, { said: string; outcomeOf: RequestId | null; mayRepeat: boolean; times: number }>();
+
+  private expect(ok: boolean, what: string): void {
+    if (!ok) this.wrong.push(what);
+  }
+  /** Something leaves the page. */
+  sent(wire: Wire, bytes: Uint8Array): void {
+    const frame = readFrame(bytes), link = this.links.get(wire);
+    if (!frame || frame.kind === "unknown") return this.expect(false, "something that isn't a frame");
+    if (frame.kind !== "message") {
+      this.expect(["data", "credit", "resize", "focus"].includes(frame.kind), `a frame ${frame.kind}`);
+      return this.expect(link?.terminals.has(frame.channel) ?? false, `a frame for channel ${frame.channel}, where no terminal is`);
+    }
+    const message: ClientMessage | ({ type: "hello" } & Hello) = JSON.parse(textOf(frame.bytes));
+    if (message.type === "hello") {
+      this.expect(!link && message.client.kind === "browser", "a second hello, or not a browser's");
+      const { run, received } = message.resume!;
+      this.links.set(wire, { run, isIn: false, terminals: new Set() });
+      return this.acknowledged(run, received, "a hello");
+    }
+    if (!link?.isIn) return this.expect(false, `${message.type} before the welcome`);
+    if (message.type === "received") this.acknowledged(link.run, message.serial, "received");
+    if (message.type === "command") this.command(link.run, message.id, message.command);
+    this.expect(!["agent_command", "tab.report", "news.seen"].includes(message.type), `${message.type} isn't for a browser to say`);
+  }
+  private acknowledged(run: string, serial: number, by: string): void {
+    const arrived = this.answers.get(run);
+    for (let each = 1; each <= serial; each++) this.expect(arrived?.has(each) ?? false, `${by} says that answer ${serial} is here, and ${each} never came`);
+  }
+  private command(run: string, id: RequestId, command: Command): void {
+    const said = json(command), before = this.commands.get(id);
+    this.expect(inBrowser(command.type) !== "refuse", `${command.type} isn't for a browser`);
+    this.expect(id.split("_")[2] === run, `${id} on a link of ${run}`);
+    this.expect(!before || before.said === said, `${id} was another command before`);
+    this.expect(!before || before.mayRepeat, `${id} came again, and nobody had said that it didn't run`);
+    this.commands.set(id, { said, outcomeOf: command.type === "request.outcome" ? command.request : null, mayRepeat: false, times: before?.times ?? 0 });
+  }
+  /** Something reaches the page. */
+  arrived(wire: Wire, bytes: Uint8Array): void {
+    const frame = readFrame(bytes), link = this.links.get(wire);
+    if (!link || !frame) return;
+    if (frame.kind === "close") link.terminals.delete(frame.channel);
+    if (frame.kind !== "message") return;
+    const message: CoreMessage = JSON.parse(textOf(frame.bytes));
+    if (message.type === "welcome") {
+      link.isIn = true;
+      // (what is said to be gone needn't come; without this the core counts from 1 again)
+      const gone = message.answers_from ?? 0;
+      const before = message.answers_from === undefined ? [] : (this.answers.get(link.run) ?? []);
+      this.answers.set(link.run, new Set([...before, ...Array.from({ length: gone }, (_, n) => n + 1)]));
+    }
+    if (message.type === "terminal.attached") link.terminals.add(message.channel);
+    if (message.type !== "result" && message.type !== "finished") return;
+    this.answers.get(link.run)?.add(message.serial);
+    const about = this.commands.get(message.id)?.outcomeOf;
+    const it = about ? this.commands.get(about) : undefined;
+    const final = message.type === "result" && message.result.state === "final" ? message.result.answer : null;
+    if (it && final?.end === "ok" && (final.reply as { state?: string }).state === "not_run") it.mayRepeat = true;
+  }
+  /** The core does a command. */
+  does(id: RequestId): void {
+    const it = this.commands.get(id);
+    if (!it) return this.expect(false, `${id} was done, and nobody sent it`);
+    it.times++;
+    this.expect(it.times === 1, `${id} was done ${it.times} times: ${it.said}`);
+  }
+}
+
 // ---- the wire
 
 const LATENCY = 1; // ms for each message, each way
@@ -105,6 +183,7 @@ class Wire implements Socket {
   send(bytes: Uint8Array): void {
     assert.ok(this.state === "open" || this.state === "closed", "a socket that isn't open yet takes nothing");
     if (this.state !== "open") return;
+    this.core.judge.sent(this, bytes);
     this.toCore.push(bytes.slice());
     this.tickCore();
   }
@@ -137,7 +216,7 @@ class Wire implements Socket {
       this.ticks.page = false;
       const sent = this.messages.shift() ?? this.pieces.shift();
       if (sent) {
-        sent.arrived?.();
+        this.core.judge.arrived(this, sent.bytes);
         this.page.message(sent.bytes.buffer);
       }
       this.tickPage();
@@ -155,8 +234,6 @@ class Wire implements Socket {
   }
   /** The core closes it, after what it sent. */
   finish(code: number): void {
-    this.reply({ bytes: new Uint8Array(0), arrived: () => {} }, false);
-    this.messages.pop();
     const wait = () => (this.messages.length ? this.clock.after(LATENCY, wait) : this.lose(code));
     wait();
   }
@@ -164,7 +241,6 @@ class Wire implements Socket {
 interface Sent {
   bytes: Uint8Array<ArrayBuffer>;
   isView?: boolean;
-  arrived?: () => void;
 }
 
 // ---- the browser
@@ -235,9 +311,6 @@ interface Client {
   kept: Kept[];
   rev: number;
   end: End | null;
-  /** The serials that reached the page, or that it was told are gone. */
-  arrived: Set<number>;
-  told: number;
 }
 /** The core's end of a link. */
 class End {
@@ -278,16 +351,12 @@ export class ScriptedCore {
   readonly hellos: Hello[] = [];
   /** Of terminals. */
   readonly frames: StreamFrame[] = [];
-  /** What a page did that the protocol doesn't allow. */
-  readonly wrong: string[] = [];
+  readonly judge = new Judge();
   private ends = new Set<End>();
   private clients = new Map<string, Client>();
   private requests = new Map<RequestId, Request>();
   /** Up to which number of a page's requests nobody can say any more what became of them. */
   private letGo = new Map<string, number>();
-  private readonly seen = new Map<RequestId, string>();
-  /** These may come once more. */
-  private readonly saidNotRun = new Set<RequestId>();
   private readonly does = new Map<string, Does<CommandName>>();
   private readonly asked = new Map<string, string>();
   private lastAsk = 0;
@@ -380,9 +449,7 @@ export class ScriptedCore {
 
   /** The page kept to the protocol, in all that it said. */
   check(): void {
-    assert.deepEqual(this.wrong, []);
-    const ids = this.did.map((it) => it.id);
-    assert.equal(new Set(ids).size, ids.length, `something was done twice: ${json(this.did)}`);
+    assert.deepEqual(this.judge.wrong, []);
   }
 
   // ---- links
@@ -402,26 +469,18 @@ export class ScriptedCore {
   private clientOf(end: End): Client | undefined {
     return end.client === null ? undefined : this.clients.get(end.client);
   }
-  private expect(ok: boolean, what: string): boolean {
-    if (!ok) this.wrong.push(what);
-    return ok;
-  }
 
   heardFrom(end: End, bytes: Uint8Array): void {
     const frame = readFrame(bytes);
-    if (!this.expect(frame !== null && frame.kind !== "unknown", "something that isn't a frame")) return end.wire.lose(1002);
-    if (frame!.kind !== "message") {
-      this.expect(end.isIn && ["data", "credit", "resize", "focus"].includes(frame!.kind), `a frame ${frame!.kind}`);
-      return void this.frames.push(frame as StreamFrame);
-    }
-    const message = JSON.parse(textOf((frame as { bytes: Uint8Array }).bytes));
+    if (!frame || frame.kind === "unknown") return end.wire.lose(1002);
+    if (frame.kind !== "message") return void this.frames.push(frame);
+    const message = JSON.parse(textOf(frame.bytes));
     if (!end.isIn) return this.hello(end, message);
     end.heard.push(message);
     this.heard.push(message);
     this.message(end, message);
   }
   private hello(end: End, hello: Hello & { type: string }): void {
-    if (!this.expect(hello.type === "hello" && hello.client.kind === "browser", `${hello.type} before the hello`)) return end.wire.lose(1002);
     this.hellos.push(hello);
     const key = (hello.client as { key: string }).key;
     if (!this.keys.has(key)) return end.wire.finish(4401);
@@ -436,36 +495,27 @@ export class ScriptedCore {
     if (back) {
       if (back.end) back.end.wire.lose(1006); // whoever comes later is the one that lives
       [end.client, back.end] = [run, end];
-      this.acknowledged(back, hello.resume!.received, "the hello");
+      this.acknowledged(back, hello.resume!.received);
       const first = back.kept.length ? back.kept[0].serial - 1 : back.serial;
       answers_from = Math.min(Math.max(first, hello.resume!.received), back.serial);
       again = back.kept.filter((it) => it.serial > answers_from!);
-      for (let gone = 1; gone <= answers_from; gone++) back.arrived.add(gone);
     }
     const core = { machine: "0123456789abcdef", name: "Studio", epoch: `${this.epoch}`, os: "macos", arch: "arm64", managed: true, ...(this.version === undefined ? {} : { version: this.version }) };
     const commands = BROWSERS_COMMANDS as CommandName[];
     this.send(end, { type: "welcome", protocol: 2, core, store_epoch: this.storeEpoch.toString(16).padStart(16, "0"), caller: { kind: "user_in_browser", device: "dev_1" }, commands, ...(answers_from === undefined ? {} : { answers_from }) });
     for (const it of again) this.sendKept(back!, it);
   }
-  private send(end: End, message: CoreMessage, arrived?: () => void): void {
-    end.wire.reply({ bytes: writeMessage(message), isView: message.type.startsWith("view."), arrived }, false);
+  private send(end: End, message: CoreMessage): void {
+    end.wire.reply({ bytes: writeMessage(message), isView: message.type.startsWith("view.") }, false);
   }
 
   private message(end: End, message: ClientMessage): void {
     switch (message.type) {
-      case "command": {
-        const said = json(message.command);
-        const before = this.seen.get(message.id);
-        this.expect((before ?? said) === said, `${message.id} was another command before`);
-        this.expect(before === undefined || this.saidNotRun.has(message.id), `${message.id} came again, and nobody had said that it didn't run`);
-        this.seen.set(message.id, said);
-        this.saidNotRun.delete(message.id);
+      case "command":
         return this.command(end, { id: message.id, command: message.command, state: "running" });
-      }
       case "received": {
         const client = this.clientOf(end);
-        if (this.expect(client !== undefined && message.serial > client.told, `received ${message.serial}`)) this.acknowledged(client!, message.serial, "received");
-        return;
+        return client && this.acknowledged(client, message.serial);
       }
       case "view.subscribe": {
         const names = message.views.flatMap((it) => (it.kind === "view" ? [it.view] : []));
@@ -474,10 +524,6 @@ export class ScriptedCore {
       }
       case "ping":
         return this.send(end, { type: "pong", n: message.n });
-      case "agent_command":
-      case "tab.report":
-      case "news.seen":
-        return void this.expect(false, `${message.type} isn't for a browser`);
     }
   }
 
@@ -518,27 +564,26 @@ export class ScriptedCore {
 
   private command(end: End, it: Request): void {
     const parts = /^req_([0-9a-f]{16})_([0-9a-f]{16})_([1-9][0-9]{0,18})$/.exec(it.id);
-    if (!this.expect(parts !== null, `the id ${it.id}`)) return;
     const [, , run] = parts!;
     // (one link is of one run of a page, and nobody takes another's: such a request gets no answer)
     if (end.client === null) {
       if (this.clients.has(run)) return;
-      this.clients.set(run, { key: end.browser.stored ?? "", serial: 0, kept: [], rev: end.shown?.rev ?? 0, end, arrived: new Set(), told: 0 });
+      this.clients.set(run, { key: end.browser.stored ?? "", serial: 0, kept: [], rev: end.shown?.rev ?? 0, end });
       end.client = run;
     }
-    if (end.client !== run) return void this.expect(false, `${it.id} on a link of ${end.client}`);
+    if (end.client !== run) return;
     if (it.command.type === "request.outcome") return this.say1(it.id, { state: "final", answer: ok(this.outcome(it.command.request)) });
     const known = this.requests.get(it.id);
     if (known) return typeof known.state === "string" && known.state !== "lost" ? undefined : this.say1(it.id, { state: "final", answer: again(known) });
     if (!this.neverRan(it.id)) return this.say1(it.id, { state: "final", answer: no("interrupted") });
     const may = inBrowser(it.command.type);
-    if (!this.expect(may !== "refuse", `${it.command.type} isn't for a browser`)) return this.say1(it.id, { state: "final", answer: no("user_only") });
+    if (may === "refuse") return this.say1(it.id, { state: "final", answer: no("user_only") });
     const { command } = it;
     if (command.type === "confirm.accept" || command.type === "confirm.cancel") {
       const row = this.views.confirmations?.[command.ask], token = row?.asked.kind === "confirm" ? row.asked.token : undefined;
       if (!row) return this.say1(it.id, { state: "final", answer: no("already_answered") });
       if (command.type === "confirm.accept" && (token === undefined || token !== command.token)) return this.say1(it.id, { state: "final", answer: no("not_permitted") });
-      this.did.push({ id: it.id, command });
+      this.done(it);
       this.decided(command.ask, command.type === "confirm.accept");
       return this.say1(it.id, { state: "final", answer: ok({}) });
     }
@@ -572,9 +617,13 @@ export class ScriptedCore {
     this.requests.set(it.id, it);
     const { type, ...args } = it.command;
     const said = this.does.get(type)?.(args as never, { id: it.id, large }) ?? {};
-    if (!(said instanceof No)) this.did.push({ id: it.id, command: it.command });
+    if (!(said instanceof No)) this.done(it);
     if (said !== LATER) return this.over(it, said as object, streams, !wasSaid);
     if (!wasSaid) this.say1(it.id, { state: "pending" });
+  }
+  private done({ id, command }: Request): void {
+    this.judge.does(id);
+    this.did.push({ id, command });
   }
   private over(it: Request, said: object, streams: StreamFrame[], atOnce = false): void {
     const final: Final = said instanceof No ? { end: "refused", refusal: said.refusal } : ok(said);
@@ -598,12 +647,10 @@ export class ScriptedCore {
     for (const frame of streams) client.end.wire.reply({ bytes: writeFrame(frame) }, true);
   }
   private sendKept(client: Client, it: Kept): void {
-    client.end!.wire.reply({ bytes: it.bytes, arrived: () => void client.arrived.add(it.serial) }, false);
+    client.end!.wire.reply({ bytes: it.bytes }, false);
   }
   /** It keeps those answers no longer, nor what it knew of their requests. */
-  private acknowledged(client: Client, serial: number, where: string): void {
-    for (let each = client.told + 1; each <= serial; each++) this.expect(client.arrived.has(each), `${where} acknowledges ${serial}, and ${each} never arrived`);
-    client.told = Math.max(client.told, serial);
+  private acknowledged(client: Client, serial: number): void {
     const gone = client.kept.filter((it) => it.serial <= serial);
     client.kept = client.kept.filter((it) => it.serial > serial);
     for (const { id } of gone) {
@@ -623,11 +670,7 @@ export class ScriptedCore {
   }
   private outcome(id: RequestId): Commands["request.outcome"]["reply"] {
     const it = this.requests.get(id);
-    if (!it) {
-      if (!this.neverRan(id)) return { state: "unknown" };
-      this.saidNotRun.add(id);
-      return { state: "not_run" };
-    }
+    if (!it) return { state: this.neverRan(id) ? "not_run" : "unknown" };
     if (it.state === "lost") return { state: "unknown" };
     if (typeof it.state === "string") return { state: "running" };
     const { final, streams } = it.state;

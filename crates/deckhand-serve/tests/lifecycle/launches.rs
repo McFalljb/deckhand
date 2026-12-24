@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -131,7 +132,9 @@ fn a_socket_that_is_not_deckhands_is_named() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
     let place = places::prepare_run(&rig.run).unwrap();
-    // This test's program listens. On Linux it is taken for Deckhand's, as every process of this user is
+    // This test's program listens. On Linux it is taken for Deckhand's, as every process of this user is. A holder shows by its
+    // answer that it is none; a core isn't asked for one yet, so there this test says nothing of the core's socket (the hello
+    // will: plan §7, W2-D part 2)
     let (holders, cores) = (place.join("holder-0000abcd.sock"), place.join(places::CORE_SOCKET));
     let answers = |path: &std::path::Path, with: &'static [u8]| {
         let listener = UnixListener::bind(path).unwrap();
@@ -221,15 +224,42 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     rig.check_one_of_each();
 }
 
+/// Also where whoever writes would wait for somebody who reads, or would write in another file.
 fn a_log_that_cannot_be_written_is_told() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
     let place = places::prepare_run(&rig.run).unwrap();
-    fs::create_dir(place.join("core.log")).unwrap();
+    let logs = [place.join("core.log"), place.join("holder.log")];
+    let elsewhere = rig.root.path().join("elsewhere");
+    fs::write(&elsewhere, "somebody's").unwrap();
+    let pipe = |path: &Path| rustix::fs::mknodat(rustix::fs::CWD, path, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+    type Plant<'a> = (&'a str, &'a dyn Fn(&Path));
+    let plant: [Plant; 3] = [("a folder", &|path| fs::create_dir(path).unwrap()), ("a link", &|path| symlink(&elsewhere, path).unwrap()), ("a pipe", &pipe)];
+    for (n, (what, plant)) in plant.into_iter().enumerate() {
+        logs.iter().for_each(|log| plant(log));
+        let said = rig.launch().unwrap();
+        assert!(logs.iter().all(|log| said.contains(&format!("{} can't be written", log.display()))), "{what}: {said}");
+        assert!(said.contains("started the session holder") && said.contains("started the core"), "{what}: {said}");
+        rig.check_one_of_each();
+        // the holder, too, starts one without a log
+        rig.kill(rig.core());
+        rig.wait_for_starts(2 * n + 2);
+        rig.check_one_of_each();
+        rig.kill(rig.holder());
+        rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
+        for log in &logs {
+            let _ = if log.symlink_metadata().unwrap().is_dir() { fs::remove_dir(log) } else { fs::remove_file(log) };
+        }
+    }
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "somebody's");
+    // and what one says that fails at once is lost, and nobody waits for it
+    pipe(&logs[0]);
+    rig.play(json!({ "core": "ends" }));
     let why = rig.launch().unwrap_err();
-    assert!(why.contains("the core can't be started") && why.contains("directory"), "{why}");
-    assert_eq!(rig.running("serve"), []);
-    fs::remove_dir(place.join("core.log")).unwrap();
+    assert!(why.contains("ended at once") && !why.contains("last words"), "{why}");
+    fs::remove_file(&logs[0]).unwrap();
+    rig.play(json!({ "core": "runs" }));
+
     fs::set_permissions(&place, PermissionsExt::from_mode(0o755)).unwrap();
     assert!(rig.launch().unwrap_err().contains("nobody else can enter"));
     fs::set_permissions(&place, PermissionsExt::from_mode(0o700)).unwrap();

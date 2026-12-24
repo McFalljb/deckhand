@@ -149,7 +149,11 @@ impl Launch<'_> {
 
     /// Starts one and waits until one answers, which can be another one that was there already.
     fn start(&mut self, part: Part, chosen: &Chosen) -> Result<(), String> {
-        let (name, log) = (part.name(), self.place.join(part.log()));
+        let (name, mut log) = (part.name(), self.place.join(part.log()));
+        if let Err(e) = open_log(&log) {
+            (self.say)(format!("{} can't be written, so what {name} says is lost: {e}", log.display()));
+            log = "/dev/null".into();
+        }
         let begins = log.metadata().map_or(0, |about| about.len());
         let started = self.begin(part, chosen, &log)?;
         let by = match &started {
@@ -226,6 +230,7 @@ impl Launch<'_> {
         };
         let arguments: [&OsStr; 5] = [part.word().as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
         let names = self.system.names;
+        let mut lost = "";
         let refused = match &self.system.manager {
             Manager::Launchd { launchctl } => {
                 let prefix = if part == Part::Holder { names.holder_jobs } else { names.core_jobs };
@@ -248,6 +253,9 @@ impl Launch<'_> {
                         Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
                     }
                 }
+                if part == Part::Holder {
+                    lost = ". It and its sessions can end when you log out";
+                }
                 let name = format!("{}{}", if part == Part::Holder { names.holder_scopes } else { names.core_scopes }, random()?);
                 match self.in_scope(systemd_run, &name, program, &arguments, log) {
                     Ok(pid) => return Ok(Started::Child(pid)),
@@ -255,16 +263,17 @@ impl Launch<'_> {
                 }
             }
         };
-        (self.say)(format!("{} is started directly, since the system refused: {refused}", part.name()));
+        (self.say)(format!("{} is started directly, since the system refused: {refused}{lost}", part.name()));
         self.directly(program, &arguments, log).map(Started::Child).map_err(|e| format!("{} can't be started: {}: {e}", part.name(), program.display()))
     }
 
     fn directly(&self, program: &Path, arguments: &[&OsStr], log: &Path) -> std::io::Result<Pid> {
-        let input = File::open("/dev/null")?;
-        let output = File::options().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(log)?;
+        let nothing = File::options().read(true).write(true).open("/dev/null")?;
+        let log = open_log(log);
+        let output = log.as_ref().unwrap_or(&nothing);
         let environment = self.system.environment();
         let environment: Vec<_> = environment.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
-        Start { program, arguments, environment: &environment, input: input.as_fd(), output: output.as_fd() }.alone()
+        Start { program, arguments, environment: &environment, input: nothing.as_fd(), output: output.as_fd() }.alone()
     }
 
     /// An error: no such program runs.
@@ -298,10 +307,16 @@ pub(crate) fn only_one(path: &Path, until: Instant) -> Result<File, String> {
     }
 }
 
+/// Opens a log, to write at its end or to read. Through no link, and nothing but a file, which can't hold anybody up.
+fn open_log(path: &Path) -> std::io::Result<File> {
+    let file = File::options().read(true).append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::other("it isn't a file")) }
+}
+
 /// The last line that was written to a log since it was so long, but for what every panic says at its end.
 fn last_words(log: &Path, since: u64) -> Option<String> {
     const MOST: u64 = 4096;
-    let mut file = File::open(log).ok()?;
+    let mut file = open_log(log).ok()?;
     let length = file.metadata().ok()?.len();
     // (a log that is shorter by now was begun anew)
     let from = if length < since { 0 } else { since }.max(length.saturating_sub(MOST));

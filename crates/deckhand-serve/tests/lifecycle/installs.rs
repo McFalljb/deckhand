@@ -18,6 +18,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_choice_that_was_damaged_is_over", a_choice_that_was_damaged_is_over),
     ("a_version_that_was_changed_is_made_whole_again", a_version_that_was_changed_is_made_whole_again),
     ("what_is_not_whole_is_refused_and_named", what_is_not_whole_is_refused_and_named),
+    ("whoever_has_two_data_folders_is_told_which_one_is_used", whoever_has_two_data_folders_is_told_which_one_is_used),
+    ("an_odd_umask_is_in_nobodys_way", an_odd_umask_is_in_nobodys_way),
     ("installs_at_once_end_as_one_after_the_other", installs_at_once_end_as_one_after_the_other),
     #[cfg(target_os = "macos")]
     ("an_install_that_is_killed_leaves_the_old_state_or_the_new_one", an_install_that_is_killed_leaves_the_old_state_or_the_new_one),
@@ -204,23 +206,29 @@ fn what_is_not_whole_is_refused_and_named() {
     let rig = Rig::new();
     let version = put(&rig, &small(&rig, "one")).unwrap();
     let before = picture(rig.cores().folder());
-    let refused = |name: &str, plant: &dyn Fn(&Path)| {
-        let package = small(&rig, name);
+    let refused = |name: &str, what: &str, sentence: &str, plant: &dyn Fn(&Path)| {
+        let package = small(&rig, &format!("{name} {what}"));
         plant(package.parent().unwrap());
         let why = put(&rig, &package).unwrap_err();
-        assert!(why.contains(name) && (name == "linked" || why.contains("is missing. Get Deckhand again")), "{name}: {why}");
-        assert_eq!(picture(rig.cores().folder()), before, "{name}");
+        assert!(why.contains(name) && why.contains(sentence), "{name} {what}: {why}");
+        assert_eq!(picture(rig.cores().folder()), before, "{name} {what}");
     };
-    for name in [places::HOLDER, "deckhand", "deckhand-plugin-host"] {
-        refused(name, &|programs| fs::remove_file(programs.join(name)).unwrap());
+    let sentence = "Get Deckhand again";
+    for name in [places::CORE, places::HOLDER, "deckhand", "deckhand-plugin-host"] {
+        refused(name, "is missing", sentence, &|programs| fs::remove_file(programs.join(name)).unwrap());
+        refused(name, "can't be run", sentence, &|programs| fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o644)).unwrap());
+    }
+    let resources = |programs: &Path| if cfg!(target_os = "macos") { programs.with_file_name("Resources/integrations") } else { programs.to_owned() };
+    for name in ["pi", "claude-code", "copilot"] {
+        refused(name, "is missing", sentence, &|programs| fs::remove_dir_all(resources(programs).join(name)).unwrap());
+        refused(name, "has nothing in it", sentence, &|programs| {
+            fs::remove_dir_all(resources(programs).join(name)).and_then(|()| fs::create_dir_all(resources(programs).join(name).join("empty"))).unwrap()
+        });
     }
     if cfg!(target_os = "macos") {
         // whatever is in the bundle and not as it was signed
         for name in ["copilot/mark", "pi/lib/mark"] {
-            let package = small(&rig, &name.replace('/', " "));
-            fs::write(package.parent().unwrap().with_file_name("Resources").join(name), "changed").unwrap();
-            let why = put(&rig, &package).unwrap_err();
-            assert!(why.contains("isn't signed as this Deckhand is") && why.contains("nothing was installed"), "{why}");
+            refused("Deckhand Core.app", &name.replace('/', " "), "isn't signed as this Deckhand is", &|programs| fs::write(resources(programs).join(name), "changed").unwrap());
         }
         let elsewhere = rig.root.path().join("no bundle");
         fs::create_dir(&elsewhere).unwrap();
@@ -230,12 +238,57 @@ fn what_is_not_whole_is_refused_and_named() {
         }
         assert!(put(&rig, &elsewhere.join(places::CORE)).unwrap_err().contains("isn't in a Deckhand Core.app"));
     } else {
-        for name in ["pi", "claude-code", "copilot"] {
-            refused(name, &|programs| fs::remove_dir_all(programs.join(name)).unwrap());
-        }
-        refused("linked", &|programs| symlink("/etc", programs.join("copilot/linked")).unwrap());
+        refused("linked", "is a link", "", &|programs| symlink("/etc", programs.join("copilot/linked")).unwrap());
     }
     assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version]));
+}
+
+/// The old one is used for as long as something of Deckhand's runs in it, and nobody would guess that.
+fn whoever_has_two_data_folders_is_told_which_one_is_used() {
+    let rig = Rig::with(|root| (root.join("home").join(OLD), root.join("run")));
+    let [new, old] = places::data_folders(&rig.home);
+    assert_eq!(rig.data, old);
+    let package = small(&rig, "one");
+    let notes = |of: &Rig| String::from_utf8(copy(of, &package).output().unwrap().stderr).unwrap();
+    assert!(!notes(&rig).contains("are there"), "there is one");
+    fs::create_dir_all(&new).unwrap();
+    fs::create_dir(old.join("run")).unwrap();
+    let _runs = std::os::unix::net::UnixListener::bind(old.join("run/core.sock")).unwrap();
+    let said = notes(&rig);
+    assert!(said.contains(&format!("{} and {} are there. The first one is used, since something of Deckhand's still runs in it", old.display(), new.display())), "{said}");
+}
+const OLD: &str = if cfg!(target_os = "macos") { "Library/Application Support/pi-desk" } else { ".local/share/pi-desk" };
+
+/// Whatever whoever starts it takes away from new files. Then the copy couldn't be used, and what was left of it not even be
+/// removed.
+fn an_odd_umask_is_in_nobodys_way() {
+    let rig = Rig::new();
+    let with_umask = |mask: &str, package: &Path| {
+        let mut odd = Command::new("/bin/sh");
+        odd.args(["-c", "umask \"$0\"; exec \"$@\"", mask]).arg(std::env::current_exe().unwrap()).args(["copy", "--data"]).arg(&rig.data).arg("--from").arg(package);
+        said(odd.output().unwrap())
+    };
+    let modes = |version: &str| {
+        picture(&rig.cores().folder().join(version)).into_iter().map(|(path, said)| (path.file_name().unwrap().to_owned(), said.split(' ').next().unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    let packages = ["one", "two", "three"].map(|mark| small(&rig, mark));
+    let one = with_umask("777", &packages[0]).unwrap();
+    // what one left that was killed
+    let left = rig.cores().folder().join(".tmp-0123456789abcdef");
+    fs::create_dir_all(left.join("inner")).unwrap();
+    fs::write(left.join("inner/file"), "").unwrap();
+    for folder in [left.join("inner"), left.clone()] {
+        fs::set_permissions(folder, PermissionsExt::from_mode(0o0)).unwrap();
+    }
+    let two = with_umask("277", &packages[1]).unwrap();
+    let three = put(&rig, &packages[2]).unwrap();
+    let mut all = vec![one, two, three.clone()];
+    all.sort();
+    assert_eq!(rig.versions(), all);
+    for version in &all {
+        check(&rig.cores(), version).unwrap();
+        assert_eq!(modes(version), modes(&three));
+    }
 }
 
 fn installs_at_once_end_as_one_after_the_other() {

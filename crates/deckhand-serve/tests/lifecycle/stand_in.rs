@@ -32,7 +32,10 @@ pub fn play(words: &[&str]) -> ! {
     unsafe { libc::alarm(ALARM) };
     let after = |name: &str| words.iter().position(|word| *word == name).and_then(|at| words.get(at + 1)).map(PathBuf::from);
     let end = match words {
-        ["serve", ..] => serve(&after("--run").unwrap(), &after("--data").unwrap()),
+        ["serve", ..] => match (after("--run"), after("--data")) {
+            (Some(run), Some(data)) => serve(&run, &data),
+            _ => exit(2), // as for every wrong use
+        },
         ["tool", tool, data, rest @ ..] => crate::stand_in::tool(tool, Path::new(data), rest),
         // `copy --data DIR --from PROGRAM`: an install of somebody else's folder
         ["copy", ..] => {
@@ -57,10 +60,12 @@ pub fn play(words: &[&str]) -> ! {
 /// The real commands, on a system that the test has made. Without a test, only in GitHub's own machine, on the real one
 /// (`tests/linux-systemd-check.sh --real`).
 fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
-    let wish = Wish::read(&words.iter().map(OsString::from).collect::<Vec<_>>()).expect("a command that there is");
+    // (some take no folder. The test gives one all the same, to say whose it is)
+    let asked = if words[0] == "linger" { words.split(|word| *word == "--data").next().unwrap() } else { words };
+    let wish = Wish::read(&asked.iter().map(OsString::from).collect::<Vec<_>>()).expect("a command that there is");
     let Some(data) = data.filter(|data| data.join("stand-in.json").is_file()) else {
         assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "this would ask the user's own system");
-        return obey(&wish, &System::here().unwrap());
+        return obey(&wish, &System::here());
     };
     // (also when the test is gone: the holder asks for a core then, and that one ends everything)
     obey(&wish, &system(&data))
@@ -91,13 +96,14 @@ pub fn system(data: &Path) -> System {
         _ if cfg!(target_os = "macos") => Manager::Launchd { launchctl: tool("launchctl") },
         _ => Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") },
     };
-    let account = Account { home: text("home").into(), name: "somebody".into(), shell: "/bin/sh".into() };
+    let account = orders["home"].as_str().map(|home| Account { home: home.into(), name: "somebody".into(), shell: "/bin/sh".into() });
     System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()) }
 }
 
 /// The test says whose login has ended.
 fn is_left_over(system: &System, peer: &AuditToken) -> bool {
-    let data = [places::data_folder(&system.account.home), system.account.home.with_file_name("data")];
+    let home = &system.account.as_ref().unwrap().home;
+    let data = [places::data_folder(home), home.with_file_name("data")];
     let orders = orders(data.iter().find(|data| data.join("stand-in.json").is_file()).unwrap());
     let pid = deckhand_trust::Peer::of_token(peer).pid;
     orders["left_over"].as_array().unwrap().iter().any(|left| left.as_i64() == Some(pid.into()))

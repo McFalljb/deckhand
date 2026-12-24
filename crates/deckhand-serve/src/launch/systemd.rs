@@ -12,7 +12,7 @@ use std::time::Instant;
 use deckhand_os::places::{self, Cores, Which};
 
 use super::Now;
-use super::system::System;
+use super::system::{System, V2};
 
 /// The unit's text. An error: what can't be written in one.
 ///
@@ -25,7 +25,7 @@ pub fn unit_text(core: &Path, run: &Path, data: &Path) -> Result<String, String>
     }
     let [core, run, data] = [(core, false), (run, true), (data, true)].map(|(path, is_argument)| quoted(path, is_argument));
     Ok(format!(
-        "# Written by `deckhand-core-serve install`, and again by every install. Your own changes: systemctl --user edit
+        "# `deckhand-core-serve install` writes this file anew each time. Your own changes go into a file in {}.d/
 [Unit]
 Description=Deckhand core
 StartLimitIntervalSec=60
@@ -39,7 +39,7 @@ RestartSec=2
 RestartPreventExitStatus=2 3
 KillMode=process
 ",
-        core?, run?, data?
+        V2.unit, core?, run?, data?
     ))
 }
 
@@ -51,33 +51,35 @@ fn quoted(path: &Path, is_argument: bool) -> Result<String, String> {
     Ok(format!("\"{}\"", if is_argument { text.replace('$', "$$") } else { text }))
 }
 
-fn unit_path(system: &System) -> PathBuf {
-    system.account.home.join(".config/systemd/user").join(system.names.unit)
+fn unit_path(system: &System, home: &Path) -> PathBuf {
+    home.join(".config/systemd/user").join(system.names.unit)
 }
 
-/// The text of this account's unit, if `data` is its own data folder: with another one, a core is started without a unit.
-fn unit_for(system: &System, data: &Path) -> Option<Result<String, String>> {
-    let home = &system.account.home;
-    (data == places::data_folder(home)).then(|| unit_text(&Cores::of(data).program(Which::Current.name(), places::CORE), &places::run_folder(data, home), data))
+fn text_for(run: &Path, data: &Path) -> Result<String, String> {
+    unit_text(&Cores::of(data).program(Which::Current.name(), places::CORE), run, data)
 }
 
 /// Writes the unit and tells systemd. What a person should know of it, if anything: without a unit a core is started all the
 /// same.
 pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until: Instant) -> Result<(), String> {
-    let Some(text) = unit_for(system, data) else { return Ok(()) };
-    let path = unit_path(system);
+    let no_unit = |why: String| format!("{why}, so the core gets no systemd unit, and is started without one");
+    let home = system.home_of(data).ok_or_else(|| match system.account {
+        None => no_unit("the system has no account for this user".into()),
+        Some(_) => no_unit(format!("{} isn't this account's own data folder", data.display())),
+    })?;
+    let (path, text) = (unit_path(system, home), text_for(&places::run_folder(data, home), data).map_err(no_unit)?);
     let write = |text: &str| {
         std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(|e| e.to_string())?;
         deckhand_files::write::write_atomic(&path, text.as_bytes(), 0o644, deckhand_files::write::Lasts::Crash).map_err(|e| e.to_string())
     };
-    write(&text?).map_err(|why| format!("the core has no systemd unit: {} can't be written: {why}", path.display()))?;
+    write(&text).map_err(|why| no_unit(format!("{} can't be written: {why}", path.display())))?;
     systemctl_user(system, systemctl, &["daemon-reload"], until).map(drop).map_err(|why| format!("systemd doesn't know the core's unit yet: {why}"))
 }
 
 /// Whether the unit is there as this version writes it, for these folders. One that somebody else wrote isn't touched.
 pub(super) fn has_unit(system: &System, run: &Path, data: &Path) -> bool {
-    let is_there = |text: String| std::fs::read(unit_path(system)).is_ok_and(|there| there == text.as_bytes());
-    run == places::run_folder(data, &system.account.home) && unit_for(system, data).is_some_and(|text| text.is_ok_and(is_there))
+    let there = system.home_of(data).and_then(|home| std::fs::read_to_string(unit_path(system, home)).ok());
+    there.is_some_and(|there| text_for(run, data) == Ok(there))
 }
 
 fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Instant) -> Result<String, String> {
@@ -112,22 +114,14 @@ pub(super) fn scope<'a>(name: &'a str, command: &[&'a OsStr]) -> Result<Vec<&'a 
 }
 
 /// Whether this user's programs go on when they have logged out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Linger {
     On,
     Off,
-    /// There is no logind, or it gives no answer.
-    Unknown,
-}
-
-impl Linger {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::On => "on",
-            Self::Off => "off",
-            Self::Unknown => "unknown",
-        }
-    }
+    /// systemd's logind isn't there, and nobody knows what another one does.
+    NoManager,
+    /// What was said instead of an answer.
+    Unknown(String),
 }
 
 /// What a person types to turn it on.
@@ -138,17 +132,21 @@ pub fn linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
     match system.ask(loginctl, &["show-user".as_ref(), user.as_ref(), "--property=Linger".as_ref()], until) {
         Ok(said) if said.trim() == "Linger=yes" => Linger::On,
         Ok(said) if said.trim() == "Linger=no" => Linger::Off,
+        Ok(said) => Linger::Unknown(format!("loginctl says {}", said.trim())),
         // logind only knows who is there, or lingers
         Err(why) if why.contains("is not logged in or lingering") => Linger::Off,
-        _ => Linger::Unknown,
+        Err(why) if !loginctl.is_file() || why.contains("not been booted with systemd") => Linger::NoManager,
+        Err(why) => Linger::Unknown(why),
     }
 }
 
 /// The user wants it. The system allows it or refuses; nobody is asked for a password.
 pub fn enable_linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
-    if linger(system, loginctl, until) != Linger::On {
-        let _ = system.ask(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until); // what counts is how it is then
+    let before = linger(system, loginctl, until);
+    if matches!(before, Linger::On | Linger::NoManager) {
+        return before;
     }
+    let _ = system.ask(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until); // what counts is how it is then
     linger(system, loginctl, until)
 }
 

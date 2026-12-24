@@ -1,7 +1,7 @@
 //! Who answers on a socket: whether it is Deckhand's, and whether it does anything. A holder is asked something that every
 //! holder refuses, so the core that is attached to it doesn't notice.
 
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -132,7 +132,37 @@ pub(super) fn end(found: &Found, until: Instant) -> Result<(), String> {
         }
         true
     };
-    let tell = |signal| -> io::Result<()> { if process::life(found.pid, found.born) == process::Life::Ended { Ok(()) } else { process::signal(found.pid, signal) } };
-    let ended = tell(libc::SIGTERM).is_ok() && is_gone(Duration::from_secs(4)) || tell(libc::SIGKILL).is_ok() && is_gone(Duration::from_secs(1));
-    if ended { Ok(()) } else { Err(format!("process {} is from a login that has ended, and doesn't end", found.pid)) }
+    let tell = |signal| match process::life(found.pid, found.born) {
+        process::Life::Runs => process::signal(found.pid, signal).is_ok(),
+        process::Life::Ended => true,
+        process::Life::Unknown => false, // its number may be another one's by now
+    };
+    let ended = tell(libc::SIGTERM) && is_gone(Duration::from_secs(4)) || tell(libc::SIGKILL) && is_gone(Duration::from_secs(1));
+    if ended { Ok(()) } else { Err(format!("process {} is from a login that has ended, and can't be ended", found.pid)) }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    /// No descriptor is left to ask the kernel with, so nobody can tell whose number it is.
+    #[test]
+    fn nobody_is_ended_on_a_guess() {
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = Pid::from_child(&child);
+        let found = Found { pid, born: process::born(pid).unwrap(), token: AuditToken::default(), socket: std::fs::File::open("/dev/null").unwrap().into() };
+        let limit = getrlimit(Resource::Nofile);
+        setrlimit(Resource::Nofile, Rlimit { current: Some(0), ..limit }).unwrap();
+        let seen = process::life(pid, found.born);
+        let done = end(&found, Instant::now() + Duration::from_secs(1));
+        setrlimit(Resource::Nofile, limit).unwrap();
+        let still_runs = child.try_wait().unwrap().is_none();
+        let ended = end(&found, Instant::now() + Duration::from_secs(5));
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert_eq!(seen, process::Life::Unknown);
+        assert!(still_runs && done.is_err(), "{done:?}");
+        assert_eq!(ended, Ok(()), "and once it is known, it is");
+    }
 }

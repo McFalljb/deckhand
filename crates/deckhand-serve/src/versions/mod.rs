@@ -27,7 +27,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Without one of these a core can't do what it is there for.
 const PROGRAMS: [&str; 4] = [places::CORE, places::HOLDER, "deckhand", "deckhand-plugin-host"];
-/// Beside the programs, where there is no bundle that holds them: what the agents load.
 const INTEGRATIONS: [&str; 3] = ["pi", "claude-code", "copilot"];
 
 /// Several times what a core has.
@@ -68,11 +67,15 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
 
     let from = program.parent().unwrap_or(program).display();
     let files = programs::list(&parts, LIMITS, Of::Deckhand).map_err(|why| format!("{from} can't be installed: {why}"))?;
+    if let Some(what) = what_is_missing(&files) {
+        return Err(format!("{from} isn't whole: {what}. Get Deckhand again"));
+    }
     let version = name_of(&files);
     let is_there = check(&cores, &version).is_ok();
     if !is_there {
         let copy = programs::copy(&parts, folder, LIMITS, Of::Deckhand).map_err(|why| format!("{from} can't be copied to {}: {why}", folder.display()))?;
-        // (read back: what counts is what the disk has)
+        // (read back: what counts is what the disk has. The name is of all files, and of which of them can be run, so the copy is as
+        // whole as what was looked at)
         check_folder(&copy.path(), &version).map_err(|why| format!("the copy of {from} is no good, so nothing was installed: {why}"))?;
         copy.put(version.as_ref()).map_err(in_folder)?;
     }
@@ -82,12 +85,17 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
         programs::keep(folder).map_err(in_folder)?;
     }
 
-    if let Manager::Systemd { systemctl, loginctl, .. } = &system.manager
-        && data == places::data_folder(&system.account.home)
+    let own_home = system.home_of(data);
+    if let Some([new, old]) = own_home.map(places::data_folders)
+        && data == old
+        && new.is_dir()
     {
+        notes.push(format!("{} and {} are there. The first one is used, since something of Deckhand's still runs in it", old.display(), new.display()));
+    }
+    if let Manager::Systemd { systemctl, loginctl, .. } = &system.manager {
         let until = Instant::now() + Duration::from_secs(20);
         notes.extend(systemd::install_unit(system, systemctl, data, until).err());
-        if systemd::linger(system, loginctl, until) == systemd::Linger::Off {
+        if own_home.is_some() && systemd::linger(system, loginctl, until) == systemd::Linger::Off {
             notes.push(format!("Deckhand's sessions and jobs on this machine end when you log out of it. To keep them: {}", systemd::LINGER_COMMAND));
         }
     }
@@ -97,19 +105,20 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
 /// What belongs to the core with this program. On macOS that is the bundle that it is in, elsewhere what lies beside it.
 fn parts_of(program: &Path) -> Result<Vec<Part>, String> {
     let beside = program.parent().unwrap_or(program);
-    let missing = |name: &str| format!("{} isn't whole: {name} is missing. Get Deckhand again", beside.display());
-    if let Some(name) = PROGRAMS.iter().find(|name| !beside.join(name).is_file()) {
-        return Err(missing(name));
-    }
     if cfg!(target_os = "macos") {
         let bundle = beside.ancestors().nth(2).filter(|bundle| bundle.join("Contents/MacOS") == beside && bundle.file_name() == Some(places::BUNDLE.as_ref()));
         let bundle = bundle.ok_or_else(|| format!("{} isn't in a {}", program.display(), places::BUNDLE))?;
         return Ok(vec![Part { from: bundle.into(), to: places::BUNDLE.into() }]);
     }
-    if let Some(name) = INTEGRATIONS.iter().find(|name| !beside.join(name).is_dir()) {
-        return Err(missing(name));
-    }
-    Ok(PROGRAMS.iter().chain(&INTEGRATIONS).map(|name| Part { from: beside.join(name), to: (*name).into() }).collect())
+    let all = PROGRAMS.iter().chain(&INTEGRATIONS).map(|name| Part { from: beside.join(name), to: (*name).into() });
+    Ok(all.filter(|part| part.from.symlink_metadata().is_ok()).collect())
+}
+
+fn what_is_missing(files: &FileList) -> Option<String> {
+    let is_program = |name: &&str| files.iter().any(|(path, file)| file.is_executable && Path::new(places::PROGRAMS).join(name) == Path::new(path));
+    let is_integration = |name: &&str| files.iter().any(|(path, _)| Path::new(path).parent().is_some_and(|above| above.starts_with(Path::new(places::INTEGRATIONS).join(name))));
+    let program = PROGRAMS.iter().find(|name| !is_program(name)).map(|name| format!("{name} is missing or can't be run"));
+    program.or_else(|| INTEGRATIONS.iter().find(|name| !is_integration(name)).map(|name| format!("{name} is missing or empty")))
 }
 
 fn name_of(files: &FileList) -> String {

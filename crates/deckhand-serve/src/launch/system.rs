@@ -41,7 +41,9 @@ pub enum Manager {
 #[derive(Clone, Debug)]
 pub struct System {
     pub names: Names,
-    pub account: Account,
+    /// `None`: the system has none for this user, as in a container that runs under any number. Then nothing is guessed: folders
+    /// are said by name, and there is no unit.
+    pub account: Option<Account>,
     pub manager: Manager,
     /// Whether whoever is at the other end of a socket runs in a login that has ended.
     pub is_left_over: fn(&System, &AuditToken) -> bool,
@@ -54,21 +56,27 @@ const TOOL_WAIT: Duration = Duration::from_secs(5);
 const TOOL_SAYS_MOST: usize = 4 << 20;
 
 impl System {
-    pub fn here() -> Result<Self, String> {
-        let account = places::account().ok_or("the system doesn't say where this user's home folder is")?;
+    pub fn here() -> Self {
         let manager = if cfg!(target_os = "macos") {
             Manager::Launchd { launchctl: "/bin/launchctl".into() }
         } else {
             Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") }
         };
-        Ok(Self { names: V2, account, manager, is_left_over: login::is_left_over, limit: super::LIMIT })
+        Self { names: V2, account: places::account(), manager, is_left_over: login::is_left_over, limit: super::LIMIT }
+    }
+
+    /// The account's home, if this is its own data folder.
+    pub(crate) fn home_of(&self, data: &Path) -> Option<&Path> {
+        self.account.as_ref().map(|account| account.home.as_path()).filter(|home| data == places::data_folder(home))
     }
 
     /// All that a program gets which is started to go on by itself: the same whoever starts it, an agent's shell too, and no
     /// more than launchd and systemd give. The core asks the user's shell for the rest.
     pub fn environment(&self) -> Vec<(&'static str, OsString)> {
-        let Account { home, name, shell } = &self.account;
-        let mut all = vec![("HOME", home.into()), ("USER", name.clone()), ("LOGNAME", name.clone()), ("SHELL", shell.into()), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into())];
+        let mut all = vec![("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into())];
+        if let Some(Account { home, name, shell }) = &self.account {
+            all.extend([("HOME", home.into()), ("USER", name.clone()), ("LOGNAME", name.clone()), ("SHELL", shell.into())]);
+        }
         // where the user's own systemd is found
         let runtime = PathBuf::from(format!("/run/user/{}", rustix::process::getuid()));
         if cfg!(target_os = "linux") && runtime.is_dir() {

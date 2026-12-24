@@ -35,10 +35,13 @@ fn is_a_step(call: libc::c_long, flags: u64) -> bool {
     }
 }
 
+/// What a program did: the call, and its first argument, which for many is a descriptor.
+type Step = (libc::c_long, u64);
+
 /// Runs a program and kills it before its step number `last`. If it came to its end before that: all of its steps.
 #[expect(clippy::disallowed_methods, reason = "this test program has one thread, and only asks to be traced")]
 #[expect(clippy::zombie_processes, reason = "it is waited for as whoever traces it has to")]
-fn kill_before(command: &mut Command, last: usize) -> Option<Vec<libc::c_long>> {
+fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
     // SAFETY: one system call, which has no conditions.
     unsafe { command.pre_exec(|| if libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }) };
     let child = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -88,7 +91,7 @@ fn kill_before(command: &mut Command, last: usize) -> Option<Vec<libc::c_long>> 
                 while libc::WIFSTOPPED(wait()) {}
                 return None;
             }
-            steps.push(entry.nr as libc::c_long);
+            steps.push((entry.nr as libc::c_long, entry.args[0]));
         }
     }
 }
@@ -162,7 +165,7 @@ impl Killed {
                 let again = kill_before(&mut ask(), usize::MAX).unwrap();
                 // the one before may have been killed before it asked the disk for the folder's name
                 let first_link = again.iter().position(is_rename);
-                assert!(first_link.is_none_or(|at| again[..at].contains(&libc::SYS_fsync)), "{step}: {again:?}");
+                assert!(first_link.is_none_or(|at| again[..at].iter().any(is_sync)), "{step}: {again:?}");
                 assert_eq!((rig.links(), rig.versions().len()), (links(ends_with), installed.max(n + 1)), "{step}: {:?}", rig.versions());
             } else {
                 // (what was done is changed back)
@@ -201,25 +204,37 @@ impl Killed {
     }
 }
 
-fn is_rename(step: &libc::c_long) -> bool {
-    [libc::SYS_renameat2, libc::SYS_renameat, 82].contains(step)
+fn is_rename(step: &Step) -> bool {
+    [libc::SYS_renameat2, libc::SYS_renameat, 82].contains(&step.0)
+}
+fn is_sync(step: &Step) -> bool {
+    step.0 == libc::SYS_fsync
 }
 
 /// For a power cut, which no test can make: what the disk is asked for, and between which steps. Here each is an `fsync`, and
 /// on macOS all but the last are cheaper (`deckhand-files`, `syncs.rs`).
-fn check_the_order(steps: &[libc::c_long]) {
+fn check_the_order(steps: &[Step]) {
     let named = steps.iter().position(is_rename).unwrap();
-    // every file, once it is written, and at last the folder that gets the name
-    let (last_write, files) = (steps[..named].iter().rposition(|step| *step == libc::SYS_write).unwrap(), steps[..named].iter().filter(|step| **step == libc::SYS_openat).count());
-    assert_eq!(steps[last_write + 1], libc::SYS_fsync, "{steps:?}");
-    assert!(steps[..named].iter().filter(|step| **step == libc::SYS_fsync).count() >= files, "{steps:?}");
-    assert_eq!(steps[named - 1], libc::SYS_fsync, "{steps:?}");
+    // every file, after its last piece and before the next file gets its descriptor
+    let mut unsynced = BTreeMap::new();
+    let mut files = 0;
+    for (n, (call, descriptor)) in steps[..named].iter().enumerate() {
+        match *call {
+            libc::SYS_write => drop(unsynced.insert(descriptor, n)),
+            libc::SYS_fsync => files += usize::from(unsynced.remove(descriptor).is_some()),
+            libc::SYS_openat => assert!(unsynced.is_empty(), "{unsynced:?} {steps:?}"),
+            _ => {}
+        }
+    }
+    assert!(unsynced.is_empty() && files == 7, "{files} files, {unsynced:?} {steps:?}");
+    // then its folder
+    assert!(is_sync(&steps[named - 1]), "{steps:?}");
     // then its name, then the links, and all of it at the end
     let links = named + 1 + steps[named + 1..].iter().position(is_rename).unwrap();
-    assert!(steps[named..links].contains(&libc::SYS_fsync), "{steps:?}");
+    assert!(steps[named..links].iter().any(is_sync), "{steps:?}");
     assert_eq!(steps[links..].iter().filter(|step| is_rename(step)).count(), 2, "{steps:?}");
-    let last_change = steps.iter().rposition(|step| is_rename(step) || *step == libc::SYS_unlinkat || *step == 87).unwrap();
-    assert!(steps[last_change..].contains(&libc::SYS_fsync), "{steps:?}");
+    let last_change = steps.iter().rposition(|step| is_rename(step) || [libc::SYS_unlinkat, 87].contains(&step.0)).unwrap();
+    assert!(steps[last_change..].iter().any(is_sync), "{steps:?}");
 }
 
 /// With the real holder. What was started before the launcher was killed goes on, and the next launch finds it.

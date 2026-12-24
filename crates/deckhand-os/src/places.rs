@@ -104,7 +104,12 @@ pub fn run_v2(run: &Path) -> PathBuf {
 /// `holder-<8 hex digits>.sock`: each holder has a name of its own.
 pub fn is_holder_socket(name: &OsStr) -> bool {
     let digits = name.to_str().and_then(|name| name.strip_prefix("holder-")?.strip_suffix(".sock"));
-    digits.is_some_and(|digits| digits.len() == 8 && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')))
+    digits.is_some_and(|digits| is_hex(digits, 8))
+}
+
+/// Whether a part of a name is that many digits of the kind that Deckhand writes.
+pub fn is_hex(digits: &str, count: usize) -> bool {
+    digits.len() == count && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The sockets of holders in v2's runtime folder, dead ones too.
@@ -178,9 +183,11 @@ pub fn core_lock(data: &Path) -> PathBuf {
 
 pub const CORE: &str = "deckhand-core-serve";
 pub const HOLDER: &str = "deckhand-core";
-/// On macOS a version's folder has this in it, and the programs are in there. Elsewhere they are in the folder itself.
+/// On macOS a version's folder has this in it, and all else is in there. Elsewhere that is in the folder itself.
 pub const BUNDLE: &str = "Deckhand Core.app";
-const PROGRAMS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/MacOS" } else { "" };
+/// Where the programs are in a version's folder, and what the agents load.
+pub const PROGRAMS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/MacOS" } else { "" };
+pub const INTEGRATIONS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/Resources/integrations" } else { "" };
 
 /// A link to a version's folder, beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,8 +214,7 @@ impl Which {
 
 /// `<version>-<12 hex digits>`: how the folder of an installed version is called.
 pub fn is_version(name: &str) -> bool {
-    let hex = |hash: &str| hash.len() == 12 && hash.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'));
-    name.rsplit_once('-').is_some_and(|(version, hash)| !version.is_empty() && !version.starts_with('.') && !version.contains('/') && hex(hash))
+    name.rsplit_once('-').is_some_and(|(version, hash)| !version.is_empty() && !version.starts_with('.') && !version.contains('/') && is_hex(hash, 12))
 }
 
 /// `<data>/v2/core`: a folder for each installed version, and the links. `deckhand-core-serve` changes them, by `install` and

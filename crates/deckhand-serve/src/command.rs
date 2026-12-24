@@ -113,16 +113,19 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
-/// Prints `on`, `off` or `unknown`.
+/// Prints `on`, `off` or `unknown`. If it was to be turned on and isn't: an error, and which of the reasons it is.
 fn linger(system: &System, enable: bool) -> Result<(), String> {
     let Manager::Systemd { loginctl, .. } = &system.manager else { return Err("only Linux has that. On a Mac, Deckhand can start at login".into()) };
     let until = Instant::now() + system.limit;
     let state = if enable { systemd::enable_linger(system, loginctl, until) } else { systemd::linger(system, loginctl, until) };
-    println!("{}", state.name());
-    if enable && state != Linger::On {
-        return Err(format!("the system doesn't allow it without a password. Turn it on yourself: {}", systemd::LINGER_COMMAND));
-    }
-    Ok(())
+    let (word, why) = match state {
+        Linger::On => ("on", None),
+        Linger::Off => ("off", Some(format!("the system doesn't allow it without a password. Turn it on yourself: {}", systemd::LINGER_COMMAND))),
+        Linger::NoManager => ("unknown", Some("there is no login manager here that has it (systemd's logind)".into())),
+        Linger::Unknown(said) => ("unknown", Some(format!("it couldn't be found out: {said}"))),
+    };
+    println!("{word}");
+    why.filter(|_| enable).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

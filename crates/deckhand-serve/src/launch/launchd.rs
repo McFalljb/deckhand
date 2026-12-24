@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
+use deckhand_os::places;
 use deckhand_release::Digest;
 
 use super::system::System;
@@ -31,13 +32,18 @@ pub fn family(prefix: &str, run: &Path) -> String {
     format!("{prefix}{}.", &digest.sha256()[..8])
 }
 
-/// The labels in `launchctl list` that belong to one of the families and whose program has ended. Each line is the program's
+/// Whether a launcher gave a job this label: one of the families, and eight hex digits.
+fn is_label(label: &str, families: &[String]) -> bool {
+    families.iter().any(|family| label.strip_prefix(family.as_str()).is_some_and(|digits| places::is_hex(digits, 8)))
+}
+
+/// The labels in `launchctl list` that are of one of the families and whose program has ended. Each line is the program's
 /// number, or `-`, how the last one ended, and the label.
 pub fn ended<'a>(list: &'a str, families: &[String]) -> Vec<&'a str> {
     let of_a_line = |line: &'a str| {
         let mut words = line.split('\t');
         let (Some("-"), Some(_), Some(label), None) = (words.next(), words.next(), words.next(), words.next()) else { return None };
-        families.iter().any(|family| label.starts_with(family)).then_some(label)
+        is_label(label, families).then_some(label)
     };
     list.lines().filter_map(of_a_line).collect()
 }
@@ -71,19 +77,18 @@ pub fn property_list(label: &str, program: &Path, arguments: &[&OsStr], log: &Pa
     ))
 }
 
-const LIST: &str = "job-";
-
 /// Takes away what launchers left that were killed: their property lists, and their jobs once they have ended. Only one
 /// launcher at a time is in this folder, so whatever is there is nobody's.
 pub(super) fn clean_up(system: &System, launchctl: &Path, run: &Path, place: &Path, until: Instant) {
+    let families = [system.names.holder_jobs, system.names.core_jobs].map(|prefix| family(prefix, run));
     for entry in std::fs::read_dir(place).into_iter().flatten().flatten() {
-        if entry.file_name().as_bytes().starts_with(LIST.as_bytes()) {
+        if entry.file_name().to_str().and_then(|name| name.strip_prefix("job-")?.strip_suffix(".plist")).is_some_and(|label| is_label(label, &families)) {
             let _ = std::fs::remove_file(entry.path()); // (it is in nobody's way)
         }
     }
     // Without the list nothing is taken out: the jobs that are over cost next to nothing
     let Ok(list) = system.ask(launchctl, &["list".as_ref()], until) else { return };
-    for label in ended(&list, &[system.names.holder_jobs, system.names.core_jobs].map(|prefix| family(prefix, run))) {
+    for label in ended(&list, &families) {
         let _ = take_out(system, launchctl, label);
     }
 }
@@ -103,9 +108,11 @@ pub(super) enum Refused {
 
 /// Starts it as a job. If launchd refuses, no such job is left.
 pub(super) fn start(system: &System, launchctl: &Path, label: &str, list: &str, place: &Path, until: Instant) -> Result<(), Refused> {
-    let path = place.join(format!("{LIST}{label}.plist"));
-    let write = || File::options().write(true).create_new(true).mode(0o600).open(&path)?.write_all(list.as_bytes());
-    let started = write().map_err(|e| format!("{}: {e}", path.display())).and_then(|()| system.ask(launchctl, &["bootstrap".as_ref(), domain().as_ref(), path.as_ref()], until));
+    let path = place.join(format!("job-{label}.plist"));
+    let unwritten = |e: std::io::Error| format!("{}: {e}", path.display());
+    // (without it there is nothing to take away)
+    let mut file = File::options().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| Refused::Other(unwritten(e)))?;
+    let started = file.write_all(list.as_bytes()).map_err(unwritten).and_then(|()| system.ask(launchctl, &["bootstrap".as_ref(), domain().as_ref(), path.as_ref()], until));
     let _ = std::fs::remove_file(&path); // (else the next launch does)
     let Err(why) = started else { return Ok(()) };
     // one that only took too long may have started it all the same
@@ -128,6 +135,36 @@ mod tests {
     use super::super::system::V2;
     use super::*;
 
+    /// Whatever else is there has another name than a launcher gives, or was there before.
+    #[test]
+    fn only_what_a_launcher_made_is_taken_away() {
+        let folder = tempfile::tempdir().unwrap();
+        let (launchctl, place) = (folder.path().join("launchctl"), folder.path().join("v2"));
+        std::fs::create_dir(&place).unwrap();
+        std::fs::write(&launchctl, "#!/bin/sh\necho \"$1\" >> \"$0.calls\"\n").unwrap();
+        std::fs::set_permissions(&launchctl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let system = System { names: V2, account: None, manager: super::super::Manager::Launchd { launchctl: launchctl.clone() }, is_left_over: login::is_left_over, limit: Duration::from_secs(5) };
+        let run = Path::new("/r");
+        let [ours, elsewhere] = [run, Path::new("/r2")].map(|run| family(V2.core_jobs, run));
+        let label = format!("{ours}0123abcd");
+        let mut others =
+            ["description.txt", "", "x.plist", &format!("{label}.plist.bak"), &label, &format!("{ours}0123ABCD.plist"), &format!("{ours}0123abcde.plist"), &format!("{elsewhere}0123abcd.plist")]
+                .map(|name| format!("job-{name}"));
+        others.sort();
+        let list = place.join(format!("job-{label}.plist"));
+        others.iter().map(|name| place.join(name)).chain([list.clone()]).for_each(|path| std::fs::write(path, "").unwrap());
+        let until = Instant::now() + Duration::from_secs(20);
+        clean_up(&system, &launchctl, run, &place, until);
+        let mut left: Vec<_> = std::fs::read_dir(&place).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, others);
+
+        std::fs::write(&list, "somebody's").unwrap();
+        assert!(matches!(start(&system, &launchctl, &label, "list", &place, until), Err(Refused::Other(_))));
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "somebody's");
+        assert_eq!(std::fs::read_to_string(folder.path().join("launchctl.calls")).unwrap(), "list\n", "and no job is ended that wasn't started");
+    }
+
     #[test]
     fn only_ended_jobs_of_this_folder_are_taken_out() {
         let run = Path::new("/r");
@@ -136,10 +173,11 @@ mod tests {
         let elsewhere = family(V2.core_jobs, Path::new("/r2"));
         assert!(holder.starts_with("dev.deckhand.v2.hold.") && core.starts_with("dev.deckhand.v2.core.") && *core != elsewhere);
         let list = format!(
-            "PID\tStatus\tLabel\n-\t0\t{holder}1\n-\t-9\t{core}2\n512\t0\t{core}3\n-\t0\t{elsewhere}4\n\
-             -\t0\tdev.deckhand.hold.9.17\n-\t0\tdev.deckhand.core.9.17\n-\t0\tdev.deckhand.v2.core.x\n-\t0\tcom.apple.x\n-\t0\tx{core}5\n-\t{core}6\n-\t0\t{core}7\tx\n"
+            "PID\tStatus\tLabel\n-\t0\t{holder}00000001\n-\t-9\t{core}0000000a\n512\t0\t{core}00000003\n-\t0\t{elsewhere}00000004\n\
+             -\t0\tdev.deckhand.hold.9.17\n-\t0\tdev.deckhand.core.9.17\n-\t0\tdev.deckhand.v2.core.x\n-\t0\tcom.apple.x\n-\t0\tx{core}00000005\n-\t{core}00000006\n\
+             -\t0\t{core}00000007\tx\n-\t0\t{core}\n-\t0\t{core}0000008\n-\t0\t{core}000000009\n-\t0\t{core}0000000A\n-\t0\t{core}somebody\n"
         );
-        assert_eq!(ended(&list, &families), [format!("{holder}1"), format!("{core}2")]);
+        assert_eq!(ended(&list, &families), [format!("{holder}00000001"), format!("{core}0000000a")]);
     }
 
     /// However a runtime folder is called, no family of v2's has a job of v1's in it: those are `<prefix><pid>.<ns>`.

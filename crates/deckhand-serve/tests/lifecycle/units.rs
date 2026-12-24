@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
@@ -23,6 +23,7 @@ use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("the_unit_is_for_the_accounts_own_folder_only", the_unit_is_for_the_accounts_own_folder_only),
+    ("the_unit_says_what_the_first_versions_did", the_unit_says_what_the_first_versions_did),
     ("the_core_is_the_unit_if_that_is_ours", the_core_is_the_unit_if_that_is_ours),
     ("what_systemd_refuses_is_started_in_another_way", what_systemd_refuses_is_started_in_another_way),
     ("a_start_that_comes_late_is_no_second_one", a_start_that_comes_late_is_no_second_one),
@@ -34,9 +35,10 @@ pub const TESTS: &[(&str, fn())] = &[
 
 /// `tool NAME DATA WORD...`: one of systemd's programs.
 pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
+    let orders: Value = serde_json::from_slice(&fs::read(data.join("stand-in.json")).unwrap()).unwrap();
+    // (whoever reads this knows that the orders were read)
     let mut calls = fs::File::options().create(true).append(true).open(data.join("tools/calls")).unwrap();
     calls.write_all(format!("{tool} {}\n", words.join(" ")).as_bytes()).unwrap();
-    let orders: Value = serde_json::from_slice(&fs::read(data.join("stand-in.json")).unwrap()).unwrap();
     let fails = |why: &str| {
         eprintln!("{why}");
         ExitCode::FAILURE
@@ -81,7 +83,8 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
             assert_eq!(*user, rustix::process::getuid().to_string());
             match orders["linger"].as_str().unwrap_or("yes") {
                 "nobody" => fails("Failed to get user: User ID 1000 is not logged in or lingering"),
-                "none" => fails("Failed to connect to bus: No such file or directory"),
+                "no bus" => fails("Failed to connect to bus: No such file or directory"),
+                "not booted" => fails("System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down"),
                 state => {
                     println!("Linger={state}");
                     ExitCode::SUCCESS
@@ -102,7 +105,7 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
 /// What the unit's `ExecStart` says.
 fn start_the_unit(data: &Path) {
     let system = system(data);
-    let run = places::run_folder(data, &system.account.home);
+    let run = places::run_folder(data, &system.account.unwrap().home);
     let nothing = fs::File::options().read(true).write(true).open("/dev/null").unwrap();
     let unit = Start {
         program: &Cores::of(data).program("current", places::CORE),
@@ -131,7 +134,9 @@ fn with_tools(rig: Rig) -> Rig {
 fn calls(rig: &Rig) -> Vec<String> {
     let path = rig.data.join("tools/calls");
     let calls = fs::read_to_string(&path).unwrap_or_default();
-    let _ = fs::remove_file(path);
+    if !calls.is_empty() {
+        fs::remove_file(path).unwrap(); // (else somebody is about to write the first line)
+    }
     calls.lines().map(|line| line.replace(&rig.family(), "OURS").replace(rig.root.path().to_str().unwrap(), "ROOT")).collect()
 }
 
@@ -156,8 +161,14 @@ fn the_unit_is_for_the_accounts_own_folder_only() {
     assert_eq!(install(), text(&rig));
     assert_eq!(unit(&rig).metadata().unwrap().permissions().mode() & 0o777, 0o644);
     assert_eq!(calls(&rig), ["systemctl --user --no-ask-password daemon-reload", &linger]);
+    // the file is written anew, as it says, and what the user has beside it stays
+    let own = unit(&rig).with_extension("service.d").join("own.conf");
+    fs::create_dir(own.parent().unwrap()).unwrap();
+    fs::write(&own, "[Service]\nNice=5\n").unwrap();
     fs::write(unit(&rig), "somebody's own").unwrap();
     assert_eq!(install(), text(&rig), "it is this version's again");
+    assert!(text(&rig).lines().next().unwrap().contains("anew") && text(&rig).lines().next().unwrap().contains(".service.d/"));
+    assert_eq!(fs::read_to_string(&own).unwrap(), "[Service]\nNice=5\n");
     assert_eq!(calls(&rig).len(), 2);
 
     // what a person should know doesn't keep a core from being installed
@@ -167,7 +178,9 @@ fn the_unit_is_for_the_accounts_own_folder_only() {
     assert!(done.status.success() && notes.contains("No medium found") && notes.contains("loginctl enable-linger"), "{notes}");
 
     let other = with_tools(Rig::new());
-    other.install(&other.package("one"));
+    let done = other.ask(&other.package("one"), &["install"]);
+    let notes = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success() && notes.contains(&format!("{} isn't this account's own data folder, so the core gets no systemd unit", other.data.display())), "{notes}");
     other.launch().unwrap();
     assert!(!unit(&other).exists() && !other.home.join(".config").exists());
     assert!(calls(&other).iter().all(|call| call.starts_with("systemd-run ")), "nothing is asked about a unit");
@@ -235,11 +248,45 @@ fn a_program_is_in_a_scope_of_its_own_or_started_directly() {
         rig.check_one_of_each();
         assert_eq!(said.matches("is started directly, since the system refused").count(), if sentence.is_some() { 2 } else { 0 }, "{said}");
         assert!(sentence.is_none_or(|sentence| said.contains(sentence)), "{said}");
+        assert_eq!(said.contains("its sessions can end when you log out"), sentence.is_some(), "{said}");
         let asked = calls(&rig);
         assert_eq!(names(&asked), ["OURS.holder", "OURS.core"], "{asked:?}");
         rig.kill(rig.holder());
         rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
     }
+}
+
+/// What the first version's unit had to say, and why (`src/core/systemd_unit_test.odin`). Written down here, and not taken from the
+/// program.
+fn the_unit_says_what_the_first_versions_did() {
+    let core = Path::new("/home/u/.local/share/deckhand/v2/core/current/deckhand-core-serve");
+    let text = unit_text(core, Path::new("/home/u/.local/state/deckhand/run"), Path::new("/home/u/.local/share/deckhand")).unwrap();
+    let mut section = "";
+    let lines: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            if line.starts_with('[') {
+                section = line;
+            }
+            (!line.starts_with(['[', '#']) && !line.is_empty()).then_some((section, line))
+        })
+        .collect();
+    for wanted in [
+        // a core that always fails isn't started for ever
+        ("[Unit]", "StartLimitIntervalSec=60"),
+        ("[Unit]", "StartLimitBurst=5"),
+        // a program that can't be run is a start that fails, and then it is started in another way
+        ("[Service]", "Type=exec"),
+        ("[Service]", r#"ExecStart="/home/u/.local/share/deckhand/v2/core/current/deckhand-core-serve" serve --run "/home/u/.local/state/deckhand/run" --data "/home/u/.local/share/deckhand""#),
+        ("[Service]", "Restart=on-failure"),
+        // wrong arguments, and another core that runs
+        ("[Service]", "RestartPreventExitStatus=2 3"),
+        // the sessions aren't its own
+        ("[Service]", "KillMode=process"),
+    ] {
+        assert_eq!(lines.iter().filter(|line| **line == wanted).count(), 1, "{wanted:?}: {text}");
+    }
+    assert!(!text.contains("[Install]"), "nobody enables it: it is started when it is needed");
 }
 
 /// What it would read wrongly is started without it, and all else reaches the program as it is.
@@ -269,21 +316,35 @@ fn systemd_reads_any_path_as_it_is() {
 
 fn linger_is_told_and_never_forced() {
     let rig = with_tools(Rig::new());
-    let ask = |words: &[&str]| {
-        // (it takes no folder: the test gives one, to know whose it is)
-        let system = system(&rig.data);
-        let deckhand_serve::launch::system::Manager::Systemd { loginctl, .. } = &system.manager else { unreachable!() };
-        let until = Instant::now() + Duration::from_secs(5);
-        if words.is_empty() { deckhand_serve::launch::systemd::linger(&system, loginctl, until).name() } else { deckhand_serve::launch::systemd::enable_linger(&system, loginctl, until).name() }
-    };
-    for (state, told, then) in [("yes", "on", "on"), ("no", "off", "on"), ("nobody", "off", "off"), ("none", "unknown", "unknown"), ("maybe", "unknown", "unknown")] {
+    // what it prints, whether it succeeds, and what it was asked
+    let ask = |state: &str, words: &[&str]| {
         rig.play(json!({ "linger": state }));
-        assert_eq!(ask(&[]), told, "{state}");
-        assert_eq!(ask(&["--enable"]), then, "{state}");
+        let done = rig.ask(&std::env::current_exe().unwrap(), words);
+        let [printed, sentence] = [done.stdout, done.stderr].map(|text| String::from_utf8(text).unwrap());
+        let asked: Vec<_> = calls(&rig).iter().map(|call| call.split(' ').find(|word| word.contains("-user") || word.contains("-linger")).unwrap().to_owned()).collect();
+        (printed.trim_end().to_owned(), done.status.success(), sentence, asked)
+    };
+    for (state, told) in [("yes", "on"), ("no", "off"), ("nobody", "off"), ("no bus", "unknown"), ("not booted", "unknown"), ("maybe", "unknown")] {
+        assert_eq!(ask(state, &["linger"]), (told.into(), true, String::new(), vec!["show-user".into()]), "{state}");
     }
-    assert!(calls(&rig).iter().all(|call| call.starts_with("loginctl ")));
-    fs::remove_dir_all(rig.data.join("tools")).unwrap();
-    assert_eq!(ask(&[]), "unknown", "there is no such program");
+    let (look, enable) = ("show-user", "enable-linger");
+    let refused = "doesn't allow it without a password. Turn it on yourself: loginctl enable-linger";
+    let cases: [(&str, &str, &str, &[&str]); 6] = [
+        ("yes", "on", "", &[look]),
+        ("no", "on", "", &[look, enable, look]),
+        ("nobody", "off", refused, &[look, enable, look]),
+        ("no bus", "unknown", "couldn't be found out: loginctl failed (1): Failed to connect to bus", &[look, enable, look]),
+        ("maybe", "unknown", "couldn't be found out: loginctl says Linger=maybe", &[look, enable, look]),
+        ("not booted", "unknown", "there is no login manager here", &[look]),
+    ];
+    for (state, told, sentence, asked) in cases {
+        let (printed, is_done, said, calls) = ask(state, &["linger", "--enable"]);
+        assert_eq!((printed.as_str(), is_done, calls), (told, told == "on", asked.iter().map(|word| word.to_string()).collect()), "{state}: {said}");
+        assert!(said.contains(sentence) && said.is_empty() == sentence.is_empty(), "{state}: {said}");
+    }
+    fs::remove_file(rig.data.join("tools/loginctl")).unwrap();
+    let (printed, is_done, said, _) = ask("yes", &["linger", "--enable"]);
+    assert!(printed == "unknown" && !is_done && said.contains("there is no login manager here"), "{printed} {said}");
 }
 
 /// The launcher is killed while it waits for `systemd-run`, which starts the holder all the same, and later than the next launcher

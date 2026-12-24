@@ -287,7 +287,7 @@ pub fn holder() -> PathBuf {
 /// A folder as a release has it. Returns the core's program in it.
 pub fn package(folder: &Path, mark: &str, core: &Path, holder: &Path) -> PathBuf {
     let programs = if cfg!(target_os = "macos") { folder.join("Deckhand Core.app/Contents/MacOS") } else { folder.into() };
-    let others = if cfg!(target_os = "macos") { folder.join("Deckhand Core.app/Contents/Resources") } else { folder.into() };
+    let others = if cfg!(target_os = "macos") { folder.join("Deckhand Core.app/Contents/Resources/integrations") } else { folder.into() };
     fs::create_dir_all(&programs).unwrap();
     // never over a file that is there: macOS would forget whose a program is that runs from it
     let put = |from: &Path, name: &str| fs::copy(from, programs.join(name)).map(|_| fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o755)).unwrap()).unwrap();

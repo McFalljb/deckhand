@@ -10,11 +10,5 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match System::here() {
-        Ok(system) => obey(&wish, &system),
-        Err(why) => {
-            eprintln!("deckhand-core-serve: {why}");
-            ExitCode::FAILURE
-        }
-    }
+    obey(&wish, &System::here())
 }

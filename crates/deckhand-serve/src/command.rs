@@ -8,18 +8,21 @@ use std::time::Instant;
 
 use deckhand_files::sqlite;
 use deckhand_holder_wire::limits::WIRE;
-use deckhand_os::{fd, process};
+use deckhand_os::{fd, lock, process};
 use deckhand_protocol::version::PROTOCOL;
 use deckhand_release::Target;
 
 use crate::launch;
 use crate::launch::system::{Manager, System};
 use crate::launch::systemd::{self, Linger};
+use crate::link::End;
+use crate::serve;
 use crate::versions::{self, Installed, VERSION};
 
 pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and make it the current one
        deckhand-core-serve use-previous --data DIR      make the core before this one the current one; again, and it is this one
        deckhand-core-serve launch --run DIR --data DIR  have a session holder and a core run
+       deckhand-core-serve serve --run DIR --data DIR   be the core. If there is one already, it ends with 3
        deckhand-core-serve check                        what this core is, as JSON
        deckhand-core-serve linger [--enable]            whether programs go on after a logout (Linux)";
 
@@ -28,6 +31,7 @@ pub enum Wish {
     Install { data: PathBuf },
     UsePrevious { data: PathBuf },
     Launch { run: PathBuf, data: PathBuf },
+    Serve { run: PathBuf, data: PathBuf },
     Check,
     Linger { enable: bool },
 }
@@ -40,6 +44,7 @@ impl Wish {
             ("install", _) => folders(rest, ["--data"]).map(|[data]| Self::Install { data }),
             ("use-previous", _) => folders(rest, ["--data"]).map(|[data]| Self::UsePrevious { data }),
             ("launch", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { run, data }),
+            ("serve", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { run, data }),
             ("check", []) => Some(Self::Check),
             ("linger", []) => Some(Self::Linger { enable: false }),
             ("linger", [enable]) if enable == "--enable" => Some(Self::Linger { enable: true }),
@@ -57,7 +62,8 @@ fn folders<const N: usize>(arguments: &[OsString], names: [&str; N]) -> Option<[
     (rest.is_empty() && pairs.len() == N).then_some(all)?.try_into().ok()
 }
 
-/// Does it, and says how it went by how it ends: 0, 1 with a sentence for a person, or 2 if it was asked wrongly.
+/// Does it, and says how it went by how it ends: 0, 1 with a sentence for a person, 2 if it was asked wrongly, or
+/// [`lock::THERE_IS_ONE`].
 pub fn obey(wish: &Wish, system: &System) -> ExitCode {
     let done = match wish {
         Wish::Install { data } => install(system, data).map(|installed| tell("install", &installed)),
@@ -73,6 +79,10 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
                 let _ = writeln!(std::io::stdout(), "{line}"); // (it goes on if nobody listens any more)
             })
         }
+        Wish::Serve { run, data } => match serve::serve(system, run, data) {
+            Ok(End::ThereIsOne) => return ExitCode::from(lock::THERE_IS_ONE),
+            other => other.map(|_| ()),
+        },
         Wish::Check => check(),
         Wish::Linger { enable } => linger(system, *enable),
     };
@@ -80,6 +90,7 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
         Wish::Install { .. } => "install",
         Wish::UsePrevious { .. } => "use-previous",
         Wish::Launch { .. } => "launch",
+        Wish::Serve { .. } => "serve",
         Wish::Check => "check",
         Wish::Linger { .. } => "linger",
     };
@@ -148,6 +159,7 @@ mod tests {
             let Some(Wish::Launch { run, data }) = read(words) else { panic!("{words}") };
             assert_eq!((run.to_str(), data.to_str()), (Some("/r"), Some("/d")));
         }
+        assert_eq!(read("serve --run /r --data /d"), Some(Wish::Serve { run: "/r".into(), data: "/d".into() }));
         assert_eq!(read("use-previous --data /d"), Some(Wish::UsePrevious { data: "/d".into() }));
         assert_eq!((read("check"), read("linger"), read("linger --enable")), (Some(Wish::Check), Some(Wish::Linger { enable: false }), Some(Wish::Linger { enable: true })));
         for wrong in [
@@ -164,7 +176,7 @@ mod tests {
             "launch --run /r --data /d /e",
             "check x",
             "linger --disable",
-            "serve --run /r --data /d", // not yet
+            "serve --data /d",
             "connect",
             "svc-run",
             "__detach",

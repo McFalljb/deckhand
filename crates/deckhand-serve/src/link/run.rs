@@ -25,8 +25,6 @@ pub struct Around {
     pub now: fn() -> Moment,
     /// The next end of a job. Whoever has one wakes the loop ([`Links::waker`]).
     pub ended: Box<dyn FnMut() -> Option<Event>>,
-    /// A line for the core's log.
-    pub note: Box<dyn FnMut(&str)>,
     /// Whether this core has to end. The same goes for whoever wants that.
     pub is_over: Box<dyn Fn() -> bool>,
 }
@@ -58,7 +56,7 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<(), S
         if was_due && is_due(core) {
             turn(core, Event::Deadline)?;
         }
-        links.notes().iter().for_each(|line| (around.note)(line));
+        links.notes().iter().for_each(|line| core.note(line));
         if cfg!(debug_assertions) {
             links.check();
         }
@@ -73,8 +71,9 @@ pub struct Parts {
     /// `window`: what the token of its window becomes when it is hashed.
     pub setup: Box<dyn FnOnce(Sha256) -> Setup>,
     pub around: Around,
-    /// The last thing that this core does, however it ended. After that there can be another one.
-    pub last: Box<dyn FnOnce()>,
+    /// The last thing that this core does, however it ended. Whether nothing of it does anything any more: then there can be
+    /// another one, else only once this process has ended.
+    pub last: Box<dyn FnOnce() -> bool>,
 }
 
 /// How a core ended that did nothing wrong.
@@ -90,7 +89,7 @@ pub enum End {
 pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts, String>) -> Result<End, String> {
     process::ignore_broken_pipes();
     Cores::of(data).make()?;
-    let Some(_lock) = lock::be_the_one(&places::data_v2(data))? else { return Ok(End::ThereIsOne) };
+    let Some(lock) = lock::be_the_one(&places::data_v2(data))? else { return Ok(End::ThereIsOne) };
     let place = places::prepare_run(run)?;
     Listening::make_room(&place)?;
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
@@ -105,6 +104,8 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
         lived.and(links.part().map_err(|e| format!("not everybody heard the end: {e}")))
     };
     let lived = lives();
-    last();
+    if !last() {
+        std::mem::forget(lock);
+    }
     lived.map(|()| End::Over)
 }

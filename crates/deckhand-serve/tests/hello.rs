@@ -179,7 +179,7 @@ impl Home {
         serve(&self.run, &self.data, |links| {
             begun(links);
             let text = |text: &str| Line::new(text).unwrap();
-            let (notes, ended) = (self.notes.clone(), Box::new(|| None));
+            let ended = Box::new(|| None);
             Ok(Parts {
                 io: Box::new(World { links: links.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
@@ -192,8 +192,8 @@ impl Home {
                     runs_without_login: true,
                     window,
                 }),
-                around: Around { now: mono, ended, note: Box::new(move |line| notes.lock().unwrap().push(line.into())), is_over },
-                last: Box::new(|| {}),
+                around: Around { now: mono, ended, is_over },
+                last: Box::new(|| true),
             })
         })
     }
@@ -901,4 +901,75 @@ fn a_second_core_touches_nothing_of_the_first() {
     assert!(home.socket().exists());
     let _core = home.core();
     Client::at(&home, true).hello(program(&token)).unwrap();
+}
+
+// ---- the program
+
+/// The released program, as it is, for a place of the test's. (Only it reads who this user is. It touches nothing of theirs.)
+struct Program(Child);
+impl Program {
+    #[expect(clippy::disallowed_methods, reason = "a test may fork, and only so the program can have an alarm")]
+    fn new(home: &Home) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_deckhand-core-serve"));
+        command.arg("serve").arg("--run").arg(&home.run).arg("--data").arg(&home.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        // SAFETY: a system call without conditions. If this test is killed, the core ends all the same.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                libc::alarm(300);
+                Ok(())
+            })
+        };
+        Self(command.spawn().unwrap())
+    }
+    fn serves(&mut self, home: &Home) {
+        let begin = Instant::now();
+        while sock::connect(&home.socket()).is_err() {
+            assert!(begin.elapsed() < SOON, "it never listens");
+            assert_eq!(self.0.try_wait().unwrap(), None);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+/// It keeps what it knows in its store, so whoever has a token comes back to the next one, also after it was killed. A second
+/// one ends with 3.
+#[test]
+fn the_program_serves_and_goes_on_after_it_was_killed() {
+    let home = Home::new();
+    let token = Secret::new("a token of a test");
+    // (nobody gives one as yet)
+    fs::create_dir(places::data_v2(&home.data)).unwrap();
+    let mut store = deckhand_serve::io::store::Store::of(&home.data);
+    store.load().unwrap();
+    let row = serde_json::to_string(&Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }).unwrap();
+    store.commit(&[Change { table: "tokens", key: serde_json::to_string(&tokens::hash(&token)).unwrap(), row: Some(row) }], Lasts::Crash).unwrap();
+    drop(store);
+
+    let mut core = Program::new(&home);
+    core.serves(&home);
+    let of_window = home.window_token();
+    let mut client = Client::at(&home, true);
+    let first = client.hello(program(&token)).unwrap();
+    client.is_there(1);
+    assert_eq!((first.core.version.as_ref().map(Line::as_str), first.core.managed), (Some(env!("CARGO_PKG_VERSION")), false));
+    assert_eq!(Client::at(&home, false).hello(window(&of_window)).err(), Some(ErrorCode::NotDeckhand), "this program isn't the window");
+    let mut second = Program::new(&home);
+    assert_eq!(second.0.wait().unwrap().code(), Some(3));
+    client.is_there(2);
+
+    drop(core);
+    assert_eq!(client.hears(), None);
+    assert!(home.socket().exists(), "nobody could take it away");
+    let mut core = Program::new(&home);
+    core.serves(&home);
+    let next = Client::at(&home, true).hello(program(&token)).unwrap();
+    assert_eq!((next.store_epoch, next.core.machine), (first.store_epoch, first.core.machine), "it is the same store");
+    assert!(next.core.epoch > first.core.epoch && home.window_token() != of_window);
+    assert_eq!(Client::at(&home, false).hello(window(&of_window)).err(), Some(ErrorCode::UnknownToken), "that was for the core before");
 }

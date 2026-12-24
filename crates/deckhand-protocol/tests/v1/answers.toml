@@ -3013,7 +3013,6 @@ answer.id = "gone: echo"
 # ---- what v1 showed: its views. Whoever shows a chat now shows a session without a project
 
 ["view:workspaces"]
-is = "view.workspaces"
 answer.selected = "view.desk: project"
 answer.machines_enabled = "view.settings: machines_on"
 answer.docks_active = "view.desk: left_tab"
@@ -3072,7 +3071,6 @@ answer."dock_recipes.resources.live_write" = "gone: a template changes nothing; 
 answer."dock_recipes.resources.live_write_warning" = "gone: a template changes nothing; the dock made from it says what is live"
 
 ["view:sessions"]
-is = "view.sessions"
 answer.current = "view.desk: session"
 answer.home = "view.atlas: session"
 answer.global_view = "view.desk: left_tab" # with `atlas_open`
@@ -3151,7 +3149,6 @@ answer."history.session_path" = "gone: the core finds a conversation's file by i
 answer."history.transcript" = "gone: unread"
 
 ["view:navigation"]
-is = "view.navigation"
 answer.focus_widget = "focus"
 answer.focus_target = "focus"
 answer.left_tab = "view.desk: left_tab"
@@ -3160,7 +3157,6 @@ answer."page_detail.page" = "page"
 answer."page_detail.id" = "plugin" # or `service`
 
 ["view:actions"]
-is = "view.actions"
 answer.allowed = "can"
 answer."items.id" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
 answer."items.title" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
@@ -3172,7 +3168,6 @@ answer."items.local_edit" = "can"
 answer."items.command" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
 
 ["view:client"]
-is = "view.client"
 answer.profile = "gone: self"
 answer.platform = "gone: self"
 answer.width_class = "gone: a panel is drawn by a window, which knows its own size; the core doesn't"
@@ -3180,7 +3175,6 @@ answer."caps.surfaces" = "gone: unread"
 answer."caps.local_window" = "caller" # `user_here`
 
 ["view:status"]
-is = "view.status"
 answer.current_session = "view.desk: session"
 answer.active_tab = "view.desk: tab"
 answer.left_tab = "view.desk: left_tab"
@@ -3206,7 +3200,6 @@ answer.host_name = "view.workspaces: here.name"
 answer.allowed = "view.actions: can"
 
 ["view:desk"]
-is = "view.desk"
 answer.current_session = "session"
 answer.active_tab = "tab"
 answer.session_project = "project"
@@ -3231,7 +3224,6 @@ answer.host_name = "view.workspaces: here.name"
 answer.allowed = "view.actions: can"
 
 ["view:tabs"]
-is = "view.tabs"
 answer.job_count = "gone: rest"
 answer.project_sessions = "gone: rest"
 answer.project_jobs = "gone: rest"
@@ -3317,7 +3309,6 @@ answer."items.handoff.folder" = "view.projects: folder" # of the other machine's
 answer."items.handoff.machine" = "view.projects: elsewhere" # the machine is in the id
 
 ["view:panes"]
-is = "view.panes"
 answer."sessions.session" = "view.sessions: session" # the key of each row
 answer."sessions.active" = "view.sessions: active" # and the pane that is focused has the one in it
 answer."sessions.focused" = "main.focused"
@@ -3361,7 +3352,6 @@ answer."sessions.ide.layout.a" = "files.nodes.within"
 answer."sessions.ide.layout.b" = "files.nodes.within"
 
 ["view:agents"]
-is = "view.agents"
 answer."items.session" = "session"
 answer."items.tab" = "tab"
 answer."items.kind" = "harness"
@@ -3423,7 +3413,6 @@ answer."access.groups.last_ts" = "grant.list: groups.last"
 answer."access.groups.commits" = "grant.list: groups.changes"
 
 ["view:library"]
-is = "view.history"
 answer.branches = "view.projects: branch"
 answer.history = "view.history"
 answer."history.indexed" = "gone: unread"
@@ -3443,7 +3432,6 @@ answer.redacted = "shows.action_items.shortened"
 answer.selected = "shows.action_items.chosen"
 
 ["view:docs"]
-is = "view.docs"
 answer."items.tab" = "tabs"
 answer."items.session" = "view.tabs: session"
 answer."items.kind" = "view.tabs: shows.kind"
@@ -3463,7 +3451,6 @@ answer."open.tabs" = "tabs"
 answer.recoverable = "view.recoverable"
 
 ["view:notifications"]
-is = "view.notifications"
 answer."items.id" = "rows.notice"
 answer."items.kind" = "rows.kind" # of a job with `rows.ended`
 answer."items.title" = "rows.title"
@@ -3483,7 +3470,6 @@ answer."web.viewer" = "gone: §3.6: every viewer is a peer, so none has the desk
 answer."web.push" = "gone: it was the same word for everybody, always"
 
 ["view:attention"]
-is = "view.attention"
 answer."confirmations.id" = "view.confirmations: ask"
 answer."confirmations.summary" = "view.confirmations: asked.summary"
 answer."confirmations.class" = "view.confirmations: asked.command"
@@ -3499,7 +3485,6 @@ answer.comments_ask = "gone: whoever closes a tab with unsent comments hears it 
 answer.holder_ask = "view.status: holder" # `from_another_build`
 
 ["view:files"]
-is = "view.file_tree"
 answer.show_ignored = "hide_ignored"
 answer.roots = "gone: rest"
 answer.left_tab = "view.desk: left_tab"
@@ -3560,7 +3545,6 @@ answer."changes.files.additions" = "changes.added"
 answer."changes.files.deletions" = "changes.removed"
 
 ["view:jobs"]
-is = "view.jobs"
 answer.other_machines = "jobs.job" # the machine is in the id
 answer.items = "jobs"
 answer."items.id" = "jobs.job"
@@ -3611,7 +3595,6 @@ answer."runs.exit_code" = "gone: a run that goes on has none"
 answer."runs.log_tail" = "jobs.output"
 
 ["view:services"]
-is = "view.services"
 answer.keep_sessions = "view.settings: settings.value"
 answer.max = "gone: a refusal says which limit was met, and how large it is"
 answer.may_run = "view.actions: can"
@@ -3639,7 +3622,6 @@ answer."items.wildcard" = "every_interface"
 answer."items.note" = "note"
 
 ["view:atlas"]
-is = "view.atlas"
 answer.pending = "gone: the proposals and the plugins that wait, and both are in views"
 answer."status.model" = "model"
 answer."status.pending_proposals" = "gone: rest"
@@ -3727,7 +3709,6 @@ answer."mods.items.use_count" = "view.plugins: about.used.runs"
 answer."mods.items.last_used" = "view.plugins: about.used.last"
 
 ["view:usage"]
-is = "view.usage"
 answer.items = "rows"
 answer."items.label" = "rows.account"
 answer."items.source" = "rows.harness"
@@ -3844,7 +3825,6 @@ answer."breakdown.subagents" = "gone: the sum of `roles` that have a `role`"
 answer.totals = "gone: whoever shows it adds up `rows`"
 
 ["view:tools"]
-is = "view.tools"
 answer.actions = "view.plugins: shown.actions"
 answer."actions.mod" = "view.plugins: about.plugin"
 answer.kinds = "harnesses.library.kind"
@@ -3951,7 +3931,6 @@ answer."undo.change_id" = "gone: the answer of what was done has its `change`, f
 answer."undo.area" = "gone: the answer of what was done has its `change`, for `ledger.undo`"
 
 ["view:settings"]
-is = "view.settings"
 answer.theme = "settings.value"
 answer.appearance = "settings.value"
 answer.text_size = "settings.value"
@@ -4488,7 +4467,6 @@ answer."machines.target" = "machines.address"
 answer."machines.core_run" = "machines.core"
 
 ["state:mods"]
-is = "view.plugins"
 answer."mod_actions.mod_id" = "about.plugin"
 answer."mod_actions.action_id" = "shown.actions.id"
 answer."mod_actions.title" = "shown.actions.title"

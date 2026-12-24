@@ -271,6 +271,11 @@ impl Core {
         }
     }
 
+    /// A line for the core's log, from whoever has it live.
+    pub fn note(&mut self, line: &str) {
+        self.io.note(line);
+    }
+
     // ---- time
     /// When something is due. `Event::Deadline` comes then.
     pub fn next_deadline(&self) -> Option<Moment> {

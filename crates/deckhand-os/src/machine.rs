@@ -46,6 +46,15 @@ fn said(name: &[u8]) -> io::Result<String> {
     if name.len() == 36 { Ok(name) } else { Err(io::Error::other("the system doesn't say which start of the machine this is")) }
 }
 
+/// What this machine is called, without the network's part of its name.
+pub fn name() -> Option<String> {
+    let mut name = [0_u8; 256];
+    // SAFETY: `name` is writable for all but its last byte, which stays the zero at the end.
+    let answer = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).ok()?.to_str().ok()?;
+    name.split('.').next().filter(|name| answer == 0 && !name.is_empty()).map(str::to_owned)
+}
+
 /// Fills it with bytes that nobody can guess.
 pub fn random(out: &mut [u8]) {
     for some in out.chunks_mut(256) {
@@ -58,6 +67,14 @@ pub fn random(out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_has_a_name() {
+        let said = std::process::Command::new("hostname").output().map(|said| String::from_utf8(said.stdout).unwrap());
+        let name = name().unwrap();
+        // (not every machine has the program)
+        assert!(!name.contains('.') && said.is_ok_and(|said| said.trim().split('.').next() == Some(&name)) || !std::path::Path::new("/bin/hostname").exists(), "{name}");
+    }
     use std::time::{Duration, Instant};
 
     /// If this machine has never slept, both clocks say the same, and this says nothing.

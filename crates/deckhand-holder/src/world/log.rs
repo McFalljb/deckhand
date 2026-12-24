@@ -7,9 +7,11 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use deckhand_os::places;
 
 /// Then it becomes `holder.log.1`, and a new one is begun.
 const MOST: u64 = 1 << 20;
@@ -29,9 +31,7 @@ impl Log {
     }
 
     fn open(&mut self) {
-        // through no link, and nothing but a file, which can't hold us up
-        let open = || File::options().read(true).append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&self.path);
-        self.file = open().ok().filter(|f| f.metadata().is_ok_and(|about| about.is_file()));
+        self.file = places::own_file(&self.path).ok();
         let Some(file) = &mut self.file else { return };
         let _ = rustix::stdio::dup2_stdout(&*file).and_then(|()| rustix::stdio::dup2_stderr(&*file));
         let mut last = *b"\n";

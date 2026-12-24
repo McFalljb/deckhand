@@ -537,6 +537,7 @@ dependencies = [
 name = "deckhand-files"
 version = "0.1.0"
 dependencies = [
+ "deckhand-os",
  "jiff 1.1.1",
  "libc",
  "process-wrap",

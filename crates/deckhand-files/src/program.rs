@@ -1,6 +1,5 @@
 //! One run of a program with an end: in time, in output, and with everything that it started.
 
-use super::{GitError, Output};
 use process_wrap::std::{ChildWrapper, CommandWrap, ProcessGroup};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -8,13 +7,14 @@ use rustix::{
     process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
+    fmt,
     io::{self, Read, Write},
     process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
-/// How long `git` may take and how much it may say.
+/// How long a program may take and how much it may say.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RunLimits {
     pub time: Duration,
@@ -25,6 +25,50 @@ pub struct RunLimits {
 
 /// Of what it says is wrong, for a message to the user.
 const ERRORS: usize = 16 * 1024;
+
+/// What a program answered.
+#[derive(Debug)]
+pub struct Output {
+    pub bytes: Vec<u8>,
+    /// Its exit code. Some programs say something with it.
+    pub code: i32,
+    /// The start of what it said was wrong.
+    pub errors: String,
+}
+
+#[derive(Debug)]
+pub enum RunError {
+    /// It took longer than [`RunLimits::time`].
+    TimedOut,
+    /// More output than [`RunLimits::output`].
+    TooMuch,
+    /// Its caller stopped it.
+    Stopped,
+    /// A signal ended it.
+    Killed,
+    /// It couldn't be started, or not be heard.
+    Io(io::Error),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TimedOut => f.write_str("it took too long and was stopped"),
+            Self::TooMuch => f.write_str("its answer is too large"),
+            Self::Stopped => f.write_str("it was stopped"),
+            Self::Killed => f.write_str("it was ended by a signal"),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl From<io::Error> for RunError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
 
 /// A program that leads its own process group. Its number stays its own until it is waited for, which only happens
 /// after the whole group was killed ([`Self::finish`]), so no signal can reach a stranger.
@@ -90,7 +134,9 @@ fn read_some(from: &mut impl Read, into: &mut Vec<u8>, most: usize, is_cut: bool
     Ok(true)
 }
 
-pub(super) fn run(mut command: Command, mut input: &[u8], limits: RunLimits, stop: &AtomicBool) -> Result<Output, GitError> {
+/// Runs it, with `input` to read, until `stop` says otherwise. An exit code other than 0 isn't an error here. When this
+/// returns, nothing that it started runs any more, unless that has left its process group.
+pub fn run(mut command: Command, mut input: &[u8], limits: RunLimits, stop: &AtomicBool) -> Result<Output, RunError> {
     let start = Instant::now();
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = CommandWrap::from(command).wrap(ProcessGroup::leader()).spawn()?;
@@ -125,13 +171,13 @@ pub(super) fn run(mut command: Command, mut input: &[u8], limits: RunLimits, sto
             stderr = None;
         }
         let why = if bytes.len() > limits.output {
-            GitError::TooMuch
+            RunError::TooMuch
         } else if has_ended {
             break;
         } else if stop.load(Relaxed) {
-            GitError::Stopped
+            RunError::Stopped
         } else if start.elapsed() >= limits.time {
-            GitError::TimedOut
+            RunError::TimedOut
         } else {
             let mut pipes = Vec::with_capacity(3);
             pipes.extend(stdin.as_ref().map(|pipe| PollFd::new(pipe, PollFlags::OUT)));
@@ -148,7 +194,7 @@ pub(super) fn run(mut command: Command, mut input: &[u8], limits: RunLimits, sto
         return Err(why);
     }
     errors.truncate(ERRORS);
-    let code = running.finish()?.code().ok_or(GitError::Killed)?;
+    let code = running.finish()?.code().ok_or(RunError::Killed)?;
     Ok(Output { bytes, code, errors: String::from_utf8_lossy(&errors).into_owned() })
 }
 

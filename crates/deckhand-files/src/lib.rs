@@ -7,6 +7,8 @@ pub mod json_file;
 pub mod lock;
 pub mod package;
 pub mod parsers;
+pub mod program;
+pub mod programs;
 pub mod read;
 pub mod save;
 pub mod sealed;

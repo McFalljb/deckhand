@@ -265,7 +265,6 @@ build/deckhand-core-serve serve --run ~/.local/state/deckhand/run --data ~/.loca
 python3 tests/linux-core-smoke.py build/deckhand-core-serve   # test mode in a temp dir: hello, get_state, a shell tab
 python3 tests/linux-holder-smoke.py build/deckhand-core-serve # a shell outlives SIGTERM and kill -9 of the core
 build/deckhand-core-serve install --data ~/.local/share/deckhand   # the binary and the systemd user unit (below)
-tests/linux-systemd-check.sh build/deckhand-core-serve   # install under a fake HOME; systemd-analyze verify
 ```
 
 - **systemd** (M6-L2, `src/core/launch_linux.odin`, `src/core/systemd_unit.odin`): `install`
@@ -337,11 +336,9 @@ tests/linux-systemd-check.sh build/deckhand-core-serve   # install under a fake 
 - **Checks:** `./build.sh test` type-checks `src/coremain`, `src/holder` and the core's packages
   with `-target:linux_amd64` (about a second). CI's `linux` job builds the core and the holder,
   runs the wires', the trust rules', the holder's (re-exec under load included) and the core's
-  unit tests on Linux, `tests/linux-core-smoke.py` (also with `--default-dirs`),
+  unit tests on Linux, `tests/linux-core-smoke.py` (also with `--default-dirs`) and
   `tests/linux-holder-smoke.py` (a shell outlives SIGTERM and kill -9 of the core, adopted
-  exactly, then from the tails), and `tests/linux-systemd-check.sh --real`, which turns linger
-  on for the runner's user (with sudo: CI only) and starts the unit from `connect` (its holder in
-  a scope), then restarts and stops it. Last, `linux-holder-smoke.py --systemd` runs a core as a
+  exactly, then from the tails). Last, `linux-holder-smoke.py --systemd` runs a core as a
   transient service with systemd's default `KillMode=control-group` and checks that
   `systemctl --user stop` leaves its shell running.
 - **No window on Linux:** the window door refuses every framed hello but a hub's

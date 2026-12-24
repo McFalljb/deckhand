@@ -67,6 +67,8 @@ const ERR_SEC_CS_REQ_FAILED: OSStatus = -67050; // valid, but not what the requi
 const K_SEC_CODE_SIGNATURE_ADHOC: i64 = 0x0002;
 const K_CF_NUMBER_SINT64_TYPE: CFIndex = 4;
 const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
+/// Every architecture in a program, and every program in a bundle.
+const K_SEC_CS_CHECK_ALL: u32 = 1 << 0 | 1 << 3;
 const K_SEC_CS_STRICT_VALIDATE: u32 = 1 << 4;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
@@ -100,6 +102,14 @@ fn cf_string(v: CFTypeRef) -> String {
         }
         std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
     }
+}
+
+/// A CFNumber's value.
+fn cf_number(v: CFTypeRef) -> Option<i64> {
+    let mut number: i64 = 0;
+    // SAFETY: v is null or a live CF object, and `number` is of the kind that is said.
+    let is_one = unsafe { !v.is_null() && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, K_CF_NUMBER_SINT64_TYPE, (&raw mut number).cast()) != 0 };
+    is_one.then_some(number)
 }
 
 fn cf_string_make(s: &str) -> Option<Owned> {
@@ -150,11 +160,7 @@ fn own_signature_read() -> OwnSignature {
         if id.is_empty() {
             return OwnSignature::default();
         }
-        let fv = CFDictionaryGetValue(info.0, kSecCodeInfoFlags);
-        let mut flags: i64 = 0;
-        if fv.is_null() || CFGetTypeID(fv) != CFNumberGetTypeID() || CFNumberGetValue(fv, K_CF_NUMBER_SINT64_TYPE, (&mut flags as *mut i64).cast()) == 0 {
-            return OwnSignature::default();
-        }
+        let Some(flags) = cf_number(CFDictionaryGetValue(info.0, kSecCodeInfoFlags)) else { return OwnSignature::default() };
         let adhoc = flags & K_SEC_CODE_SIGNATURE_ADHOC != 0;
         let mut leaf = String::new();
         let certs = CFDictionaryGetValue(info.0, kSecCodeInfoCertificates);
@@ -238,10 +244,11 @@ pub fn check_peer(tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
     (peer_code_allowed(&own, ids, &got), got)
 }
 
-pub fn code_of_file(path: &Path) -> Option<CodeIdentity> {
+/// The code in a file or a bundle, and what is known of its signature.
+fn static_code(path: &Path) -> Option<(Owned, Owned)> {
     // the framework would cut it at a zero byte, and judge another file
     let path = Some(path.as_os_str().as_bytes()).filter(|p| !p.contains(&0))?;
-    // SAFETY: every CF object below is checked for null and type before use, and released by Owned.
+    // SAFETY: every CF object below is checked for null before use, and released by Owned.
     unsafe {
         let url = Owned::new(CFURLCreateFromFileSystemRepresentation(std::ptr::null(), path.as_ptr(), path.len() as CFIndex, 0))?;
         let mut code: CFTypeRef = std::ptr::null();
@@ -253,9 +260,27 @@ pub fn code_of_file(path: &Path) -> Option<CodeIdentity> {
         if SecCodeCopySigningInformation(code.0, K_SEC_CS_SIGNING_INFORMATION, &mut info) != 0 {
             return None;
         }
-        let info = Owned::new(info)?;
-        let identifier = cf_string(CFDictionaryGetValue(info.0, kSecCodeInfoIdentifier));
-        let valid = SecStaticCodeCheckValidity(code.0, K_SEC_CS_STRICT_VALIDATE, std::ptr::null()) == 0;
-        (!identifier.is_empty()).then_some(CodeIdentity { valid, identifier })
+        Some((code, Owned::new(info)?))
     }
+}
+
+pub fn code_of_file(path: &Path) -> Option<CodeIdentity> {
+    let (code, info) = static_code(path)?;
+    // SAFETY: both are live CF objects of the kinds that these ask for.
+    let (identifier, status) = unsafe { (cf_string(CFDictionaryGetValue(info.0, kSecCodeInfoIdentifier)), SecStaticCodeCheckValidity(code.0, K_SEC_CS_STRICT_VALIDATE, std::ptr::null())) };
+    (!identifier.is_empty()).then_some(CodeIdentity { valid: status == 0, identifier })
+}
+
+pub fn check_file(path: &Path, ids: &[&str]) -> Decision {
+    let own = own_signature();
+    let Some(requirement) = peer_requirement(&own, ids).and_then(|text| requirement_make(&text)) else { return Decision::NoCode };
+    let Some((code, info)) = static_code(path) else { return Decision::NoCode };
+    // SAFETY: they are live CF objects of the kinds that these ask for.
+    let (identifier, flags, status) = unsafe {
+        let identifier = cf_string(CFDictionaryGetValue(info.0, kSecCodeInfoIdentifier));
+        (identifier, cf_number(CFDictionaryGetValue(info.0, kSecCodeInfoFlags)), SecStaticCodeCheckValidity(code.0, K_SEC_CS_STRICT_VALIDATE | K_SEC_CS_CHECK_ALL, requirement.0))
+    };
+    // the flags are the kernel's own, as the file asks for them
+    let got = CodeCheck { found: true, valid: [0, ERR_SEC_CS_REQ_FAILED].contains(&status), meets: status == 0, identifier, flags: flags.unwrap_or(0) as u32, status, ..Default::default() };
+    peer_code_allowed(&own, ids, &got)
 }

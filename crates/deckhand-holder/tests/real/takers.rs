@@ -11,7 +11,7 @@ use deckhand_holder_wire::Instance;
 use deckhand_holder_wire::handoff::{GO, Give, TAKE, Taker, Took};
 use deckhand_holder_wire::limits::STATE_MAX;
 use deckhand_holder_wire::state::{Owner, State, Watch};
-use deckhand_os::{fd, sock};
+use deckhand_os::{fd, lock, sock};
 use rustix::process::{Resource, Rlimit, setrlimit};
 
 use crate::core::Core;
@@ -23,10 +23,14 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_state_that_there_is_no_room_for_is_an_error", a_state_that_there_is_no_room_for_is_an_error),
 ];
 
+/// What is in every state.
+const OWN: [Owner; 2] = [Owner::Listener, Owner::HolderLock];
+
 struct Giver {
     folder: tempfile::TempDir,
     link: Option<OwnedFd>,
     listener: OwnedFd,
+    lock: std::fs::File,
     state: State,
     taker: Ends,
 }
@@ -44,6 +48,7 @@ impl Giver {
         std::fs::set_permissions(folder.path().join("run/v2"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let socket = text("run/v2/holder-00000001.sock");
         let listener = sock::listen(Path::new(&socket)).unwrap();
+        let lock = lock::be_the_one(&folder.path().join("run/v2")).unwrap().unwrap();
         let (link, its) = sock::pair().unwrap();
         fd::pass_on(&its).unwrap();
         // nobody's number that it could let go
@@ -60,7 +65,7 @@ impl Giver {
         });
         let taker = Ends(command.spawn().unwrap());
         let state = State { instance: Instance([7; 16]), mark: vec![], run_dir: text("run"), data_dir: text("data"), socket, successor: None, watch: Watch::default(), children: vec![] };
-        let it = Self { folder, link: Some(link), listener, state, taker };
+        let it = Self { folder, link: Some(link), listener, lock, state, taker };
         assert_eq!(it.hear::<8>(), Some(TAKE));
         it
     }
@@ -85,7 +90,7 @@ impl Giver {
         self.say(state, &[]);
     }
     fn give_all(&self) {
-        self.give(&self.state.write(&[Owner::Listener]).unwrap(), &[self.listener.as_fd()]);
+        self.give(&self.state.write(&OWN).unwrap(), &[self.listener.as_fd(), self.lock.as_fd()]);
         assert_eq!(self.hear::<16>().and_then(|words| Took::read(&words)), Some(Took::Done));
     }
     /// It ends as one that failed, and has never served.
@@ -146,16 +151,21 @@ fn what_isnt_a_holders_state_is_refused() {
         it.ends();
         assert!(it.log().contains("it can't go on for the older holder"), "{}", it.log());
     };
-    let good = |it: &Giver| it.state.write(&[Owner::Listener]).unwrap();
-    let elsewhere = |it: &Giver| State { data_dir: "/elsewhere".into(), ..it.state.clone() }.write(&[Owner::Listener]).unwrap();
+    let good = |it: &Giver| it.state.write(&OWN).unwrap();
+    let elsewhere = |it: &Giver| State { data_dir: "/elsewhere".into(), ..it.state.clone() }.write(&OWN).unwrap();
     let some_file = std::fs::File::open("/dev/null").unwrap();
-    no(&|it| it.give(&good(it), &[some_file.as_fd()]));
-    no(&|it| it.give(&good(it), &[it.listener.as_fd(), it.listener.as_fd()]));
-    let with_lock = |it: &Giver, lock: &std::fs::File| it.give(&it.state.write(&[Owner::Listener, Owner::Lock]).unwrap(), &[it.listener.as_fd(), lock.as_fd()]);
+    no(&|it| it.give(&good(it), &[some_file.as_fd(), it.lock.as_fd()]));
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), it.lock.as_fd(), it.lock.as_fd()]));
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), some_file.as_fd()]));
+    // the right folder, and yet the lock is another's; and one that has a lock, and is another folder or a file
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), std::fs::File::open(it.folder.path().join("run/v2")).unwrap().as_fd()]));
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), lock::be_the_one(&it.folder.path().join("run")).unwrap().unwrap().as_fd()]));
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), std::fs::File::create(it.folder.path().join("run/v2/holder.lock")).unwrap().as_fd()]));
+    let with_lock = |it: &Giver, lock: &std::fs::File| it.give(&it.state.write(&[OWN[0], OWN[1], Owner::Lock]).unwrap(), &[it.listener.as_fd(), it.lock.as_fd(), lock.as_fd()]);
     no(&|it| with_lock(it, &some_file));
     no(&|it| with_lock(it, &std::fs::File::open(it.folder.path()).unwrap()));
     no(&|it| it.give(b"nothing of the kind", &[it.listener.as_fd()]));
-    no(&|it| it.give(&elsewhere(it), &[it.listener.as_fd()]));
+    no(&|it| it.give(&elsewhere(it), &[it.listener.as_fd(), it.lock.as_fd()]));
     no(&|it| it.say(b"DHG1 of the older", &[]));
     // a stream that ends in the middle
     let mut it = Giver::new();

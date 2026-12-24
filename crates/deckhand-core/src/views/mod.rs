@@ -109,7 +109,8 @@ impl Shown {
         self.waits = false;
         self.send_whole(to);
     }
-    /// What moved. Built again is only what was built from something that moved.
+    /// What moved. Built again is only what was built from something that moved. A change is only of what was there and still
+    /// is: if a view comes or goes, everything is sent whole.
     pub fn moved(&mut self, see: &See<'_>, to: &mut To<'_>) {
         let tables = see.model.tables();
         let has_moved = |read: &Read| read.iter().any(|(table, generation)| tables[*table].generation() != *generation);
@@ -117,13 +118,10 @@ impl Shown {
             return;
         }
         if self.read.get(&None).is_some_and(has_moved) {
-            let had: Vec<_> = self.read.keys().copied().collect();
             let before = std::mem::take(&mut self.views);
             self.build_all(see);
-            if !had.iter().eq(self.read.keys()) {
-                return self.all(see, to);
-            }
-            return self.send_moved(before.diff(&self.views), to);
+            let moved = (tables::there(&before) == tables::there(&self.views)).then(|| before.diff(&self.views));
+            return self.send_moved(moved, to);
         }
         let (mut old, mut new) = (Views::default(), Views::default());
         let views: Vec<_> = self.read.iter().filter(|(_, read)| has_moved(read)).filter_map(|(view, _)| *view).collect();
@@ -131,7 +129,7 @@ impl Shown {
             self.build(view, see, &mut new);
             tables::take(view, &mut self.views, &mut old);
         }
-        let moved = old.diff(&new);
+        let moved = (tables::there(&old) == tables::there(&new)).then(|| old.diff(&new));
         self.read.keys().flatten().for_each(|view| tables::take(*view, &mut new, &mut self.views));
         self.send_moved(moved, to);
     }
@@ -149,9 +147,17 @@ impl Shown {
         self.built.push(view);
         self.read.insert(Some(view), noting(see.model, || tables::build(view, see, into)));
     }
-    fn send_moved(&mut self, moved: Option<ViewsDelta>, to: &mut To<'_>) {
-        let Some(moved) = moved else { return };
+    /// `moved`: `None` if that can't be said as a change.
+    fn send_moved(&mut self, moved: Option<Option<ViewsDelta>>, to: &mut To<'_>) {
         let after = self.rev;
+        let moved = match moved {
+            Some(None) => return,
+            Some(Some(moved)) => moved,
+            None => {
+                self.rev = next(after);
+                return self.send_whole(to);
+            }
+        };
         self.rev = next(after);
         let message = write(&CoreMessage::ViewDelta(ViewDelta { after, at: ViewRev { epoch: to.run, rev: self.rev }, moved }));
         if message.len() > FRAME_BYTES_MAX as usize {

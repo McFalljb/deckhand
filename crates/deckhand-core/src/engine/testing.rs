@@ -20,7 +20,7 @@ use deckhand_protocol::{
     hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
     id::AgentId,
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
-    policy::{Control, Level, Policies, Policy, PolicyChange, PolicyControl},
+    policy::{AgentRights, Control, Level, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
     version::PROTOCOL,
@@ -278,6 +278,14 @@ pub fn start(there: &There) -> Result<Core, String> {
     core.check();
     Ok(core)
 }
+/// What a tab's agent may on this level, and maybe further than its session.
+pub fn rights(level: Level, reach: Option<Reach>) -> AgentRights {
+    let (mut policies, role) = (Policies::new(Policy::preset(level)), AgentRole::TabAgent);
+    // (a script is the command of somebody who may handle the whole workspace)
+    let changes = [Some(PolicyChange::Control(PolicyControl { role, control: Control::Workspace })), reach.map(|reach| PolicyChange::Reach(PolicyReach { role, reach }))];
+    changes.into_iter().flatten().for_each(|change| policies.change(None, change).unwrap());
+    policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap()
+}
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
@@ -376,11 +384,7 @@ impl Desk {
     /// An agent with a tab of its own, and with the rights that it has on this level.
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
         let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-        let mut policies = Policies::new(Policy::preset(level));
-        // (a script is the command of somebody who may handle the whole workspace)
-        policies.change(None, PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Workspace })).unwrap();
-        let rights = policies.rights(None, AgentRole::TabAgent, deckhand_protocol::agent::Confinement::None, true).unwrap();
-        self.program(Token { caller, gets: Gets::Rights(Box::new(rights)), tab: None, session: None, good: Good::Anywhere })
+        self.program(Token { caller, gets: Gets::Rights(Box::new(rights(level, None))), tab: None, session: None, good: Good::Anywhere })
     }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {

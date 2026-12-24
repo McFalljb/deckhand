@@ -7,8 +7,9 @@ use deckhand_protocol::{
         CommandName,
         desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
+    id::AgentId,
     message::NoticePosted,
-    policy::Level,
+    policy::{Level, Reach},
     text::Secret,
     view::ViewName,
 };
@@ -1280,7 +1281,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     assert_eq!(see(&here).file(&file).as_str(), "/home/ada/work/src/b.md");
     let outside = Place::new("/home/ada/private.md").unwrap();
     assert_eq!((see(&there).file(&outside).as_str(), see(&there).host(&outside)), ("private.md", None));
-    let agent = Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent };
+    let agent = an_agent();
     let told = |who| (see(who).here(1), see(who).only_here(1).map(|it| *it.get()));
     assert_eq!([&here, &agent, &there].map(told), [(Some(1), Some(1)), (Some(1), None), (None, None)]);
     let root = handle.as_str().strip_suffix("/src/b.md").unwrap();
@@ -1295,7 +1296,6 @@ fn nobody_sees_or_is_asked_what_isnt_for_them() {
     use deckhand_protocol::{
         hello::{Client as Kind, PluginHello},
         plugin::PluginCapability,
-        policy::{Control, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
     };
     let mut desk = Desk::new();
     let package = Sha256([5; 32]);
@@ -1315,13 +1315,7 @@ fn nobody_sees_or_is_asked_what_isnt_for_them() {
         assert_eq!(sees(&client), (bell, questions), "{:?}", client.welcome.caller);
     }
     // An agent sees the desk as soon as it reaches that far.
-    let Caller::Agent { agent: id, role } = agent.welcome.caller.clone() else { panic!() };
-    let mut policies = Policies::new(Policy::preset(Level::Free));
-    for change in [PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal }), PolicyChange::Control(PolicyControl { role, control: Control::Workspace })] {
-        policies.change(None, change).unwrap();
-    }
-    let rights = policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap();
-    desk.does(|cx| tokens::change_rights(cx, &id, &rights));
+    desk.does(|cx| tokens::change_rights(cx, &AgentId::here(1), &rights(Level::Free, Some(Reach::AllLocal))));
     assert_eq!((desk.hears(&mut agent), sees(&agent)), (vec![], (true, true)));
     // What only this machine's window is for goes to no other, whoever is named.
     let mut agent = desk.agent(3, Level::Free);
@@ -1405,19 +1399,12 @@ fn nobody_hears_of_themselves() {
         activity::{Exit, Outcome as Ended},
         id::{SessionId, TabId},
         message::{SessionClosed, SessionFocused, TabChanged, TabExited},
-        policy::{Control, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
         view::Mark,
     };
     let mut desk = Desk::new();
     let script =
         |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: tokens::Good::Anywhere };
-    let role = deckhand_protocol::caller::AgentRole::TabAgent;
-    let mut policies = Policies::new(Policy::preset(Level::Free));
-    for change in [PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal }), PolicyChange::Control(PolicyControl { role, control: Control::Workspace })] {
-        policies.change(None, change).unwrap();
-    }
-    let rights = policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap();
-    let agent = Token { caller: Caller::Agent { agent: "agt_1".parse().unwrap(), role }, gets: tokens::Gets::Rights(Box::new(rights)), ..script(1, 1) };
+    let agent = Token { caller: an_agent(), gets: tokens::Gets::Rights(Box::new(rights(Level::Free, Some(Reach::AllLocal)))), ..script(1, 1) };
     // (the agent has two clients: its CLI is another one than its integration)
     let mut all = [desk.window(), desk.program(agent.clone()), desk.program(agent), desk.program(script(2, 1)), desk.program(script(3, 2))];
     let start = events_after(&mut desk, &mut all[0], None).1;
@@ -1545,6 +1532,34 @@ fn a_view_can_be_of_several_domains() {
     desk.does(|cx| cx.model.probe.unset("question"));
     desk.hears(&mut window);
     assert!(asks(&window).len() == 1 && !asks(&window).contains(&its));
+}
+
+/// Like the files, while no checkout is chosen. Nobody subscribes anew for it.
+#[test]
+fn a_view_that_wasnt_there_and_now_is_comes_whole() {
+    let mut desk = Desk::new();
+    let (window, agent) = (desk.window(), desk.agent(1, Level::Free));
+    let rights = rights(Level::Free, Some(Reach::AllLocal));
+    let mut all = [window, agent];
+    desk.does(|cx| cx.model.probe.set("recoverable", "no"));
+    // (who sees what is looked at again for the agent, when its rights are written down)
+    for rights_too in [false, true] {
+        desk.does(|cx| tokens::change_rights(cx, &AgentId::here(1), &rights));
+        all.iter_mut().for_each(|client| desk.watch(client, &[ViewName::Recoverable, ViewName::Notifications]));
+        for (is_there, bells) in [("yes", 1), ("yes", 2), ("no", 3), ("yes", 4), ("no", 5)] {
+            desk.does(|cx| {
+                cx.model.probe.set("recoverable", is_there);
+                crate::activity::post(cx, NoticeKind::Finished, "x", None);
+                if rights_too {
+                    tokens::change_rights(cx, &AgentId::here(1), &rights);
+                }
+            });
+            for client in &mut all {
+                assert_eq!(desk.hears(client), []);
+                assert_eq!((client.views.views().recoverable.is_some(), unread(client)), (is_there == "yes", bells + if rights_too { 5 } else { 0 }), "{:?}", client.welcome.caller);
+            }
+        }
+    }
 }
 
 #[test]

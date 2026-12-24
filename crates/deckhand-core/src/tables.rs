@@ -118,6 +118,12 @@ macro_rules! views {
                 into.$field = crate::$($make)::*(see).into();
                 $( $(#[$m])* if let Some(view) = &mut into.$field { crate::$($fill)::*(see, view) } )*
             } )* }
+            #[cfg(test)]
+            crate::probe::comes_or_goes(view, see, into);
+        }
+        /// Which there are.
+        pub(crate) fn there(views: &Views) -> Vec<ViewName> {
+            [$( views.$field.is_some().then_some(ViewName::$view) ),*].into_iter().flatten().collect()
         }
         /// Moves one view, if it is there.
         pub(crate) fn take(view: ViewName, from: &mut Views, to: &mut Views) {

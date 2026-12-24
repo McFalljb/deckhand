@@ -18,7 +18,7 @@ use deckhand_protocol::{
     policy::Reach,
     table::Table,
     text::{Line, Secret, Text, Wall},
-    view::{AskRow, Asked, AskedInTerminal},
+    view::{AskRow, Asked, AskedInTerminal, ViewName, Views},
 };
 
 use crate::{
@@ -97,6 +97,15 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
     let Some(ask) = see.model.probe.row("question").map(|id| id.parse().unwrap()) else { return };
     let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
     all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
+}
+
+/// One view is there or isn't, as `recoverable` says, whoever makes it.
+pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {
+    if view == ViewName::Recoverable
+        && let Some(is_there) = see.model.probe.row("recoverable")
+    {
+        into.recoverable = (is_there == "yes").then(Table::default);
+    }
 }
 
 pub fn a_script(script: &str) -> Command {

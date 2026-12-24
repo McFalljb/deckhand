@@ -8,6 +8,8 @@
 //! | an integration | turns, tasks, dialogs, the end of a quota | [`Report::Saw`] |
 //! | the core | that the program runs or ended, a lost link, a prompt it gave, its own questions, the agents this one started | the others |
 
+use std::collections::VecDeque;
+
 use crate::{
     agent::{DialogOpenedFact, Fact, SubagentAskedFact, TaskBeganFact, TaskEndedFact, TaskKind, TaskRow, TurnEnd},
     caller::{AgentRole, Caller},
@@ -180,8 +182,18 @@ pub const TURN_WAIT_MS: i64 = 20_000;
 pub const ENDED_MAX: usize = 32;
 /// No agent runs more at once. What an integration says beyond that isn't believed.
 pub const RUNNING_MAX: usize = 512;
-/// Ends whose beginning may still come, questions, warnings, subagents that were asked for.
+/// So many later reports can overtake a hook, and it still counts as if it had come in time.
+pub const OVERTAKEN_MAX: usize = 256;
+/// Questions, warnings, subagents that were asked for.
 const WAITING_MAX: usize = 32;
+
+/// By both clocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Now {
+    pub wall: Wall,
+    /// The clock of this machine that hooks take `began` from (`agent.report`): nanoseconds, and never set back.
+    pub clock: Serial,
+}
 
 /// What is reported of an agent.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,6 +217,7 @@ pub enum Report {
         agent: AgentId,
         title: Line,
     },
+    /// Its end can be known before its start is. The id is never used again, so it stays ended.
     ChildEnded {
         agent: AgentId,
         outcome: Outcome,
@@ -236,12 +249,12 @@ pub enum Odd {
     Ended,
     /// There can't be so many.
     TooMany,
-    /// A hook that started later said something else of it.
+    /// More than `OVERTAKEN_MAX` reports overtook it.
     Older,
 }
 
 /// Where the ids of new tasks and questions come from. It never gives one twice, except for the same thing: whoever
-/// remembers the harness's own names over a restart can give the ids of before.
+/// remembers the harness's own names over a restart can give the ids of before. Not every one it gives is used.
 pub trait NewIds {
     fn task(&mut self, name: &Line) -> TaskId;
     fn ask(&mut self, dialog: &Line) -> AskId;
@@ -258,30 +271,56 @@ pub enum Reporter {
 }
 
 /// One agent: what it started, and what is known of it.
+///
+/// **What hooks say counts in the order in which they began,** whatever order they come in, and what comes twice counts
+/// once. So the last reports are kept in that order. One that was overtaken is put in its place, and everything after it
+/// is read again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
+    who: Who,
+    facts: Facts,
+    /// With hooks: the last reports, and what was known before the first of them.
+    recent: VecDeque<Said>,
+    before: Facts,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Who {
     agent: AgentId,
     role: AgentRole,
     harness: HarnessId,
     parent: Option<AgentId>,
-    tasks: Vec<Task>,
-    facts: Facts,
+    reporter: Reporter,
+    /// It was started to give a result, and without one it failed.
+    answers: bool,
+}
+
+/// A report, and when what it says began.
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    clock: Serial,
+    at: Wall,
+    report: Report,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Task {
     name: Name,
+    /// By the clock. With the name it says which one this is, when reports are read again.
+    began: Serial,
     row: TaskRow,
     /// A subagent's, by which what was asked for finds it.
     agent_type: Option<Line>,
-    /// When the hook began that last said something of it.
-    as_of: Option<Serial>,
-    active: Wall,
     /// Its own limit, and whether it may be quiet: another program does its work.
     until: Option<Wall>,
     elsewhere: bool,
-    /// It was said that nothing happens in it, and nothing has since.
-    told: bool,
+    seen: Seen,
+}
+/// When a task last showed that something happens in it, and since when it was said to be quiet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    active: Wall,
+    told: Option<Wall>,
 }
 /// The harness's own names and the core's agents can't be taken for each other.
 #[derive(Debug, Clone, PartialEq)]
@@ -290,16 +329,13 @@ enum Name {
     Agent(AgentId),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 struct Facts {
-    reporter: Reporter,
-    /// It was started to give a result, and without one it failed.
-    answers: bool,
+    tasks: Vec<Task>,
     run: Run,
     /// Nobody has said anything that counts since then.
     silent: Option<Wall>,
     turn: bool,
-    turn_as_of: Option<Serial>,
     /// Deckhand gave it a prompt then, and no turn began since.
     prompted: Option<Wall>,
     /// The oldest first. With `dialog`: one of the harness itself, by its own name.
@@ -311,14 +347,11 @@ struct Facts {
     /// What its last turn failed with.
     failed: Option<Line>,
     stopped: Option<Caller>,
-    /// Ends of tasks and dialogs that nobody has heard of yet: one hook can overtake another.
-    early: Vec<(Line, Serial)>,
-    /// The newest list of everything that runs.
-    list_as_of: Option<Serial>,
     asked_for: Vec<SubagentAskedFact>,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Run {
+    #[default]
     NotYet,
     Now,
     Over(Option<Exit>),
@@ -327,72 +360,40 @@ enum Run {
 struct Ask {
     ask: AskId,
     dialog: Option<Line>,
-    as_of: Option<Serial>,
-}
-
-/// Whether what a hook said is older than what is known. Over a link everything comes in its order.
-fn older(this: Option<Serial>, known: Option<Serial>) -> bool {
-    matches!((this, known), (Some(this), Some(known)) if this < known)
 }
 
 impl Activity {
     /// `answers`: it is started to give a result. A tab isn't, a subagent and a job are.
     pub fn new(agent: AgentId, role: AgentRole, harness: HarnessId, parent: Option<AgentId>, reporter: Reporter, answers: bool) -> Self {
-        let facts = Facts {
-            reporter,
-            answers,
-            run: Run::NotYet,
-            silent: None,
-            turn: false,
-            turn_as_of: None,
-            prompted: None,
-            asks: vec![],
-            quota: None,
-            model: None,
-            result: false,
-            warnings: vec![],
-            failed: None,
-            stopped: None,
-            early: vec![],
-            list_as_of: None,
-            asked_for: vec![],
-        };
-        Self { agent, role, harness, parent, tasks: vec![], facts }
+        let who = Who { agent, role, harness, parent, reporter, answers };
+        Self { who, facts: Facts::default(), recent: VecDeque::new(), before: Facts::default() }
     }
 
     pub fn agent(&self) -> AgentId {
-        self.agent
+        self.who.agent
     }
     pub fn harness(&self) -> &HarnessId {
-        &self.harness
+        &self.who.harness
     }
     pub fn parent(&self) -> Option<AgentId> {
-        self.parent
+        self.who.parent
     }
     /// What it started, the oldest first: all that runs, and the last that ended.
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
-        self.tasks.iter().map(|task| &task.row)
-    }
-    /// When a task last showed that something happens in it.
-    pub fn last_active(&self, task: TaskId) -> Option<Wall> {
-        self.tasks.iter().find(|there| there.row.task == task).map(|task| task.active)
+        self.facts.tasks.iter().map(|task| &task.row)
     }
 
-    /// Whether to say now that nothing happens in a task: once, until something does. `computed`: when its own processes
-    /// last used computing time. Where nobody knows that, nothing is claimed, so don't ask.
+    /// Whether to say now that nothing happens in a task, and since when: once, until something does. `computed`: when its
+    /// own processes last used computing time. Where nobody knows that, nothing is claimed, so don't ask.
     ///
     /// **An open command is work, not a stall.** It takes both, no output and no computing time for `quiet_ms`, and the
     /// task's own limit has to be over if it has one. A timer and a server are never asked about.
-    pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> bool {
-        let Some(task) = self.tasks.iter_mut().find(|there| there.row.task == task) else { return false };
-        let last = task.active.max(computed);
-        if last > task.active {
-            (task.active, task.told) = (last, false);
-        }
-        let quiet = now.ms().saturating_sub(last.ms()) >= quiet_ms.into() && task.until.is_none_or(|until| now >= until);
-        let stalled = quiet && task.row.ended.is_none() && task.row.kind.holds() && !task.elsewhere && !task.told;
-        task.told |= stalled;
-        stalled
+    pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {
+        let task = self.facts.tasks.iter_mut().find(|there| there.row.task == task && there.row.ended.is_none())?;
+        let since = task.seen.active.max(computed);
+        let quiet = now.ms().saturating_sub(since.ms()) >= quiet_ms.into() && task.until.is_none_or(|until| now >= until);
+        let stalled = quiet && task.row.kind.holds() && !task.elsewhere && task.seen.told.is_none_or(|told| told < since);
+        stalled.then(|| *task.seen.told.insert(since))
     }
 
     /// What it is doing. If several fit, the first of the order at [`ActivityState`].
@@ -404,7 +405,7 @@ impl Activity {
             Run::Now => {}
         }
         let begins = facts.prompted.map(|since| (since, (0..TURN_WAIT_MS).contains(&now.ms().saturating_sub(since.ms()))));
-        let overdue = begins.filter(|(_, soon)| !soon && facts.reporter == Reporter::Hooks).map(|(since, _)| since);
+        let overdue = begins.filter(|(_, soon)| !soon && self.who.reporter == Reporter::Hooks).map(|(since, _)| since);
         if let Some(since) = facts.silent.or(overdue) {
             return ActivityState::Unknown(Unknown { since });
         }
@@ -439,7 +440,7 @@ impl Activity {
             (None, None) => Outcome::Lost(Lost {}),
             (Some(_), None) if facts.quota.is_some() => failed(ErrorCode::QuotaExhausted),
             (Some(exit), None) if !exit.is_good() => failed(ErrorCode::ProgramFailed),
-            (Some(_), None) if facts.answers => failed(ErrorCode::NoResult),
+            (Some(_), None) if self.who.answers => failed(ErrorCode::NoResult),
             (Some(_), None) => done(),
         }
     }
@@ -452,254 +453,287 @@ impl Activity {
         self.facts.warnings.iter().cloned().chain(lost).chain(badly).collect()
     }
 
-    /// Takes in what is reported, and says which tasks ended by it. Nothing that anybody reports, in whatever order, makes
-    /// it panic, and what contradicts itself changes nothing.
-    pub fn report(&mut self, at: Wall, report: Report, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
+    /// Takes in what is reported, and says which tasks ended by it: also one of which it only now became known how. Nothing
+    /// that anybody reports, in whatever order, makes it panic, and what contradicts itself changes nothing.
+    pub fn report(&mut self, now: Now, report: Report, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
+        let began = if let Report::Saw { began, .. } = &report { *began } else { None };
+        let clock = began.unwrap_or(now.clock);
+        let ago = (now.clock.get().saturating_sub(clock.get()) / 1_000_000) as i64;
+        let said = Said { clock, at: Wall::at(now.wall.ms().saturating_sub(ago)), report };
+        let done = self.takes(said, began.is_some(), ids);
+        debug_assert_eq!(self.check(), Ok(()));
+        done
+    }
+
+    fn takes(&mut self, said: Said, hook: bool, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
+        // Over a link everything comes in its order.
+        if self.who.reporter == Reporter::Link || said.report.is_passing() {
+            return self.facts.take(&self.who, &said, None, ids);
+        }
+        if hook && self.recent.iter().any(|there| there.report == said.report) {
+            return Ok(vec![]);
+        }
+        let place = self.recent.partition_point(|there| there.clock <= said.clock);
+        if place == 0 && self.recent.len() >= OVERTAKEN_MAX {
+            return Err(Odd::Older);
+        }
+        self.recent.insert(place, said);
+        let done = if place + 1 == self.recent.len() { self.facts.take(&self.who, &self.recent[place], None, ids) } else { self.read_again(place, ids) };
+        if self.recent.len() > OVERTAKEN_MAX
+            && let Some(oldest) = self.recent.pop_front()
+        {
+            _ = self.before.take(&self.who, &oldest, Some(&self.facts), ids);
+        }
+        done
+    }
+    /// Reads all recent reports again, because the one at `place` is new. Every task and question keeps its id.
+    fn read_again(&mut self, place: usize, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
+        let was = std::mem::replace(&mut self.facts, self.before.clone());
+        let mut done = Ok(vec![]);
+        for (i, said) in self.recent.iter().enumerate() {
+            let took = self.facts.take(&self.who, said, Some(&was), ids);
+            done = if i == place { took } else { done };
+        }
+        let told = |row: &TaskRow| was.tasks.iter().any(|there| there.row.task == row.task && there.row.ended.is_some() && there.row.outcome == row.outcome);
+        done.map(|_| self.tasks().filter(|row| row.ended.is_some() && !told(row)).map(|row| row.task).collect())
+    }
+
+    /// What holds after every report.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let twice = |n: usize, same: &dyn Fn(usize, usize) -> bool| (0..n).any(|i| (0..i).any(|j| same(i, j)));
+        let Facts { tasks, asks, run, .. } = &self.facts;
+        let running = |i: usize| tasks[i].row.ended.is_none();
+        let rules = [
+            (matches!(run, Run::Over(_)) && (0..tasks.len()).any(running), "its program has ended, and a task still runs"),
+            (twice(tasks.len(), &|i, j| tasks[i].row.task == tasks[j].row.task), "two tasks have the same id"),
+            (twice(tasks.len(), &|i, j| running(i) && running(j) && tasks[i].name == tasks[j].name), "one task runs twice"),
+            (twice(asks.len(), &|i, j| asks[i].ask == asks[j].ask), "the same question is asked twice"),
+            (tasks.iter().any(|task| task.row.outcome.is_some() && task.row.ended.is_none()), "a task has an outcome and runs"),
+            (!self.recent.iter().is_sorted_by_key(|said| said.clock), "a report isn't at its place"),
+        ];
+        rules.iter().find(|(broken, _)| *broken).map_or(Ok(()), |(_, rule)| Err(*rule))
+    }
+}
+
+impl Report {
+    /// Whether it says nothing that later reports build on. Then it needs no place among them.
+    fn is_passing(&self) -> bool {
+        let Self::Saw { fact, .. } = self else { return false };
+        match fact {
+            Fact::Now(_) | Fact::Model(_) | Fact::TurnBegan(_) | Fact::TurnEnded(_) | Fact::SubagentAsked(_) | Fact::TaskBegan(_) => false,
+            Fact::TaskEnded(_) | Fact::Tasks(_) | Fact::DialogOpened(_) | Fact::DialogClosed(_) | Fact::QuotaExhausted(_) => false,
+            Fact::TaskOutput(_) | Fact::Conversation(_) | Fact::Todos(_) | Fact::Todo(_) | Fact::Context(_) => true,
+            Fact::Compacted(_) | Fact::Usage(_) | Fact::CommentsTaken(_) => true,
+        }
+    }
+}
+
+/// Everything here is one report after the other, in the order in which they began.
+impl Facts {
+    /// `was`: what was known when the same reports were read before, so that ids stay what they were.
+    fn take(&mut self, who: &Who, said: &Said, was: Option<&Self>, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
         self.forget();
-        match (&report, self.facts.run) {
+        match (&said.report, self.run) {
             (Report::Started, Run::NotYet) => {
-                self.facts.run = Run::Now;
-                self.facts.silent = Some(at);
+                (self.run, self.silent) = (Run::Now, Some(said.at));
                 return Ok(vec![]);
             }
             (Report::Started, Run::Now) => return Err(Odd::Started),
             (Report::Warned(_), Run::NotYet) | (_, Run::Now) => {}
             (_, Run::NotYet) => return Err(Odd::NotStarted),
             (Report::Saw { fact: Fact::TurnEnded(turn), .. }, Run::Over(_)) if turn.result.is_some() => {
-                self.facts.result = true;
+                self.result = true;
                 return Ok(vec![]);
             }
             (Report::Saw { fact: Fact::TaskEnded(_), .. } | Report::ChildEnded { .. }, Run::Over(_)) => {}
             (_, Run::Over(_)) => return Err(Odd::Over),
         }
-        let done = match report {
+        match &said.report {
             Report::Started => unreachable!("answered above"),
-            Report::Saw { fact, began } => self.saw(at, fact, began, ids),
-            Report::LinkLost => {
-                self.facts.silent.get_or_insert(at);
-                Ok(vec![])
-            }
-            Report::Prompted => {
-                if !self.facts.turn {
-                    self.facts.prompted = Some(at);
-                }
-                Ok(vec![])
-            }
-            Report::Asked(ask) => self.asks(Ask { ask, dialog: None, as_of: None }),
+            Report::Saw { fact, .. } => return self.saw(who, said, fact, was, ids),
+            Report::LinkLost => _ = self.silent.get_or_insert(said.at),
+            Report::Prompted => self.prompted = if self.turn { None } else { Some(said.at) },
+            Report::Asked(ask) => return self.asks(Ask { ask: *ask, dialog: None }),
             Report::AskEnded(ask) => {
-                let before = self.facts.asks.len();
-                self.facts.asks.retain(|there| there.ask != ask || there.dialog.is_some());
-                if self.facts.asks.len() < before { Ok(vec![]) } else { Err(Odd::Unknown) }
+                let there = self.asks.iter().position(|there| there.ask == *ask && there.dialog.is_none());
+                self.asks.remove(there.ok_or(Odd::Unknown)?);
             }
-            Report::ChildStarted { agent, title } => {
-                let id = |ids: &mut _| NewIds::task(ids, &Line::cleaned(&agent.to_string()));
-                self.begin(at, Name::Agent(agent), TaskKind::Subagent, title, None, |_| id(ids)).map(|_| vec![])
-            }
-            Report::ChildEnded { agent, outcome } => self.end(at, &Name::Agent(agent), None, None, Some(outcome), None),
-            Report::Warned(warning) => {
-                if self.facts.warnings.len() < WAITING_MAX && !self.facts.warnings.contains(&warning) {
-                    self.facts.warnings.push(warning);
+            Report::ChildStarted { agent, title } => match self.find(&Name::Agent(*agent)) {
+                Some(there) => there.row.title = title.clone(),
+                None => _ = self.begin(said, Name::Agent(*agent), TaskKind::Subagent, title.clone(), was, ids)?,
+            },
+            Report::ChildEnded { agent, outcome } => {
+                let name = Name::Agent(*agent);
+                if self.find(&name).is_none() {
+                    self.begin(said, name.clone(), TaskKind::Subagent, Line::cleaned(&agent.to_string()), was, ids)?;
                 }
-                Ok(vec![])
+                return self.end(said.at, &name, None, outcome.clone(), None);
+            }
+            Report::Warned(warning) => {
+                if self.warnings.len() < WAITING_MAX && !self.warnings.contains(warning) {
+                    self.warnings.push(warning.clone());
+                }
             }
             // (whoever was first ended it)
-            Report::Stopping { by } => {
-                self.facts.stopped.get_or_insert(by);
-                Ok(vec![])
-            }
+            Report::Stopping { by } => _ = self.stopped.get_or_insert_with(|| by.clone()),
             Report::Ended { exit } => {
-                self.facts.run = Run::Over(exit);
-                Ok(self.end_all(at, Some(&Outcome::Lost(Lost {})), |_| true))
+                self.run = Run::Over(*exit);
+                return Ok(self.end_all(said.at, Some(&Outcome::Lost(Lost {})), |_| true));
             }
-        };
-        debug_assert_eq!(self.check(), Ok(()));
-        done
+        }
+        Ok(vec![])
     }
 
-    fn saw(&mut self, at: Wall, fact: Fact, began: Option<Serial>, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
+    fn saw(&mut self, who: &Who, said: &Said, fact: &Fact, was: Option<&Self>, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
         // A hook that comes at all says that the hooks work. A link is good again once it said how everything is.
-        if self.facts.reporter == Reporter::Hooks || matches!(fact, Fact::Now(_)) {
-            self.facts.silent = None;
+        if who.reporter == Reporter::Hooks || matches!(fact, Fact::Now(_)) {
+            self.silent = None;
         }
         match fact {
             Fact::Now(now) => {
-                self.turn(now.turn, began)?;
-                self.facts.asks.retain(|ask| ask.dialog.is_none());
-                now.dialogs.into_iter().take(WAITING_MAX).for_each(|dialog| _ = self.dialog(dialog, began, ids));
-                self.list(at, now.running, began, ids)
+                self.turn(now.turn);
+                now.dialogs.iter().take(WAITING_MAX).for_each(|dialog| _ = self.dialog(dialog, was, ids));
+                return Ok(self.list(said, &now.running, was, ids));
             }
             Fact::TurnBegan(_) => {
-                self.turn(true, began)?;
-                (self.facts.quota, self.facts.failed) = (None, None);
-                Ok(vec![])
+                self.turn(true);
+                (self.quota, self.failed) = (None, None);
             }
             Fact::TurnEnded(turn) => {
-                self.facts.result |= turn.result.is_some();
-                self.turn(false, began)?;
-                self.facts.failed = (turn.how == TurnEnd::Failed).then_some(turn.message).flatten();
-                Ok(vec![])
+                self.turn(false);
+                self.result |= turn.result.is_some();
+                self.failed = turn.message.clone().filter(|_| turn.how == TurnEnd::Failed);
             }
             Fact::SubagentAsked(asked) => {
                 let unnamed = |task: &&mut Task| task.row.kind == TaskKind::Subagent && task.row.ended.is_none() && task.agent_type.as_ref() == Some(&asked.agent_type);
                 // (one is named only once: then its type has done its work)
                 if let Some(task) = self.tasks.iter_mut().rev().find(unnamed) {
-                    (task.row.title, task.agent_type) = (asked.title, None);
-                } else if self.facts.asked_for.len() < WAITING_MAX {
-                    self.facts.asked_for.push(asked);
+                    (task.row.title, task.agent_type) = (asked.title.clone(), None);
+                } else if self.asked_for.len() < WAITING_MAX {
+                    self.asked_for.push(asked.clone());
                 }
-                Ok(vec![])
             }
-            Fact::TaskBegan(task) => self.began(at, task, began, ids),
+            Fact::TaskBegan(task) => self.began(said, task, was, ids)?,
             Fact::TaskOutput(output) => {
-                let task = self.find(&Name::Own(output.task)).ok_or(Odd::Unknown)?;
+                let task = self.find(&Name::Own(output.task.clone())).ok_or(Odd::Unknown)?;
                 if task.row.ended.is_some() {
                     return Err(Odd::Ended);
                 }
-                (task.active, task.told) = (at, false);
-                Ok(vec![])
+                task.seen.active = task.seen.active.max(said.at);
             }
             Fact::TaskEnded(end) => {
-                let (name, exit) = (end.task.clone(), end.exit);
-                let (outcome, output) = self.outcome_of(end);
-                let ended = self.end(at, &Name::Own(name.clone()), began, exit, Some(outcome), output);
-                if let (Err(Odd::Unknown), Some(began)) = (&ended, began) {
-                    self.early(name, began);
-                }
-                ended
+                let (outcome, output) = who.outcome_of(end);
+                return self.end(said.at, &Name::Own(end.task.clone()), end.exit, outcome, output);
             }
-            Fact::Tasks(list) => self.list(at, list.running, began, ids),
-            Fact::DialogOpened(dialog) => self.dialog(dialog, began, ids),
+            Fact::Tasks(list) => return Ok(self.list(said, &list.running, was, ids)),
+            Fact::DialogOpened(dialog) => self.dialog(dialog, was, ids)?,
             Fact::DialogClosed(closed) => {
-                let there = self.facts.asks.iter().position(|ask| ask.dialog.as_ref() == Some(&closed.dialog));
-                match (there, began) {
-                    (Some(at), _) if older(began, self.facts.asks[at].as_of) => return Err(Odd::Older),
-                    (Some(at), _) => _ = self.facts.asks.remove(at),
-                    (None, Some(began)) => {
-                        self.early(closed.dialog, began);
-                        return Err(Odd::Unknown);
-                    }
-                    (None, None) => return Err(Odd::Unknown),
-                }
-                Ok(vec![])
+                let there = self.asks.iter().position(|ask| ask.dialog.as_ref() == Some(&closed.dialog));
+                self.asks.remove(there.ok_or(Odd::Unknown)?);
             }
             Fact::QuotaExhausted(quota) => {
-                self.facts.quota = Some(Parked { why: Quota { harness: self.harness.clone(), account: quota.account }, until: quota.resets });
-                Ok(vec![])
+                self.quota = Some(Parked { why: Quota { harness: who.harness.clone(), account: quota.account.clone() }, until: quota.resets });
             }
             Fact::Model(now) => {
                 // It goes on with another one: what the user chose for this.
-                if self.facts.model.replace(now.model.clone()).is_some_and(|before| before != now.model) {
-                    self.facts.quota = None;
+                if self.model.replace(now.model.clone()).is_some_and(|before| before != now.model) {
+                    self.quota = None;
                 }
-                Ok(vec![])
             }
             // These don't change what it does.
-            Fact::Conversation(_) | Fact::Todos(_) | Fact::Todo(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::CommentsTaken(_) => Ok(vec![]),
+            Fact::Conversation(_) | Fact::Todos(_) | Fact::Todo(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::CommentsTaken(_) => {}
         }
+        Ok(vec![])
     }
 
-    /// A turn began or ended. Either way it doesn't stand at an earlier question of its harness any more.
-    fn turn(&mut self, turn: bool, began: Option<Serial>) -> Result<(), Odd> {
-        if older(began, self.facts.turn_as_of) {
-            return Err(Odd::Older);
-        }
-        (self.facts.turn, self.facts.turn_as_of, self.facts.prompted) = (turn, began, None);
-        self.facts.asks.retain(|ask| ask.dialog.is_none() || older(began, ask.as_of));
-        Ok(())
+    /// A turn began or ended. Either way it doesn't stand at a question of its harness any more.
+    fn turn(&mut self, turn: bool) {
+        (self.turn, self.prompted) = (turn, None);
+        self.asks.retain(|ask| ask.dialog.is_none());
     }
 
-    fn dialog(&mut self, dialog: DialogOpenedFact, began: Option<Serial>, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
-        if older(began, self.facts.turn_as_of) || self.ended_early(&dialog.dialog, began) {
-            return Err(Odd::Older);
-        }
+    fn dialog(&mut self, dialog: &DialogOpenedFact, was: Option<&Self>, ids: &mut impl NewIds) -> Result<(), Odd> {
+        let there = |facts: &Self| facts.asks.iter().find(|ask| ask.dialog.as_ref() == Some(&dialog.dialog)).map(|ask| ask.ask);
         // (told again, it is still the same question)
-        if self.facts.asks.iter().any(|ask| ask.dialog.as_ref() == Some(&dialog.dialog)) {
-            return Ok(vec![]);
+        if there(self).is_some() {
+            return Ok(());
         }
-        self.asks(Ask { ask: ids.ask(&dialog.dialog), dialog: Some(dialog.dialog), as_of: began })
+        let ask = was.and_then(there).unwrap_or_else(|| ids.ask(&dialog.dialog));
+        self.asks(Ask { ask, dialog: Some(dialog.dialog.clone()) }).map(|_| ())
     }
 
     fn asks(&mut self, ask: Ask) -> Result<Vec<TaskId>, Odd> {
-        if self.facts.asks.iter().any(|there| there.ask == ask.ask) {
+        if self.asks.iter().any(|there| there.ask == ask.ask) {
             return Ok(vec![]);
         }
-        if self.facts.asks.len() >= WAITING_MAX {
+        if self.asks.len() >= WAITING_MAX {
             return Err(Odd::TooMany);
         }
-        self.facts.asks.push(ask);
+        self.asks.push(ask);
         Ok(vec![])
     }
 
     /// Everything of the harness's own that runs. What isn't there has ended, and nobody said how.
-    fn list(&mut self, at: Wall, running: Vec<TaskBeganFact>, began: Option<Serial>, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
-        if older(began, self.facts.list_as_of) {
-            return Err(Odd::Older);
-        }
-        self.facts.list_as_of = began;
-        let gone = |task: &Task| matches!(&task.name, Name::Own(name) if !older(began, task.as_of) && !running.iter().any(|there| there.task == *name));
-        let ended = self.end_all(at, None, gone);
-        for task in running {
-            // (one that is known, or that ended meanwhile, is no contradiction in a list)
-            if self.began(at, task, began, ids) == Err(Odd::TooMany) {
-                return Err(Odd::TooMany);
-            }
-        }
-        Ok(ended)
+    fn list(&mut self, said: &Said, running: &[TaskBeganFact], was: Option<&Self>, ids: &mut impl NewIds) -> Vec<TaskId> {
+        let gone = |task: &Task| matches!(&task.name, Name::Own(name) if !running.iter().any(|there| there.task == *name));
+        let ended = self.end_all(said.at, None, gone);
+        // (too many are no reason to keep back what ended)
+        running.iter().for_each(|task| _ = self.began(said, task, was, ids));
+        ended
     }
 
-    fn began(&mut self, at: Wall, task: TaskBeganFact, began: Option<Serial>, ids: &mut impl NewIds) -> Result<Vec<TaskId>, Odd> {
+    fn began(&mut self, said: &Said, task: &TaskBeganFact, was: Option<&Self>, ids: &mut impl NewIds) -> Result<(), Odd> {
         let name = Name::Own(task.task.clone());
-        if self.find(&name).is_some_and(|there| there.row.ended.is_none()) {
-            return Ok(vec![]);
+        if let Some(there) = self.find(&name).filter(|there| there.row.ended.is_none()) {
+            // It was known by this report first. Now one is there that began earlier, and it is the same task.
+            if let Some(known) = was.and_then(|was| was.known(&name, said.clock)) {
+                (there.row.task, there.seen) = (known.row.task, known.seen);
+            }
+            return Ok(());
         }
-        let over = self.ended_early(&task.task, began) || older(began, self.facts.list_as_of);
-        let asked = self.facts.asked_for.iter().position(|asked| task.kind == TaskKind::Subagent && task.agent_type.as_ref() == Some(&asked.agent_type));
-        let (title, agent_type) = match asked {
-            Some(asked) => (self.facts.asked_for.remove(asked).title, None),
-            None => (task.title, task.agent_type),
-        };
-        let there = self.begin(at, name.clone(), task.kind, title, began, |_| ids.task(&task.task))?;
-        if let Some(there) = there {
-            there.agent_type = agent_type;
-            there.elsewhere = task.elsewhere == Some(true);
-            there.until = task.timeout_ms.map(|ms| Wall::at(at.ms().saturating_add_unsigned(ms.get())));
-        }
-        if over { self.end(at, &name, None, None, None, None) } else { Ok(vec![]) }
+        let asked = self.asked_for.iter().position(|asked| task.kind == TaskKind::Subagent && task.agent_type.as_ref() == Some(&asked.agent_type));
+        let title = asked.map_or(&task.title, |asked| &self.asked_for[asked].title).clone();
+        let there = self.begin(said, name, task.kind, title, was, ids)?;
+        there.agent_type = task.agent_type.clone().filter(|_| asked.is_none());
+        there.elsewhere = task.elsewhere == Some(true);
+        there.until = task.timeout_ms.map(|ms| Wall::at(said.at.ms().saturating_add_unsigned(ms.get())));
+        asked.map(|asked| self.asked_for.remove(asked));
+        Ok(())
     }
 
-    /// `None`: it runs already.
-    fn begin(&mut self, at: Wall, name: Name, kind: TaskKind, title: Line, began: Option<Serial>, id: impl FnOnce(&Name) -> TaskId) -> Result<Option<&mut Task>, Odd> {
-        match self.find(&name) {
-            Some(there) if there.row.ended.is_none() => return Ok(None),
-            Some(there) if older(began, there.as_of) => return Err(Odd::Ended),
-            _ => {}
-        }
+    fn begin(&mut self, said: &Said, name: Name, kind: TaskKind, title: Line, was: Option<&Self>, ids: &mut impl NewIds) -> Result<&mut Task, Odd> {
         if self.tasks.iter().filter(|task| task.row.ended.is_none()).count() >= RUNNING_MAX {
             return Err(Odd::TooMany);
         }
-        let row = TaskRow { task: id(&name), kind, title, started: at, ended: None, exit: None, outcome: None, last_output: None };
-        self.tasks.push(Task { name, row, agent_type: None, as_of: began, active: at, until: None, elsewhere: false, told: false });
-        Ok(self.tasks.last_mut())
+        let known = was.and_then(|was| was.known(&name, said.clock)).map(|known| (known.row.task, known.seen));
+        let (task, seen) = known.unwrap_or_else(|| {
+            let new = match &name {
+                Name::Own(name) => ids.task(name),
+                Name::Agent(agent) => ids.task(&Line::cleaned(&agent.to_string())),
+            };
+            (new, Seen { active: said.at, told: None })
+        });
+        let row = TaskRow { task, kind, title, started: said.at, ended: None, exit: None, outcome: None, last_output: None };
+        Ok(self.tasks.push_mut(Task { name, began: said.clock, row, agent_type: None, until: None, elsewhere: false, seen }))
     }
 
     /// The last one of this name. A harness can use a name again.
     fn find(&mut self, name: &Name) -> Option<&mut Task> {
         self.tasks.iter_mut().rev().find(|task| task.name == *name)
     }
+    fn known(&self, name: &Name, began: Serial) -> Option<&Task> {
+        self.tasks.iter().find(|task| task.began == began && task.name == *name)
+    }
 
-    fn end(&mut self, at: Wall, name: &Name, began: Option<Serial>, exit: Option<Exit>, outcome: Option<Outcome>, output: Option<Text>) -> Result<Vec<TaskId>, Odd> {
-        let task = self.find(name).ok_or(Odd::Unknown)?;
+    fn end(&mut self, at: Wall, name: &Name, exit: Option<Exit>, outcome: Outcome, output: Option<Text>) -> Result<Vec<TaskId>, Odd> {
+        let row = &mut self.find(name).ok_or(Odd::Unknown)?.row;
         // What was only lost, or only missing from a list, can still say how it ended.
-        let known = task.row.ended.is_some() && !matches!(task.row.outcome, None | Some(Outcome::Lost(_)));
-        if known || task.row.ended.is_some() && matches!(outcome, None | Some(Outcome::Lost(_))) {
+        if row.ended.is_some() && !matches!(row.outcome, None | Some(Outcome::Lost(_))) || row.ended.is_some() && matches!(outcome, Outcome::Lost(_)) {
             return Err(Odd::Ended);
         }
-        if older(began, task.as_of) {
-            return Err(Odd::Older);
-        }
-        task.row.ended.get_or_insert(at);
-        (task.row.exit, task.row.outcome, task.row.last_output, task.as_of) = (exit, outcome, output, began.or(task.as_of));
-        Ok(vec![task.row.task])
+        row.ended.get_or_insert(at);
+        (row.exit, row.outcome, row.last_output) = (exit, Some(outcome), output);
+        Ok(vec![row.task])
     }
 
     fn end_all(&mut self, at: Wall, outcome: Option<&Outcome>, which: impl Fn(&Task) -> bool) -> Vec<TaskId> {
@@ -712,39 +746,6 @@ impl Activity {
             .collect()
     }
 
-    /// The same rule as for the agent itself: with a result it is done.
-    fn outcome_of(&self, end: TaskEndedFact) -> (Outcome, Option<Text>) {
-        let failed = end.failed == Some(true);
-        let badly = end.exit.filter(|exit| !exit.is_good());
-        let mut warnings = end.warnings.unwrap_or_default();
-        let output = end.result.clone().or_else(|| end.message.as_ref().map(|message| Text::new(message.as_str()).expect("a line is a short text")));
-        let outcome = if end.result.is_some() {
-            warnings.extend(failed.then_some(end.message).flatten());
-            warnings.extend(badly.map(|exit| Line::cleaned(&format!("Its program {exit} after that."))));
-            Outcome::Done(Succeeded { warnings })
-        } else if end.stopped == Some(true) {
-            // (its agent did: what others stop is said by the core)
-            Outcome::Stopped(Stopped { by: Caller::Agent { agent: self.agent, role: self.role } })
-        } else if failed || badly.is_some() {
-            Outcome::Failed(Failed { code: ErrorCode::ProgramFailed, message: end.message })
-        } else {
-            Outcome::Done(Succeeded { warnings })
-        };
-        (outcome, output)
-    }
-
-    fn early(&mut self, name: Line, began: Serial) {
-        if self.facts.early.len() >= WAITING_MAX {
-            self.facts.early.remove(0);
-        }
-        self.facts.early.push((name, began));
-    }
-    /// Whether its end came before this, its beginning.
-    fn ended_early(&mut self, name: &Line, began: Option<Serial>) -> bool {
-        let there = self.facts.early.iter().position(|(ended, _)| ended == name);
-        there.is_some_and(|at| older(began, Some(self.facts.early.remove(at).1)))
-    }
-
     /// Lets go of what ended long ago. Not of what ended just now: whoever reported it wants to read it.
     fn forget(&mut self) {
         let mut over = self.tasks.iter().filter(|task| task.row.ended.is_some()).count().saturating_sub(ENDED_MAX);
@@ -754,18 +755,27 @@ impl Activity {
             !goes
         });
     }
+}
 
-    /// What holds after every report.
-    pub fn check(&self) -> Result<(), &'static str> {
-        let twice = |n: usize, same: &dyn Fn(usize, usize) -> bool| (0..n).any(|i| (0..i).any(|j| same(i, j)));
-        let running = |i: usize| self.tasks[i].row.ended.is_none();
-        let rules = [
-            (matches!(self.facts.run, Run::Over(_)) && self.tasks.iter().any(|task| task.row.ended.is_none()), "its program has ended, and a task still runs"),
-            (twice(self.tasks.len(), &|i, j| self.tasks[i].row.task == self.tasks[j].row.task), "two tasks have the same id"),
-            (twice(self.tasks.len(), &|i, j| running(i) && running(j) && self.tasks[i].name == self.tasks[j].name), "one task runs twice"),
-            (twice(self.facts.asks.len(), &|i, j| self.facts.asks[i].ask == self.facts.asks[j].ask), "the same question is asked twice"),
-            (self.tasks.iter().any(|task| task.row.outcome.is_some() && task.row.ended.is_none()), "a task has an outcome and runs"),
-        ];
-        rules.iter().find(|(broken, _)| *broken).map_or(Ok(()), |(_, rule)| Err(*rule))
+impl Who {
+    /// The same rule as for the agent itself: with a result it is done.
+    fn outcome_of(&self, end: &TaskEndedFact) -> (Outcome, Option<Text>) {
+        let failed = end.failed == Some(true);
+        let badly = end.exit.filter(|exit| !exit.is_good());
+        let mut warnings = end.warnings.clone().unwrap_or_default();
+        let output = end.result.clone().or_else(|| end.message.as_ref().map(|message| Text::new(message.as_str()).expect("a line is a short text")));
+        let outcome = if end.result.is_some() {
+            warnings.extend(end.message.clone().filter(|_| failed));
+            warnings.extend(badly.map(|exit| Line::cleaned(&format!("Its program {exit} after that."))));
+            Outcome::Done(Succeeded { warnings })
+        } else if end.stopped == Some(true) {
+            // (its agent did: what others stop is said by the core)
+            Outcome::Stopped(Stopped { by: Caller::Agent { agent: self.agent, role: self.role } })
+        } else if failed || badly.is_some() {
+            Outcome::Failed(Failed { code: ErrorCode::ProgramFailed, message: end.message.clone() })
+        } else {
+            Outcome::Done(Succeeded { warnings })
+        };
+        (outcome, output)
     }
 }

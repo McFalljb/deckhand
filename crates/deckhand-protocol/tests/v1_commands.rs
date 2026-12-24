@@ -78,6 +78,9 @@ fn rows(parity: &Value) -> BTreeMap<&str, &Value> {
     parity["row"].as_array().unwrap().iter().filter_map(|row| Some((row["id"].as_str()?.strip_prefix("command:")?, row))).collect()
 }
 
+/// What `list.txt` has besides commands: what is around every answer, and the answer to a link's first message.
+const NO_COMMANDS: [&str; 2] = ["*", "hello"];
+
 /// `list.txt`: each command with its lines, a kind and a name.
 fn list(text: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
     let mut commands = BTreeMap::<&str, Vec<_>>::new();
@@ -124,11 +127,11 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
     };
     let list = self::list(list);
     let differ = |one: BTreeSet<&str>, other: BTreeSet<&str>, what: &str| one.difference(&other).map(|name| format!("{name} {what}")).collect::<Vec<_>>();
-    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) = (list.keys().copied().filter(|name| *name != "*").collect(), rows.keys().copied().collect());
+    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) = (list.keys().copied().filter(|name| !NO_COMMANDS.contains(name)).collect(), rows.keys().copied().collect());
     wrong.extend(differ(listed.clone(), planned.clone(), "has no row in rust-core-parity.toml"));
-    wrong.extend(differ(planned, listed.clone(), "has a row in rust-core-parity.toml, and isn't in list.txt"));
+    wrong.extend(differ(planned, listed, "has a row in rust-core-parity.toml, and isn't in list.txt"));
     let answered = answers.as_object().unwrap().keys().map(String::as_str).filter(|key| !["why", "words"].contains(key)).collect();
-    wrong.extend(differ(answered, listed, "has an answer, and isn't in list.txt"));
+    wrong.extend(differ(answered, list.keys().copied().collect(), "has an answer, and isn't in list.txt"));
 
     for (command, items) in &list {
         let (row, lines) = (rows.get(command).copied().unwrap_or(&Value::Null), &answers[*command]);
@@ -250,6 +253,7 @@ fn a_wrong_answer_is_found() {
         (("tab.close", "no.such"), "one is no.such in rust-core-parity.toml, which isn't in v2"),
         (("tab.close", "tab.focus, no.such"), "one is no.such in rust-core-parity.toml, which isn't in v2"),
         (("command:one", "command:two"), "one has no row in rust-core-parity.toml"),
+        (("*\n", "hello\n  field framed\n*\n"), "hello isn't said to be anything"),
         (("arg old", "arg new"), "one: arg new: no answer"),
         (("arg old\n", "arg old\n  arg older\n"), "one: arg older: no answer"),
         (("refusal busy", "refusal bored"), "one: refusal bored: no answer"),

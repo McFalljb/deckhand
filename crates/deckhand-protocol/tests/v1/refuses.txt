@@ -133,6 +133,7 @@ refuses | browser elsewhere atlas_away | setup_template_apply setup_template_syn
 refuses | browser elsewhere atlas_away job tab script plugin | skill_remove skill_purge skill_verify adoption_restore adoption_purge rejection_restore subagent_profile_set subagent_profile_create subagent_profile_clone subagent_profile_delete subagent_profile_archive subagent_profile_purge subagent_adopt subagents_adopt_all | always | customization_skills.odin:951, skill_verify.odin:1383, customization.odin:1730, rejections.odin:345, subagent_profiles.odin:1962
 refuses | browser elsewhere others | proposal_approve proposal_dismiss | always | pending_proposals.odin:880
 holds | others browser elsewhere | skill_list subagent_profiles_get skill_set_scope | only the user at the machine opens one to edit it, and only as it was when they opened it | skills.odin:1970, subagent_profiles.odin:1498, customization_skills.odin:1402 | W4-C
+holds | everyone | subagent_profiles_get subagent_profile_set | lines of a profile's head that Deckhand doesn't know are shown in its text, and stay when a field is changed | subagent_profiles.odin:1799 | W4-C
 holds | tab atlas_away | subagent_profiles_get | another project's own instructions and paths aren't in it | subagent_profiles.odin:1344 | W4-C
 holds | everyone | skill_adopt instructions_adopt skill_remove | nothing of Deckhand's own folders, and nothing through a link | customization_skills.odin:1634, customization.odin:1477 | W4-C
 
@@ -140,6 +141,7 @@ holds | everyone | skill_adopt instructions_adopt skill_remove | nothing of Deck
 refuses | job | job_create job_save job_delete job_set_enabled job_owner_reassign job_run_now job_stop jobs_pause jobs_resume job_mark_read job_follow_up job_sheet set_pi_path set_job_limits | always | jobs_control.odin:145
 holds | others | job_run_now | a paused or disabled job is run only by the user | jobs.odin:397 | W4-F
 holds | job | get_state | nothing at all once its run has ended | jobs_control.odin:141 | W2-A
+holds | browser elsewhere others | get_state | where a download was saved: only for agents that may use that tab, and the user at the machine | browser_facts.odin:142 | W2-A
 refuses | here browser elsewhere atlas atlas_away job tab script | mod_exec mod_exec_status mod_exec_cancel mod_register_action mod_report_error mod_ui_prompt mod_panel_set mod_panel_remove bar.set bar.remove mod_style_set mod_style_clear | always | mod_exec.odin:154, mod_host.odin:3714, mod_host.odin:3764, mod_host.odin:3788, mod_surfaces.odin:447
 holds | plugin | mod.command mod_report_error | only for itself | mod_caller.odin:307 | W4-I
 holds | browser elsewhere others | mod_propose | not in place of a plugin the user made, nor as one of theirs | mod_host.odin:3225, mod_host.odin:3235 | W4-I

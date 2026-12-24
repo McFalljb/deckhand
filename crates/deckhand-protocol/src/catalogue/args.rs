@@ -88,6 +88,8 @@ pub const TEMPLATE: Arg = must("template", Text, "a setup template's id, startin
 pub const BACKUP: Arg = must("backup", Text, "a backup's id, starting with `adopt_`");
 
 pub const PATH: Arg = must("path", Path, "a file or folder: a whole path, `~/…`, or one from the folder you are in");
+/// For a command that can name a session, whose folder the core knows.
+pub const PATH_THERE: Arg = PATH.about("a file: a whole path, `~/…`, or one from the folder of the `session` you name, or else from the one you are in");
 pub const FOLDER: Arg = must("folder", Path, "a folder: a whole path, `~/…`, or one from the folder you are in");
 pub const FROM: Arg = must("from", Path, "the file or folder there is");
 pub const TO: Arg = must("to", Path, "where it goes: the whole new path, with its name");

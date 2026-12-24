@@ -173,7 +173,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
     match command {
         // The desk
         StateGet => gets!(Reads [
-            must("needs_me", Mark("\"needs_me\""), "only what waits for the user").into("select.kind").may("everything, in short"),
+            must("needs_me", Mark("\"needs_me\""), "only what waits for the user, instead of a `project`, a `session` or an `agent`").into("select.kind").may("everything, in short"),
             PROJECT.into("select.project").kind("project").may("every project, in short"),
             SESSION.into("select.session").kind("session").may("every session, in short"),
             AGENT.into("select.agent").kind("agent").may("every agent, in short"),
@@ -229,7 +229,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         ShellOpen => gets!(Changes [
             SESSION,
-            FOLDER.may("the session's folder"),
+            FOLDER.about("where it starts: a whole path, `~/…`, or one from the `session`'s folder").may("the session's folder"),
             PANE.may("the pane that had the keyboard last"),
         ] "ses_3 --folder ~/code/web").or(&[E::TooManyTabs, E::NoAccess]),
         TabClose => gets!(Changes [TAB, COMMENTS] "tab_7").or(&[E::TakenOver, E::UnsavedChanges]),
@@ -338,7 +338,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             MODEL.may("the profile's, or the harness's own"),
             THINKING.may("the profile's, or the harness's own"),
             ACCOUNT.may("the project's, or the harness's own"),
-            FOLDER.about("where it works").may("your own folder"),
+            FOLDER.about("where it works, from the folder of the `session` you name, or else from the one you are in").may("your own folder"),
         ] "claude 'Review the diff of this branch. List only real bugs.' --key review").native().or(STARTS),
         AgentResume => gets!(Changes [
             CONVERSATION,
@@ -432,14 +432,14 @@ pub(super) const fn of(command: CommandName) -> Offer {
         FileRevealOutside => gets!(Changes [PATH] "build/report.pdf").or(&[E::NoWindow]),
         FileCopyPath => gets!(Changes [PATH] "src/main.rs").or(&[E::NoWindow]),
         FileOpen => gets!(Changes [
-            PATH,
+            PATH_THERE,
             LINE.may("where it was left"),
             may("column", Number, "a column in that line, counted from 1", "the line's start"),
             OWN_SESSION,
             on("preview", "in a tab that the next preview takes", "in a tab that stays"),
             on("background", "behind what the user looks at", "in front"),
         ] "src/main.rs --line 40 --background").or(OPENS),
-        FileShow => gets!(Shows [PATH, LINE.may("from the top"), ANCHOR.may("from the top"), OWN_SESSION] "docs/plan.md --anchor setup").or(OPENS),
+        FileShow => gets!(Shows [PATH_THERE, LINE.may("from the top"), ANCHOR.may("from the top"), OWN_SESSION] "docs/plan.md --anchor setup").or(OPENS),
         FileTreeExpand => gets!(Shows [PATH.about("the folder"), say("expanded", "whether it is open")] "src --expanded"),
         FileTreeCollapseAll => gets!(Shows [FOLDER.about("the folder the tree shows").into("root")] "~/code/web"),
         FileTreeReveal => gets!(Shows [PATH.may("the file of `tab`").placed(), TAB.may("the file at `path`")] "src/main.rs"),
@@ -469,12 +469,12 @@ pub(super) const fn of(command: CommandName) -> Offer {
         DocState => gets!(Reads [DOC_PATH, DOC_TAB] "--tab tab_7"),
         DocGoto => gets!(Changes [EDITOR, LINE, may("column", Number, "a column in that line, counted from 1", "the line's start")] "tab_7 40"),
         DocWrap => gets!(Shows [EDITOR, say("on", "whether long lines are wrapped")] "tab_7 --on"),
-        DocOpenMarkdown => gets!(Changes [PATH.may("Deckhand's own guide").placed(), OWN_SESSION, ANCHOR.may("from the top")] "docs/plan.md --anchor setup").or(OPENS),
+        DocOpenMarkdown => gets!(Changes [PATH_THERE.may("Deckhand's own guide").placed(), OWN_SESSION, ANCHOR.may("from the top")] "docs/plan.md --anchor setup").or(OPENS),
         DocViewSource => gets!(Shows [EDITOR, say("as_source", "whether its source shows, and not the page").into("source")] "tab_7 --as-source"),
         DocScroll => gets!(Shows [EDITOR, ANCHOR.may("to the `line`"), LINE.may("to the `anchor`")] "tab_7 --anchor setup"),
         DocFollowLink => gets!(Changes [EDITOR, URL.about("the link, as the document has it")] "tab_7 ./setup.md").or(OPENS),
 
-        ChangesOpen => gets!(Changes [OWN_SESSION, PATH.about("a file whose change is shown first").may("the first change")] "--path src/main.rs"),
+        ChangesOpen => gets!(Changes [OWN_SESSION, PATH_THERE.about("a file whose change is shown first, from the folder of the `session` you name, or else from the one you are in").may("the first change")] "--path src/main.rs"),
         ChangesList => gets!(Reads [PATH.about("the checkout's folder").may("your session's folder").placed(), TAB.about("the checkout of this Changes tab").may("the one at `path`")] ""),
         ChangesDiffFile => gets!(Changes [EDITOR, COMPARED] "tab_7 head"),
 
@@ -565,7 +565,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AppOpen => gets!(Changes [
             NAME.about("one of the project's apps, as `deckhand app list` names it").into("app.name").kind("listed").one_of("`name`, or `argv`").placed(),
             must("argv", Text, "a program and its arguments, for one that isn't listed").many(Again).into("app.argv").kind("one_off").one_of("`name`, or `argv`"),
-            FOLDER.about("with `argv`: where it runs").into("app.folder").may("the session's folder"),
+            FOLDER.about("with `argv`: where it runs, from the folder of the `session` you name, or else from the one you are in").into("app.folder").may("the session's folder"),
             OWN_SESSION,
             TITLE.may("the app's own name"),
         ] "sandbox").or(&[E::NoWindow, E::TooManyTabs]),

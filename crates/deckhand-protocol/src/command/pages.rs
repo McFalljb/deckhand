@@ -30,7 +30,7 @@ args! {
     pub struct BrowserType { tab: TabId, text: Text ; selector: Line, clear: bool, submit: bool }
     /// Chords with a space between them: `Shift+Tab Enter`.
     pub struct BrowserPress { tab: TabId, keys: Line ; selector: Line }
-    pub struct BrowserScroll { tab: TabId ; at: Target, dx: i32, dy: i32 }
+    pub struct BrowserScroll { tab: TabId ; at: Target, dx: f64, dy: f64 }
     pub struct BrowserSelect { tab: TabId, selector: Line, option: PageOption }
     pub struct BrowserUpload { tab: TabId, selector: Line, paths: Vec<FileArg> }
     pub struct BrowserZoom { tab: TabId, step: ZoomStep }

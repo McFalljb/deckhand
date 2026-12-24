@@ -36,8 +36,12 @@ fn typed(line: &str) -> Result<Command, Refusal> {
     let Some((Named::Command(command), rest)) = given::find(&typed) else { panic!("no command: {line}") };
     given::command(command, given::words(command.entry().unwrap().args, rest, &Here)?, &Here)
 }
+/// A tool call's arguments, as a harness writes them.
+fn args(json: &str) -> Given {
+    serde_json::from_str(json).unwrap()
+}
 fn called(command: CommandName, given: Value) -> Result<Command, Refusal> {
-    given::command(command, Given::from_iter(given.as_object().unwrap().clone()), &Here)
+    given::command(command, args(&given.to_string()), &Here)
 }
 fn sent(command: Result<Command, Refusal>) -> Value {
     serde_json::to_value(command.unwrap()).unwrap()
@@ -61,8 +65,9 @@ fn however_it_is_given_it_is_the_same_command() {
         assert_eq!(one, sent(typed(&format!("deckhand {} {}", named.words(), entry.example))), "{command}");
         let mut flags = vec![];
         for (name, value) in &given {
+            let value: Value = value.read().unwrap();
             let several = value.as_array().filter(|_| entry.args.iter().any(|arg| arg.name == name && arg.many == Many::Again));
-            for value in several.map_or(vec![value], |values| values.iter().collect()) {
+            for value in several.map_or(vec![&value], |values| values.iter().collect()) {
                 flags.push(format!("--{}={}", name.replace('_', "-"), value.as_str().map_or(value.to_string(), Into::into)));
             }
         }
@@ -77,7 +82,10 @@ fn an_alias_stands_for_its_name() {
     for (alias, name) in ALIASES {
         let mut used = 0;
         for args in lists.iter().filter(|args| args.iter().any(|arg| arg.name == *name)) {
-            let named = |given: Value| given::named(args, Given::from_iter(given.as_object().unwrap().clone()));
+            let named = |given: Value| {
+                let named = given::named(args, self::args(&given.to_string()))?;
+                Ok::<_, Refusal>(named.into_iter().map(|(name, value)| (name, value.read().unwrap())).collect::<BTreeMap<_, Value>>())
+            };
             let right = BTreeMap::from([(*name, json!("a"))]);
             assert_eq!(named(json!({ *alias: "a" })).unwrap(), right);
             assert_eq!(named(json!({ *alias: "a", *name: "a" })).unwrap(), right);
@@ -106,6 +114,10 @@ fn a_mistake_is_named() {
         ("app list 'tab_9", "A ' is missing at the end of a text."),
         ("browser read tab_7 | head", "This isn't a shell: it takes one command, without |."),
         ("browser read \"$TAB\"", "This isn't a shell, so $ and ` do nothing in it."),
+        ("browser read tab_7 \\", "A \\ at the end of a line joins it to the next one in a shell, and this is none. Write the command in one line."),
+        ("browser read \\\n tab_7", "A \\ at the end of a line"),
+        ("skill write update deploy --body --locked", "A value is missing after --body: its text, in Markdown. One that begins with -- is given like this: `--body=--locked`."),
+        ("agent start pi --prompt --key=review", "A value is missing after --prompt: "),
     ] {
         let is = why(typed(line));
         assert!(is.starts_with(said), "{line}\n  {is}\n  {said}");
@@ -113,6 +125,11 @@ fn a_mistake_is_named() {
     // One place in the command, and two things for it.
     let both = why(typed("browser click tab_7 ref=e1 --x 5 --y 6"));
     assert!(both.contains("doesn't go with `selector`"), "{both}");
+    // What only says of which kind it is doesn't go with what has that kind, whatever it says.
+    for line in ["agent configure claude --model A --unset model --default", "memory move note_k3x9#9f3c01aa --owner project --project prj_2"] {
+        let both = why(typed(line));
+        assert!(both.contains("doesn't go with `"), "{line}: {both}");
+    }
     // Of a choice, one has to be there. It names them all.
     let none = why(typed("browser wait tab_7"));
     assert!(none.starts_with("Say one of these: ") && none.contains("`selector`"), "{none}");
@@ -125,6 +142,7 @@ fn what_a_value_can_look_like() {
     assert_eq!(sent(called(CommandName::BrowserClick, json!({ "tab": "tab_7", "x": "5", "y": 6, "selector": null }))), sent(typed("browser click tab_7 --x 5 --y 6")));
     assert_eq!(sent(typed("agent reply mail_3 3000"))["text"], "3000");
     assert_eq!(sent(called(CommandName::AgentReply, json!({ "mail": "mail_3", "text": 3000 })))["text"], "3000");
+    assert_eq!(sent(given::command(CommandName::AgentReply, args(r#"{"mail": "mail_3", "text": 18446744073709551617}"#), &Here))["text"], "18446744073709551617");
     // `-` is what stands on the input, without the line's end that every program puts there.
     assert_eq!(sent(typed("agent reply mail_3 -"))["text"], "two\nlines");
     assert_eq!(sent(typed("agent reply mail_3 -- --no"))["text"], "--no");
@@ -133,6 +151,18 @@ fn what_a_value_can_look_like() {
     // A path is a whole one when it leaves the agent.
     assert_eq!(sent(typed("file show docs/plan.md"))["path"], "/work/web/docs/plan.md");
     assert_eq!(sent(typed("file show ~/plan.md"))["path"], "~/plan.md");
+    // With a session named, a path belongs to that session's folder, which the core knows.
+    assert_eq!(sent(typed("file show docs/plan.md --session ses_3"))["path"], "docs/plan.md");
+    assert_eq!(sent(typed("shell open ses_3 --folder web"))["folder"], "web");
+    assert_eq!(sent(typed("app open --argv ./run --folder web --session ses_3"))["app"]["folder"], "web");
+    assert_eq!(sent(typed("app open --argv ./run --folder web"))["app"]["folder"], "/work/web/web");
+    // The text of an answer to choose from is a text, whatever it looks like.
+    assert_eq!(sent(typed("ask-user 'How many?' --options 5 --options '{\"label\": \"6\"}'"))["options"], json!([{ "label": "5" }, { "label": "6" }]));
+    // Pages scroll by fractions, too.
+    assert_eq!(sent(typed("browser scroll tab_7 --dy 12.5"))["dy"], 12.5);
+    assert_eq!(sent(called(CommandName::BrowserScroll, json!({ "tab": "tab_7", "dx": -0.25 })))["dx"], -0.25);
+    // A text that begins like a flag.
+    assert_eq!(sent(typed("skill write update deploy --body=--locked"))["body"], "--locked");
     // Each of several is an item of the list, whether it can be there more than once or not.
     assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 5"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 5 }]));
     // A mark that isn't made is none.
@@ -155,6 +185,32 @@ fn what_a_value_can_look_like() {
     for text in ["2026-13-01", "2026-02-29", "2100-02-29", "2026-12-24T24:00", "26-12-24", "2026-12-24T09:30:00+25:00", "2026-12-24T"] {
         assert!(why(typed(&format!("memory search --since {text}"))).starts_with("`since` is a day or a time"), "{text}");
     }
+}
+
+/// An app, a plugin, a script: whose JSON it is reads the very bytes that the agent wrote.
+#[test]
+fn json_that_is_somebody_elses_arrives_as_it_was_written() {
+    let json = r#"{"z":1,"a":18446744073709551617, "far":1e400,"b":[1.0,1e2,"\u00e9"]}"#;
+    let written = |command: Result<Command, Refusal>| serde_json::to_string(&command.unwrap()).unwrap();
+    let typed_and_called = |command: CommandName, before: &str, name: &str, rest: &str, json: &str| {
+        let line = typed(&format!("{} {before} '{json}'", command.words()));
+        let call = given::command(command, args(&format!("{{{rest}, \"{name}\": {json}}}")), &Here);
+        [written(line), written(call)]
+    };
+    let app = r#""tab": "tab_9", "method": "game.pause""#;
+    for sent in typed_and_called(CommandName::AppCall, "tab_9 game.pause", "params", app, json) {
+        assert!(sent.contains(&format!("\"params\":{json}")), "{sent}");
+    }
+    for sent in typed_and_called(CommandName::AppInput, "tab_9", "events", r#""tab": "tab_9""#, &format!("[{json}]")) {
+        assert!(sent.contains(&format!("\"events\":[{json}]")), "{sent}");
+    }
+    let action = format!(r#""plugin": "word-count", "action": "count", "package": "{}""#, "9f3c01aa".repeat(8));
+    for sent in typed_and_called(CommandName::PluginAction, &format!("word-count count {} --args", "9f3c01aa".repeat(8)), "args", &action, json) {
+        assert!(sent.contains(&format!("\"args\":{json}")), "{sent}");
+    }
+    // A text in a tool call is that text, and not what stands in it.
+    let text = r#"{"plugin": "word-count", "action": "count", "package": "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "args": "[draft] 5"}"#;
+    assert_eq!(sent(given::command(CommandName::PluginAction, args(text), &Here))["args"], "[draft] 5");
 }
 
 /// An agent whose shell is off starts nothing with these two, whatever it asks for (§3.14 C).

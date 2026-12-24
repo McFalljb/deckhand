@@ -254,6 +254,26 @@ fn given_by(args: &[Arg], field: &str) -> bool {
 /// What can be said of arguments without knowing the command.
 fn of_args(args: &[Arg]) -> Vec<String> {
     let mut found = vec![];
+    let named_by = |arg: &Arg, name: &str| {
+        let says = if let Need::May(says) | Need::OneOf(says) = arg.need { says } else { "" };
+        [arg.about, says].iter().any(|text| text.contains(&format!("`{name}`")))
+    };
+    for (i, arg) in args.iter().enumerate() {
+        for other in &args[..i] {
+            // Both can go to one place only if they say two things there: each a kind of its own, or each another word.
+            let two_kinds = matches!((arg.beside, other.beside), (Some((key, kind)), Some((same, other))) if key == same && kind != other);
+            let two_words = matches!((arg.takes, other.takes), (Takes::Mark(word), Takes::Mark(other)) if word != other);
+            if arg.into == other.into && !two_kinds && !two_words {
+                found.push(format!("`{}` goes where `{}` goes, so it is a second name for it", arg.name, other.name));
+            }
+            if given::exclude(arg, other) && !named_by(arg, other.name) && !named_by(other, arg.name) {
+                found.push(format!("`{}` and `{}` exclude each other, and neither says so", other.name, arg.name));
+            }
+        }
+        if arg.takes == Takes::Path && args.iter().any(|other| other.name == "session") && !named_by(arg, "session") {
+            found.push(format!("`{}` is from the folder of the `session` if there is one, and doesn't say so", arg.name));
+        }
+    }
     let mut names = BTreeSet::new();
     let mut last_place: Option<&Arg> = None;
     for arg in args {

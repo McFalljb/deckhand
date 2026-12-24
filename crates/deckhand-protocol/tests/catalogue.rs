@@ -51,6 +51,14 @@ fn a_mistake_in_an_entry_is_found() {
         check(BrowserClick, &Entry { args: args.leak(), ..click })
     };
     let at = |name: &str| click.args.iter().position(|arg| arg.name == name).unwrap();
+    // One more argument, made from one that is there.
+    let more = |command: CommandName, from: &str, change: &dyn Fn(&mut Arg)| {
+        let mut args = entry(command).args.to_vec();
+        let mut new = *args.iter().find(|arg| arg.name == from).unwrap();
+        change(&mut new);
+        args.push(new);
+        check(command, &Entry { args: args.leak(), ..entry(command) })
+    };
     for (planted, found) in [
         ("no example", (check(BrowserClick, &Entry { example: "", ..click }), "its example doesn't work: `tab` is missing")),
         ("an example of another command", (check(BrowserClick, &Entry { example: "tab_7 --dy 5", ..click }), "There is no argument `dy`")),
@@ -65,6 +73,15 @@ fn a_mistake_in_an_entry_is_found() {
         ("nothing about what happens without it", (args(&|args| args[at("button")].need = Need::May("")), "it has to say what it is and what happens without it")),
         ("one of the CLI's own names", (args(&|args| args[at("button")].name = "json"), "the CLI has that name for itself")),
         ("the same name twice", (args(&|args| args[at("button")].name = "tab"), "it is there twice")),
+        ("a second name for the same place", (more(AgentStart, "title", &|arg| arg.name = "label"), "`label` goes where `title` goes, so it is a second name for it")),
+        (
+            "two that exclude each other, and don't say so",
+            (more(AgentStart, "reason", &|arg| (arg.name, arg.beside) = ("why_so", Some(("kind", "tab")))), "`place` and `why_so` exclude each other, and neither says so"),
+        ),
+        (
+            "a path that doesn't say from where",
+            (more(FileShow, "path", &|arg| (arg.name, arg.about) = ("folder", "a folder")), "`folder` is from the folder of the `session` if there is one, and doesn't say so"),
+        ),
     ] {
         assert!(found.0.iter().any(|problem| problem.contains(found.1)), "{planted}: {:?}", found.0);
     }

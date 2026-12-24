@@ -10,7 +10,7 @@
 //!
 //! Every mistake is said with the names that the agent used, and with what would be right.
 
-use std::{collections::BTreeMap, iter};
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
@@ -18,12 +18,13 @@ use super::{Arg, Many, Need, Own, Takes};
 use crate::{
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
-    json,
+    json::{self, Json, Typed},
     limits::JSON,
 };
 
-/// Arguments by their names, as a tool call has them.
-pub type Given = Map<String, Value>;
+/// Arguments by their names, as a tool call has them: each still as it was written. JSON that is for somebody else, like an
+/// app, goes on like that (`Takes::Json`).
+pub type Given = BTreeMap<String, Typed>;
 
 /// Other names that agents have used, and the name each one stands for. The core never sees one. It is short on purpose:
 /// what isn't in it is refused, with the names there are.
@@ -31,7 +32,8 @@ pub const ALIASES: &[(&str, &str)] = &[("tab_id", "tab"), ("tabId", "tab"), ("cm
 
 /// What only the program knows that the agent runs or calls. An error is a sentence for the agent.
 pub trait Edge {
-    /// A path as a whole one, from the folder the agent is in. One that begins with `~/` stays as it is.
+    /// A path as a whole one, from the folder the agent is in. One that begins with `~/` stays as it is. It isn't asked
+    /// about a path in a session that the agent named: that is from the session's folder, which the core knows.
     fn whole(&self, path: &str) -> String;
     /// What stands on the standard input, for a `-`.
     fn input(&self) -> Result<String, String>;
@@ -100,7 +102,10 @@ pub fn split(line: &str) -> Result<Vec<String>, Refusal> {
                     }
                 }
             }
-            '\\' => word.get_or_insert_default().extend(rest.next()),
+            '\\' => match rest.next() {
+                Some(c) if c != '\n' => word.get_or_insert_default().push(c),
+                _ => return Err(bad("A \\ at the end of a line joins it to the next one in a shell, and this is none. Write the command in one line.")),
+            },
             '|' | '&' | ';' | '<' | '>' | '$' | '`' | '(' | ')' => {
                 return Err(bad(format!("This isn't a shell: it takes one command, without {c}. Put a text that has it between ' and '.")));
             }
@@ -135,31 +140,42 @@ fn no_such(args: &[Arg], name: &str) -> Refusal {
 /// The arguments on a command line, by their names. Flags (`--timeout-ms 5`, `--on`, `--on=false`) and those that go by
 /// their place can stand in any order, and after `--` there are no flags any more.
 pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, Refusal> {
-    let mut given = Given::new();
+    // Under the names that were typed. Only what can be there more than once has several values.
+    let mut given: BTreeMap<String, Vec<Typed>> = BTreeMap::new();
     let mut placed = vec![];
     let mut typed = typed.iter();
-    let text = |arg: &Arg, text: &str| -> Result<Value, Refusal> {
+    let read = |arg: &Arg, text: &str| -> Result<Typed, Refusal> {
         let from_input = text == "-" && matches!(arg.takes, Takes::Long | Takes::Json);
-        if from_input { edge.input().map(|text| text.strip_suffix('\n').map_or(text.clone(), Into::into).into()).map_err(bad) } else { Ok(text.into()) }
+        let text = if from_input { edge.input().map(|text| text.strip_suffix('\n').map_or(text.clone(), Into::into)).map_err(bad)? } else { text.into() };
+        Ok(if arg.takes == Takes::Json { Typed::of(&json_or_text(arg, &text)?) } else { Typed::of(&text) })
     };
     while let Some(word) = typed.next() {
         let Some(flag) = word.strip_prefix("--") else {
-            placed.push(word);
+            placed.push(word.as_str());
             continue;
         };
         if flag.is_empty() {
-            placed.extend(typed.by_ref());
+            placed.extend(typed.by_ref().map(String::as_str));
             break;
         }
         let (name, value) = flag.split_once('=').map_or((flag, None), |(name, value)| (name, Some(value)));
         let name = name.replace('-', "_");
         let arg = arg_of(args, &name).ok_or_else(|| no_such(args, &name))?;
         let value = match (value, arg.takes) {
-            (Some(value), _) => text(arg, value)?,
-            (None, Takes::Truth | Takes::Mark(_)) => true.into(),
-            (None, _) => text(arg, typed.next().ok_or_else(|| bad(format!("A value is missing after --{flag}: {}.", arg.about)))?)?,
+            (Some(value), _) => read(arg, value)?,
+            (None, Takes::Truth | Takes::Mark(_)) => Typed::of(&true),
+            // (what comes next can be meant as the value or as a flag, and guessing wrong does something else)
+            (None, _) => match typed.next() {
+                Some(value) if !is_flag(value) => read(arg, value)?,
+                Some(value) => return Err(bad(format!("A value is missing after --{flag}: {}. One that begins with -- is given like this: `--{flag}={}`.", arg.about, json::short(value)))),
+                None => return Err(bad(format!("A value is missing after --{flag}: {}.", arg.about))),
+            },
         };
-        add(&mut given, arg, &name, value)?;
+        let there = given.entry(name.clone()).or_default();
+        there.push(value);
+        if there.len() > 1 && arg.many != Many::Again {
+            return Err(bad(format!("`{name}` is there twice.")));
+        }
     }
     let mut placed = placed.into_iter();
     for arg in args.iter().filter(|arg| arg.by_place) {
@@ -168,38 +184,41 @@ pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, 
             continue;
         }
         let these: Vec<_> = placed.by_ref().take(if matches!(arg.many, Many::Again | Many::Rest) { usize::MAX } else { 1 }).collect();
-        match (arg.many, &these[..]) {
-            (_, []) => {}
-            (Many::Rest, [one]) => _ = given.insert(arg.name.into(), text(arg, one)?),
-            (Many::Rest, several) => _ = given.insert(arg.name.into(), several.iter().map(|word| word.as_str()).collect::<Vec<_>>().join(" ").into()),
-            (Many::Again, several) => _ = given.insert(arg.name.into(), several.iter().map(|word| text(arg, word)).collect::<Result<Vec<_>, _>>()?.into()),
-            (Many::One | Many::Commas, several) => _ = given.insert(arg.name.into(), text(arg, several[0])?),
-        }
+        let these = match (arg.many, &these[..]) {
+            (_, []) => continue,
+            (Many::Rest, several) if several.len() > 1 => vec![Typed::of(&several.join(" "))],
+            (_, several) => several.iter().map(|word| read(arg, word)).collect::<Result<_, _>>()?,
+        };
+        given.insert(arg.name.into(), these);
     }
-    match placed.next() {
-        Some(more) => Err(bad(format!("“{}” is too much here. Put a text with spaces between quotes.", json::short(more)))),
-        None => Ok(given),
+    if let Some(more) = placed.next() {
+        return Err(bad(format!("“{}” is too much here. Put a text with spaces between quotes.", json::short(more))));
     }
+    let one_or_all = |name: &str, mut values: Vec<Typed>| if arg_of(args, name).is_some_and(|arg| arg.many == Many::Again) { Typed::of(&values) } else { values.remove(0) };
+    Ok(given.into_iter().map(|(name, values)| (name.clone(), one_or_all(&name, values))).collect())
 }
 
-/// A flag's value: another one for a list, and a mistake if there is only one.
-fn add(given: &mut Given, arg: &Arg, name: &str, value: Value) -> Result<(), Refusal> {
-    match (given.get_mut(name), arg.many) {
-        (None, Many::Again) => _ = given.insert(name.into(), vec![value].into()),
-        (None, _) => _ = given.insert(name.into(), value),
-        (Some(Value::Array(values)), Many::Again) => values.push(value),
-        (Some(_), _) => return Err(bad(format!("`{name}` is there twice."))),
+fn is_flag(word: &str) -> bool {
+    word.strip_prefix("--").is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// JSON that was typed. What begins like a list or an object has to be one. Any other text stands for itself.
+fn json_or_text(arg: &Arg, text: &str) -> Result<Json, Refusal> {
+    let wrong = |why| bad(format!("`{}` isn't JSON: {why}.", arg.name));
+    match json::read::<Json>(text.as_bytes(), JSON) {
+        Ok(json) => Ok(json),
+        Err(why) if text.trim_start().starts_with(['{', '[']) => Err(wrong(why)),
+        Err(_) => Json::of(&text).map_err(wrong),
     }
-    Ok(())
 }
 
 /// The arguments under their own names. Two names of one argument have to say the same.
-pub fn named(args: &[Arg], given: Given) -> Result<BTreeMap<&'static str, Value>, Refusal> {
-    let mut named: BTreeMap<&'static str, (String, Value)> = BTreeMap::new();
+pub fn named(args: &[Arg], given: Given) -> Result<BTreeMap<&'static str, Typed>, Refusal> {
+    let mut named: BTreeMap<&'static str, (String, Typed)> = BTreeMap::new();
     for (name, value) in given {
         let arg = arg_of(args, &name).ok_or_else(|| no_such(args, &name))?;
         // (many models write `null` for what they leave out)
-        if value.is_null() {
+        if value.text() == "null" {
             continue;
         }
         if let Some((other, there)) = named.get(arg.name)
@@ -220,28 +239,30 @@ pub fn command(name: CommandName, given: Given, edge: &impl Edge) -> Result<Comm
     };
     let mut given = named(entry.args, given)?;
     complete(entry.args, &given)?;
-    let mut fields = Map::new();
+    let in_session = given.contains_key("session");
+    let mut fields = BTreeMap::new();
     let mut said: Vec<&Arg> = vec![];
     for arg in entry.args {
         let value = match (given.remove(arg.name), arg.need) {
             (Some(value), _) => value,
-            (None, Need::Usually(value)) if !said.iter().any(|other| same_place(other, arg)) => value.into(),
+            (None, Need::Usually(value)) if !said.iter().any(|other| exclude(arg, other)) => Typed::of(&value),
             (None, _) => continue,
         };
-        let Some(value) = value_of(arg, value, edge)? else { continue };
-        put(&mut fields, arg, value).map_err(|()| {
-            let other = said.iter().find(|other| same_object(other, arg)).map_or("what else is given".into(), |other| format!("`{}`", other.name));
-            bad(format!("`{}` doesn't go with {other}. Give one of them.", arg.name))
-        })?;
+        let Some(value) = value_of(arg, &value, in_session, edge)? else { continue };
+        let apart = said.iter().find(|other| exclude(arg, other));
+        if apart.is_some() || put(&mut fields, arg, value).is_err() {
+            let other = apart.or_else(|| said.iter().find(|other| object_of(other) == object_of(arg))).map_or("what else is given".into(), |other| format!("`{}`", other.name));
+            return Err(bad(format!("`{}` doesn't go with {other}. Give one of them.", arg.name)));
+        }
         said.push(arg);
     }
-    fields.insert("type".into(), name.as_str().into());
-    let sent = serde_json::to_vec(&fields).expect("a map is JSON");
+    fields.insert("type".into(), Part::Value(name.as_str().into()));
+    let sent = serde_json::to_vec(&fields).expect("it is JSON");
     json::parse(&sent).map_err(|why| bad(format!("{}.", json::why(&why))))
 }
 
 /// Whether everything is there that has to be.
-fn complete(args: &[Arg], given: &BTreeMap<&'static str, Value>) -> Result<(), Refusal> {
+fn complete(args: &[Arg], given: &BTreeMap<&'static str, Typed>) -> Result<(), Refusal> {
     for arg in args {
         let there = match arg.need {
             Need::Must => given.contains_key(arg.name),
@@ -260,28 +281,37 @@ fn complete(args: &[Arg], given: &BTreeMap<&'static str, Value>) -> Result<(), R
 fn object_of(arg: &Arg) -> &'static str {
     arg.into.rsplit_once('.').map_or("", |(object, _)| object)
 }
-fn same_object(one: &Arg, other: &Arg) -> bool {
-    object_of(one) == object_of(other)
+/// Whether only one of these can be given: one says of which kind something is and nothing else, like `unset`, and the other
+/// has a kind of its own, like `model`.
+pub(crate) fn exclude(one: &Arg, other: &Arg) -> bool {
+    let is_kind_of = |kind: &Arg, of: &Arg| of.beside.is_some_and(|(key, _)| kind.into.rsplit('.').next() == Some(key));
+    object_of(one) == object_of(other) && one.name != other.name && (is_kind_of(one, other) || is_kind_of(other, one))
 }
-/// Whether both say the same field: one directly, the other perhaps as what stands beside it.
-fn same_place(one: &Arg, other: &Arg) -> bool {
-    let field = |arg: &Arg| arg.into.rsplit('.').next();
-    same_object(one, other) && (one.into == other.into || one.beside.is_some_and(|(beside, _)| Some(beside) == field(other)))
+
+/// The command while it is put together.
+#[derive(Clone, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+enum Part {
+    Value(Value),
+    /// As it was written.
+    Json(Json),
+    Object(BTreeMap<String, Self>),
+    List(Vec<Self>),
 }
 
 /// A value where it belongs in the command. Not if something else is there.
-fn put(fields: &mut Map<String, Value>, arg: &Arg, value: Value) -> Result<(), ()> {
+fn put(fields: &mut BTreeMap<String, Part>, arg: &Arg, value: Part) -> Result<(), ()> {
     let Some((list, field)) = arg.into.split_once("[].") else {
         return put_field(fields, arg.into, arg.beside, value);
     };
-    let Value::Array(items) = fields.entry(list).or_insert_with(|| Value::Array(vec![])) else { return Err(()) };
+    let Part::List(items) = fields.entry(list.into()).or_insert_with(|| Part::List(vec![])) else { return Err(()) };
     // What can be several, or says its own kind, makes an item for each value. What else there is belongs to each item.
     if arg.many != Many::One || arg.beside.is_some() {
-        let values = if let Value::Array(values) = value { values } else { vec![value] };
+        let values = if let Part::Value(Value::Array(values)) = value { values.into_iter().map(Part::Value).collect() } else { vec![value] };
         for value in values {
-            let mut item = Map::new();
+            let mut item = BTreeMap::new();
             put_field(&mut item, field, arg.beside, value)?;
-            items.push(item.into());
+            items.push(Part::Object(item));
         }
         return Ok(());
     }
@@ -289,53 +319,63 @@ fn put(fields: &mut Map<String, Value>, arg: &Arg, value: Value) -> Result<(), (
     if items.is_empty() {
         return Err(());
     }
-    items.iter_mut().filter_map(Value::as_object_mut).try_for_each(|item| put_field(item, field, None, value.clone()))
+    items.iter_mut().try_for_each(|item| if let Part::Object(item) = item { put_field(item, field, None, value.clone()) } else { Err(()) })
 }
 
-fn put_field(mut object: &mut Map<String, Value>, path: &str, beside: Option<(&str, &str)>, value: Value) -> Result<(), ()> {
-    let (objects, field) = path.rsplit_once('.').map_or(("", path), |(objects, field)| (objects, field));
+fn put_field(mut object: &mut BTreeMap<String, Part>, path: &str, beside: Option<(&str, &str)>, value: Part) -> Result<(), ()> {
+    let (objects, field) = path.rsplit_once('.').unwrap_or(("", path));
     for name in objects.split('.').filter(|name| !name.is_empty()) {
-        object = object.entry(name).or_insert_with(|| Map::new().into()).as_object_mut().ok_or(())?;
+        let Part::Object(inside) = object.entry(name.into()).or_insert_with(|| Part::Object(BTreeMap::new())) else { return Err(()) };
+        object = inside;
     }
-    let beside = beside.map(|(name, value)| (name, value.into()));
-    for (name, value) in beside.into_iter().chain(iter::once((field, value))) {
-        if *object.entry(name).or_insert_with(|| value.clone()) != value {
+    let beside = beside.map(|(name, value)| (name, Part::Value(value.into())));
+    for (name, value) in beside.into_iter().chain([(field, value)]) {
+        if *object.entry(name.into()).or_insert_with(|| value.clone()) != value {
             return Err(());
         }
     }
     Ok(())
 }
 
-/// The value as the command has it. `None` for a mark that isn't made.
-fn value_of(arg: &Arg, value: Value, edge: &impl Edge) -> Result<Option<Value>, Refusal> {
-    let one = |value: Value| one_value(arg, value, edge);
-    Ok(Some(match (arg.many, arg.takes, value) {
+/// The value as the command has it. `None` for a mark that isn't made. `in_session`: a path is from the folder of the
+/// session that was named.
+fn value_of(arg: &Arg, value: &Typed, in_session: bool, edge: &impl Edge) -> Result<Option<Part>, Refusal> {
+    let unread = |why: json::BadJson| bad(format!("`{}` can't be read: {why}.", arg.name));
+    if arg.takes == Takes::Json {
+        return value.read().map(|json| Some(Part::Json(json))).map_err(unread);
+    }
+    let one = |value: Value| one_value(arg, value, in_session, edge);
+    // (models write `5` for `"5"`: the text is what they wrote)
+    let is_number = value.text().starts_with(|c: char| c == '-' || c.is_ascii_digit());
+    let value = if is_number && matches!(arg.takes, Takes::Text | Takes::Long) { value.text().into() } else { value.read().map_err(unread)? };
+    Ok(Some(Part::Value(match (arg.many, arg.takes, value) {
         (_, Takes::Mark(stands_for), value) => {
-            return Ok(truth(arg, &value)?.then(|| serde_json::from_str(stands_for).expect("checked by `gen::catalogue`")));
+            return Ok(truth(arg, &value)?.then(|| Part::Value(serde_json::from_str(stands_for).expect("checked by `gen::catalogue`"))));
         }
         (Many::Commas, _, Value::String(text)) => text.split(',').map(str::trim).filter(|one| !one.is_empty()).map(|text| one(text.into())).collect::<Result<Vec<_>, _>>()?.into(),
         (Many::Commas | Many::Again, _, Value::Array(values)) => values.into_iter().map(one).collect::<Result<Vec<_>, _>>()?.into(),
         (Many::Again | Many::Commas, _, value) => vec![one(value)?].into(),
         (Many::Rest, _, Value::Array(values)) => values.iter().map(|value| plain(arg, value)).collect::<Result<Vec<_>, _>>()?.join(" ").into(),
         (Many::Rest | Many::One, _, value) => one(value)?,
-    }))
+    })))
 }
 
-fn one_value(arg: &Arg, value: Value, edge: &impl Edge) -> Result<Value, Refusal> {
+fn one_value(arg: &Arg, value: Value, in_session: bool, edge: &impl Edge) -> Result<Value, Refusal> {
     let wrong = |wanted: &str| bad(format!("`{}` is {wanted}, and not {}.", arg.name, json::short(&value.to_string())));
     let in_edge = |why: String| bad(format!("`{}`: {why}", arg.name));
     Ok(match arg.takes {
         Takes::Text | Takes::Long => plain(arg, &value)?.into(),
+        Takes::Path if in_session => plain(arg, &value)?.into(),
         Takes::Path => edge.whole(&plain(arg, &value)?).into(),
         Takes::Picture => serde_json::to_value(edge.picture(&edge.whole(&plain(arg, &value)?)).map_err(in_edge)?).expect("a picture is JSON"),
         Takes::Folder => serde_json::to_value(edge.folder(&edge.whole(&plain(arg, &value)?)).map_err(in_edge)?).expect("texts are JSON"),
         Takes::Number => number(&value).ok_or_else(|| wrong("a number"))?,
         Takes::Truth => truth(arg, &value)?.into(),
         Takes::Time => value.as_str().and_then(moment).ok_or_else(|| wrong("a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`"))?.into(),
-        Takes::Json => foreign(arg, value)?,
-        Takes::TextOr(field) => match foreign(arg, value)? {
-            Value::String(text) => Map::from_iter([(field.to_string(), text.into())]).into(),
-            other => other,
+        Takes::TextOr(field) => match &value {
+            Value::Object(_) => value,
+            Value::String(text) if text.trim_start().starts_with('{') => json_or_text(arg, text)?.read().map_err(|why| bad(format!("`{}` can't be read: {why}.", arg.name)))?,
+            _ => Map::from_iter([(field.to_string(), plain(arg, &value)?.into())]).into(),
         },
         Takes::Numbers(names) => {
             let parts: Option<Vec<Value>> = match &value {
@@ -348,11 +388,11 @@ fn one_value(arg: &Arg, value: Value, edge: &impl Edge) -> Result<Value, Refusal
             names.iter().map(|name| name.to_string()).zip(parts).collect::<Map<_, _>>().into()
         }
         Takes::Word(there) => value.as_str().filter(|word| there.contains(word)).ok_or_else(|| wrong(&format!("one of {}", there.join(", "))))?.into(),
-        Takes::Mark(_) => unreachable!("it has no value"),
+        Takes::Mark(_) | Takes::Json => unreachable!("answered in `value_of`"),
     })
 }
 
-/// A text. A number or a truth is one, too: models write `5` for `"5"`.
+/// A text. A number or a truth in its place is one, too.
 fn plain(arg: &Arg, value: &Value) -> Result<String, Refusal> {
     match value {
         Value::String(text) => Ok(text.clone()),
@@ -378,17 +418,6 @@ fn truth(arg: &Arg, value: &Value) -> Result<bool, Refusal> {
         Value::String(text) if text == "true" => Ok(true),
         Value::String(text) if text == "false" => Ok(false),
         _ => Err(bad(format!("`{}` is true or false.", arg.name))),
-    }
-}
-
-/// JSON that is written as a text on a command line, and sometimes by a model. What begins like a list or an object has to
-/// be one. Any other text stands for itself.
-fn foreign(arg: &Arg, value: Value) -> Result<Value, Refusal> {
-    let Value::String(text) = value else { return Ok(value) };
-    match json::read::<Value>(text.as_bytes(), JSON) {
-        Ok(value) => Ok(value),
-        Err(why) if text.trim_start().starts_with(['{', '[']) => Err(bad(format!("`{}` isn't JSON: {why}.", arg.name))),
-        Err(_) => Ok(text.into()),
     }
 }
 

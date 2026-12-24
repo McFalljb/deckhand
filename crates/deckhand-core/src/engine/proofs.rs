@@ -60,9 +60,15 @@ fn a_command_is_stored_shown_and_answered_in_this_order() {
 fn only_what_acts_waits_for_the_drive() {
     let mut desk = Desk::new();
     let mut window = desk.window();
-    for (script, lasts) in
-        [("set a 1", "Crash"), ("set a 2; look x", "Crash"), ("set a 3; copy x", "Crash"), ("save /w/a.md x", "Crash"), ("act x", "PowerCut"), ("open https://a.example", "PowerCut")]
-    {
+    for (script, lasts) in [
+        ("set a 1", "Crash"),
+        ("set a 2; look x", "Crash"),
+        ("set a 3; copy x", "Crash"),
+        ("save /w/a.md x", "Crash"),
+        ("save /w/b.md x; act y", "Crash"),
+        ("act x", "PowerCut"),
+        ("open https://a.example", "PowerCut"),
+    ] {
         desk.there.0.borrow_mut().trail.clear();
         desk.runs(&mut window, script);
         assert_eq!(desk.there.0.borrow().trail[0], format!("commit {lasts}"), "{script}");
@@ -481,18 +487,33 @@ fn everybody_who_waited_hears_of_it() {
     assert_eq!((row(&desk, "w1"), row(&desk, "w2"), row(&desk, "other")), (Some("1".into()), Some("1".into()), None));
 }
 
+/// The store knows before it starts, and doesn't wait for the drive: the file does that itself.
 #[test]
 fn a_file_is_saved_between_two_commits() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     desk.there.0.borrow_mut().trail.clear();
-    desk.runs(&mut window, "set a 1; save /w/a.md text; set a 2");
-    assert_eq!(desk.there.0.borrow().trail, ["commit Crash", "save /w/a.md", "result 1", "commit Crash", "finished 1"]);
+    desk.runs(&mut window, "save /w/a.md text; set a 2");
+    desk.works("Save");
+    assert_eq!(desk.there.0.borrow().trail, ["commit Crash", "start Save(Place(…/a.md))", "result 1", "commit Crash", "finished 1"]);
     assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Done)], Some("2")));
     // What was done before it stays, whatever comes of the file.
-    desk.runs(&mut window, "set a 3; save /w/a.md more; refuse no");
+    desk.runs(&mut window, "set a 3; save /w/b.md more; refuse no");
+    desk.works("Save");
     assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::NotNow))], Some("3")));
-    assert_eq!(desk.there.0.borrow().files["/w/a.md"], b"more");
+    assert_eq!(desk.there.0.borrow().files["/w/b.md"], b"more");
+}
+
+/// On a network folder that doesn't answer, for example. It costs that request, and nobody can say what became of the file.
+#[test]
+fn a_file_that_hangs_costs_nobody_else_anything() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    let id = desk.runs(&mut window, "save /w/a.md text");
+    desk.runs(&mut agent, "set a 1");
+    assert_eq!((desk.heard(&mut window), desk.answer(&mut agent)), (vec![Pending], Done));
+    desk.later(Duration::from_secs(36));
+    assert_eq!((desk.answer(&mut window), outcome(&mut desk, &mut window, id)), (finished(Refused(ErrorCode::Interrupted)), "unknown"));
 }
 
 #[test]
@@ -1264,8 +1285,10 @@ fn a_run_can_be_repeated() {
         let mut desk = Desk::new();
         let mut window = desk.window();
         let mut agent = desk.agent(1, Level::Free);
-        desk.runs(&mut agent, "set lost x; look a; set b 1; save /w/a.md x; act c");
+        desk.runs(&mut agent, "look a; set b 1; save /w/a.md x; act c");
         desk.works("a");
+        desk.works("Save");
+        desk.works("c");
         desk.runs(&mut window, "open https://a.example; bell x");
         let asks = desk.hears(&mut window);
         desk.later(Duration::from_secs(40));

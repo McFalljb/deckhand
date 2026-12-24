@@ -9,8 +9,13 @@ use std::{
     time::Duration,
 };
 
+use deckhand_files::{
+    read::Stamp,
+    save::{Saved, Why},
+};
 use deckhand_protocol::{
     caller::AgentRole,
+    command::files::{DiskHas, DiskHasNothing, OnDisk},
     frame::Channel,
     hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
     id::AgentId,
@@ -114,16 +119,6 @@ impl Storage for There {
         world.revision += 1;
         Ok(world.revision)
     }
-    fn save(&mut self, to: &Place, text: &[u8]) -> Result<(), Refusal> {
-        let mut world = self.0.borrow_mut();
-        let to = to.path().display().to_string();
-        world.trail.push(format!("save {to}"));
-        if let Some(why) = &world.trouble {
-            return Err(why.clone());
-        }
-        world.files.insert(to, text.into());
-        Ok(())
-    }
 }
 impl There {
     fn sends(&mut self, to: LinkId, message: &[u8]) {
@@ -183,14 +178,32 @@ impl Log for There {
         }
     }
 }
-struct Worker(bool);
+struct Worker {
+    there: There,
+    cancelled: bool,
+}
 impl Outside for Worker {
     fn read(&mut self, _: &Place, _: usize) -> Result<Vec<u8>, Refusal> {
         Ok(vec![])
     }
-    fn cancelled(&self) -> bool {
-        self.0
+    fn save(&mut self, save: &Save) -> Saved {
+        let mut world = self.there.0.borrow_mut();
+        let to = save.to.path().display().to_string();
+        if let Some(why) = &world.trouble {
+            return Saved::Untouched(Why::Failed(std::io::Error::other(why.message().to_string())));
+        }
+        if on_disk(world.files.get(&to).map(|file| &**file)) != save.instead_of {
+            return Saved::Untouched(Why::Changed);
+        }
+        world.files.insert(to, save.text.to_vec());
+        Saved::Saved(Stamp { dev: 1, ino: 1, size: save.text.len() as u64, written: 0, mode: 0o644 })
     }
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
+    file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
 }
 
 /// How a core ends.
@@ -321,7 +334,7 @@ impl Desk {
             let slot = found.unwrap_or_else(|| panic!("{job} doesn't run: {:?}", world.jobs));
             (slot, world.jobs.remove(&slot).unwrap(), world.cancelled.remove(&slot))
         };
-        let made = job.run(&mut Worker(cancelled));
+        let made = job.run(&mut Worker { there: self.there.clone(), cancelled });
         self.turn(Event::Done { slot, made });
     }
 

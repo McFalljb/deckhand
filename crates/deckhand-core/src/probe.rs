@@ -8,6 +8,7 @@ use deckhand_protocol::{
     command::{
         Command,
         desk::{Done, NoticeKind, TerminalSendText},
+        files::{DiskHasNothing, OnDisk},
     },
     error::{ErrorCode, Refusal},
     id::TabId,
@@ -21,7 +22,7 @@ use crate::{
     engine::{
         Cx, On, Outcome, Step, Warning,
         command::{AnyCommand, Told, told},
-        io::{Effect, LinkId, Outside, Pool, Work},
+        io::{Effect, LinkId, Outside, Pool, Save, Work},
         on,
     },
     model::{Domain, News as AnyNews, place::Place, rows::state},
@@ -121,6 +122,11 @@ impl AnyCommand for Script {
 
 /// The rest of a script, once a `C` came.
 struct Rest<C>(String, PhantomData<fn() -> C>);
+impl<C> PartialEq for Rest<C> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 impl<C> Clone for Rest<C> {
     fn clone(&self) -> Self {
         Self(self.0.clone(), PhantomData)
@@ -182,7 +188,11 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
-            "save" => return go_on(cx, on::save(&Place::new(two().0).unwrap(), String::from(two().1)), rest),
+            // (a new file)
+            "save" => {
+                let save = Save { to: Place::new(two().0).unwrap(), text: two().1.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) };
+                return go_on(cx, on::work(save), rest);
+            }
             other => panic!("a script can't {other}"),
         }
     }
@@ -192,7 +202,7 @@ fn go_on<C: Debug + 'static>(cx: &mut Cx<'_>, on: On<C>, rest: &str) -> Outcome<
     cx.wait(on, Rest::<C>(rest.into(), PhantomData))
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Looks(String);
 impl Work for Looks {
     type Made = String;
@@ -203,7 +213,7 @@ impl Work for Looks {
         Ok(self.0)
     }
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Acts(String);
 impl Work for Acts {
     type Made = String;

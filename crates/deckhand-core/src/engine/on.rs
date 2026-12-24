@@ -17,7 +17,7 @@ use deckhand_protocol::{
 };
 
 use super::io::{Effect, Job, LinkId, Pool, Work};
-use crate::{limits::CALL_WAIT, model::place::Place};
+use crate::limits::CALL_WAIT;
 
 /// Something that comes later, or doesn't. `C` is what comes.
 #[must_use]
@@ -33,8 +33,6 @@ pub(super) enum What {
     Call { to: To, what: CallWhat, read: Read, effect: Effect },
     /// The end of a job.
     Job { job: Box<dyn Job>, pool: Pool, effect: Effect },
-    /// The end of a save, which is there in the same turn.
-    Save { to: Place, text: Box<dyn AsRef<[u8]>> },
     /// The end of another command.
     Command(Command),
     /// `Cx::end`.
@@ -44,7 +42,6 @@ impl What {
     pub fn effect(&self) -> Effect {
         match self {
             Self::Call { effect, .. } | Self::Job { effect, .. } => *effect,
-            Self::Save { .. } => Effect::Writes,
             // (it says so itself)
             Self::Command(_) | Self::Word => Effect::Looks,
         }
@@ -59,7 +56,6 @@ impl fmt::Debug for What {
         match self {
             Self::Call { what, .. } => write!(f, "{what:?}"),
             Self::Job { job, .. } => job.fmt(f),
-            Self::Save { to, .. } => write!(f, "save {to:?}"),
             Self::Command(command) => write!(f, "{}", command.name()),
             Self::Word => f.write_str("word"),
         }
@@ -92,10 +88,6 @@ pub fn call(to: Option<LinkId>, what: CallWhat) -> On<Done> {
 /// A worker does it, and what it made comes.
 pub fn work<W: Work>(work: W) -> On<W::Made> {
     on(What::Job { job: Box::new(work), pool: W::POOL, effect: W::EFFECT }, W::AT_MOST)
-}
-/// A file of the user's is written, right after what was done so far is stored. How it went comes at once, in the same turn.
-pub fn save(to: &Place, text: impl AsRef<[u8]> + 'static) -> On<()> {
-    on(What::Save { to: to.clone(), text: Box::new(text) }, Duration::ZERO)
 }
 /// A command that was stored, like a proposal that the user approves. It is done as the caller's own, just as if they had
 /// sent it now: by their rights, for what it is about now, and after a question if something would be lost. Its reply comes.

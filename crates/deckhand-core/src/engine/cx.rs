@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// What goes on once something came. It holds ids and what the caller said, never what the model says: that has moved on.
-pub trait Step: Debug + Clone + 'static {
+pub trait Step: Debug + Clone + PartialEq + 'static {
     /// What it waits for.
     type Came: 'static;
     type Reply: Wire;
@@ -49,6 +49,7 @@ pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
     fn still(&self, cx: &Cx<'_>) -> bool;
     fn as_any(&self) -> &dyn Any;
+    fn is(&self, other: &dyn AnyStep) -> bool;
 }
 impl<S: Step> AnyStep for S {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
@@ -60,6 +61,9 @@ impl<S: Step> AnyStep for S {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn is(&self, other: &dyn AnyStep) -> bool {
+        other.as_any().downcast_ref() == Some(self)
     }
 }
 
@@ -224,9 +228,9 @@ impl Cx<'_> {
     /// again, while the first hasn't started, is one. If there is no room, keep a mark and come back in `due`.
     pub fn begin<S: Step>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
         let begun = self.hold(on, step)?;
-        if let What::Job { pool, .. } = begun.what {
-            let same = |what: &dyn Debug, step: &dyn Debug| format!("{what:?} {step:?}") == format!("{:?} {:?}", begun.what, begun.step);
-            if self.waits.queued(pool).any(|(job, step)| same(job, step)) || self.turn.begun.iter().any(|other| same(&other.what, &other.step)) {
+        if let What::Job { job, pool, .. } = &begun.what {
+            let of_this_unit = self.turn.begun.iter().filter_map(|other| if let What::Job { job, .. } = &other.what { Some((&**job, &*other.step)) } else { None });
+            if self.waits.queued(*pool).chain(of_this_unit).any(|(other, step)| job.is(other) && begun.step.is(step)) {
                 return Ok(());
             }
         }
@@ -260,7 +264,7 @@ impl Cx<'_> {
             What::Command(_) if self.asked.expect("only a request does another command").part_of.is_some() => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A command that was stored can't have another one done."));
             }
-            What::Command(_) | What::Save { .. } | What::Word => {}
+            What::Command(_) | What::Word => {}
         }
         Ok(Begun { what, at_most, step: Box::new(step) })
     }

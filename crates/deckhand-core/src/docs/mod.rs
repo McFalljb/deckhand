@@ -1,21 +1,24 @@
 //! Open documents: edits, undo, the crash journal, saving and the outline.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
+use deckhand_files::save::{Saved, Why};
 use deckhand_protocol::{
     command::{
         desk::{DocDecision, Done, UnsavedFate},
-        files::unsaved,
+        files::{DiskHas, OnDisk, unsaved},
     },
     error::{ErrorCode, Refusal},
     id::{DocId, TabId},
     number::Count,
     table::Table,
+    text::Sha256,
     view::{DocRow, RecoverableRow},
 };
+use sha2::Digest;
 
 use crate::{
-    engine::{Cx, Outcome, Step, command::stubs, on},
+    engine::{Cx, Outcome, Step, command::stubs, io::Save, on},
     model::{Domain, place::Place, rows::state},
     views::See,
 };
@@ -27,7 +30,7 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
-    /// A save is over: which text its file has now, or why it has another.
+    /// A save is over: which revision its file has now, or why it has something else.
     Saved { doc: DocId, rev: Result<Count, Refusal> },
 }
 impl Domain for Docs {}
@@ -38,6 +41,10 @@ pub struct Doc {
     text: Arc<str>,
     rev: Count,
     saved: Option<Count>,
+    /// What its text began from, or what was saved last. Only that is ever replaced.
+    disk: OnDisk,
+    /// A save is on its way, of this revision or an older one.
+    saving: bool,
     tabs: Vec<TabId>,
 }
 
@@ -50,8 +57,8 @@ impl Docs {
         self.open.iter().any(|(_, doc)| doc.tabs.contains(&tab))
     }
     #[cfg(test)]
-    pub(crate) fn put(&mut self, id: DocId, place: Place, text: &str, rev: u32, tab: TabId) {
-        self.open.insert(id, Doc { place, text: text.into(), rev: rev.into(), saved: None, tabs: vec![tab] });
+    pub(crate) fn put(&mut self, id: DocId, place: Place, text: &str, rev: u32, disk: OnDisk, tab: TabId) {
+        self.open.insert(id, Doc { place, text: text.into(), rev: rev.into(), saved: None, disk, saving: false, tabs: vec![tab] });
     }
 }
 
@@ -62,26 +69,45 @@ pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate
     decision.map(|it| it.then).ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))
 }
 
-/// Writes its text to its file. `Saved` follows.
+/// How long somebody waits for `News::Saved`. It always comes: a save that takes too long is given up before that.
+pub const SAVE_WAIT: Duration = Duration::from_secs(120);
+
+/// Writes its text to its file. `News::Saved` follows, maybe of an older revision that is being saved already.
 pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
-    let Some(Doc { place, text, rev, .. }) = cx.model.docs.open.get(&id).cloned() else { return Ok(()) };
-    cx.begin(on::save(&place, Arc::<[u8]>::from(text)), Saving { doc: id, rev })
+    let Some(doc) = cx.model.docs.open.change(&id).filter(|doc| !doc.saving) else { return Ok(()) };
+    doc.saving = true;
+    let (rev, text) = (doc.rev, Arc::<[u8]>::from(doc.text.clone()));
+    let hash = Sha256(sha2::Sha256::digest(&text).into());
+    let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone() };
+    cx.begin(on::work(work), Saving { doc: id, rev, hash })
 }
 /// It is a unit of its own, and refuses nothing: so nothing takes back what is known of the file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Saving {
     doc: DocId,
     rev: Count,
+    hash: Sha256,
 }
 impl Step for Saving {
-    type Came = ();
+    type Came = Saved;
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        let rev = came.map(|()| self.rev);
-        if let Ok(rev) = rev
-            && let Some(doc) = cx.model.docs.open.change(&self.doc)
-        {
-            doc.saved = Some(rev);
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
+        let name = cx.model.docs.open.get(&self.doc).map_or(String::new(), |doc| cx.see().named(&doc.place));
+        let rev = match came {
+            // (what may not survive a power cut stays in the crash journal, too)
+            Ok(Saved::Saved(_) | Saved::NotKept(..)) => Ok(self.rev),
+            Ok(Saved::Untouched(Why::Changed)) => Err(Refusal::new(ErrorCode::Conflict, format!("Another program changed {name}. Nothing was written."))),
+            Ok(Saved::Untouched(Why::ReadOnly)) => Err(Refusal::new(ErrorCode::NoAccess, format!("{name} can't be written to."))),
+            Ok(Saved::Untouched(Why::TooLarge)) => Err(Refusal::new(ErrorCode::TooLarge, format!("{name} would be too large."))),
+            Ok(Saved::Untouched(Why::Failed(why))) => Err(Refusal::new(ErrorCode::NoAccess, format!("{name} wasn't saved: {why}"))),
+            Ok(Saved::KeptBeside(beside, _)) => Err(Refusal::new(ErrorCode::Conflict, format!("Another program wrote {name} at the same moment. The other text is in {}.", beside.display()))),
+            Err(refusal) => Err(refusal),
+        };
+        if let Some(doc) = cx.model.docs.open.change(&self.doc) {
+            doc.saving = false;
+            if rev.is_ok() {
+                (doc.saved, doc.disk) = (Some(self.rev), OnDisk::File(DiskHas { hash: self.hash }));
+            }
         }
         cx.tell(News::Saved { doc: self.doc, rev });
         Ok(Done {}.into())

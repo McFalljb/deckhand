@@ -101,9 +101,10 @@ impl Waits {
     pub fn with<S: Step>(&self) -> impl Iterator<Item = (u64, &S)> {
         self.all.iter().filter_map(|(id, wait)| Some((*id, wait.step.as_any().downcast_ref()?)))
     }
-    pub fn queued(&self, pool: Pool) -> impl Iterator<Item = (&dyn Debug, &dyn Debug)> {
+    /// The jobs that haven't started, each with what goes on after it.
+    pub fn queued(&self, pool: Pool) -> impl Iterator<Item = (&dyn Job, &dyn AnyStep)> {
         let queue = self.workers.get(&pool).into_iter().flat_map(|workers| &workers.queue);
-        queue.filter_map(|(wait, job)| Some((job as &dyn Debug, &self.all.get(wait)?.step as &dyn Debug)))
+        queue.map(|(wait, job)| (&**job, self.step(*wait)))
     }
     /// Whether there is a place or room in the queue for one more job, beside `more` others.
     pub fn has_room(&self, pool: Pool, more: usize) -> bool {
@@ -127,7 +128,6 @@ impl Waits {
                 self.workers.entry(pool).or_default().queue.push_back((id, job));
                 (Held::Queued { pool, effect, at_most: begun.at_most }, None, Leaves::Job(pool))
             }
-            What::Save { to, text } => (Held::Word, None, Leaves::Save { to, text }),
             What::Command(command) => (Held::Command, None, Leaves::Command(command)),
             What::Word => (Held::Word, until, Leaves::Nothing),
         };
@@ -238,7 +238,6 @@ impl Waits {
 pub(super) enum Leaves {
     Call { link: LinkId, call: Count, what: CallWhat },
     Job(Pool),
-    Save { to: crate::model::place::Place, text: Box<dyn AsRef<[u8]>> },
     Command(Command),
     Nothing,
 }

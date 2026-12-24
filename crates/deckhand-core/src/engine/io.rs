@@ -1,9 +1,11 @@
 //! What the core needs of the world. `deckhand-serve` is the real one; `testing` and the simulator are others.
 
-use std::{any::Any, fmt::Debug, sync::Arc};
+use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
 
+use deckhand_files::save::Saved;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
+    command::files::OnDisk,
     error::Refusal,
     frame::Channel,
     id::{DeviceId, MachineId, RequestId, StoreEpoch},
@@ -133,8 +135,6 @@ pub trait Storage {
     /// All of it or nothing. The store's new revision. `PowerCut` is for this and for every commit before it, and can come
     /// without a change: then the drive only has to have the others.
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal>;
-    /// Writes a file of the user's whole, and has it survive a power cut.
-    fn save(&mut self, to: &Place, text: &[u8]) -> Result<(), Refusal>;
 }
 /// What goes to clients. None of it waits, and a link's messages arrive in the order of these calls.
 pub trait MessageBus {
@@ -198,26 +198,62 @@ impl Pool {
 }
 
 /// Slow work, done on a thread of its own: it has the files and programs, and never the model.
-pub trait Work: Debug + Send + 'static {
+pub trait Work: Debug + PartialEq + Send + 'static {
     type Made: Send + 'static;
     const POOL: Pool;
     const EFFECT: Effect;
     /// How long it may run before it is cancelled.
-    const AT_MOST: std::time::Duration;
+    const AT_MOST: Duration;
     fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal>;
 }
 /// What a worker may use. A lane that needs something else of the world adds it here, so that the simulator can be it.
 pub trait Outside {
     fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal>;
+    /// `deckhand_files::save`, of what is there now, if that is what is to be replaced.
+    fn save(&mut self, save: &Save) -> Saved;
     /// Whether it should end: ask often.
     fn cancelled(&self) -> bool;
 }
 /// Any `Work`.
 pub trait Job: Debug + Send {
     fn run(self: Box<Self>, outside: &mut dyn Outside) -> Result<Box<dyn Any + Send>, Refusal>;
+    fn as_any(&self) -> &dyn Any;
+    /// Whether it is the same work.
+    fn is(&self, other: &dyn Job) -> bool;
 }
 impl<W: Work> Job for W {
     fn run(self: Box<Self>, outside: &mut dyn Outside) -> Result<Box<dyn Any + Send>, Refusal> {
         (*self).work(outside).map(|made| Box::new(made) as Box<dyn Any + Send>)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is(&self, other: &dyn Job) -> bool {
+        other.as_any().downcast_ref() == Some(self)
+    }
+}
+
+/// Puts a text into a file of the user's, which other programs write, too. It replaces only what it names, so that
+/// nothing they wrote is lost. What became of it comes back, and whoever has the text decides what that means.
+#[derive(Clone, PartialEq)]
+pub struct Save {
+    pub to: Place,
+    pub text: Arc<[u8]>,
+    /// What the text began from. That nothing was there has to be said, too.
+    pub instead_of: OnDisk,
+}
+impl Work for Save {
+    type Made = Saved;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(30);
+    fn work(self, outside: &mut dyn Outside) -> Result<Saved, Refusal> {
+        Ok(outside.save(&self))
+    }
+}
+/// (Without the text: this ends in logs.)
+impl Debug for Save {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Save({:?})", self.to)
     }
 }

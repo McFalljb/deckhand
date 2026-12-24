@@ -677,10 +677,6 @@ impl Core {
                 // (if there is a free place: then none that came before it waits)
                 Leaves::Job(pool) if self.waits.next_job(pool).is_some() => self.waits.start(pool, now, &mut *self.io),
                 Leaves::Job(_) => {}
-                Leaves::Save { to, text } => {
-                    let saved = self.io.save(&to, (*text).as_ref());
-                    self.ready.push_back(Ready::Step(wait, saved.map(|()| Box::new(()) as Box<dyn Any>)));
-                }
                 Leaves::Command(command) => {
                     let asked = asked.expect("only a request does another command");
                     self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, command) }));

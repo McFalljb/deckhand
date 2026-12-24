@@ -37,13 +37,12 @@ impl<'a> Watch<'a> {
         self.stopped()
     }
 
-    /// Does `work` on embedded code. `false`: there was no time left for it or it nests too deep, and only it ends.
+    /// Does `work` on embedded code. `false`: there was no time left for it, and only it ends.
     pub(crate) fn embedded(&self, work: impl FnOnce() -> Result<(), Refused>) -> Result<bool, Refused> {
         self.embedded.set(true);
         let done = self.check().and_then(|()| work());
         let in_time = self.embedded.replace(false);
         match done {
-            Err(Refused::TooDeep) => Ok(false),
             Err(_) if !in_time => {
                 self.stopped.set(None);
                 Ok(false)

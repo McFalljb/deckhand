@@ -117,10 +117,11 @@ pub struct Code {
 /// How much one [`Syntax::read`] may do.
 ///
 /// It comes back a few milliseconds after it is told to stop when the text is ordinary. Texts written to hurt, of up to
-/// 512 KiB and with half a second for them, took up to 5.9 seconds more: long chains of operators with an error after them,
-/// which Tree-sitter goes through without asking. They took up to 572 MB of memory: 1.1 KB for each byte
-/// of 512 KiB, and up to 3 KB for each byte of shorter texts. So choose the number of reads at the same time by that, not
-/// by what ordinary texts take.
+/// 512 KiB and with half a second for them, took up to 14 seconds more: long chains of operators with an error after them,
+/// which Tree-sitter goes through many times without asking. They took up to 572 MB of memory: 1.1 KB for each byte of
+/// 512 KiB, and up to 3 KB for each byte of shorter texts. So choose the number of reads at the same time by that, and let
+/// nothing that the user waits for wait for one. Refusing such texts before the parse was tried: any rule that caught them
+/// refused ordinary files too.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
     /// The longest text it reads.
@@ -151,8 +152,6 @@ pub enum Refused {
     TooLong,
     /// It holds a NUL, so it is no text. Some grammars take that for the end and never come back.
     NotText,
-    /// It has an expression with more than 20,000 operators, in a language where they nest.
-    TooDeep,
     /// Reading the same text again would take as long again: wait until it changes.
     OutOfTime,
     Cancelled,
@@ -241,67 +240,6 @@ impl Code {
     }
 }
 
-/// Operators in one expression nest, and an error after them makes Tree-sitter go through them all many times without
-/// asking whether to go on. In 75,000 files of packages in these languages none has 3,000.
-const MAX_OPERATORS: usize = 20_000;
-
-/// Whether one expression has more operators, in a language of [`Language::operators_nest`]. A `;` or `,` ends it, and so
-/// does the end of a line, unless an operator is the last thing before it or the first after it. There a `>` that ends the
-/// line and the `<` of a tag that begins the next are none. What is in a comment up to the line's end, or in a string that
-/// ends on its line, is no operator.
-fn too_deep(text: &[u8]) -> bool {
-    let (mut operators, mut at) = (0, 0);
-    let mut goes_on = false; // the last thing was an operator
-    let mut line_ended = false; // since the last thing
-    let mut unclosed = 0; // a quote before this isn't closed on its line
-    while at < text.len() && operators <= MAX_OPERATORS {
-        let rest = &text[at..];
-        let mut length = 1;
-        let operator = match rest[0] {
-            b'\n' | b'\r' | b'\t' | b' ' => {
-                line_ended |= rest[0] == b'\n';
-                at += 1;
-                continue;
-            }
-            b'/' if rest.starts_with(b"//") => {
-                at += rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
-                continue;
-            }
-            b'"' | b'\'' | b'`' if at >= unclosed => {
-                length = string(rest).unwrap_or_else(|line| {
-                    unclosed = at + line;
-                    1
-                });
-                false
-            }
-            b'"' | b'\'' | b'`' | b';' | b',' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_' | b'\\' => false,
-            other => other.is_ascii_punctuation(),
-        };
-        let tag = rest[0] == b'<' && rest.get(1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'>'));
-        if matches!(rest[0], b';' | b',') || (line_ended && !goes_on && (!operator || tag)) {
-            operators = 0;
-        }
-        operators += usize::from(operator);
-        (goes_on, line_ended) = (operator && rest[0] != b'>', false);
-        at += length;
-    }
-    operators > MAX_OPERATORS
-}
-
-/// The length of the string that `rest` begins with, or that of the rest of the line when it doesn't end there.
-fn string(rest: &[u8]) -> Result<usize, usize> {
-    let mut at = 1;
-    while at < rest.len() && rest[at] != b'\n' {
-        match rest[at] {
-            b'\\' if rest.get(at + 1) != Some(&b'\n') => at += 1,
-            b if b == rest[0] => return Ok(at + 1),
-            _ => {}
-        }
-        at += 1;
-    }
-    Err(at)
-}
-
 /// Some grammars look ahead to the end of the text for each word, and Tree-sitter asks whether to go on only after a
 /// hundred such steps. So the text is handed over in pieces, and asking for one is a question too. Within a piece a
 /// grammar that finds nothing starts again at every character, so the time between two questions grows with its square.
@@ -309,9 +247,6 @@ const PIECE_BYTES: usize = 4096;
 
 fn parse(language: Language, text: &str, watch: &Watch) -> Result<Tree, Refused> {
     watch.work(text.len())?;
-    if language.operators_nest() && too_deep(text.as_bytes()) {
-        return Err(Refused::TooDeep);
-    }
     let mut parser = Parser::new();
     parser.set_language(&language.grammar()).expect("the grammars fit this Tree-sitter: tested");
     let mut piece = |at: usize, _| match watch.check() {

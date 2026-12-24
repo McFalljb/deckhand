@@ -14,6 +14,10 @@ use crate::rig::Rig;
 pub const TESTS: &[(&str, fn())] = &[("a_cores_words_are_in_its_log_and_no_word_of_the_users", a_cores_words_are_in_its_log_and_no_word_of_the_users)];
 
 const LINES: usize = 1_200;
+/// Its number in letters: what differs only in its numbers is the same sentence again.
+fn sentence(n: usize) -> String {
+    n.to_string().bytes().map(|digit| char::from(digit - b'0' + b'a')).collect()
+}
 
 /// The core that is played.
 pub fn play(data: &Path, run: &Path) {
@@ -23,7 +27,7 @@ pub fn play(data: &Path, run: &Path) {
     let _ = std::thread::spawn(move || panic!("{theirs}")).join();
     let _ = std::thread::spawn(|| panic!("a line of the program's")).join();
     for n in 0..LINES {
-        logs.note(&format!("{n}\n{}", "x".repeat(10_000)));
+        logs.note(&format!("{}\n{}", sentence(n), "x".repeat(10_000)));
         logs.happened(format!("{{\"n\":{n},\"x\":\"{}\"}}", "x".repeat(10_000)).as_bytes());
     }
     eprintln!("the last word");
@@ -50,7 +54,7 @@ fn a_cores_words_are_in_its_log_and_no_word_of_the_users() {
             if let Some(missing) = line.strip_suffix(" lines are missing here, for nobody read them") {
                 next += missing.parse::<usize>().unwrap();
             } else if let Some(n) = line.strip_suffix(&"x".repeat(10_000)) {
-                assert_eq!(n.trim_end().parse::<usize>().unwrap(), next, "each is one line, or was counted");
+                assert_eq!(n.trim_end(), sentence(next), "each is one line, or was counted");
                 next += 1;
             }
         }

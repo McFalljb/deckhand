@@ -992,7 +992,7 @@ fn a_second_core_touches_nothing_of_the_first() {
     let why = home.tries().err().unwrap().unwrap_err();
     assert!(why.contains("nobody can tell"), "{why}");
     fs::set_permissions(home.socket(), fs::Permissions::from_mode(0o600)).unwrap();
-    sock::connect(&home.socket()).unwrap();
+    let _comes = sock::connect(&home.socket()).unwrap();
     sock::accept(&somebody).unwrap();
 }
 
@@ -1131,8 +1131,15 @@ fn a_log_that_nobody_reads_stops_nobody() {
     let terminal = pty::open(pty::Size { columns: 80, rows: 24, width: 0, height: 0 }).unwrap();
     for (name, (theirs, ours)) in [("a pipe", fd::pipe().unwrap()), ("a terminal", (terminal.ours, terminal.theirs))] {
         rustix::io::ioctl_fionbio(&ours, true).unwrap();
-        for size in [4096, 1] {
-            while rustix::io::write(&ours, &vec![b'.'; size]).is_ok() {}
+        // (Linux moves on what a terminal has, so there is room once more a little later)
+        let (writes, mut is_full) = (|size: usize| rustix::io::write(&ours, &vec![b'.'; size]).is_ok(), 0);
+        while is_full < 20 {
+            if writes(4096) || writes(1) {
+                is_full = 0;
+            } else {
+                is_full += 1;
+                thread::sleep(Duration::from_millis(5));
+            }
         }
         rustix::io::ioctl_fionbio(&ours, false).unwrap();
 

@@ -32,6 +32,8 @@ const REMEMBERED: usize = 64;
 /// A sentence of the core's, and how often it was said once more since then.
 struct Said {
     sentence: String,
+    /// It without its numbers.
+    words: String,
     at: Instant,
     again: u64,
 }
@@ -64,12 +66,12 @@ impl Logs {
     fn note_at(&mut self, now: Instant, sentence: &str) {
         let is_over = |it: &Said| now.saturating_duration_since(it.at) >= AGAIN;
         self.forget(self.said.iter().take_while(|it| is_over(it)).count());
-        let words = |sentence: &str| sentence.replace(|it: char| it.is_ascii_digit(), "");
-        if let Some(it) = self.said.iter_mut().find(|it| words(&it.sentence) == words(sentence)) {
+        let words = sentence.replace(|it: char| it.is_ascii_digit(), "");
+        if let Some(it) = self.said.iter_mut().find(|it| it.words == words) {
             return it.again += 1;
         }
         self.forget((self.said.len() + 1).saturating_sub(REMEMBERED));
-        self.said.push(Said { sentence: sentence.into(), at: now, again: 0 });
+        self.said.push(Said { sentence: sentence.into(), words, at: now, again: 0 });
         self.line(sentence);
     }
     /// The oldest so many, and says how often each was said.

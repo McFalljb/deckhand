@@ -877,7 +877,7 @@ export default class Sidebar extends View {
       .child(
         Row.new()
           .spacing("xs")
-          .child(BrandMark.new())
+          .child(BrandMark.new().size("md"))
           .child(Text.new("Deckhand").weight("semibold").flex_1())
           .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
           .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))

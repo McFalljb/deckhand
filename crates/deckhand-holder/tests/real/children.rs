@@ -89,6 +89,11 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
         assert_eq!(errors, format!("yes {}\n", 128 + libc::SIGPIPE), "a shell's SIGPIPE ends a program as ever");
         if round == 0 {
             assert!(fails_to_start(&rig, &mut core).contains("couldn't be started"));
+            // and the holder itself may still have more files open than they
+            for n in 1000..1110 {
+                core.start(&mut rig, n, shell(Role::Stdio, "exec sleep 60"));
+            }
+            (1000..1110).for_each(|n| core.release(n));
         } else {
             assert_eq!(core.upgrade(&rig.programs.holder), None);
             core.attach(&mut rig);

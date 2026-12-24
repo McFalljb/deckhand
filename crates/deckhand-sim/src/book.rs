@@ -98,6 +98,15 @@ impl Asked {
     fn is_made(&self) -> bool {
         self.does.iter().zip(&self.made).all(|(does, made)| *made || !does.must)
     }
+    /// It can be done again, and answer something else: nothing says that it was here.
+    fn leaves_nothing(&self) -> bool {
+        self.does.iter().all(|does| matches!(does.what, What::Looks(_) | What::Nothing | What::Row { shared: true, .. }))
+    }
+    /// The last thing that it does is in the store, and so is its end: that was one commit. (Unless somebody can say no after it.)
+    fn is_stored(&self) -> bool {
+        let last = self.does.last().expect("`asks` has seen to that");
+        self.is_made() && self.says.is_empty() && last.must && matches!(last.what, What::Row { shared: false, .. })
+    }
     /// Whether something of it is on its way in the world, or could be: then its time can run out.
     pub fn waits(&self, is_there: impl Fn(&str) -> bool, places_are_full: bool) -> bool {
         let of = self.does.iter().zip(self.begun.iter().zip(&self.made));
@@ -198,7 +207,7 @@ impl Asked {
         let came_to_nothing = !did && code(&end).is_some_and(|code| code != ErrorCode::Interrupted);
         match (&self.end, &self.after) {
             (Some(before), _) => {
-                let same = json(before) == json(&end) || code(before) == Some(ErrorCode::Interrupted) && self.killed;
+                let same = json(before) == json(&end) || self.leaves_nothing() && matches!((before, &end), (Final::Ok(_), Final::Ok(_))) || code(before) == Some(ErrorCode::Interrupted) && self.killed;
                 assert!(same || unsure && matches!(code(&end), Some(ErrorCode::Interrupted | ErrorCode::AlreadyDone)), "{self} was told {before:?}, and then {end:?}");
                 return;
             }
@@ -234,6 +243,7 @@ impl Asked {
             ErrorCode::Interrupted => {
                 let unsure = self.forgotten || self.lacks;
                 assert!(self.may_have_begun() || unsure, "{self} is interrupted, and did nothing");
+                assert!(!self.is_stored() || unsure || self.had_no_room, "{self} is interrupted, and all of it is stored");
                 assert!(self.killed || !self.always.is_empty() || !self.reasons.is_empty() || unsure, "{self} is interrupted, and nobody gave a reason");
             }
             // (nobody sends it again after that)
@@ -257,8 +267,7 @@ impl Asked {
                 assert!(!self.did(), "{self} never ran, they say, and did something: {:?} {:?}", self.does, self.begun);
                 // (whoever acknowledged it and asks again hears that nobody knows. A full disk can lose that it was let go.
                 // And one that found all as it should be is done, and leaves nothing behind: it can be sent again.)
-                let leaves_nothing = self.does.iter().all(|does| matches!(does.what, What::Looks(_) | What::Nothing | What::Row { shared: true, .. }));
-                assert!((!was_interrupted || self.forgotten) && (leaves_nothing || !matches!(self.end, Some(Final::Ok(_)))), "{self} never ran, they say, and was told {:?}", self.end);
+                assert!((!was_interrupted || self.forgotten) && (self.leaves_nothing() || !matches!(self.end, Some(Final::Ok(_)))), "{self} never ran, they say, and was told {:?}", self.end);
                 "it never ran"
             }
             R::Done(_) => {
@@ -277,7 +286,9 @@ impl Asked {
             R::Unknown(_) => {
                 // (an end that a full disk had no room for)
                 let was_owed = self.killed && self.had_no_room;
-                assert!(self.may_have_begun() || was_interrupted || self.forgotten || self.lacks || was_owed, "nobody knows what became of {self}, and there is no reason for that");
+                let unsure = was_interrupted || self.forgotten || self.lacks || was_owed;
+                assert!(self.may_have_begun() || unsure, "nobody knows what became of {self}, and there is no reason for that");
+                assert!(!self.is_stored() || unsure, "nobody knows what became of {self}, and all of it is stored");
                 "nobody knows"
             }
         };

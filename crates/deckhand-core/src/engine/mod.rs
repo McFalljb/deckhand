@@ -33,6 +33,7 @@ use deckhand_protocol::{
     command::Command,
     error::{ErrorCode, Refusal},
     frame::Channel,
+    hello::Refused,
     id::{AskId, MachineId, RequestId, StoreEpoch},
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick, Waits,
@@ -40,6 +41,7 @@ use deckhand_protocol::{
     },
     number::{Count, Serial},
     text::{Line, Sha256},
+    version::PROTOCOL,
     view::{AskedToConfirm, Selector, ViewRev},
 };
 use serde::{Deserialize, Serialize};
@@ -157,6 +159,9 @@ pub struct Core {
     life: Life,
     clients: Clients,
     shown: BTreeMap<LinkId, Shown>,
+    /// The highest view revision of all links that have none any more. Every other counts on from it, so nobody is given one a
+    /// second time in this run of the core, whether anything is still known of them or not.
+    last_rev: Count,
     events: Events,
     last_channel: Cell<u32>,
     /// The last one that was done.
@@ -194,6 +199,7 @@ impl Core {
             life: Life::default(),
             clients: Clients::default(),
             shown: BTreeMap::new(),
+            last_rev: Count::default(),
             events: Events::of(0.into()),
             last_channel: Cell::new(0),
             unit: UnitNo::default(),
@@ -315,7 +321,7 @@ impl Core {
 
     // ---- messages
     fn said(&mut self, link: LinkId, bytes: &[u8]) -> Ran {
-        let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
+        let Some(it) = self.model.engine.links.get(&link).filter(|link| !link.has_ended()) else { return Ok(()) };
         let Some(caller) = it.caller.clone() else { return self.hello(link, bytes) };
         let of = By { caller: caller.clone(), token: it.token };
         if let Caller::App { tab } = caller {
@@ -326,12 +332,14 @@ impl Core {
             Ok(message) => self.heard(link, of, message),
             Err(bad) => {
                 self.io.note(&format!("a message of {caller:?} can't be read: {}", bad.refusal.code()));
-                if let Waits::Request(id) = bad.waits
-                    && self.knows_client(link, &caller, id)
-                {
-                    self.say(id, &caller, |_| Said::Final(Finally { answer: bad.refusal.into() }));
+                match bad.waits {
+                    Waits::Request(id) if self.client_of(link) == Some(id.client) => {
+                        self.say(id, &caller, |_| Said::Final(Finally { answer: bad.refusal.into() }));
+                        Ok(())
+                    }
+                    Waits::Request(_) | Waits::Somebody => self.end_link(link, Refusal::new(ErrorCode::BadMessage, bad.refusal.message())),
+                    Waits::Nobody => Ok(()),
                 }
-                Ok(())
             }
         }
     }
@@ -341,15 +349,14 @@ impl Core {
         let caller = of.caller.clone();
         match message {
             M::Command(Request { id, command }) => {
-                if !self.knows_client(link, &caller, id) {
-                    self.io.note(&format!("a request of {caller:?} has the id of another client"));
-                    return Ok(());
+                if self.client_of(link) != Some(id.client) {
+                    return self.end_link(link, not_this_run());
                 }
                 self.command(Asked::new(&self.model, id, caller, of.token, command, self.unit))
             }
             M::AgentCommand(it) => {
-                if !self.knows_client(link, &caller, it.id) {
-                    return Ok(());
+                if self.client_of(link) != Some(it.id.client) {
+                    return self.end_link(link, not_this_run());
                 }
                 let mut agent = Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."));
                 self.news(None, |cx| agent = machines::agent_command(cx, &caller, &it))?;
@@ -391,7 +398,9 @@ impl Core {
             M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::detach(cx, link, it)),
             M::NewsSeen(it) if matches!(caller, Caller::Agent { .. }) => self.news(Some(&of), |cx| activity::news_seen(cx, it)),
             M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::report(cx, it.what)),
-            M::Panes(_) | M::Facts(_) | M::TerminalAttach(_) | M::TerminalDetach(_) | M::NewsSeen(_) | M::TabReport(_) => {
+            // (whoever attaches waits for a terminal, and gets none)
+            M::TerminalAttach(_) => self.end_link(link, Refusal::new(ErrorCode::BadMessage, "Only a client of the user's can show a terminal.")),
+            M::Panes(_) | M::Facts(_) | M::TerminalDetach(_) | M::NewsSeen(_) | M::TabReport(_) => {
                 self.io.note(&format!("{caller:?} said something that isn't for them to say"));
                 Ok(())
             }
@@ -648,10 +657,8 @@ impl Core {
         }
         self.publish(turn.events, of);
         self.begin(turn.waiting, turn.begun, of);
-        for link in turn.dropped {
-            self.keep_rev(link);
-            self.shown.remove(&link);
-            self.io.drop_link(link);
+        for (link, why) in turn.ended {
+            self.cut(link, why);
         }
         if let Some(id) = of {
             match told {
@@ -721,7 +728,7 @@ impl Core {
     // ---- telling
     fn stream(&mut self, (link, channel, bytes): (LinkId, Channel, Arc<[u8]>)) {
         if self.io.stream(link, channel, bytes) == Sent::No {
-            self.io.drop_link(link);
+            self.cut(link, reads_nothing());
         }
     }
     /// To whoever is there. If they may nothing any more, they aren't told anything either.
@@ -740,14 +747,19 @@ impl Core {
         }
         let sent = if ends { self.io.send(link, message) } else { self.io.call(link, message) };
         if sent == Sent::No {
-            self.io.drop_link(link);
+            self.cut(link, reads_nothing());
         }
     }
     /// A link that has no room for this doesn't read what it is sent. Its client can come back.
     fn send_bytes(&mut self, link: LinkId, message: Vec<u8>) {
         if self.io.send(link, message) == Sent::No {
-            self.io.drop_link(link);
+            self.cut(link, reads_nothing());
         }
+    }
+    /// The one place where a link ends from this side: it never does without a word.
+    fn cut(&mut self, link: LinkId, why: Refusal) {
+        self.hide(link);
+        self.io.end_link(link, write(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal: why })));
     }
     fn answer(&mut self, request: &Living, answer: Final) {
         let Asked { id, caller, .. } = &request.whole.asked;
@@ -762,13 +774,13 @@ impl Core {
         self.numbered(id, caller, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
     }
     /// Sends an answer, and keeps it until the client says that it has it. `needs`: the view that shows what it speaks of.
-    /// While a client has no views, that is the next one it gets, after those that it had.
+    /// While a client has no views, that is the next one it gets.
     fn numbered(&mut self, id: RequestId, caller: &Caller, message: impl FnOnce(Count, ViewRev) -> CoreMessage) {
         let link = self.model.engine.link_of(id.client);
         let shown = link.and_then(|link| self.shown.get(&link)).map(Shown::rev);
         let run = self.run();
         let Some(client) = self.clients.0.get_mut(&id.client) else { return };
-        let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| if client.rev > Count::default() { crate::views::next(client.rev) } else { client.rev }) };
+        let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| crate::views::next(self.last_rev)) };
         let message = message(client.next(), needs);
         let message = write(&See { model: &self.model, who: caller }.message(message));
         client.keep(id, &message);
@@ -788,18 +800,21 @@ impl Core {
 
     // ---- views
     fn watch(&mut self, link: LinkId, views: &[Selector]) {
-        self.keep_rev(link);
-        let (rev, waits) = self.shown.remove(&link).map_or_else(|| (self.kept_rev(link), false), |shown| (shown.rev(), shown.waits()));
-        // (while its link has no room, there is a place for the views to come: they must)
-        if waits || !views.is_empty() {
-            self.shown.insert(link, Shown::of(views, rev, waits));
+        let waits = self.hide(link);
+        if views.is_empty() {
+            return self.io.no_views(link);
         }
+        self.shown.insert(link, Shown::of(views, self.last_rev, waits));
+        // (while its link has no room, there is a place for the views to come)
         if !waits {
             self.show_all(link);
         }
     }
-    fn kept_rev(&self, link: LinkId) -> Count {
-        self.client_of(link).and_then(|client| self.clients.0.get(&client)).map(|client| client.rev).unwrap_or_default()
+    /// A link has no views any more. Whether one was to come once there is room.
+    fn hide(&mut self, link: LinkId) -> bool {
+        let Some(shown) = self.shown.remove(&link) else { return false };
+        self.last_rev = self.last_rev.max(shown.rev());
+        shown.waits()
     }
     fn run(&self) -> Serial {
         self.model.engine.store.get(&()).expect("a core has a store").run
@@ -906,8 +921,7 @@ impl Domain for Own {
         let now = cx.now().mono;
         let silent: Vec<_> = cx.model.engine.links.iter().filter(|(_, link)| link.until.is_some_and(|until| until <= now)).map(|(id, _)| *id).collect();
         for link in silent {
-            cx.model.engine.links.change(&link).expect("just seen").until = None;
-            cx.drop_link(link);
+            cx.end_link(link, Refusal::new(ErrorCode::Timeout, "Nobody said hello in time."));
         }
         let ticked = cx.model.engine.ticked.get(&()).copied();
         if cx.model.engine.has_listeners() && ticked.is_none_or(|last| last.after(TICK) <= now) {
@@ -917,6 +931,12 @@ impl Domain for Own {
             }
         }
     }
+}
+fn not_this_run() -> Refusal {
+    Refusal::new(ErrorCode::BadMessage, "The hello of this link named no run of a client, or another one than the id of this request does.")
+}
+fn reads_nothing() -> Refusal {
+    Refusal::new(ErrorCode::QueueFull, "This client didn't read what it was sent.")
 }
 /// As in v1: plugins count on it.
 const TICK: std::time::Duration = std::time::Duration::from_secs(30);

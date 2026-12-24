@@ -1,7 +1,11 @@
 //! A domain for the engine's own tests, so that they don't change with a real one. What it does is written in the text of
 //! a `terminal.send_text`: `set a 1; act build; set a 2`. After whatever waits, the rest is done in the next step.
 
-use std::{fmt::Debug, marker::PhantomData, time::Duration};
+use std::{
+    fmt::{Debug, Display},
+    marker::PhantomData,
+    time::Duration,
+};
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -56,6 +60,14 @@ impl Probe {
     }
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
+    }
+    /// A browser or another machine, which the domains that pair them don't know yet.
+    pub fn pair(&mut self, who: &impl Display, is_paired: bool) {
+        let key = format!("paired {who}");
+        if is_paired { self.set(&key, "") } else { self.unset(&key) }
+    }
+    pub fn is_paired(&self, who: &impl Display) -> bool {
+        self.row(&format!("paired {who}")).is_some()
     }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)

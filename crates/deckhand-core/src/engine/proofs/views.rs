@@ -66,13 +66,9 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
         (said, sent) = (said + 1, sent + 200 * 400);
     }
     assert!(desk.core.shown[&window.link].waits() && !desk.core.shown[&other.link].waits());
-    // It asks for other views while it has no room, and even for none.
+    // It asks for them again while it has no room.
     let trail = desk.there.0.borrow().trail.len();
-    for views in [vec![], vec![ViewName::Notifications]] {
-        window.watches = views.clone();
-        let views = views.into_iter().map(|view| Selector::View(deckhand_protocol::view::OneView { view })).collect();
-        desk.says(&window, &ClientMessage::ViewSubscribe(deckhand_protocol::message::ViewSubscribe { views }));
-    }
+    desk.subscribes(&window, &[ViewName::Notifications]);
     assert_eq!(desk.there.0.borrow().trail.len(), trail);
     window.has_views = false;
     assert_eq!(desk.heard(&mut window), vec![Done; said]);

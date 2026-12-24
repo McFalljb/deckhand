@@ -14,7 +14,7 @@ use deckhand_protocol::{
 
 use crate::model::{place::Place, rows::Change};
 
-/// Which link. Never used again.
+/// Which link. One that opens later has a higher number, and none is used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LinkId(pub u64);
 
@@ -64,7 +64,7 @@ pub enum Event {
         link: LinkId,
         bytes: Vec<u8>,
     },
-    /// It is gone. `by_them`: the other end closed it, or its program ended. Not after a `drop_link`, nor when the edge gave it
+    /// It is gone. `by_them`: the other end closed it, or its program ended. Not after an `end_link`, nor when the edge gave it
     /// up, over a broken frame for example: then whoever it was may still live, and come back.
     Closed {
         link: LinkId,
@@ -149,9 +149,11 @@ pub trait MessageBus {
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent;
     /// What is too large for a message, on a channel that one has named.
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent;
-    /// Once what waits is sent, or right away if it doesn't move. A view that it had no room for doesn't come any more:
-    /// `Outbox::ends`. Its `Closed` comes as an event.
-    fn drop_link(&mut self, link: LinkId);
+    /// They have no views any more. One that `view` had no room for doesn't come: `Outbox::no_views`.
+    fn no_views(&mut self, to: LinkId);
+    /// `last` says why: the last message on this link, whether there is room or not, and nothing is sent after it
+    /// (`Outbox::ends`). The link ends once what waits is sent, or right away if it doesn't move. Its `Closed` comes as an event.
+    fn end_link(&mut self, link: LinkId, last: Vec<u8>);
 }
 pub trait Process {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>);

@@ -168,10 +168,14 @@ impl MessageBus for There {
         world.said.extend(&*bytes);
         world.links.entry(to).or_default().send(Sending::Stream(channel, bytes))
     }
-    fn drop_link(&mut self, link: LinkId) {
+    fn no_views(&mut self, to: LinkId) {
+        self.0.borrow_mut().links.entry(to).or_default().no_views();
+    }
+    fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
+        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))), "a link ends without a reason");
         let mut world = self.0.borrow_mut();
         world.dropped.insert(link);
-        world.links.entry(link).or_default().ends();
+        world.links.entry(link).or_default().ends(last);
     }
 }
 impl Process for There {
@@ -234,6 +238,13 @@ impl Outside for Worker {
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
+}
+
+impl Someone {
+    /// Who is at the other end, and what they say of themselves.
+    pub fn end(&self) -> (Peer, Kind) {
+        (self.peer.clone(), self.kind.clone())
+    }
 }
 
 /// How a core ends.
@@ -404,47 +415,68 @@ impl Desk {
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
         self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
     }
-    /// The user in a paired browser. (Pairing isn't the engine's.)
+    /// The user in a paired browser.
     pub fn browser(&mut self) -> Someone {
-        let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
-        let browser = self.program(script);
-        self.there.0.borrow_mut().elsewhere.insert(browser.link);
-        self.does(|cx| cx.model.engine.links.change(&browser.link).unwrap().caller = Some(Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }));
-        browser
+        self.pairs(a_browser()).unwrap()
     }
-    pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
-        self.links += 1;
-        let run = 0x1000 + self.links;
-        self.says_hello(peer, kind, run, Count::default())
-    }
-    /// The same client on a new link, with the answers that it has.
-    pub fn comes_back(&mut self, client: &mut Someone) {
-        self.links += 1;
-        let back = self.says_hello(client.peer.clone(), client.kind.clone(), client.run, client.serial).unwrap();
-        client.link = back.link;
-        if back.welcome.again.is_none() {
-            // (a new run of the core, or it was away for too long)
-            (client.serial, client.epoch) = (Count::default(), back.welcome.store_epoch);
+    /// A browser or a machine that is let in from now on. (Pairing isn't the engine's.)
+    pub fn pairs(&mut self, (peer, kind): (Peer, Kind)) -> Result<Someone, Refusal> {
+        match &peer {
+            Peer::Browser { device } => self.does(|cx| cx.model.probe.pair(device, true)),
+            Peer::Machine { machine } => self.does(|cx| cx.model.probe.pair(machine, true)),
+            Peer::Program { .. } => {}
         }
-        client.welcome = back.welcome;
-        client.has_views = false;
-        self.watches(client);
+        self.opens(peer, kind)
     }
-    fn says_hello(&mut self, peer: Peer, kind: Kind, run: u64, received: Count) -> Result<Someone, Refusal> {
+    /// A link, and nothing is said on it yet.
+    pub fn connects(&mut self, peer: &Peer) -> LinkId {
+        self.links += 1;
         let link = LinkId(self.links);
         self.turn(Event::Opened { link, peer: peer.clone() });
         if !matches!(peer, Peer::Program { .. }) {
             self.there.0.borrow_mut().elsewhere.insert(link);
         }
-        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, run: Some(ClientRun { id: ClientId(run), received }) };
+        link
+    }
+    pub fn says_hello(&mut self, link: LinkId, kind: &Kind, run: Option<ClientRun>) {
+        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, run };
         self.turn(Event::Said { link, bytes: write_hello(&hello) });
+    }
+    fn is_let_in(&mut self, link: LinkId, kind: &Kind, run: ClientRun) -> Result<Welcome, Refusal> {
+        self.says_hello(link, kind, Some(run));
         match self.next(link).expect("a hello is answered") {
-            CoreMessage::Welcome(welcome) => {
-                Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
-            }
+            CoreMessage::Welcome(welcome) => Ok(welcome),
             CoreMessage::Refused(refused) => Err(refused.refusal),
             other => panic!("{other:?} before the hello was answered"),
         }
+    }
+    /// A new run of a client.
+    pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
+        let link = self.connects(&peer);
+        let run = 0x1000 + link.0;
+        let welcome = self.is_let_in(link, &kind, ClientRun { id: ClientId(run), received: Count::default() })?;
+        Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
+    }
+    /// The same client on a new link, with the answers that it has.
+    pub fn comes_back(&mut self, client: &mut Someone) {
+        self.tries_to_come_back(client).unwrap();
+    }
+    pub fn tries_to_come_back(&mut self, client: &mut Someone) -> Result<(), Refusal> {
+        let link = self.connects(&client.peer.clone());
+        client.welcome = self.is_let_in(link, &client.kind.clone(), ClientRun { id: ClientId(client.run), received: client.serial })?;
+        client.link = link;
+        client.epoch = client.welcome.store_epoch;
+        if client.welcome.again.is_none() {
+            // (a new run of the core, or it was away for too long)
+            client.serial = Count::default();
+        }
+        client.has_views = false;
+        self.watches(client);
+        Ok(())
+    }
+    /// All that came on a link, for whoever looks at each message.
+    pub fn reads(&mut self, link: LinkId) -> Vec<CoreMessage> {
+        std::iter::from_fn(|| self.next(link)).collect()
     }
     pub fn says(&mut self, client: &Someone, message: &ClientMessage) {
         self.turn(Event::Said { link: client.link, bytes: write(message) });
@@ -455,10 +487,13 @@ impl Desk {
         assert_eq!(self.hears(client), []);
     }
     fn watches(&mut self, client: &Someone) {
-        let views: Vec<_> = client.watches.iter().map(|view| Selector::View(OneView { view: *view })).collect();
-        if !views.is_empty() {
-            self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
+        if !client.watches.is_empty() {
+            self.subscribes(client, &client.watches);
         }
+    }
+    pub fn subscribes(&mut self, client: &Someone, views: &[ViewName]) {
+        let views = views.iter().map(|view| Selector::View(OneView { view: *view })).collect();
+        self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
     }
     pub fn asks(&mut self, client: &mut Someone, command: impl Into<Command>) -> RequestId {
         client.seq += 1;
@@ -584,6 +619,8 @@ pub enum Heard {
     Asks(AskId, String, Option<deckhand_protocol::authority::AcceptToken>),
     Finished(Box<Heard>),
     Called(Count),
+    /// The link has ended, and this is why.
+    Ended(ErrorCode),
 }
 impl Heard {
     pub fn of(message: CoreMessage) -> Self {
@@ -597,6 +634,7 @@ impl Heard {
             CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(it), .. }) => Self::Asks(it.ask, it.summary.as_str().into(), it.token),
             CoreMessage::Finished(Finished { answer, .. }) => Self::Finished(Box::new(of(answer))),
             CoreMessage::Call(call) => Self::Called(call.call),
+            CoreMessage::Refused(refused) => Self::Ended(refused.refusal.code()),
             other => panic!("not an answer: {other:?}"),
         }
     }
@@ -612,6 +650,8 @@ pub fn a_browser() -> (Peer, Kind) {
     (Peer::Browser { device: "dev_a1".parse().unwrap() }, Kind::Browser(BrowserHello { key: Secret::new("k") }))
 }
 pub fn a_machine() -> (Peer, Kind) {
-    let machine = MachineId([7; 8]);
+    the_machine(MachineId([7; 8]))
+}
+pub fn the_machine(machine: MachineId) -> (Peer, Kind) {
     (Peer::Machine { machine }, Kind::Machine(MachineHello { machine, name: Line::new("attic").unwrap() }))
 }

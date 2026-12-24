@@ -124,7 +124,8 @@ pub(super) struct Turn {
     pub messages: Vec<(LinkId, CoreMessage)>,
     /// After the answer.
     pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
-    pub dropped: Vec<LinkId>,
+    /// Which links end, and why.
+    pub ended: Vec<(LinkId, Refusal)>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
     pub why: Option<Refusal>,
 }
@@ -133,7 +134,7 @@ impl Turn {
         self.waiting.iter().chain(&self.begun)
     }
     pub fn did(&self) -> bool {
-        self.all_begun().next().is_some() || !(self.decided.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
+        self.all_begun().next().is_some() || !(self.decided.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves.
     pub fn effect(&self) -> Effect {
@@ -248,14 +249,16 @@ impl Cx<'_> {
     pub fn new_channel(&self) -> Channel {
         next_channel(self.last_channel)
     }
-    /// Ends a link: whoever is there may nothing any more, whatever they have sent already.
-    pub(super) fn drop_link(&mut self, link: LinkId) {
-        let Some(it) = self.model.engine.links.change(&link) else { return };
+    /// Ends a link: whoever is there may nothing any more, whatever they have sent already. They are told why, and by its code
+    /// they know what to do.
+    pub fn end_link(&mut self, link: LinkId, why: Refusal) {
+        let Some(it) = self.model.engine.links.change(&link).filter(|link| !link.has_ended()) else { return };
+        it.until = None;
         if it.caller.is_some() {
             (it.caller, it.events) = (None, None);
             self.tell(links::News::Went(link));
         }
-        self.turn.dropped.push(link);
+        self.turn.ended.push((link, why));
     }
 
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.

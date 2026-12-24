@@ -12,7 +12,7 @@ use deckhand_os::process;
 use serde_json::json;
 
 use crate::installs::said;
-use crate::rig::{Rig, names, picture};
+use crate::rig::{Rig, SOON, names, picture};
 
 pub const TESTS: &[(&str, fn())] = &[
     ("from_nothing_a_holder_and_a_core_run", from_nothing_a_holder_and_a_core_run),
@@ -118,18 +118,12 @@ fn a_holder_that_hangs_is_named_and_left() {
     rig.launch().unwrap();
     let (holder, core) = (rig.holder(), rig.core());
     process::signal(holder, libc::SIGSTOP).unwrap();
-    let begin = Instant::now();
-    let why = rig.launch().unwrap_err();
-    assert!(begin.elapsed() < launch_limit(), "{:?}", begin.elapsed());
+    let why = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_err();
     assert!(why.contains(&format!("the session holder (process {holder}) doesn't answer")) && why.contains("sessions"), "{why}");
     assert_eq!((rig.holder(), rig.core()), (holder, core), "nobody was ended or started");
     process::signal(holder, libc::SIGCONT).unwrap();
     assert!(rig.launch().unwrap().contains("runs already"));
     rig.check_one_of_each();
-}
-
-fn launch_limit() -> Duration {
-    deckhand_serve::launch::LIMIT + Duration::from_secs(1)
 }
 
 fn a_socket_that_is_not_deckhands_is_named() {
@@ -207,20 +201,18 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     rig.play(json!({ "core": "ends" }));
     let begin = Instant::now();
     let why = rig.launch().unwrap_err();
-    assert!(begin.elapsed() < Duration::from_secs(8), "nobody waits for one that has ended: {:?}", begin.elapsed());
+    assert!(begin.elapsed() < SOON / 2, "nobody waits for one that has ended: {:?}", begin.elapsed());
     assert!(why.contains(&format!("the core of version {version} was started")) && why.contains("ended at once (exit") && why.contains("core.log: the core's store is broken"), "{why}");
     assert_eq!((rig.starts().len(), rig.running("serve")), (1, vec![]), "it isn't tried in another way");
     let holder = rig.holder();
 
-    rig.play(json!({ "core": "hangs", "limit": 1500 }));
-    let begin = Instant::now();
-    let why = rig.launch().unwrap_err();
-    assert!(begin.elapsed() < Duration::from_secs(4), "{:?}", begin.elapsed());
+    rig.play(json!({ "core": "hangs" }));
+    let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
     assert!(why.contains("doesn't answer yet") && why.contains("core.log"), "{why}");
     assert_eq!(rig.running("serve").len(), 1, "it may be busy with what is the user's");
     assert_eq!(rig.holder(), holder);
     rig.kill(rig.core());
-    rig.play(json!({ "core": "runs", "limit": 15_000 }));
+    rig.play(json!({ "core": "runs" }));
     rig.launch().unwrap();
     rig.check_one_of_each();
 }

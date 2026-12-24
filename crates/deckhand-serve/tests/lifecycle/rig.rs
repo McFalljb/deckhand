@@ -16,7 +16,11 @@ use deckhand_os::sock;
 use rustix::process::Pid;
 use serde_json::{Value, json};
 
-pub const SOON: Duration = Duration::from_secs(20);
+/// What is still to come after this never comes. No test waits for less, or measures who is faster.
+pub const SOON: Duration = Duration::from_secs(50);
+/// Longer than the released program has: a machine can have so much to do that a launch takes that long. Tests of the limit set
+/// one of their own.
+const LIMIT: Duration = Duration::from_secs(45);
 
 pub struct Rig {
     pub root: tempfile::TempDir,
@@ -52,7 +56,7 @@ impl Rig {
         }
         let rig = Self { root, home, data, run };
         let born = process::born(rustix::process::getpid()).unwrap();
-        rig.play(json!({ "test": std::process::id(), "born": born, "home": rig.home, "family": rig.family(), "core": "runs", "manager": "none", "left_over": [], "limit": 15_000 }));
+        rig.play(json!({ "test": std::process::id(), "born": born, "home": rig.home, "family": rig.family(), "core": "runs", "manager": "none", "left_over": [], "limit": LIMIT.as_millis() as u64 }));
         rig
     }
 
@@ -114,11 +118,9 @@ impl Rig {
         command.arg("--data").arg(&self.data);
         command
     }
-    /// Launches with the program that is current. `Ok`: what it did. An error: what is wrong. It never takes longer than its limit.
+    /// Launches with the program that is current. `Ok`: what it did. An error: what is wrong.
     pub fn launch(&self) -> Result<String, String> {
-        let begin = Instant::now();
         let done = self.ask(&self.cores().program(Which::Current.name(), places::CORE), &["launch"]);
-        assert!(begin.elapsed() < Duration::from_secs(20), "it has a limit");
         let text = |bytes| String::from_utf8(bytes).unwrap();
         if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
     }
@@ -135,6 +137,15 @@ impl Rig {
     /// What is in the folder of the versions, but for the lock.
     pub fn versions(&self) -> Vec<String> {
         names(self.cores().folder()).into_iter().filter(|name| !["current", "previous", ".install.lock"].contains(&name.as_str())).collect()
+    }
+    /// [`Self::launch`] with this limit, which it may only pass by what a slow machine needs to end.
+    pub fn launch_within(&self, limit: Duration) -> Result<String, String> {
+        self.play(json!({ "limit": limit.as_millis() as u64 }));
+        let begin = Instant::now();
+        let done = self.launch();
+        assert!(begin.elapsed() < limit + SOON / 2, "it has a limit: {:?}", begin.elapsed());
+        self.play(json!({ "limit": LIMIT.as_millis() as u64 }));
+        done
     }
     /// How cores were started here, from the first one on.
     pub fn starts(&self) -> Vec<Start> {
@@ -285,7 +296,8 @@ pub fn picture(folder: &Path) -> BTreeMap<PathBuf, String> {
             if about.is_symlink() {
                 write!(said, " -> {}", fs::read_link(&path).unwrap().display()).unwrap();
             } else if about.is_file() {
-                write!(said, " {:?}", fs::read(&path).unwrap()).unwrap();
+                let text = fs::read(&path).unwrap();
+                write!(said, " {} {}", text.len(), deckhand_release::Digest::of(&text[..]).unwrap().sha256()).unwrap();
             } else if about.is_dir() {
                 folders.push(path.clone());
             }

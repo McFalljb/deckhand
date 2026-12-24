@@ -11,9 +11,9 @@ use deckhand_os::{fd, process};
 use deckhand_protocol::version::PROTOCOL;
 use deckhand_release::Target;
 
+use crate::launch;
 use crate::launch::system::{Manager, System};
 use crate::launch::systemd::{self, Linger};
-use crate::launch::{self, LIMIT};
 use crate::versions::{self, VERSION};
 
 pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and make it the current one
@@ -62,8 +62,8 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
             let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
             // A launch that hangs where nothing can wait for it, such as in a file system that has gone, ends all the same
             // SAFETY: a system call without conditions. Nobody inherits it.
-            unsafe { libc::alarm(2 * LIMIT.as_secs() as u32) };
-            launch::launch(system, run, data, Instant::now() + LIMIT, &mut |line| println!("{line}"))
+            unsafe { libc::alarm(2 * system.limit.as_secs().max(1) as u32) };
+            launch::launch(system, run, data, Instant::now() + system.limit, &mut |line| println!("{line}"))
         }
         Wish::Check => check(),
         Wish::Linger { enable } => linger(system, *enable),
@@ -109,7 +109,7 @@ fn check() -> Result<(), String> {
 /// Prints `on`, `off` or `unknown`.
 fn linger(system: &System, enable: bool) -> Result<(), String> {
     let Manager::Systemd { loginctl, .. } = &system.manager else { return Err("only Linux has that. On a Mac, Deckhand can start at login".into()) };
-    let until = Instant::now() + LIMIT;
+    let until = Instant::now() + system.limit;
     let state = if enable { systemd::enable_linger(system, loginctl, until) } else { systemd::linger(system, loginctl, until) };
     println!("{}", state.name());
     if enable && state != Linger::On {

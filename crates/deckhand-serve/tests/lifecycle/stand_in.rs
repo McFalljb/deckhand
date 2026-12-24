@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, exit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,14 +19,13 @@ use deckhand_os::places::{self, Account};
 use deckhand_os::process::{self, Life};
 use deckhand_os::{poll, sock};
 use deckhand_serve::command::{Wish, obey};
-use deckhand_serve::launch;
 use deckhand_serve::launch::system::{Manager, Names, System};
 use deckhand_trust::AuditToken;
 use rustix::process::Pid;
 use serde_json::{Value, json};
 
-/// Longer than any test may take (`.config/nextest.toml`).
-const ALARM: u32 = 90;
+/// Longer than any test takes. Before that, all of this ends when the test does.
+const ALARM: u32 = 600;
 
 pub fn play(words: &[&str]) -> ! {
     // SAFETY: a system call without conditions. It goes along when this becomes another program.
@@ -60,22 +59,8 @@ fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
         assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "this would ask the user's own system");
         return obey(&wish, &System::here().unwrap());
     };
-    let (orders, system) = (orders(&data), system(&data));
-    if !is_wanted(&orders) {
-        return ExitCode::FAILURE;
-    }
-    let limit = Duration::from_millis(orders["limit"].as_u64().unwrap());
-    match wish {
-        // as the command does it, but in less time than anybody waits for
-        Wish::Launch { run, data } if limit != launch::LIMIT => match launch::launch(&system, &run, &data, Instant::now() + limit, &mut |line| println!("{line}")) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(why) => {
-                eprintln!("{why}");
-                ExitCode::FAILURE
-            }
-        },
-        wish => obey(&wish, &system),
-    }
+    // (also when the test is gone: the holder asks for a core then, and that one ends everything)
+    obey(&wish, &system(&data))
 }
 
 fn orders(data: &Path) -> Value {
@@ -104,7 +89,7 @@ pub fn system(data: &Path) -> System {
         _ => Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") },
     };
     let account = Account { home: text("home").into(), name: "somebody".into(), shell: "/bin/sh".into() };
-    System { names, account, manager, is_left_over }
+    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()) }
 }
 
 /// The test says whose login has ended.
@@ -122,13 +107,13 @@ extern "C" fn told_to_end(_: libc::c_int) {
     TOLD_TO_END.store(true, Ordering::Relaxed);
 }
 
-/// Notes down how it was started, listens, attaches to the holder and has it watch over this program.
+/// Notes down how it was started, listens, attaches to the holder and has it watch over this program. Once the test is gone it
+/// has the holder end, and itself: so a core that is started then ends what is left.
 fn serve(run: &Path, data: &Path) -> ExitCode {
-    if data.join("stand-in.json").is_file() && !is_wanted(&orders(data)) {
-        exit(3)
-    }
+    // (GitHub's machine has no test that could be gone)
+    let is_alone = || data.join("stand-in.json").is_file() && !is_wanted(&orders(data));
     note_down(run, data);
-    let how = if data.join("stand-in.json").is_file() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
+    let how = if data.join("stand-in.json").is_file() && !is_alone() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
     match how.as_str() {
         "runs" => {}
         "ends" => {
@@ -136,7 +121,7 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
             exit(7)
         }
         "hangs" => {
-            while is_wanted(&orders(data)) {
+            while !is_alone() {
                 std::thread::sleep(Duration::from_millis(50));
             }
             exit(1)
@@ -162,11 +147,19 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
         if ready.iter().any(|it| it.name == 0) {
             drop(sock::accept(&listener));
         }
+        let is_alone = is_alone();
+        if is_alone {
+            // a test may have stopped it
+            let holder = Pid::from_raw(deckhand_trust::peer_read_token(holder.as_fd().as_raw_fd()).0.pid);
+            let _ = holder.map(|holder| process::signal(holder, libc::SIGCONT));
+        }
         if ready.iter().any(|it| it.name == 1) && next(&mut holder).is_none() {
+            #[cfg(target_os = "macos")]
+            if is_alone {
+                crate::jobs::take_out_all(orders(data)["family"].as_str().unwrap());
+            }
             exit(0) // the holder has said its last word, or was killed
         }
-        // GitHub's machine has no test that could be gone
-        let is_alone = data.join("stand-in.json").is_file() && !is_wanted(&orders(data));
         if (is_alone || TOLD_TO_END.load(Ordering::Relaxed)) && !leaves {
             leaves = true;
             say(&mut holder, &ToHolder::Goodbye(if is_alone { Leave::EndAll } else { Leave::Stay }));
@@ -215,7 +208,7 @@ fn attach(run: &Path) -> Framed {
             say(&mut link, &ToHolder::Hello { wire: WIRE, secret: None });
             let mut attaching = Attaching::new(WIRE, Moment(0));
             loop {
-                poll::wait(&[poll::Want { name: (), fd: link.as_fd(), read: true, write: false }], Some(Duration::from_secs(5))).unwrap();
+                poll::wait(&[poll::Want { name: (), fd: link.as_fd(), read: true, write: false }], Some(crate::rig::SOON)).unwrap();
                 let Some(frames) = next(&mut link) else { break };
                 let attached = frames.iter().any(|bytes| attaching.take(ToCore::read(&Frame::parse(bytes, false).unwrap()).unwrap(), Moment(0)).unwrap().is_some());
                 if attached {
@@ -225,7 +218,7 @@ fn attach(run: &Path) -> Framed {
                 }
             }
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "there is no holder");
+        assert!(start.elapsed() < crate::rig::SOON, "there is no holder");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

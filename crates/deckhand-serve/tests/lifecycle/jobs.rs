@@ -28,7 +28,10 @@ fn jobs(prefix: &str) -> Vec<(String, Option<i32>)> {
 
 pub fn take_out_all(test: &str) {
     assert!(test.starts_with("dev.deckhand.test.") && test.len() > 22, "never anybody else's: {test}");
-    for (label, _) in jobs(&format!("{test}.")) {
+    let mut all = jobs(&format!("{test}."));
+    // if one is this process, it comes last: it ends with that
+    all.sort_by_key(|(_, pid)| *pid == Some(std::process::id() as i32));
+    for (label, _) in all {
         launchctl(&["bootout", &format!("gui/{}/{label}", rustix::process::getuid())]);
     }
 }

@@ -45,6 +45,8 @@ pub struct System {
     pub manager: Manager,
     /// Whether whoever is at the other end of a socket runs in a login that has ended.
     pub is_left_over: fn(&System, &AuditToken) -> bool,
+    /// The longest that a launch may take.
+    pub limit: Duration,
 }
 
 /// What the system's programs may take, each time.
@@ -59,7 +61,7 @@ impl System {
         } else {
             Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") }
         };
-        Ok(Self { names: V2, account, manager, is_left_over: login::is_left_over })
+        Ok(Self { names: V2, account, manager, is_left_over: login::is_left_over, limit: super::LIMIT })
     }
 
     /// All that a program gets which is started to go on by itself: the same whoever starts it, an agent's shell too, and no

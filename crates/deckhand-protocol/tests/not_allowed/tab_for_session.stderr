@@ -1,0 +1,8 @@
+error[E0308]: mismatched types
+ --> tests/not_allowed/tab_for_session.rs:5:37
+  |
+5 |     let _ = SessionFocus { session: TabId::here(1) };
+  |                                     ^^^^^^^^^^^^^^ expected `Id<Session>`, found `Id<Tab>`
+  |
+  = note: expected struct `Id<deckhand_protocol::id::Session>`
+             found struct `Id<deckhand_protocol::id::Tab>`

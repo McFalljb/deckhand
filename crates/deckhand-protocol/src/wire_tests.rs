@@ -1,0 +1,554 @@
+//! What holds for every type of the wire, asked of each of them with made-up values.
+
+use proptest::{prelude::*, test_runner::TestRunner};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use crate::{
+    command::{
+        Command, CommandArgs, CommandName, EachCommand, Replied,
+        agents::AgentRuleListReply,
+        desk::{AnsweredRequest, RequestOutcomeReply},
+        each_command,
+        files::{DocChange, DocEdit, DocImage},
+        library::{InstructionRow, TemplateReply},
+        pages::AppCall,
+    },
+    error::ErrorCode,
+    frame::{BadFrame, Frame},
+    hello::{FirstMessage, read_hello},
+    id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
+    json::{self, Json, Typed},
+    limits::{APP_PARAMS_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
+    message::{ClientMessage, CoreMessage, Final, FromCore, WithReply, read_client, read_core, write},
+    number::Count,
+    sample::{Sample, Source},
+    view::{SessionRow, ToolsView, UsageView},
+};
+
+const THERE: MachineId = MachineId([0x3f, 0x9a, 0x0c, 0x11, 0xd2, 0xe4, 0xb5, 0xa6]);
+
+/// Asks `check` of many made-up values: it makes one from the bytes. Nothing in here is compiled for each type.
+fn values(what: &str, cases: u32, check: &dyn Fn(Vec<u8>) -> Result<(), String>) {
+    let mut runner = TestRunner::new(ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() });
+    let bytes = proptest::collection::vec(any::<u8>(), 0..400);
+    runner.run(&bytes, |bytes| check(bytes).map_err(TestCaseError::fail)).unwrap_or_else(|why| panic!("{what}: {why}"));
+}
+fn sample<T: Sample>(bytes: Vec<u8>) -> T {
+    T::sample(&mut Source::new(bytes))
+}
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap()
+}
+fn holds(what: bool, why: impl Fn() -> String) -> Result<(), String> {
+    if what { Ok(()) } else { Err(why()) }
+}
+
+/// Its text, once it was read again as the same value.
+fn comes_back<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> Result<String, String> {
+    let sent = text(write(value));
+    let read = json::read::<T>(sent.as_bytes(), CORE_JSON).map_err(|why| format!("{why}: {sent}"))?;
+    same(&sent, &text(write(&read)), read == *value)
+}
+fn same(sent: &str, again: &str, equal: bool) -> Result<String, String> {
+    holds(equal && again == sent, || format!("{sent}\ncame back as\n{again}"))?;
+    Ok(sent.into())
+}
+
+/// The ids in some JSON that say what they are of, and no machine: `tab_7`.
+fn without_machine(json: &Value) -> Vec<String> {
+    let bare = |text: &String| {
+        let kinds = [
+            "prj_", "ses_", "tab_", "pane_", "split_", "doc_", "com_", "ask_", "dl_", "ntc_", "trash_", "att_", "agt_", "task_", "mail_", "exec_", "chg_", "conv_", "run_", "note_", "grant_", "prop_",
+            "rej_", "dock_", "recipe_", "tpl_", "rule_", "adopt_", "dev_",
+        ];
+        kinds.iter().filter_map(|kind| text.strip_prefix(kind)).any(|own| own.starts_with(|c: char| c.is_ascii_digit())) && !text.contains('@')
+    };
+    match json {
+        Value::String(text) => Some(text).filter(|text| bare(text)).cloned().into_iter().collect(),
+        Value::Array(items) => items.iter().flat_map(without_machine).collect(),
+        Value::Object(map) => map.iter().flat_map(|(key, value)| Some(key).filter(|key| bare(key)).cloned().into_iter().chain(without_machine(value))).collect(),
+        _ => vec![],
+    }
+}
+
+/// Every id in a value is seen, so none of another machine's is ever taken for one of this machine's.
+fn ids_are_all_seen<T: HasIds + Serialize + PartialEq + Clone>(mut value: T) -> Result<(), String> {
+    value.each_id(&mut |machine| *machine = None);
+    let ours = value.clone();
+    let told = told_by(THERE, &mut value).is_ok();
+    let theirs = write(&value);
+    let back = addressed_to(THERE, &mut value).is_ok() && value == ours;
+    holds(told && back, || format!("it isn't what it was: {}", String::from_utf8_lossy(&theirs)))?;
+    names_a_machine(&theirs)
+}
+fn names_a_machine(json: &[u8]) -> Result<(), String> {
+    let missed = without_machine(&serde_json::from_slice(json).unwrap());
+    holds(missed.is_empty(), || format!("each_id misses {missed:?} in {}", String::from_utf8_lossy(json)))
+}
+
+fn arguments<C: CommandArgs>(bytes: Vec<u8>) -> Result<(), String> {
+    let args: C = sample(bytes);
+    comes_back(&args)?;
+    ids_are_all_seen(args.clone())?;
+    a_command(C::NAME, &args.into())
+}
+fn a_command(name: CommandName, command: &Command) -> Result<(), String> {
+    let mut json: Value = serde_json::from_str(&comes_back(command)?).unwrap();
+    holds(command.name() == name && json["type"] == name.as_str(), || format!("{name} is called {}", json["type"]))?;
+    json["no_such_field"] = 1.into();
+    holds(json::read::<Command>(&write(&json), CORE_JSON).is_err(), || format!("{name} takes a field it doesn't know"))
+}
+
+fn reply<C: CommandArgs>(bytes: Vec<u8>) -> Result<(), String> {
+    let reply: C::Reply = sample(bytes);
+    comes_back(&reply)?;
+    let answer = Final::ok::<C>(&reply);
+    holds(answer.clone().read::<C>().as_ref() == Ok(&reply), || format!("{answer:?}"))?;
+    ids_are_all_seen(reply)?;
+    let Final::Ok(WithReply { reply }) = answer else { unreachable!() };
+    ids_by_name(C::NAME, reply)
+}
+/// The ids in a reply are seen too by who has the command's name alone, and in what became of an earlier request.
+fn ids_by_name(name: CommandName, reply: Typed) -> Result<(), String> {
+    let outcome = RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::new(name, &reply).unwrap()) });
+    for (name, mut json) in [(CommandName::RequestOutcome, Typed::of(&outcome)), (name, reply)] {
+        name.ids_in_reply(&mut json, &mut |machine| *machine = Some(THERE)).unwrap();
+        names_a_machine(json.text().as_bytes())?;
+    }
+    Ok(())
+}
+
+type Check = fn(Vec<u8>) -> Result<(), String>;
+struct Checks(Vec<(CommandName, Check, Check)>);
+impl EachCommand for Checks {
+    fn visit<C: CommandArgs>(&mut self) {
+        self.0.push((C::NAME, arguments::<C>, reply::<C>));
+    }
+}
+
+#[test]
+fn every_command_and_reply() {
+    let mut all = Checks(vec![]);
+    each_command(&mut all);
+    assert_eq!(all.0.len(), CommandName::ALL.len());
+    for (name, arguments, reply) in all.0 {
+        values(name.as_str(), 24, &arguments);
+        values(name.as_str(), 24, &reply);
+    }
+}
+
+#[test]
+fn every_message() {
+    values("a client's", 4000, &|bytes| {
+        let message: ClientMessage = sample(bytes);
+        let sent = comes_back(&message)?;
+        holds(read_client(sent.as_bytes()).as_ref() == Ok(&message), || sent.clone())?;
+        ids_are_all_seen(message)
+    });
+    values("the core's", 4000, &|bytes| {
+        let message: CoreMessage = sample(bytes);
+        let sent = comes_back(&message)?;
+        holds(matches!(read_core(sent.as_bytes()), Ok(FromCore::Message(read)) if read == message), || sent.clone())?;
+        ids_are_all_seen(message)
+    });
+}
+
+#[test]
+fn every_command_has_a_name_and_a_sentence() {
+    for name in CommandName::ALL {
+        let words = name.as_str().split('.').flat_map(|part| part.split('_'));
+        assert!(words.clone().count() <= 5 && words.clone().all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase())), "{name}");
+        let about = name.about();
+        assert!((10..=110).contains(&about.len()) && about.ends_with('.') && about.starts_with(|c: char| c.is_ascii_uppercase()), "{name}: {about}");
+        assert_eq!(CommandName::from_name(name.as_str()), Some(*name));
+    }
+}
+
+/// The id carries the store's epoch from the welcome through the command and the question to the outcome.
+#[test]
+fn a_request_from_before_a_new_epoch_is_never_said_not_to_have_run() {
+    let now = StoreEpoch(4);
+    for id in ["req_0000000000000003_00000000000000ff_7", "req_0000000000000004_00000000000000ff_7", "req_0000000000000005_00000000000000ff_7"] {
+        let read = |command: Value| match read_client(&write(&json!({ "type": "command", "id": id, "command": command }))) {
+            Ok(ClientMessage::Command(request)) => request,
+            other => panic!("{other:?}"),
+        };
+        let Command::RequestOutcome(asked) = read(json!({ "type": "request.outcome", "request": id })).command else { panic!() };
+        let sent = read(json!({ "type": "tab.close", "tab": "tab_1" }));
+        assert_eq!((asked.request, sent.id.to_string().as_str()), (sent.id, id));
+        let started = sent.may_start(now).map_err(|refusal| refusal.code());
+        let expected = if sent.id.epoch == now { (json!("not_run"), Ok(())) } else { (json!("unknown"), Err(ErrorCode::Interrupted)) };
+        assert_eq!((json!(RequestOutcomeReply::of_missing(asked.request, now))["state"].clone(), started), expected, "{id}");
+    }
+}
+
+fn bad(text: &[u8]) -> (Option<String>, ErrorCode, String) {
+    let bad = read_client(text).expect_err("refused");
+    (bad.request.map(|id| id.to_string()), bad.refusal.code(), bad.refusal.message().into())
+}
+
+#[test]
+fn a_bad_message_is_told_what_is_wrong() {
+    let id = "req_0000000000000003_00000000000000ff_3";
+    let ask = |command: Value| bad(&write(&json!({ "type": "command", "id": id, "command": command })));
+    let (request, code, _) = ask(json!({ "type": "tab.shut", "tab": "tab_1" }));
+    assert_eq!((request.as_deref(), code), (Some(id), ErrorCode::UnknownCommand));
+    let (request, code, why) = ask(json!({ "type": "tab.close", "tab": "ses_1" }));
+    assert_eq!((request.as_deref(), code), (Some(id), ErrorCode::BadArguments));
+    assert!(why.contains("tab.close") && why.contains("is a session, and a tab is wanted"), "{why}");
+    assert!(ask(json!({ "type": "tab.close" })).2.contains("missing field `tab`"));
+    assert!(ask(json!({ "type": "tab.close", "tab": "tab_1", "tab_id": 1 })).2.contains("unknown field `tab_id`"));
+    assert!(ask(json!({ "type": "setting.set", "setting": { "name": "dim_panes", "value": true, "for": "me" } })).2.contains("unknown field `for`"));
+    assert_eq!(bad(b"{\"type\":\"state.subscribe\"}").1, ErrorCode::BadMessage);
+    assert_eq!(bad(b"{\"type\":\"command\",\"type\":\"ping\"}").1, ErrorCode::BadMessage);
+    assert_eq!(bad(b"not json").1, ErrorCode::BadMessage);
+}
+
+/// Each at its exact value, and one past it.
+#[test]
+fn the_limits_are_where_they_say() {
+    let nested = |depth: u32| format!("{{\"type\":\"ping\",\"n\":{}{}}}", "[".repeat(depth as usize - 1), "]".repeat(depth as usize - 1));
+    let keys = |count: u32| format!("{{\"type\":\"ping\",{}}}", (1..count).map(|i| format!("\"{i}\":0")).collect::<Vec<_>>().join(","));
+    let says = |text: String, words: &str| bad(text.as_bytes()).2.contains(words);
+    assert!(!says(nested(CLIENT_JSON.depth), "nested too deeply") && says(nested(CLIENT_JSON.depth + 1), "nested too deeply"));
+    assert!(!says(keys(CLIENT_JSON.keys), "too many keys") && says(keys(CLIENT_JSON.keys + 1), "too many keys"));
+
+    let header = |length: u32| [&[0, 0, 0, 0, 7][..], &length.to_le_bytes()].concat();
+    assert_eq!(Frame::split(&header(FRAME_BYTES_MAX), FRAME_BYTES_MAX), Ok(None), "it waits for the rest");
+    assert_eq!(Frame::split(&header(FRAME_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
+
+    let hello = |length: u32| {
+        let start = r#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"app","token":"t"}}"#;
+        read_hello(format!("{start}{}", " ".repeat(length as usize - start.len())).as_bytes())
+    };
+    assert!(matches!(hello(HELLO_BYTES_MAX), FirstMessage::Hello { .. }));
+    assert!(matches!(hello(HELLO_BYTES_MAX + 1), FirstMessage::Refuse(refused) if refused.refusal.code() == ErrorCode::TooLarge));
+}
+
+/// What a command's own rule refuses, on both sides of each limit. The refusal comes from reading the message.
+#[test]
+fn a_command_is_within_its_limits() {
+    let read = |command: Command| read_client(&write(&json!({ "type": "command", "id": "req_0000000000000003_0000000000000001_1", "command": command }))).map(drop).map_err(|bad| bad.refusal.code());
+    let refused = Err(ErrorCode::BadArguments);
+    let count = |n: usize| Count::new(n as u64).unwrap();
+    let edit = |inserts: &[usize]| DocEdit {
+        doc: DocId::here(1),
+        base_rev: count(1),
+        changes: inserts.iter().map(|n| DocChange { at: count(0), delete: count(0), insert: "a".repeat(*n) }).collect(),
+        group: None,
+    };
+    assert_eq!((read(edit(&[1; DOC_OPS_MAX]).into()), read(edit(&[1; DOC_OPS_MAX + 1]).into())), (Ok(()), refused));
+    assert_eq!((read(edit(&[1, DOC_EDIT_BYTES_MAX - 1]).into()), read(edit(&[1, DOC_EDIT_BYTES_MAX]).into())), (Ok(()), refused));
+    let image = |bytes: usize| read(DocImage { doc: DocId::here(1), source: "a".repeat(bytes) }.into());
+    assert_eq!([image(0), image(1), image(IMAGE_SOURCE_BYTES_MAX), image(IMAGE_SOURCE_BYTES_MAX + 1)], [refused, Ok(()), Ok(()), refused]);
+
+    let call = |method: &str, params: &str| read(AppCall { tab: TabId::here(1), method: method.into(), params: Some(serde_json::from_str(params).unwrap()), timeout_ms: None }.into());
+    let sized = |bytes: usize| format!(r#"{{"a":"{}"}}"#, "x".repeat(bytes - 8));
+    assert_eq!((call("a", &sized(APP_PARAMS_BYTES_MAX)), call("a", &sized(APP_PARAMS_BYTES_MAX + 1))), (Ok(()), refused));
+    for bad in ["[]", "1", r#"{"id":1}"#, r#"{"v":1}"#, r#"{"\u0074ype":1}"#, r#"{"a\u0000":1}"#] {
+        assert_eq!(call("a", bad), refused, "{bad}");
+    }
+    let longest = "a".repeat(64);
+    assert_eq!([call(&longest, "{}"), call(&(longest + "a"), "{}")], [Ok(()), refused]);
+    for bad in ["", "1a", "a b", "ä", "tab.quit", "Tab.Quit", "hello"] {
+        assert_eq!(call(bad, "{}"), refused, "{bad:?}");
+    }
+
+    for (side, fits) in [(0, false), (1, true), (GRID_MAX, true), (GRID_MAX + 1, false)] {
+        for grid in [[side, 24, 9, 18], [80, side, 9, 18]] {
+            let grid = json!({ "cols": grid[0], "rows": grid[1], "cell_w": grid[2], "cell_h": grid[3] });
+            assert_eq!(read_client(&write(&json!({ "type": "panes", "panes": [{ "pane": "pane_1", "grid": grid }] }))).is_ok(), fits, "{grid}");
+        }
+    }
+}
+
+/// An app gets the parameters byte for byte, and so does whoever asked it get the answer and the error's data.
+#[test]
+fn what_an_app_is_told_isnt_touched() {
+    let theirs = r#"{ "b":18446744073709551617, "a":[1.0,  1e2,"\u00e9"] }"#;
+    let sent = format!(r#"{{"type":"command","id":"req_0000000000000003_0000000000000001_1","command":{{"type":"app.call","tab":"tab_1","method":"scene.set","params":{theirs}}}}}"#);
+    let read = read_client(sent.as_bytes()).unwrap();
+    assert!(String::from_utf8(write(&read)).unwrap().contains(theirs));
+    for answer in
+        [format!(r#"{{"end":"ok","reply":{{"result":{theirs}}}}}"#), format!(r#"{{"end":"refused","refusal":{{"code":"app_error","message":"No.","detail":{{"kind":"app","data":{theirs}}}}}}}"#)]
+    {
+        let sent = format!(r#"{{"type":"finished","id":"req_0000000000000003_0000000000000001_1","serial":1,"needs":{{"epoch":"1","rev":1}},"answer":{answer}}}"#);
+        let Ok(FromCore::Message(message)) = read_core(sent.as_bytes()) else { panic!("{answer}") };
+        assert!(String::from_utf8(write(&message)).unwrap().contains(theirs), "{answer}");
+    }
+    let lines: Json = serde_json::from_str("{\n  \"a\": \"x\\ny\"\r\n}").unwrap();
+    assert_eq!(lines.text(), r#"{   "a": "x\ny"  }"#, "a message can be a line itself");
+}
+
+#[test]
+fn an_agents_command_is_never_read_as_the_users() {
+    let id = "req_0000000000000003_0000000000000001_1";
+    let command = json!({ "type": "tab.close", "tab": "tab_1" });
+    let rights_of = |role: &str, capability: &str| {
+        json!({
+            "role": role, "opens_tabs": true, "set": [],
+            "bounds": {
+                "level": "balanced", "control": "own_work", "reach": "own_session", "capabilities": { capability: "ask" }, "acts": {}, "confinement": "none", "shell": true
+            }
+        })
+    };
+    let rights = rights_of("tab_agent", "workspace");
+    let read = |message: Value| read_client(&write(&message));
+    assert!(matches!(read(json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights, "command": command })), Ok(ClientMessage::AgentCommand(_))));
+    for (what, message) in [
+        ("rights on the user's own", json!({ "type": "command", "id": id, "rights": rights, "command": command })),
+        ("no rights", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "command": command })),
+        ("rights nobody knows", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights_of("user", "workspace"), "command": command })),
+        ("a capability nobody knows", json!({ "type": "agent_command", "id": id, "agent": "agt_1", "rights": rights_of("job", "root"), "command": command })),
+    ] {
+        assert!(read(message).is_err(), "{what}");
+    }
+}
+
+/// Whether a client can send this command.
+fn taken(command: Value) -> Result<(), String> {
+    serde_json::from_value::<Command>(command).map(drop).map_err(|why| why.to_string())
+}
+
+/// v1's window switches a tool in several places at once, which is one change and one undo.
+#[test]
+fn each_choice_about_a_tool_says_where() {
+    let activate = |places: &[Value]| {
+        let choices: Vec<_> = places.iter().map(|place| json!({ "tool": "skill:review", "set": "off", "place": place })).collect();
+        taken(json!({ "type": "library.tool_activate", "choices": choices }))
+    };
+    let (default, project) = (json!({ "default": true }), |n: u32| json!({ "project": format!("prj_{n}") }));
+    // *Everywhere off* where a template has it on in one project, and where no default is
+    assert_eq!(activate(&[default.clone(), project(2)]), Ok(()));
+    assert_eq!(activate(&[project(1), project(3), project(2)]), Ok(()));
+    assert!(activate(&[]).is_err(), "a change of nothing");
+
+    let nowhere = [json!(null), json!({}), json!({ "default": false }), json!({ "project": null }), json!({ "project": "" }), json!({ "default": true, "project": "prj_1" }), json!("default")];
+    for nowhere in &nowhere {
+        assert!(activate(&[default.clone(), nowhere.clone()]).is_err(), "{nowhere}");
+    }
+    let mut commands = vec![
+        json!({ "type": "library.tool_policy", "managed_only": "on" }),
+        json!({ "type": "library.instruction_apply", "which": { "harness": "pi" } }),
+        json!({ "type": "agent.configure", "harness": "pi", "set": { "kind": "model", "model": "m" } }),
+        json!({ "type": "policy.set", "change": { "kind": "preset", "preset": "free" } }),
+    ];
+    for command in &mut commands {
+        assert!(taken(command.clone()).unwrap_err().contains("missing field `place`"), "{command}");
+        for (place, fits) in nowhere.iter().map(|place| (place, false)).chain([(&default, true), (&project(2), true)]) {
+            command["place"] = place.clone();
+            assert_eq!(taken(command.clone()).is_ok(), fits, "{command}");
+        }
+    }
+}
+
+/// Where a skill is offered is said. Left out, it is never everywhere.
+#[test]
+fn a_scope_says_everywhere_or_names_something() {
+    let nothing =
+        [json!({}), json!({ "all": false }), json!({ "projects": [] }), json!({ "projects": ["prj_2"], "models": [] }), json!({ "all": true, "projects": ["prj_2"] }), json!({ "projects": null })];
+    let something = [json!({ "all": true }), json!({ "projects": ["prj_2"] }), json!({ "harnesses": ["pi"], "models": ["m"] })];
+    // whether it can be left out
+    for (command, without) in [
+        (json!({ "type": "skill.scope", "skill": "review" }), false),
+        (json!({ "type": "skill.adopt", "which": { "source": "/x" } }), false),
+        (json!({ "type": "skill.adopt", "which": { "all": true } }), false),
+        (json!({ "type": "skill.write", "skill": "review", "op": "add" }), false),
+        (json!({ "type": "skill.write", "skill": "review", "op": "update" }), true),
+        (json!({ "type": "proposal.approve", "proposal": "prop_1" }), true),
+    ] {
+        assert_eq!(taken(command.clone()).is_ok(), without, "{command}");
+        let with = |scope: &Value| {
+            let mut command = command.clone();
+            command["scope"] = scope.clone();
+            taken(command)
+        };
+        for scope in &nothing {
+            assert!(with(scope).is_err(), "{command} with {scope}");
+        }
+        for scope in &something {
+            assert_eq!(with(scope), Ok(()), "{command} with {scope}");
+        }
+    }
+}
+
+/// What would count for more if it were left out, or were an empty list, is said.
+#[test]
+fn nothing_left_out_means_all_of_it() {
+    let (all, session) = (json!({ "all": true }), json!({ "session": "ses_1" }));
+    let bar = |on: Value| json!({ "type": "plugin.bar_set", "bar": { "id": "b", "text": "t", "on": on } });
+    let profile = |field: &str, only: Value| json!({ "type": "agent.profile.set", "role": "scout", "scope": { "kind": "everywhere" }, "fields": { field: only } });
+    let create = |more: Value| {
+        let mut command = json!({ "type": "agent.profile.create", "role": "scout", "scope": { "kind": "everywhere" } });
+        command.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        command
+    };
+    for (command, refused) in [
+        (json!({ "type": "plugin.bar_set", "bar": { "id": "b", "text": "t" } }), "missing field `on`"),
+        (json!({ "type": "plugin.bar_remove", "bar": "b" }), "missing field `on`"),
+        (json!({ "type": "agent.restart", "which": { "kind": "changed" } }), "missing field `harness`"),
+        (json!({ "type": "library.template_apply", "template": "tpl_1", "project": "prj_2" }), "missing field `pinned`"),
+        (create(json!({})), "`harnesses`"),
+        (create(json!({ "fields": { "tools": { "all": true }, "projects": { "all": true } } })), "`harnesses`"),
+        (profile("tools", json!({ "tools": [] })), "at least one"),
+        (profile("harnesses", json!({ "harnesses": [] })), "at least one"),
+        (profile("projects", json!({ "projects": [] })), "at least one"),
+    ] {
+        let why = taken(command.clone()).expect_err(&command.to_string());
+        assert!(why.contains(refused), "{command}: {why}");
+    }
+    for command in [
+        bar(all.clone()),
+        bar(session.clone()),
+        json!({ "type": "plugin.bar_remove", "bar": "b", "on": session }),
+        json!({ "type": "agent.restart", "which": { "kind": "changed", "harness": "claude", "update": true } }),
+        json!({ "type": "library.template_apply", "template": "tpl_1", "project": "prj_2", "pinned": false }),
+        create(json!({ "fields": { "harnesses": all } })),
+        create(json!({ "template": "reviewer", "fields": { "harnesses": { "harnesses": ["pi"] } } })),
+        profile("tools", all.clone()),
+        profile("tools", json!({ "tools": ["read"] })),
+        profile("harnesses", all.clone()),
+        profile("harnesses", json!({ "harnesses": ["pi"] })),
+        profile("projects", all),
+        profile("projects", json!({ "projects": ["prj_2"] })),
+    ] {
+        assert_eq!(taken(command.clone()), Ok(()), "{command}");
+    }
+}
+
+/// A later build's reply goes through one that doesn't know its command, and comes to one that does. It is still said
+/// that it was done.
+#[test]
+fn done_is_still_said_where_the_answer_got_lost() {
+    let read = |outcome: Value| serde_json::from_value::<RequestOutcomeReply>(outcome).map_err(|why| why.to_string());
+    let done = |answer: Value| json!({ "state": "done", "answer": answer });
+    let newer = done(json!({ "command": "later.foo", "reply": { "a": 1 } }));
+    let passed_on = serde_json::to_value(read(newer).unwrap()).unwrap();
+    assert_eq!(passed_on, done(json!({ "command": "later.foo" })));
+    for known in CommandName::ALL {
+        let mut passed_on = passed_on.clone();
+        passed_on["answer"]["command"] = known.as_str().into();
+        assert_eq!(read(passed_on.clone()).map(|outcome| serde_json::to_value(outcome).unwrap()), Ok(passed_on), "{known}");
+    }
+    assert!(read(done(json!({ "command": "tab.close", "reply": 1 }))).is_err(), "an answer that is there is read as what it is");
+}
+
+/// What the core sends, read and written again.
+fn comes_back_as<T: Serialize + DeserializeOwned>(value: &Value) -> Result<(), String> {
+    let read = serde_json::from_value::<T>(value.clone()).map_err(|why| why.to_string())?;
+    let again = serde_json::to_value(read).unwrap();
+    holds(again == *value, || format!("{value}\ncame back as\n{again}"))
+}
+
+/// A harness's own instructions have a mode and a place before there is a file.
+#[test]
+fn a_file_that_isnt_there_has_no_hash() {
+    let row = json!({ "target": { "kind": "harness", "harness": "pi" }, "mode": "append", "path": "/example/pi.md", "text": "", "tokens": 0, "read_only": false, "warnings": [] });
+    assert_eq!(comes_back_as::<InstructionRow>(&row), Ok(()));
+    let mut empty = row.clone();
+    empty["hash"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into();
+    assert_eq!(comes_back_as::<InstructionRow>(&empty), Ok(()));
+}
+
+/// A job can be nobody's on purpose. That isn't the same as not saying whose it is: then its folder decides.
+#[test]
+fn a_job_can_be_nobodys() {
+    let nobody = json!({ "kind": "nobody" });
+    assert_eq!(taken(json!({ "type": "job.set_owner", "job": "job_1", "owner": nobody })), Ok(()));
+    assert_eq!(taken(json!({ "type": "job.create", "owner": nobody })), Ok(()));
+    assert_eq!(taken(json!({ "type": "job.set_owner", "job": "job_1" })), Ok(()));
+}
+
+/// v1's Settings lists the setups. For each project it says which one it follows, whether later edits reach it, whether
+/// its tools are as the setup has them now, and what bringing them there would change.
+#[test]
+fn who_follows_a_setup_is_said() {
+    let setup = json!({ "template": "tpl_1", "rev": 3, "name": "Review", "harness": "pi", "model": "m", "choices": [{ "tool": "skill:review", "set": "on" }, { "tool": "mcp:db", "set": "off" }] });
+    let follows = |project: &str, applied_rev: u32, more: Value| {
+        let mut link = json!({ "project": project, "template": "tpl_1", "applied_rev": applied_rev, "applied": [], "blocked": [], "overridden": [], "changes": [] });
+        link.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        link
+    };
+    let links = [
+        follows("prj_1", 3, json!({ "applied": ["skill:review", "mcp:db"] })),
+        // edited since, and one that it doesn't set any more
+        follows("prj_2", 2, json!({ "applied": ["skill:review", "mcp:db"], "changes": [{ "tool": "mcp:db", "set": "off" }, { "tool": "skill:old", "set": "inherit" }] })),
+        follows("prj_3", 1, json!({ "pinned_rev": 1, "applied": ["skill:review"] })),
+        follows(
+            "prj_4",
+            3,
+            json!({ "overridden": ["skill:review"], "blocked": ["mcp:db"], "changes": [{ "tool": "skill:review", "set": "on", "why_not": "This project chose otherwise." }, { "tool": "mcp:db", "set": "off", "why_not": "It isn't there." }] }),
+        ),
+    ];
+    assert_eq!(comes_back_as::<ToolsView>(&json!({ "harnesses": [], "tools": [], "templates": [setup], "links": links })), Ok(()));
+    let unread = json!({ "harnesses": [], "tools": [], "templates": [], "links": [], "templates_problem": "setup-templates.json can't be read." });
+    assert_eq!(comes_back_as::<ToolsView>(&unread), Ok(()));
+    let reply = json!({ "template": "tpl_1", "rev": 3, "projects": links });
+    assert_eq!(comes_back_as::<TemplateReply>(&reply), Ok(()));
+}
+
+/// Two rules for one part of a harness's setup are two, and one of them can be removed.
+#[test]
+fn a_rule_is_not_the_row_it_is_for() {
+    let rule = |rule: &str| json!({ "rule": rule, "harness": "pi", "row": "pi-subagents", "pending": false, "status": [] });
+    assert_eq!(comes_back_as::<AgentRuleListReply>(&json!({ "rules": [rule("rule_1"), rule("rule_2")] })), Ok(()));
+    let set = json!({ "type": "agent.rule.set", "harness": "pi", "row": "pi-subagents", "min_version": "1.2" });
+    assert_eq!(taken(set), Ok(()));
+    for command in ["agent.rule.approve", "agent.rule.reject", "agent.rule.remove"] {
+        let with = |rule: &str| taken(json!({ "type": command, "rule": rule }));
+        assert_eq!(with("rule_1"), Ok(()), "{command}");
+        assert!(with("pi-subagents").is_err(), "{command} by the row, of which there can be several");
+    }
+}
+
+/// Of each account by itself: whether it is read just now, whether its limit is reached whatever the numbers are, and
+/// how it is.
+#[test]
+fn each_account_says_how_it_is() {
+    let row = |state: Value, more: Value| {
+        let mut row = json!({ "harness": "claude", "state": state, "refreshing": false, "limit_reached": false });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        row
+    };
+    let limit = json!([{ "name": "", "used": { "percent": 40.0 } }]);
+    let rows = [
+        row(json!({ "kind": "not_read" }), json!({ "refreshing": true })),
+        row(json!({ "kind": "read" }), json!({ "at": 5, "limits": limit })),
+        row(json!({ "kind": "read" }), json!({ "at": 5, "limits": limit, "limit_reached": true })),
+        row(json!({ "kind": "signed_out" }), json!({})),
+        row(json!({ "kind": "no_limits", "paid_by": "bedrock" }), json!({ "at": 5 })),
+        row(json!({ "kind": "not_read" }), json!({ "problem": "It didn't answer." })),
+    ];
+    assert_eq!(comes_back_as::<UsageView>(&json!({ "rows": rows, "roles": [] })), Ok(()));
+}
+
+/// v1's window opens no shell and no page in a session whose chat or folder is gone.
+#[test]
+fn a_session_says_that_it_is_missing() {
+    for missing in [true, false] {
+        let row = json!({
+            "session": "ses_1", "title": "One", "mark": "working", "placement": "host", "missing": missing, "pinned": false, "hidden": false, "tabs": [], "created": 1, "unsent_comments": 0, "project": "prj_1"
+        });
+        assert_eq!(comes_back_as::<SessionRow>(&row), Ok(()));
+    }
+}
+
+proptest! {
+    #[test]
+    fn no_bytes_make_it_panic(bytes in proptest::collection::vec(any::<u8>(), 0..200)) {
+        let _ = read_client(&bytes);
+        let _ = read_core(&bytes);
+    }
+
+    /// One byte of a real message changed: it is read as something, or refused, and nothing worse.
+    #[test]
+    fn a_damaged_message_is_read_or_refused(seed in proptest::collection::vec(any::<u8>(), 0..200), at in any::<prop::sample::Index>(), byte in any::<u8>()) {
+        let mut bytes = write(&ClientMessage::sample(&mut Source::new(seed)));
+        let at = at.index(bytes.len());
+        bytes[at] = byte;
+        if let Ok(message) = read_client(&bytes) {
+            prop_assert_eq!(read_client(&write(&message)), Ok(message));
+        }
+    }
+}

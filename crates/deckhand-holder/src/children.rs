@@ -138,10 +138,9 @@ impl<Io: HolderIo> Holder<Io> {
                 io.signal(key, signal, Whom::Group);
                 io.close(key);
             }
-            // It may say something while it cleans up, and with its pipes closed that would be its end
             Process::Running => {
                 io.signal(key, signal, Whom::Group);
-                self.children.get_mut(key).expect("it is there").closes_later = true;
+                self.children.get_mut(key).expect("it is there").cleans_up();
             }
             Process::Starting => {
                 io.signal(key, KILL, Whom::Group);
@@ -178,6 +177,7 @@ impl<Io: HolderIo> Holder<Io> {
             return;
         }
         match io.read_output(key, &mut self.scratch.0[..room]) {
+            Read::Bytes(_) if child.is_released() => {}
             Read::Bytes(count) => {
                 child.printed(&self.scratch.0[..count], &self.bounds);
                 self.printed(key);
@@ -210,6 +210,7 @@ impl<Io: HolderIo> Holder<Io> {
     pub(crate) fn read_errors(&mut self, io: &mut Io, key: ChildKey) -> usize {
         let Some(child) = self.children.get_mut(key).filter(|c| c.reads_errors()) else { return 0 };
         match io.read_errors(key, &mut self.scratch.0) {
+            Read::Bytes(count) if child.is_released() => return count,
             Read::Bytes(count) => {
                 child.errors.add_newest(&self.scratch.0[..count], self.bounds.errors);
                 self.printed(key);
@@ -276,7 +277,7 @@ impl<Io: HolderIo> Holder<Io> {
             }
             child.ended(exit, waiting);
             if child.is_released() {
-                if child.closes_later {
+                if child.closes() {
                     io.close(key);
                 }
                 self.children.remove(key);

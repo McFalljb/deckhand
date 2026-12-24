@@ -13,6 +13,7 @@ use crate::rig::{Rig, SIZE, copy_signed, service, shell};
 pub const TESTS: &[(&str, fn())] = &[
     ("everything_ends_when_a_core_says_so", everything_ends_when_a_core_says_so),
     ("everything_ends_when_the_system_says_so", everything_ends_when_the_system_says_so),
+    ("who_says_much_while_it_cleans_up_can_do_so", who_says_much_while_it_cleans_up_can_do_so),
     ("it_ends_by_itself_when_nobody_needs_it", it_ends_by_itself_when_nobody_needs_it),
     ("its_log_is_bounded_and_lives_with_a_broken_line", its_log_is_bounded_and_lives_with_a_broken_line),
     ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
@@ -69,6 +70,26 @@ fn everything_ends_when_the_system_says_so() {
     assert!(start.elapsed() < Duration::from_millis(2500), "{:?}", start.elapsed());
     have_ended(&rig, &pids);
     assert!(rig.holder.wait().unwrap().success());
+}
+
+/// More than its pipes hold and the holder keeps, on both. Nobody wants it, but it has to go somewhere, or it never comes to
+/// its end.
+fn who_says_much_while_it_cleans_up_can_do_so() {
+    for system in [true, false] {
+        let mut rig = Rig::new();
+        let mut core = Core::new(&mut rig);
+        let much = "head -c 3000000 /dev/zero";
+        let script = format!("trap '{much}; {much} >&2; echo done > {}; exit 0' TERM; echo on; while :; do sleep 0.02; done", rig.text("data/said"));
+        core.start(&mut rig, 1, shell(Role::Stdio, &script));
+        core.until_text(1, "on");
+        if system {
+            process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
+        } else {
+            core.goodbye(Leave::EndAll);
+        }
+        rig.wait_until("it ends", Rig::has_ended);
+        assert!(rig.path("data/said").exists(), "it was ended before it had cleaned up; the system asked: {system}");
+    }
 }
 
 fn it_ends_by_itself_when_nobody_needs_it() {

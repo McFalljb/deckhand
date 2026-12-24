@@ -511,8 +511,11 @@ fn who_is_told_to_end_can_still_speak() {
         t.settle();
         assert_eq!(t.kid(3).signals, [(15, Whom::Group)]);
         assert!(t.kid(1).closed && !t.kid(2).closed && !t.kid(3).closed, "a terminal is hung up by that");
-        t.kid(3).print(b"cleaning up");
+        // more than is kept of it, and nobody wants it
+        t.kid(3).print(&vec![b'x'; 3 << 20]);
+        t.kid(3).complain(&vec![b'x'; 3 << 20]);
         t.settle();
+        assert!(t.kid(3).out.is_empty() && t.kid(3).err.is_empty(), "it is never kept waiting");
         if in_time {
             t.kid(3).exits(exit(0), true);
             t.settle();

@@ -87,7 +87,7 @@ impl<Io: HolderIo> Holder<Io> {
                 if now >= until && !gone && !killed {
                     for (key, child) in self.children.iter_mut() {
                         io.signal(key, KILL, Whom::Group);
-                        if std::mem::take(&mut child.closes_later) {
+                        if child.closes() {
                             io.close(key);
                         }
                     }

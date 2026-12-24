@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use deckhand_holder::{Bounds, Holder, Origin, Over, Place, REVISION};
 use deckhand_holder_wire::handoff::Took;
-use deckhand_holder_wire::io::{Children as _, Clock as _, Links as _, Machine as _};
+use deckhand_holder_wire::io::{Children as _, Clock as _, Links as _, Machine as _, Read};
 use deckhand_holder_wire::limits::{HANDOFF_WAIT, WIRE};
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::state::State;
@@ -19,6 +19,7 @@ use deckhand_os::wake::{self, Waker, Wakes};
 use deckhand_os::{fd, process, sock};
 
 use super::given::Given;
+use super::kids::Kids;
 use super::log::Log;
 use super::{World, folder, upgrade};
 
@@ -181,13 +182,23 @@ impl World {
         self.wait_for_the_end();
     }
 
-    /// Of all children, but not longer than half of the time there is.
+    /// Of all children, but not longer than half of the time there is. What they say meanwhile is read and thrown away: one
+    /// that finds its pipe full never comes to the end of its cleaning up.
     fn wait_for_the_end(&mut self) {
         let until = self.now().after(END_WAIT / 2);
+        let mut words = vec![0; 64 << 10];
         while self.now() < until && !self.kids.running().is_empty() {
+            let mut heard = false;
+            for (key, _) in self.kids.running() {
+                for read in [Kids::read_output, Kids::read_errors] {
+                    heard |= matches!(read(&self.kids, key, &mut words), Read::Bytes(_));
+                }
+            }
             let _ = self.kids.look();
             while self.ended().is_some() {}
-            std::thread::sleep(Duration::from_millis(5));
+            if !heard {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }

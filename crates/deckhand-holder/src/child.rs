@@ -78,8 +78,9 @@ pub(crate) struct Child {
     adopted: bool,
     /// The core let go of it. It is only waited for, and nobody hears of it.
     released: bool,
-    /// It was only told to end, so its streams are closed when it has done so, or when its time is over.
-    pub closes_later: bool,
+    /// It was only told to end, so its streams are closed when it has done so, or when its time is over. Until then what it
+    /// says is read and thrown away.
+    closes_later: bool,
     /// When something is done to it if nothing has happened by then: [`crate::children`]. One that is starting and has
     /// none any more was killed for taking too long.
     pub deadline: Option<Moment>,
@@ -178,6 +179,17 @@ impl Child {
             *over = true;
         }
         self.end_input();
+    }
+    /// Released, and it may take its time: it cleans up. With its pipes closed or full it would never come to the end of that.
+    pub fn cleans_up(&mut self) {
+        assert!(self.released && self.kind != Kind::Terminal);
+        self.closes_later = true;
+        (self.output_over, self.errors_over) = (self.kind != Kind::Stdio, self.kind != Kind::Stdio);
+    }
+    /// Whether its streams have to be closed now. Asked once: nothing is read of it then.
+    pub fn closes(&mut self) -> bool {
+        (self.output_over, self.errors_over) = (true, true);
+        std::mem::take(&mut self.closes_later)
     }
 
     // ---- its input

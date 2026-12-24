@@ -75,7 +75,7 @@
 //!   `it_ends_when_nobody_needs_it`. Asked for the end of everything, it ends within two seconds and leaves nobody who can be
 //!   killed:* `everything_ends_within_a_limit_when_a_core_asks`, `the_end_of_everything_isnt_undone_by_a_newer_core`.
 //!   `a_core_that_left_and_doesnt_close_is_closed`. Until then a child that cleans up can still speak:
-//!   `who_is_told_to_end_can_still_speak`.
+//!   `who_is_told_to_end_can_still_speak`, as much as it likes.
 //!
 //! **The watch over the core** (`watch`)
 //! - A core that went without a word is started again after 1, 2, 4, 8 and 16 seconds, and no more after the sixth failure in

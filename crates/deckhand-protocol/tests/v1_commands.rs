@@ -12,6 +12,7 @@ use std::{
 
 use deckhand_protocol::{command::CommandName, error::ErrorCode, view::ViewName};
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 
 mod toml;
 
@@ -76,6 +77,15 @@ fn is_there(word: &str) -> bool {
 /// The rows of v1's commands in the plan's list.
 fn rows(parity: &Value) -> BTreeMap<&str, &Value> {
     parity["row"].as_array().unwrap().iter().filter_map(|row| Some((row["id"].as_str()?.strip_prefix("command:")?, row))).collect()
+}
+
+/// Of `list.txt`, so that nothing goes from it without anybody noticing.
+const LIST_SHA256: &str = "38d0c73c0902a97a8d8d73f37e21c49bfab3003c071b8dc68d54a5ec02080b86";
+
+#[test]
+fn the_list_is_the_one_that_was_answered() {
+    let now: String = Sha256::digest(file("tests/v1/list.txt")).iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(now, LIST_SHA256, "list.txt was changed. It is made from v1's source: python3 -I tests/v1/list.py V1_SOURCE. If that is what it says, put the first digest here");
 }
 
 /// What `list.txt` has besides commands: what is around every answer, and the answer to a link's first message.

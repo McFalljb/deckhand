@@ -174,17 +174,22 @@ fn is_what_it_is_said_to_be(owner: Owner, fd: &OwnedFd, socket: &str) -> Result<
     if right { Ok(()) } else { Err("a descriptor that isn't what the state says") }
 }
 
+/// A clock that stands still while the machine sleeps, and that is the same one in every process.
+#[cfg(target_os = "macos")]
+const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+#[cfg(not(target_os = "macos"))]
+const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+
+fn time_of(clock: libc::clockid_t) -> Moment {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `now` is writable, and every kernel here has these clocks.
+    unsafe { libc::clock_gettime(clock, &mut now) };
+    Moment(now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64)
+}
+
 impl Clock for World {
-    /// A clock that stands still while the machine sleeps, and that is the same one in every process.
     fn now(&self) -> Moment {
-        #[cfg(target_os = "macos")]
-        const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
-        #[cfg(not(target_os = "macos"))]
-        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: `now` is writable, and every kernel here has that clock.
-        unsafe { libc::clock_gettime(CLOCK, &mut now) };
-        Moment(now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64)
+        time_of(CLOCK)
     }
 }
 
@@ -295,5 +300,27 @@ impl Machine for World {
     }
     fn log(&mut self, line: Arguments<'_>) {
         self.log.say(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// If this machine has never slept, both clocks say the same, and this says nothing.
+    #[test]
+    fn its_clock_stands_still_while_the_machine_sleeps() {
+        let asleep_too = if cfg!(target_os = "macos") {
+            libc::CLOCK_MONOTONIC
+        } else {
+            7 /* CLOCK_BOOTTIME */
+        };
+        // what the kernel says of its time awake in another way: std's clock is that one on both systems
+        let (ours, since) = (time_of(CLOCK), Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+        let (went, went_there) = (time_of(CLOCK).since(ours), since.elapsed());
+        assert!(went.abs_diff(went_there) < Duration::from_millis(15), "{went:?} and {went_there:?}");
+        assert!(ours <= time_of(asleep_too));
+        assert_ne!(CLOCK, asleep_too);
     }
 }

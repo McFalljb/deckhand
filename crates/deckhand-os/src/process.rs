@@ -138,8 +138,8 @@ pub fn unreaped() -> Option<Pid> {
 #[derive(Debug)]
 pub struct Ends {
     set: OwnedFd,
-    /// Linux: each process's own descriptor. It is taken out of the set before it is closed: a forked copy of it would
-    /// keep it there, and ready for ever.
+    /// Linux: each process's own descriptor, until it is let go of. It is taken out of the set when its end was read, or
+    /// before it is closed: a forked copy of it would keep it there, and ready for ever.
     #[cfg(target_os = "linux")]
     watched: std::collections::BTreeMap<i32, OwnedFd>,
 }
@@ -162,7 +162,7 @@ impl Ends {
         use rustix::event::epoll;
         let fd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
         let pid = process.as_raw_nonzero().get();
-        self.forget(pid)?;
+        self.unwatch(process);
         epoll::add(&self.set, &fd, epoll::EventData::new_u64(pid as u64), epoll::EventFlags::IN)?;
         self.watched.insert(pid, fd);
         Ok(())
@@ -170,15 +170,13 @@ impl Ends {
 
     /// Its end isn't told any more, and no signal reaches it here.
     pub fn unwatch(&mut self, process: Pid) {
-        let _ = self.forget(process.as_raw_nonzero().get()); // an error: it isn't in the set, and that is what is wanted
-    }
-
-    fn forget(&mut self, pid: i32) -> io::Result<()> {
-        Ok(self.watched.remove(&pid).map_or(Ok(()), |fd| rustix::event::epoll::delete(&self.set, fd))?)
+        if let Some(fd) = self.watched.remove(&process.as_raw_nonzero().get()) {
+            let _ = rustix::event::epoll::delete(&self.set, fd); // an error: its end was read
+        }
     }
 
     /// Sends a signal to a watched process, or to the whole group that it leads, and never to one that got its number since.
-    /// `None`: it isn't watched, or its end was read.
+    /// Its descriptor names the group also when it has ended itself and was reaped. `None`: it isn't watched.
     pub fn signal(&self, process: Pid, signal: i32, group: bool) -> Option<io::Result<()>> {
         let fd = self.watched.get(&process.as_raw_nonzero().get())?;
         let send = |signal: i32, flags: u32| -> io::Result<()> {
@@ -191,7 +189,7 @@ impl Ends {
         }
         const TO_THE_GROUP: u32 = 1 << 2; // PIDFD_SIGNAL_PROCESS_GROUP
         Some(match send(signal, TO_THE_GROUP) {
-            // before Linux 6.9. That it is still there is asked just before
+            // before Linux 6.9: only as long as it is there itself, which is asked just before
             Err(e) if e.raw_os_error() == Some(libc::EINVAL) => send(0, 0).and_then(|()| signal_group(process, signal)),
             sent => sent,
         })
@@ -209,7 +207,7 @@ impl Ends {
             };
             for event in &events[..n] {
                 let pid = event.data.u64() as i32;
-                self.forget(pid)?;
+                self.watched.get(&pid).map_or(Ok(()), |fd| epoll::delete(&self.set, fd))?;
                 ended.push((Pid::from_raw(pid).expect("it was one"), None));
             }
             if n < events.len() {

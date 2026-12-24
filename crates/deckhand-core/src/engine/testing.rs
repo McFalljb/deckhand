@@ -79,6 +79,7 @@ pub struct World {
     elsewhere: BTreeSet<LinkId>,
     pub jobs: BTreeMap<Slot, Box<dyn Job>>,
     pub cancelled: BTreeSet<Slot>,
+    /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
     pub notes: Vec<String>,
     /// The lines of `commands.log`.
@@ -194,7 +195,8 @@ impl Process for There {
         self.0.borrow_mut().cancelled.insert(slot);
     }
     fn runs(&self, process: ProcessId) -> bool {
-        self.0.borrow().runs.contains(&process)
+        let world = self.0.borrow();
+        world.runs.contains(&process) || world.holder.is_there(process)
     }
     fn stored(&mut self, mark: Mark) {
         self.0.borrow_mut().marked = mark.revision;
@@ -345,7 +347,7 @@ impl Desk {
             // (what it hasn't read is lost. A test that wants it to arrive cuts the link itself.)
             world.holder.cut(0);
             if how == Ends::PowerCut {
-                world.holder.dies();
+                world.holder.loses_power();
             }
         }
         self.core = start(&self.there).unwrap();

@@ -15,7 +15,7 @@
 mod env;
 mod plan;
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
 mod why;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};

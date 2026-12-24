@@ -2,12 +2,7 @@
 
 mod orders;
 
-use deckhand_holder_wire::{
-    ChildKey,
-    launch::Role,
-    message::Code,
-    record::{Program, Step as At},
-};
+use deckhand_holder_wire::{ChildKey, launch::Role, message::Code, record::Step as At};
 use deckhand_protocol::{
     caller::{AgentRole, Caller, Placement},
     command::desk::Done,
@@ -24,7 +19,7 @@ use crate::{
         Outcome, Step, Unasked,
         io::Peer,
         on,
-        testing::{self, Desk, Ends, program},
+        testing::{self, Desk, Ends, Someone, program},
     },
     model::place::Place,
     policy,
@@ -57,16 +52,20 @@ fn plan(speaker: Speaker) -> LaunchPlan {
     let speaks = Speaks { speaker, tab: Some(TabId::here(1)), session: Some(SessionId::here(1)) };
     LaunchPlan { spec: spec(), role: Role::Stdio, placement: Placement::Host, speaks: Some(speaks) }
 }
+/// `child.2`: tab 2 has a program from now on. `next.2`: it has another as soon as that runs.
+pub(crate) fn begin(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
+    let (_, tab) = row.split_once('.').unwrap();
+    let child = start(cx, Owner::Tab(TabId::here(tab.parse::<u64>().unwrap())), plan)?;
+    cx.model.probe.set(row, &child.get().to_string());
+    Ok(child)
+}
+pub(crate) fn plan_of_an_agent() -> LaunchPlan {
+    plan(Speaker::Agent(AgentId::here(AGENT)))
+}
 /// Tab `n` has a program from now on.
 fn begins(desk: &mut Desk, n: u64, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
     let mut child = None;
-    desk.does(|cx| {
-        let started = start(cx, Owner::Tab(TabId::here(n)), plan);
-        if let Ok(child) = started {
-            cx.model.probe.set(&format!("child.{n}"), &child.get().to_string());
-        }
-        child = Some(started);
-    });
+    desk.does(|cx| child = Some(begin(cx, &format!("child.{n}"), plan)));
     child.unwrap()
 }
 /// The same, and the holder has it running.
@@ -104,22 +103,18 @@ fn secret(launch: &deckhand_holder_wire::launch::Launch) -> Secret {
     Secret::new(launch.env.iter().find_map(|it| it.strip_prefix("DECKHAND_TOKEN=")).expect("it has a token"))
 }
 /// The last program that the holder ran.
-fn last(desk: &Desk) -> (Secret, Program) {
+fn last(desk: &Desk) -> (Secret, ProcessId) {
     let world = desk.there.0.borrow();
     let ran = world.holder.ran.last().unwrap();
-    (secret(&ran.launch), ran.program)
+    (secret(&ran.launch), ran.id())
 }
-/// Whether whoever has this token gets in. `line`: they, and whoever started them.
-fn gets_in(desk: &mut Desk, token: &Secret, line: &[u32]) -> Result<Caller, ErrorCode> {
-    let line = line.iter().map(|pid| program(*pid)).collect();
+/// Whoever has this token connects. `line`: they, and whoever started them.
+fn comes(desk: &mut Desk, token: &Secret, line: &[ProcessId]) -> Result<Someone, ErrorCode> {
     let hello = Client::Program(ProgramHello { token: token.clone() });
-    desk.opens(Peer::Program { line, ours: false }, hello).map(|it| it.welcome.caller).map_err(|why| why.code())
+    desk.opens(Peer::Program { line: line.into(), ours: false }, hello).map_err(|why| why.code())
 }
-/// The system says that this one runs.
-fn is_there(desk: &Desk, pid: i32) -> u32 {
-    let pid = pid.unsigned_abs();
-    desk.there.0.borrow_mut().runs.insert(program(pid));
-    pid
+fn gets_in(desk: &mut Desk, token: &Secret, line: &[ProcessId]) -> Result<Caller, ErrorCode> {
+    comes(desk, token, line).map(|it| it.welcome.caller)
 }
 
 #[test]
@@ -127,10 +122,11 @@ fn a_program_is_started_as_its_plan_says_and_has_a_token_of_its_own() {
     let mut desk = desk();
     let child = begins(&mut desk, 1, plan(Speaker::Agent(AgentId::here(AGENT)))).unwrap();
     desk.holder(|holder| holder.reads_all());
-    let ahead = secret(&desk.there.0.borrow().holder.launch(child));
-    assert_eq!(gets_in(&mut desk, &ahead, &[1000]), Err(ErrorCode::UnknownToken), "nobody knows yet whose program it is");
-    desk.holder(|holder| vec![holder.starts(child)]);
-    assert_eq!(heard(&mut desk), [says(child, "runs 1000")]);
+    desk.there.0.borrow_mut().holder.begins(child);
+    let (token, ran) = last(&desk);
+    assert_eq!(gets_in(&mut desk, &token, &[ran]), Err(ErrorCode::UnknownToken), "nobody has said yet whose program it is");
+    desk.holder(|holder| vec![holder.says(child)]);
+    assert_eq!(heard(&mut desk), [says(child, "runs 1000 1")]);
     {
         let world = desk.there.0.borrow();
         let it = &world.holder.ran[0].launch;
@@ -139,16 +135,16 @@ fn a_program_is_started_as_its_plan_says_and_has_a_token_of_its_own() {
             assert!(it.env.iter().any(|it| it == has), "{has}");
         }
     }
-    let (token, ran) = last(&desk);
-    assert_eq!(gets_in(&mut desk, &token, &[1000]), Err(ErrorCode::UnknownToken), "the system doesn't know it");
-    let pid = is_there(&desk, ran.pid);
     let is_it = Ok(Caller::Agent { agent: AgentId::here(AGENT), role: AgentRole::TabAgent });
-    assert_eq!([gets_in(&mut desk, &token, &[pid]), gets_in(&mut desk, &token, &[31, 30, pid, 1])], [is_it.clone(), is_it], "it, and what it starts");
-    assert_eq!(gets_in(&mut desk, &token, &[30, 1]), Err(ErrorCode::UnknownToken), "nobody else, whatever they know");
+    let what_it_starts = [program(31), program(30), ran, program(1)];
+    assert_eq!([gets_in(&mut desk, &token, &[ran]), gets_in(&mut desk, &token, &what_it_starts)], [is_it.clone(), is_it], "it, and what it starts");
+    assert_eq!(gets_in(&mut desk, &token, &[program(30), program(1)]), Err(ErrorCode::UnknownToken), "nobody else, whatever they know");
     // It ends, and with it its token, however long the owner keeps the rest.
     desk.does(|cx| cx.model.probe.set("keeps", "1"));
-    desk.holder(|holder| vec![holder.ends(child, Some(3))]);
-    assert_eq!((heard(&mut desk), gets_in(&mut desk, &token, &[pid]), left(&desk)), (vec![says(child, "over Some(Code(3))")], Err(ErrorCode::UnknownToken), (1, 0)));
+    desk.there.0.borrow_mut().holder.stops(child, Some(3));
+    assert_eq!(gets_in(&mut desk, &token, &[ran]), Err(ErrorCode::UnknownToken), "also before anybody hears of it");
+    desk.holder(|holder| vec![holder.says(child)]);
+    assert_eq!((heard(&mut desk), gets_in(&mut desk, &token, &[ran]), left(&desk)), (vec![says(child, "over Some(Code(3))")], Err(ErrorCode::UnknownToken), (1, 0)));
 }
 
 /// How it ended is written down, and what comes later doesn't change it: a link, a core, a holder.
@@ -257,22 +253,6 @@ fn nothing_starts_in_the_unit_of_something_that_has_happened() {
     assert_eq!((left(&desk), desk.there.0.borrow().holder.unread()), ((0, 0), 0));
 }
 
-/// While a start is on its way, its agent can lose all that it may. Its program runs then, and may nothing.
-#[test]
-fn a_token_is_good_only_if_its_agent_may_anything_when_it_runs() {
-    for anything in [true, false] {
-        let mut desk = desk();
-        let child = begins(&mut desk, 1, plan(Speaker::Agent(AgentId::here(AGENT)))).unwrap();
-        may(&mut desk, anything);
-        desk.holder(|holder| holder.reads_all());
-        desk.holder(|holder| vec![holder.starts(child)]);
-        let (token, ran) = last(&desk);
-        let pid = is_there(&desk, ran.pid);
-        assert_eq!((gets_in(&mut desk, &token, &[pid]).is_ok(), left(&desk)), (anything, (1, usize::from(anything))));
-        assert_eq!(heard(&mut desk), [says(child, "runs 1000")], "it runs all the same");
-    }
-}
-
 /// A terminal beside an app-server. And a tab that is started anew, while the start before is still on its way.
 #[test]
 fn a_token_is_only_its_own_programs() {
@@ -282,8 +262,7 @@ fn a_token_is_only_its_own_programs() {
     let (of_one, first) = last(&desk);
     running(&mut desk, 2, agent);
     let (of_two, second) = last(&desk);
-    let (first, second) = (is_there(&desk, first.pid), is_there(&desk, second.pid));
-    let gets = |desk: &mut Desk| [(&of_one, first), (&of_two, second), (&of_one, second), (&of_two, first)].map(|(token, pid)| gets_in(desk, token, &[pid]).is_ok());
+    let gets = |desk: &mut Desk| [(&of_one, first), (&of_two, second), (&of_one, second), (&of_two, first)].map(|(token, it)| gets_in(desk, token, &[it]).is_ok());
     assert_eq!(gets(&mut desk), [true, true, false, false]);
     closes(&mut desk, 1, one);
     assert_eq!(gets(&mut desk), [false, true, false, false], "the other one goes on");
@@ -296,8 +275,7 @@ fn a_token_is_only_its_own_programs() {
     // (the core hears of the old one after it has let it go)
     desk.holder(|holder| vec![holder.starts(old)]);
     let (late, ran) = last(&desk);
-    let pid = is_there(&desk, ran.pid);
-    assert_eq!(gets_in(&mut desk, &late, &[pid]), Err(ErrorCode::UnknownToken));
+    assert_eq!(gets_in(&mut desk, &late, &[ran]), Err(ErrorCode::UnknownToken));
     assert_eq!(desk.model().launch.get(new).unwrap().how, How::Sent, "that was the answer of another one");
 }
 
@@ -355,7 +333,7 @@ fn a_program_whose_record_cant_be_read_goes_on() {
     desk.attaches();
     desk.holder(|holder| holder.reads_all());
     assert_eq!(desk.there.0.borrow().holder.running().len(), 2);
-    assert_eq!(heard(&mut desk), [says(children[1], "runs 1001")]);
+    assert_eq!(heard(&mut desk), [says(children[1], "runs 1001 2")]);
 }
 /// The store is older than what the holder has: nobody owns what was started since, and nothing new gets its name.
 #[test]

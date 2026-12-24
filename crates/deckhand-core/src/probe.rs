@@ -3,6 +3,7 @@
 
 use std::{fmt::Debug, marker::PhantomData, time::Duration};
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
@@ -87,22 +88,45 @@ impl Domain for Probe {
         }
     }
 }
-/// It owns programs, as a service does: a row `child.…` is the key of one, and goes with it. With a row `keeps` it is like a tab,
-/// which stays when its program is over. `live["launched"]` is all that it heard.
+/// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs.
+/// With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is all that was
+/// heard.
 fn launched(cx: &mut Cx<'_>, news: &launch::News) {
-    let (child, how) = match news {
-        launch::News::Runs { child, program, .. } => (*child, format!("runs {}", program.pid)),
-        launch::News::Failed { child, why, .. } => (*child, format!("failed {}", why.code())),
-        launch::News::Over { child, exit, .. } => (*child, format!("over {exit:?}")),
+    use launch::News as L;
+    let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
+    let (child, owner, how, came) = match news {
+        L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
+        L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
+        L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
     };
     let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
     cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
-    if matches!(news, launch::News::Runs { .. }) || cx.model.probe.row("keeps").is_some() {
-        return;
+    cx.end(&came, |step: &Started| step.0 == child);
+
+    let rows = &mut cx.model.probe.rows;
+    let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
+    let name = rows.iter().find(has).expect("news of a program that nobody has").0.clone();
+    let (which, tab) = name.split_once('.').expect("a kind and a number");
+    assert_eq!(*owner, launch::Owner::Tab(TabId::here(tab.parse::<u64>().unwrap())), "news for somebody else");
+    let is_over = matches!(news, L::Over { .. }) && rows.get(&"keeps".into()).is_none();
+    let mut goes = is_over.then_some(child);
+    if is_over || matches!(news, L::Failed { .. }) {
+        rows.remove(&name);
+    } else if which == "next" {
+        rows.remove(&name);
+        goes = rows.insert(format!("child.{tab}"), child.get().to_string()).map(|old| ChildKey::new(old.parse().unwrap()).unwrap());
     }
-    cx.model.probe.rows.remove_each(|name, row| name.starts_with("child.") && *row == child.get().to_string());
-    if matches!(news, launch::News::Over { .. }) {
-        launch::let_go(cx, child);
+    goes.into_iter().for_each(|child| launch::let_go(cx, child));
+}
+/// Whoever wants to hear how a start went: `start child.1`.
+#[derive(Debug, Clone, PartialEq)]
+struct Started(ChildKey);
+impl Step for Started {
+    type Came = Result<(), Refusal>;
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        came??;
+        Ok(Done {}.into())
     }
 }
 /// A job that nobody asked for, and what is done after it.
@@ -275,6 +299,10 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "panic" => panic!("as the test wants"),
             "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
             "begin" => begin(cx, with, "")?,
+            "start" => {
+                let child = launch::proofs::begin(cx, with, launch::proofs::plan_of_an_agent())?;
+                return cx.wait(on::word(launch::WAIT), Started(child));
+            }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
             // (somebody else is named, and it must not go there)

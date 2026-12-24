@@ -1,5 +1,8 @@
 //! A session holder that does only what a test says. It speaks the real frames, and keeps a list of its own of what it was
 //! asked, what it ran and what it forgot: that list judges the core. It knows nothing of the core but its frames.
+//!
+//! **What becomes of a program and that somebody hears of it are two things here,** as with a real one: `begins`, `breaks` and
+//! `stops` are the first, and `says` is the second.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -13,6 +16,8 @@ use deckhand_holder_wire::{
     record::{After, ChildRecord, HolderRecord, Input, InputState, Process, Program, Step},
 };
 
+use crate::engine::io::ProcessId;
+
 /// What it was asked, in short.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
@@ -25,7 +30,10 @@ pub enum Asked {
 #[derive(Debug)]
 struct Child {
     launch: Launch,
+    /// What it says of it.
     record: ChildRecord,
+    /// How it is.
+    is: Process,
 }
 impl Child {
     fn new(launch: Launch) -> Self {
@@ -33,7 +41,7 @@ impl Child {
         let state = if launch.kind() == Kind::Service { InputState::Broken } else { InputState::Open };
         let input = Input { state, accepted: 0, written: 0 };
         let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, age_ms: 0, size, adopted: false };
-        Self { launch, record }
+        Self { launch, record, is: Process::Starting }
     }
 }
 /// A program that it ran.
@@ -44,6 +52,13 @@ pub struct Ran {
     pub launch: Launch,
     /// It hasn't ended.
     pub runs: bool,
+    /// The code with which it ended, if anybody could know it.
+    pub code: Option<i32>,
+}
+impl Ran {
+    pub fn id(&self) -> ProcessId {
+        ProcessId { pid: self.program.pid.unsigned_abs(), started: self.program.born }
+    }
 }
 
 #[derive(Debug)]
@@ -110,12 +125,31 @@ impl Scripted {
     pub fn instance(&self) -> Instance {
         Instance([self.instance; 16])
     }
-    /// It ends, and all that it had with it. The next one is another.
+    /// It ends, and the next one is another. Its terminals hang up. Whatever has none goes on, and is nobody's child.
     pub fn dies(&mut self) {
         self.cut(0);
-        self.ran.iter_mut().for_each(|it| it.runs = false);
+        self.ran.iter_mut().filter(|it| matches!(it.launch.role, Role::Terminal(_))).for_each(|it| it.runs = false);
         self.children.clear();
         self.instance += 1;
+    }
+    /// The machine goes down, and every program with it.
+    pub fn loses_power(&mut self) {
+        self.dies();
+        self.ran.iter_mut().for_each(|it| it.runs = false);
+    }
+
+    // ---- the system
+    /// Whether it is there, and is the same one.
+    pub fn is_there(&self, program: ProcessId) -> bool {
+        self.ran.iter().any(|it| it.runs && it.id() == program)
+    }
+    /// Somebody else than the holder kills it.
+    pub fn is_killed(&mut self, program: ProcessId) {
+        let Some(it) = self.ran.iter_mut().find(|it| it.runs && it.id() == program) else { return };
+        it.runs = false;
+        if let Some(child) = self.children.get_mut(&it.key) {
+            child.is = Process::Ended { code: None, signal: Some(9), out_end: 0 };
+        }
     }
 
     // ---- what it does
@@ -164,37 +198,57 @@ impl Scripted {
         self.with(|process| *process == Process::Running)
     }
     fn with(&self, which: impl Fn(&Process) -> bool) -> Vec<ChildKey> {
-        self.children.iter().filter(|(_, child)| which(&child.record.process)).map(|(key, _)| *key).collect()
+        self.children.iter().filter(|(_, child)| which(&child.is)).map(|(key, _)| *key).collect()
     }
-    /// Its program runs now. What it says of that.
-    pub fn starts(&mut self, key: ChildKey) -> Vec<u8> {
-        let pid = 1000 + self.ran.len() as i32;
-        let program = Program { pid, born: 1, file: None };
+    /// Of whom it hasn't said yet how they are.
+    pub fn unsaid(&self) -> Vec<ChildKey> {
+        self.children.iter().filter(|(_, child)| child.is != child.record.process).map(|(key, _)| *key).collect()
+    }
+
+    /// Its program runs now. It has the lowest number that is free, as if somebody had it before.
+    pub fn begins(&mut self, key: ChildKey) {
         let child = self.children.get_mut(&key).expect("it was asked to");
-        assert_eq!(child.record.process, Process::Starting);
-        (child.record.process, child.record.program) = (Process::Running, Some(program));
-        self.ran.push(Ran { key, program, launch: child.launch.clone(), runs: true });
-        self.says(key)
+        assert_eq!(child.is, Process::Starting);
+        let is_free = |pid: &i32| !self.ran.iter().any(|it| it.runs && it.program.pid == *pid);
+        let program = Program { pid: (1000..).find(is_free).expect("there are enough"), born: self.ran.len() as u64 + 1, file: None };
+        child.is = Process::Running;
+        self.ran.push(Ran { key, program, launch: child.launch.clone(), runs: true, code: None });
     }
     /// It is certain that its program never ran.
-    pub fn fails(&mut self, key: ChildKey, step: Step, errno: i32) -> Vec<u8> {
+    pub fn breaks(&mut self, key: ChildKey, step: Step, errno: i32) {
         let child = self.children.get_mut(&key).expect("it was asked to");
-        assert_eq!(child.record.process, Process::Starting);
-        (child.record.process, child.record.input.state) = (Process::Failed { step, errno }, InputState::Broken);
-        self.says(key)
+        assert_eq!(child.is, Process::Starting);
+        child.is = Process::Failed { step, errno };
     }
     /// Its program ends. Without a code nobody knows how.
-    pub fn ends(&mut self, key: ChildKey, code: Option<i32>) -> Vec<u8> {
+    pub fn stops(&mut self, key: ChildKey, code: Option<i32>) {
         let child = self.children.get_mut(&key).expect("it is there");
-        assert_eq!(child.record.process, Process::Running);
-        (child.record.process, child.record.input.state) = (Process::Ended { code, signal: None, out_end: 0 }, InputState::Broken);
-        self.ran.iter_mut().filter(|it| it.key == key).for_each(|it| it.runs = false);
+        assert_eq!(child.is, Process::Running);
+        child.is = Process::Ended { code, signal: None, out_end: 0 };
+        self.ran.iter_mut().filter(|it| it.key == key).for_each(|it| (it.runs, it.code) = (false, code));
+    }
+    /// How it stands with this child: the core hears it, or it is in the next list.
+    pub fn says(&mut self, key: ChildKey) -> Vec<u8> {
+        let program = self.ran.iter().find(|it| it.key == key).map(|it| it.program);
+        let Child { launch, record, is } = self.children.get_mut(&key).expect("it is there");
+        (record.process, record.program) = (is.clone(), program);
+        if matches!(is, Process::Failed { .. } | Process::Ended { .. }) {
+            record.input.state = InputState::Broken;
+        }
+        frame(&ToCore::Child { key, kind: launch.kind(), record: record.clone() })
+    }
+    // Both at once, for whoever looks at something else.
+    pub fn starts(&mut self, key: ChildKey) -> Vec<u8> {
+        self.begins(key);
         self.says(key)
     }
-    /// How it stands with this child.
-    fn says(&self, key: ChildKey) -> Vec<u8> {
-        let Child { launch, record } = &self.children[&key];
-        frame(&ToCore::Child { key, kind: launch.kind(), record: record.clone() })
+    pub fn fails(&mut self, key: ChildKey, step: Step, errno: i32) -> Vec<u8> {
+        self.breaks(key, step, errno);
+        self.says(key)
+    }
+    pub fn ends(&mut self, key: ChildKey, code: Option<i32>) -> Vec<u8> {
+        self.stops(key, code);
+        self.says(key)
     }
     /// It doesn't start this one, and knows nothing of it.
     pub fn turns_away(&mut self, code: Code) -> Vec<u8> {

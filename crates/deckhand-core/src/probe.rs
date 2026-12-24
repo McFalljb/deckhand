@@ -93,9 +93,9 @@ pub fn owner(row: &str) -> launch::Owner {
     let (_, whose) = row.split_once('.').expect("a kind and an owner");
     whose.parse::<u64>().map_or_else(|_| launch::Owner::Service(ServiceId::named(whose).unwrap()), |tab| launch::Owner::Tab(TabId::here(tab)))
 }
-/// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs.
-/// With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is all that was
-/// heard.
+/// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
+/// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is
+/// all that was heard.
 fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     use launch::News as L;
     let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
@@ -115,14 +115,14 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
     };
     assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
-    let is_over = matches!(news, L::Over { .. }) && rows.get(&"keeps".into()).is_none();
-    let mut goes = is_over.then_some(child);
-    if is_over || matches!(news, L::Failed { .. }) {
-        rows.remove(&name);
-    } else if let Some(tab) = name.strip_prefix("next.") {
-        rows.remove(&name);
-        goes = rows.insert(format!("child.{tab}"), child.get().to_string()).map(|old| ChildKey::new(old.parse().unwrap()).unwrap());
-    }
+    let goes = match (news, name.strip_prefix("next.")) {
+        (L::Runs { .. }, Some(tab)) => rows.insert(format!("child.{tab}"), child.get().to_string()).map(|old| ChildKey::new(old.parse().unwrap()).unwrap()),
+        (L::Runs { .. }, None) => return,
+        (L::Over { .. }, None) if rows.get(&"keeps".into()).is_some() => return,
+        (L::Over { .. }, _) => Some(child),
+        (L::Failed { .. }, _) => None,
+    };
+    rows.remove(&name);
     goes.into_iter().for_each(|child| launch::let_go(cx, child));
 }
 /// Whoever wants to hear how a start went: `start child.1`.

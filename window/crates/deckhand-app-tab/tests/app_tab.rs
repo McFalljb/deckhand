@@ -59,9 +59,8 @@ fn fake_app() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| {
         let how = format!("(python3 tests/window.py deckhand-app-tab builds {FAKE_APP} and says it; by hand: cargo build -p deckhand-fake-app, and target/debug/deckhand-fake-app)");
         let said = std::env::var_os("DECKHAND_FAKE_APP").unwrap_or_else(|| panic!("DECKHAND_FAKE_APP doesn't say which app these tests start {how}"));
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(said);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap().join(said);
         let program = std::fs::read(&path).unwrap_or_else(|why| panic!("DECKHAND_FAKE_APP, {}: {why} {how}", path.display()));
-        let path = path.canonicalize().unwrap();
         writeln!(std::io::stderr(), "the fake app: {} sha256 {}", path.display(), Sha256(sha2::Sha256::digest(&program).into())).unwrap();
         path
     });

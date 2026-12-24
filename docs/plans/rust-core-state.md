@@ -38,7 +38,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. Merged: W1-E, W1-B, W1-F, W1-C, W1-D, W1-A (but for its part 3), and `main` up to `v0.32.3`. All of CI passed at `5007cdde2` (by hand, the window on macOS, Linux and Windows and
-the browser scenes included) and what a push starts at `5f6125f88`; since then only plan documents changed here.
+the browser scenes included) and what a push starts at `8081bd580` (run 51547808765, with W1-A in it); since then only plan documents changed here.
 
 1. **W1-A is merged** (parts 1 and 2, with the design review's changes, v1's answers and both halves of the last review). The orchestrator checked the last fixes itself: the reviewers' own steps, 11 planted faults, all caught, the search for refusals whose named settings
    don't lift them with ten times the settings and five seeds, and damaged messages again. Green on GitHub's macOS and Linux (run 51545536411), 507 tests. In it, one ability came back that a fix had taken from Atlas: to set one project's flags and account when the user agrees.

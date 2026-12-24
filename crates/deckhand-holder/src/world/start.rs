@@ -6,19 +6,21 @@
 //!
 //! ```text
 //! a step and the system's error     it failed there, and ends
-//! ABOUT                             the next thing it does is to become the program
+//! ABOUT and a file                  the next thing it does is to become the program in that file
 //! the end                           after ABOUT: it became the program, or was ended in that very moment, and nobody can tell.
 //!                                   After nothing: somebody ended it before, so the program surely never ran
 //! ```
+//!
+//! Which file it is, the child has to say: a shell can have become another program before the holder reads any of this.
 
 use std::convert::Infallible;
-use std::ffi::{CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 use deckhand_holder_wire::launch::{Launch, Role, Service, Size};
-use deckhand_holder_wire::record::Step;
+use deckhand_holder_wire::record::{File, Step};
 use deckhand_os::{fd, process, pty};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -29,8 +31,10 @@ use super::given::Given;
 /// Where a service has its lock, so that anybody can tell its processes from one that only reads the file.
 pub(super) const LOCK_AT: RawFd = 100;
 
-/// One word: a step, and the system's error.
-pub(super) const WORD: usize = 8;
+/// The longest thing it says: ABOUT, whether the file is known, and its device and number.
+pub(super) const WORDS_MOST: usize = 24;
+/// The other thing: a step, and the system's error.
+const FAILURE: usize = 8;
 const ABOUT: u32 = u32::MAX;
 const STEPS: [Step; 6] = [Step::Prepare, Step::Log, Step::Lock, Step::Folder, Step::Program, Step::Time];
 
@@ -39,19 +43,20 @@ const STEPS: [Step; 6] = [Step::Prepare, Step::Log, Step::Lock, Step::Folder, St
 pub(super) enum Came {
     /// It surely never ran.
     Failed(Step, i32),
-    /// It ran, or nobody can tell.
-    Ran,
+    /// It ran, or nobody can tell. The program's file, if that is one that the system runs itself: for a script it runs
+    /// another.
+    Ran(Option<File>),
 }
 
 pub(super) fn came(words: &[u8]) -> Came {
-    let last = words.as_chunks::<WORD>().0.last().map(|w| {
-        let [a, b, c, d, rest @ ..] = *w;
-        (u32::from_ne_bytes([a, b, c, d]), i32::from_ne_bytes(rest))
-    });
-    match last {
-        None => Came::Failed(Step::Prepare, 0),
-        Some((ABOUT, _)) => Came::Ran,
-        Some((step, errno)) => Came::Failed(STEPS.get(step as usize).copied().unwrap_or(Step::Prepare), errno),
+    let word = |at: usize| words.get(at..at + 4).map(|w| u32::from_ne_bytes(w.try_into().expect("four bytes")));
+    let long = |at: usize| words.get(at..at + 8).map(|w| u64::from_ne_bytes(w.try_into().expect("eight bytes")));
+    let was_about = word(0) == Some(ABOUT) && words.len() >= WORDS_MOST;
+    let rest = if was_about { WORDS_MOST } else { 0 };
+    match (word(rest), word(rest + 4)) {
+        (Some(step), Some(errno)) => Came::Failed(STEPS.get(step as usize).copied().unwrap_or(Step::Prepare), errno.cast_signed()),
+        _ if was_about => Came::Ran(if word(4) == Some(1) { long(8).zip(long(16)).map(|(device, inode)| File { device, inode }) } else { None }),
+        _ => Came::Failed(Step::Prepare, 0),
     }
 }
 
@@ -181,11 +186,35 @@ fn child(plan: Plan) -> ! {
     unsafe { libc::_exit(127) }
 }
 
-fn say(words: BorrowedFd<'_>, what: u32, value: c_int) {
-    let mut word = [0; WORD];
-    word[..4].copy_from_slice(&what.to_ne_bytes());
-    word[4..].copy_from_slice(&value.to_ne_bytes());
-    let _ = rustix::io::write(words, &word); // so short a one goes whole into an empty pipe
+fn say(words: BorrowedFd<'_>, step: u32, error: c_int) {
+    let mut word = [0; FAILURE];
+    word[..4].copy_from_slice(&step.to_ne_bytes());
+    word[4..].copy_from_slice(&error.to_ne_bytes());
+    let _ = rustix::io::write(words, &word); // so little goes whole into an empty pipe
+}
+
+fn say_about(words: BorrowedFd<'_>, program: &CStr) {
+    let file = file_of(program);
+    let (device, inode) = file.unwrap_or_default();
+    let mut word = [0; WORDS_MOST];
+    word[..4].copy_from_slice(&ABOUT.to_ne_bytes());
+    word[4..8].copy_from_slice(&u32::from(file.is_some()).to_ne_bytes());
+    word[8..16].copy_from_slice(&device.to_ne_bytes());
+    word[16..].copy_from_slice(&inode.to_ne_bytes());
+    let _ = rustix::io::write(words, &word);
+}
+
+/// `None`: it is a script, or can't be looked at. One that may be run and not read is no script.
+fn file_of(program: &CStr) -> Option<(u64, u64)> {
+    // a pipe with that name would hold it up
+    if let Ok(file) = rustix::fs::open(program, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()).map(ManuallyDrop::new) {
+        let mut first = [0; 2];
+        if rustix::io::read(&*file, &mut first) != Ok(2) || first == *b"#!" {
+            return None;
+        }
+    }
+    let about = rustix::fs::stat(program).ok()?;
+    Some((about.st_dev as u64, about.st_ino))
 }
 
 /// Comes back only if something failed.
@@ -225,7 +254,8 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
         line.extend_from_slice(rest); // there was room for it
         let _ = rustix::io::write(rustix::stdio::stdout(), line);
     }
-    say(words, ABOUT, 0);
+    // SAFETY: the plan's own string, which is there as long as the plan is.
+    say_about(words, unsafe { CStr::from_ptr(plan.argv.pointers[0]) });
     // SAFETY: both lists end with a null, and all they point to lives in the plan.
     unsafe { libc::execve(plan.argv.pointers[0], plan.argv.pointers.as_ptr(), plan.env.pointers.as_ptr()) };
     let error = Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO);
@@ -284,11 +314,13 @@ mod tests {
     #[test]
     fn it_never_ran_only_if_that_is_certain() {
         let word = |what: u32, value: i32| [what.to_ne_bytes(), value.to_ne_bytes()].concat();
+        let about = |known: u32, device: u64, inode: u64| [ABOUT.to_ne_bytes().to_vec(), known.to_ne_bytes().to_vec(), device.to_ne_bytes().to_vec(), inode.to_ne_bytes().to_vec()].concat();
         let folder = word(3, 2);
-        let program = [word(ABOUT, 0), word(4, 13)].concat();
+        let program = [about(1, 5, 6), word(4, 13)].concat();
         assert_eq!(came(&folder), Came::Failed(Step::Folder, 2));
         assert_eq!(came(&program), Came::Failed(Step::Program, 13), "it said that it didn't work");
-        assert_eq!(came(&word(ABOUT, 0)), Came::Ran, "or it was ended just then");
+        assert_eq!(came(&about(1, 5, 6)), Came::Ran(Some(File { device: 5, inode: 6 })), "or it was ended just then");
+        assert_eq!(came(&about(0, 0, 0)), Came::Ran(None), "a script");
         assert_eq!(came(&[]), Came::Failed(Step::Prepare, 0), "it was ended before");
     }
 

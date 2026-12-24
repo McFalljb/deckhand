@@ -17,7 +17,7 @@ use rustix::process::Pid;
 
 use super::ended::Ended;
 use super::given::Given;
-use super::start::{self, Came, Streams, WORD};
+use super::start::{self, Came, Streams, WORDS_MOST};
 
 /// The highest signal there is.
 const SIGNALS: u8 = if cfg!(target_os = "macos") { 31 } else { 64 };
@@ -290,7 +290,7 @@ impl Kid {
     /// Reads what it says about its start, if it is starting, and what follows from that.
     fn hear(&mut self) {
         let Stage::Starting { words, said } = &mut self.stage else { return };
-        let mut word = [0; WORD];
+        let mut word = [0; WORDS_MOST];
         loop {
             match read(Some(words.as_fd()), &mut word) {
                 Read::Bytes(count) => said.extend(&word[..count]),
@@ -299,8 +299,8 @@ impl Kid {
             }
         }
         self.stage = match (start::came(said), self.process) {
-            (Came::Ran, Some(process)) => Stage::Ran(Program { pid: process.as_raw_nonzero().get(), born: self.born, file: file_of(process).map(what_it_becomes) }),
-            (Came::Ran, None) => unreachable!("only a process can say that"),
+            (Came::Ran(file), Some(process)) => Stage::Ran(Program { pid: process.as_raw_nonzero().get(), born: self.born, file: file.or_else(|| file_of(process)).map(what_it_becomes) }),
+            (Came::Ran(_), None) => unreachable!("only a process can say that"),
             (Came::Failed(step, errno), _) => {
                 self.streams = Streams::default();
                 Stage::Failed(step, errno)

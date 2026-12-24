@@ -97,7 +97,7 @@ fn another_process_on_the_link_is_not_heard() {
     while core.turn(Duration::from_millis(20)).is_ok() {
         assert!(start.elapsed() < SOON, "the link goes on");
     }
-    assert!(rig.log().contains("another process wrote to it"));
+    rig.wait_until("it says why", |rig| rig.log().contains("another process wrote to it"));
     core.attach(&mut rig);
     assert_eq!(core.kids[&1].process(), Process::Running, "nobody did what it said");
 }

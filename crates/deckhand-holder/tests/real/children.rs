@@ -195,6 +195,18 @@ fn a_terminal_from_start_to_end() {
     core.until_text(3, "on");
     rig.wait_until("it is another program", |_| !core.front(3).same_program);
     assert!(core.front(3).line_editing && core.front(3).own);
+    // also one that becomes another program at once, before anybody has looked
+    for n in 10..20 {
+        core.start(&mut rig, n, shell(Role::Terminal(SIZE), "exec sleep 60"));
+        rig.wait_until("it is another program", |_| !core.front(n).same_program);
+    }
+    // a script is what the system runs for it
+    let script = rig.path("data/script");
+    std::fs::write(&script, "#!/bin/sh\necho runs; read x\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    core.start(&mut rig, 4, Launch { argv: vec![script.to_str().unwrap().into()], ..shell(Role::Terminal(SIZE), "") });
+    core.until_text(4, "runs");
+    assert!(core.front(4).same_program);
 }
 
 fn a_stdio_child_from_start_to_end() {

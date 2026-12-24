@@ -174,14 +174,20 @@ impl World {
                 self.signal(key, libc::SIGTERM as u8, Whom::Group);
             }
         }
+        self.wait_for_the_end();
+        for (key, _) in self.kids.running() {
+            self.signal(key, libc::SIGKILL as u8, Whom::Group);
+        }
+        self.wait_for_the_end();
+    }
+
+    /// Of all children, but not longer than half of the time there is.
+    fn wait_for_the_end(&mut self) {
         let until = self.now().after(END_WAIT / 2);
         while self.now() < until && !self.kids.running().is_empty() {
             let _ = self.kids.look();
             while self.ended().is_some() {}
             std::thread::sleep(Duration::from_millis(5));
-        }
-        for (key, _) in self.kids.running() {
-            self.signal(key, libc::SIGKILL as u8, Whom::Group);
         }
     }
 }

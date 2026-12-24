@@ -35,7 +35,8 @@
 //!   nothing: `nonsense_costs_...`. There is room for so many: `there_is_room_for_so_many_of_each_kind`.
 //! - A failed start and an end are kept until the child is released:* `a_failed_start_is_kept_until_it_is_released`. A start
 //!   has a limit, and holds up nobody: `a_start_that_takes_too_long_is_killed`,
-//!   `a_slow_start_holds_up_nobody_and_loses_no_input`. One that ran is never said to have failed:*
+//!   `a_slow_start_holds_up_nobody_and_loses_no_input`,
+//!   `a_start_that_is_noticed_at_the_last_moment_gets_its_input_and_the_end_of_it`. One that ran is never said to have failed:*
 //!   `one_that_ran_is_never_said_to_have_failed`.
 //! - Every byte of a stdio child's output is confirmed, held or not read yet, and comes in order; a full buffer makes the child
 //!   wait:* `output_is_kept_until_it_is_confirmed_and_a_full_buffer_makes_the_child_wait`.

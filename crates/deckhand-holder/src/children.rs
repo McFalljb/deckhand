@@ -294,6 +294,7 @@ impl<Io: HolderIo> Holder<Io> {
         while let Some(key) = self.children.overdue(now) {
             // it may run by now, and nobody has asked. Then there is no deadline any more
             self.start_went(io, key);
+            self.write_input(io, key);
             if self.children.get(key).is_some_and(|c| c.deadline.is_some()) {
                 io.signal(key, KILL, Whom::Group);
                 self.children.set_deadline(key, None);

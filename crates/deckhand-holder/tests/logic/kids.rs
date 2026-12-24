@@ -102,6 +102,25 @@ fn a_slow_start_holds_up_nobody_and_loses_no_input() {
     assert!(matches!(&news[..], [News::Child(_, _, r)] if r.input.written == 6 && r.program == Some(program(key(1)))), "{news:?}");
 }
 
+/// The holder finds out that it runs only when it looks once more before it kills it. Nothing else would tell it then that
+/// there is an input to close.
+#[test]
+fn a_start_that_is_noticed_at_the_last_moment_gets_its_input_and_the_end_of_it() {
+    for text in [&b""[..], b"early"] {
+        let mut t = Run::new(bounds());
+        let (core, _) = t.attach();
+        t.ask(core, &ToHolder::Spawn { key: key(1), launch: launch(Kind::Stdio) });
+        t.ask(core, &input(1, 0, text));
+        t.ask(core, &ToHolder::CloseInput { key: key(1), offset: text.len() as u64 });
+        t.kid(1).start = Some(Started::Running(program(key(1))));
+        t.world.now = t.world.now.after(Duration::from_secs(10));
+        t.turn_with(&[]);
+        t.settle();
+        let kid = t.kid(1);
+        assert_eq!((&kid.got[..], kid.got_end, kid.signals.len()), (text, true, 0));
+    }
+}
+
 /// Nothing is said of a start that takes too long before it is certain what became of it.
 #[test]
 fn a_start_that_takes_too_long_is_killed() {

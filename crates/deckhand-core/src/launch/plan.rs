@@ -44,7 +44,7 @@ pub struct Speaks {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Speaker {
-    /// What it may, `policy` says: when it starts, and again when it runs.
+    /// What it may, `policy` says: when it is started, and each time it asks for something.
     Agent(AgentId),
     Script,
 }

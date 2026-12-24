@@ -17,7 +17,7 @@ use sha2::Digest;
 
 use super::{
     Cx, Own,
-    io::{Peer, ProcessId},
+    io::{Io, Peer, ProcessId},
 };
 use crate::{model::Model, policy};
 
@@ -50,6 +50,15 @@ pub enum Good {
     Inside(Vec<ProcessId>),
 }
 impl Good {
+    /// Whether it is good now: the very program that it was made for is there. A holder that is away tells nobody that one has
+    /// ended, so the system is asked, each time. `line`: whoever comes with it, and whoever started them.
+    pub(super) fn is_now(&self, io: &dyn Io, line: Option<&[ProcessId]>) -> bool {
+        match self {
+            Self::Anywhere => true,
+            Self::While(programs) => programs.iter().any(|it| io.runs(*it)),
+            Self::Inside(programs) => programs.iter().any(|it| line.is_none_or(|line| line.contains(it)) && io.runs(*it)),
+        }
+    }
     fn programs(&mut self) -> Option<&mut Vec<ProcessId>> {
         match self {
             Self::Anywhere => None,
@@ -99,7 +108,7 @@ fn end_links(cx: &mut Cx<'_>, gone: &[Sha256]) {
 /// program may just have been started: whoever started it finds out.
 pub(super) fn sort_out(cx: &mut Cx<'_>) {
     let io = &*cx.io;
-    cx.model.engine.tokens.remove_each(|_, token| matches!(&token.good, Good::While(programs) | Good::Inside(programs) if !programs.is_empty() && !programs.iter().any(|it| io.runs(*it))));
+    cx.model.engine.tokens.remove_each(|_, token| matches!(&token.good, Good::While(programs) | Good::Inside(programs) if !programs.is_empty()) && !token.good.is_now(io, None));
 }
 
 pub fn get<'a>(model: &'a Model, token: &Sha256) -> Option<&'a Token> {
@@ -113,12 +122,7 @@ impl Own {
         let Peer::Program { line, .. } = peer else { return Err(unknown()) };
         let hash = hash(secret);
         let token = self.tokens.get(&hash).ok_or_else(unknown)?;
-        let good = match &token.good {
-            Good::Anywhere => true,
-            Good::While(programs) => programs.iter().any(|it| cx.runs(*it)),
-            Good::Inside(programs) => programs.iter().any(|it| line.contains(it) && cx.runs(*it)),
-        };
-        if good { Ok((hash, token)) } else { Err(unknown()) }
+        if token.good.is_now(&*cx.io, Some(line)) { Ok((hash, token)) } else { Err(unknown()) }
     }
     /// Which tab and session somebody is in themselves. (By their token: all scripts are one caller.)
     pub(super) fn at(&self, token: Option<Sha256>) -> (Option<TabId>, Option<SessionId>) {

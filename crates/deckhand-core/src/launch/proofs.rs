@@ -17,9 +17,9 @@ use super::*;
 use crate::{
     engine::{
         Outcome, Step, Unasked,
-        io::Peer,
+        io::{Peer, Pool},
         on,
-        testing::{self, Desk, Ends, Someone, program},
+        testing::{self, Desk, Ends, Heard, Someone, finished, holder::Asked, program},
     },
     model::place::Place,
     policy,
@@ -253,6 +253,65 @@ fn nothing_starts_in_the_unit_of_something_that_has_happened() {
     assert_eq!((left(&desk), desk.there.0.borrow().holder.unread()), ((0, 0), 0));
 }
 
+/// While a start is on its way, its agent can lose all that it may. Its token is good all the same: what it may is asked of
+/// `policy` each time. So it may nothing for now, and can go on once it may again.
+#[test]
+fn an_agent_that_may_nothing_when_it_runs_can_go_on_later() {
+    let mut desk = desk();
+    let child = begins(&mut desk, 1, plan_of_an_agent()).unwrap();
+    may(&mut desk, false);
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child)]);
+    let (token, ran) = last(&desk);
+    let mut agent = comes(&mut desk, &token, &[ran]).unwrap();
+    for (anything, answer) in [(false, Heard::Refused(ErrorCode::UserOnly)), (true, Heard::Done)] {
+        may(&mut desk, anything);
+        desk.runs(&mut agent, "set did 1");
+        assert_eq!((desk.answer(&mut agent), desk.model().probe.row("did").is_some()), (answer, anything));
+    }
+}
+
+/// While the link to the holder is away, nobody tells the core that a program has ended. What that left running is connected
+/// still, and may do nothing more in its name: neither what it asks now, nor what it asked and what waits for a place, for its
+/// end or for the user. Its number is somebody else's by then.
+#[test]
+fn nobody_acts_in_the_name_of_a_program_that_is_gone() {
+    for way in ["set did 1", "act x; set did 1", "act full; set did 1", "of ask; set did 1"] {
+        let mut desk = desk();
+        running(&mut desk, 1, Speaker::Agent(AgentId::here(AGENT)));
+        let (token, ran) = last(&desk);
+        let mut left = comes(&mut desk, &token, &[program(31), ran]).unwrap();
+        let mut window = desk.window();
+        desk.does(|cx| cx.model.probe.set("lost.ask", "npm"));
+        if way.contains("full") {
+            (0..crate::limits::workers(Pool::Programs).0).for_each(|n| _ = desk.runs(&mut window, &format!("act other {n}")));
+        }
+        let asks_before = !way.starts_with("set");
+        if asks_before {
+            desk.runs(&mut left, way);
+            assert!(matches!(desk.answer(&mut left), Heard::Pending | Heard::Asks(..)));
+        }
+        desk.cuts(0);
+        {
+            let mut world = desk.there.0.borrow_mut();
+            world.holder.is_killed(ran);
+            world.runs.insert(ProcessId { started: ran.started + 1, ..ran });
+        }
+        match way {
+            "act x; set did 1" => desk.works("Acts(\"x\")"),
+            "act full; set did 1" => desk.works("Acts(\"other 0\")"),
+            "of ask; set did 1" => drop(desk.runs(&mut window, "")),
+            _ => drop(desk.runs(&mut left, way)),
+        }
+        let refused = |code| if asks_before { finished(Heard::Refused(code)) } else { Heard::Refused(code) };
+        let code = if way.starts_with("act x") { ErrorCode::Interrupted } else { ErrorCode::UnknownToken };
+        assert_eq!((desk.answer(&mut left), desk.model().probe.row("did")), (refused(code), None), "{way}");
+        assert!(!desk.there.0.borrow().trail.iter().any(|it| it.contains("Acts(\"full\")")), "it never began");
+        let is_gone = tokens::get(desk.model(), &tokens::hash(&token)).is_none() && desk.there.0.borrow().dropped.contains(&left.link);
+        assert!(is_gone, "its token is taken back, and its link ends: {way}");
+    }
+}
+
 /// A terminal beside an app-server. And a tab that is started anew, while the start before is still on its way.
 #[test]
 fn a_token_is_only_its_own_programs() {
@@ -335,6 +394,56 @@ fn a_program_whose_record_cant_be_read_goes_on() {
     assert_eq!(desk.there.0.borrow().holder.running().len(), 2);
     assert_eq!(heard(&mut desk), [says(children[1], "runs 1001 2")]);
 }
+/// The store is an older one, or the machine went down before the drive had all of it. A start that it knows only as sent can
+/// have run since, ended and been let go of. So that no holder has it says nothing, and nobody is told that they can try again.
+/// Neither by the next core, whose store lacks nothing any more.
+#[test]
+fn an_older_store_never_says_that_nothing_ran() {
+    let ways = [false, true].into_iter().flat_map(|ran| [false, true].map(|gone| (ran, gone)));
+    for ((ran, gone), restarts) in ways.flat_map(|way| [1, 2].map(|restarts| (way, restarts))) {
+        let mut desk = desk();
+        let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+        let old = desk.there.0.borrow().store.clone();
+        desk.holder(|holder| holder.reads_all());
+        desk.holder(|holder| if ran { vec![holder.starts(child), holder.ends(child, Some(0))] } else { vec![holder.fails(child, At::Program, 2)] });
+        if gone {
+            desk.holder(|holder| holder.reads_all());
+        }
+        {
+            let mut world = desk.there.0.borrow_mut();
+            (world.store, world.may_lack) = (old, true);
+        }
+        (0..restarts).for_each(|_| desk.restart(Ends::Killed));
+        desk.attaches();
+        let said = match (ran, gone) {
+            (true, false) => vec!["runs 1000 1", "over Some(Code(0))"],
+            (false, false) => vec!["failed not_found"],
+            (_, true) => vec!["over None"],
+        };
+        assert_eq!(heard(&mut desk), said.into_iter().map(|how| says(child, how)).collect::<Vec<_>>(), "ran: {ran}, let go of: {gone}, {restarts}");
+    }
+    // One that this very core has sent never arrived, and its owner can try again.
+    let mut desk = desk();
+    desk.there.0.borrow_mut().may_lack = true;
+    desk.restart(Ends::Killed);
+    knows(&mut desk);
+    desk.attaches();
+    let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+    desk.cuts(0);
+    desk.attaches();
+    assert_eq!(heard(&mut desk), [says(child, "failed busy")]);
+}
+/// It failed while the link was away. The list says so, and with that the core is through with it.
+#[test]
+fn a_child_is_let_go_of_once() {
+    let mut desk = desk();
+    let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+    desk.cuts(1);
+    desk.there.0.borrow_mut().holder.fails(child, At::Program, 2);
+    desk.attaches();
+    assert_eq!((heard(&mut desk), desk.there.0.borrow().holder.on_its_way()), (vec![says(child, "failed not_found")], vec![Asked::Release(child)]));
+}
+
 /// The store is older than what the holder has: nobody owns what was started since, and nothing new gets its name.
 #[test]
 fn a_store_that_was_put_back_leaves_no_program_without_an_owner() {

@@ -172,6 +172,8 @@ pub struct Core {
     unit: UnitNo,
     /// Said to the holder, and the store doesn't have what led to it. It goes with the commit that has.
     held: Vec<ForHolder>,
+    /// Tokens whose programs have ended, though nobody has said so. They are taken back at the end of the turn.
+    ended: Vec<Sha256>,
     /// The drive doesn't have all commits yet.
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
@@ -209,6 +211,7 @@ impl Core {
             last_channel: Cell::new(0),
             unit: UnitNo::default(),
             held: vec![],
+            ended: vec![],
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
@@ -254,7 +257,7 @@ impl Core {
                     Goes::Step { of, step, came, did } => self.go_on(of, &*step, came, did)?,
                 }
             }
-            if !self.end_questions()? {
+            if !self.end_questions()? && !self.end_tokens()? {
                 return self.let_go_of_too_many();
             }
         }
@@ -537,6 +540,17 @@ impl Core {
         Ok(true)
     }
 
+    /// Whether there were any.
+    fn end_tokens(&mut self) -> Result<bool, Broken> {
+        let ended = std::mem::take(&mut self.ended);
+        let is_there = |token: &Sha256| self.model.engine.tokens.get(token).is_some();
+        if !ended.iter().any(is_there) {
+            return Ok(false);
+        }
+        self.news(None, |cx| ended.iter().for_each(|token| tokens::take_back(cx, token)))?;
+        Ok(true)
+    }
+
     // ---- a unit
     /// What somebody wants, or what is due. All of it is done, stored and shown, or none of it.
     fn unit(&mut self, of: Option<RequestId>, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Ran {
@@ -573,7 +587,9 @@ impl Core {
             handlers: self.handlers,
             last_channel: &self.last_channel,
         };
-        catch_unwind(AssertUnwindSafe(|| run(&mut cx)))
+        let ran = catch_unwind(AssertUnwindSafe(|| run(&mut cx)));
+        self.ended.append(&mut turn.ended);
+        ran
     }
     fn mistake(&mut self, of: Option<RequestId>) -> Refusal {
         let what = of.map_or("work that nobody asked for".into(), |id| self.life.request(id).task().asked.command.name().to_string());

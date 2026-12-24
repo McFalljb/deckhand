@@ -141,6 +141,8 @@ pub(super) struct Turn {
     /// After the answer.
     pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
     pub dropped: Vec<LinkId>,
+    /// Tokens whose programs have ended, as the gate has found.
+    pub ended: Vec<Sha256>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.

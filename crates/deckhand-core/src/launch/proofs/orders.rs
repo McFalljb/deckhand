@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::*;
-use crate::engine::{Event, io::FromHolder, testing::holder::Asked};
+use crate::engine::{Event, io::FromHolder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {

@@ -6,6 +6,7 @@
 //! | The record says | It is on the list | It isn't | It is another holder's list |
 //! |---|---|---|---|
 //! | it was sent | it is so | it never arrived and never will: it didn't run | over, and nobody knows how, or whether it ever ran |
+//! | it was sent, in a store that may lack what came later | it is so | the same | the same |
 //! | it starts, or runs | it is so | over, and nobody knows how | the same |
 //! | it is over | nothing new | nothing new | nothing new |
 //! | there is none | nobody wants it: the holder lets it go | | |
@@ -57,9 +58,7 @@ pub struct Start {
     pub how: How,
     /// The holder that it was sent to.
     holder: Instance,
-    /// The agent that it is, if it is one: `policy` is asked for what that may, anew each time.
-    agent: Option<AgentId>,
-    /// Its token, by what names that.
+    /// Its token, by what names that. An agent's rights aren't here: `policy` is asked for them each time.
     token: Option<Sha256>,
 }
 /// Whose program it is. Closing that lets go of it.
@@ -80,7 +79,7 @@ pub enum Owner {
 pub enum How {
     /// Nobody knows whether the holder has it.
     Sent,
-    /// The holder has it.
+    /// The holder has it, or can have had it.
     Starts,
     Runs(ProcessId),
     /// Without an `Exit` nobody knows how, nor, if its holder went first, whether it ever ran.
@@ -152,13 +151,10 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
     let holder = cx.model.terminal.holder().filter(|_| cx.holder_has_room());
     let holder = holder.ok_or_else(|| why::not_now("The part of Deckhand that holds the programs can't start one just now."))?;
     let (users, child) = (users(cx)?, cx.new_child());
-    let (mut own, mut agent, mut token) = (BTreeMap::new(), None, None);
+    let (mut own, mut token) = (BTreeMap::new(), None);
     if let Some(Speaks { speaker, tab, session }) = speaks {
         let caller = speaks_as(cx.model, speaker)?;
         let secret = tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) });
-        if let Speaker::Agent(it) = speaker {
-            agent = Some(it);
-        }
         token = Some(tokens::hash(&secret));
         own.insert(env::SOCKET, cx.socket());
         own.insert(env::TOKEN, secret.reveal().to_string());
@@ -169,7 +165,7 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
         token.iter().for_each(|token| tokens::take_back(cx, token));
         return Err(why);
     }
-    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, agent, token });
+    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, token });
     Ok(child)
 }
 /// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended.
@@ -226,9 +222,24 @@ impl Domain for Launches {
     }
 }
 
+/// The store may lack what came after its last row. So a start that it knows only as sent can have run, ended and been let go of,
+/// and is taken for one that the holder has had. This belongs in the first unit of a core: once that is stored, nothing says any
+/// more that something was missing.
+pub fn store_may_lack(cx: &mut Cx<'_>) {
+    cx.model.launch.starts.change_each(|_, start| {
+        if start.how == How::Sent {
+            start.how = How::Starts;
+        }
+    });
+}
+
 /// The holder's list, whole: it has done by now whatever it will ever do of what it was sent before.
 fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, terminal::Fate>) {
-    let starts: Vec<_> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
+    let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
+    let cant_tell: Vec<_> = cx.model.launch.starts.unread().collect();
+    for child in children.keys().filter(|child| !starts.contains_key(child) && !cant_tell.contains(child)) {
+        cx.release_child(Sole(()), *child);
+    }
     for (child, start) in starts {
         let is_its = start.holder == holder;
         match (start.how, children.get(&child).filter(|_| is_its)) {
@@ -239,12 +250,6 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             (_, Some(fate)) => answered(cx, child, *fate),
             (How::Sent, None) if is_its => failed(cx, child, why::never_arrived()),
             (_, None) => over(cx, child, None),
-        }
-    }
-    let cant_tell: Vec<_> = cx.model.launch.starts.unread().collect();
-    for child in children.keys().filter(|child| !cant_tell.contains(child)) {
-        if cx.model.launch.get(*child).is_none() {
-            cx.release_child(Sole(()), *child);
         }
     }
 }
@@ -268,16 +273,10 @@ fn goes_on(cx: &mut Cx<'_>, child: ChildKey, how: How) -> Start {
     start.how = how;
     start.clone()
 }
-/// Its token is good from now on, for this program: if its agent may still do anything.
+/// Its token is good from now on, for this program, whatever its agent may just then.
 fn runs(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
-    let Start { owner, agent, token, .. } = goes_on(cx, child, How::Runs(program));
-    if let Some(token) = token {
-        match speaks_as(cx.model, agent.map_or(Speaker::Script, Speaker::Agent)) {
-            Ok(_) => tokens::bind(cx, &token, program),
-            // (it runs, and may nothing)
-            Err(_) => tokens::take_back(cx, &token),
-        }
-    }
+    let Start { owner, token, .. } = goes_on(cx, child, How::Runs(program));
+    token.iter().for_each(|token| tokens::bind(cx, token, program));
     cx.tell(News::Runs { child, owner, program });
 }
 fn failed(cx: &mut Cx<'_>, child: ChildKey, why: Refusal) {

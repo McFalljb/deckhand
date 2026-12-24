@@ -36,6 +36,7 @@ use super::{
     tokens::{self, Given},
 };
 use crate::{
+    launch,
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
     model::{Model, place::Words},
     views::See,
@@ -253,6 +254,9 @@ pub(super) fn begin_run(cx: &mut Cx<'_>, may_lack: bool) {
             let machine = MachineId(bytes[..8].try_into().expect("eight bytes"));
             cx.model.engine.store.insert((), Store { epoch: StoreEpoch(0), run: next, machine });
         }
+    }
+    if may_lack {
+        launch::store_may_lack(cx);
     }
     if may_lack || cx.model.engine.epoch() == StoreEpoch(0) || cx.model.engine.let_go.len() > CLIENTS_KEPT_MAX {
         new_epoch(cx, |_| false);

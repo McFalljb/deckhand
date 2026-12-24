@@ -54,10 +54,18 @@ impl Scene {
         core.say(&ToHolder::Upgrade { wire: deckhand_holder_wire::limits::WIRE, program: program.to_str().unwrap() });
         Self { rig, core, pids }
     }
+    /// With a core that reads meanwhile, or there would be no upgrade.
+    fn wait_until(&mut self, what: &str, mut is_so: impl FnMut(&mut Rig) -> bool) {
+        let Self { rig, core, .. } = self;
+        rig.wait_until(what, |rig| {
+            let _ = core.turn(Duration::ZERO); // its link may be closed by now
+            is_so(rig)
+        });
+    }
     /// Waits until the stand-in is at that place. Its keeper's number, or 0.
     fn at(&mut self, place: &str) -> i32 {
         let file = self.rig.path(&format!("data/at-{place}"));
-        self.rig.wait_until(place, |_| std::fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n')));
+        self.wait_until(place, |_| std::fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n')));
         let text = std::fs::read_to_string(&file).unwrap();
         let (its, keeper) = text.trim().split_once(' ').unwrap();
         let (its, keeper) = (its.parse().unwrap(), keeper.parse().unwrap());
@@ -111,7 +119,7 @@ impl Scene {
     /// Whatever became of it: one of the ways that are right. What it was.
     fn some_way(&mut self) -> Way {
         let mut way = None;
-        self.rig.wait_until("it is decided", |rig| {
+        self.wait_until("it is decided", |rig| {
             way = match rig.has_ended() {
                 true if rig.log().contains("the keeper goes on as the holder") => Some(Way::Adopted),
                 true => rig.socket().is_none().then_some(Way::Over),
@@ -251,7 +259,7 @@ fn killed_in_the_moment_that_the_program_changes() {
     let mut ways = vec![];
     for _ in 0..8 {
         let mut it = Scene::new("");
-        it.rig.wait_until("the last step begins", |rig| rig.log().contains("the new program can go on with it"));
+        it.wait_until("the last step begins", |rig| rig.log().contains("the new program can go on with it"));
         some_time(Duration::from_millis(5));
         kill(it.rig.pid(), libc::SIGKILL);
         it.rig.wait_until("it is gone", Rig::has_ended);

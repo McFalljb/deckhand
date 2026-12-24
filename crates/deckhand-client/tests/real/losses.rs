@@ -26,6 +26,7 @@ fn an_answer_that_was_lost_comes_again() {
     core.does(json!({ "do": "cuts", "to_client": 30 }));
     assert!(is_done(&client.call(close(2), soon())) && is_done(&client.call(close(3), soon())));
     assert_eq!((core.ran().len(), links(&mut core)), (3, 3));
+    assert!(!core.asked().iter().any(|(_, name)| name == "request.outcome"), "nobody asks for what comes by itself");
 }
 
 #[test]
@@ -121,9 +122,11 @@ fn a_question_outlives_its_link() {
     core.does(json!({ "do": "cuts" }));
     core.does(json!({ "do": "decide", "ask": question.ask, "yes": true }));
     assert!(is_done(&client.wait_on(question, soon())));
-    // With the core its questions are gone, and nothing was done. That can still be said after other things were.
+    // With the core its questions are gone, and nothing was done. That can still be said after other things were, which the
+    // core has stored: they change something that is seen.
     let Ok(Answer::Asks(question)) = client.call(close(2), soon()) else { panic!() };
     core.does(json!({ "do": "ask_first", "command": CLOSE, "words": null }));
+    core.does(json!({ "do": "plans", "command": CLOSE, "does": { "views": { "tabs": {} }, "then": done() } }));
     assert!((3..6).all(|tab| is_done(&client.call(close(tab), soon()))));
     core.does(json!({ "do": "restart", "keeps_store": true }));
     assert_eq!(client.wait_on(question, soon()).unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Lost });

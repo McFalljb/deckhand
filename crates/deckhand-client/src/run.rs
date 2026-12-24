@@ -136,7 +136,8 @@ impl Run {
     /// If nobody knows on this link what became of it: what to ask the core.
     pub fn doubts(&mut self, id: RequestId) -> Option<Request> {
         let is_known = self.asked.get(&id).is_some_and(|it| it.on == self.link || matches!(it.state, State::Over(_)));
-        if is_known || self.doubt.is_some_and(|(_, about)| about == id) {
+        // (it may be over by what comes again first)
+        if is_known || self.has < self.again || self.doubt.is_some_and(|(_, about)| about == id) {
             return None;
         }
         let request = self.next(RequestOutcome { request: id }.into());

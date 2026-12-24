@@ -237,13 +237,16 @@ fn what_nobody_can_tell_is_not_taken_for_a_refusal() {
 
 #[test]
 fn whoever_is_somebody_else_on_the_next_link_asks_nothing_there() {
-    let server = server(|next| {
+    let (is_gone, was_lost) = channel();
+    let server = server(move |next| {
         next().welcomes(script());
+        is_gone.send(()).unwrap();
         let mut peer = next();
         peer.welcomes(json!({ "kind": "agent", "agent": "agt_1", "role": "tab_agent" }));
         peer.hears()
     });
     let mut client = server.client();
+    was_lost.recv_timeout(SOON).unwrap();
     let ended = client.call(close(1), soon()).unwrap_err();
     assert!(ended.fate == Fate::NotRun && matches!(ended.why, Why::Stranger(_)), "{ended:?}");
     assert_eq!(server.serves.join().unwrap(), None);

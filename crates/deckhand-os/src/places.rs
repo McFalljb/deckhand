@@ -5,26 +5,36 @@
 //! same folder, with the same locks and tokens in it, as every other one. Whoever wants another folder says so by name.
 
 use std::ffi::{CStr, OsStr, OsString};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sock;
 
 // ---- the data folder and the runtime folder
 
-/// This user's home, as the system's list of users has it.
-pub fn account_home() -> Option<PathBuf> {
-    home_with(|entry, buffer, found| {
+/// This user, as the system's list of users has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub home: PathBuf,
+    pub name: OsString,
+    pub shell: PathBuf,
+}
+
+pub fn account() -> Option<Account> {
+    account_with(|entry, buffer, found| {
         // SAFETY: all three are valid for the call, and the buffer's length is said.
         unsafe { libc::getpwuid_r(libc::getuid(), entry, buffer.as_mut_ptr(), buffer.len(), found) }
     })
 }
 
 /// `look_up` is `getpwuid_r`, or a test's.
-fn home_with(mut look_up: impl FnMut(&mut libc::passwd, &mut [libc::c_char], &mut *mut libc::passwd) -> i32) -> Option<PathBuf> {
+fn account_with(mut look_up: impl FnMut(&mut libc::passwd, &mut [libc::c_char], &mut *mut libc::passwd) -> i32) -> Option<Account> {
     const MOST: usize = 1 << 20;
+    // SAFETY: what an entry that was filled in points to is text that ends with a zero, in the buffer, which still lives.
+    let text = |at: *mut libc::c_char| (!at.is_null()).then(|| OsStr::from_bytes(unsafe { CStr::from_ptr(at) }.to_bytes()).to_owned());
     let mut size = 4096;
     while size <= MOST {
         let mut buffer = vec![0; size];
@@ -33,10 +43,10 @@ fn home_with(mut look_up: impl FnMut(&mut libc::passwd, &mut [libc::c_char], &mu
         let mut found = std::ptr::null_mut();
         match look_up(&mut entry, &mut buffer, &mut found) {
             libc::ERANGE => size *= 2,
-            0 if !found.is_null() && !entry.pw_dir.is_null() => {
-                // SAFETY: the entry was filled in: this points to text that ends with a zero, in the buffer, which still lives.
-                let home = unsafe { CStr::from_ptr(entry.pw_dir) };
-                return Some(PathBuf::from(OsStr::from_bytes(home.to_bytes()))).filter(|home| home.is_absolute());
+            0 if !found.is_null() => {
+                let home = PathBuf::from(text(entry.pw_dir)?);
+                let account = Account { home, name: text(entry.pw_name).unwrap_or_default(), shell: text(entry.pw_shell).unwrap_or_default().into() };
+                return Some(account).filter(|account| account.home.is_absolute());
             }
             _ => return None,
         }
@@ -188,12 +198,20 @@ impl Cores {
         self.folder.join("use-previous")
     }
 
+    /// The version that the user turned away from, if they ever did. Whatever else is there says nothing: a named pipe would
+    /// keep us waiting.
+    pub fn turned_away_from(&self) -> Option<OsString> {
+        let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(self.use_previous_mark()).ok()?;
+        let mut name = vec![];
+        file.metadata().ok()?.is_file().then(|| file.take(4096).read_to_end(&mut name))?.ok()?;
+        Some(OsStr::from_bytes(name.trim_ascii()).to_owned())
+    }
+
     /// Which core is to be started, if any is installed: the current one, or the one before it if the user turned away from
     /// this very one. Another version made current ends that by itself.
     pub fn chosen(&self) -> Option<Which> {
         let is_there = |which: Which| self.version(which).is_some_and(|version| self.program(version, CORE).is_file());
-        let given_up = std::fs::read(self.use_previous_mark()).ok();
-        let turned_away = || given_up.is_some_and(|name| self.version(Which::Current).is_some_and(|current| name.trim_ascii() == current.as_bytes()));
+        let turned_away = || self.turned_away_from().is_some_and(|name| self.version(Which::Current) == Some(name));
         if is_there(Which::Previous) && turned_away() { Some(Which::Previous) } else { Some(Which::Current).filter(|current| is_there(*current)) }
     }
 
@@ -215,30 +233,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_accounts_home_is_asked_for_with_as_much_room_as_it_needs() {
-        let mut calls = 0;
-        let home = home_with(|entry, buffer, found| {
-            calls += 1;
-            if buffer.len() < 20_000 {
-                return libc::ERANGE;
-            }
-            for (to, from) in buffer.iter_mut().zip(b"/home/big\0") {
+    fn the_account_is_asked_for_with_as_much_room_as_it_needs() {
+        let with_home = |entry: &mut libc::passwd, buffer: &mut [libc::c_char], found: &mut *mut libc::passwd, home: &[u8]| {
+            for (to, from) in buffer.iter_mut().zip(home) {
                 *to = *from as libc::c_char;
             }
             entry.pw_dir = buffer.as_mut_ptr();
             *found = entry;
             0
+        };
+        let mut calls = 0;
+        let account = account_with(|entry, buffer, found| {
+            calls += 1;
+            if buffer.len() < 20_000 { libc::ERANGE } else { with_home(entry, buffer, found, b"/home/big\0") }
         });
-        assert_eq!((home, calls), (Some("/home/big".into()), 4));
-        assert_eq!(home_with(|_, _, _| 0), None, "there is no such user");
-        assert_eq!(home_with(|_, _, _| libc::EIO), None);
-        assert_eq!(home_with(|_, _, _| libc::ERANGE), None, "it stops at some size");
-        let relative = home_with(|entry, buffer, found| {
-            buffer[0] = b'x' as libc::c_char;
-            entry.pw_dir = buffer.as_mut_ptr();
-            *found = entry;
-            0
-        });
-        assert_eq!(relative, None, "a folder below wherever this runs is nobody's home");
+        assert_eq!((account, calls), (Some(Account { home: "/home/big".into(), name: "".into(), shell: "".into() }), 4));
+        assert_eq!(account_with(|_, _, _| 0), None, "there is no such user");
+        assert_eq!(account_with(|_, _, _| libc::EIO), None);
+        assert_eq!(account_with(|_, _, _| libc::ERANGE), None, "it stops at some size");
+        assert_eq!(account_with(|entry, buffer, found| with_home(entry, buffer, found, b"x\0")), None, "a folder below wherever this runs is nobody's home");
     }
 }

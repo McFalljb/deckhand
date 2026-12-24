@@ -7,6 +7,7 @@
 //! - [`framed`] - whole messages from a socket's bytes, and a bounded queue the other way.
 //! - [`pty`] - terminals.
 //! - [`process`] - forking safely, noticing ends, and who a process is.
+//! - [`start`] - a program that goes on by itself.
 //! - [`fd`] - which descriptors a started program gets.
 //! - [`places`] - where Deckhand's folders are, and which installed core is meant.
 //!
@@ -31,5 +32,7 @@ pub mod process;
 pub mod pty;
 #[cfg(unix)]
 pub mod sock;
+#[cfg(unix)]
+pub mod start;
 #[cfg(unix)]
 pub mod wake;

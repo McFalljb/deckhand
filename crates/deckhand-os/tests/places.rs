@@ -20,12 +20,12 @@ fn home() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn no_environment_leads_the_data_folder_elsewhere() {
     if let Some(told) = std::env::var_os("PLACES_CHILD") {
-        println!("home={}", account_home().unwrap().display());
-        assert_ne!(account_home().unwrap(), PathBuf::from(told));
+        println!("home={}", account().unwrap().home.display());
+        assert_ne!(account().unwrap().home, PathBuf::from(told));
         return;
     }
-    let own = account_home().unwrap();
-    assert!(own.is_absolute());
+    let Account { home: own, name, shell } = account().unwrap();
+    assert!(own.is_absolute() && !name.is_empty() && shell.is_absolute());
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", "no_environment_leads_the_data_folder_elsewhere", "--nocapture"]);
     for name in ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DECKHAND_DATA_DIR", "DECKHAND_RUNTIME_DIR", "PLACES_CHILD"] {
@@ -151,7 +151,7 @@ fn holders_are_found_by_their_names() {
     let (_guard, home) = home();
     assert_eq!(holder_sockets(&home).unwrap(), <[PathBuf; 0]>::default());
     let place = prepare_run(&home).unwrap();
-    let sockets = ["holder-11111111.sock", "holder-0a1b2c3d.sock", "core.sock", "holder-1.sock", "holder-0A1B2C3D.sock"].map(|name| UnixListener::bind(place.join(name)).unwrap());
+    let sockets = ["holder-11111111.sock", "holder-0a1b2c3d.sock", "core.sock", "holder-1.sock", "holder-0A1B2C4D.sock"].map(|name| UnixListener::bind(place.join(name)).unwrap());
     fs::write(place.join("holder-22222222.sock"), "").unwrap();
     symlink("holder-11111111.sock", place.join("holder-33333333.sock")).unwrap();
     drop(sockets); // a dead one's name stays
@@ -191,7 +191,13 @@ fn use_previous_core_holds_until_another_version_is_current() {
         fs::write(cores.use_previous_mark(), cut_short).unwrap();
         assert_eq!(cores.chosen(), Some(Which::Current), "{cut_short:?} names no version that is current");
     }
+    // nobody waits for a pipe to say something
+    fs::remove_file(cores.use_previous_mark()).unwrap();
+    rustix::fs::mknodat(rustix::fs::CWD, cores.use_previous_mark(), rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+    assert_eq!((cores.chosen(), cores.turned_away_from()), (Some(Which::Current), None));
+    fs::remove_file(cores.use_previous_mark()).unwrap();
     cores.use_previous().unwrap();
+    assert_eq!(cores.turned_away_from(), Some("2.0-b".into()));
     link(Which::Previous, "2.0-b");
     link(Which::Current, "3.0-c");
     assert_eq!(cores.chosen(), Some(Which::Current), "the user turned away from another one");

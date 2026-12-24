@@ -13400,16 +13400,6 @@
               "const": "memory.search",
               "type": "string"
             },
-            "until": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Wall"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "words": {
               "anyOf": [
                 {
@@ -28346,16 +28336,6 @@
           ]
         },
         "since": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Wall"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "until": {
           "anyOf": [
             {
               "$ref": "#/$defs/Wall"

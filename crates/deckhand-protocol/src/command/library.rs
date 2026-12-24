@@ -17,7 +17,7 @@ use crate::{
 // ---- memory
 args! {
     /// Without words: chats, newest first. `errors`: only chats in which a call failed.
-    pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, until: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: u32 }
+    pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: u32 }
     pub struct MemoryOpen { what: MemoryRef ; tools: bool, after: Line }
     /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
     /// is the caller's own project's, and never everyone's.

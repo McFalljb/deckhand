@@ -1985,7 +1985,7 @@ export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` 
 /**
  * Without words: chats, newest first. `errors`: only chats in which a call failed.
  */
-export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, until?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: number, };
+export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: number, };
 /**
  * `nowhere`: words that matched nothing at all. `indexed`: how much of everything was searched, in
  * thousandths, while the index is being built.

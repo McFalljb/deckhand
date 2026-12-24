@@ -46,7 +46,8 @@ the browser scenes included) and what a push starts at `8081bd580` (run 51547808
 3. **W2-B is merged** (`985c12273`): `deckhand-core`, the holder, runs on macOS and Linux, and U4 is answered: it works (plan §9). The orchestrator checked the last fixes itself: 12 tests that a stopped review left behind, 21 planted faults (20 caught; the 21st had a test that could never
    fail, and has a right one now), SIGTERM at 180 moments of an upgrade, 7 MB of a terminal's output through a refused and a real upgrade, no wake while idle. GitHub's first run then found a real mistake: what was left open for the holder at its start stayed open for its whole life, so whoever waited
    for the end of such a pipe waited for ever. It is closed now (v1 only keeps it from the children). Green on GitHub's macOS and Linux (run 51556891760), 660 tests. Still unexplained: one upgrade on macOS took 589 ms, 202 later ones at most 164 ms; a terminal's last output is at risk from about 600 ms.
-4. W1-G after W1-A part 3. That closes Wave 1.
+4. **W2-D part 1 runs** (`rust/w2-d`): installing the core, its version folders, and starting holder and core on both systems. It needs only what is merged and owns `crates/deckhand-serve/src/{main.rs,launch,versions}`. Part 2 (writer loop, `core.sock`, hello, tokens, the real `Io`, handover, `serve`, `web`, macOS shims) follows W2-A.
+5. W1-G after W1-A part 3. That closes Wave 1.
 
 Design review of the commands, for the report: 349 commands before, 357 after. 26 proposals, all taken in whole or in part; parts of three were taken back by the reviewer after seeing v1 (setup, Atlas's model picker, *propose* for a rule, one path for Pi).
 The rule behind most: leaving something out never makes a command do more. Three abilities had no command and have one now: being told once when another session finishes, approving the panel of another machine's plugin, a conversation's info in Atlas's
@@ -68,6 +69,7 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
 | W1-E release signing | merged (`d637ddabe`) | both review rounds done; green on GitHub's Mac and Linux at `d73220467`; no parity row open. For W6-C: how to pack the archive is in plan §3.6 |
 | W1-F JS sandbox | merged | done: approved in the second review; the time limit holds while a regular expression is compiled, 34 patterns of the orchestrator's own stop within 111 ms of 100. Full CI green, Windows included (which also proves the corrected git tests). Known: no test holds the two guards against using a dead engine |
 | W2-A engine | `rust/w2-a` | part 1 runs: the design is approved with changes (`docs/plans/rust-core-engine.md` on that branch), the engine is being built. Parts 2 (simulator) and 3 (`policy`, `launch`, who may use whom) after it |
+| W2-D serve and lifecycle | `rust/w2-d` | part 1 runs: install, versions, launch |
 | W2-B holder | merged (`985c12273`) | done: both parts, all reviews, 21 planted faults, all its parity rows closed |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local, `faacd1b2b`) | done: two full runs green with the stricter checker at `6b1a83585`; results are in the plan (§3.4, §9). W2-B has taken over its wire tests and faults on the holder's side. **Those on the core's side are still to do, in W2-A's simulator and W2-E:** see the note below. Keep the branch until then; its worktree is gone |

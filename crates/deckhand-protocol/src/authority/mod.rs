@@ -270,11 +270,12 @@ pub enum Is {
         other_account: bool,
         atlas: bool,
     },
-    /// `beside`: in a tab or session of its own, not as a subagent of the caller. `started`: one that the caller started
-    /// before and that ended, to go on with.
+    /// `beside`: in a tab or session of its own, not as a subagent of the caller. Of an agent that ended and is to go on:
+    /// `started` by the caller, and `other_account` as for `Agent`.
     NewAgent {
         beside: bool,
         started: bool,
+        other_account: bool,
     },
     Job,
     /// `beyond_author`: it has a script, `script_env` or `access: full`, before or after the change.
@@ -333,7 +334,7 @@ impl Is {
             About::Shared => Self::Shared,
             About::LibraryItem => Self::LibraryItem { granted: true },
             About::Agent => Self::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false },
-            About::NewAgent => Self::NewAgent { beside: false, started: true },
+            About::NewAgent => Self::NewAgent { beside: false, started: true, other_account: false },
             About::Job => Self::Job,
             About::JobText => Self::JobText { beyond_author: false },
             About::App => Self::App { listed: true },
@@ -461,7 +462,7 @@ fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
     }
     match target.is {
         Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. } => Err(users_only("Only the user does this.")),
-        Is::Agent { other_account: true, .. } => Err(Refusal::new(ErrorCode::NotFound, "There is no such agent.")),
+        Is::Agent { other_account: true, .. } | Is::NewAgent { other_account: true, .. } => Err(Refusal::new(ErrorCode::NotFound, "There is no such agent.")),
         Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
         Is::Agent { taken_over: true, .. } | Is::Thing { taken_over: true, .. } if row.act == Some(Act::CloseTab) => {
             Err(Refusal::new(ErrorCode::TakenOver, "The user has typed there, so only they close it."))

@@ -338,10 +338,11 @@ wire! {
     }
     /// Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be
     /// opened in it. One whose conversation was never written isn't missing: `on_disk` says whether it was, so that its file
-    /// can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too.
+    /// can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too. `main`: the
+    /// tab that stays first and closes only with the session; there is none where only files are.
     pub struct SessionRow {
         session: SessionId, title: Line, mark: Mark, placement: Placement, missing: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
-        ; pinned: u32, project: ProjectId, active: TabId, conversation: ConversationId, on_disk: bool, folder: FileArg, used: Wall
+        ; pinned: u32, project: ProjectId, main: TabId, active: TabId, conversation: ConversationId, on_disk: bool, folder: FileArg, used: Wall
     }
     /// `gone`: its file isn't there any more. `pinned`: as in `SessionRow`.
     pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, hidden: bool, gone: bool ; pinned: u32, created: Wall, project: ProjectId, folder: FileArg, account: AccountName, model: Line }
@@ -358,9 +359,9 @@ wire! {
     pub struct AppTab { state: AppState, argv: Vec<String> ; message: Line, inspected: bool, exit: Exit }
     pub struct HeldText { text: Text, at: Wall ; from: AgentId }
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
-    /// A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
-    /// `files`: those whose change it is about.
-    pub struct Banner { kind: BannerKind, text: Line ; until: Wall, files: ChangedFiles }
+    /// A bar over an agent's tab, one at a time: what keeps it from working comes before what is only new.
+    /// `files`: those whose change it is about. `asked`: the user chose it already, and it comes when the agent is idle.
+    pub struct Banner { kind: BannerKind, text: Line ; until: Wall, files: ChangedFiles, asked: bool }
     /// `more`: how many there are besides.
     pub struct ChangedFiles { names: Vec<Line>, more: u32 }
 }
@@ -399,7 +400,19 @@ choice! {
     pub enum DialogKind { Alert, Confirm, Prompt, BeforeUnload }
     pub enum DocView { Editor, Page, Image, Diff }
     pub enum AppState { Starting, Running, NotResponding, Exited, FailedToStart }
-    pub enum BannerKind { Reload, Restart, Update, Quota, SignedOut }
+    pub enum BannerKind {
+        /// What it read at its start changed, and `agent.reload` is enough.
+        Reload,
+        /// The same, but only `agent.restart` helps; or a newer version is there than the one it runs.
+        Restart,
+        /// Its version is too old for Deckhand. `view.start` has what installs a newer one.
+        Update,
+        /// Its account is at its limit, `until` then.
+        Quota,
+        SignedOut,
+        /// Its hooks don't run, so nothing is heard of it: the settings can turn them off.
+        Silent,
+    }
 }
 union! {
     "asks"
@@ -570,11 +583,15 @@ wire! {
     pub struct AskedInTerminal { question: Line }
     pub struct AskedByPlugin { plugin: PluginId, question: Line ; placeholder: Line, items: Vec<Line> }
 
+    /// `proposals`: everything that waits in Atlas's inbox: proposals, skills that are drafts or whose files aren't trusted
+    /// yet, changes to a harness's own files, and plugins to look through.
     pub struct AttentionView { rows: Vec<AttentionRow>, proposals: u32, mail: u32 }
     pub struct AttentionRow { mark: Mark, title: Line, at: Wall ; ask: AskId, session: SessionId, tab: TabId, job: JobId, service: ServiceId }
     pub struct NotificationsView { unread: Count, rows: Vec<NoticeRow> }
-    /// `ended`: how the job did that it is about. `conversation`: to open it when its session isn't.
-    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; summary: Line, session: SessionId, conversation: ConversationId, tab: TabId, job: JobId, ended: JobEnd, service: ServiceId, plugin: PluginId }
+    /// `ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it
+    /// was, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so
+    /// that its settings can be opened.
+    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; summary: Line, session: SessionId, conversation: ConversationId, tab: TabId, job: JobId, ended: JobEnd, service: ServiceId, plugin: PluginId, project: ProjectId, harness: HarnessId }
 }
 union! {
     "kind"

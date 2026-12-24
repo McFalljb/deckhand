@@ -1054,13 +1054,17 @@ export type AtlasStart = Record<symbol, never>;
 export type AtlasView = { name: Line, open: boolean, mark: Mark, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, warning?: Line, };
 export type AttachmentId = `att_${number}` | `att_${number}@${string}`;
 export type AttentionRow = { mark: Mark, title: Line, at: Wall, ask?: AskId, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, };
+/**
+ * `proposals`: everything that waits in Atlas's inbox: proposals, skills that are drafts or whose files aren't trusted
+ * yet, changes to a harness's own files, and plugins to look through.
+ */
 export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail: number, };
 /**
- * A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
- * `files`: those whose change it is about.
+ * A bar over an agent's tab, one at a time: what keeps it from working comes before what is only new.
+ * `files`: those whose change it is about. `asked`: the user chose it already, and it comes when the agent is idle.
  */
-export type Banner = { kind: BannerKind, text: Line, until?: Wall, files?: ChangedFiles, };
-export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
+export type Banner = { kind: BannerKind, text: Line, until?: Wall, files?: ChangedFiles, asked?: boolean, };
+export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out" | "silent";
 /**
  * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
  * below: only at this machine.
@@ -2072,9 +2076,11 @@ export type NoticeMarkRead = { which: OrAll<NoticesOf>, };
 export type NoticePost = { title: Line, summary?: Line, kind?: NoticeKind, session?: SessionId, };
 export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
 /**
- * `ended`: how the job did that it is about. `conversation`: to open it when its session isn't.
+ * `ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it
+ * was, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so
+ * that its settings can be opened.
  */
-export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, };
+export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, project?: ProjectId, harness?: HarnessId, };
 /**
  * One of macOS's own, by its name.
  */
@@ -2733,9 +2739,10 @@ export type SessionReply = { session: SessionId, tab?: TabId, };
 /**
  * Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be
  * opened in it. One whose conversation was never written isn't missing: `on_disk` says whether it was, so that its file
- * can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too.
+ * can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too. `main`: the
+ * tab that stays first and closes only with the session; there is none where only files are.
  */
-export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, pinned?: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, on_disk?: boolean, folder?: FileArg, used?: Wall, };
+export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, pinned?: number, project?: ProjectId, main?: TabId, active?: TabId, conversation?: ConversationId, on_disk?: boolean, folder?: FileArg, used?: Wall, };
 export type SessionShowNone = Record<symbol, never>;
 export type SetTitle = { title: Line, };
 /**

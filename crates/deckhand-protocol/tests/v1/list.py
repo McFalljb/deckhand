@@ -1318,7 +1318,7 @@ def views(reader):
         if name in AGAIN_INSIDE:
             there, here, (file, line) = AGAIN_INSIDE[name]
             again = [(there + path.removeprefix(here), path) for path in written if path.startswith(here + ".")]
-            again = [(new, path) for new, path in again if not path.startswith(there + ".") and path.removeprefix(here) != ".session"]
+            again = [(new, path) for new, path in again if path != there and not path.startswith(there + ".") and path != here + ".session"]
             reader.places.update({new: reader.places[path] for new, path in again})
             written += [new for new, _ in again]
             if line not in map(str.strip, next(f for f in reader.files if f.name == file).text.split("\n")):

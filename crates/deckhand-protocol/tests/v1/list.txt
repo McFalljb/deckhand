@@ -5058,7 +5058,6 @@ view:panes
   field sessions.layout.per_100k @ui_view_desk.odin:991
   field sessions.layout.a @ui_view_desk.odin:992
   field sessions.layout.b @ui_view_desk.odin:994
-  field sessions.ide.ide @ui_view_desk.odin:523
   field sessions.ide.focused @ui_view_desk.odin:524
   field sessions.ide.zoomed @ui_view_desk.odin:525
   field sessions.ide.active_kind @ui_view_desk.odin:526

@@ -11,7 +11,9 @@ use crate::{
     macros::{args, checked, choice, one_of, union, wire},
     message::StreamPlace,
     number::Count,
-    plugin::{LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind},
+    plugin::{
+        LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind,
+    },
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
     which::{OneJob, OnePlugin, OneSession, OrAll},
 };

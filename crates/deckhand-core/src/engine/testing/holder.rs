@@ -80,6 +80,15 @@ impl Scripted {
     }
 
     // ---- the link
+    /// What it hasn't read, in short.
+    pub fn on_its_way(&self) -> Vec<Asked> {
+        let short = |frame: &Vec<u8>| match ToHolder::read(&Frame::parse(frame, false).expect("a whole frame")).expect("one that it can read") {
+            ToHolder::Spawn { key, .. } => Asked::Spawn(key),
+            ToHolder::Release { key } => Asked::Release(key),
+            other => Asked::Other(format!("{other:?}")),
+        };
+        self.on_its_way.iter().map(short).collect()
+    }
     /// How many frames it hasn't read.
     pub fn unread(&self) -> usize {
         self.on_its_way.len()
@@ -142,6 +151,14 @@ impl Scripted {
     /// Whose start hasn't settled.
     pub fn starting(&self) -> Vec<ChildKey> {
         self.with(|process| *process == Process::Starting)
+    }
+    /// As it was asked to start it.
+    pub fn launch(&self, key: ChildKey) -> Launch {
+        self.children[&key].launch.clone()
+    }
+    /// Those that are over, or never ran, and that it keeps.
+    pub fn over(&self) -> Vec<ChildKey> {
+        self.with(|process| matches!(process, Process::Ended { .. } | Process::Failed { .. }))
     }
     pub fn running(&self) -> Vec<ChildKey> {
         self.with(|process| *process == Process::Running)

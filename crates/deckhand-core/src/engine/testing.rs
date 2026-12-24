@@ -242,6 +242,10 @@ impl Outside for Worker {
         world.files.insert(to, save.text.to_vec());
         Saved::Saved(Stamp { dev: 1, ino: 1, size: save.text.len() as u64, written: 0, mode: 0o644 })
     }
+    fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
+        let said = look.launch().argv.join(" ");
+        Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
+    }
     fn cancelled(&self) -> bool {
         self.cancelled
     }
@@ -291,6 +295,8 @@ pub fn start(there: &There) -> Result<Core, String> {
         os: text("linux"),
         arch: text("x86_64"),
         version: None,
+        installed: Some(text("1.0-0123456789ab")),
+        socket: Place::new("/run/deckhand/core.sock").unwrap(),
         managed: false,
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
@@ -346,6 +352,10 @@ impl Desk {
         }
     }
 
+    /// All that was done is stored, and the holder was told all.
+    pub fn owes_nothing(&self) -> bool {
+        !self.core.model.owes() && self.core.held.is_empty()
+    }
     pub fn model(&self) -> &Model {
         &self.core.model
     }
@@ -365,6 +375,12 @@ impl Desk {
             })
             .unwrap();
         assert!(is_through, "what the test does or claims in here is wrong");
+        self.core.go_on_with_all().unwrap();
+        self.check();
+    }
+    /// Something that the world did, whatever the disk says: it can't be undone.
+    pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
+        self.core.news(None, what).unwrap();
         self.core.go_on_with_all().unwrap();
         self.check();
     }

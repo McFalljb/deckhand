@@ -29,6 +29,7 @@ use crate::{
         io::{Effect, LinkId, Outside, Pool, Save, Work},
         on,
     },
+    launch,
     model::{Domain, News as AnyNews, place::Place, rows::state},
     tables,
     views::See,
@@ -81,8 +82,27 @@ impl Domain for Probe {
                 let before = cx.model.probe.live("holder").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
             }
+            AnyNews::Launches(news) => launched(cx, news),
             _ => {}
         }
+    }
+}
+/// It owns programs, as a service does: a row `child.…` is the key of one, and goes with it. With a row `keeps` it is like a tab,
+/// which stays when its program is over. `live["launched"]` is all that it heard.
+fn launched(cx: &mut Cx<'_>, news: &launch::News) {
+    let (child, how) = match news {
+        launch::News::Runs { child, program, .. } => (*child, format!("runs {}", program.pid)),
+        launch::News::Failed { child, why, .. } => (*child, format!("failed {}", why.code())),
+        launch::News::Over { child, exit, .. } => (*child, format!("over {exit:?}")),
+    };
+    let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
+    cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
+    if matches!(news, launch::News::Runs { .. }) || cx.model.probe.row("keeps").is_some() {
+        return;
+    }
+    cx.model.probe.rows.remove_each(|name, row| name.starts_with("child.") && *row == child.get().to_string());
+    if matches!(news, launch::News::Over { .. }) {
+        launch::let_go(cx, child);
     }
 }
 /// A job that nobody asked for, and what is done after it.

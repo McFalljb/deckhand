@@ -18,6 +18,7 @@ window/ that no crate can be told from means all of them.
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -161,8 +162,9 @@ def fake_app():
     return next(filter(None, built))
 
 
-def run(name, args, folder, env=None):
-    """Runs one to its end and prints all it said at once. (name, seconds, whether it passed)"""
+def run(name, args, folder, env=None, app=None):
+    """Runs one to its end and prints all it said at once. (name, seconds, whether it passed)
+    app: the one its tests start. It has to say that one's SHA-256, or it may have started another."""
     start = time.monotonic()
     late = ""
     # (a file: what a test left running would keep a pipe open)
@@ -176,6 +178,8 @@ def run(name, args, folder, env=None):
         took = time.monotonic() - start
         out.seek(0)
         said = out.read().decode(errors="replace")
+    if app and code == 0 and f"sha256 {hashlib.sha256((WINDOW.parent / app).read_bytes()).hexdigest()}" not in said:
+        code, late = 1, f": it doesn't say that it started {app}"
     with printing:
         print(f"\n=== {name}: {'ok' if code == 0 else f'FAILED (exit {code}{late})'} in {took:.1f} s\n{said.strip()}", flush=True)
     return name, took, code == 0
@@ -222,7 +226,7 @@ def main():
                 if crate not in wanted or (wanted[crate] is not None and target not in wanted[crate]):
                     continue
                 started.add(path)
-                tests.append(pool.submit(run, name, [path, *([args.only] if args.only else [])], folder, env))
+                tests.append(pool.submit(run, name, [path, *([args.only] if args.only else [])], folder, env, env.get("DECKHAND_FAKE_APP") if name == "deckhand-app-tab app_tab" and not args.only else None))
         if build.wait() != 0:
             print("window.py: the build failed", file=sys.stderr)
             pool.shutdown(cancel_futures=True)

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests for tests/window.py, with a cargo that builds nothing: every program and the doc tests run, and
 whatever fails is said (./build.sh test runs it). Run with python3 -B."""
+import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -150,6 +153,14 @@ class Window(unittest.TestCase):
         self.assertEqual(self.run_with({"one": "echo one"}, code=101).returncode, 1)
         none = self.run_with({})
         self.assertEqual((none.returncode, "no test program" in none.stderr), (1, True))
+
+    def test_who_doesnt_say_which_app_it_started_fails(self):
+        with tempfile.NamedTemporaryFile() as app, contextlib.redirect_stdout(io.StringIO()) as printed:
+            app.write(b"an app")
+            app.flush()
+            for app_said, passed in [(hashlib.sha256(b"an app").hexdigest(), True), (hashlib.sha256(b"yesterday's").hexdigest(), False)]:
+                self.assertIs(window.run("tests", ["echo", f"the fake app: sha256 {app_said}"], "/", app=app.name)[2], passed)
+        self.assertIn("it doesn't say that it started", printed.getvalue())
 
     def test_what_a_program_leaves_running_is_not_waited_for(self):
         done = self.run_with({"one": "sleep 30 & echo $!"})

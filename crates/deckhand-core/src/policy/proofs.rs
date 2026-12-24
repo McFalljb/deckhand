@@ -180,8 +180,11 @@ fn what_cant_be_read_never_allows_more() {
                     full(&desk, false);
                     let row = a_row(&desk, "policy", &key(place));
                     assert!(!unread.contains(&place) || row == Some(unreadable.to_string()), "{what}");
+                    // (the same as what the protocol says that one choice does)
+                    let mut want = desk.model().policy.set().clone();
+                    want.change(place.map(project).as_ref(), allow.change.clone()).unwrap();
                     desk.asks(&mut window, allow);
-                    assert_eq!(desk.answer(&mut window), Done, "{what}");
+                    assert_eq!((desk.answer(&mut window), desk.model().policy.set()), (Done, &want), "{what}");
                     if unread.remove(&place) && unread.is_empty() && place == Some(1) {
                         was_opened += 1;
                         for (n, (now, before)) in (1..).zip(now(&desk).iter().zip(&before)) {

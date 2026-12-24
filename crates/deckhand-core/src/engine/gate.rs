@@ -85,7 +85,8 @@ impl<'a> Cx<'a> {
             Verdict::Allow | Verdict::Granted => false,
         };
         let warning = command.warns(self);
-        // (`decide` asks nothing of whoever has nobody to answer, and this is no different)
+        // (`decide` asks nothing of whoever has nobody to answer, and this is no different. But no setting lifts it, so it isn't
+        // `Unattended`.)
         if let Some(warning) = warning.as_ref().filter(|_| asked.caller.asker(&Given(self.model)).is_unattended()) {
             return Err(Refusal::new(ErrorCode::UserOnly, format!("This needs the user's yes, and nobody watches a job. {}", warning.words)));
         }

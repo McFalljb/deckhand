@@ -715,7 +715,13 @@ fn one_problem_doesnt_hide_another() {
 /// The user sees who a text is from before they send or drop it, whoever that is.
 #[test]
 fn a_text_that_waits_says_who_it_is_from() {
-    for from in [json!({ "kind": "user_here" }), json!({ "kind": "script" }), json!({ "kind": "plugin", "plugin": "bell" }), json!({ "kind": "agent", "agent": "agt_2", "role": "atlas" }), json!({ "kind": "core" })] {
+    for from in [
+        json!({ "kind": "user_here" }),
+        json!({ "kind": "script" }),
+        json!({ "kind": "plugin", "plugin": "bell" }),
+        json!({ "kind": "agent", "agent": "agt_2", "role": "atlas" }),
+        json!({ "kind": "core" }),
+    ] {
         let shows = json!({ "kind": "agent", "agent": "agt_1", "held": [{ "text": "Go on", "at": 5, "from": from }], "held_why": "working" });
         let tab = json!({ "tab": "tab_1", "session": "ses_1", "title": "claude", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": shows });
         assert_eq!(comes_back_as::<TabRow>(&tab), Ok(()));

@@ -359,7 +359,9 @@ choice! {
     pub enum GrantAction { Layout, Theme, Keybinding, PluginSource, Skill, AgentProfile, Instructions, Memory }
     pub enum GrantLasts { Once, Session, UntilRevoked }
     pub enum GrantGroupState { Open, Closed, Undone, Conflict }
-    pub enum GrantState { Active, Paused, Suspended, Ended }
+    /// `suspended`: too many of its changes were undone. The last three say why it ended: it was for one time, for as long
+    /// as Deckhand ran, or the user took it back.
+    pub enum GrantState { Active, Paused, Suspended, Used, Expired, Revoked }
 }
 union! {
     "kind"

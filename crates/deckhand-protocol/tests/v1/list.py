@@ -25,8 +25,12 @@ Where it reads them:
   event:     the same, from event_json and what else is sent as an event
   state:     by section, each field of the types that the state stream writes as they are (src/core/state_wire.odin), at
              the line that declares it. `web` is what a browser gets beside them
-The last three were held against v1 itself: 298 tests of its core ran with every view, event and section of theirs written
-down (28,604 of them), and no field was in one that isn't in the list.
+  values:    the fixed words that a field of a view or an event has, and the fields. An enum's and a table's names are found
+             from the line that writes the field. For words that v1 has as texts WORDS says where they are, and it was made
+             by looking at what fields had in v1 itself, so one that no test of v1 came to could be missing there
+Views, events and the state were held against v1 itself: 298 tests of its core ran with every view, event and section of theirs
+written down (28,604 of them), and no field was in one that isn't in the list, nor in the 157 of the 176 fields with fixed words
+that had any a word that isn't.
 
 What can't be followed was read by eye. It stands in the tables below beside the line of v1 it was read from, or, for
 what v1's window answers, beside a digest of the function. A line that isn't there any more, a function that changed,
@@ -1483,6 +1487,146 @@ def digest(source, path, start):
     return hashlib.sha256("\n".join(lines[first:last + 1]).encode()).hexdigest()[:12]
 
 
+# ---- The words of a choice
+
+# Which enum a line writes, where a field of that name has one of several: by enum, the fields (in the view or event).
+WHICH_ENUM = {
+    "Machine_Status": "view:workspaces machines.status, view:settings machines.items.status",
+    "Sidebar_View": "view:sessions view",
+    "Session_Agent": "view:sessions open.agent",
+    "Agent_State": "view:agents items.state, view:tabs items.agent",
+    "Tab_Status": "view:agents items.status, view:tabs items.status",
+    "Action_Item_Mode": "view:agents items.action_items.mode",
+    "Action_Item_Status": "view:agents items.action_items.status",
+    "Pane_Dir": ", ".join(f"view:panes sessions.{where}panes.{way}" for where in ("", "ide.") for way in ("left", "right", "up", "down")),
+    "Split_Dir": "view:panes sessions.layout.dir, view:panes sessions.ide.layout.dir",
+    "Job_Owner_Kind": "view:jobs items.owner_kind, view:jobs remote.owner_kind",
+    "Setting_Group": "view:settings groups.id, view:settings sections.group",
+    "Setting_Section": "view:settings sections.id, view:settings items.section",
+    "Setting_Kind": "view:settings items.kind",
+    "Update_Phase": "view:settings updates.phase",
+    "Bell_Group": "view:settings notifications.kind",
+    "Tab_Kind_Id": "view:settings close_confirm.tab_kind",
+    "Usage_Source": "view:usage items.source",
+    "Usage_Status": "view:usage items.status",
+    "Notice_Kind": "view:notifications items.kind",
+    "Service_Status": "view:services items.status, event:service.changed status",
+}
+# The words that v1 has as texts: by a name for them, where they are, and the fields that hold them. Where they are is a
+# procedure that returns them, a table of names or an enum; or a file, and then the words that were read from it by eye.
+WORDS = {
+    "tab kind": ("tab_kind_name", "view:tabs items.kind, view:panes sessions.panes.kind, view:panes sessions.ide.panes.kind, view:docs items.kind, view:agents items.kind, event:tab.exited kind"),
+    "project kind": ("ui_view_desk.odin", "project chat dry_dock", "view:workspaces items.kind"),
+    "tools' place": ("ui_view_desk.odin", "chats", "view:workspaces items.group"),
+    "attention": ("ui_view_desk.odin", "needs_you working done", "view:sessions open.attention_tier"),
+    "tab set": ("ui_view_desk.odin", "ide session", "view:tabs items.set"),
+    "tab needs": ("ui_view_desk.odin", "update changed", "view:tabs items.reload"),
+    "dock method": ("dry_dock.odin", "copy symlink worktree", "view:workspaces docks.resources.method, view:workspaces dock_recipes.resources.method"),
+    "symbol": ("SYMBOL_KIND_LABELS", "view:files outline_symbols.kind"),
+    "change": ("change_status_wire", "view:files changes.files.status"),
+    "worktree cleanup": ("worktrees.odin", "checking removing", "view:files worktrees.cleanup"),
+    "run status": ("jobs.odin", "ok needs_you quiet unchanged failed check_failed folder_missing looping stalled over_limit timeout stopped|(paused) stopped|(quit) stopped|(update)", "view:jobs items.last_status, view:jobs remote.last_status, event:job.finished status"),
+    "run going on": ("ui_view_automation.odin", "running", "view:jobs runs.status"),
+    "grant": ("GRANT_STATE_NAMES", "view:agents access.grants.state"),
+    "grant ended": ("delegation.odin", "expired", "view:agents access.grants.state"),
+    "grant action": ("GRANT_ACTION_NAMES", "view:agents access.grants.actions"),
+    "area": ("SAFETY_AREA_NAMES", "view:agents access.propose_only, view:settings safety.propose_only"),
+    "ledger kind": ("LEDGER_KIND_NAMES", "view:atlas log.items.kind"),
+    "ledger action": ("LEDGER_ACTION_NAMES", "view:atlas log.items.action"),
+    "memory tier": ("memory_snapshot.odin", "loaded recall", "view:atlas memory.recent.tier"),
+    "plugin status": ("Mod_Status", "view:atlas mods.items.status"),
+    "plugin hold": ("Mod_Hold", "view:atlas mods.items.hold"),
+    "plugin may": ("Mod_Cap", "view:atlas mods.items.caps, view:atlas mods.items.pending_caps"),
+    "made by": ("mod_host.odin", "user agent", "view:atlas mods.items.created_by"),
+    "harness state": ("Harness_Item_State", "view:settings harnesses.state"),
+    "instructions": ("INSTRUCTION_OVERRIDE_MODE_NAMES", "view:settings harnesses.instruction_mode, view:tools instructions.plans.mode"),
+    "instructions written": ("ui_control_plane.odin", "fresh stale none", "view:tools instructions.plans.evidence"),
+    "codex sign-in": ("Codex_Login", "view:settings codex_accounts.sign_in"),
+    "chosen by": ("ui_control_plane.odin", "global project harness", "view:settings harnesses.projects.model_source, view:settings harnesses.projects.thinking_source, view:settings harnesses.projects.flags_source, view:settings harnesses.projects.account_source"),
+    "account chosen by": ("claude_accounts.odin", "last_used", "view:settings harnesses.projects.account_source"),
+    "skill status": ("skills.odin", "draft active stale archived", "view:settings skills.status"),
+    "skill scope": ("ui_view_control_plane.odin", "global project native", "view:settings skills.scope"),
+    "file scope": ("subagent_profiles.odin", "global project", "view:settings subagent_native.scope, view:settings subagent_profiles.scope"),
+    "profile mode": ("subagent_profiles.odin", "writer read-only", "view:settings subagent_profiles.mode"),
+    "rule owner": ("harness_overlay.odin", "user mod", "view:settings harness_overlays.scope"),
+    "rule status": ("HARNESS_OVERLAY_STATUS_NAMES", "view:settings harness_overlays.status"),
+    "paid by": ("ui_view_control_plane.odin", "Bedrock Vertex Foundry a|gateway other", "view:usage items.no_limits_why"),
+    "tool kind": ("CAP_KIND_NAMES", "view:tools kinds, view:tools catalog.items.kind"),
+    "tool operation": ("CAP_OP_NAMES", "view:tools caps.ops"),
+    "instruction order": ("INSTRUCTION_LAYER_KIND_NAMES", "view:tools adapters.order"),
+    "tool set": ("ACTIVATION_MODE_NAMES", "view:tools templates.items.selections.mode, view:tools templates.links.overrides.mode, view:tools templates.links.preview.items.mode"),
+    "template link": ("setup_templates.odin", "live pinned", "view:tools templates.links.mode"),
+    "detail page": ("mod_open.odin", "mods services", "view:navigation page_detail.page"),
+    "launch problem": ("harness_project.odin", "project_harness_unreadable project_account_unavailable", "view:notifications items.code"),
+    "health": ("service_health_name", "view:services items.health, event:service.changed health"),
+    "tab was": ("semantic_tab_status", "event:tab.status_changed from, event:tab.status_changed to"),
+    "tab because": ("events.odin", "bridge osc7501 hooks exited", "event:tab.status_changed reason"),
+    "tab waits for": ("PROG_KIND_NAMES", "event:tab.status_changed reason"),
+    "turn": ("agent_status.odin", "idle waiting error", "event:turn.finished status"),
+    "session closed": ("commands.odin", "user closed empty", "event:session.closed reason"),
+    "caller": ("Caller_Kind", "event:command caller, event:mod.action caller"),
+}
+
+
+def names_in(source, reader, where):
+    """The words of a procedure that returns them, a table of names or an enum."""
+    if words := reader.members(where, "enum"):
+        return words
+    if where in reader.procedures:
+        its = reader.procedures[where][0]
+        # (the first of two results; not what a procedure inside it returns)
+        inner = [p for p in its.file.procedures if p is not its and its.holds(p)]
+        returned = [m for m in re.compile(r"\breturn\b").finditer(its.file.code, *its.body) if not any(p.body[0] <= m.start() < p.body[1] for p in inner)]
+        return list(dict.fromkeys(m[1] for r in returned if (m := re.compile(r'\s*"([^"]+)"').match(its.file.text, r.end()))))
+    for file in [*reader.files, File(source / "src/syntax/symbols.odin")]:
+        if start := re.search(rf"(?m)^{where}\s*:[:=][^{{\n]*\{{", file.code):
+            return [w for w in re.findall(r'"([^"]*)"', file.text[start.end():matching(file.code, start.end() - 1)]) if w]
+    return []
+
+
+def values(source, reader, sent):
+    """The fixed words that v1's views and events have in a field: by their enum or table, or by their name in WORDS, the words and
+    the fields. `enum_wire_name` writes an enum's names in small letters; other names stand in a table."""
+    everything = "\n".join(re.sub(r"//.*", "", file.text) for file in reader.files)
+    fields = [(name, path, at) for name, keys in sent.items() if not name.startswith("state:") for path, at in keys.items()]
+    text = {file.name: file.text.split("\n") for file in reader.files}
+    chosen = {place.strip(): enum for enum, places in WHICH_ENUM.items() for place in places.split(",")}
+    known, wrong, found = {f"{name} {path}" for name, path, _ in fields}, [], {}
+
+    # by the name of a field, a table or a procedure: the enums that something of that name is
+    kinds_of, enums = {}, set(re.findall(r"(?m)^(\w+)\s*::\s*enum\b", everything))
+    for declared in (r"\b(\w+(?:[ \t]*,[ \t]*\w+)*)[ \t]*:[ \t]*(?:\[[^\]\n]*\])*(\w+)", r"(?m)^(\w+)\s*::\s*proc\([^\n]*->\s*(\w+)", r"(?m)^(\w+)\s*:?=\s*\[\w+\](\w+)", r"\bfor (?:\w+, )?(\w+) in (\w+) "):
+        for these, kind in re.findall(declared, everything):
+            for one in re.split(r"[ \t]*,[ \t]*", these) if kind in enums else []:
+                kinds_of.setdefault(one, set()).add(kind)
+
+    for name, path, (file, line) in fields:
+        said, place = text[file][line - 1], f"{name} {path}"
+        key = re.search(rf'"(?:{path.rpartition(".")[2]}|%s)\\?"', said)  # (`%s` is a direction's name)
+        written = said[key.end():] if key else said
+        if table := re.search(r"\b([A-Z][A-Z_]+_NAMES)\[", written):
+            found.setdefault(table[1], (names_in(source, reader, table[1]), []))[1].append(place)
+        elif m := re.search(r"\benum_wire_name\((.*)", written):
+            one = m[1]
+            while (less := re.sub(r"\[[^\[\]]*\]|\([^()]*\)", "", one)) != one:
+                one = less
+            kinds = sorted(kinds_of.get(re.match(r"[\w.]+", one)[0].split(".")[-1], []))
+            kind = chosen.pop(place, kinds[0] if len(kinds) == 1 else None)
+            if kind not in kinds:
+                wrong.append(f"{file}:{line}: {place} is {kind or 'one of ' + ', '.join(kinds)}: say in WHICH_ENUM which")
+            else:
+                found.setdefault(kind, (reader.members(kind, "enum"), []))[1].append(place)
+    wrong += [f"WHICH_ENUM has {place}, which needs no enum" for place in chosen]
+    for name, (where, *words, places) in WORDS.items():
+        there = "\n".join(text.get(where, []))
+        words = [w.replace("|", " ") for w in words[0].split()] if words else names_in(source, reader, where)
+        wrong += [f'{where} has no "{word}"' for word in words if there and f'"{word}"' not in there] + ([] if words else [f"{where} has no words"])
+        places = [place.strip() for place in places.split(",")]
+        wrong += [f"WORDS has {place}, which is no field" for place in places if place not in known]
+        found[name] = (words, places)
+    return found, wrong
+
+
 def answers(source):
     """By command: every key that v1's code writes into its answers. And what it sends by itself, by view, event and section."""
     reader = Reader(source)
@@ -1500,10 +1644,12 @@ def answers(source):
     wrong += [f"{file}: `{line}` isn't there any more, or nothing comes to it" for file, line in set(READ_BY_EYE) - reader.used]
     lines = {file.name: {line.strip() for line in file.text.split("\n")} for file in reader.files}
     wrong += [f"{file}: `{line}` isn't there any more" for file, line in READ_THERE if line not in lines[file]]
+    words, more = values(source, reader, sent)
+    wrong += more
     wrong += [f"{path}: `{start.strip()}` isn't what WINDOW was read from ({now})" for path, start, then in WINDOW_READ_FROM if (now := digest(source, path, start)) != then]
     if wrong:
         sys.exit("Read these by eye, and put them into the tables of list.py:\n  " + "\n  ".join(sorted(wrong)))
-    return found, sent
+    return found, sent, words
 
 
 # ---- The list
@@ -1519,7 +1665,7 @@ def text(source):
     schemas = (source / "src/core/command_schema.odin").read_text()
     metas = re.findall(r'\{type = "([^"]+)"(?:, created_id = (true))?(?:, data_schema = `(.*?)`)?\},', schemas)
     metas = {name: (bool(created), json.loads(schema) if schema else {}) for name, created, schema in metas}
-    docs, known, told, (written, sent) = rows(source), codes(source), set(), answers(source)
+    docs, known, told, (written, sent, fixed) = rows(source), codes(source), set(), answers(source)
     out = ["# Made by list.py from v1's source, which says how. Don't edit: `answers.toml` says what became of each line.", ""]
     for name, args, who in commands(source):
         taken = [(a["name"], a["required"]) for a in released[name]] if name in released else words(args)
@@ -1544,6 +1690,8 @@ def text(source):
     out += ["hello"] + [f"  field {f}" for f in most_exact(written["hello"])]
     for name, keys in sent.items():
         out += [name] + [f"  field {f} @{file}:{line}" for f, (file, line) in keys.items()]
+    for name, (choices, places) in fixed.items():
+        out += [f"values:{name}"] + [f"  value {word}" for word in choices] + [f"  at {place}" for place in places]
     return "\n".join(out) + "\n"
 
 

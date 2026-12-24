@@ -399,6 +399,7 @@ declare module "deckhand" {
   /**
    * Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
    * `address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.
+   * `can_update`: there is a newer Deckhand for it. `false`: this one didn't install the one there, so its user has to.
    */
   export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, said?: Text, address?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
   export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };

@@ -1702,7 +1702,11 @@ export type GrantReply = { grant: GrantId, };
 export type GrantResume = { grant: GrantId, };
 export type GrantRevoke = { grant: GrantId, };
 export type GrantRow = { grant: GrantId, harness: HarnessId, profile: Line, actions: Array<GrantAction>, targets: Array<Line>, lasts: GrantLasts, state: GrantState, created: Wall, last_used?: Wall, ended?: Wall, };
-export type GrantState = "active" | "paused" | "suspended" | "ended";
+/**
+ * `suspended`: too many of its changes were undone. The last three say why it ended: it was for one time, for as long
+ * as Deckhand ran, or the user took it back.
+ */
+export type GrantState = "active" | "paused" | "suspended" | "used" | "expired" | "revoked";
 export type GrantUndoGroup = { group: ChangeId, };
 /**
  * `propose_only`: agents can't change anything by themselves now, and why.
@@ -1998,6 +2002,7 @@ export type MachineReply = { machine: MachineId, tab?: TabId, };
 /**
  * Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
  * `address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.
+ * `can_update`: there is a newer Deckhand for it. `false`: this one didn't install the one there, so its user has to.
  */
 export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, said?: Text, address?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
 export type MachineSetEnabled = { on: boolean, };

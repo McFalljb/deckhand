@@ -24417,11 +24417,14 @@
       "type": "object"
     },
     "GrantState": {
+      "description": "`suspended`: too many of its changes were undone. The last three say why it ended: it was for one time, for as long\nas Deckhand ran, or the user took it back.",
       "enum": [
         "active",
         "paused",
         "suspended",
-        "ended"
+        "used",
+        "expired",
+        "revoked"
       ],
       "type": "string"
     },
@@ -27918,7 +27921,7 @@
       "type": "object"
     },
     "MachineRow": {
-      "description": "Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.\n`address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.",
+      "description": "Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.\n`address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.\n`can_update`: there is a newer Deckhand for it. `false`: this one didn't install the one there, so its user has to.",
       "properties": {
         "address": {
           "anyOf": [

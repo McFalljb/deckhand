@@ -1,5 +1,6 @@
 //! Nothing that v1's commands took, answered or refused is lost without somebody having decided it, nor anything that
-//! its core sent without being asked: its views, its events and its state stream. Three files say what became of it:
+//! its core sent without being asked: its views, its events and its state stream. Nor is a word that a field of a view or an
+//! event had to choose from. Three files say what became of it:
 //! `v1/list.txt` has all of it, made from v1's source; docs/plans/rust-core-parity.toml says which command or view of v2
 //! does the work of which; `v1/answers.toml` says the rest. What they name is looked up in the protocol's committed
 //! schema.
@@ -51,6 +52,45 @@ impl Schema {
         }
         found
     }
+    /// The words that a field can have, by its path; for one that is one of several things, their kinds. `None` if it can be
+    /// any text, so that every word fits.
+    fn words(&self, of: &Value, path: &[&str], inside: &[&str]) -> Option<Fields> {
+        let mut found = Fields::new();
+        if let Some(name) = of["$ref"].as_str().and_then(|path| path.strip_prefix("#/$defs/"))
+            && !inside.contains(&name)
+        {
+            found.extend(self.words(&self.0["$defs"][name], path, &[inside, &[name]].concat())?);
+        }
+        for one_of in ["anyOf", "oneOf"] {
+            for part in of[one_of].as_array().into_iter().flatten() {
+                found.extend(self.words(part, path, inside)?);
+            }
+        }
+        for each in ["items", "additionalProperties"] {
+            if of[each].is_object() {
+                found.extend(self.words(&of[each], path, inside)?);
+            }
+        }
+        match path {
+            [field, deeper @ ..] => found.extend(self.words(&of["properties"][field], deeper, &[])?),
+            [] if of["type"] == "string" && of["enum"].is_null() && of["const"].is_null() => return None,
+            [] => {
+                let words = [&of["const"], &of["properties"]["kind"]["const"]].into_iter().chain(of["enum"].as_array().into_iter().flatten());
+                found.extend(words.filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        Some(found)
+    }
+    /// The same for a field of a command's arguments or reply, of a view or a type.
+    fn words_at(&self, place: &str, field: &str) -> Option<Fields> {
+        let (command, types, path) = (&self.0["commands"][place], &self.0["$defs"], field.split('.').collect::<Vec<_>>());
+        let view = &types["Views"]["properties"][place.strip_prefix("view.").unwrap_or_default()];
+        let mut found = Fields::new();
+        for of in [&command["arguments"], &command["reply"], view, &types[place]] {
+            found.extend(self.words(of, &path, &[])?);
+        }
+        Some(found)
+    }
     /// What a command takes and what it replies; for a view or a type, its fields as both.
     fn place(&self, name: &str) -> Option<(Fields, Fields)> {
         if CommandName::from_name(name).is_some() {
@@ -88,8 +128,11 @@ fn is_sent(name: &str) -> bool {
     ROWS[1..].iter().any(|(_, here)| name.starts_with(here))
 }
 
+/// The name in `list.txt` of a set of words that v1 has in a field.
+const WORDS: &str = "values:";
+
 /// Of `list.txt`, so that nothing goes from it without anybody noticing.
-const LIST_SHA256: &str = "cea11ff70990caff3ddc73704ff041ba5d0812e5f9e511ce737c8391b1426930";
+const LIST_SHA256: &str = "c871e80eb526b336d057d75e59c715d29a8cfcefa652d549265767e67292afa3";
 
 #[test]
 fn the_list_is_the_one_that_was_answered() {
@@ -150,15 +193,17 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
         _ => here.contains(answer) || answer.starts_with("view.") && schema.place(answer).is_some(),
     };
     let list = self::list(list);
+    let mut led = BTreeMap::<String, (Vec<&str>, String)>::new(); // where a field of v1 is now
     let differ = |one: BTreeSet<&str>, other: BTreeSet<&str>, what: &str| one.difference(&other).map(|name| format!("{name} {what}")).collect::<Vec<_>>();
-    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) = (list.keys().copied().filter(|name| !NO_COMMANDS.contains(name)).collect(), rows.keys().map(String::as_str).collect());
+    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) =
+        (list.keys().copied().filter(|name| !NO_COMMANDS.contains(name) && !name.starts_with(WORDS)).collect(), rows.keys().map(String::as_str).collect());
     wrong.extend(differ(listed.iter().copied().filter(|name| !is_sent(name)).collect(), planned.clone(), "has no row in rust-core-parity.toml"));
     wrong.extend(differ(planned, listed, "has a row in rust-core-parity.toml, and isn't in list.txt"));
     let state: BTreeSet<_> = list.get("get_state").into_iter().flatten().collect();
     let answered = answers.as_object().unwrap().keys().map(String::as_str).filter(|key| !["why", "words"].contains(key)).collect();
     wrong.extend(differ(answered, list.keys().copied().collect(), "has an answer, and isn't in list.txt"));
 
-    for (command, items) in &list {
+    for (command, items) in list.iter().filter(|(name, _)| !name.starts_with(WORDS)) {
         let (row, lines) = (rows.get(*command).copied().unwrap_or(&Value::Null), &answers[*command]);
         let (mut places, unknown) = named(row);
         wrong.extend(unknown.iter().map(|word| format!("{command} is {word} in rust-core-parity.toml, which isn't in v2")));
@@ -211,40 +256,73 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
                 // the longest beginning of its path that has an answer
                 let cuts = item.match_indices('.').map(|(at, _)| at).chain([item.len()]).rev();
                 let line = cuts.map(|at| (&item[..at], item[at..].trim_start_matches('.'))).find_map(|(path, rest)| Some((path, *own.get(path)?, rest)));
-                let fits = if let Some((path, answer, rest)) = line {
+                let now = if let Some((path, answer, rest)) = line {
                     said(format!("{command}.{part}.{path}"));
                     if part == "refusals" {
-                        ErrorCode::from_name(answer).is_some()
+                        ErrorCode::from_name(answer).map(|_| answer.to_owned())
                     } else if rest.is_empty() || answer.starts_with("gone: ") {
-                        holds(answer, here, part == "args")
+                        holds(answer, here, part == "args").then(|| answer.to_owned())
                     } else {
                         let whole = answer.starts_with("view.") && !answer.contains(": ");
                         let deeper = format!("{answer}{}{rest}", if whole { ": " } else { "." });
-                        holds(&deeper, here, part == "args") || word(&deeper).is_some()
+                        if holds(&deeper, here, part == "args") { Some(deeper) } else { word(&deeper) }
                     }
                 } else if let Some(rest) = rest {
-                    holds(rest, here, false)
+                    holds(rest, here, false).then(|| rest.to_owned())
                 } else if part == "refusals" {
                     let now = words.get(*item).and_then(Value::as_str);
                     if now.is_some() {
                         said(format!("words.{part}.{item}"));
                     }
-                    ErrorCode::from_name(now.unwrap_or(item)).is_some()
-                } else if here.contains(*item) || word(item).is_some() {
-                    true
+                    ErrorCode::from_name(now.unwrap_or(item)).map(|_| (*item).to_owned())
+                } else if here.contains(*item) {
+                    Some((*item).to_owned())
                 } else {
                     let answer = words.get(*item).and_then(Value::as_str);
-                    answer.is_some_and(|answer| said(format!("words.{part}.{item}")) | holds(answer, here, false))
+                    word(item).or_else(|| answer.filter(|answer| said(format!("words.{part}.{item}")) | holds(answer, here, false)).map(str::to_owned))
                 };
                 if let Some((path, answer, _)) = line.filter(|(path, answer, _)| answer.starts_with("gone: ") && here.contains(*path) && !ANOTHER.contains(&(command, path))) {
                     wrong.push(format!("{command}: {kind} {path}: {answer:?}, and it is there"));
                 }
-                if !fits {
-                    wrong.push(format!("{command}: {kind} {item}: {}", line.map_or("no answer".into(), |(_, answer, _)| format!("{answer:?} isn't there, or is no reason"))));
+                match now {
+                    Some(now) => drop(led.insert(format!("{command} {item}"), (places.clone(), now))),
+                    None => wrong.push(format!("{command}: {kind} {item}: {}", line.map_or("no answer".into(), |(_, answer, _)| format!("{answer:?} isn't there, or is no reason")))),
                 }
             }
             wrong.extend(own.keys().filter(|path| !used.borrow().contains(&format!("{command}.{part}.{path}"))).map(|path| format!("{command}: {kind} {path} isn't one of v1's, or needs no answer")));
         }
+    }
+    // Where a field that has fixed words in v1 is a choice now, each of its words is one of that choice's, or is answered.
+    for (name, items) in list.iter().filter(|(name, _)| name.starts_with(WORDS)) {
+        let own = flat(&answers[*name]["value"]);
+        let of = |wanted: &str| items.iter().filter(|(kind, _)| *kind == wanted).map(|(_, one)| *one).collect::<Vec<_>>();
+        let mut fitted = BTreeSet::new();
+        for field in of("at") {
+            let (command, item) = field.split_once(' ').unwrap_or_default();
+            if !list.get(command).is_some_and(|items| items.contains(&("field", item))) {
+                wrong.push(format!("{name}: {field} isn't in list.txt"));
+            }
+            let Some((places, now)) = led.get(field).filter(|(_, now)| !now.starts_with("gone: ")) else { continue };
+            let fields = now.split_once(": ").map_or_else(|| places.iter().map(|place| (*place, now.as_str())).collect(), |one| vec![one]);
+            // (`None`: any text)
+            let choice = fields.into_iter().try_fold(Fields::new(), |all, (place, field)| Some(&all | &schema.words_at(place, field)?));
+            asked += of("value").len();
+            for word in of("value") {
+                let (line, has) = (own.get(word).copied(), |one: &str| choice.as_ref().is_none_or(|choice| choice.contains(one)));
+                let is_place = |one: &str| one.contains(": ") || one.starts_with("view.");
+                let fits = match line {
+                    None => has(word).then_some(word),
+                    Some(gone) if gone.starts_with("gone: ") => (holds(gone, &Fields::new(), false) && !(choice.is_some() && has(word))).then_some(gone),
+                    Some(line) => line.split(", ").find(|one| !is_place(one) && has(one)).or_else(|| line.split(", ").find(|one| is_place(one) && holds(one, &Fields::new(), false))),
+                };
+                match fits {
+                    Some(one) => drop(fitted.insert((word, one))),
+                    None => wrong.push(format!("{name}: {word} in {field}: {}, of {:?}", line.map_or("no answer".into(), |line| format!("{line:?}")), choice.iter().flatten().collect::<Vec<_>>())),
+                }
+            }
+        }
+        let parts = own.iter().flat_map(|(word, line)| if line.starts_with("gone: ") { vec![(word, *line)] } else { line.split(", ").map(|one| (word, one)).collect() });
+        wrong.extend(parts.filter(|(word, one)| !fitted.contains(&(word.as_str(), *one))).map(|(word, one)| format!("{name}: {word} is {one:?} in no field")));
     }
     let shared = reasons.keys().map(|why| format!("why.{why}"));
     let words = answers["words"].as_object().unwrap().iter().flat_map(|(part, words)| words.as_object().unwrap().keys().map(move |word| format!("words.{part}.{word}")));
@@ -268,7 +346,10 @@ fn everything_of_v1s_commands_has_an_answer() {
 #[test]
 fn a_wrong_answer_is_found() {
     let schema = schema();
-    let (list, plan) = ("one\n  arg tab_id!\n  arg old\n  field rows.at\n  refusal busy\n*\n  refusal lost\n", r#"row = [{ id = "command:one", status = "kept", v2 = "tab.close" }]"#);
+    let (list, plan) = (
+        "one\n  arg tab_id!\n  arg old\n  field rows.at\n  field state\n  refusal busy\n*\n  refusal lost\nvalues:how\n  value idle\n  value done\n  at one state\n",
+        r#"row = [{ id = "command:one", status = "kept", v2 = "tab.close" }]"#,
+    );
     let answers = r#"
         [why]
         long = "a reason"
@@ -278,7 +359,10 @@ fn a_wrong_answer_is_found() {
         lost = "gone"
         [one]
         args.old = "view.sessions: title"
-        answer.rows = "gone: long""#;
+        answer.rows = "gone: long"
+        answer.state = "view.tabs: mark"
+        ["values:how"]
+        value.idle = "quiet""#;
     let found = |list: &str, plan: &str, answers: &str| wrong(&schema, list, &toml::read(plan).unwrap(), &toml::read(answers).unwrap()).0;
     assert_eq!(found(list, plan, answers), [""; 0]);
     // the same row, written in another way
@@ -299,9 +383,16 @@ fn a_wrong_answer_is_found() {
         (("[why]", "[two]\nargs.a = \"tab\"\n[why]"), "two has an answer, and isn't in list.txt"),
         (("long = ", "short = \"another\"\nlong = "), "why.short is used nowhere"),
         (("[\"pane\", \"tab\"]", "[\"pane\"]"), "one: arg tab_id: no answer"),
+        (("value done", "value ended"), "values:how: ended in one state: no answer, of [\"done\", "),
+        (("\"quiet\"", "\"quite\""), "values:how: idle in one state: \"quite\", of "),
+        (("\"quiet\"", "\"quiet, view.tabs: unseen\""), "values:how: idle is \"view.tabs: unseen\" in no field"),
+        (("\"quiet\"", "\"view.tabs: seen\""), "values:how: idle in one state: \"view.tabs: seen\", of "),
+        (("value.idle", "value.done = \"gone: long\"\nvalue.idle"), "values:how: done in one state: \"gone: long\", of "),
+        (("value.idle", "value.odd = \"done\"\nvalue.idle"), "values:how: odd is \"done\" in no field"),
+        (("at one state", "at one status"), "values:how: one status isn't in list.txt"),
     ] {
         let changed = |text: &str| text.replace(from, to);
-        assert!(found(&changed(list), &changed(plan), &changed(answers)).iter().any(|why| why == expected), "{expected}: {:?}", found(&changed(list), &changed(plan), &changed(answers)));
+        assert!(found(&changed(list), &changed(plan), &changed(answers)).iter().any(|why| why.starts_with(expected)), "{expected}: {:?}", found(&changed(list), &changed(plan), &changed(answers)));
     }
 }
 

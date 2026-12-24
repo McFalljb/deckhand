@@ -8,6 +8,8 @@
 #   "Place: name.of.field"   somewhere else: in another command, a view (`view.jobs`) or a type of the protocol
 #   "view.name"              that whole view
 #   "gone: reason"           not in v2. The reason is one of `[why]`, or a sentence with the plan's section if it has one
+# A word of a choice (`values:`) has the word it is now, if that is another: "word". Where a set of them is in several places,
+# "word, other" is what it is in each. Or it is told by something else: "Place: name.of.field".
 # A refusal has the code it is now. `is` says what a whole command is, if its row there names no command and no view.
 
 [why]
@@ -2505,6 +2507,7 @@ answer."grants.duration" = "grants.lasts"
 answer."grants.created_from" = "gone: only the user can make one, and the core knows whether it is them"
 answer."grants.created_ts" = "grants.created"
 answer."grants.last_used_ts" = "grants.last_used"
+answer."grants.ended" = "grants.state" # v1 had a sentence of why, and `ended` is when
 answer."grants.groups" = "groups.grant"
 answer."grants.undone_groups" = "groups.state"
 answer."groups.id" = "groups.group"
@@ -3039,7 +3042,7 @@ answer."recent_folders.id" = "recent.folder" # a browser's handle
 answer."recent_folders.label" = "recent.name"
 answer."recent_folders.missing" = "recent.missing"
 answer."recent_folders.path" = "recent.folder"
-answer.sort = "view.navigation: sort"
+answer.sort = "view.navigation: sort.projects"
 answer.items = "view.projects"
 answer."items.id" = "view.projects: project"
 answer."items.group" = "view.tools: place.chats" # Chats is no project: a session without one is a chat, and tools have it as a place
@@ -3092,9 +3095,9 @@ answer.home = "view.atlas: session"
 answer.global_view = "view.desk: left_tab" # with `atlas_open`
 answer.count = "gone: rest"
 answer.view = "view.navigation: sidebar"
-answer.sort = "view.navigation: sort"
+answer.sort = "view.navigation: sort.sessions"
 answer.show_hidden = "view.navigation: filter.show_hidden"
-answer.chat_sort = "view.navigation: sort"
+answer.chat_sort = "view.navigation: sort.chats"
 answer.filter = "view.navigation: filter.text"
 answer.only_running = "view.navigation: filter.running"
 answer.only_waiting = "view.navigation: filter.waiting"
@@ -3417,6 +3420,7 @@ answer."access.grants.duration" = "grant.list: grants.lasts"
 answer."access.grants.created_from" = "gone: only the user can make one, and the core knows whether it is them"
 answer."access.grants.created_ts" = "grant.list: grants.created"
 answer."access.grants.last_used_ts" = "grant.list: grants.last_used"
+answer."access.grants.ended" = "grant.list: grants.state"
 answer."access.grants.groups" = "grant.list: groups.grant"
 answer."access.grants.undone_groups" = "grant.list: groups.state"
 answer."access.groups" = "grant.list: groups"
@@ -4678,3 +4682,240 @@ answer."new.project_rows.rows.label" = "projects.rows.name"
 answer."new.project_rows.rows.account" = "projects.rows.accounts"
 answer.from = "view.sessions: mark"
 answer.tabs = "view.tabs: mark"
+
+# ---- The words that v1 has in a field of its views and events (`values:` in list.txt), where a word of v2 is another.
+
+["values:Machine_Status"]
+value.taken = "gone: §3.6: every viewer is independent, so no core takes another's place"
+["values:Row_Status"]
+value.none = "quiet"
+value.running = "working"
+value.unseen = "view.sessions: unseen"
+["values:Agent_State"]
+value.error = "view.tabs: mark"
+["values:Tab_Status"]
+value.running = "running, view.agents: activity.state"
+["values:Action_Item_Mode"]
+value.open = "view.tabs: shows.action_items.free_text"
+value.single = "view.tabs: shows.action_items.several"
+value.multi = "view.tabs: shows.action_items.several"
+["values:Panel_Tone"]
+value.normal = "neutral"
+value.muted = "neutral"
+value.dim = "neutral"
+value.error = "danger"
+["values:Split_Dir"]
+value.right = "view.panes: main.nodes.side_by_side"
+value.down = "view.panes: main.nodes.side_by_side"
+["values:Left_Tab"]
+value.settings = "gone: a tree of pi's settings files, which v1's window doesn't draw any more"
+value.mods = "plugins"
+["values:Job_Owner_Kind"]
+value.other = "nobody"
+["values:Safety_Dial"]
+value.strict = "deny"
+value.balanced = "ask"
+value.free = "allow"
+["values:Update_Offer"]
+value.none = "view.workspaces: machines.can_update"
+value.button = "view.workspaces: machines.can_update"
+value.command_only = "view.workspaces: machines.can_update"
+["values:Update_Phase"]
+value.none = "up_to_date" # or `available`, once one was found
+value.installed = "gone: only in a test of v1's, which didn't start the new one"
+["values:Caller_Kind"]
+value.none = "gone: only scripts, Atlas and a tab's agent had rules of their own"
+value.internal = "gone: only scripts, Atlas and a tab's agent had rules of their own"
+value.ui = "gone: only scripts, Atlas and a tab's agent had rules of their own"
+value.app = "gone: only scripts, Atlas and a tab's agent had rules of their own"
+value.tab_host = "gone: only scripts, Atlas and a tab's agent had rules of their own"
+value.mod = "gone: only scripts, Atlas and a tab's agent had rules of their own"
+value.script = "view.settings: policy.set.everywhere.scripts"
+value.control = "view.settings: policy.set.everywhere.roles"
+value.panel = "view.settings: policy.set.everywhere.roles"
+["values:Command_Class"]
+value.tab_close = "view.settings: policy.set.everywhere.roles.acts"
+value.session_restart = "view.settings: policy.set.everywhere.roles.acts"
+value.settings_write = "view.settings: policy.set.everywhere.roles.acts"
+value.app_quit = "view.settings: policy.set.everywhere.roles.acts"
+value.delete = "view.settings: policy.set.everywhere.roles.acts"
+value.fs_write = "view.settings: policy.set.everywhere.roles.acts"
+value.open_link = "view.settings: policy.set.everywhere.roles.acts"
+value.library_write = "view.settings: policy.set.everywhere.roles.acts"
+value.panel_action = "gone: §3.10: a plugin's action runs with the plugin's rights, whoever clicks it"
+["values:Confirm_Mode"]
+value.trusted = "allow"
+value.auto = "allow"
+["values:Tab_Kind_Id"]
+value.pi = "agent"
+value.claude = "agent"
+value.atlas_view = "gone: Atlas's pages are in its own bar, so no tab of them can be closed"
+["values:Usage_Status"]
+value.unknown = "not_read"
+value.ok = "read"
+value.error = "view.usage: rows.problem"
+["values:ISOLATION_SUPPORT_NAMES"]
+value.none = "no"
+value.partial = "partly"
+value.full = "yes"
+["values:CAP_APPLY_NAMES"]
+value.none = "never"
+value.reload = "on_reload"
+value.restart = "on_restart"
+value.next_launch = "next_start"
+["values:ACTIVATION_MODE_NAMES"]
+value.inherit = "inherit, library.tools: compare.why"
+value.on = "on, library.tools: compare.on"
+value.off = "off, library.tools: compare.on"
+["values:RESOLVE_SOURCE_NAMES"]
+value.workspace = "project"
+["values:TOOL_RUNTIME_STATE_NAMES"]
+value.unknown = "not_known"
+value.confirmed_loaded = "loaded"
+value.externally_managed = "managed_elsewhere"
+["values:TEMPLATE_SYNC_STATUS_NAMES"]
+value.applies = "view.tools: links.applied"
+value.missing = "library.tools: tools.why"
+value.overridden_locally = "view.tools: links.overridden"
+value.unmanaged = "library.tools: tools.why"
+["values:INSTRUCTION_LAYER_KIND_NAMES"]
+value.harness_addition = "harness"
+value.native_unmanaged = "native"
+["values:Notice_Kind"]
+value.job_finished = "view.notifications: rows.ended"
+value.job_needs_you = "view.notifications: rows.ended"
+value.job_failed = "view.notifications: rows.ended"
+["values:Service_Restart"]
+value.on_failure = "on-failure"
+["values:Agy_Sign_In"]
+value.no = "view.settings: accounts.signed_in"
+value.yes = "view.settings: accounts.signed_in"
+value.keychain = "view.settings: accounts.method"
+value.key = "view.settings: accounts.method"
+value.adc = "view.settings: accounts.method"
+["values:codex sign-in"]
+value.unknown = "view.settings: accounts.signed_in"
+value.asking = "gone: it is unknown for that moment"
+value.signed_in = "view.settings: accounts.signed_in"
+value.signed_out = "view.settings: accounts.signed_in"
+["values:tab kind"]
+value.pi = "agent"
+value.claude = "agent"
+value.editor = "doc"
+value.markdown = "doc"
+value.atlas_view = "atlas"
+["values:project kind"]
+value.project = "view.projects: project"
+value.chat = "view.sessions: project"
+value.dry_dock = "view.projects: dock"
+["values:tools' place"]
+value.chats = "view.tools: place.chats"
+["values:attention"]
+value.needs_you = "view.attention"
+["values:tab needs"]
+value.update = "new_version"
+value.changed = "reload"
+["values:symbol"]
+value.fn = "function"
+value.iface = "interface"
+value.const = "constant"
+value.mod = "module"
+["values:change"]
+value.M = "modified"
+value.A = "added"
+value.D = "deleted"
+value.R = "renamed"
+value.U = "conflicted"
+["values:run status"]
+value."stopped (paused)" = "stopped_by_pause"
+value."stopped (quit)" = "stopped_by_quit"
+value."stopped (update)" = "stopped_by_update"
+["values:run going on"]
+value.running = "view.jobs: jobs.current"
+["values:grant"]
+value.suspended_breaker = "suspended"
+["values:grant action"]
+value.ui_layout = "layout"
+value.mod_source = "plugin_source"
+value.subagent = "agent_profile"
+value.instruction = "instructions"
+value.mod_reload = "gone: v1 had it to choose, and no command ever asked for it"
+value.prompt = "gone: v1 had it to choose, and no command ever asked for it"
+value.tool_setting = "gone: v1 had it to choose, and no command ever asked for it"
+["values:ledger kind"]
+value.mod = "plugin"
+value.policy = "tools"
+["values:memory tier"]
+value.loaded = "memory.search: hits.pinned"
+value.recall = "memory.search: hits.pinned"
+["values:plugin status"]
+value.loaded = "running"
+value.pending_approval = "waiting_for_review"
+value.disabled_blame = "quarantined"
+value.out_of_band = "changed"
+value.error = "broken"
+["values:plugin hold"]
+value.none = "view.plugins: about.state"
+value.blamed = "quarantined"
+["values:plugin may"]
+value.harness_overlay = "harness_rules"
+["values:made by"]
+value.user = "view.plugins: about.by_agent"
+value.agent = "view.plugins: about.by_agent"
+["values:harness state"]
+value.ok = "ready"
+value.unchecked = "looking"
+value.built_in = "gone: a state of a harness's extensions, never of a harness"
+value.not_loaded = "gone: a state of a harness's extensions, never of a harness"
+value.needs_harness = "gone: a state of a harness's extensions, never of a harness"
+["values:instructions written"]
+value.fresh = "library.instruction_plan: plans.up_to_date"
+value.stale = "library.instruction_plan: plans.stale"
+value.none = "library.instruction_plan: plans.written"
+["values:skill scope"]
+value.global = "view.library: skills.scope"
+value.project = "view.library: skills.scope"
+value.native = "view.library: native"
+["values:file scope"]
+value.global = "everywhere"
+["values:rule status"]
+value.active = "agent.rule.list: rules.pending"
+value.pending = "agent.rule.list: rules.pending"
+["values:paid by"]
+value.Bedrock = "bedrock"
+value.Vertex = "vertex"
+value.Foundry = "foundry"
+value."a gateway" = "gateway"
+["values:template link"]
+value.live = "view.tools: links.pinned_rev"
+value.pinned = "view.tools: links.pinned_rev"
+["values:detail page"]
+value.mods = "plugins"
+["values:tab was"]
+value.waiting = "needs_user, waiting"
+value.error = "error, TurnFinished: how"
+value.exited = "exited, TabExited: tab"
+["values:tab because"]
+value.bridge = "gone: from where the core knew it, which no plugin or client reads"
+value.osc7501 = "gone: from where the core knew it, which no plugin or client reads"
+value.hooks = "gone: from where the core knew it, which no plugin or client reads"
+value.exited = "TabExited: tab"
+["values:tab waits for"]
+value.auth = "sign_in"
+["values:turn"]
+value.idle = "finished"
+value.waiting = "AgentChanged: to"
+value.error = "failed"
+["values:session closed"]
+value.user = "SessionClosed: by"
+value.closed = "SessionClosed: by"
+value.empty = "SessionClosed: emptied"
+["values:caller"]
+value.none = "gone: nobody ever sends a command as it"
+value.internal = "core"
+value.ui = "user_here"
+value.control = "script"
+value.panel = "agent"
+value.mod = "plugin"
+["values:Usage_Source"]
+value.antigravity = "agy"

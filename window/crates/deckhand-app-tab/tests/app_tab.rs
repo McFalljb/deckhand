@@ -61,7 +61,8 @@ fn fake_app() -> &'static Path {
         let said = std::env::var_os("DECKHAND_FAKE_APP").unwrap_or_else(|| panic!("DECKHAND_FAKE_APP doesn't say which app these tests start {how}"));
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap().join(said);
         let program = std::fs::read(&path).unwrap_or_else(|why| panic!("DECKHAND_FAKE_APP, {}: {why} {how}", path.display()));
-        writeln!(std::io::stderr(), "the fake app: {} sha256 {}", path.display(), Sha256(sha2::Sha256::digest(&program).into())).unwrap();
+        let mut stderr = std::io::stderr(); // (not eprintln!, which libtest keeps back)
+        writeln!(stderr, "the fake app: {} sha256 {}", path.display(), Sha256(sha2::Sha256::digest(&program).into())).unwrap();
         path
     });
     &PATH

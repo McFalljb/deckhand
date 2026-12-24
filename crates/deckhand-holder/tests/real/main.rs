@@ -1,0 +1,32 @@
+//! The holder as a program, on the real system: started, talked to and upgraded as Deckhand does it, by a core and with
+//! children that are this same program. What the holder decides is tested without a system (`tests/logic`); here it is
+//! whether the system does what the holder believes.
+//!
+//! Each test has a holder of its own, in a folder of its own. `rig.rs` ends all of it.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
+mod agent;
+mod children;
+mod core;
+mod rig;
+
+/// Each is a test, as `cargo nextest` runs it: in a process of its own.
+const TESTS: &[&[(&str, fn())]] = &[children::TESTS];
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    if let ["agent", words @ ..] = &words[..] {
+        agent::main(words);
+    }
+    let (has, all) = (|word: &str| words.contains(&word), || TESTS.iter().copied().flatten());
+    for &(name, test) in all() {
+        if has("--ignored") {
+        } else if has("--list") {
+            println!("{name}: test");
+        } else if has(name) || !all().any(|(name, _)| has(name)) {
+            test();
+            println!("test {name} ... ok");
+        }
+    }
+}

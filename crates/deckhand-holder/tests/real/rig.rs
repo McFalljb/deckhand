@@ -1,0 +1,170 @@
+//! A real holder in a folder of its own, and the guard that ends everything it started, whatever becomes of the test. If
+//! the test's program itself is killed, all of it ends by itself: the holder has an alarm set that goes along through its
+//! upgrades, each child has one too, and a keeper that went on ends with the children.
+
+use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use deckhand_holder_wire::launch::{Confinement, Launch, Role, Service, Size};
+use deckhand_os::process::{self, Life};
+use deckhand_os::sock;
+use rustix::process::Pid;
+
+/// Longer than any test may take (`.config/nextest.toml`).
+pub const ALARM: u32 = 90;
+pub const SOON: Duration = Duration::from_secs(20);
+
+pub struct Rig {
+    pub folder: tempfile::TempDir,
+    pub holder: Child,
+    /// Processes that aren't ours to reap, with their births: a holder's children, a keeper.
+    known: Vec<(Pid, u64)>,
+}
+
+/// The program under test, and this one, as Deckhand's own: on macOS that takes a signature.
+pub struct Programs {
+    pub holder: PathBuf,
+    pub this: PathBuf,
+}
+
+pub fn programs(folder: &Path) -> Programs {
+    let (holder, this) = (PathBuf::from(env!("CARGO_BIN_EXE_deckhand-core")), std::env::current_exe().unwrap());
+    if !cfg!(target_os = "macos") {
+        return Programs { holder, this };
+    }
+    let signed = |from: &Path, name: &str| copy_signed(from, &folder.join(name), "dev.deckhand.core");
+    Programs { holder: signed(&holder, "deckhand-core"), this: signed(&this, "stand-in") }
+}
+
+/// Signed by nobody, with that name. No keychain is asked.
+pub fn copy_signed(from: &Path, to: &Path, name: &str) -> PathBuf {
+    std::fs::copy(from, to).unwrap();
+    if cfg!(target_os = "macos") {
+        let signed = Command::new("/usr/bin/codesign").args(["-f", "-s", "-", "-i", name]).arg(to).stderr(Stdio::null()).status().unwrap();
+        assert!(signed.success());
+    }
+    to.into()
+}
+
+pub fn folder() -> tempfile::TempDir {
+    let place = if cfg!(target_os = "macos") { "/tmp".into() } else { std::env::temp_dir() }; // a socket's path is short there
+    let folder = tempfile::Builder::new().prefix("dh").tempdir_in(place).unwrap();
+    for name in ["run", "data"] {
+        std::fs::create_dir(folder.path().join(name)).unwrap();
+        std::fs::set_permissions(folder.path().join(name), PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    folder
+}
+
+impl Rig {
+    pub fn new() -> Self {
+        Self::with(|_| {})
+    }
+    /// `how`: what is different about its start.
+    pub fn with(how: impl FnOnce(&mut Command)) -> Self {
+        let folder = folder();
+        let programs = programs(folder.path());
+        let mut command = Command::new(&programs.holder);
+        command.arg("hold").arg("--run").arg(folder.path().join("run")).arg("--data").arg(folder.path().join("data")).stdin(Stdio::null());
+        // SAFETY: a system call that may be made there.
+        unsafe {
+            command.pre_exec(|| {
+                libc::alarm(ALARM);
+                Ok(())
+            })
+        };
+        how(&mut command);
+        let mut rig = Self { holder: command.spawn().unwrap(), folder, known: vec![] };
+        rig.wait_until("it listens", |rig| rig.socket().is_some());
+        rig
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+    pub fn text(&self, name: &str) -> String {
+        self.path(name).to_str().unwrap().to_owned()
+    }
+    pub fn pid(&self) -> i32 {
+        self.holder.id() as i32
+    }
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.path("run/v2/holder.log")).unwrap_or_default()
+    }
+
+    /// As a core finds it: the socket in the folder that somebody listens on.
+    pub fn socket(&self) -> Option<PathBuf> {
+        let names = std::fs::read_dir(self.path("run/v2")).ok()?.map(|e| e.unwrap().path());
+        names.filter(|p| p.extension().is_some_and(|e| e == "sock")).find(|p| sock::connect(p).is_ok())
+    }
+
+    /// Something that isn't seen but by looking.
+    pub fn wait_until(&mut self, what: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !is_so(self) {
+            assert!(start.elapsed() < SOON, "never: {what}\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+    pub fn has_ended(&mut self) -> bool {
+        self.holder.try_wait().unwrap().is_some()
+    }
+
+    /// Has it ended at the end of the test.
+    pub fn guard(&mut self, process: i32) {
+        let pid = Pid::from_raw(process).unwrap();
+        if let Some(born) = process::born(pid)
+            && !self.known.contains(&(pid, born))
+        {
+            self.known.push((pid, born));
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("---- the holder's log\n{}", self.log());
+        }
+        // A keeper that lives would go on as the holder, so its children go first, and it with them
+        for (pid, born) in self.known.iter().rev() {
+            if process::life(*pid, *born) == Life::Runs {
+                let _ = process::signal_group(*pid, libc::SIGKILL);
+                let _ = process::signal(*pid, libc::SIGKILL);
+            }
+        }
+        let _ = self.holder.kill();
+        let _ = self.holder.wait();
+    }
+}
+
+// ---- what children there are
+
+pub const SIZE: Size = Size { columns: 90, rows: 30, width: 900, height: 600 };
+
+/// A child that is this program again (`agent.rs`).
+pub fn agent(role: Role, words: &[&str]) -> Launch {
+    let this = std::env::current_exe().unwrap().to_str().unwrap().to_owned();
+    program(role, [&this, "agent"].into_iter().chain(words.iter().copied()).map(String::from).collect())
+}
+pub fn shell(role: Role, script: &str) -> Launch {
+    program(role, ["/bin/sh", "-c", script].map(String::from).into())
+}
+fn program(role: Role, argv: Vec<String>) -> Launch {
+    Launch { argv, env: vec!["PATH=/usr/bin:/bin".into(), "HERE=yes".into()], cwd: "/".into(), label: String::new(), role, confinement: Confinement }
+}
+pub fn service(rig: &Rig, name: &str) -> Role {
+    let place = rig.path("data/services").join(name);
+    std::fs::create_dir_all(&place).unwrap();
+    let file = |name: &str| place.join(name).to_str().unwrap().to_owned();
+    Role::Service(Service { log: file("current.log"), run_lock: file("run.lock"), spec: "abc123".into() })
+}
+
+/// Whether there is news on a descriptor before the time is over.
+pub fn readable(fd: impl AsFd, most: Duration) -> bool {
+    !deckhand_os::poll::wait(&[deckhand_os::poll::Want { name: (), fd: fd.as_fd(), read: true, write: false }], Some(most)).unwrap().is_empty()
+}

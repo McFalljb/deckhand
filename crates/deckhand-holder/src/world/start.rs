@@ -1,0 +1,300 @@
+//! How a child begins. All it needs is made before the fork. After it the child sets itself up with system calls only: a
+//! copy of the holder has no business with memory that somebody shares. It lets go of the holder's descriptors first, so
+//! that one that is stuck (a folder on a dead network) keeps nobody else's terminal or link open.
+//!
+//! How that goes, it says over a pipe that closes when the program starts:
+//!
+//! ```text
+//! a step and the system's error     it failed there, and ends
+//! ABOUT                             the next thing it does is to become the program
+//! the end                           after ABOUT: it became the program, or was ended in that very moment, and nobody can tell.
+//!                                   After nothing: somebody ended it before, so the program surely never ran
+//! ```
+
+use std::convert::Infallible;
+use std::ffi::{CString, c_char, c_int};
+use std::io;
+use std::mem::ManuallyDrop;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+
+use deckhand_holder_wire::launch::{Launch, Role, Service, Size};
+use deckhand_holder_wire::record::Step;
+use deckhand_os::{fd, process, pty};
+use rustix::fs::{FlockOperation, Mode, OFlags};
+use rustix::io::Errno;
+use rustix::process::{Pid, Resource, Rlimit, getrlimit};
+
+use super::given::Given;
+
+/// Where a service has its lock, so that anybody can tell its processes from one that only reads the file.
+pub(super) const LOCK_AT: RawFd = 100;
+
+/// One word: a step, and the system's error.
+pub(super) const WORD: usize = 8;
+const ABOUT: u32 = u32::MAX;
+const STEPS: [Step; 6] = [Step::Prepare, Step::Log, Step::Lock, Step::Folder, Step::Program, Step::Time];
+
+/// How far it came, by all that it said until its pipe was closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Came {
+    /// It surely never ran.
+    Failed(Step, i32),
+    /// It ran, or nobody can tell.
+    Ran,
+}
+
+pub(super) fn came(words: &[u8]) -> Came {
+    let last = words.as_chunks::<WORD>().0.last().map(|w| {
+        let [a, b, c, d, rest @ ..] = *w;
+        (u32::from_ne_bytes([a, b, c, d]), i32::from_ne_bytes(rest))
+    });
+    match last {
+        None => Came::Failed(Step::Prepare, 0),
+        Some((ABOUT, _)) => Came::Ran,
+        Some((step, errno)) => Came::Failed(STEPS.get(step as usize).copied().unwrap_or(Step::Prepare), errno),
+    }
+}
+
+/// A child that was forked, and our ends of what it is connected with. None of them blocks.
+#[derive(Debug)]
+pub(super) struct Begun {
+    pub pid: Pid,
+    pub words: OwnedFd,
+    pub streams: Streams,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Streams {
+    pub terminal: Option<OwnedFd>,
+    pub input: Option<OwnedFd>,
+    pub output: Option<OwnedFd>,
+    pub errors: Option<OwnedFd>,
+}
+
+/// An error is the system's: no descriptor or process is left, or there was a second thread, which would be our mistake.
+pub(super) fn begin(launch: &Launch, given: Given) -> io::Result<Begun> {
+    let (words, its_words) = fd::pipe()?;
+    let (streams, connection) = connect(&launch.role)?;
+    let plan =
+        Plan { argv: Strings::new(&launch.argv)?, env: Strings::new(&launch.env)?, folder: if launch.cwd.is_empty() { None } else { Some(text(&launch.cwd)?) }, connection, words: its_words, given };
+    // The parent's copies of the child's ends are closed by this, too: they are in the plan
+    let pid = process::fork(plan, child)?;
+    Ok(Begun { pid, words, streams })
+}
+
+pub(super) fn size(size: Size) -> pty::Size {
+    let Size { columns, rows, width, height } = size;
+    pty::Size { columns, rows, width, height }
+}
+
+/// What the child has of it.
+enum Connection {
+    Terminal(OwnedFd),
+    /// Its input, output and error output.
+    Pipes([OwnedFd; 3]),
+    Service(Files),
+}
+
+struct Files {
+    null: OwnedFd,
+    log: CString,
+    lock: CString,
+    /// What is said in the log, around a number. There is room for the number.
+    started: [Vec<u8>; 2],
+    failed: Vec<u8>,
+}
+
+fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
+    Ok(match role {
+        Role::Terminal(its) => {
+            let pty = pty::open(size(*its))?;
+            (Streams { terminal: Some(pty.ours), ..Default::default() }, Connection::Terminal(pty.theirs))
+        }
+        Role::Stdio => {
+            let (its_input, input) = fd::pipe()?;
+            let (output, its_output) = fd::pipe()?;
+            let (errors, its_errors) = fd::pipe()?;
+            for its in [&its_input, &its_output, &its_errors] {
+                fd::may_wait(its)?;
+            }
+            (Streams { terminal: None, input: Some(input), output: Some(output), errors: Some(errors) }, Connection::Pipes([its_input, its_output, its_errors]))
+        }
+        Role::Service(Service { log, run_lock, spec }) => {
+            let null = rustix::fs::open(c"/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
+            let line = |text: &str| {
+                let mut line = Vec::with_capacity(text.len() + 32);
+                line.extend_from_slice(text.as_bytes());
+                line
+            };
+            let started = [line("— started pid "), line(&format!(", spec {spec}…\n"))];
+            (Streams::default(), Connection::Service(Files { null, log: text(log)?, lock: text(run_lock)?, started, failed: line("— could not start its program: error ") }))
+        }
+    })
+}
+
+fn text(text: &str) -> io::Result<CString> {
+    Ok(CString::new(text)?)
+}
+
+/// As a program gets its arguments and its environment.
+struct Strings {
+    pointers: Vec<*const c_char>,
+    _kept: Vec<CString>,
+}
+
+impl Strings {
+    fn new(texts: &[String]) -> io::Result<Self> {
+        let kept = texts.iter().map(|t| text(t)).collect::<io::Result<Vec<_>>>()?;
+        Ok(Self { pointers: kept.iter().map(|t| t.as_ptr()).chain([std::ptr::null()]).collect(), _kept: kept })
+    }
+}
+// SAFETY: the pointers are to its own strings, whose bytes don't move when it does, and nothing changes them.
+unsafe impl Send for Strings {}
+
+struct Plan {
+    argv: Strings,
+    env: Strings,
+    folder: Option<CString>,
+    connection: Connection,
+    words: OwnedFd,
+    given: Given,
+}
+
+// ---- in the child: no allocation from here on, and nothing is dropped
+
+fn child(plan: Plan) -> ! {
+    // Its descriptors are closed below by their numbers, so nothing of it may be dropped
+    let mut plan = ManuallyDrop::new(plan);
+    // above the place of a service's lock
+    match rustix::io::fcntl_dupfd_cloexec(&plan.words, LOCK_AT + 1).map(ManuallyDrop::new) {
+        Ok(words) => {
+            let Err((step, error)) = become_it(&mut plan, words.as_fd());
+            say(words.as_fd(), STEPS.iter().position(|s| *s == step).unwrap_or(0) as u32, error.raw_os_error());
+        }
+        Err(error) => say(plan.words.as_fd(), 0, error.raw_os_error()),
+    }
+    // SAFETY: it ends this copy, and nothing of the holder's is done at its end.
+    unsafe { libc::_exit(127) }
+}
+
+fn say(words: BorrowedFd<'_>, what: u32, value: c_int) {
+    let mut word = [0; WORD];
+    word[..4].copy_from_slice(&what.to_ne_bytes());
+    word[4..].copy_from_slice(&value.to_ne_bytes());
+    let _ = rustix::io::write(words, &word); // so short a one goes whole into an empty pipe
+}
+
+/// Comes back only if something failed.
+fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step, Errno)> {
+    let at = |step| move |error| (step, error);
+    let prepare = |error: io::Error| (Step::Prepare, Errno::from_io_error(&error).unwrap_or(Errno::IO));
+    process::reset_signals();
+    match &plan.connection {
+        Connection::Terminal(theirs) => pty::take(theirs).map_err(prepare)?,
+        Connection::Pipes([input, output, errors]) => {
+            rustix::process::setsid().map_err(at(Step::Prepare))?;
+            rustix::stdio::dup2_stdin(input).map_err(at(Step::Prepare))?;
+            rustix::stdio::dup2_stdout(output).map_err(at(Step::Prepare))?;
+            rustix::stdio::dup2_stderr(errors).map_err(at(Step::Prepare))?;
+        }
+        Connection::Service(files) => {
+            rustix::process::setsid().map_err(at(Step::Prepare))?;
+            rustix::stdio::dup2_stdin(&files.null).map_err(at(Step::Prepare))?;
+        }
+    }
+    // SAFETY: what owns them is in the plan, which is never dropped, and in the holder's frames, to which this copy never
+    // returns.
+    unsafe { fd::close_all_but(&[words.as_raw_fd()]) };
+    if let Connection::Service(files) = &mut plan.connection {
+        open_files(files)?;
+        raise_files();
+        plan.given.give_mask_back();
+    } else {
+        plan.given.give_back();
+    }
+    if let Some(folder) = &plan.folder {
+        rustix::process::chdir(folder.as_c_str()).map_err(at(Step::Folder))?;
+    }
+    if let Connection::Service(files) = &mut plan.connection {
+        let [line, rest] = &mut files.started;
+        push_number(line, std::process::id());
+        line.extend_from_slice(rest); // there was room for it
+        let _ = rustix::io::write(rustix::stdio::stdout(), line);
+    }
+    say(words, ABOUT, 0);
+    // SAFETY: both lists end with a null, and all they point to lives in the plan.
+    unsafe { libc::execve(plan.argv.pointers[0], plan.argv.pointers.as_ptr(), plan.env.pointers.as_ptr()) };
+    let error = Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO);
+    if let Connection::Service(files) = &mut plan.connection {
+        push_number(&mut files.failed, error.raw_os_error().unsigned_abs());
+        files.failed.push(b'\n');
+        let _ = rustix::io::write(rustix::stdio::stdout(), &files.failed);
+    }
+    Err((Step::Program, error))
+}
+
+/// Its output goes to the log, and it has the lock for as long as it or anything it starts lives.
+fn open_files(files: &Files) -> Result<(), (Step, Errno)> {
+    let new = Mode::RUSR | Mode::WUSR;
+    // through no link: whoever can put one there could have anything overwritten
+    let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let step = |step| move |error| (step, error);
+    let log = ManuallyDrop::new(rustix::fs::open(files.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, new).map_err(step(Step::Log))?);
+    rustix::stdio::dup2_stdout(&*log).map_err(step(Step::Log))?;
+    rustix::stdio::dup2_stderr(&*log).map_err(step(Step::Log))?;
+    let lock = ManuallyDrop::new(rustix::fs::open(files.lock.as_c_str(), OFlags::RDWR | flags, new).map_err(step(Step::Lock))?);
+    rustix::fs::flock(&*lock, FlockOperation::NonBlockingLockExclusive).map_err(step(Step::Lock))?;
+    // SAFETY: only numbers. All above the standard ones were closed, so nobody has that one, and the copy isn't closed when
+    // the program starts.
+    if unsafe { libc::dup2(lock.as_raw_fd(), LOCK_AT) } == -1 {
+        return Err((Step::Lock, Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::BADF)));
+    }
+    Ok(())
+}
+
+/// A service gets as many files as the system lets it have.
+fn raise_files() {
+    let its = getrlimit(Resource::Nofile);
+    let most = if cfg!(target_os = "macos") { Some(its.maximum.unwrap_or(u64::MAX).min(fd::OPEN_MOST)) } else { its.maximum };
+    let _ = rustix::process::setrlimit(Resource::Nofile, Rlimit { current: most, ..its });
+}
+
+fn push_number(line: &mut Vec<u8>, mut number: u32) {
+    let mut digits = [0; 10];
+    let mut first = digits.len();
+    loop {
+        first -= 1;
+        digits[first] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            break;
+        }
+    }
+    line.extend_from_slice(&digits[first..]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_never_ran_only_if_that_is_certain() {
+        let word = |what: u32, value: i32| [what.to_ne_bytes(), value.to_ne_bytes()].concat();
+        let folder = word(3, 2);
+        let program = [word(ABOUT, 0), word(4, 13)].concat();
+        assert_eq!(came(&folder), Came::Failed(Step::Folder, 2));
+        assert_eq!(came(&program), Came::Failed(Step::Program, 13), "it said that it didn't work");
+        assert_eq!(came(&word(ABOUT, 0)), Came::Ran, "or it was ended just then");
+        assert_eq!(came(&[]), Came::Failed(Step::Prepare, 0), "it was ended before");
+    }
+
+    #[test]
+    fn numbers_are_written_without_memory() {
+        for n in [0, 7, 10, 4_096, u32::MAX] {
+            let mut line = Vec::with_capacity(16);
+            let before = line.as_ptr();
+            push_number(&mut line, n);
+            assert_eq!((String::from_utf8(line.clone()).unwrap(), line.as_ptr()), (n.to_string(), before));
+        }
+    }
+}

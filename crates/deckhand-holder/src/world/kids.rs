@@ -1,0 +1,327 @@
+//! The children as processes and descriptors, by the keys the holder gave them: how a start went, what they read and
+//! write, what is in front, signals, and ends.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+
+use deckhand_holder_wire::ChildKey;
+use deckhand_holder_wire::io::{Exit, Read, Started, Write};
+use deckhand_holder_wire::launch::{Launch, Size};
+use deckhand_holder_wire::message::Whom;
+use deckhand_holder_wire::record::{File, Front, Program, Step};
+use deckhand_holder_wire::state::Owner;
+use deckhand_os::process::{self, Life};
+use deckhand_os::pty;
+use rustix::process::Pid;
+
+use super::ended::Ended;
+use super::given::Given;
+use super::start::{self, Came, Streams, WORD};
+
+/// The highest signal there is.
+const SIGNALS: u8 = if cfg!(target_os = "macos") { 31 } else { 64 };
+
+#[derive(Debug)]
+enum Stage {
+    /// It is on its way, and says how that goes.
+    Starting {
+        words: OwnedFd,
+        said: Vec<u8>,
+    },
+    /// It never ran. If there was a process, that has to be reaped.
+    Failed(Step, i32),
+    Ran(Program),
+}
+
+#[derive(Debug)]
+struct Kid {
+    /// `None`: there never was one.
+    process: Option<Pid>,
+    /// When that began, or 0.
+    born: u64,
+    /// This process is its parent, and nobody else can reap it.
+    ours: bool,
+    /// Its end was told, and if it was ours, it was reaped by that. Its number may be anybody's.
+    gone: bool,
+    stage: Stage,
+    streams: Streams,
+}
+
+pub(super) struct Kids {
+    all: BTreeMap<ChildKey, Kid>,
+    ended: Ended,
+}
+
+/// What a source of a child's is waited for by.
+pub(super) enum By<'a> {
+    Descriptor(BorrowedFd<'a>),
+    /// It is known already.
+    Now,
+    /// The end of its process.
+    End,
+}
+
+impl Kids {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self { all: BTreeMap::new(), ended: Ended::new()? })
+    }
+
+    /// Never fails: what went wrong is what [`Self::started`] says. The answer is for the log.
+    pub fn start(&mut self, key: ChildKey, launch: &Launch, given: Given) -> io::Result<()> {
+        let begun = start::begin(launch, given);
+        let (kid, told) = match begun {
+            Ok(begun) => {
+                let born = process::born(begun.pid).unwrap_or(0);
+                let stage = Stage::Starting { words: begun.words, said: vec![] };
+                let watched = self.ended.watch(key, begun.pid);
+                (Kid { process: Some(begun.pid), born, ours: true, gone: false, stage, streams: begun.streams }, watched)
+            }
+            Err(e) => {
+                let errno = e.raw_os_error().unwrap_or(if e.kind() == io::ErrorKind::ResourceBusy { libc::EBUSY } else { libc::EINVAL });
+                (Kid { process: None, born: 0, ours: true, gone: true, stage: Stage::Failed(Step::Prepare, errno), streams: Streams::default() }, Err(e))
+            }
+        };
+        self.all.insert(key, kid);
+        told
+    }
+
+    /// One that another holder started, with what came along of it. `ours`: in this very process.
+    pub fn take_over(&mut self, key: ChildKey, program: Program, runs: bool, ours: bool) -> io::Result<()> {
+        let pid = Pid::from_raw(program.pid).ok_or(io::ErrorKind::InvalidInput)?;
+        self.all.insert(key, Kid { process: Some(pid), born: program.born, ours, gone: !runs, stage: Stage::Ran(program), streams: Streams::default() });
+        if runs { self.ended.watch(key, pid) } else { Ok(()) }
+    }
+    /// `None`: there is no such child.
+    pub fn give_stream(&mut self, owner: Owner, fd: OwnedFd) -> Option<()> {
+        let (key, place): (_, fn(&mut Streams) -> &mut Option<OwnedFd>) = match owner {
+            Owner::Terminal(key) => (key, |s| &mut s.terminal),
+            Owner::Input(key) => (key, |s| &mut s.input),
+            Owner::Output(key) => (key, |s| &mut s.output),
+            Owner::Errors(key) => (key, |s| &mut s.errors),
+            Owner::Listener | Owner::Lock => return None,
+        };
+        *place(&mut self.all.get_mut(&key)?.streams) = Some(fd);
+        Some(())
+    }
+    /// Everything that the next holder needs, but how they are.
+    pub fn streams(&self) -> impl Iterator<Item = (Owner, BorrowedFd<'_>)> {
+        self.all.iter().flat_map(|(key, kid)| {
+            let Streams { terminal, input, output, errors } = &kid.streams;
+            let all = [(Owner::Terminal(*key), terminal), (Owner::Input(*key), input), (Owner::Output(*key), output), (Owner::Errors(*key), errors)];
+            all.into_iter().filter_map(|(owner, fd)| Some((owner, fd.as_ref()?.as_fd())))
+        })
+    }
+
+    // ---- waiting
+
+    pub fn ends(&self) -> BorrowedFd<'_> {
+        self.ended.as_fd()
+    }
+    pub fn look_after(&self) -> Option<std::time::Duration> {
+        self.ended.look_after()
+    }
+    /// Whether somebody may have ended.
+    pub fn look(&mut self) -> io::Result<bool> {
+        self.ended.look()
+    }
+    /// Processes that this one didn't start as children of the holder's and that the system made its own: a keeper that ended
+    /// late, or in a container everybody whose parent has ended. Nobody else can let them go.
+    pub fn reap_strays(&self) {
+        for _ in 0..64 {
+            let Some(stray) = process::unreaped() else { return };
+            let is_ours = self.all.values().any(|kid| !kid.gone && kid.process == Some(stray));
+            if is_ours || process::reap(stray).is_err() {
+                return; // it is told soon, and others are looked for after it
+            }
+        }
+    }
+    pub fn may_have_ended(&self, key: ChildKey) -> bool {
+        self.ended.is_asked_about(key)
+    }
+
+    pub fn start_by(&self, key: ChildKey) -> By<'_> {
+        match self.all.get(&key) {
+            Some(Kid { stage: Stage::Starting { words, .. }, .. }) => By::Descriptor(words.as_fd()),
+            Some(Kid { stage: Stage::Failed(..), process: Some(_), .. }) => By::End,
+            _ => By::Now,
+        }
+    }
+    pub fn input(&self, key: ChildKey) -> Option<BorrowedFd<'_>> {
+        let streams = &self.all.get(&key)?.streams;
+        streams.terminal.as_ref().or(streams.input.as_ref()).map(AsFd::as_fd)
+    }
+    pub fn output(&self, key: ChildKey) -> Option<BorrowedFd<'_>> {
+        let streams = &self.all.get(&key)?.streams;
+        streams.terminal.as_ref().or(streams.output.as_ref()).map(AsFd::as_fd)
+    }
+    pub fn errors(&self, key: ChildKey) -> Option<BorrowedFd<'_>> {
+        self.all.get(&key)?.streams.errors.as_ref().map(AsFd::as_fd)
+    }
+
+    // ---- its process
+
+    pub fn started(&mut self, key: ChildKey) -> Started {
+        let Some(kid) = self.all.get_mut(&key) else { return Started::Failed { step: Step::Prepare, errno: 0 } };
+        kid.hear();
+        match &kid.stage {
+            Stage::Starting { .. } => Started::Waiting,
+            Stage::Ran(program) => Started::Running(*program),
+            Stage::Failed(step, errno) => {
+                let failed = Started::Failed { step: *step, errno: *errno };
+                // An error: it isn't there to be reaped any more
+                if kid.process.is_some_and(|process| matches!(process::reap(process), Ok(None))) {
+                    return Started::Waiting;
+                }
+                self.forget(key);
+                failed
+            }
+        }
+    }
+
+    pub fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+        while let Some((key, told)) = self.ended.next() {
+            let Some(kid) = self.all.get_mut(&key) else { continue };
+            kid.hear();
+            // One that never ran isn't named here, but by `started`. One that says nothing yet and has ended says it soon
+            if kid.gone || !matches!(kid.stage, Stage::Ran(_)) {
+                continue;
+            }
+            let Some(process) = kid.process else { continue };
+            let exit = if kid.ours {
+                match process::reap(process) {
+                    Ok(None) => continue,
+                    Ok(Some(exit)) => exit,
+                    Err(_) => process::Exit::default(), // it isn't there any more, and nobody can say how that came
+                }
+            } else if told || process::life(process, kid.born) == Life::Ended {
+                self.ended.told(key)
+            } else {
+                continue;
+            };
+            kid.gone = true;
+            self.ended.forget(key);
+            return Some((key, Exit { code: exit.code, signal: exit.signal }));
+        }
+        None
+    }
+
+    /// `false`: there is no such signal.
+    pub fn signal(&self, key: ChildKey, signal: u8, whom: Whom) -> bool {
+        if !(1..=SIGNALS).contains(&signal) {
+            return false;
+        }
+        let Some(kid) = self.all.get(&key).filter(|kid| !kid.gone) else { return true };
+        let Some(process) = kid.process else { return true };
+        let (signal, group) = (i32::from(signal), whom == Whom::Group);
+        let by_number = || {
+            let sent = if group { process::signal_group(process, signal) } else { process::signal(process, signal) };
+            // one that was just forked leads no group yet, and nobody else is with it
+            if group && sent.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::ESRCH)) { process::signal(process, signal) } else { sent }
+        };
+        // Our own child keeps its number until it is reaped, and that is when its end is told
+        let _ = if kid.ours {
+            by_number()
+        } else {
+            let is_still_it = || kid.born != 0 && process::life(process, kid.born) == Life::Runs;
+            self.ended.signal(process, signal, group).unwrap_or_else(|| if is_still_it() { by_number() } else { Ok(()) })
+        };
+        true
+    }
+
+    pub fn front(&self, key: ChildKey, started: Program) -> Front {
+        let Some(terminal) = self.all.get(&key).and_then(|kid| kid.streams.terminal.as_ref()) else { return Front::default() };
+        let group = pty::front(terminal).map_or(0, |group| group.as_raw_nonzero().get());
+        let runs = Pid::from_raw(started.pid).and_then(file_of);
+        Front { group, own: group == started.pid, same_program: started.file.is_some() && runs == started.file, line_editing: pty::line_editing(terminal) }
+    }
+
+    pub fn resize(&self, key: ChildKey, size: Size) {
+        if let Some(terminal) = self.all.get(&key).and_then(|kid| kid.streams.terminal.as_ref()) {
+            let _ = pty::resize(terminal, start::size(size));
+        }
+    }
+
+    // ---- its streams
+
+    pub fn write_input(&self, key: ChildKey, bytes: &[u8]) -> Write {
+        let Some(input) = self.input(key) else { return Write::Gone };
+        loop {
+            return match rustix::io::write(input, bytes) {
+                Ok(count) => Write::Took(count),
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::AGAIN) => Write::Took(0),
+                Err(_) => Write::Gone,
+            };
+        }
+    }
+    pub fn close_input(&mut self, key: ChildKey) {
+        if let Some(kid) = self.all.get_mut(&key) {
+            kid.streams.input = None;
+        }
+    }
+    pub fn read_output(&self, key: ChildKey, into: &mut [u8]) -> Read {
+        read(self.output(key), into)
+    }
+    pub fn read_errors(&self, key: ChildKey, into: &mut [u8]) -> Read {
+        read(self.errors(key), into)
+    }
+    pub fn output_waiting(&self, key: ChildKey) -> usize {
+        self.output(key).and_then(|output| rustix::io::ioctl_fionread(output).ok()).and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+    }
+
+    pub fn close(&mut self, key: ChildKey) {
+        if let Some(kid) = self.all.get_mut(&key) {
+            kid.streams = Streams::default();
+        }
+    }
+    pub fn forget(&mut self, key: ChildKey) {
+        self.all.remove(&key);
+        self.ended.forget(key);
+    }
+
+    /// Those that still run, and whether they are on a terminal.
+    pub fn running(&self) -> Vec<(ChildKey, bool)> {
+        self.all.iter().filter(|(_, kid)| !kid.gone).map(|(key, kid)| (*key, kid.streams.terminal.is_some())).collect()
+    }
+}
+
+impl Kid {
+    /// Reads what it says about its start, if it is starting, and what follows from that.
+    fn hear(&mut self) {
+        let Stage::Starting { words, said } = &mut self.stage else { return };
+        let mut word = [0; WORD];
+        loop {
+            match read(Some(words.as_fd()), &mut word) {
+                Read::Bytes(count) => said.extend(&word[..count]),
+                Read::Nothing => return,
+                Read::End | Read::Stranger => break,
+            }
+        }
+        self.stage = match (start::came(said), self.process) {
+            (Came::Ran, Some(process)) => Stage::Ran(Program { pid: process.as_raw_nonzero().get(), born: self.born, file: file_of(process) }),
+            (Came::Ran, None) => unreachable!("only a process can say that"),
+            (Came::Failed(step, errno), _) => {
+                self.streams = Streams::default();
+                Stage::Failed(step, errno)
+            }
+        };
+    }
+}
+
+fn file_of(process: Pid) -> Option<File> {
+    process::program(process).map(|(device, inode)| File { device, inode })
+}
+
+fn read(from: Option<BorrowedFd<'_>>, into: &mut [u8]) -> Read {
+    let Some(from) = from else { return Read::End };
+    loop {
+        return match rustix::io::read(from, &mut *into) {
+            Ok(0) => Read::End,
+            Ok(count) => Read::Bytes(count),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(rustix::io::Errno::AGAIN) => Read::Nothing,
+            Err(_) => Read::End, // Linux says EIO when nobody has a terminal's other end any more
+        };
+    }
+}

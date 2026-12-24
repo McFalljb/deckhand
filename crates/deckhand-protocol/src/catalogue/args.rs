@@ -1,5 +1,5 @@
 //! The arguments that several commands have, each with one name and one meaning, and how one is written down.
-//! `a_command_with_a_new_name` in `gen::catalogue` refuses a second name for what one of these is.
+//! `gen::catalogue` refuses a second name for what one of these is.
 
 use super::{Arg, Many, Need, Takes};
 

@@ -149,12 +149,17 @@ pub(super) const fn own(own: Own) -> Entry {
         Own::Do => entry!(Changes [
             must("file", Path, "the JavaScript file"),
             some("cap", "what it may do: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network`").may("it may only compute"),
-            TIMEOUT.may("it ends after 60 seconds"),
+            TIMEOUT.may("it ends after 5 seconds"),
+            may("max_memory_mb", Number, "how many megabytes it may take", "16"),
+            may("max_steps", Number, "how many steps of its program it may take", "100 million"),
             must("script_args", Text, "what the script gets as `deck.args`").many(Again).may("it gets none").placed(),
         ] "steps.js --cap read_state"),
         Own::Shot => entry!(Reads [
             must("path", Path, "the PNG file to write").may("a new file, whose path is printed").placed(),
             must("panel", Text, "only this panel").may("the whole window"),
+            may("theme", Text, "in this theme", "in the one that the user chose"),
+            may("mode", Word(&["dark", "light"]), "`dark` or `light`", "as the user has it"),
+            may("size", Text, "the window's size in pixels: `1200x800`", "a usual one"),
         ] "window.png"),
         Own::Diagnostics => entry!(Reads [
             must("log", Word(&["core", "window", "holder"]), "only this log").may("all of them"),
@@ -401,7 +406,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentCapabilities => gets!(Reads [HARNESS.may("every harness").placed()] "codex"),
         AgentRuleList => gets!(Reads [] ""),
         AgentReport | PanelSet | PanelRemove | CommentTake | SkillRecordUse => Offer::Integration,
-        ActionItemSet => gets!(Changes [must("items", Json, "every question you leave, the ones from before included: a list of `{\"id\": your own name for it, \"rev\": 1, and one more with each change, \"title\": the question, \"options\": [{\"label\": …}], \"free_text\": true or false, \"several\": true or false, \"otherwise\": what you do until there is an answer}`")]
+        ActionItemSet => gets!(Changes [must("items", Json, "every question you leave, the ones from before included: a list of `{\"id\": your own name for it, \"rev\": 1, and one more with each change, \"title\": the question, \"context\": what the user has to know, \"options\": [{\"label\": …}], \"free_text\": true or false, \"several\": true or false, \"otherwise\": what you do until there is an answer}`")]
             r#"'[{"id": "db", "rev": 1, "title": "Which database?", "options": [{"label": "SQLite"}, {"label": "Postgres"}], "free_text": true, "several": false, "otherwise": "I go on with SQLite."}]'"#),
 
         // Comments

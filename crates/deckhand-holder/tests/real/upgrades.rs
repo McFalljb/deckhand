@@ -321,8 +321,10 @@ fn a_keeper_leaves_no_trace() {
     for _ in 0..3 {
         assert_eq!(core.upgrade(&rig.programs.holder), None);
         core.attach(&mut rig);
-        core.ping();
-        rig.wait_until("neither a process nor a file", |rig| (rig.children(), rig.open_files()) == (vec![pid], files));
+        rig.wait_until("neither a process nor a file", |rig| {
+            core.ping(); // it looks for processes that nobody else can let go of whenever something happens
+            (rig.children(), rig.open_files()) == (vec![pid], files)
+        });
         assert_eq!(rig.threads(), 1, "a second one, and it could start nobody any more");
     }
 }

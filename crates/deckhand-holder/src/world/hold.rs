@@ -28,6 +28,9 @@ const END_WAIT: Duration = Duration::from_secs(2);
 
 /// `hold --run DIR --data DIR`.
 pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
+    // What was left open for it by mistake: whoever waits for the end of that would wait for as long as this process lives.
+    // SAFETY: it has opened nothing yet.
+    unsafe { fd::close_all_but(&[]) };
     let given = settle();
     let place = match prepare(run_dir) {
         Ok(place) => place,

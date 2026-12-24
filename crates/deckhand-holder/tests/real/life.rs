@@ -16,6 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("everything_ends_when_the_system_says_so", everything_ends_when_the_system_says_so),
     ("who_says_much_while_it_cleans_up_can_do_so", who_says_much_while_it_cleans_up_can_do_so),
     ("it_ends_by_itself_when_nobody_needs_it", it_ends_by_itself_when_nobody_needs_it),
+    ("who_started_it_isnt_kept_waiting", who_started_it_isnt_kept_waiting),
     ("its_log_is_bounded_and_goes_on_if_somebody_takes_it_away", its_log_is_bounded_and_goes_on_if_somebody_takes_it_away),
     ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
     ("a_program_that_is_no_core_is_never_started", a_program_that_is_no_core_is_never_started),
@@ -114,6 +115,15 @@ fn it_ends_by_itself_when_nobody_needs_it() {
     assert!((9_500..13_000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
     assert_eq!(rig.socket(), None);
     assert!(rig.holder.wait().unwrap().success());
+}
+
+/// For the end of a pipe that it left open for the holder by mistake: that would come only when the holder ends.
+fn who_started_it_isnt_kept_waiting() {
+    let (mut ours, left_open) = std::io::pipe().unwrap();
+    let mut rig = Rig::with(|command| crate::rig::before(command, move || deckhand_os::fd::pass_on(&left_open)));
+    assert!(crate::rig::readable(&ours, Duration::from_secs(5)), "it is still open");
+    assert_eq!(std::io::Read::read(&mut ours, &mut [0]).unwrap(), 0);
+    assert!(!rig.has_ended());
 }
 
 fn its_log_is_bounded_and_goes_on_if_somebody_takes_it_away() {

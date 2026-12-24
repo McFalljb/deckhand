@@ -1,0 +1,711 @@
+//! Who may do what: the one place that decides (`docs/plans/rust-core-rewrite.md` §1, 5 and §3.13). The core asks
+//! `decide` before a command does anything, and nothing else says yes or no.
+//!
+//! - [`Row`] is what the table says of a command, whoever sends it: `row(command)`.
+//! - [`Asker`] is who sends it, with what they were given. It is made from a [`Caller`] in one place.
+//! - [`Target`] is what the core knows of the thing the command is about. The row's [`About`] says what the
+//!   core has to look up for it.
+//!
+//! A question to the user about losing work ("a program still runs in this tab") isn't one of authority: the
+//! user's own commands are allowed here, and the command's own domain asks it.
+//!
+//! What the table can't know, the domains hold: which file it is, whose note, whether a skill is locked. The rules of
+//! v1 for that are listed with the part that owns each, in `tests/v1/refuses.txt`.
+
+mod table;
+pub mod v1;
+
+use crate::{
+    agent::Confinement,
+    caller::{AgentRole, Caller},
+    command::{
+        CommandName,
+        agents::{AgentConfigure, HarnessSetting},
+        desk::PolicySet,
+    },
+    error::{ErrorCode, Liftable, Refusal},
+    id::{AgentId, PluginId},
+    macros::choice,
+    plugin::PluginCapability,
+    policy::{
+        Act, AgentRights, Capability, Control, Decision, Level, Lift, Policy, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyScript, Reach, RoleRights, SettingRef, SwitchSetting,
+    },
+    settings::SettingName,
+    text::Secret,
+    which::{Place, Yes},
+};
+
+/// From which of their places the user may send a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Users {
+    pub here: bool,
+    pub browser: InBrowser,
+    /// From the core of another machine. Whether they sat at its window, that core has decided.
+    pub elsewhere: bool,
+}
+
+/// What the user may do from a browser: never more than at the window, however far away the target is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InBrowser {
+    Never,
+    /// It is asked for there, and the user agrees at this machine's window.
+    AsksHere,
+    May,
+}
+
+choice! {
+    /// What a command is about, and so what the core looks up before it asks: the fields of the `Is` of the
+    /// same name.
+    pub enum About {
+        /// The one who asks, or nothing in particular. No reach is needed, so no command that names a thing of
+        /// somebody else's can be about this.
+        Itself,
+        /// Deckhand on this machine as a whole.
+        Deckhand,
+        /// A project, session, tab, file or page. Nothing named: the caller's own session.
+        Thing,
+        /// What agents share: notes, old chats, the library and the checkouts a project has, and which agents there are.
+        Shared,
+        LibraryItem,
+        Agent,
+        /// One that is to be started.
+        NewAgent,
+        /// A job as it is.
+        Job,
+        /// What a job will do.
+        JobText,
+        /// An app's program, to be started.
+        App,
+        /// A setting, or what the user has before them: Atlas's drawer, and what has the keyboard.
+        Setting,
+        /// What `agent.configure` sets of a harness.
+        HarnessSetting,
+        /// Deckhand as a whole, in a narrow or a wide form.
+        Extent,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agents {
+    Never,
+    /// Each may, about itself. No setting takes it away: without it no agent can report or answer.
+    Itself,
+    May {
+        capability: Capability,
+        control: Control,
+        /// The control it takes for what the agent started itself.
+        started: Control,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plugins {
+    Never,
+    /// Each may, about itself.
+    Itself,
+    With(PluginCapability),
+}
+
+/// What a command does outside Deckhand, so that no agent gets past what confines it by asking the core.
+///
+/// `Programs` is for a command whose caller chooses the program, its arguments or what is typed into it. What only
+/// starts again, or shows, something the user set up isn't one: Atlas, an agent's restart, the login shell that is
+/// asked for its environment, the folder that is shown in Finder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// Changes something of Deckhand's that lasts. Most say so by their act already (`Row::lasts`).
+    Lasts,
+    Files,
+    Programs,
+    /// Starts one, unless the target is `harmless`, which says only that here.
+    MayStartPrograms,
+}
+
+/// When the user is asked, whatever is set for the kind of act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    ByAct,
+    /// Its outcome reaches further than the agent itself does (§3.16 B, D19).
+    UnlessFree,
+    /// It stops the work of several agents, and only the user can tell what that costs. Or a harness asks less from then on.
+    Always,
+}
+
+/// What the table says of one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub users: Users,
+    /// The user's alone, whatever anybody sets: what decides who may do what, and what runs as the user.
+    pub trust_root: bool,
+    pub about: About,
+    pub agents: Agents,
+    /// What kind of act it is, if somebody can be asked about that kind.
+    pub act: Option<Act>,
+    pub effect: Effect,
+    pub asks: Asks,
+    pub scripts: bool,
+    pub plugins: Plugins,
+}
+
+pub const fn row(command: CommandName) -> Row {
+    table::of(command)
+}
+
+impl Row {
+    /// The area it is in, for agents.
+    pub const fn capability(&self) -> Option<Capability> {
+        match self.agents {
+            Agents::May { capability, .. } => Some(capability),
+            Agents::Never | Agents::Itself => None,
+        }
+    }
+
+    /// Whether only this machine's own agents and scripts may: what looks after Deckhand itself, services, what
+    /// is remembered or told to every agent here, and what an agent says of itself.
+    pub const fn local_only(&self) -> bool {
+        matches!(self.agents, Agents::Itself | Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
+            || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
+    }
+
+    /// Whether it changes something that is still there when the agent is gone. Nobody who may only read does.
+    pub const fn lasts(&self) -> bool {
+        use Act::*;
+        matches!(self.effect, Effect::Lasts | Effect::Files) || matches!(self.act, Some(Delete | WriteFiles | WriteLibrary | WriteNote | CurateNotes | WriteSkill | Customise | ChangeSettings))
+    }
+
+    /// When the user is asked about this target, whatever is set for the kind of act. For everybody who isn't the
+    /// user, so that no kind of caller is forgotten.
+    fn asks_about(&self, target: &Target) -> Asks {
+        match self.asks {
+            // It will run outside its author's limits (D19).
+            Asks::ByAct if target.is == (Is::JobText { beyond_author: true }) => Asks::UnlessFree,
+            // Who agrees to this isn't asked by the harness any more.
+            _ if matches!(target.is, Is::HarnessSetting { weakens: true, .. }) => Asks::Always,
+            asks => asks,
+        }
+    }
+}
+
+/// Who asks, with what they were given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Asker<'a> {
+    UserHere,
+    UserInBrowser,
+    UserElsewhere,
+    Agent(&'a AgentRights),
+    /// With what is set on this machine: for scripts, and the level.
+    Script(&'a Policy),
+    Plugin(&'a [PluginCapability]),
+    /// In a sandbox. No row lets one do anything.
+    Sandboxed,
+    /// An app's program, or a page: they answer and never ask.
+    Content,
+    Core,
+    /// One whose rights nobody knows any more.
+    Nobody,
+}
+
+/// Where the core keeps what callers were given.
+pub trait Holds {
+    fn agent(&self, agent: &AgentId) -> Option<&AgentRights>;
+    /// What holds outside any project: a script belongs to none.
+    fn everywhere(&self) -> &Policy;
+    /// The capabilities approved for the version that runs.
+    fn plugin(&self, plugin: &PluginId) -> Option<&[PluginCapability]>;
+}
+
+impl Caller {
+    pub fn asker<'a>(&self, holds: &'a impl Holds) -> Asker<'a> {
+        match self {
+            Self::UserHere {} => Asker::UserHere,
+            Self::UserInBrowser { .. } => Asker::UserInBrowser,
+            Self::UserElsewhere { .. } => Asker::UserElsewhere,
+            Self::Agent { agent, role } => holds.agent(agent).filter(|rights| rights.role == *role).map_or(Asker::Nobody, Asker::Agent),
+            Self::Sandboxed { .. } => Asker::Sandboxed,
+            Self::Script {} => Asker::Script(holds.everywhere()),
+            Self::Plugin { plugin } => holds.plugin(plugin).map_or(Asker::Nobody, Asker::Plugin),
+            Self::App { .. } | Self::TabHost { .. } => Asker::Content,
+            Self::Core {} => Asker::Core,
+        }
+    }
+}
+
+/// What a command is about, as the core found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// The nearest reach that includes it, from where the caller is. If the command is about several things:
+    /// the farthest of them. `PairedMachines` for whatever another machine is asked for.
+    pub at: Reach,
+    /// Nothing gets lost: the tab is idle, the text is saved, the file to be written is in the agent's own project,
+    /// or it is only a preview. Then there is nothing to ask about. For a row that `MayStartPrograms`: it starts none.
+    /// `pane.split` moves a tab that is there, `job.set_enabled` switches the job off. When in doubt, false.
+    pub harmless: bool,
+    /// The command of the switch that is off, if this belongs to something the user switched off.
+    pub off: Option<CommandName>,
+    pub is: Is,
+}
+
+/// What the core looked up. Each kind has its own facts, so none can be forgotten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Is {
+    Itself,
+    Deckhand,
+    /// `started`: by the caller. `taken_over`: an agent opened it, and the user has typed there.
+    Thing {
+        started: bool,
+        taken_over: bool,
+    },
+    Shared,
+    /// `granted`: a saved grant of the user covers this agent, this act and this item, and isn't paused.
+    LibraryItem {
+        granted: bool,
+    },
+    /// `other_account`: of the caller's harness, on another account.
+    Agent {
+        started: bool,
+        taken_over: bool,
+        muted: bool,
+        other_account: bool,
+        atlas: bool,
+    },
+    /// `beside`: in a tab or session of its own, not as a subagent of the caller.
+    NewAgent {
+        beside: bool,
+    },
+    Job,
+    /// `beyond_author`: it has a script, `script_env` or `access: full`, before or after the change.
+    JobText {
+        beyond_author: bool,
+    },
+    /// `listed`: the project's own list names it.
+    App {
+        listed: bool,
+    },
+    /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting`.
+    /// `atlas.show`: guarded when it closes Atlas's drawer, and when Atlas itself asks. `view.focus`: guarded for
+    /// whatever takes the user's keys (the palette, Settings, a sheet, a picker, the prompt of Atlas).
+    Setting {
+        guarded: bool,
+        window: bool,
+    },
+    /// `guarded`: the same. `weakens`: with it the harness does something without asking the user. See
+    /// `Is::harness_setting`.
+    HarnessSetting {
+        guarded: bool,
+        weakens: bool,
+    },
+    /// `wide`: only for the user at this machine's window, among the user's places. To let all plugins go on, to
+    /// undo everything since some time, to give an agent access from a browser that was paired long ago, to open a
+    /// plugin's page, or to apply a template instead of showing what it would do.
+    Extent {
+        wide: bool,
+    },
+}
+
+impl Is {
+    pub const fn about(&self) -> About {
+        match self {
+            Self::Itself => About::Itself,
+            Self::Deckhand => About::Deckhand,
+            Self::Thing { .. } => About::Thing,
+            Self::Shared => About::Shared,
+            Self::LibraryItem { .. } => About::LibraryItem,
+            Self::Agent { .. } => About::Agent,
+            Self::NewAgent { .. } => About::NewAgent,
+            Self::Job => About::Job,
+            Self::JobText { .. } => About::JobText,
+            Self::App { .. } => About::App,
+            Self::Setting { .. } => About::Setting,
+            Self::HarnessSetting { .. } => About::HarnessSetting,
+            Self::Extent { .. } => About::Extent,
+        }
+    }
+    const fn started(&self) -> bool {
+        matches!(self, Self::Thing { started: true, .. } | Self::Agent { started: true, .. })
+    }
+    /// Whether only this machine's window may, among the user's places.
+    const fn at_the_window(&self) -> bool {
+        matches!(self, Self::Extent { wide: true } | Self::Setting { window: true, .. })
+    }
+    const fn atlas(&self) -> bool {
+        matches!(self, Self::Agent { atlas: true, .. })
+    }
+}
+
+impl Target {
+    /// The caller itself, or nothing in particular.
+    pub const ITSELF: Self = Self::new(Reach::OwnSession, Is::Itself);
+
+    pub const fn new(at: Reach, is: Is) -> Self {
+        Self { at, harmless: false, off: None, is }
+    }
+}
+
+/// What `decide` says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Allow,
+    /// Allowed by a saved grant, so the change belongs to that grant's undo group.
+    Granted,
+    /// Once the user says yes.
+    Ask,
+    Refuse(Refusal),
+}
+
+/// Whether `asker` may send `command` about `target`.
+///
+/// # Panics
+/// If `target` isn't what the row says the command is about. That is a mistake in the core.
+pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdict {
+    let row = row(command);
+    assert_eq!(row.about, target.is.about(), "{command}: the core looked up something else");
+    let outcome = match asker {
+        Asker::Core => Ok(Verdict::Allow),
+        Asker::UserHere => user(row.users.here, &row, target),
+        // Another machine's services are for its own window, and for that of a machine it is paired with (D10).
+        Asker::UserInBrowser if row.capability() == Some(Capability::Services) && target.at == Reach::PairedMachines => user(false, &row, target),
+        Asker::UserInBrowser => {
+            let may = user(row.users.browser != InBrowser::Never && !target.is.at_the_window(), &row, target);
+            if row.users.browser == InBrowser::AsksHere { may.map(|_| Verdict::Ask) } else { may }
+        }
+        // (from there, never on to a third machine)
+        Asker::UserElsewhere => user(row.users.elsewhere && !target.is.at_the_window() && target.at < Reach::PairedMachines, &row, target),
+        Asker::Agent(rights) => agent(rights, &row, target),
+        Asker::Script(policy) => script(policy, &row, target),
+        Asker::Plugin(capabilities) => plugin(capabilities, &row, target),
+        Asker::Sandboxed => Err(users_only("Nothing in a sandbox may ask Deckhand for this.")),
+        Asker::Content => Err(users_only("The program of a tab can't send commands.")),
+        Asker::Nobody => Err(users_only("Deckhand doesn't know this caller any more.")),
+    };
+    outcome.unwrap_or_else(Verdict::Refuse)
+}
+
+/// Whether this place of the user may say yes to a question about `command`: only one that could have sent
+/// it. So a browser can't agree to what is for this machine's window.
+pub fn may_answer(user: Asker<'_>, command: CommandName, target: &Target) -> bool {
+    matches!(user, Asker::UserHere | Asker::UserInBrowser | Asker::UserElsewhere) && decide(user, command, target) == Verdict::Allow
+}
+
+/// What `confirm.accept` takes: whoever has it may say yes. Only somebody who `may_answer` is told it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct AcceptToken(Secret);
+
+impl AcceptToken {
+    /// `command` and `target`: what the question is about.
+    pub fn told_to(reader: Asker<'_>, command: CommandName, target: &Target, token: Secret) -> Option<Self> {
+        may_answer(reader, command, target).then_some(Self(token))
+    }
+    /// To compare in constant time. Never to print.
+    pub fn reveal(&self) -> &str {
+        self.0.reveal()
+    }
+}
+crate::id::no_ids!(AcceptToken);
+#[cfg(test)]
+impl crate::sample::Sample for AcceptToken {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        Self(crate::sample::Sample::sample(from))
+    }
+}
+
+type Outcome = Result<Verdict, Refusal>;
+
+fn users_only(message: &str) -> Refusal {
+    Refusal::new(ErrorCode::UserOnly, message)
+}
+
+fn user(here: bool, row: &Row, target: &Target) -> Outcome {
+    // Another machine only takes what a user may send from elsewhere.
+    if here && (target.at < Reach::PairedMachines || row.users.elsewhere && !target.is.at_the_window()) {
+        return Ok(Verdict::Allow);
+    }
+    Err(users_only("This can only be done in Deckhand's own window, on the machine it is about."))
+}
+
+/// The rules that no setting loosens, for everybody but the user.
+fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
+    if row.local_only() && target.at == Reach::PairedMachines {
+        return Err(users_only("On another machine only the user can do this."));
+    }
+    match target.is {
+        Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. } => Err(users_only("Only the user does this.")),
+        Is::Agent { other_account: true, .. } => Err(Refusal::new(ErrorCode::NotFound, "There is no such agent.")),
+        Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
+        Is::Agent { taken_over: true, .. } | Is::Thing { taken_over: true, .. } if row.act == Some(Act::CloseTab) => {
+            Err(Refusal::new(ErrorCode::TakenOver, "The user has typed there, so only they close it."))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The rules that no setting loosens, for agents.
+fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(), Refusal> {
+    if rights.role == AgentRole::Job {
+        if matches!(row.about, About::Job | About::JobText) {
+            return Err(users_only("A job can't create, change, start or stop jobs."));
+        }
+        if row.act == Some(Act::Delete) {
+            return Err(users_only("A job never deletes anything: nobody is there to agree."));
+        }
+        if row.asks_about(target) == Asks::Always {
+            return Err(users_only("This always needs the user's yes, and nobody watches a job."));
+        }
+    }
+    let (confinement, shell) = (rights.bounds.confinement, rights.bounds.shell);
+    let fits = match row.effect {
+        // Another machine's sandbox, or a run whose confinement nobody knows, counts as one that may only read.
+        _ if row.lasts() && confinement > Confinement::Sandboxed => false,
+        Effect::None | Effect::Lasts => true,
+        Effect::Files => confinement == Confinement::None || distance(row, target) == Reach::OwnSession,
+        Effect::MayStartPrograms if target.harmless => true,
+        Effect::Programs | Effect::MayStartPrograms => {
+            // A listed app is the project's own, and the harness still asks as it does.
+            let listed = target.is == Is::App { listed: true };
+            shell && (confinement == Confinement::None || listed && confinement == Confinement::Sandboxed)
+        }
+    };
+    if !fits {
+        return Err(users_only("This agent is confined, and this would get past that."));
+    }
+    if target.is == (Is::NewAgent { beside: true }) && !rights.opens_tabs {
+        return Err(users_only("An agent that another one opened can't open more tabs."));
+    }
+    Ok(())
+}
+
+/// Everything that stands in the way and that a setting can change. All of it, so that a refusal names every
+/// setting it takes. A preset comes first: it sets the others anew.
+#[derive(Default)]
+struct InTheWay {
+    settings: Vec<(Liftable, SettingRef)>,
+    /// Something is in the way that no setting of this machine changes. Then none is named.
+    given_less: bool,
+}
+
+impl InTheWay {
+    fn add(&mut self, code: Liftable, lifts: Option<Vec<SettingRef>>) {
+        self.given_less |= lifts.is_none();
+        self.settings.extend(lifts.into_iter().flatten().map(|setting| (code, setting)));
+    }
+    fn refusal(self, message: &str, capability: Option<Capability>) -> Option<Refusal> {
+        let mut settings = self.settings.into_iter();
+        let (code, setting) = settings.next()?;
+        Some(Refusal::liftable(code, message, Lift { setting, also: settings.map(|(_, setting)| setting).collect(), capability }))
+    }
+}
+
+fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
+    let Agents::May { capability, control, started } = row.agents else {
+        let itself = row.agents == Agents::Itself && target.at < Reach::PairedMachines;
+        return if itself { Ok(Verdict::Allow) } else { Err(users_only("No agent can do this.")) };
+    };
+    whoever(row, target)?;
+    whatever_is_set(rights, row, target)?;
+
+    let role = rights.role;
+    let act = act_of(row, target);
+    let has_grant = target.is == (Is::LibraryItem { granted: true });
+    // On Strict no grant answers. For a job that was given no more than a question, another preset is the way.
+    let grant_waits = has_grant && role == AgentRole::Job && rights.level() == Level::Strict;
+    let grant_waits = grant_waits && rights.bounds.capability(capability).min(act.map_or(Decision::Allow, |act| rights.bounds.act(act))) == Decision::Ask;
+    let granted = has_grant && (rights.level() != Level::Strict || grant_waits);
+    // Nobody is there to say yes to a job, so for one a question is a refusal, unless a grant answers it.
+    let waits = role != AgentRole::Job || granted;
+    let needed = if waits { Decision::Ask } else { Decision::Allow };
+    let mut asked = false;
+    let mut way = InTheWay::default();
+    if let Some(command) = target.off {
+        way.add(Liftable::SwitchedOff, Some(vec![SettingRef::Switch(SwitchSetting { command })]));
+    }
+
+    let asks = row.asks_about(target);
+    let mut under = None;
+    if asks == Asks::UnlessFree && rights.level() != Level::Free {
+        asked = true;
+        under = (!waits).then_some((Liftable::Unattended, Level::Free));
+    }
+    if target.is.atlas() && row.act == Some(Act::MessageAgent) && rights.level() == Level::Strict {
+        under = Some((Liftable::NotPermitted, Level::Balanced));
+    }
+    if grant_waits {
+        under = Some((Liftable::Unattended, Level::Balanced));
+    }
+    let preset;
+    let rights = match under {
+        None => rights,
+        Some((code, needed)) => {
+            way.add(code, rights.lifts_level(needed));
+            // It sets the rest anew: what else it takes is what is still in the way then.
+            preset = rights.under(needed);
+            &preset
+        }
+    };
+    let mut weigh = |decision: Decision, lifts: Option<Vec<SettingRef>>| {
+        asked |= decision == Decision::Ask;
+        if decision < needed {
+            way.add(if decision == Decision::Deny { Liftable::NotPermitted } else { Liftable::Unattended }, lifts);
+        }
+    };
+    let below = |decision: Option<&Decision>| *decision.unwrap_or(&Decision::Deny) < needed;
+    let in_area = rights.lifts(rights.bounds.capability(capability) >= needed, |it| {
+        below(it.allows.capabilities.get(&capability)).then_some(PolicyChange::Capability(PolicyCapability { role: it.role, capability, decision: needed }))
+    });
+    weigh(rights.capability(capability), in_area);
+    if let Some(act) = act {
+        let of_act = rights.lifts(rights.bounds.act(act) >= needed, |it| below(it.allows.acts.get(&act)).then_some(PolicyChange::Act(PolicyAct { role: it.role, act, decision: needed })));
+        weigh(rights.act(act), of_act);
+    }
+    let takes = takes(if target.is.started() { started } else { control }, capability, row, target);
+    if takes > rights.control() {
+        let lift = |it: &RoleRights| (it.allows.control < takes).then_some(PolicyChange::Control(PolicyControl { role: it.role, control: takes }));
+        way.add(Liftable::NotPermitted, rights.lifts(rights.bounds.control >= takes, lift));
+    }
+    way.add(Liftable::OutOfReach, rights.lifts_reach(distance(row, target)));
+
+    if way.given_less {
+        return Err(Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes."));
+    }
+    let message = way.settings.first().map_or("", why_not);
+    if let Some(refusal) = way.refusal(message, Some(capability)) {
+        return Err(refusal);
+    }
+    Ok(match (asks, asked) {
+        (Asks::Always, _) => Verdict::Ask,
+        (_, false) => Verdict::Allow,
+        (_, true) if granted => Verdict::Granted,
+        (_, true) => Verdict::Ask,
+    })
+}
+
+/// What an agent is told about the first thing in its way.
+const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
+    let change = if let SettingRef::Policy(set) = &first.1 { Some(&set.change) } else { None };
+    match (first.0, change) {
+        (Liftable::SwitchedOff, _) => "The user switched this off.",
+        (Liftable::OutOfReach, _) => "This is farther than the agent may reach.",
+        (Liftable::Unattended, _) => "This needs the user's yes, and nobody watches a job.",
+        (Liftable::NotPermitted, Some(PolicyChange::Capability(_))) => "Agents may not do this kind of work here.",
+        (Liftable::NotPermitted, Some(PolicyChange::Control(_))) => "This is beyond what the agent may handle.",
+        (Liftable::NotPermitted, Some(PolicyChange::Preset(_))) => "On Strict, agents can't write to Atlas.",
+        (Liftable::NotPermitted, _) => "Agents may not make this kind of change here.",
+    }
+}
+
+/// How far an agent has to reach for it.
+fn distance(row: &Row, target: &Target) -> Reach {
+    match row.about {
+        // Nothing near is out of reach. On another machine it is that machine's.
+        About::Itself | About::LibraryItem if target.at < Reach::PairedMachines => Reach::OwnSession,
+        // Atlas works for every project, so every agent has it near.
+        About::Agent if target.is.atlas() && target.at < Reach::PairedMachines => Reach::OwnSession,
+        About::Deckhand | About::Setting | About::HarnessSetting | About::Extent => target.at.max(Reach::AllLocal),
+        _ => target.at,
+    }
+}
+
+/// The control it takes: `row` says how much, and where the target is can make it more.
+fn takes(row_says: Control, capability: Capability, row: &Row, target: &Target) -> Control {
+    match target.is {
+        // What isn't in its own session is the user's.
+        Is::Thing { .. } | Is::App { .. } if target.at > Reach::OwnSession => row_says.max(Control::Workspace),
+        Is::Shared => {
+            // Beyond its own project an agent reads the notes and chats of linked ones, and nothing else of theirs.
+            // Only who looks after all of Deckhand sees more of those, or changes any (§3.16 C).
+            let (shared_with, beyond) = match capability {
+                Capability::Agents => return row_says,
+                Capability::Memory if row.act.is_none() => (Reach::LinkedProjects, Control::Deckhand),
+                _ if row.act.is_none() => (Reach::SameProject, Control::Workspace),
+                _ => (Reach::SameProject, Control::Deckhand),
+            };
+            if target.at > shared_with { row_says.max(beyond) } else { row_says }
+        }
+        _ => row_says,
+    }
+}
+
+/// The kind of act that somebody can be asked about here. To write to an agent that the caller started, or
+/// to end it, isn't any.
+fn act_of(row: &Row, target: &Target) -> Option<Act> {
+    // Whether a tab is idle or a file is in the agent's own project makes a difference to these. To delete
+    // something, to restart an agent or to change a setting is never without effect.
+    let can_be_harmless = matches!(row.act, Some(Act::CloseTab | Act::WriteFiles | Act::WriteLibrary | Act::OpenLink)) && row.effect != Effect::MayStartPrograms;
+    let own_agent = matches!((target.is, row.act), (Is::Agent { started: true, .. }, Some(Act::CloseTab | Act::MessageAgent)));
+    row.act.filter(|_| !own_agent && !(target.harmless && can_be_harmless))
+}
+
+fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
+    if !row.scripts || target.at == Reach::PairedMachines {
+        return Err(users_only("A script can't do this."));
+    }
+    whoever(row, target)?;
+    let mut way = InTheWay::default();
+    if let Some(command) = target.off {
+        way.add(Liftable::SwitchedOff, Some(vec![SettingRef::Switch(SwitchSetting { command })]));
+    }
+    let act = act_of(row, target).map(|act| (act, policy.scripts.act(act)));
+    if let Some((act, Decision::Deny)) = act {
+        let change = PolicyChange::Script(PolicyScript { act, decision: Decision::Ask });
+        way.add(Liftable::NotPermitted, Some(vec![SettingRef::Policy(PolicySet { change, place: Place::Default(Yes) })]));
+    }
+    let message = if target.off.is_some() { "The user switched this off." } else { "Scripts may not make this kind of change here." };
+    if let Some(refusal) = way.refusal(message, None) {
+        return Err(refusal);
+    }
+    let asks = match row.asks_about(target) {
+        Asks::Always => true,
+        Asks::UnlessFree => policy.level != Level::Free,
+        Asks::ByAct => false,
+    };
+    Ok(if asks || matches!(act, Some((_, Decision::Ask))) { Verdict::Ask } else { Verdict::Allow })
+}
+
+fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outcome {
+    let may = match row.plugins {
+        Plugins::Never => false,
+        Plugins::Itself => true,
+        Plugins::With(capability) => capabilities.contains(&capability),
+    };
+    if !may {
+        return Err(users_only("This plugin wasn't approved for that."));
+    }
+    if target.at == Reach::PairedMachines {
+        return Err(users_only("A plugin acts only on the machine it runs on."));
+    }
+    whoever(row, target)?;
+    if let Some(command) = target.off {
+        let lift = Lift { setting: SettingRef::Switch(SwitchSetting { command }), also: vec![], capability: None };
+        return Err(Refusal::liftable(Liftable::SwitchedOff, "The user switched this off.", lift));
+    }
+    // (no level is about plugins, so none lets one do without the user's yes)
+    let asks = row.asks_about(target) != Asks::ByAct || act_of(row, target).is_some();
+    Ok(if asks { Verdict::Ask } else { Verdict::Allow })
+}
+
+impl Is {
+    /// `plugin.pause_all`: anywhere the user stops them, and at the window they let them go on.
+    pub const fn all_plugins(paused: bool) -> Self {
+        Self::Extent { wide: !paused }
+    }
+    /// Agents, scripts and plugins change how things look, and nothing else. What reaches the user when they
+    /// aren't looking is set at this machine's window. A new setting counts as guarded.
+    pub const fn setting(name: SettingName) -> Self {
+        use SettingName::*;
+        Self::Setting { guarded: !matches!(name, Theme | Appearance | TextSize | TerminalTextSize | ReduceMotion | DimPanes), window: matches!(name, AtlasNotifications | Notifications) }
+    }
+    /// The same for `agent.configure`: Atlas chooses a model and how it thinks, and for one project its flags and its account,
+    /// too. What counts everywhere of these, what a harness goes on with at a limit, that it never asks, and whether a
+    /// project uses it at all, only the user does. `weakens`: the harness's adapter says that it does something without
+    /// asking with these flags. When in doubt, true.
+    pub const fn harness_setting(to: &AgentConfigure, weakens: bool) -> Self {
+        use HarnessSetting::*;
+        let guarded = match to.set {
+            Model(_) => false,
+            Flags(_) | Account(_) => matches!(to.place, Place::Default(_)),
+            Fallback(_) | SkipPermissions(_) | Use(_) => true,
+        };
+        Self::HarnessSetting { guarded, weakens }
+    }
+}

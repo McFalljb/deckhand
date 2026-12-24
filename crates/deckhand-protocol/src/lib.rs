@@ -1,5 +1,54 @@
 //! The one definition of what Deckhand and its clients say to each other (docs/plans/rust-core-rewrite.md §3.7).
+//!
+//! | To find | Look in |
+//! |---|---|
+//! | how bytes become messages, and large things travel | [`frame`], [`json`], [`number`], [`limits`], [`stream`] |
+//! | the first message and its answer | [`hello`], [`version`] |
+//! | every message after it | [`message`] |
+//! | every command, with its arguments and reply | [`command`], [`which`] |
+//! | why something is refused, and what to do then | [`error`] |
+//! | what a client is shown | [`view`], [`table`] |
+//! | who asks, what they may, and who decides | [`caller`], [`policy`], [`authority`] |
+//! | what confines a program | [`sandbox`] |
+//! | what agents do and report | [`activity`], [`agent`] |
+//!
+//! `deckhand-gen` writes the schema, TypeScript and the plugin SDK's types from these types. That is the feature
+//! `export`. Its derives double the time to build, so while you work test without it: `cargo test -p deckhand-protocol`.
+//!
+//! Every crate waits for this one. A wire type is written with a macro of `macros`, never with serde's derives: those
+//! make a reader for each kind of deserializer, a thousand types times.
 
+pub mod activity;
+pub mod agent;
+pub mod authority;
+pub mod caller;
+pub mod command;
+pub mod error;
+pub mod frame;
 #[cfg(feature = "export")]
 pub mod r#gen;
+pub mod hello;
+pub mod id;
+pub mod image;
+pub mod json;
 pub mod limits;
+mod macros;
+pub mod memory;
+pub mod message;
+pub mod number;
+pub mod plugin;
+pub mod policy;
+#[cfg(test)]
+mod sample;
+pub mod sandbox;
+#[cfg(test)]
+mod schema_tests;
+pub mod settings;
+pub mod stream;
+pub mod table;
+pub mod text;
+pub mod version;
+pub mod view;
+pub mod which;
+#[cfg(test)]
+mod wire_tests;

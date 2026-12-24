@@ -1,0 +1,208 @@
+//! Made-up values of every wire type, for the round-trip tests. A value is read off a list of random
+//! bytes, so proptest can shrink one that fails by shortening the list.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    activity::NonEmpty,
+    command::{
+        automation::{ServiceSave, StyleMatch},
+        files::{DocEdit, DocImage},
+        library::{AgentProfileCreate, SkillOp, SkillWrite, ToolScope},
+        pages::AppCall,
+    },
+    frame::Grid,
+    id::{Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
+    json::{Json, Typed},
+    limits::GRID_MAX,
+    number::{Count, Serial},
+    plugin::{ServiceSpec, StyledKind},
+    text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, SocketAddress, Text, Wall},
+    which::OrAll,
+};
+
+pub trait Sample {
+    fn sample(from: &mut Source) -> Self;
+}
+
+/// What makes a made-up value fit its type's rule. Most have none; `checked!` types have one below.
+pub trait Mend: Sized {
+    fn mended(self) -> Self {
+        self
+    }
+}
+impl<T> Mend for T {}
+
+impl Grid {
+    pub fn mended(self) -> Self {
+        Self { cols: self.cols.clamp(1, GRID_MAX), rows: self.rows.clamp(1, GRID_MAX), cell_w: self.cell_w.max(1), cell_h: self.cell_h.max(1) }
+    }
+}
+impl DocImage {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl DocEdit {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl AppCall {
+    pub fn mended(self) -> Self {
+        let method = if self.check().is_ok() { self.method } else { "game.move:up/2".into() };
+        Self { method, ..self }
+    }
+}
+impl StyleMatch {
+    pub fn mended(self) -> Self {
+        let kind = self.kind.or(self.id.is_none().then_some(StyledKind::File));
+        Self { kind, ..self }
+    }
+}
+impl SkillWrite {
+    pub fn mended(self) -> Self {
+        let scope = self.scope.or((self.op == SkillOp::Add).then_some(OrAll::ALL));
+        Self { scope, ..self }
+    }
+}
+impl AgentProfileCreate {
+    pub fn mended(self) -> Self {
+        let mut fields = self.fields.unwrap_or_default();
+        fields.harnesses.get_or_insert(OrAll::ALL);
+        Self { fields: Some(fields), ..self }
+    }
+}
+impl ToolScope {
+    pub fn mended(self) -> Self {
+        let named = self.check().is_ok();
+        let harnesses = if named { self.harnesses } else { NonEmpty::new(vec![HarnessId::new("pi").unwrap()]) };
+        Self { harnesses, ..self }
+    }
+}
+impl ServiceSave {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl ServiceSpec {
+    pub fn mended(self) -> Self {
+        let fits = |text: &String| !text.is_empty();
+        let port = self.ports.iter().flatten().next().map_or(8787, |port| (*port).max(1024));
+        let (argv, cmd) = if self.cmd.as_ref().is_some_and(fits) { (None, self.cmd) } else { (Some(vec!["mkdocs".into(), "".into()]), None) };
+        Self {
+            argv,
+            cmd,
+            pass_env: self.pass_env.map(|names| names.iter().map(|_| "_KEY1".into()).collect()),
+            ports: Some(vec![port]),
+            open: self.open.map(|_| format!("http://[::1]:{port}/x?y#z")),
+            health: self.health.map(|_| format!("tcp:{port}")),
+            ..self
+        }
+    }
+}
+
+pub struct Source {
+    bytes: Vec<u8>,
+}
+
+impl Source {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+    pub fn byte(&mut self) -> u8 {
+        self.bytes.pop().unwrap_or(0)
+    }
+    pub fn number(&mut self) -> u64 {
+        // Small ones and the largest: what lies between behaves like them.
+        match self.byte() {
+            255 => u64::MAX,
+            254 => (1 << 53) + 1,
+            small => u64::from(small),
+        }
+    }
+    pub fn one_of<T: Copy>(&mut self, of: &[T]) -> T {
+        of[(usize::from(self.byte()) << 8 | usize::from(self.byte())) % of.len()]
+    }
+    fn word(&mut self) -> &'static str {
+        self.one_of(&["a", "x-1", "src", "Fix the build", "ä€𝄞", "\"quoted\\\"", "0", "type"])
+    }
+}
+
+macro_rules! samples {
+    ($( $t:ty: $from:ident => $make:expr; )*) => { $(
+        impl Sample for $t { fn sample($from: &mut Source) -> Self { $make } }
+    )* };
+}
+
+samples! {
+    bool: from => from.byte() % 2 == 1;
+    u8: from => from.byte();
+    u16: from => from.number() as u16;
+    u32: from => from.number() as u32;
+    Count: from => { let n = from.number(); Count::new(n).unwrap_or(Count::MAX) };
+    Serial: from => { let n = from.number(); Serial::new(n).unwrap_or(Serial::MAX) };
+    i32: from => from.number() as i32;
+    // (few of them are exact in binary)
+    f64: from => from.number() as u32 as f64 / 997.0;
+    String: from => from.word().into();
+    Typed: from => Typed::of(&Json::sample(from));
+    Json: from => serde_json::from_str(from.one_of(&[r#"{"b":[1,"ä",null],"a":{"deep":true}}"#, "{}", r#"{"z":0,"b":18446744073709551617}"#])).unwrap();
+    Line: from => Line::new(from.word()).unwrap();
+    AccountName: from => AccountName::new(from.word()).unwrap();
+    Text: from => Text::new(format!("{}\n{}", from.word(), from.word())).unwrap();
+    HostPath: from => HostPath::new(format!("/{}", from.word())).unwrap();
+    GuestPath: from => GuestPath::new(format!("/{}", from.word())).unwrap();
+    FileArg: from => FileArg::new(from.one_of(&["src/a.rs", "/etc/hosts", "~/x", "@0123456789abcdef0123456789abcdef/a"])).unwrap();
+    HarnessId: from => HarnessId::new(from.one_of(&["pi", "claude", "goose"])).unwrap();
+    SocketAddress: from => SocketAddress::new(from.one_of(&["127.0.0.1:7433", "0.0.0.0:80", "[::1]:7433"])).unwrap();
+    Secret: from => Secret::new(from.word());
+    Sha256: from => Sha256([from.byte(); 32]);
+    Wall: from => Wall::at(from.number() as i64);
+    MachineId: from => MachineId([from.byte(); 8]);
+    SandboxId: from => SandboxId::new(1 + u64::from(from.byte()));
+    StoreEpoch: from => StoreEpoch(from.number());
+    RequestId: from => RequestId { epoch: Sample::sample(from), client: from.number(), seq: Seq::new(1 + u64::from(from.byte())) };
+    std::num::NonZeroU16: from => std::num::NonZeroU16::new(1 + u16::from(from.byte())).unwrap();
+    std::num::NonZeroU32: from => std::num::NonZeroU32::new(1 + u32::from(from.byte())).unwrap();
+}
+
+trait SampleLocal: Local {
+    fn sample_local(from: &mut Source) -> Self {
+        Self::read(from.one_of(&["1", "7", "42", "9999999999999999999"])).unwrap()
+    }
+}
+impl SampleLocal for Seq {}
+impl SampleLocal for Name {}
+
+impl<K: Kind> Sample for Id<K>
+where
+    K::Local: SampleLocal,
+{
+    fn sample(from: &mut Source) -> Self {
+        let machine = Option::<MachineId>::sample(from);
+        let mut id = Self::here(K::Local::sample_local(from));
+        id.machine = machine;
+        id
+    }
+}
+impl<T: Sample> Sample for Option<T> {
+    fn sample(from: &mut Source) -> Self {
+        (from.byte() % 2 == 1).then(|| T::sample(from))
+    }
+}
+impl<T: Sample> Sample for Vec<T> {
+    fn sample(from: &mut Source) -> Self {
+        (0..from.byte() % 3).map(|_| T::sample(from)).collect()
+    }
+}
+impl<T: Sample> Sample for Box<T> {
+    fn sample(from: &mut Source) -> Self {
+        Box::new(T::sample(from))
+    }
+}
+impl<K: Sample + Ord, T: Sample> Sample for BTreeMap<K, T> {
+    fn sample(from: &mut Source) -> Self {
+        (0..from.byte() % 3).map(|_| (K::sample(from), T::sample(from))).collect()
+    }
+}

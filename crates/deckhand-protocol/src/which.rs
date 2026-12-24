@@ -43,6 +43,18 @@ one_of! {
         Default(Yes) = "default",
         Project(ProjectId) = "project",
     }
+    /// Where a tool is on or off. Chats have tools of their own, and are in no project.
+    pub enum ToolPlace {
+        /// Wherever nothing else was chosen.
+        Default(Yes) = "default",
+        Chats(Yes) = "chats",
+        Project(ProjectId) = "project",
+    }
+    /// What can follow a template: everything but the default, which no template sets.
+    pub enum TemplatePlace {
+        Chats(Yes) = "chats",
+        Project(ProjectId) = "project",
+    }
     pub enum NoticesOf {
         Notice(NoticeId) = "notice",
         Session(SessionId) = "session",

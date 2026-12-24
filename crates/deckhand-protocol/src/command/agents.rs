@@ -36,17 +36,34 @@ args! {
     pub struct AgentStop { agent: AgentRef }
     /// `pick_model`: its model chooser opens once it is up. `losing_work`: it was seen to be at work.
     pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
-    /// Reads its changed settings and extensions, once it is idle.
+    /// Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is
+    /// enough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a
+    /// harness that can't.
     pub struct AgentReload { which: AgentSet }
-    /// Hides the bar until the next change. What waits for an agent of this harness to be idle is dropped with it.
-    pub struct AgentReloadLater { harness: HarnessId ; update: bool }
+    /// Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
+    /// of it is dropped, and the other offers stay.
+    pub struct AgentReloadLater { harness: HarnessId, offer: OfferKind }
     pub struct AgentDismissBanner { agent: AgentRef }
 
     pub struct OneAgent { agent: AgentRef }
-    /// Those that a file they read at their start changed for since then. With `update`: those that run an older version
-    /// of the harness, instead.
-    pub struct ChangedAgents { harness: HarnessId ; update: bool }
+    /// Those that need what is offered (`AgentTab`).
+    pub struct ChangedAgents { harness: HarnessId, offer: OfferKind }
     pub struct AllAgents { harness: HarnessId }
+}
+choice! {
+    /// What of a harness changed since its agents started. Each is an offer of its own, and this is its name.
+    pub enum OfferKind {
+        /// Files that it reads at its start.
+        Files,
+        /// There is a newer one than they run.
+        Version,
+        /// Deckhand's own part in it, with an update of Deckhand.
+        Integration,
+        /// Which of Deckhand's extensions it has.
+        Extensions,
+        /// Which tools it has.
+        Tools,
+    }
 }
 union! {
     "kind"
@@ -165,9 +182,10 @@ wire! {
     pub struct AccountReply { account: AccountName ; tab: TabId }
     pub struct AgentCapabilitiesReply { harnesses: Vec<HarnessRow> }
     /// `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
+    /// `models`: the names of those it offers, if it can say so.
     pub struct HarnessRow {
         harness: HarnessId, name: Line, installed: bool, can: BTreeMap<String, Support>, isolation: Support, terminals: bool
-        ; version: Line, notes: Vec<Line>, isolation_note: Line, instructions: Vec<Line>, library: Vec<LibrarySupport>
+        ; version: Line, notes: Vec<Line>, isolation_note: Line, instructions: Vec<Line>, library: Vec<LibrarySupport>, models: Vec<Line>
     }
     /// What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
     pub struct LibrarySupport { kind: Line, can: Vec<Line>, applies: Applies, managed_elsewhere: bool ; note: Line }
@@ -221,8 +239,8 @@ args! {
     /// `rev`: of the item the user saw, so an answer to an older one is refused.
     pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
     /// `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
-    /// has it. Not for a plugin.
-    pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text }
+    /// has it. Not for a plugin. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing to edit.
+    pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text, shortened: bool }
 }
 wire! {
     /// For the integration that told it: the title the user gave the conversation, and the status line of their
@@ -270,8 +288,8 @@ wire! {
     pub struct CommentReply { comment: CommentId }
     pub struct CommentListReply { comments: Vec<CommentRow> }
     /// `number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the
-    /// change it is on.
-    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32, end_line: u32, hunk: Text }
+    /// change it is on. `shortened`: paths in `text` were cut for whoever reads it here, so it can be deleted but not edited.
+    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32, end_line: u32, hunk: Text, shortened: bool }
     pub struct CommentTakeReply { count: u32, more: u32 ; attachment: AttachmentId, text: Text, images: Vec<CommentImage> }
     /// `number`: by which the text names it.
     pub struct CommentImage { number: u32, path: HostPath }

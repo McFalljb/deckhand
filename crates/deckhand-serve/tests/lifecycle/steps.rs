@@ -122,8 +122,10 @@ fn an_install_that_is_killed_at_any_step_leaves_the_old_state_or_the_new_one() {
             return;
         }
 
-        let again = copy(&rig, &packages[2]).output().unwrap();
-        assert!(again.status.success(), "{step}: {again:?}");
+        let again = kill_before(&mut copy(&rig, &packages[2]), usize::MAX).unwrap();
+        // the one before may have been killed before it asked the disk for the folder's name
+        let first_link = again.iter().position(is_rename);
+        assert!(first_link.is_none_or(|at| again[..at].contains(&libc::SYS_fsync)), "{step}: {again:?}");
         assert_eq!((rig.links(), rig.versions().len()), (new, 3), "{step}: {:?}", rig.versions());
         assert_eq!(picture(&rig.cores().folder().join(&versions[2])).len(), wanted, "{step}");
         check(&rig.cores(), &versions[2]).unwrap();
@@ -131,10 +133,13 @@ fn an_install_that_is_killed_at_any_step_leaves_the_old_state_or_the_new_one() {
     }
 }
 
+fn is_rename(step: &libc::c_long) -> bool {
+    [libc::SYS_renameat2, libc::SYS_renameat, 82].contains(step)
+}
+
 /// For a power cut, which no test can make: what the disk is asked for, and between which steps. Here each is an `fsync`, and
 /// on macOS all but the last are cheaper (`deckhand-files`, `syncs.rs`).
 fn check_the_order(steps: &[libc::c_long]) {
-    let is_rename = |step: &libc::c_long| [libc::SYS_renameat2, libc::SYS_renameat, 82].contains(step);
     let named = steps.iter().position(is_rename).unwrap();
     // every file, once it is written, and at last the folder that gets the name
     let (last_write, files) = (steps[..named].iter().rposition(|step| *step == libc::SYS_write).unwrap(), steps[..named].iter().filter(|step| **step == libc::SYS_openat).count());

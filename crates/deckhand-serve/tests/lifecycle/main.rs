@@ -39,14 +39,22 @@ fn main() {
     if let ["serve" | "install" | "launch" | "check" | "linger" | "tool" | "copy", ..] = &words[..] {
         stand_in::play(&words);
     }
-    let (has, all) = (|word: &str| words.contains(&word), || TESTS.iter().copied().flatten());
-    for &(name, test) in all() {
-        if has("--ignored") {
-        } else if has("--list") {
-            println!("{name}: test");
-        } else if has(name) || !all().any(|(name, _)| has(name)) {
-            test();
-            println!("test {name} ... ok");
-        }
+    // as every test program is asked: `--list`, or for the tests with these words in their names, `--exact` for the names
+    let has = |flag: &str| words.contains(&flag);
+    let all = TESTS.iter().copied().flatten();
+    if has("--ignored") {
+        return; // none is
+    }
+    if has("--list") {
+        all.for_each(|(name, _)| println!("{name}: test"));
+        return;
+    }
+    let wanted: Vec<_> = words.iter().filter(|word| !word.starts_with("--")).collect();
+    let is_wanted = |name: &str| wanted.is_empty() || wanted.iter().any(|word| if has("--exact") { name == **word } else { name.contains(**word) });
+    let tests: Vec<_> = all.filter(|(name, _)| is_wanted(name)).collect();
+    assert!(!tests.is_empty(), "no test has such a name: {wanted:?}");
+    for (name, test) in tests {
+        test();
+        println!("test {name} ... ok");
     }
 }

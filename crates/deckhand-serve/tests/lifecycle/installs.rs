@@ -17,6 +17,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_was_changed_is_made_whole_again", a_version_that_was_changed_is_made_whole_again),
     ("what_is_not_whole_is_refused_and_named", what_is_not_whole_is_refused_and_named),
     ("installs_at_once_end_as_one_after_the_other", installs_at_once_end_as_one_after_the_other),
+    #[cfg(target_os = "macos")]
+    ("an_install_that_is_killed_leaves_the_old_state_or_the_new_one", an_install_that_is_killed_leaves_the_old_state_or_the_new_one),
     ("a_disk_that_takes_no_more_leaves_what_was_there", a_disk_that_takes_no_more_leaves_what_was_there),
     ("an_old_version_goes_only_when_nobody_uses_it", an_old_version_goes_only_when_nobody_uses_it),
 ];
@@ -172,6 +174,33 @@ fn installs_at_once_end_as_one_after_the_other() {
         assert!(current != previous && versions.contains(&current) && versions.contains(&previous), "round {round}: {versions:?} {current} {previous}");
         assert_eq!(rig.versions().len(), 2, "round {round}: {:?}", rig.versions());
         [current, previous].iter().for_each(|version| check(&rig.cores(), version).unwrap());
+    }
+}
+
+/// On Linux each step is tried (`steps.rs`). macOS lets nobody do that, so here it is killed at some moment. A few times only,
+/// for the drive's sake; on a RAM disk it can be run as often as one likes.
+#[cfg(target_os = "macos")]
+fn an_install_that_is_killed_leaves_the_old_state_or_the_new_one() {
+    let rig = Rig::new();
+    let begin = std::time::Instant::now();
+    put(&rig, &small(&rig, "one")).unwrap();
+    let whole = begin.elapsed();
+    for round in 0..3 {
+        let (old, package) = (rig.links(), small(&rig, &round.to_string()));
+        let mut install = copy(&rig, &package).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut random = [0u8];
+        // SAFETY: it is writable for its length.
+        assert_eq!(unsafe { libc::getentropy(random.as_mut_ptr().cast(), 1) }, 0);
+        std::thread::sleep(whole * u32::from(random[0]) / 256);
+        let _ = install.kill();
+        install.wait().unwrap();
+
+        let links = rig.links();
+        links.iter().flatten().for_each(|version| check(&rig.cores(), version).unwrap());
+        let new = put(&rig, &package).unwrap();
+        assert!([&old[0], &Some(new.clone())].contains(&&links[0]) && [&old[1], &old[0]].contains(&&links[1]), "{old:?} {links:?} {new}");
+        println!("killed after {}/256: {}", random[0], if links[0] == old[0] { "the old one" } else { "the new one" });
+        assert_eq!((rig.links(), rig.versions().len()), ([Some(new), old[0].clone()], round + 2));
     }
 }
 

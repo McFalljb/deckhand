@@ -99,4 +99,17 @@ mod tests {
             assert_eq!(Stamp(seconds).to_string(), text);
         }
     }
+
+    #[test]
+    fn a_line_that_was_broken_off_stays_one_of_its_own() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("holder.log");
+        for (left, kept) in [("whole\nbroken o", "whole\nbroken o\n"), ("whole\n", "whole\n"), ("", "")] {
+            std::fs::write(&path, left).unwrap();
+            Log::new(folder.path()).say(format_args!("the next"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            let next = text.strip_prefix(kept).unwrap_or_else(|| panic!("{text:?}"));
+            assert!(next.starts_with("20") && next.ends_with("]: the next\n") && next.lines().count() == 1, "{text:?}");
+        }
+    }
 }

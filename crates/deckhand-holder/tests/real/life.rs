@@ -16,7 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("everything_ends_when_the_system_says_so", everything_ends_when_the_system_says_so),
     ("who_says_much_while_it_cleans_up_can_do_so", who_says_much_while_it_cleans_up_can_do_so),
     ("it_ends_by_itself_when_nobody_needs_it", it_ends_by_itself_when_nobody_needs_it),
-    ("its_log_is_bounded_and_lives_with_a_broken_line", its_log_is_bounded_and_lives_with_a_broken_line),
+    ("its_log_is_bounded_and_goes_on_if_somebody_takes_it_away", its_log_is_bounded_and_goes_on_if_somebody_takes_it_away),
     ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
     ("a_program_that_is_no_core_is_never_started", a_program_that_is_no_core_is_never_started),
     ("one_that_never_ran_doesnt_hold_up_the_end", one_that_never_ran_doesnt_hold_up_the_end),
@@ -116,23 +116,17 @@ fn it_ends_by_itself_when_nobody_needs_it() {
     assert!(rig.holder.wait().unwrap().success());
 }
 
-fn its_log_is_bounded_and_lives_with_a_broken_line() {
+fn its_log_is_bounded_and_goes_on_if_somebody_takes_it_away() {
     let mut rig = Rig::with(|_| {});
     let place = rig.path("run/v2");
     let mut core = Core::new(&mut rig);
-    // another holder left a full file whose last line is broken off; this one goes on in it
+    // another holder left a full file; this one goes on in it
     std::fs::write(place.join("holder.log"), vec![b'x'; (1 << 20) + 5]).unwrap();
     core.leave();
     core.attach(&mut rig);
     rig.wait_until("it wrote something", |rig| rig.log().contains("a core attached"));
     assert!(rig.log().len() < 10_000 && rig.log().lines().all(|line| line.contains("deckhand-core[")), "{}", rig.log());
     assert_eq!(std::fs::metadata(place.join("holder.log.1")).unwrap().len(), (1 << 20) + 5);
-    // a holder that begins finds one that was killed while it wrote
-    std::fs::write(place.join("holder.log"), "whole\nbroken o").unwrap();
-    assert_eq!(core.upgrade(&rig.programs.holder), None);
-    core.attach(&mut rig);
-    let log = rig.log();
-    assert!(log.starts_with("whole\nbroken o\n") || log.contains("deckhand-core["), "{log}");
     // somebody took it away
     std::fs::remove_file(place.join("holder.log")).unwrap();
     core.leave();

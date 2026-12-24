@@ -2310,8 +2310,10 @@ answer.doc_id = "path" # `file.open` with the path opens it
 [setup_template_save]
 args.id = "template"
 args.selections = "choices"
+args.sync = "gone: §3.13: it takes another permission, so it is a command of its own, `library.template_sync`"
 answer.id = "template"
-answer.sync_change_id = "synced"
+answer.synced = "gone: §3.13: `library.template_sync` says what it did"
+answer.sync_change_id = "library.template_sync: change"
 answer."previews.mode" = "links.pinned_rev" # none: `live`
 answer."previews.rev" = "rev"
 answer."previews.items.id" = "links.applied"
@@ -2335,6 +2337,7 @@ args.project_id = "place.project"
 answer."preview.project_id" = "links.place.project"
 [setup_template_sync]
 answer.template_id = "template"
+answer.synced = "gone: done"
 answer."previews.mode" = "links.pinned_rev" # none: `live`
 answer."previews.rev" = "rev"
 answer."previews.items.id" = "links.applied"

@@ -686,6 +686,27 @@ fn a_plugin_needs_the_capability_it_needed() {
     assert!(looked > 120, "{looked}");
 }
 
+/// v1 saved a template and wrote it into every project that follows it in one go, by the stricter of two permissions
+/// (`setup_template_save{sync}` beside the plain one). Now these are two commands, and whoever wants both is asked as often.
+#[test]
+fn a_template_that_is_saved_and_written_out_takes_both_permissions() {
+    let v1 = v1();
+    let [save, sync] = ["setup_template_save", "setup_template_save{sync}"].map(|command| v1.class[command]);
+    let mut seen = BTreeSet::new();
+    for level in Level::ALL {
+        for (one, other) in Mode::ALL.iter().flat_map(|one| Mode::ALL.iter().map(move |other| (*one, *other))) {
+            let mut settings = Settings::level(*level);
+            (settings.confirm[Who::Control as usize][save as usize], settings.confirm[Who::Control as usize][sync as usize]) = (one, other);
+            let atlas = rights(&settings.policy(), AgentRole::Atlas);
+            let gets = |command, is| now(&decide(Asker::Agent(&atlas), command, &Target::new(Reach::OwnSession, is)));
+            let both = gets(CommandName::LibraryTemplateSave, Is::LibraryItem { granted: false }).min(gets(CommandName::LibraryTemplateSync, Is::Extent { wide: true }));
+            assert_eq!(both, if one == Mode::Ask || other == Mode::Ask { Decision::Ask } else { Decision::Allow }, "{one:?} {other:?}");
+            seen.insert(both);
+        }
+    }
+    assert_eq!(seen, [Decision::Ask, Decision::Allow].into());
+}
+
 /// The rows of v1's list that say which project's chats and notes a caller may search.
 #[test]
 fn memory_reaches_as_far_as_it_did() {

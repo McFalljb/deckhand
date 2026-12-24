@@ -15125,12 +15125,6 @@
             "name": {
               "$ref": "#/$defs/Line"
             },
-            "sync": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "template": {
               "anyOf": [
                 {
@@ -27872,6 +27866,7 @@
     },
     "LibraryTemplateSave": {
       "additionalProperties": false,
+      "description": "Whatever follows it keeps what it has, until `library.template_sync`: that writes into projects, and takes another\npermission.",
       "properties": {
         "choices": {
           "items": {
@@ -27907,12 +27902,6 @@
         },
         "name": {
           "$ref": "#/$defs/Line"
-        },
-        "sync": {
-          "type": [
-            "boolean",
-            "null"
-          ]
         },
         "template": {
           "anyOf": [
@@ -47243,16 +47232,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "synced": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ChangeId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "template": {
           "$ref": "#/$defs/TemplateId"

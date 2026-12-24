@@ -2005,7 +2005,11 @@ export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, m
  * `pinned`: the place keeps what the template is now. If not, it follows every later edit of it.
  */
 export type LibraryTemplateApply = { template: TemplateId, place: TemplatePlace, pinned: boolean, preview?: boolean, };
-export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, sync?: boolean, };
+/**
+ * Whatever follows it keeps what it has, until `library.template_sync`: that writes into projects, and takes another
+ * permission.
+ */
+export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, };
 export type LibraryTemplateSync = { template: TemplateId, preview?: boolean, };
 export type LibraryTemplateUnlink = { place: TemplatePlace, };
 /**
@@ -3212,7 +3216,7 @@ export type TemplatePlace = { "chats": Yes } | { "project": ProjectId };
 /**
  * `links`: the places that follow it, or the one it is used in.
  */
-export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, links?: Array<TemplateLink>, };
+export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, links?: Array<TemplateLink>, };
 /**
  * `rev` counts up with every edit. `model`: the harness's own without one.
  */

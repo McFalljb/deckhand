@@ -40,8 +40,7 @@ pub(super) struct Keeper {
 
 pub(super) fn keep(it: Keeper) -> ! {
     process::reset_signals();
-    // SAFETY: it needs no code of ours. As in every Rust program: a write to something closed is an error, and no end.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    process::ignore_broken_pipes();
     let numbers: Vec<_> = it.has.iter().map(|(_, n)| *n).chain([it.talk]).collect();
     // SAFETY: what owns the others is in the holder's stack frames, to which this copy never returns.
     unsafe { fd::close_all_but(&numbers) };

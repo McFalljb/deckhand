@@ -2,7 +2,13 @@
 
 use std::process::ExitCode;
 
+use deckhand_serve::command::{USAGE, Wish, obey};
+use deckhand_serve::launch::system::System;
+
 fn main() -> ExitCode {
-    eprintln!("deckhand-core-serve: not written yet");
-    ExitCode::FAILURE
+    let Some(wish) = Wish::read(&std::env::args_os().skip(1).collect::<Vec<_>>()) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    obey(&wish, &System::here())
 }

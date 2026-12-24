@@ -107,7 +107,7 @@ impl Kids {
             Owner::Input(key) => (key, |s| &mut s.input),
             Owner::Output(key) => (key, |s| &mut s.output),
             Owner::Errors(key) => (key, |s| &mut s.errors),
-            Owner::Listener | Owner::Lock => return None,
+            Owner::Listener | Owner::HolderLock | Owner::Lock => return None,
         };
         *place(&mut self.all.get_mut(&key)?.streams) = Some(fd);
         Some(())

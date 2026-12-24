@@ -7,6 +7,7 @@ use crate::{
     json_file::JsonFile,
     lock::Lock,
     package::{Package, copy_path, keep_copies, make_copy},
+    programs::{self, Part},
     read::Of,
     save::{Saved, look, save},
     tree::{TreeLimits, copy_out},
@@ -69,6 +70,11 @@ fn a_file_is_put_in_order_before_its_name_and_kept_once_after_it() {
     assert_eq!(one_update(), [&[Sync(Given)][..], &whole].concat(), "a new folder");
     assert_eq!(one_update(), [], "nothing to change");
     assert_eq!(did(|| drop(Lock::take(&folder.path().join("lock"), SystemTime::now()).unwrap())), []);
+    assert_eq!(did(|| programs::switch(&folder.path().join("link"), "x".as_ref()).unwrap()), [Named]);
+    assert_eq!(did(|| programs::settle(folder.path()).unwrap()), [Sync(InOrder)]);
+    // what is in it, and then its name: before the link to it, which has the one that is kept after it
+    assert_eq!(did(|| drop(programs::links(folder.path(), "links-", &[("a", "b".into())]).unwrap())), [Sync(InOrder); 2]);
+    assert_eq!(did(|| programs::keep(folder.path()).unwrap()), [Sync(Kept)]);
 }
 
 #[test]
@@ -88,6 +94,11 @@ fn a_copy_of_many_files_waits_as_often_as_one_of_a_single_file() {
         assert_eq!(did(|| make_copy(&packages, "p", &package).unwrap()), [Sync(Kept)], "it is there, and may only just be");
         assert_eq!(did(|| copy_out(&from, folder.path(), format!("out {files}").as_ref(), limits).unwrap()), whole);
         assert_eq!(did(|| keep_copies(&packages, "p", &[]).unwrap()), []);
+        // and programs, whose links come after them and are kept with them
+        let parts = [Part { from, to: "all".into() }];
+        let copied = || programs::copy(&parts, folder.path(), limits, Of::Deckhand).unwrap().put(format!("programs {files}").as_ref()).unwrap();
+        let in_order = [&vec![Sync(Given); files + 3][..], &[Sync(InOrder), Named, Sync(InOrder)]].concat();
+        assert_eq!([did(copied), did(copied)], [in_order.clone(), in_order], "new, and in the place of one that is there");
     }
 }
 

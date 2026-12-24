@@ -37,8 +37,7 @@ fn number(connection: &Connection, sql: &str) -> i64 {
 #[test]
 fn sqlite_is_built_with_all_its_flags() {
     let connection = sqlite::open(&folder().path().join("a.db"), &SCHEMA, Lasts::Crash, WAIT).unwrap();
-    let mut statement = connection.prepare("PRAGMA compile_options").unwrap();
-    let options: Vec<String> = statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    let (_, options) = sqlite::build().unwrap();
     for option in ["OMIT_LOAD_EXTENSION", "DQS=0", "OMIT_DEPRECATED", "OMIT_SHARED_CACHE", "LIKE_DOESNT_MATCH_BLOBS", "ENABLE_FTS5"] {
         assert!(options.iter().any(|found| found == option), "{option} is missing: was cargo run outside the repository? {options:?}");
     }

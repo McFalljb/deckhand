@@ -100,6 +100,13 @@ tree-sitter = { path = "vendor/tree-sitter/rust" }
 opt-level = 3
 [profile.dev.package.tree-sitter]
 opt-level = 3
+# every install and launch of a core reads all of its files
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
 
 # The core and the holder catch a panic at their boundaries, so everything but the CLI unwinds. Cargo
 # can't set this for one package, so the CLI has a profile of its own:

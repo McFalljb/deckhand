@@ -203,10 +203,9 @@ pub trait Machine {
         self.random(&mut bytes);
         Secret::take(&mut bytes)
     }
-    /// Whether the core before this one is installed.
+    /// Whether there is another core that the user can go back to.
     fn has_previous_core(&self) -> bool;
-    /// Starts a core, checked first: the one that is installed, or the previous one if the user asked for that, or
-    /// this program. Not as a child. `Err`: it wasn't started, and why. It may wait, for `limits::CHECK_WAIT`.
+    /// Starts a core, checked first: the current one, or this program if none is installed. Not as a child. `Err`: it wasn't started, and why. It may wait, for `limits::CHECK_WAIT`.
     fn start_core(&mut self, program: &str) -> Result<(), String>;
     /// Replaces this holder with another program, which goes on with `state`. `core`: what the core speaks. It may wait: the
     /// check of the file and the dry run have `limits::DRY_RUN_WAIT` together.

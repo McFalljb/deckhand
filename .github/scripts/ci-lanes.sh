@@ -26,7 +26,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
         window/crates/deckhand-browser/*|src/core/browser*|src/native/cef*|src/native/browser_*|vendor/cef*|tests/web/*|tests/scripts/browser*|scripts/bundle-app.sh|scripts/fetch-cef.sh|scripts/sign.sh|scripts/entitlements/*|build.sh|.github/*) cef=true ;;
       esac
       case "$path" in
-        tests/formal/*|schema/smt/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|window/crates/deckhand-core-client/*|.github/workflows/ci.yml) formal=true ;;
+        tests/formal/*|schema/smt/*|schema/v2/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|window/crates/deckhand-core-client/*|.github/workflows/ci.yml) formal=true ;;
       esac
       # the window's own sources, and what its build and tests read outside window/. `crates` is the second
       # part of its tests (tests/window.py): no crate there uses the window itself, its shell or a panel, so
@@ -38,14 +38,14 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in
-        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
+        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
       esac
       case "$path" in
         # a crate that the window is built with too (its lockfile names it) counts as the window's own
         crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true crates=true native=true; fi ;;
         Cargo.toml|.cargo/*) window=true crates=true ;; # what those crates inherit, and cargo's settings in window/
-        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|tests/check-rust*) ;;
+        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|tests/check-rust*|tests/linux-systemd-check.sh) ;;
         docs/GUIDE.md|docs/PROTOCOL.md) native=true core=true ;;
         docs/*|README.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|CLAUDE.md|LICENSE) ;;
         web/*) web=true ;;

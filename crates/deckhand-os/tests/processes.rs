@@ -1,6 +1,7 @@
 //! Real processes: noticing an end, and telling one from another. Starting them is in `alone.rs`.
 #![cfg(unix)]
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
@@ -8,7 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deckhand_os::poll;
-use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, life, program, reap};
+use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, hold_back, let_through, life, program, reap};
+use deckhand_os::start::Start;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use started::Guard;
 
@@ -183,4 +185,46 @@ fn who_has_ended_uses_no_processor_time() {
     }
     assert_eq!(group_cpu(id), None);
     child.wait().unwrap();
+}
+
+/// Whatever this process has made of itself: a program that goes on by itself has nothing of that.
+#[test]
+fn a_program_that_goes_on_by_itself_has_only_what_it_is_given() {
+    hold_back(libc::SIGTERM);
+    // SAFETY: ignoring a signal needs no code of ours. The program must not inherit it.
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let leaked = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 70).unwrap();
+    rustix::io::fcntl_setfd(&leaked, rustix::io::FdFlags::empty()).unwrap();
+    if cfg!(target_os = "linux") {
+        deckhand_os::fd::keep_inherited().unwrap(); // macOS sees to it by itself
+    }
+    let run = |script: &str, program: &str| {
+        let (input, mut says) = std::io::pipe().unwrap();
+        let (mut hears, output) = std::io::pipe().unwrap();
+        let start = Start {
+            program: program.as_ref(),
+            arguments: &["-c".as_ref(), script.as_ref(), "it".as_ref(), OsStr::new("a word's \"end\"")],
+            environment: &[("PATH", OsStr::new("/usr/bin:/bin")), ("SAID", OsStr::new("a=b c"))],
+            input: input.as_fd(),
+            output: output.as_fd(),
+        };
+        let guard = Guard(start.alone()?);
+        assert_eq!(rustix::process::getsid(Some(guard.0)).unwrap(), guard.0, "it leads a session");
+        drop((input, output));
+        says.write_all(b"go\n").unwrap();
+        let mut said = String::new();
+        hears.read_to_string(&mut said).unwrap();
+        std::io::Result::Ok((said, ended(guard.0)))
+    };
+    let (said, end) = run("read x; echo $x; echo \"$1\" >&2; pwd; echo \"$SAID\"; env | grep -c HOME; ls /dev/fd; kill -INT $$; echo it goes on", "/bin/sh").unwrap();
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines[..5], ["go", "a word's \"end\"", "/", "a=b c", "0"]);
+    // three streams, and what `ls` reads the folder with
+    assert!(lines[5..].iter().all(|n| n.parse::<i32>().unwrap() < 70), "{lines:?}");
+    assert_eq!(end, Exit { code: None, signal: Some(libc::SIGINT) }, "it isn't ignored there");
+    assert_eq!(run("read x; kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (String::new(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
+    let_through(libc::SIGTERM);
+    assert_eq!(run("", "/nonexistent").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(run("", "/etc/hosts").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(run("a\0b", "/bin/sh").unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
 }

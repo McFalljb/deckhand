@@ -3,6 +3,8 @@
 mod agents;
 mod domains;
 mod holder;
+#[allow(dead_code, reason = "the program that speaks these lines follows")]
+mod stand_in;
 
 use std::process::ExitCode;
 

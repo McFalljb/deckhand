@@ -152,20 +152,16 @@ test("only its pong says that the link is alive: what was still on its way befor
   assert.equal(browser.wires.length, 2);
 });
 
-test("a pong gets more time while other things come, but no more than 30 s", async () => {
+test("a pong gets more time while other things come, but no more than 30 s, however often the page asks again", async () => {
   const { core, browser } = await connected({ views: docs("none") });
   browser.stall(100_000); // no ping arrives, so no pong comes
-  browser.look(false);
-  browser.look(true);
-  for (let s = 2; s < 30; s += 2) {
+  for (let s = 0; s < 30; s += 2) {
+    browser.look(true); // (or the network is back once more)
     core.show(docs(`${s}`));
-    await core.clock.pass(2000);
+    await core.clock.pass(2000 - 1);
     assert.equal(browser.wires.length, 1);
+    await core.clock.pass(1);
   }
-  core.show(docs("last"));
-  await core.clock.pass(2000 - 1);
-  assert.equal(browser.wires.length, 1);
-  await core.clock.pass(1);
   assert.equal(browser.wires.length, 2);
 });
 

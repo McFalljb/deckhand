@@ -9,14 +9,18 @@ import type { Socket, World } from "./world.ts";
 export const FIRST_RETRY_MS = 100;
 /** So long is a while. */
 export const STEADY_MS = 1000;
-/** Else the next try is after this, and each one after twice as long, up to the most. */
+/** Else the next try is after this, and each one after twice as long, up to the most. A live link starts that anew, but one
+ *  that the core ended, or that made no sense, only if it was up for a while. */
 export const RETRY_MS = 1000;
 export const RETRY_MOST_MS = 15_000;
-/** A page that is looked at and has heard nothing for so long asks, and waits so long for a word. */
+/** A page that is looked at and has heard nothing for so long asks, and a link that is silent for so long then is dead. */
 export const IDLE_MS = 22_000;
 export const IDLE_ANSWER_MS = 3000;
 /** The same, when it is looked at again or the network is back. */
 export const WAKE_ANSWER_MS = 2500;
+/** A link that isn't silent, and doesn't answer either, is dead after this. (A pong doesn't wait for the pieces of a large
+ *  view or text: the core sends messages first.) */
+export const ANSWER_MOST_MS = 30_000;
 /**
  * What to do when the core ends a link, by the code in its last message (promise 6, `message.rs` in the protocol crate).
  * `forget`: the pairing is gone. `reload`: this page is of another build. `stop`: the pairing holds, and only the user tries
@@ -56,7 +60,7 @@ export interface LinkHooks {
   /** The core refuses a page of this build. */
   otherBuild(refusal: Refusal): void;
   state(state: LinkState): void;
-  /** What the next pong proves, for its ping. */
+  /** The number of the next ping. Each has a higher one than all before it on this link. */
   mark(): number;
   /** Whether something was sent to which nothing was said yet. */
   isWaiting(): boolean;
@@ -75,8 +79,8 @@ export class Link {
   private heardAt = 0;
   private retryTimer = () => {};
   private idleTimer = () => {};
-  /** Until when a word has to come, and how to call that off. `null`: nobody asked, or it came. */
-  private deadline: { readonly at: number; readonly off: () => void } | null = null;
+  /** The ping whose pong is waited for, and until when: `at`, or `ms` after whatever else comes, but not after `most`. */
+  private asked: { readonly n: number; readonly ms: number; readonly most: number; readonly at: number; readonly off: () => void } | null = null;
   private readonly offSight: () => void;
   private readonly world: World;
   private readonly hooks: LinkHooks;
@@ -128,7 +132,6 @@ export class Link {
   live(): boolean {
     const isFirst = this.liveAt === null;
     this.liveAt ??= this.world.now();
-    this.retryMs = RETRY_MS;
     if (this.state.is !== "live") this.say("live");
     return isFirst;
   }
@@ -138,7 +141,7 @@ export class Link {
   }
   /** What came can't be so. Whatever is wrong, a new link begins with everything whole. */
   broken(why: string): void {
-    this.retry(why, false);
+    this.retry(why);
   }
 
   private say(is: LinkState["is"], more: { why?: string; refusal?: Refusal } = {}): void {
@@ -165,7 +168,7 @@ export class Link {
         close: () => mine() && this.closed(),
       });
     } catch {
-      return this.retry("This browser can't connect to Deckhand.", false);
+      return this.retry("This browser can't connect to Deckhand.");
     }
     this.heardAt = this.world.now();
     this.watch();
@@ -184,18 +187,21 @@ export class Link {
     socket.close();
     this.hooks.lost();
   }
-  /** `steady`: it was up for a while. */
-  private retry(why: string, steady: boolean): void {
+  /** `isDrop`: the link just went, and neither end had anything against it. */
+  private retry(why: string, isDrop = false): void {
+    const wasLive = this.liveAt !== null, wasSteady = wasLive && this.world.now() - this.liveAt! >= STEADY_MS;
     this.drop();
     if (this.held) return;
     this.say("away", { why });
-    this.retryTimer = this.world.after(steady ? FIRST_RETRY_MS : this.retryMs, () => this.dial());
-    if (!steady) this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS);
+    if (isDrop ? wasLive : wasSteady) this.retryMs = RETRY_MS;
+    const isSoon = isDrop && wasSteady;
+    this.retryTimer = this.world.after(isSoon ? FIRST_RETRY_MS : this.retryMs, () => this.dial());
+    if (!isSoon) this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS);
   }
 
   private closed(): void {
-    const { welcomed, liveAt } = this;
-    this.retry(welcomed ? "The connection dropped." : "Deckhand isn't answering.", liveAt !== null && this.world.now() - liveAt >= STEADY_MS);
+    const { welcomed } = this;
+    this.retry(welcomed ? "The connection dropped." : "Deckhand isn't answering.", true);
     if (welcomed) return;
     // It didn't let us in: maybe this browser isn't paired any more.
     const { no } = this.state;
@@ -207,7 +213,7 @@ export class Link {
    *  forgotten the key already. */
   private notLetIn(): void {
     const key = this.world.key();
-    if (key !== null && key !== this.key) return this.retry("This browser was paired again.", false);
+    if (key !== null && key !== this.key) return this.retry("This browser was paired again.");
     if (key !== null) this.world.forgetKey();
     this.unpaired("Deckhand doesn't let this browser in any more.");
   }
@@ -226,9 +232,11 @@ export class Link {
       return this.broken("Deckhand sent something that can't be read.");
     }
     if (message.type === "refused") return this.refused(message.refusal);
-    if (this.welcomed) return this.hooks.message(message);
-    if (message.type !== "welcome") return this.broken("Deckhand didn't say welcome.");
+    if (this.welcomed === (message.type === "welcome")) return this.broken("Deckhand has to say welcome first, and only then.");
+    if (message.type === "pong") this.answered(message.n);
+    if (message.type !== "welcome") return this.hooks.message(message);
     this.welcomed = true;
+    this.answered(Infinity); // (no ping went before it)
     this.hooks.welcome(message);
   }
   private refused(refusal: Refusal): void {
@@ -237,23 +245,26 @@ export class Link {
     if (what === "reload") return this.hooks.otherBuild(refusal);
     if (what === "stop") return this.stop(refusal);
     if (what === "new_run") this.hooks.beginRun();
-    this.retry(refusal.message, false);
+    this.retry(refusal.message);
   }
 
   // ---- whether the other end is still there
 
-  /** Something came. Whatever it is, that is an answer: whoever asks after this waits for another. */
+  /** Something came. That is no answer: it can have been under way since before the link died. But the answer can be behind
+   *  it, so it gets more time. */
   private isThere(): void {
-    this.heardAt = this.world.now();
-    if (!this.deadline) return;
-    this.deadline.off();
-    this.deadline = null;
+    const now = (this.heardAt = this.world.now());
+    if (this.asked) this.waitUntil(Math.max(this.asked.at, now + this.asked.ms), this.asked);
+  }
+  private answered(n: number): void {
+    if (!this.asked || n < this.asked.n) return;
+    this.sleep();
     this.watch();
   }
   private sleep(): void {
     this.idleTimer();
-    this.deadline?.off();
-    this.deadline = null;
+    this.asked?.off();
+    this.asked = null;
   }
   private wake(): void {
     if (this.held) return;
@@ -268,25 +279,25 @@ export class Link {
     if (!this.world.isVisible()) return;
     const left = this.heardAt + IDLE_MS - this.world.now();
     this.idleTimer = this.world.after(Math.max(left, 0), () => {
-      if (this.world.now() - this.heardAt >= IDLE_MS) return this.probe(IDLE_ANSWER_MS);
-      if (this.hooks.isWaiting()) this.ping();
-      this.watch();
+      if (this.world.now() - this.heardAt >= IDLE_MS || this.hooks.isWaiting()) this.probe(IDLE_ANSWER_MS);
+      else this.watch();
     });
   }
-  private ping(): void {
-    this.send(writeMessage({ type: "ping", n: this.hooks.mark() }));
-  }
-  /** Asks for a word. One that is waited for already has to come when it had to, or sooner. */
+  /** Asks. If one is waited for already, its time stays, and this one is waited for too. */
   private probe(ms: number): void {
-    this.ping();
-    const at = this.world.now() + ms;
-    if (this.deadline && this.deadline.at <= at) return;
-    this.deadline?.off();
-    const off = this.world.after(ms, () => {
+    const n = this.hooks.mark(), at = this.world.now() + ms;
+    this.send(writeMessage({ type: "ping", n }));
+    const { at: before, most } = this.asked ?? { at, most: this.world.now() + ANSWER_MOST_MS };
+    this.waitUntil(Math.min(at, before), { n, ms, most });
+  }
+  private waitUntil(when: number, { n, ms, most }: { readonly n: number; readonly ms: number; readonly most: number }): void {
+    const at = Math.min(when, most);
+    this.asked?.off();
+    const off = this.world.after(at - this.world.now(), () => {
       this.retryMs = RETRY_MS;
       this.say("away", { why: "Deckhand isn't answering." });
       this.dial();
     });
-    this.deadline = { at, off };
+    this.asked = { n, ms, most, at, off };
   }
 }

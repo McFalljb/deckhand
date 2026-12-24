@@ -87,6 +87,25 @@ test("a link that was up for a while is dialled again at once, and one that neve
   core.check();
 });
 
+test("a core that ends each link as soon as it is live is dialled a little later each time", async () => {
+  const { core, browser, page } = await connected();
+  const dials: number[] = [];
+  for (let n = 0; n < 6; n++) {
+    const at = core.clock.now, wires = browser.wires.length;
+    core.endLinks(refuse("queue_full").refusal);
+    while (browser.wires.length === wires) await core.clock.pass(100);
+    dials.push(core.clock.now - at);
+    await core.clock.pass(20);
+    assert.equal(is(page), "live");
+  }
+  assert.deepEqual(dials.map((ms) => Math.floor(ms / 1000)), [1, 2, 4, 8, 15, 15]);
+  await core.clock.pass(1000);
+  core.endLinks(refuse("queue_full").refusal);
+  await core.clock.pass(1000 + 20);
+  assert.equal(is(page), "live", "one that was up for a while starts the waits anew");
+  core.check();
+});
+
 test("a link on which nothing is heard is asked after 22 s and given up 3 s later", async () => {
   const { core, browser, page } = await connected({ views: docs("none") });
   await core.clock.pass(22_000 * 3);
@@ -119,18 +138,35 @@ test("a page that nobody looks at asks nothing, and asks at once when it is look
   assert.equal(is(page), "live");
 });
 
-test("any frame is an answer, not only a pong", async () => {
-  const { core, browser } = await connected({ views: docs("none") });
-  browser.stall(60_000); // no ping arrives, so no pong comes
+test("only its pong says that the link is alive: what was still on its way before it died doesn't", async () => {
+  const { core, browser, page } = await connected({ views: docs("none") });
   browser.look(false);
   browser.look(true);
   core.show(docs("one"));
-  await core.clock.pass(2501);
+  await core.clock.pass(1);
+  assert.deepEqual(seen(page), docs("one"), "it came after the ping");
+  browser.cut({ silently: true });
+  await core.clock.pass(2500 - 1);
   assert.equal(browser.wires.length, 1);
+  await core.clock.pass(1);
+  assert.equal(browser.wires.length, 2);
+});
+
+test("a pong gets more time while other things come, but no more than 30 s", async () => {
+  const { core, browser } = await connected({ views: docs("none") });
+  browser.stall(100_000); // no ping arrives, so no pong comes
   browser.look(false);
   browser.look(true);
-  await core.clock.pass(2500);
-  assert.equal(browser.wires.length, 2, "and without one it is given up");
+  for (let s = 2; s < 30; s += 2) {
+    core.show(docs(`${s}`));
+    await core.clock.pass(2000);
+    assert.equal(browser.wires.length, 1);
+  }
+  core.show(docs("last"));
+  await core.clock.pass(2000 - 1);
+  assert.equal(browser.wires.length, 1);
+  await core.clock.pass(1);
+  assert.equal(browser.wires.length, 2);
 });
 
 test("an answer ends only what was asked before it: a second wake has a deadline of its own", async () => {
@@ -337,6 +373,15 @@ test("a page of an old build loads anew once, and says so when that didn't help"
   assert.notEqual(is(page), "live");
 });
 
+test("a second welcome ends the link", async () => {
+  const { core, browser, page } = await connected();
+  core.sayRaw({ type: "welcome", ...page.shown.getState().welcome });
+  await core.clock.pass(5);
+  assert.equal(is(page), "away");
+  await core.clock.pass(1000 + 20);
+  assert.deepEqual([is(page), browser.wires.length], ["live", 2]);
+});
+
 // ---- the views
 
 test("a change after a gap is never shown: everything is asked for once, and nobody acts on the old views until it is here", async () => {
@@ -434,6 +479,15 @@ test("a text whose link went is lost, and says so, also when its answer comes ag
 });
 
 // ---- the rest
+
+test("what the core asks of a client gets one answer: a browser can't", async () => {
+  const { core, page } = await connected();
+  core.sayRaw({ type: "call", call: 7, what: "something" });
+  await core.clock.pass(5);
+  const answers = core.heard.filter((it) => it.type === "answer");
+  assert.deepEqual(answers.map(({ call, answer }) => [call, answer.end === "refused" && answer.refusal.code]), [[7, "unsupported"]]);
+  assert.equal(is(page), "live");
+});
 
 test("what the core says by itself is heard until nobody listens, and what a later build says is passed over", async () => {
   const { core, page } = await connected();

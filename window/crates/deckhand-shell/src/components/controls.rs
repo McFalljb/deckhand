@@ -461,10 +461,13 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         ),
         component("Tooltip", "What pointing at its children shows.", vec![text("text")], vec![method("id", "An identifier for this tooltip.", vec![text("id")])], |built| {
             let (text, id) = (built.arg_text(0), built.request.element_id().clone());
-            built.finish(div().id(id).tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)))
+            built.finish(div().id(id).tooltip(move |window, cx| {
+                let text = text.clone();
+                Tooltip::element(move |_, _| deckhand_kit::read(text.clone())).build(window, cx)
+            }))
         }),
         component("KeyValueRow", "A fact: its name, then its value.", vec![text("key"), text("value")], stacks(), |built| {
-            let this = KeyValueRow::new(built.arg_text(0), built.arg_text(1));
+            let this = KeyValueRow::new(built.arg_text(0), deckhand_kit::read(built.arg_text(1)));
             let this = if built.on("mono") { this.mono() } else { this };
             let this = if built.on("stacked") { this.stacked() } else { this };
             built.finish_in_box(this)

@@ -1,96 +1,66 @@
-# Files-nested scene (tests/scripts/files-nested.sh). Project rows at the start:
-# 0 golf/ (repo)  1 handmade/ (repo)  2 linked/ (symlink)  3 locked/ (000)  4 plain/
-wait 800
-command {"type":"select_project","project_id":$project}
-wait 200
-clicknode open:projects
-eventually
-assert_node resume:nnnn-1/copy/secondary pi · Resume
-clicknode resume:nnnn-1
+# Files-nested scene (tests/scripts/files-nested.sh): a folder of folders, some of them repositories and projects
+# of their own, one a link to elsewhere, one that may not be read. Each opens where it is, the one that cannot be
+# read says why, and files of the Finder are copied where they are let go.
+waitstate 15000 selected_project $project
+ui_command {"type":"open_session","project_id":$project,"pi_session_id":"nnnn-1"}
 waitfor ARGS: --session 15000
 # golf and handmade are projects of their own too (the user's case: nothing opened)
 command {"type":"add_project","cwd":"@PROJ@/golf"}
 command {"type":"add_project","cwd":"@PROJ@/handmade"}
-# adding a project selects it, and the tree follows the project selected last (#175): the
-# session shown again brings the tree back to its folder, gamedev
-command {"type":"focus_session","session":$session}
-wait 300
 menu show_files
-wait 400
-assert_files golf\nhandmade\nlinked\nlocked\nplain\n
-assert_node project golf|handmade|linked|locked|plain
+eventually
+assert_node tree/rows/file:* 0 golf, folder|Actions for golf
+assert_node tree/rows/file:* 1 handmade, folder|Actions for handmade
+assert_node tree/rows/file:* 2 linked, folder|Actions for linked
+assert_node tree/rows/file:* 3 locked, folder|Actions for locked
+assert_node tree/rows/file:* 4 plain, folder|Actions for plain
 shot files-nested/tree
-# Finder batches now require one confirmation: Cancel must copy neither item.
-dropnode project/dir:plain $homedir/elsewhere/e.txt @PROJ@/golf/src/golf.c
-eventually
-assert_node drop/source 0 2 items
-assert_node drop/destination Into @PROJ@/plain/
-assert_node actions/confirm_copy Copy here
-assert_no_node actions/confirm_move
-clicknode actions/cancel_drop
-eventually
-assert_no_node drop/actions
-assert_not_file @PROJ@/plain/e.txt e
-assert_not_file @PROJ@/plain/golf.c int golf;
-# Confirm both copies in a separate folder so the single-file case still starts clean.
-dropnode project/dir:handmade $homedir/elsewhere/e.txt @PROJ@/golf/src/golf.c
-eventually
-assert_node drop/source 0 2 items
-assert_node drop/destination Into @PROJ@/handmade/
-clicknode actions/confirm_copy
+# ---- files of the Finder, let go on a folder: copies, and what was dragged stays where it is
+dropnode tree/"handmade, folder" $homedir/elsewhere/e.txt @PROJ@/golf/src/golf.c
 eventually
 assert_file @PROJ@/handmade/e.txt e
+eventually
 assert_file @PROJ@/handmade/golf.c int golf;
 assert_file @PROJ@/golf/src/golf.c int golf;
 assert_file $homedir/elsewhere/e.txt e
-# Single external files remain copy-only.
-dropnode project/dir:plain $homedir/elsewhere/e.txt
+# a name that is taken is asked about: closed, nothing is written; Keep both writes a second beside it
+replace_in_file $homedir/elsewhere/e.txt e|other
+dropnode tree/"handmade, folder" $homedir/elsewhere/e.txt
 eventually
-assert_node drop/source $homedir/elsewhere/e.txt
-assert_node drop/destination Into @PROJ@/plain/
-assert_no_node actions/confirm_move
-assert_not_file @PROJ@/plain/e.txt e
-clicknode actions/cancel_drop
+assert_drawn “e.txt” is in handmade already
+shot files-nested/taken
+key escape
 eventually
-assert_no_node drop/actions
-assert_not_file @PROJ@/plain/e.txt e
-dropnode project/dir:plain $homedir/elsewhere/e.txt
-clicknode actions/confirm_copy
+assert_no_node overlay-0/*
+assert_not_file @PROJ@/handmade/e.txt other
+dropnode tree/"handmade, folder" $homedir/elsewhere/e.txt
 eventually
-assert_file @PROJ@/plain/e.txt e
-assert_file $homedir/elsewhere/e.txt e
-# a folder that is its own repository opens with a click
-clicknode project/dir:golf
+assert_node form-submit Keep both
+clicknode form-submit
 eventually
-assert_files golf/\n  src\nhandmade\n
-clicknode project/dir:handmade
+assert_node tree/"e copy.txt" e copy.txt|Actions for e copy.txt
+assert_not_file @PROJ@/handmade/e.txt other
+# ---- a folder that is a repository of its own opens with a click, and those in it
+clicknode tree/"golf, folder"
 eventually
-assert_files handmade/\n  code\n  e.txt\n  golf.c\nlinked\n
-# and the folders below it
-clicknode dir:golf/dir:golf%2Fsrc
+assert_node tree/"src, folder" src, folder|Actions for src
+clicknode tree/"src, folder"
 eventually
-assert_files golf/\n  src/\n    golf.c\nhandmade/\n
-# a symlinked folder opens in place
-clicknode project/dir:linked
+assert_node tree/"golf.c" golf.c|Actions for golf.c
+# ---- a link that leads out of the project stays shut, and says why
+clicknode tree/"linked, folder"
 eventually
-assert_files linked/\n  e.txt\nlocked\n
-# a folder that cannot be listed says why, with Retry
-clicknode project/dir:locked
+assert_toast linked: only inside a project folder
+toast_clear
+# ---- a folder that cannot be read says why
+clicknode tree/"locked, folder"
 eventually
-assert_files locked/\n  ! Can't open: permission denied\nplain\n
-hovernode project/retry:locked
+assert_toast locked: Can't open: permission denied
+shot files-nested/locked
+toast_clear
+# ---- a plain one opens
+clicknode tree/"plain, folder"
 eventually
-assert_tip Can't open: permission denied. Retry lists the folder again
-wait 600
-shot files-nested/expanded
-# Retry while it still cannot be listed: listed again, the same answer
-clicknode project/retry:locked
-wait 300
-assert_files locked/\n  ! Can't open: permission denied\nplain\n
-# a plain folder opens
-clicknode project/dir:plain
-eventually
-assert_files plain/\n  e.txt\n  p.txt\n
-assert_node project/dir:plain plain|e.txt|p.txt
+assert_node tree/"p.txt" p.txt|Actions for p.txt
 shot files-nested/all
 quit

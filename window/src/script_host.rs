@@ -480,7 +480,15 @@ impl ScriptHost for Desk<'_> {
     fn step(&mut self, verb: &str, rest: &str) -> HostStep {
         let args: Vec<&str> = rest.split_whitespace().collect();
         match (verb, &args[..]) {
-            ("window", [side @ ("back" | "front")]) => self.see(|seen| seen.active = *side == "front"),
+            // `key`: in front, and with the user's keyboard, as far as GPUI knows. Without it no field and no page is
+            // told that it has the focus. (macOS never gives it to a window of a script's.)
+            ("window", [side @ ("back" | "front" | "key")]) => {
+                let (key, was) = (*side == "key", self.in_window(|window, _| window.is_window_active()) == Some(true));
+                if key != was && *side != "front" {
+                    self.in_window(|window, cx| window.simulate_activation(key, cx));
+                }
+                self.see(|seen| seen.active = *side != "back");
+            }
             ("hide", []) => {
                 self.cx.hide();
                 self.see(|seen| seen.hidden = true);
@@ -503,6 +511,7 @@ impl ScriptHost for Desk<'_> {
                     return HostStep::Failed("dock_quit: nobody asks about it: macOS would end the app now".into());
                 }
             }
+            ("toast_clear", []) => drop(self.in_window(gpui_kit::component::WindowExt::clear_notifications)),
             ("tree_dump", [name]) => return self.tree_dump(name),
             _ => {
                 return match self.pane_step(verb, rest) {

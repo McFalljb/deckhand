@@ -242,6 +242,9 @@ pub struct Machine {
     /// the last link opened, for a scene script
     #[cfg(feature = "test-hooks")]
     pub opened: String,
+    /// ...and the last path shown in the Finder
+    #[cfg(feature = "test-hooks")]
+    pub revealed: String,
     /// whose notifications it shows ([`About::core`])
     pub core: String,
     /// what a quiet one would have done
@@ -258,6 +261,8 @@ impl Machine {
             notified: 0,
             #[cfg(feature = "test-hooks")]
             opened: String::new(),
+            #[cfg(feature = "test-hooks")]
+            revealed: String::new(),
             core: String::new(),
             #[cfg(test)]
             did: Vec::new(),
@@ -428,6 +433,8 @@ impl Machine {
         if !there.is_absolute() || there.symlink_metadata().is_err() {
             return false;
         }
+        #[cfg(feature = "test-hooks")]
+        path.clone_into(&mut self.revealed);
         if self.hush("reveal", path) {
             return true;
         }

@@ -297,6 +297,16 @@ fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
     said(&mut rig, "pressed");
     rig.carry(row(3.), 770.);
     said(&mut rig, "/p/3 in the area");
+    // Escape puts back what is dragged, and it stays put back while the button is held
+    let at = |y: f32| point(px(300.), px(y));
+    let (button, held) = (MouseButton::Left, Some(MouseButton::Left));
+    let over = |y: f32| PlatformInput::MouseMove(MouseMoveEvent { position: at(y), pressed_button: held, ..Default::default() });
+    rig.events([PlatformInput::MouseDown(MouseDownEvent { button, position: at(row(3.)), click_count: 1, ..Default::default() }), over(row(3.) + 6.), over(row(5.))]);
+    rig.key("escape");
+    rig.events([over(row(4.)), over(row(5.)), PlatformInput::MouseUp(MouseUpEvent { button, position: at(row(5.)), click_count: 1, ..Default::default() })]);
+    said(&mut rig, "/p/3 in the area");
+    rig.carry(row(3.), row(5.));
+    said(&mut rig, "/p/3 on 5 false");
     // a row far away is drawn once it is in view, with those around it
     assert!(rig.tree("page").contains("rows 0 to "));
     rig.key("end");

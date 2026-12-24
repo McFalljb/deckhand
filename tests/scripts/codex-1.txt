@@ -1,30 +1,27 @@
 # Codex tabs, run 1 (tests/scripts/codex.sh; docs/CODEX.md): a fake codex (fake-codex.py) that checks
 # Deckhand's command line and runs its hooks lazily at the first prompt, as Codex 0.167.2 does.
-# + New session's picker lists Codex; its tab works before the first prompt (OSC 7501 only) and
+# New session… lists Codex; its tab works before the first prompt (OSC 7501 only) and
 # gets its row with SessionStart; a permission is the waiting mark and a bell entry; held prompts
 # go only at Codex's idle, and commands, shell lines, skills and mentions never go; quit (run 2).
 wait 1500
-window_active on
+window front
 command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 wait 300
 assert_state codex_installed true
-# 1. Projects → New session: Claude Code is unavailable here; start Codex in proj.
-clicknode open:projects
+# 1. Projects → New session…: Claude Code is unavailable here; start Codex in proj.
+clicknode "Projects, 1"
 eventually
-assert_state focus.id picker
-assert_node detail/project/copy/name proj
-clicknode launch/modes/create
+assert_state focus.id picker:projects
+clicknode projects-new
 eventually
-assert_node agent/harnesses pi|Codex
-assert_node options/flags_toggle Extra flags
-assert_no_node harnesses/harness:claude
-clicknode harnesses/harness:codex
+assert_node form-body/"Codex" Codex|Installed 0.167.2
+assert_node form-body/"Claude Code" Claude Code|Missing
+clicknode form-body/"Codex"
 eventually
-assert_no_node options/missing
-assert_node launch/actions/start Start Codex in proj
+assert_node form-submit Start Codex
 shot codex/picker
-clicknode launch/actions/start
+clicknode form-submit
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
@@ -59,7 +56,7 @@ assert_not_screen FAKE MCP BAD
 wait 1500
 # 4. a permission while the window is behind: the waiting mark, ⌥⌘A's next, a bell entry; held
 # text waits for it
-window_active off
+window back
 type !perm
 key enter
 waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state blocked
@@ -74,7 +71,7 @@ control_command {"type":"claude_prompt","tab_id":$tab,"text":"from atlas"}
 assert_result ok true
 assert_state open_sessions.0.tabs.0.held 1
 assert_state open_sessions.0.tabs.0.held_wait Codex is waiting for you
-window_active on
+window front
 shot codex/permission
 # 5. what Deckhand never types into Codex's composer: a slash command, a shell line, a skill, a mention
 control_command {"type":"claude_prompt","tab_id":$tab,"text":"/new"}
@@ -106,7 +103,7 @@ assert_not_screen MENTION POPUP
 ui_command {"type":"new_claude_tab","session":$session,"harness":"codex","args":["--bogus"]}
 assert_result error --bogus is not a Codex flag Deckhand passes on
 # 8. its main tab's title and the tab's tooltip say Codex
-hovernode tabs/tab:$strip0
+hovernode strip-tab-$strip0
 eventually
 assert_tip Codex · model gpt-5.5
 ui_command {"type":"quit"}

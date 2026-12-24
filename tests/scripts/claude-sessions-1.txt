@@ -4,28 +4,24 @@
 wait 1500
 # the window in front: the tab on screen is seen (a turn's end leaves no unseen dot; the fake
 # claude reports no OSC 7501, so its dots come from the hooks: docs/CLAUDE-TABS.md §5a)
-window_active on
+window front
 command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 wait 300
 assert_state claude_installed true
-assert_rows sessions Tidy the README
-shot claude-sessions/before
-# 1. Projects → New session → Claude Code: a session whose only tab is Claude
-clicknode open:projects
+# 1. Projects, its New session… and Claude Code: a session whose only tab is Claude
+clicknode "Projects, 1"
 eventually
-assert_state focus.id picker
-assert_node detail/project/copy/name proj
-assert_node resume:pppp-1/copy/title Tidy the README
-clicknode launch/modes/create
+assert_state focus.id picker:projects
+assert_node projects-shell/"proj" proj|$homedir/proj
+assert_drawn Tidy the README
+clicknode projects-new
 eventually
-assert_node agent/harnesses pi|Claude Code
-assert_node options/flags_toggle Extra flags
-clicknode harnesses/harness:claude
+assert_drawn New session
+clicknode form-body/"Claude Code"
 eventually
-assert_no_node options/missing
-assert_node launch/actions/start Start Claude Code in proj
-clicknode launch/actions/start
+assert_node form-submit Start Claude Code
+clicknode form-submit
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
@@ -38,7 +34,7 @@ waitstate 10000 open_sessions.0.claude_session_id 5e551011-1111-4222-8333-444455
 waitstate 5000 open_sessions.0.tabs.0.turn idle
 # its model (SessionStart), in the snapshot and the tab's tooltip
 assert_state open_sessions.0.tabs.0.model claude-opus-5
-hovernode tabs/tab:$strip0
+hovernode strip-tab-$strip0
 eventually
 assert_tip Claude Code · model claude-opus-5
 # its main tab closes only with the session
@@ -50,9 +46,8 @@ waitfor PROMPT: plan the parser 10000
 waitstate 10000 open_sessions.0.tabs.0.turn idle
 assert_state claude_sessions.0.title plan the parser
 # 2. its row, marked Claude, beside the pi session (most recent first); in the Open group too
-assert_rows sessions plan the parser,Tidy the README
-assert_rows open plan the parser
-wait 300
+eventually
+assert_node sessions/"plan the parser*" plan the parser|proj
 shot claude-sessions/new-session
 # its model switched (PostModelSwitch, async)
 type !model claude-sonnet-5
@@ -90,79 +85,70 @@ key enter
 waitstate 10000 open_sessions.0.tabs.0.agent_status.dot error
 waitfor woke: working 10000
 waitstate 10000 open_sessions.0.tabs.0.agent_status.dot none
-# a Claude row keeps its hover (and its buttons) while the pointer moves across it
-sweep group:*/row:*/session:$open0 80
-hovernode search/filter
-wait 200
 # 3. the row's menu: Pin and Rename… (Deckhand's own title), Reveal and Copy path (its transcript),
 # its info (Deckhand's record)
-rclicknode group:*/row:*/session:$open0
+rclicknode sessions/"plan the parser*"
 eventually
-clicknode row_menu/copy_path
+assert_focused overlay-0/*
+type copy path
+clicknode palette-results/path
 eventually
 assert_clipboard /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl
-rclicknode group:*/row:*/session:$open0
-eventually
-clicknode row_menu/reveal
+rclicknode sessions/"plan the parser*"
+clicknode palette-results/reveal
 eventually
 assert_revealed /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl
-rclicknode group:*/row:*/session:$open0
+clicknode info-session-$open0
 eventually
-clicknode row_menu/info
-eventually
-clicknode session_info/actions/copy_info
+assert_drawn 5e551011-1111-4222-8333-444455556666
+assert_drawn claude-sonnet-5
+shot claude-sessions/row-info
+clicknode form-submit
 eventually
 assert_clipboard ```claude-session
 assert_clipboard model: claude-sonnet-5
 assert_clipboard agent: Claude Code
-# the ⓘ on its row
-hovernode group:*/row:*/session:$open0
-wait 300
-clicknode group:*/row:*/info:$open0
 eventually
-assert_drawn id: 5e551011-1111-4222-8333-444455556666
-assert_drawn model: claude-sonnet-5
-assert_drawn Copy session info
-shot claude-sessions/row-info
-key escape
-wait 200
-rclicknode group:*/row:*/session:$open0
-wait 300
-shot claude-sessions/row-menu
-clicknode row_menu/pin
+assert_no_node overlay-0/*
+rclicknode sessions/"plan the parser*"
+clicknode palette-results/pin
 eventually
-rclicknode pinned/row:*/session:$open0
+assert_state sidebar.pinned_sessions.# 1
+rclicknode sessions/"plan the parser*"
+clicknode palette-results/rename
 eventually
-clicknode row_menu/rename
-eventually
-# Rename now groups the input with its permanent Session name label.
-assert_node rename_session/field:name/label Session name
-clicknode rename_session/field:name/name
+assert_drawn Session name
 key a cmd
 type Parser design
 shot claude-sessions/rename
 key enter
 eventually
 assert_state claude_sessions.0.title Parser design
-assert_rows sessions Parser design,Tidy the README
-# 4. the filter matches Claude rows as pi rows
-command {"type":"set_filter","text":"parsr"}
 eventually
-assert_rows sessions Parser design
-command {"type":"set_filter","text":""}
-# 5. closed: the row stays; a click resumes it in a Claude-only session with --resume
+assert_node sessions/"Parser design*" Parser design|proj
+# 4. the search finds a Claude session as it does a pi one
+assert_no_node overlay-0/*
+clicknode search-open
+eventually
+assert_focused overlay-0/*
+type parser
+eventually
+assert_node search-results/"Parser design*" Parser design|proj
+clicknode search-results/"Parser design*"
+eventually
+assert_no_node overlay-0/*
+# 5. closed: it is among the project's saved ones; a click resumes it in a Claude-only session with --resume
 ui_command {"type":"close_session","session":$session}
 assert_result ok true
-wait 300
-assert_state open_sessions.# 0
-assert_rows sessions Parser design,Tidy the README
-clicknode open:projects
 eventually
-assert_state focus.id picker
-assert_node resume:5e551011-1111-4222-8333-444455556666/copy/title Parser design
-assert_node resume:5e551011-1111-4222-8333-444455556666/copy/secondary Claude Code · Resume
+assert_state open_sessions.# 0
+clicknode "Projects, 1"
+eventually
+assert_state focus.id picker:projects
+assert_drawn Tidy the README
+assert_drawn Parser design
 shot claude-sessions/closed-row
-clicknode resume:5e551011-1111-4222-8333-444455556666
+clicknode projects-detail/"Resume Parser design*"
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
@@ -171,14 +157,12 @@ assert_state focus.tab_id $tab
 waitfor --resume 5e551011 10000
 waitstate 10000 open_sessions.0.tabs.0.turn idle
 shot claude-sessions/resumed
-# ⇧⌘N (the File menu's key): start without reselecting the last-used harness.
-menu_key 45 n cmd shift menu
+# ⇧⌘N (the File menu's key): the form is on the agent that was used last
+key n cmd shift
 eventually
-assert_state focus.id picker:new_session
-assert_node agent/harnesses pi|Claude Code
-assert_node options/flags_toggle Extra flags
-assert_node launch/actions/start Start Claude Code in proj
-clicknode launch/actions/start
+assert_drawn New session
+assert_node form-submit Start Claude Code
+clicknode form-submit
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.agent claude

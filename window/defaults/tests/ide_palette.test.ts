@@ -598,6 +598,28 @@ describe("the explorer's tree", () => {
     expect(store.getState().ui.ide_tab).toBe("tree");
   });
 
+  test("the second of two clicks waits for what the first one opened", async () => {
+    await open();
+    const waiting: ((said: any) => void)[] = [];
+    answers.open_file = () => new Promise((done) => waiting.push(done));
+    const row = named("TreeRow").find((one) => one.args[1] === "README.md");
+    for (const click_count of [1, 2]) last(row, "on_click")({ modifiers: {}, click_count }, cx);
+    await settle();
+    const path = `${REPO}/README.md`;
+    expect(of("open_file")).toEqual([{ type: "open_file", path, preview: true }]);
+    waiting[0]({ ok: true });
+    await settle();
+    expect(of("open_file")).toEqual([{ type: "open_file", path, preview: true }, { type: "open_file", path }]);
+    waiting[1]({ ok: true });
+  });
+
+  test("a folder that cannot be read stays shut, and says why", async () => {
+    await open();
+    answers.list_dir = () => ({ ok: false, error: "Can't open: permission denied" });
+    await click("src");
+    expect([toasts.at(-1), last(named("TreeRow").find((one) => one.args[1] === "src"), "folder")]).toEqual([["src: Can't open: permission denied", "warning"], false]);
+  });
+
   test("asks again with what it knows, and at once after a change of its own", async () => {
     await open();
     sent.length = 0;
@@ -3689,7 +3711,9 @@ describe("the overlays", () => {
       const reopen = async () => (setUi({ new_menu_open: true }), await settle(), view.project.value());
       await open();
       on(1);
+      const { focused } = view.title;
       expect(await reopen()).toBe("1");
+      expect(view.title.focused).toBe(focused + 1); // Enter starts it
       setUi({ new_menu_open: false });
       await settle();
       on(5);

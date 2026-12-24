@@ -102,14 +102,15 @@ export class Tree {
     const same = isSame(folder, this.folders.get(path));
     this.folders.set(path, folder);
     if (closed || !same) this.changed();
+    return folder.error;
   }
 
-  /** @returns {Promise<void>} once its files are there */
+  /** @returns {Promise<string | undefined>} once its files are there, or why they are not */
   async expand(path, expanded) {
     if (expanded) this.open.add(path);
     else for (const one of [...this.open]) if (withinDir(one, path)) this.open.delete(one);
     this.changed();
-    if (expanded) await this.read(path);
+    if (expanded) return this.read(path);
   }
 
   collapse() {

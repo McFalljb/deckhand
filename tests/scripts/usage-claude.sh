@@ -63,6 +63,8 @@ env HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRI
   FAKE_CLAUDE_LOG="$LOG" FAKE_CLAUDE_TURN_MS=200 \
   build/deckhand > "$W/run.log" 2>&1 || true
 rm -rf "$RUN"
+# a read that was under way at the quit ends by itself, a moment later
+i=0; while [ "$(grep -c probe_start "$LOG")" != "$(grep -c probe_end "$LOG")" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 grep -E "ASSERT FAILED|done:|TIMEOUT|unknown command|no element" "$W/run.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|unknown command|no element" "$W/run.log" || ! grep -q 'ui_command {"type":"quit","confirm"' "$W/run.log"; then
   echo "FAILED (log: $W/run.log)"; fail=1

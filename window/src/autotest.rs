@@ -162,7 +162,7 @@ fn parse_step(text: &str) -> Step {
 }
 
 /// A node's key path and what follows it. Its last part may be a label in quotes, spaces and all.
-fn split_path(text: &str) -> (&str, &str) {
+pub fn split_path(text: &str) -> (&str, &str) {
     let text = text.trim();
     let space = text.find(' ').unwrap_or(text.len());
     let end = match text.find('"').filter(|at| *at < space) {

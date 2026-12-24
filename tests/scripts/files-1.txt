@@ -1,344 +1,227 @@
-# Files scene (tests/scripts/files.sh): pick the project’s real previous session.
-wait 800
-command {"type":"select_project","project_id":$project}
-clicknode open:projects
-eventually
-assert_node resume:ffff-1/copy/secondary pi · Resume
-clicknode resume:ffff-1
+# Files scene, run 1 (tests/scripts/files.sh): the Explorer of the IDE over a real folder. What is done in
+# the tree happens on disk, once and only when asked; what happens on disk shows in the tree; and nothing
+# typed at the tree reaches the terminal beside it.
+window key
+waitstate 15000 selected_project $project
+ui_command {"type":"open_session","project_id":$project,"pi_session_id":"ffff-1"}
 waitfor ARGS: --session 15000
 menu show_files
 eventually
-assert_state layout.left_tab files
 assert_menu show_files checked
-assert_node project huge|node_modules|src|.gitignore|debug.log|main.c|new.txt|README.md
-assert_files huge\nnode_modules\nsrc\n.gitignore\ndebug.log\nmain.c\nnew.txt\nREADME.md\n
+# ---- the tree: folders first, and .git is not shown
+eventually
+assert_node tree/"huge, folder" huge, folder|Actions for huge
+assert_node tree/"node_modules, folder" node_modules, folder|Actions for node_modules
+assert_node tree/"src, folder" src, folder|Actions for src
+assert_node tree/"main.c" main.c|Actions for main.c
+assert_node tree/"new.txt" new.txt|Actions for new.txt
+assert_node tree/"README.md" README.md|Actions for README.md
+assert_no_node tree/".git, folder"
 shot files/tree
-# ---- the Explorer toggle hides ignored entries, then shows them dimmed
-clicknode file_ops/show_ignored
+# ---- ignored files are left out on demand, and come back
+clicknode files-more
+clicknode "Show ignored files"
 eventually
 assert_state files.hide_ignored true
-assert_files huge\nsrc\n.gitignore\nmain.c\nnew.txt\nREADME.md\n
-assert_no_node project/path:debug.log
-assert_no_node project/dir:node_modules
+eventually
+assert_no_node tree/"debug.log"
+assert_no_node tree/"node_modules, folder"
+assert_node tree/"new.txt" new.txt|Actions for new.txt
 shot files/ignored-hidden
-clicknode file_ops/show_ignored
+clicknode files-more
+clicknode "Show ignored files"
 eventually
 assert_state files.hide_ignored false
-assert_files huge\nnode_modules\nsrc\n.gitignore\ndebug.log\nmain.c\nnew.txt\nREADME.md\n
-assert_node project/path:debug.log debug.log
-# ---- drag to a visible editor only. The hidden agent pane must get no paste.
-dragnode project/path:main.c editor_empty/drop_open esc
 eventually
+assert_node tree/"debug.log" debug.log|Actions for debug.log
+# ---- dragged on the agent's terminal: its path in the prompt, not sent; Escape on the way: nothing
+dragnode tree/"main.c" pane-*/body-* esc
+wait 500
+assert_not_screen main.c
 assert_state open_sessions.0.tabs.# 1
-dragnode project/path:main.c editor_empty/drop_open
-eventually
-assert_state open_sessions.0.tabs.1.title main.c
-assert_state open_sessions.0.tabs.1.preview <missing>
-clicknode tabs/close:$strip1
-menu show_sessions
-eventually
+dragnode tree/"main.c" pane-*/body-*
+waitfor main.c 5000
 assert_state open_sessions.0.tabs.# 1
-assert_not_screen /proj/main.c
-menu show_files
-# ---- expand with a click; a preview is replaced by the next, then kept
-clicknode project/dir:src
+# ---- a click opens a folder, and a look at a file; the next look takes its place, two clicks keep it
+clicknode tree/"src, folder"
 eventually
-assert_files src/\n  app.c\n  util.c\n
-assert_node project/dir:src src|app.c|util.c
-assert_state files.expanded.0.dirs.0 src
-clicknode dir:src/path:src%2Fapp.c
+assert_node tree/"app.c" app.c|Actions for app.c
+assert_node tree/"util.c" util.c|Actions for util.c
+clicknode tree/"app.c"
 eventually
 assert_state open_sessions.0.tabs.1.title app.c
 assert_state open_sessions.0.tabs.1.preview true
-clicknode dir:src/path:src%2Futil.c
+clicknode tree/"util.c"
 eventually
-assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.title util.c
+assert_state open_sessions.0.tabs.# 2
 shot files/preview
-clicknode doc_bar/keep
+dblclicknode tree/"util.c"
 eventually
 assert_state open_sessions.0.tabs.1.preview <missing>
-# ---- keyboard: ↑ to app.c, Enter opens it; keep both tabs
-clicknode dir:src/path:src%2Futil.c
-assert_focused dir:src/path:src%2Futil.c
+# ---- by the keyboard: up, and Enter opens it to stay
+clicknode tree/"util.c"
 key up
-assert_focused dir:src/path:src%2Fapp.c
 key enter
 eventually
 assert_state open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.title app.c
-clicknode doc_bar/keep
-eventually
 assert_state open_sessions.0.tabs.2.preview <missing>
-# ---- move is a proposal: release, Cancel and Escape never rename anything
-dragnode project/path:new.txt project/dir:src esc
-eventually
-assert_no_node drop/actions
-assert_file $homedir/proj/new.txt new
-dragnode project/path:new.txt project/dir:src
-eventually
-assert_node drop/source $homedir/proj/new.txt
-assert_node drop/destination Into $homedir/proj/src/
-assert_node actions/confirm_copy Copy here
+# ---- dragged on a folder it moves there, on disk; with Escape it stays; ⌘Z brings it back
+dragnode tree/"new.txt" tree/"src, folder" esc
+wait 500
 assert_file $homedir/proj/new.txt new
 assert_not_file $homedir/proj/src/new.txt new
-clicknode actions/cancel_drop
-eventually
-assert_no_node drop/actions
-assert_file $homedir/proj/new.txt new
-dragnode project/path:new.txt project/dir:src
-clicknode actions/confirm_move
+dragnode tree/"new.txt" tree/"src, folder"
 eventually
 assert_file $homedir/proj/src/new.txt new
 assert_not_file $homedir/proj/new.txt new
-assert_files   new.txt\n  util.c\n
-assert_not_files main.c\nnew.txt\n
-assert_node dir:src/path:src%2Fnew.txt new.txt
-assert_no_node project/path:new.txt
-# ---- create with an explicit project-relative name in the toolbar form
-clicknode file_ops/new_file
 eventually
-assert_under file_ops_box/file_form file_ops_box/file_ops
-clicknode file_form/file_name
-assert_focused file_form/file_name
-type src/app.c
-wait 300
+assert_node tree/rows/file:* 4 new.txt|Actions for new.txt
+key z cmd
+eventually
+assert_file $homedir/proj/new.txt new
+assert_not_file $homedir/proj/src/new.txt new
+eventually
+assert_node tree/rows/file:* 8 new.txt|Actions for new.txt
+dragnode tree/"new.txt" tree/"src, folder"
+eventually
+assert_file $homedir/proj/src/new.txt new
+# ---- a new file in the folder of the chosen one: a name that is taken is refused and writes nothing
+clicknode tree/"app.c"
+clicknode files-new-file
+eventually
+assert_focused tree/rows/input*
+type app.c
 key enter
-wait 150
-shot files/duplicate-name
 eventually
-assert_node file_ops_box/file_error Name already exists
-assert_under file_ops_box/file_error file_ops_box/file_form
-assert_drawn already exists
+assert_toast already exists
 assert_file $homedir/proj/src/app.c int app;
-assert_focused file_form/file_name
+shot files/duplicate-name
 key a cmd
-type src/notes.md
-shot files/new-file
+type notes.md
 key enter
 eventually
-assert_files   notes.md\n
+assert_node tree/"notes.md" notes.md|Actions for notes.md
+eventually
 assert_state open_sessions.0.tabs.3.title notes.md
-# ---- F2 opens the selected row’s form; an outside focus change never commits it
-clicknode dir:src/path:src%2Fnotes.md
-hovernode selected/file_actions
-eventually
-assert_tip Rename and file actions · F2
+# ---- F2 names it anew, on disk and in its open tab; Escape leaves the name as it was
+clicknode tree/"notes.md"
 key f2
-clicknode file_form/file_name
-assert_focused file_form/file_name
-key a cmd
-type src/half.md
-key a ctrl
-wait 300
-command {"type":"set_focus","widget":"files"}
-wait 500
-assert_files   notes.md\n
-assert_not_files half.md
-clicknode dir:src/path:src%2Fnotes.md
 eventually
-assert_node selected/name src/notes.md
+assert_focused tree/rows/input*
+type half
+key escape
+eventually
+assert_node tree/"notes.md" notes.md|Actions for notes.md
+assert_not_drawn half
 key f2
-clicknode file_form/file_name
-key a cmd
-assert_selection src/notes.md
-type src/todo.md
-shot files/rename
+eventually
+assert_focused tree/rows/input*
+type todo
 key enter
 eventually
-assert_files   todo.md\n
-assert_not_files notes.md
+assert_node tree/"todo.md" todo.md|Actions for todo.md
+assert_no_node tree/"notes.md"
+eventually
 assert_state open_sessions.0.tabs.3.title todo.md
-# ---- ⌘⌫ must not delete until the visible confirmation. The restore handle is for this file.
-clicknode dir:src/path:src%2Ftodo.md
-hovernode selected/trash
-eventually
-assert_tip Move to Trash… · ⌘⌫
+# ---- ⌘⌫ puts it in the Trash, and ⌘Z brings it back
+clicknode tree/"todo.md"
 key backspace cmd
 eventually
-assert_node file_ops_box/warning Move src/todo.md to the Trash?
-assert_files   todo.md\n
-clicknode confirm/cancel_trash
-assert_files   todo.md\n
-clicknode selection/trash
-clicknode confirm/confirm_trash
-eventually
-assert_not_files todo.md
+assert_no_node tree/"todo.md"
+assert_toast todo.md moved to the Trash.
 assert_state pending_confirmations.# 0
-assert_node file_ops/undo_batch Undo Trash
-shot files/delete-undo
-clicknode file_ops/undo_batch
+shot files/trash-undo
+key z cmd
 eventually
-assert_files   todo.md\n
-clicknode dir:src/path:src%2Ftodo.md
-eventually
-assert_node selected/name src/todo.md
+assert_node tree/"todo.md" todo.md|Actions for todo.md
+clicknode tree/"todo.md"
 key backspace cmd
-clicknode confirm/confirm_trash
 eventually
-assert_not_files todo.md
-key escape
-wait 200
-assert_state focus.id <missing>
-# ---- right click shows the file actions; a terminal in src still takes real paste
-rclicknode dir:src/path:src%2Fapp.c
-eventually
-# Check the complete file menu, including destination actions and the final Trash group.
-assert_node file_ops_box/file_menu Open|Open to the side|New file here|New folder here|Cut|Copy|Paste|Copy path|Copy relative path|Insert path in pi|Insert relative path|Open terminal here|Rename|Duplicate|Reveal in Finder|Move to Trash
-assert_under file_menu/after_new file_menu/new_folder
-assert_under file_menu/after_terminal file_menu/terminal
-assert_under file_menu/trash file_menu/before_trash
+assert_no_node tree/"todo.md"
+# ---- a right click: what can be done with a file; a terminal in its folder
+rclicknode tree/"app.c"
 shot files/menu
-key escape
+clicknode "Open terminal here"
 eventually
-assert_no_node file_ops_box/file_menu
-menu show_sessions
-command {"type":"new_shell_tab","session":$session,"cwd":"$homedir/proj/src"}
-assert_result ok true
+assert_state open_sessions.0.tabs.4.kind shell
 wait 800
 paste pwd\n
 waitfor proj/src 5000
-# a file made outside Deckhand shows up (the watcher); src stays open (#116)
+# ---- a file made outside of Deckhand shows, and the folder stays open
 paste echo created > external.c && echo external-$(echo created)\n
 waitfor external-created 5000
-assert_file $homedir/proj/src/external.c created
-menu show_files
 eventually 30000
-assert_files   external.c\n
-assert_node dir:src/path:src%2Fexternal.c external.c
-assert_files src/\n
-# ---- keyboard selection must never leak into the terminal. Keep the multi-row guard.
-clicknode dir:src/path:src%2Futil.c
+assert_node tree/"external.c" external.c|Actions for external.c
+# ---- letters typed at the tree go to a file of that name, never to the terminal beside it
+clicknode tree/"external.c"
 type util
-wait 200
+wait 300
 assert_not_screen util
-clicknode dir:src/path:src%2Fapp.c cmd
+# ---- several at once: their paths, and to the Trash and back together
+clicknode tree/"app.c"
+clicknode tree/"util.c" cmd
+rclicknode tree/"util.c"
+clicknode "Copy relative paths"
 eventually
-assert_node multi/count 0 2 selected
-rclicknode dir:src/path:src%2Futil.c
-clicknode multi_menu/relative
 assert_clipboard src/app.c\nsrc/util.c
-eventually
-assert_no_node file_ops_box/multi_menu
-clicknode dir:src/path:src%2Fapp.c cmd
-eventually
-assert_node selected/name src/util.c
-clicknode dir:src/path:src%2Futil.c
-eventually
-assert_focused dir:src/path:src%2Futil.c
+clicknode tree/"util.c"
 key up shift
-eventually
-assert_node multi/count 0 2 selected
-rclicknode dir:src/path:src%2Futil.c
-wait 200
-# Batch clipboard and terminal actions precede the isolated destructive action.
-assert_node file_ops_box/multi_menu Cut|Copy|Duplicate|Copy paths|Copy relative paths|Insert path in shell 4|Insert relative path|Move 2 items to Trash
-assert_under multi_menu/trash multi_menu/before_trash
-assert_under multi_menu/after_duplicate multi_menu/duplicate
-key escape
-eventually
-assert_no_node file_ops_box/multi_menu
 key backspace cmd
 eventually
-assert_not_files util.c
-assert_not_files new.txt
-assert_state pending_confirmations.# 0
-assert_toast Moved 2 items to the Trash
-assert_node file_ops/undo_batch Undo Trash
-assert_focused file_ops/undo_batch
+assert_not_file $homedir/proj/src/util.c int util;
+assert_not_file $homedir/proj/src/new.txt new
+assert_file $homedir/proj/src/app.c int app;
+assert_toast 2 items moved to the Trash.
 key z cmd
 eventually
-assert_files   new.txt\n  util.c\n
-# ---- collapse src, then switch to the active app.c tab: reveal
-clicknode project/dir:src
+assert_file $homedir/proj/src/util.c int util;
+assert_file $homedir/proj/src/new.txt new
 eventually
-assert_not_files   app.c
-clicknode tabs/tab:$strip2
+assert_node tree/"new.txt" new.txt|Actions for new.txt
+# ---- a closed folder opens again for the file on screen
+clicknode tree/"src, folder"
 eventually
-assert_files src/\n  app.c\n
+assert_no_node tree/"app.c"
+clicknode strip-tab-$strip2
+eventually
+assert_node pane-*/"app.c, in front" app.c
+clicknode files-more
+clicknode "Show the open file"
+eventually
+assert_node tree/"app.c" app.c|Actions for app.c
 shot files/reveal
-# ---- fuzzy over the project's paths; scope to Explorer, not the Bridge search field
-clicknode explorer/search/filter
-eventually
-assert_focused explorer/search/filter
+# ---- the filter finds by a part of the name, in every folder; Enter opens the best
+clicknode "Filter files"
 type utl
 eventually
-assert_node explorer/search/filter utl
-key enter
-eventually
-assert_state files.filter utl
-assert_files src/util.c\n
+assert_node tree/"util.c" util.c|Actions for util.c
+assert_no_node tree/"README.md"
 shot files/filter
-assert_focused explorer/search/filter
-key a cmd
-key backspace
-eventually
-assert_node explorer/search/filter Find a file
-assert_focused explorer/search/filter
 key enter
 eventually
-assert_state files.filter 
-# ---- git letters and colours, light and dark (screenshots)
+assert_node pane-*/"util.c, in front" util.c
+clicknode clean
+eventually
+assert_node tree/"README.md" README.md|Actions for README.md
 command {"type":"set_appearance","mode":"light"}
 wait 300
 shot files/git-light
 command {"type":"set_appearance","mode":"dark"}
 wait 300
 shot files/git-dark
-# ---- the 10k-file folder: listed once, then only visible rows laid out
-clicknode project/dir:huge
+# ---- a folder of ten thousand: its rows are drawn as they are scrolled to, and an idle tree draws nothing
+clicknode tree/"huge, folder"
 eventually
-assert_files   f9999.txt\n
-assert_node pages/page 0 1 / 21
-assert_node path:huge%2Ff0.txt f0.txt
+assert_node tree/"f0.txt" f0.txt|Actions for f0.txt
+assert_no_node tree/"f9999.txt"
 shot files/huge-start
-# real frames: the wheel over the list, 20 steps
-cpu_begin
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-scrollnode project_scroll -30
-wait 50
-cpu_end wheel-scrolling the 10k-file folder (20 steps, 50 ms apart)
+clicknode tree/"f0.txt"
+key end
+eventually
+assert_node tree/"README.md" README.md|Actions for README.md
+assert_no_node tree/"f0.txt"
 shot files/huge
-# ---- idle: no redraws
-wait 1000
-cpu_begin
-wait 3000
-cpu_end idle, Files tab with 10k rows open
+idle 3000
 quit

@@ -38,7 +38,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
-Merged: W1-E, W1-B, W1-F, W1-C, W1-D (`6b1279eac`), and `main` up to `v0.32.3` (`9a7113ae8`). Last green in CI: `8010a8d03` (run 51460155905); the run after these merges is under way.
+Merged: W1-E, W1-B, W1-F, W1-C, W1-D (`6b1279eac`), and `main` up to `v0.32.3` (`9a7113ae8`). Last green in CI: `5007cdde2` (run 51493942225, all jobs by hand, the window on macOS, Linux and Windows and the browser scenes included).
 In work: W1-A's round of changes (`rust/w1-a`). Its second worker is done (`rust/w1-a-answers`: 1364 fields of v1's answers had no answer yet; the orchestrator judged each, and the brief for building them is written). The baseline's move to `v0.32.3` is merged. Left in Wave 1 after them: W1-A's last review, merge and part 3, then W1-G.
 For W1-A, in this order:
 1. Done: part 2's fixes, with part 1 merged in; part 1's second review.

@@ -10,7 +10,11 @@
 //! ```
 //!
 //! Without `GO` the taker ends. So a giver that stopped waiting and took over again never has a second owner beside
-//! it.
+//! it. **A giver that lives never closes its end** before `GO`. So if it closes after `DONE`, the giver is dead and nobody
+//! else can own anything: then the taker serves too.
+//!
+//! The taker is started with its end of the socket open, and with [`Taker::arguments`] after its program's path. It starts
+//! with no other descriptor but its standard ones.
 
 use crate::Versions;
 use crate::limits::{DESCRIPTORS_MAX, STATE_MAX};
@@ -75,6 +79,26 @@ impl Took {
             b"DRY " => Some(Self::Dry { revision: n(4), wire: Versions { oldest: n(8), newest: n(12) } }),
             _ => None,
         }
+    }
+}
+
+/// How the taker is started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taker {
+    /// `hold --run DIR --data DIR --dry-run-resume SOCKET`
+    Dry { socket: i32 },
+    /// `hold --run DIR --data DIR --resume SOCKET --keeper PID`. The keeper is the giver, and a child of the taker's.
+    Real { socket: i32, keeper: i32 },
+}
+
+impl Taker {
+    /// The folders are in the state too. Here they tell people which holder this is.
+    pub fn arguments(self, run_dir: &str, data_dir: &str) -> Vec<String> {
+        let last = match self {
+            Self::Dry { socket } => vec!["--dry-run-resume".into(), socket.to_string()],
+            Self::Real { socket, keeper } => vec!["--resume".into(), socket.to_string(), "--keeper".into(), keeper.to_string()],
+        };
+        ["hold", "--run", run_dir, "--data", data_dir].map(String::from).into_iter().chain(last).collect()
     }
 }
 

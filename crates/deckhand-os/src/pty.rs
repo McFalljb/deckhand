@@ -58,7 +58,7 @@ pub fn line_editing(ours: impl AsFd) -> bool {
 /// Makes the terminal this process's own: its input, output and error output, and the one that controls it. For a
 /// process on its way to become the program, which leads no group yet: after a fork, or as a helper that was started
 /// for it.
-pub fn take(theirs: OwnedFd) -> io::Result<()> {
+pub fn take(theirs: impl AsFd) -> io::Result<()> {
     rustix::process::setsid()?;
     rustix::process::ioctl_tiocsctty(&theirs)?;
     rustix::stdio::dup2_stdin(&theirs)?;

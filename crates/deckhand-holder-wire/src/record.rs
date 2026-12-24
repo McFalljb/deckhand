@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::launch::{Kind, Size};
 use crate::limits::{LABEL_MAX, end_of};
 
-/// One child. Sent for each when a core attaches, and again on every change.
+/// One child. Sent for each when a core attaches, and again when its process, its program or its input changed. What the
+/// core did itself is no news: `CONFIRM`, `RESIZE`, and how much of its own `INPUT` was accepted, which is all that wasn't
+/// refused. Neither is where a terminal's last output begins. After a `Code::InputFull` some is `written` before there is
+/// room, and that is news.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildRecord {
     /// As the launch had it.
@@ -31,7 +34,7 @@ pub struct ChildRecord {
 impl ChildRecord {
     /// Whether a child of this kind can be so. What a holder says of a child is asked this at both ends of the wire, and
     /// what it hands over too.
-    pub(crate) fn check(&self, kind: Kind) -> Result<(), &'static str> {
+    pub fn check(&self, kind: Kind) -> Result<(), &'static str> {
         let Self { process, input, output_base, .. } = self;
         if self.label.len() > LABEL_MAX {
             return Err("a label that is too long");
@@ -114,7 +117,7 @@ pub enum Step {
     Lock,
     Folder,
     Program,
-    /// It took too long, and was killed.
+    /// It took too long, was killed, and is certain never to have run.
     Time,
 }
 

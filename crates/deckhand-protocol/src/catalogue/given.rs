@@ -111,18 +111,14 @@ pub fn split(line: &str) -> Result<Vec<String>, Refusal> {
     Ok(words)
 }
 
-/// Which command these words begin with, and the words after it. The longest that fits: `agent profile list` isn't
-/// something of `agent`.
+/// Which command these words begin with, and the words after it. Never two: no command's words begin another's
+/// (`gen::catalogue`).
 pub fn find(typed: &[String]) -> Option<(Named, &[String])> {
     let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed);
-    Named::all()
-        .filter_map(|named| {
-            let words = named.words();
-            let count = words.split(' ').count();
-            (typed.len() >= count && words.split(' ').zip(typed).all(|(word, typed)| word == typed)).then_some((count, named))
-        })
-        .max_by_key(|(count, _)| *count)
-        .map(|(count, named)| (named, &typed[count..]))
+    Named::all().find_map(|named| {
+        let words: Vec<_> = named.words().split(' ').map(String::from).collect();
+        typed.strip_prefix(&words[..]).map(|rest| (named, rest))
+    })
 }
 
 fn arg_of<'a>(args: &'a [Arg], name: &str) -> Option<&'a Arg> {
@@ -288,6 +284,10 @@ fn put(fields: &mut Map<String, Value>, arg: &Arg, value: Value) -> Result<(), (
             items.push(item.into());
         }
         return Ok(());
+    }
+    // (without an item it would be lost)
+    if items.is_empty() {
+        return Err(());
     }
     items.iter_mut().filter_map(Value::as_object_mut).try_for_each(|item| put_field(item, field, None, value.clone()))
 }

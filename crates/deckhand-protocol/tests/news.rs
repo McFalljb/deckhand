@@ -243,6 +243,11 @@ fn after_a_restart_the_numbers_go_on() {
     let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()]);
     queue.happened(Wall::at(0), time(), false);
     assert_eq!(numbers(&queue.notice().unwrap()), [3, 4]);
+
+    // What says that it was shown can come only now.
+    let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()]);
+    queue.seen(sent[2].seq);
+    assert_eq!(queue.notice(), None);
 }
 
 #[test]

@@ -133,6 +133,8 @@ fn what_a_value_can_look_like() {
     // A path is a whole one when it leaves the agent.
     assert_eq!(sent(typed("file show docs/plan.md"))["path"], "/work/web/docs/plan.md");
     assert_eq!(sent(typed("file show ~/plan.md"))["path"], "~/plan.md");
+    // Each of several is an item of the list, whether it can be there more than once or not.
+    assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 5"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 5 }]));
     // A mark that isn't made is none.
     assert_eq!(sent(typed("memory search --notes=false")), sent(typed("memory search")));
 
@@ -150,7 +152,7 @@ fn what_a_value_can_look_like() {
         assert_eq!(since(text), seconds * 1000, "{text}");
     }
     assert_eq!(since("2026-12-24T09:30:00.25Z"), 1_798_104_600_250);
-    for text in ["2026-13-01", "2026-02-29", "2026-12-24T24:00", "26-12-24", "2026-12-24T09:30:00+25:00", "2026-12-24T"] {
+    for text in ["2026-13-01", "2026-02-29", "2100-02-29", "2026-12-24T24:00", "26-12-24", "2026-12-24T09:30:00+25:00", "2026-12-24T"] {
         assert!(why(typed(&format!("memory search --since {text}"))).starts_with("`since` is a day or a time"), "{text}");
     }
 }

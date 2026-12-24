@@ -317,8 +317,10 @@ fn of_names(all: &[(String, &[Arg])]) -> Vec<String> {
             found.push(format!("`{alias}` can't stand for `{name}`: the one is an argument itself, or the other isn't one"));
         }
     }
-    let mut words = BTreeSet::new();
-    found.extend(Named::all().map(Named::words).filter(|named| !words.insert(named.clone())).map(|twice| format!("{twice}: two commands have these words")));
+    // Sorted, whatever begins with another one's words comes right after it.
+    let mut words: Vec<_> = Named::all().map(|named| named.words() + " ").collect();
+    words.sort();
+    found.extend(words.windows(2).filter(|two| two[1].starts_with(&two[0])).map(|two| format!("{}: another command has or begins with these words", two[0].trim_end())));
     found
 }
 

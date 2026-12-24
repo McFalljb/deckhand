@@ -200,7 +200,7 @@ fn what_was_read_can_be_wiped() {
     assert!(format!("{incoming:?}").contains("came: [7"));
     incoming.next(|_| Ok::<_, Unreadable>(HEADER)).unwrap().unwrap();
     assert!(format!("{incoming:?}").contains("came: []"));
-    assert!(incoming.memory().iter().any(|b| *b == 7));
+    assert!(incoming.memory().contains(&7));
     incoming.memory().fill(0);
     assert_eq!(incoming.memory(), [0; HEADER]);
 }

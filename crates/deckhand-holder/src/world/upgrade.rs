@@ -74,7 +74,8 @@ impl World {
     }
 
     /// Comes back only if it didn't work, with everything as it was. If the system wants this process to end, that is said once,
-    /// and maybe just now: then it is this program that hears it, or the next one, but never nobody.
+    /// and maybe just now: then this program hears it, or the next one. Only if that one was started and then fails, the word
+    /// is gone with it, and the keeper goes on.
     fn exec(&mut self, program: &str, state: &State, bytes: Taken, own: Option<CodeIdentity>) -> Result<std::convert::Infallible, (&'static str, io::Error)> {
         process::hold_back(libc::SIGTERM);
         let Err(why) = if self.is_told_to_stop() { Err(("the system has told this holder to end", io::ErrorKind::Interrupted.into())) } else { self.exec_now(program, state, bytes, own) };

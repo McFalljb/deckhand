@@ -309,6 +309,11 @@ pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
 
+impl Default for Desk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Desk {
     pub fn new() -> Self {
         let there = There::default();

@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-deckhand-core.workspace = true
+deckhand-core = { workspace = true, features = ["sim"] }
 deckhand-holder-wire.workspace = true
 deckhand-holder.workspace = true
 deckhand-protocol.workspace = true

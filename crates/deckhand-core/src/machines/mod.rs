@@ -30,7 +30,7 @@ fn not_paired() -> Refusal {
 }
 /// Whether this machine is paired. The edge has checked its key.
 pub fn lets_in(_model: &Model, _machine: MachineId) -> Result<(), Refusal> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "sim"))]
     if _model.probe.is_paired(&_machine) {
         return Ok(());
     }

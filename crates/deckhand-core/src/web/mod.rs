@@ -22,7 +22,7 @@ impl Domain for Web {}
 
 /// Whether this browser is paired, and this is its key.
 pub fn lets_in(_model: &Model, _device: &DeviceId, _: &Secret) -> Result<(), Refusal> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "sim"))]
     if _model.probe.is_paired(_device) {
         return Ok(());
     }

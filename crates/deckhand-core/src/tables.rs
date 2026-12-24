@@ -165,7 +165,7 @@ views! {
 }
 
 /// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
-/// above it. (The compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
+/// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
         pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
@@ -184,7 +184,7 @@ commands! {
     ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
         GrantPause GrantResume GrantRevoke GrantNarrow;
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
-    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser;
+    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
     memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
@@ -202,7 +202,7 @@ commands! {
         ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume AgentStop
         AgentRestart AgentReload ProjectForgetMissing WorktreeRemove WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection DockCreate;
     mail: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemAnswer PanelSet
-        PanelRemove PanelAction Wait;
+        PanelRemove PanelAction;
     viewer: FileOpen FileShow ChangesOpen DocOpenMarkdown DocFollowLink ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit
         ChangesDiffFile FileTreeReveal DocGoto DocWrap DocViewSource DocScroll WorkspaceOpen;
     tabhost: BrowserOpen BrowserNavigate BrowserBack BrowserForward BrowserReload BrowserStop BrowserTabs BrowserRead BrowserScreenshot BrowserWait

@@ -1,4 +1,5 @@
-//! What each agent is doing, and whom to tell: one record per agent, `wait`, notices.
+//! What each agent is doing, and whom to tell: one record per agent, its news with `wait`, and notices. What a domain above has
+//! to tell an agent, it puts among those news.
 
 mod notices;
 
@@ -38,5 +39,5 @@ pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
 
 stubs! {
     desk: NoticeClear NoticePost AskAnswer;
-    agents: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskUser;
+    agents: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskUser Wait;
 }

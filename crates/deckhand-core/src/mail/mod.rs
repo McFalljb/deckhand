@@ -1,4 +1,5 @@
-//! Mail between agents of every harness, and what an agent asks its user for.
+//! Mail between agents of every harness, and what an agent asks its user for. What an agent is told of it goes to its news in
+//! `activity`, where `wait` finds it.
 
 use deckhand_protocol::{
     id::TabId,
@@ -25,5 +26,5 @@ pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
     agents: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemAnswer PanelSet
-        PanelRemove PanelAction Wait;
+        PanelRemove PanelAction;
 }

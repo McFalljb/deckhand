@@ -184,6 +184,7 @@ fn with_no_descriptor_left_nobody_is_harmed() {
         rig.guard(core.kids[&n].pid());
     };
     assert_eq!(step, (Step::Prepare, libc::EMFILE));
+    let full = rig.open_files();
     // up to the last one
     let mut room = vec![];
     while rig.open_files() < FEW as usize {
@@ -202,7 +203,7 @@ fn with_no_descriptor_left_nobody_is_harmed() {
     drop((room, waits));
     core.release(1);
     core.release(2);
-    core.ping();
+    rig.wait_until("the pipes of two are closed", |rig| rig.open_files() + 6 <= full);
     core.start(&mut rig, 50, shell(Role::Stdio, "echo there is room; exec sleep 60"));
     core.leave();
     core.attach(&mut rig);

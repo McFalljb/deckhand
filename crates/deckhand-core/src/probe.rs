@@ -62,7 +62,7 @@ impl Domain for Probe {
     }
     fn due(cx: &mut Cx<'_>) {
         if let Some(script) = cx.model.probe.rows.remove(&"due".into()) {
-            script_of_nobody(cx, &script);
+            does(cx, &script);
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
@@ -75,10 +75,8 @@ impl Domain for Probe {
 pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
     cx.begin(on::work(Acts(job.into())), Rest::<String>(then.into(), PhantomData))
 }
-fn script_of_nobody(cx: &mut Cx<'_>, script: &str) {
-    if let Err(refusal) = run(cx, script) {
-        cx.model.probe.rows.insert("trouble".into(), refusal.message().into());
-    }
+pub fn does(cx: &mut Cx<'_>, script: &str) {
+    run(cx, script).map(drop).expect("nobody hears of a refusal");
 }
 
 pub fn a_script(script: &str) -> Command {

@@ -17,7 +17,7 @@ use deckhand_protocol::{
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
     policy::{Control, Level, Policies, Policy, PolicyChange, PolicyControl},
     stream::{Incoming, Streamed},
-    text::{Secret, Text, Wall},
+    text::{Secret, Wall},
     view::{OneView, Replica, Selector, ViewName},
 };
 
@@ -48,6 +48,7 @@ pub struct World {
     /// What of it survives a power cut.
     pub on_drive: Table,
     pub may_lack: bool,
+    pub unreadable: bool,
     pub revision: u64,
     pub files: BTreeMap<String, Vec<u8>>,
     /// Why nothing can be written.
@@ -83,6 +84,9 @@ impl Chance for There {
 impl Storage for There {
     fn load(&mut self) -> Result<Found, String> {
         let world = self.0.borrow();
+        if world.unreadable {
+            return Err("it isn't a store".into());
+        }
         let row = |((table, key), row): (&(String, String), &String)| Stored { table: table.clone(), key: key.clone(), row: row.clone() };
         Ok(Found { rows: world.store.iter().map(row).collect(), may_lack: world.may_lack })
     }
@@ -206,7 +210,7 @@ pub struct Someone {
     pub has_views: bool,
 }
 
-fn start(there: &There) -> Core {
+pub fn start(there: &There) -> Result<Core, String> {
     let text = |text: &str| Line::new(text).unwrap();
     let setup = Setup {
         home: Place::new(HOME).unwrap(),
@@ -218,10 +222,10 @@ fn start(there: &There) -> Core {
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
     };
-    let mut core = Core::start(Box::new(there.clone()), setup).expect("the store can be read");
+    let mut core = Core::start(Box::new(there.clone()), setup)?;
     core.handlers = probe::handlers;
     core.check();
-    core
+    Ok(core)
 }
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
@@ -230,7 +234,7 @@ pub fn program(pid: u32) -> ProcessId {
 impl Desk {
     pub fn new() -> Self {
         let there = There::default();
-        Self { core: start(&there), there, links: 0 }
+        Self { core: start(&there).unwrap(), there, links: 0 }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -244,9 +248,12 @@ impl Desk {
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
         }
-        self.core = start(&self.there);
+        self.core = start(&self.there).unwrap();
     }
 
+    pub fn model(&self) -> &Model {
+        &self.core.model
+    }
     pub fn turn(&mut self, event: Event) {
         self.core.turn(event).unwrap();
         self.core.check();
@@ -450,6 +457,17 @@ impl Desk {
         }
         assert!(!client.has_views || early.iter().all(|needs| client.views.covers(*needs)), "the views of an answer never came");
         others
+    }
+    /// Its answers and calls, in short.
+    pub fn heard(&mut self, client: &mut Someone) -> Vec<Heard> {
+        self.hears(client).into_iter().map(Heard::of).collect()
+    }
+    /// The answer to a `C`, which is all that it was sent.
+    pub fn reply<C: deckhand_protocol::command::CommandArgs>(&mut self, client: &mut Someone) -> C::Reply {
+        match &mut self.hears(client)[..] {
+            [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] => answer.clone().read::<C>().unwrap(),
+            other => panic!("{other:?}"),
+        }
     }
     /// The only thing it was sent, which is an answer.
     pub fn answer(&mut self, client: &mut Someone) -> Heard {

@@ -72,3 +72,40 @@ impl Handle for NoticeMarkRead {
         Ok(Done {}.into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::testing::{Desk, Heard};
+
+    #[test]
+    fn notices_are_marked_as_read() {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let session = |n: u64| Some(SessionId::here(n));
+        desk.does(|cx| [None, session(1), session(2), session(1)].into_iter().for_each(|of| post(cx, NoticeKind::Finished, Line::new("Done").unwrap(), of)));
+        for (which, unread) in [(OrAll::This(NoticesOf::Notice(NoticeId::here(1))), 3), (OrAll::This(NoticesOf::Session(SessionId::here(1))), 1), (OrAll::ALL, 0)] {
+            desk.asks(&mut window, NoticeMarkRead { which });
+            assert_eq!(desk.answer(&mut window), Heard::Done);
+            assert_eq!(window.views.views().notifications.as_ref().unwrap().unread, unread.into());
+        }
+    }
+
+    #[test]
+    fn notices_come_in_pages_newest_first() {
+        let mut desk = Desk::new();
+        let mut agent = desk.agent(1, deckhand_protocol::policy::Level::Free);
+        desk.does(|cx| (0..5).for_each(|_| post(cx, NoticeKind::Finished, Line::new("Done").unwrap(), None)));
+        let (mut after, mut all) = (None, vec![]);
+        loop {
+            desk.asks(&mut agent, NoticeList { limit: Some(2), after });
+            let reply = desk.reply::<NoticeList>(&mut agent);
+            all.extend(reply.notices.iter().map(|row| row.notice.local.get()));
+            after = reply.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(all, [5, 4, 3, 2, 1]);
+    }
+}

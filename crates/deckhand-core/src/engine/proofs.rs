@@ -120,7 +120,7 @@ fn an_answer_that_couldnt_be_stored_is_stored_later() {
     let id = desk.runs(&mut window, "act x; set a 1");
     desk.there.0.borrow_mut().trouble = Some(full());
     desk.works("x");
-    assert_eq!(desk.hears(&mut window).into_iter().map(Heard::of).collect::<Vec<_>>(), [Pending, finished(Refused(ErrorCode::DiskFull))]);
+    assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::DiskFull))]);
     desk.there.0.borrow_mut().trouble = None;
     desk.runs(&mut window, "set b 1");
     desk.hears(&mut window);
@@ -194,7 +194,7 @@ fn a_yes_is_to_what_was_shown() {
 
     // After a wait there is nobody to ask, so what isn't as it was agreed to is refused.
     desk.asks(&mut window, ConfirmCancel { ask: again[0].0 });
-    assert_eq!(desk.hears(&mut window).into_iter().map(Heard::of).collect::<Vec<_>>(), [Done, finished(Refused(ErrorCode::Declined))]);
+    assert_eq!(desk.heard(&mut window), [Done, finished(Refused(ErrorCode::Declined))]);
     desk.runs(&mut window, "look x; set a 1");
     let asks = desk.answer(&mut window);
     accept(&mut desk, &mut window, asks);
@@ -233,22 +233,18 @@ fn whoever_asked_can_take_it_back() {
     assert_eq!(desk.answer(&mut other), Refused(ErrorCode::NotFound), "it isn't told that there is one");
     assert_eq!(outcome(&mut desk, &mut other, id), "unknown");
     desk.asks(&mut agent, RequestCancel { request: id });
-    assert_eq!(desk.hears(&mut agent).into_iter().map(Heard::of).collect::<Vec<_>>(), [Done, finished(Refused(ErrorCode::Cancelled))]);
+    assert_eq!(desk.heard(&mut agent), [Done, finished(Refused(ErrorCode::Cancelled))]);
     desk.does(|cx| cx.model.probe.unset("lost"));
 
     // What has begun is told to stop, and says how far it was.
     let id = desk.runs(&mut agent, "act x; set a 1");
     desk.asks(&mut agent, RequestCancel { request: id });
-    assert_eq!(desk.hears(&mut agent).into_iter().map(Heard::of).collect::<Vec<_>>(), [Pending, Done]);
+    assert_eq!(desk.heard(&mut agent), [Pending, Done]);
     desk.works("x");
     assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (finished(Refused(ErrorCode::Interrupted)), None));
 }
 
 // ---- waiting
-fn all(desk: &mut Desk, client: &mut Someone) -> Vec<Heard> {
-    desk.hears(client).into_iter().map(Heard::of).collect()
-}
-
 #[test]
 fn a_call_is_answered_by_the_one_who_was_asked_and_once() {
     let mut desk = Desk::new();
@@ -289,7 +285,7 @@ fn whoever_doesnt_answer_is_given_up() {
     for (script, gone) in [("copy x", ErrorCode::Gone), ("open https://a.example", ErrorCode::Interrupted)] {
         desk.runs(&mut agent, script);
         desk.leaves(&window);
-        assert_eq!(all(&mut desk, &mut agent), [Pending, finished(Refused(gone))], "{script}");
+        assert_eq!(desk.heard(&mut agent), [Pending, finished(Refused(gone))], "{script}");
         desk.comes_back(&mut window);
     }
 }
@@ -307,7 +303,7 @@ fn a_job_is_cancelled_and_its_place_is_its_own_until_it_ends() {
         }
     }
     desk.runs(&mut agent, "look more");
-    assert_eq!(all(&mut desk, &mut agent).pop(), Some(Refused(ErrorCode::QueueFull)));
+    assert_eq!(desk.heard(&mut agent).pop(), Some(Refused(ErrorCode::QueueFull)));
     assert_eq!(desk.there.0.borrow().jobs.len(), places);
     desk.later(Duration::from_secs(20));
     assert_eq!((desk.there.0.borrow().cancelled.len(), desk.there.0.borrow().jobs.len()), (places, places), "none begins before one has ended");
@@ -328,7 +324,7 @@ fn everybody_who_waited_hears_of_it() {
     desk.runs(&mut window, "wait; set w2 1");
     desk.runs(&mut window, "wait; set other 1");
     desk.runs(&mut window, "end set w");
-    assert_eq!((all(&mut desk, &mut agent), all(&mut desk, &mut window)), (vec![Pending, finished(Done)], vec![Pending, Pending, Done, finished(Done)]));
+    assert_eq!((desk.heard(&mut agent), desk.heard(&mut window)), (vec![Pending, finished(Done)], vec![Pending, Pending, Done, finished(Done)]));
     assert_eq!((row(&desk, "w1"), row(&desk, "w2"), row(&desk, "other")), (Some("1".into()), Some("1".into()), None));
 }
 
@@ -339,10 +335,10 @@ fn a_file_is_saved_between_two_commits() {
     desk.there.0.borrow_mut().trail.clear();
     desk.runs(&mut window, "set a 1; save /w/a.md text; set a 2");
     assert_eq!(desk.there.0.borrow().trail, ["commit Crash", "save /w/a.md", "result 1", "commit Crash", "finished 1"]);
-    assert_eq!((all(&mut desk, &mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Done)], Some("2")));
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Done)], Some("2")));
     // What was done before it stays, whatever comes of the file.
     desk.runs(&mut window, "set a 3; save /w/a.md more; refuse no");
-    assert_eq!((all(&mut desk, &mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::NotNow))], Some("3")));
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::NotNow))], Some("3")));
     assert_eq!(desk.there.0.borrow().files["/w/a.md"], b"more");
 }
 
@@ -405,15 +401,15 @@ fn a_request_that_comes_twice_is_done_once() {
     let first = desk.runs(&mut window, "set a 1; bell x");
     let again = |desk: &mut Desk, window: &Someone, script: &str| desk.says(window, &ClientMessage::Command(Request { id: first, command: a_script(script) }));
     again(&mut desk, &window, "set a 1; bell x");
-    assert_eq!((all(&mut desk, &mut window), unread(&window)), (vec![Done, Done], 1));
+    assert_eq!((desk.heard(&mut window), unread(&window)), (vec![Done, Done], 1));
     // also when the core has ended meanwhile, or was told that the answer arrived
     desk.restart(Ends::Killed);
     desk.comes_back(&mut window);
     again(&mut desk, &window, "set a 1; bell x");
-    assert_eq!((all(&mut desk, &mut window), unread(&window)), (vec![Done], 1));
+    assert_eq!((desk.heard(&mut window), unread(&window)), (vec![Done], 1));
     desk.has(&window);
     again(&mut desk, &window, "set a 1; bell x");
-    assert_eq!((all(&mut desk, &mut window), unread(&window)), (vec![Refused(ErrorCode::Interrupted)], 1));
+    assert_eq!((desk.heard(&mut window), unread(&window)), (vec![Refused(ErrorCode::Interrupted)], 1));
     assert_eq!(outcome(&mut desk, &mut window, first), "unknown");
 
     // and nobody uses another client's id
@@ -427,14 +423,14 @@ fn an_answer_that_a_lost_link_took_with_it_comes_again() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     desk.runs(&mut window, "look x");
-    assert_eq!(all(&mut desk, &mut window), [Pending]);
+    assert_eq!(desk.heard(&mut window), [Pending]);
     desk.leaves(&window);
     desk.works("x");
     desk.comes_back(&mut window);
-    assert_eq!(all(&mut desk, &mut window), [finished(Done)]);
+    assert_eq!(desk.heard(&mut window), [finished(Done)]);
     // It has said that it has it, so it doesn't come a third time.
     desk.comes_back(&mut window);
-    assert_eq!(all(&mut desk, &mut window), []);
+    assert_eq!(desk.heard(&mut window), []);
     desk.runs(&mut window, "set a 1");
     assert_eq!(desk.answer(&mut window), Done, "the numbers go on where they were");
 }
@@ -495,7 +491,7 @@ fn a_client_is_taken_up_again_only_by_itself() {
     assert_eq!((desk.hears(&mut other), row(&desk, "b")), (vec![], None));
     other.run = run;
     desk.comes_back(&mut agent);
-    assert_eq!(all(&mut desk, &mut agent), [Pending, finished(Done)]);
+    assert_eq!(desk.heard(&mut agent), [Pending, finished(Done)]);
 }
 
 // ---- a command that was stored
@@ -505,10 +501,10 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
     let mut window = desk.window();
     let mut agent = desk.agent(1, Level::Free);
     let id = desk.runs(&mut window, "set a 1; do (look x; set b 1); set c 1");
-    assert_eq!((all(&mut desk, &mut window), row(&desk, "a").as_deref(), row(&desk, "c")), (vec![Pending], Some("1"), None));
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref(), row(&desk, "c")), (vec![Pending], Some("1"), None));
     assert_eq!(outcome(&mut desk, &mut window, id), "running");
     desk.works("x");
-    assert_eq!((all(&mut desk, &mut window), row(&desk, "b").as_deref(), row(&desk, "c").as_deref()), (vec![finished(Done)], Some("1"), Some("1")));
+    assert_eq!((desk.heard(&mut window), row(&desk, "b").as_deref(), row(&desk, "c").as_deref()), (vec![finished(Done)], Some("1"), Some("1")));
 
     // What would be lost is asked about before it, and a no ends the whole.
     for (yes, end) in [(true, Done), (false, Refused(ErrorCode::Declined))] {
@@ -521,7 +517,7 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
         } else {
             desk.asks(&mut window, ConfirmCancel { ask })
         };
-        assert_eq!(all(&mut desk, &mut window), [Done, finished(end)]);
+        assert_eq!(desk.heard(&mut window), [Done, finished(end)]);
         assert_eq!((row(&desk, "d").is_some(), row(&desk, "e").is_some(), outcome(&mut desk, &mut window, id)), (yes, yes, if yes { "done" } else { "refused" }));
         desk.does(|cx| ["d", "e", "lost"].iter().for_each(|it| cx.model.probe.unset(it)));
     }
@@ -532,7 +528,7 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
         }
         desk.works("y");
         let end = if cancelled { finished(Refused(ErrorCode::Interrupted)) } else { finished(Done) };
-        assert_eq!(all(&mut desk, &mut agent).pop(), Some(end));
+        assert_eq!(desk.heard(&mut agent).pop(), Some(end));
         assert_eq!((row(&desk, "f").is_some(), row(&desk, "g").is_some()), (!cancelled, !cancelled));
         desk.does(|cx| ["f", "g"].iter().for_each(|it| cx.model.probe.unset(it)));
     }
@@ -654,7 +650,7 @@ fn a_change_of_rights_counts_at_once() {
     let less = none.rights(None, deckhand_protocol::caller::AgentRole::TabAgent, deckhand_protocol::agent::Confinement::None, true).unwrap();
     desk.does(|cx| tokens::change_rights(cx, &"agt_1".parse().unwrap(), &less));
     desk.works("x");
-    assert_eq!((all(&mut desk, &mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
+    assert_eq!((desk.heard(&mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
 }
 
 // ---- what may be said to whom
@@ -778,7 +774,7 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     }
     assert_eq!(desk.there.0.borrow().trail.len(), trail);
     window.has_views = false;
-    assert_eq!(all(&mut desk, &mut window), vec![Done; said]);
+    assert_eq!(desk.heard(&mut window), vec![Done; said]);
     assert_eq!((unread(&window), &window.views.views().notifications), (200 + said as u64, &other.views.views().notifications));
 }
 
@@ -805,7 +801,7 @@ fn whoever_reads_nothing_at_all_is_dropped_and_can_come_back() {
     let last = desk.runs(&mut window, "set a 1");
     desk.leaves(&window);
     desk.comes_back(&mut window);
-    assert_eq!((all(&mut desk, &mut window).pop(), outcome(&mut desk, &mut window, last)), (Some(Done), "done"));
+    assert_eq!((desk.heard(&mut window).pop(), outcome(&mut desk, &mut window, last)), (Some(Done), "done"));
 }
 
 #[test]
@@ -820,6 +816,80 @@ fn only_what_moved_is_built_again() {
     let after = read(&desk);
     let moved: Vec<_> = before.iter().filter(|(view, read)| after[view] != **read).map(|(view, _)| *view).collect();
     assert_eq!(moved, [Some(ViewName::Notifications)]);
+    desk.hears(&mut window);
+}
+
+// ---- the store
+/// Whoever adds a table adds an example of its rows, and nobody changes one that is there: an older or a newer core wrote
+/// it. `stored/<table>.jsonl` has a key and its row on each line.
+#[test]
+fn every_row_that_was_ever_written_can_be_read() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/stored");
+    let mut model = Model::default();
+    let mut names = std::collections::BTreeSet::new();
+    for table in model.tables_mut() {
+        let Some(name) = table.kept().filter(|name| *name != "probe") else { continue };
+        assert!(names.insert(name.to_string()), "two tables are called {name}");
+        let lines = std::fs::read_to_string(format!("{folder}/{name}.jsonl")).unwrap_or_else(|_| panic!("there is no example of {name}: stored/{name}.jsonl"));
+        assert!(!lines.is_empty(), "{name} has no example");
+        for line in lines.lines() {
+            let [key, row]: [Box<serde_json::value::RawValue>; 2] = serde_json::from_str(line).unwrap();
+            assert!(table.load(key.get(), row.get()), "{name} can't be read any more: {line}");
+        }
+    }
+    let files = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path().file_stem().unwrap().to_str().unwrap().to_string());
+    assert_eq!(files.collect::<std::collections::BTreeSet<_>>(), names);
+}
+
+/// A newer core wrote something that this one doesn't know. It goes on without it, and leaves it.
+#[test]
+fn what_cant_be_read_is_left_as_it_is() {
+    let mut desk = Desk::new();
+    let id = desk.agent(1, Level::Free);
+    let newer =
+        [("requests", format!("\"{}\"", RequestId { epoch: id.epoch, client: 77, seq: 1.into() }), "{\"by\":\"a ghost\"}"), ("probe", "\"a\"".into(), "{\"new\":1}"), ("of_later", "1".into(), "2")];
+    for (table, key, row) in &newer {
+        desk.there.0.borrow_mut().store.insert((table.to_string(), key.clone()), row.to_string());
+    }
+    desk.restart(Ends::Killed);
+    let mut window = desk.window();
+    assert_eq!(desk.there.0.borrow().notes.len(), 2, "{:?}", desk.there.0.borrow().notes);
+    desk.runs(&mut window, "set b 1; set a 1");
+    assert_eq!((desk.answer(&mut window), row(&desk, "a"), row(&desk, "b")), (Refused(ErrorCode::CoreOutdated), None, None));
+    desk.runs(&mut window, "set b 1");
+    assert_eq!(desk.answer(&mut window), Done);
+    assert!(newer.iter().all(|(table, key, row)| desk.there.0.borrow().store[&(table.to_string(), key.clone())] == *row));
+    // Nobody is told that a request never ran whose row can't be read.
+    window.run = 77;
+    window.epoch = id.epoch;
+    let unread = RequestId { epoch: id.epoch, client: 77, seq: 1.into() };
+    assert!(!desk.core.model.engine.never_ran(unread) && desk.core.model.engine.never_ran(RequestId { seq: 2.into(), ..unread }));
+}
+
+#[test]
+fn a_store_that_cant_be_read_ends_the_start() {
+    let there = There::default();
+    there.0.borrow_mut().unreadable = true;
+    assert!(testing::start(&there).is_err());
+    assert!(there.0.borrow().trail.is_empty(), "nothing was written over it");
+}
+
+/// A terminal's screen can't be copied, so nothing takes back what was drawn on it.
+#[test]
+fn what_the_world_did_stays_and_no_command_does_it() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.does(|cx| probe::does(cx, "loose screen x; set a 1"));
+    assert_eq!((desk.core.model.probe.loose("screen"), row(&desk, "a")), (Some("x"), None));
+    desk.there.0.borrow_mut().trouble = None;
+    let id = RequestId { epoch: window.epoch, client: window.run, seq: 1.into() };
+    let bytes = write(&ClientMessage::Command(Request { id, command: a_script("loose screen y; refuse no") }));
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let broken = desk.core.turn(Event::Said { link: window.link, bytes });
+    std::panic::set_hook(hook);
+    assert!(broken.is_err(), "a mistake of whoever wrote it");
     desk.hears(&mut window);
 }
 
@@ -851,26 +921,26 @@ fn a_client_and_a_caller_have_so_many_things_open_at_once() {
     let mut window = desk.window();
     let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
     let id = desk.runs(&mut agent, "wait");
-    (1..PENDING_PER_CLIENT_MAX).for_each(|_| drop(desk.runs(&mut agent, "wait")));
-    assert_eq!(all(&mut desk, &mut agent), vec![Pending; PENDING_PER_CLIENT_MAX]);
+    (1..PENDING_PER_CLIENT_MAX).for_each(|_| _ = desk.runs(&mut agent, "wait"));
+    assert_eq!(desk.heard(&mut agent), vec![Pending; PENDING_PER_CLIENT_MAX]);
     desk.runs(&mut agent, "set a 1; wait");
     assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (Refused(ErrorCode::QueueFull), None));
     desk.runs(&mut other, "wait");
     assert_eq!(desk.answer(&mut other), Pending, "it is each client's own");
     desk.asks(&mut agent, RequestCancel { request: id });
     desk.runs(&mut agent, "wait");
-    assert_eq!(all(&mut desk, &mut agent), [Done, finished(Refused(ErrorCode::Cancelled)), Pending]);
+    assert_eq!(desk.heard(&mut agent), [Done, finished(Refused(ErrorCode::Cancelled)), Pending]);
 
     // A caller that comes with new clients doesn't get more questions to the user by that.
     desk.does(|cx| cx.model.probe.set("lost", "x"));
     let mut first = desk.agent(3, Level::Free);
-    (0..ASKS_PER_CALLER_MAX).for_each(|_| drop(desk.runs(&mut first, "set a 1")));
-    assert!(all(&mut desk, &mut first).iter().all(|it| matches!(it, Asks(..))));
+    (0..ASKS_PER_CALLER_MAX).for_each(|_| _ = desk.runs(&mut first, "set a 1"));
+    assert!(desk.heard(&mut first).iter().all(|it| matches!(it, Asks(..))));
     let mut second = desk.agent(3, Level::Free);
     desk.runs(&mut second, "set a 1");
     assert_eq!(desk.answer(&mut second), Refused(ErrorCode::QueueFull));
-    (0..=ASKS_PER_CALLER_MAX).for_each(|_| drop(desk.runs(&mut window, "set a 1")));
-    assert!(all(&mut desk, &mut window).iter().all(|it| matches!(it, Asks(..))), "the user may ask themselves");
+    (0..=ASKS_PER_CALLER_MAX).for_each(|_| _ = desk.runs(&mut window, "set a 1"));
+    assert!(desk.heard(&mut window).iter().all(|it| matches!(it, Asks(..))), "the user may ask themselves");
 }
 
 #[test]

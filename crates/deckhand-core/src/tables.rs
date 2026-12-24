@@ -151,14 +151,12 @@ views! {
     actions Actions: sessions::actions;
 }
 
+/// (Each command has to be there once: the compiler looks.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
         pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
             match command { $( $( Command::$command(command) => command, )* )* }
         }
-        /// Which domain has which command, for the check against the parity list.
-        #[cfg(test)]
-        pub(crate) const COMMANDS: &[(&str, &[deckhand_protocol::command::CommandName])] = &[$( (stringify!($domain), &[$( deckhand_protocol::command::CommandName::$command ),*]) ),*];
     };
 }
 commands! {

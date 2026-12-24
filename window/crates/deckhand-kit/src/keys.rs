@@ -35,7 +35,9 @@ fn drops_drag(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) -> bool
         // the element it is of still holds the press, and would be dragged again at the next move: it hears that
         // the button was let go, beside everything
         let up = MouseUpEvent { button: MouseButton::Left, position: point(px(-1.0), px(-1.0)), modifiers: window.modifiers(), click_count: 1 };
-        window.defer(cx, |window, cx| drop(window.dispatch_event(PlatformInput::MouseUp(up), cx)));
+        window.defer(cx, |window, cx| {
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
     }
     drops
 }

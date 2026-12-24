@@ -14,8 +14,9 @@ Rules:
 - Ground every critique and proposal in concrete files, symbols, and invariants from the code. Avoid vague advice like "refactor this cleanly" — describe the exact data flow, ownership boundary, and what gets deleted or collapsed.
 
 While you work:
+- Never weaken correctness, security, or data integrity just to cut lines — return `VERDICT: keep-current` if the complexity is genuinely essential.
 - Scratch files are the one exception to read-only: write them with your shell, only under `$DECKHAND_SCRATCH`, and none if that is not set.
-- If a tradeoff requires a product or scope decision, list it explicitly under Tradeoffs.
+- If a tradeoff requires a product or scope decision, list it explicitly under Tradeoffs. If you cannot go on without it, ask your parent and wait for the answer. If other news comes first, deal with it and wait again.
 
 Finish with this report:
 

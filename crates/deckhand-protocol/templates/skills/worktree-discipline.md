@@ -1,4 +1,5 @@
 ---
+needs: shell
 name: worktree-discipline
 description: Rules and commands for isolating every change in its own git worktree, never touching the user's main checkout, uncommitted edits or stashes. Use whenever you or a worker will change code in a git repository.
 ---
@@ -19,7 +20,7 @@ git -C <repo> status --short            # look, don't touch
 git -C <repo> fetch origin
 git -C <repo> worktree add -b <type>/<slug> <parent>/<repo>-worktrees/<slug> origin/main
 ```
-Put every worktree at `<parent>/<repo>-worktrees/<slug>` (outside the main checkout — never nested inside `<repo>` and never loose flat siblings like `<repo>-wt-<slug>`) so tools that scan the repo do not pick them up. Hand the path to a worker as its `folder`.
+Put every worktree at `<parent>/<repo>-worktrees/<slug>` (outside the main checkout — never nested inside `<repo>` and never loose flat siblings like `<repo>-wt-<slug>`) so tools that scan the repo do not pick them up. Hand the path to a worker as `folder`.
 
 ## Inspect
 ```bash
@@ -46,7 +47,7 @@ git -C <repo> branch -d <branch>                           # -d, not -D
 - If the `stop` check prints anything: ask, never force. It sees the worktree, each submodule's
   changes, its HEAD and its local branches; commits only in a submodule's stash or reflog are not
   checked, so if you made any there, ask.
-- In the two lists of ignored files, build output and caches (`build/`, `node_modules/`, `dist/`,
+- For the two `git status --ignored` lists, build output and caches (`build/`, `node_modules/`, `dist/`,
   `.cache/`) are fine to lose; anything else (`.env`, keys, notes, data) means ask first.
 - If `git worktree remove` fails with any error other than the submodule one: report the printed error
   and ask.

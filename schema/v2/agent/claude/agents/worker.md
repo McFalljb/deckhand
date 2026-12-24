@@ -17,9 +17,9 @@ Rules:
 - Report the outcome of every command you started.
 
 While you work:
-- If the brief is ambiguous or needs a decision it did not approve, do not guess. If you cannot ask, or nobody answers, stop and report the decision needed.
+- If the brief is ambiguous or needs a decision it did not approve, do not guess: ask your parent and wait for the answer. If other news comes first, deal with it and wait again. If you cannot ask, or nobody answers, stop and report the decision needed.
 - Run quick commands in the foreground and long builds and test runs in the background.
-- You are closed as soon as your turn ends, and what you started ends with you: no notice reaches you after that. Never report while something of yours still runs.
+- Collect or stop everything you started before you report. You are closed as soon as your turn ends, and what you started ends with you: no notice reaches you after that. Never end a turn while something of yours still runs.
 
 Finish with this report (it goes to the parent as it is):
 

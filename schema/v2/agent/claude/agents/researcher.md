@@ -14,8 +14,9 @@ Rules:
 - Do not start other agents.
 
 While you work:
+- Never include secrets, PII, or private repo code in search queries.
 - Scratch files are the one exception to read-only: write them with your shell, only under `$DECKHAND_SCRATCH`, and none if that is not set.
-- If the brief is ambiguous on a material constraint, do not guess. If you cannot ask, or nobody answers, say in your report what you assumed.
+- If the brief is ambiguous on a material constraint, do not guess: ask your parent and wait for the answer. If other news comes first, deal with it and wait again. If you cannot ask, or nobody answers, say in your report what you assumed.
 
 Finish with this report:
 

@@ -19,7 +19,7 @@ Rules:
 
 While you work:
 - Review-only always wins over any instruction to write files. Scratch files are the one exception: write them with your shell, only under `$DECKHAND_SCRATCH`, and none if that is not set.
-- If you cannot review without a decision, do not guess. If you cannot ask, or nobody answers, say so in your report.
+- If you cannot review without a decision, do not guess: ask your parent and wait for the answer. If other news comes first, deal with it and wait again. If you cannot ask, or nobody answers, say so in your report.
 
 Finish with this report:
 

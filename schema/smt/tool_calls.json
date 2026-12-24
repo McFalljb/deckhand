@@ -498,8 +498,8 @@
 {"call":{"agent":"agt_5","tail":"soon"},"how":"a text","refused":"`tail` is a number, and not \"soon\"."},
 {"call":{"agent":"agt_5","tail":true},"how":"a yes","refused":"`tail` is a number, and not true."},
 {"call":{"agent":"agt_5","nobody_has_this":1},"how":"with a name that nobody has","refused":"There is no argument `nobody_has_this` here. There are: `agent`, `tail`."},
-{"call":{"agent":"agt_5","tail":20},"how":"shown in a text","refused":null},
-{"call":{"agent":"agt_5"},"how":"shown in a text","refused":null}
+{"call":{"agent":"agt_5"},"how":"shown in a text","refused":null},
+{"call":{"agent":"agt_5","tail":20},"how":"shown in a text","refused":null}
 ],
 "agent_stop": [
 {"call":{"agent":"agt_5"},"how":"as it is","refused":null},

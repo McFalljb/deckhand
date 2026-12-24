@@ -2800,18 +2800,16 @@ answer."tools.resolution.apply" = "tools.applies"
 answer."tools.resolution.next_action" = "tools.next_step"
 answer."trace.id" = "trace.tool"
 answer."trace.in.workspace" = "trace.project"
-answer."trace.in.resolution" = "tools"
+answer."trace.in.resolution" = "tools" # what `trace` has no place for, `library.tools` for that project says
 answer."trace.in.resolution.id" = "trace.tool"
-answer."trace.in.resolution.kind" = "tools.name" # `library.tools` for that project says it
 answer."trace.in.resolution.on" = "trace.on"
 answer."trace.in.resolution.source" = "trace.why"
 answer."trace.in.resolution.reason" = "trace.reason"
-answer."trace.in.resolution.global" = "tools.name" # `library.tools` for that project says it
-answer."trace.in.resolution.workspace" = "tools.name" # `library.tools` for that project says it
-answer."trace.in.resolution.origin" = "tools.name" # `library.tools` for that project says it
-answer."trace.in.resolution.runtime" = "tools.name" # `library.tools` for that project says it
-answer."trace.in.resolution.apply" = "tools.name" # `library.tools` for that project says it
-answer."trace.in.resolution.next_action" = "tools.name" # `library.tools` for that project says it
+answer."trace.in.resolution.global" = "tools.everywhere"
+answer."trace.in.resolution.workspace" = "tools.here"
+answer."trace.in.resolution.runtime" = "tools.state"
+answer."trace.in.resolution.apply" = "tools.applies"
+answer."trace.in.resolution.next_action" = "tools.next_step"
 answer."compare.workspaces" = "compare.project"
 answer."compare.tools.id" = "compare.tool"
 answer."compare.tools.in.on" = "compare.on"
@@ -2860,7 +2858,7 @@ answer.code = "gone: a refusal says its own code"
 [peer_cancel]
 args.ask_id = "mail"
 answer.ask_id = "gone: echo"
-answer.status = "gone: done"
+answer.status = "gone: nobody waits for it after this, whether it had ended before or not"
 [peer_pending]
 answer.count = "gone: rest"
 answer.messages = "mail"
@@ -2886,7 +2884,7 @@ answer.mail_id = "gone: echo"
 answer.status = "gone: done"
 [peer_drop]
 answer.mail_id = "gone: echo"
-answer.status = "gone: done"
+answer.status = "gone: nobody waits for it after this, whether it had ended before or not"
 [peer_set_mute]
 answer.tab_id = "gone: echo"
 answer.muted = "gone: echo"

@@ -1451,7 +1451,7 @@ mod tests {
         fn step(&mut self, verb: &str, rest: &str) -> HostStep {
             match (verb, rest) {
                 ("menu", _) => HostStep::Done,
-                ("web_assert", _) => HostStep::Held,
+                ("assert_app_log", _) => HostStep::Held,
                 ("app_waitframe", _) if self.ticks.is_multiple_of(10) => HostStep::Done,
                 ("app_waitframe", _) => HostStep::Again,
                 ("clickid", _) => HostStep::Missing("no element".into()),
@@ -1516,7 +1516,7 @@ assert_state settings.scale 1.5
 assert_screen ready
 assert_toast Saved
 menu palette
-web_assert title
+assert_app_log title
 app_waitframe
 waitexit
 replace_in_file {note} two|2
@@ -1606,7 +1606,7 @@ command {nope
 command {\"type\":\"close_tab\"}
 waitresult 100 ok false
 await_bg 10
-web_assert ok
+assert_app_log ok
 assert_toast Lost
 assert_nonsense 1
 assert_view tools other

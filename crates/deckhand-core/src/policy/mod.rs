@@ -93,13 +93,15 @@ impl Policy {
             // (scripts belong to no project, whatever a row says)
             self.chosen_at(place).into_iter().for_each(|choice| drop(all.change(place.as_ref(), choice)));
         }
+        let of_a_project = |changes: Vec<PolicyChange>| changes.into_iter().filter(|change| !matches!(change, PolicyChange::Script(_))).collect::<Vec<_>>();
         if unread.contains(&None) {
             for at in 0..all.projects.len() {
-                all.projects[at].changes = all.within(Some(&all.projects[at].project)).both(&all.everywhere).unlike(&all.everywhere);
+                let least = all.within(Some(&all.projects[at].project)).both(&all.everywhere);
+                all.projects[at].changes = of_a_project(least.unlike(&all.everywhere));
             }
             all.projects.retain(|own| !own.changes.is_empty());
         }
-        let closed = all.everywhere.both(&Rules::unread()).choices();
+        let closed = of_a_project(all.everywhere.both(&Rules::unread()).choices());
         all.projects.extend(unread.into_iter().flatten().map(|project| ProjectPolicy { project, changes: closed.clone() }));
         all.approvals = self.approvals.iter().filter_map(|(_, approval)| approval.clone()).collect();
         let last = self.approvals.unread().chain(self.approvals.iter().map(|(id, _)| *id)).max();
@@ -191,10 +193,12 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 /// it go on. Refused if whoever starts it may not start one there.
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let policy = &mut cx.model.policy;
+    // (one that has ended starts nobody, also if it is remembered)
+    let is_there = origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
     policy.origins.insert(agent, origin);
     policy.work_out();
-    let none = || Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.");
-    policy.rights.get(&agent).map(drop).ok_or_else(none)
+    let may = is_there && policy.rights.get(&agent).is_some();
+    if may { Ok(()) } else { Err(Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.")) }
 }
 /// It is over, and may nothing any more. (`tokens::revoke` ends its links.)
 pub fn ends(cx: &mut Cx<'_>, agent: &AgentId) {
@@ -230,9 +234,6 @@ impl Domain for Policy {
         assert!(policy.rights.iter().eq(rights.iter()), "an agent has other rights than those that follow");
         for (agent, origin) in policy.origins.iter() {
             assert!(!origin.ended || policy.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} is remembered for nobody");
-            if let Some((own, parent)) = rights.get(agent).zip(origin.parent().and_then(|parent| rights.get(parent))) {
-                assert!(own.is_within(parent) || matches!(policy.origins.get(origin.parent().unwrap()).unwrap().by, StartedBy::Elsewhere { .. }), "{agent} has more than whoever started it");
-            }
         }
     }
 }

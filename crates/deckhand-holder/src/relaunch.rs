@@ -8,15 +8,16 @@
 //! 4. The new app connects and says its pid in a line, gets the secret in a line, and answers `ok`. **It is checked in every
 //!    way there is:** the user, the pid, the file it runs and its whole signature. Whoever fails is closed, and the next one is
 //!    heard.
-//! 5. It ends, at the latest when the secret is good for nothing any more.
+//! 5. It ends. When the secret is good for nothing any more, it and the socket are gone at the latest; if the old app hangs
+//!    until then, the new one is opened without it, when that can be.
 //!
 //! The secret is never in an argument, the environment, a file or the log.
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
@@ -38,35 +39,77 @@ const PEER_WAIT: Duration = Duration::from_secs(2);
 pub(crate) fn relaunch(it: &Relaunch<'_>) -> ExitCode {
     settle();
     let old = Pid::from_raw(it.pid).map(|pid| (pid, process::born(pid).unwrap_or(0)));
-    let place = prepare(it.run_dir);
-    let path = place.as_ref().map(|p| p.join("successor.sock")).unwrap_or_default();
-    let listener = place.and_then(|_| {
-        let _ = std::fs::remove_file(&path); // one that was killed left it
-        sock::listen(&path).map_err(|e| format!("{}: {e}", path.display()))
-    });
+    let door = prepare(it.run_dir).and_then(|place| Door::open(place.join("successor.sock")));
     let _ = io::stdout().write_all(b"ready\n");
     let mut log = Log::new(&Path::new(it.run_dir).join("v2")); // the output is over by that
-    let secret = read_secret(&mut io::stdin().lock());
-    let until = Instant::now() + SUCCESSOR_WAIT;
-    if let Some((pid, born)) = old {
-        wait_for_end(pid, born);
-    }
-    // Not waited for: it may only end when the new app has started, and that wants its secret before
-    let opens = Command::new("/usr/bin/open").arg(it.app).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").stdin(Stdio::null()).spawn();
-    if let Err(e) = &opens {
-        log.say(format_args!("the new app can't be opened: {e}"));
-    }
-    let served = match (listener, secret) {
+    let gives = match (door, read_secret(&mut io::stdin().lock())) {
         (Err(e), _) => Err(e),
         (_, None) => Err("the app that updated had no secret for the new one".into()),
-        (Ok(listener), Some(secret)) => serve(&listener, &secret, Path::new(it.exe), until, &mut log),
+        (Ok(door), Some(secret)) => Ok((door, secret)),
     };
-    let _ = std::fs::remove_file(&path);
-    log.say(format_args!("{}", served.as_ref().map_or_else(|why| format!("the new app gets no secret, and its core waits for the holder: {why}"), |()| "the new app has the secret".into())));
-    if let Ok(mut opens) = opens {
+    let mut opens = None;
+    let open = |log: &mut Log| {
+        // Not waited for: it may only end when the new app has started, and that wants its secret before
+        match Command::new("/usr/bin/open").arg(it.app).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").stdin(Stdio::null()).spawn() {
+            Ok(child) => opens = Some(child),
+            Err(e) => log.say(format_args!("the new app can't be opened: {e}")),
+        }
+    };
+    let served = carry(old, gives, Instant::now() + SUCCESSOR_WAIT, open, Path::new(it.exe), &mut log);
+    match &served {
+        Ok(()) => log.say(format_args!("the new app has the secret")),
+        Err(why) => log.say(format_args!("{NO_SECRET}: {why}")),
+    }
+    if let Some(mut opens) = opens {
         let _ = opens.wait();
     }
     if served.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+const NO_SECRET: &str = "the new app gets no secret, and its core waits for the holder";
+
+/// Waits for the old app's end, opens the new one and gives it the secret. **When the time for that is over, the secret and
+/// the socket are gone,** also if the old app still runs; then the new one is opened without them, whenever that can be.
+fn carry(old: Option<(Pid, u64)>, gives: Result<(Door, Secret), String>, until: Instant, open: impl FnOnce(&mut Log), exe: &Path, log: &mut Log) -> Result<(), String> {
+    let gives = gives.and_then(|gives| if has_ended(old, Some(until)) { Ok(gives) } else { Err("the old app didn't end in time".into()) });
+    if gives.is_err() {
+        has_ended(old, None);
+    }
+    open(log);
+    let (door, secret) = gives?;
+    serve(&door.listener, &secret, exe, until, log)
+}
+
+/// Where the new app comes for its secret. Dropping it takes the socket away.
+struct Door {
+    listener: OwnedFd,
+    path: PathBuf,
+    /// The socket's file: its device and number.
+    file: (u64, u64),
+}
+
+impl Door {
+    fn open(path: PathBuf) -> Result<Self, String> {
+        let at = |e: io::Error| format!("{}: {e}", path.display());
+        match path.symlink_metadata() {
+            // one that was killed left it
+            Ok(it) if it.file_type().is_socket() && u64::from(it.uid()) == u64::from(own_uid()) => std::fs::remove_file(&path).map_err(at)?,
+            Ok(_) => return Err(format!("{}: something else is there", path.display())),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(at(e)),
+        }
+        let listener = sock::listen(&path).map_err(at)?;
+        let its = path.symlink_metadata().map_err(at)?;
+        Ok(Self { listener, file: (its.dev(), its.ino()), path })
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        if self.path.symlink_metadata().is_ok_and(|it| (it.dev(), it.ino()) == self.file) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// `None`: what is there is no secret, or the app ended without one.
@@ -77,18 +120,25 @@ fn read_secret(from: &mut impl Read) -> Option<Secret> {
     secret
 }
 
-fn wait_for_end(pid: Pid, born: u64) {
+/// Waits until it has. `false`: it is `until`, and it still runs.
+fn has_ended(old: Option<(Pid, u64)>, until: Option<Instant>) -> bool {
+    let Some((pid, born)) = old else { return true };
     let mut ends = Ends::new().ok();
     if let Some(e) = &mut ends {
         let _ = e.watch(pid);
     }
     while process::life(pid, born) != Life::Ended {
         const LOOK_EVERY: Duration = Duration::from_millis(200); // also if it can't be watched
+        let left = until.map_or(LOOK_EVERY, |until| until.saturating_duration_since(Instant::now()).min(LOOK_EVERY));
+        if left.is_zero() {
+            return false;
+        }
         match &ends {
-            Some(ends) if poll::wait(&[poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }], Some(LOOK_EVERY)).is_ok_and(|r| r.is_empty()) => {}
+            Some(ends) if poll::wait(&[poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }], Some(left)).is_ok_and(|r| r.is_empty()) => {}
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     }
+    true
 }
 
 fn serve(listener: &OwnedFd, secret: &Secret, exe: &Path, until: Instant, log: &mut Log) -> Result<(), String> {
@@ -125,17 +175,25 @@ fn hand_over(socket: &OwnedFd, secret: &Secret, new: (u64, u64), until: Instant)
     if still != Decision::Allow {
         return Err(format!("process {pid} is another one now: {}", still.odin_name()));
     }
+    say_secret(socket, secret, until).map_err(system("it left, or its time was over"))?;
+    match read_line(socket, until) {
+        Ok(ok) if ok == "ok" => Ok(()),
+        _ => Err(format!("process {pid} didn't say that it has it")),
+    }
+}
+
+/// Checking who asks can take a while, so the time is looked at once more: nothing is said that is good for nothing.
+fn say_secret(socket: &OwnedFd, secret: &Secret, until: Instant) -> io::Result<()> {
+    if Instant::now() >= until {
+        return Err(ErrorKind::TimedOut.into());
+    }
     let mut line = [b'\n'; 65];
     let mut hex = secret.to_hex();
     line[..64].copy_from_slice(&hex);
     wipe(&mut hex);
     let sent = write_all(socket, &line, until);
     wipe(&mut line);
-    sent.map_err(system("it left"))?;
-    match read_line(socket, until) {
-        Ok(ok) if ok == "ok" => Ok(()),
-        _ => Err(format!("process {pid} didn't say that it has it")),
-    }
+    sent
 }
 
 fn ready(fd: impl AsFd, write: bool, until: Instant) -> io::Result<()> {
@@ -201,5 +259,43 @@ mod tests {
         let served = serve(&listener, &secret, Path::new("/bin/ls"), start + Duration::from_millis(50), &mut Log::new(folder.path()));
         assert_eq!(served, Err("it didn't come in time".into()));
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_secret_whose_time_is_over_isnt_said() {
+        let secret = Secret::from_hex("0f".repeat(32).as_bytes()).unwrap();
+        let (ours, theirs) = sock::pair().unwrap();
+        say_secret(&ours, &secret, Instant::now()).unwrap_err();
+        drop(ours);
+        assert_eq!(std::io::Read::read(&mut File::from(theirs), &mut [0; 9]).unwrap(), 0);
+    }
+
+    /// The time for the secret is over while the old app still runs.
+    #[test]
+    fn an_app_that_hangs_doesnt_keep_the_secret_alive() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("s");
+        let mut old = Command::new("/bin/cat").stdin(Stdio::piped()).spawn().unwrap();
+        let (gone, opened) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));
+        let is = |it: &std::sync::atomic::AtomicBool| it.load(std::sync::atomic::Ordering::SeqCst);
+        std::thread::scope(|threads| {
+            let helper = threads.spawn(|| {
+                let pid = Pid::from_child(&old);
+                let gives = Door::open(path.clone()).map(|door| (door, Secret::from_hex("0f".repeat(32).as_bytes()).unwrap()));
+                let open = |_: &mut Log| opened.store(true, std::sync::atomic::Ordering::SeqCst);
+                carry(Some((pid, process::born(pid).unwrap())), gives, Instant::now() + Duration::from_millis(200), open, Path::new("/bin/ls"), &mut Log::new(folder.path()))
+            });
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                gone.fetch_or(start.elapsed() > Duration::from_millis(100) && !path.exists(), std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!is(&opened) && !helper.is_finished(), "the old app still runs");
+            process::signal(Pid::from_child(&old), libc::SIGKILL).unwrap();
+            assert_eq!(helper.join().unwrap(), Err("the old app didn't end in time".into()));
+        });
+        assert!(is(&gone), "the socket is gone while the old app runs, and the secret with it");
+        assert!(is(&opened));
+        old.wait().unwrap();
     }
 }

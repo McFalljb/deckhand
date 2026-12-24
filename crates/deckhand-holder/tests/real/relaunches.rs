@@ -2,14 +2,19 @@
 //! The bundle that it opens isn't there, so nothing is ever opened on the machine that tests this.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::rig::{Ends, SOON, copy_signed, folder};
 
-pub const TESTS: &[(&str, fn())] =
-    &[("the_new_app_gets_the_secret_and_nobody_else", the_new_app_gets_the_secret_and_nobody_else), ("without_a_secret_the_new_app_is_still_opened", without_a_secret_the_new_app_is_still_opened)];
+pub const TESTS: &[(&str, fn())] = &[
+    ("the_new_app_gets_the_secret_and_nobody_else", the_new_app_gets_the_secret_and_nobody_else),
+    ("without_a_secret_the_new_app_is_still_opened", without_a_secret_the_new_app_is_still_opened),
+    ("who_cant_listen_opens_the_new_app_and_touches_nothing", who_cant_listen_opens_the_new_app_and_touches_nothing),
+    ("only_its_own_socket_is_taken_away", only_its_own_socket_is_taken_away),
+];
 
 const SECRET: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -37,7 +42,15 @@ struct Update {
 impl Update {
     /// The old app still runs, and has said `words` to the helper.
     fn new(exe: impl Fn(&Path) -> PathBuf, words: &str) -> Self {
+        let it = Self::over(|_| {}, exe, words);
+        assert!(it.socket().exists(), "it listens before it says so");
+        it
+    }
+    /// `before`: what is in the run folder already.
+    fn over(before: impl Fn(&Path), exe: impl Fn(&Path) -> PathBuf, words: &str) -> Self {
         let folder = folder();
+        std::fs::DirBuilder::new().mode(0o700).create(folder.path().join("run/v2")).unwrap();
+        before(&folder.path().join("run"));
         let core = copy_signed(Path::new(env!("CARGO_BIN_EXE_deckhand-core")), &folder.path().join("deckhand-core"), "dev.deckhand.core");
         let old = Ends(Command::new("/bin/sleep").arg("60").spawn().unwrap());
         let helper = Command::new(core)
@@ -55,7 +68,6 @@ impl Update {
         let mut ready = [0; 6];
         it.helper.0.stdout.take().unwrap().read_exact(&mut ready).unwrap();
         assert_eq!(&ready, b"ready\n");
-        assert!(it.socket().exists(), "it listens before it says so");
         it.helper.0.stdin.take().unwrap().write_all(words.as_bytes()).unwrap();
         it
     }
@@ -73,7 +85,10 @@ impl Update {
         self.old.0.wait().unwrap();
     }
     fn ask(&self, program: &Path, claims: &str) -> String {
-        let output = Command::new(program).args(["successor", self.socket().to_str().unwrap(), claims]).output().unwrap();
+        self.ask_at(&self.socket(), program, claims)
+    }
+    fn ask_at(&self, socket: &Path, program: &Path, claims: &str) -> String {
+        let output = Command::new(program).args(["successor", socket.to_str().unwrap(), claims]).output().unwrap();
         String::from_utf8(output.stdout).unwrap()
     }
     fn until(&mut self, what: &str, is_so: impl Fn(&mut Self) -> bool) {
@@ -83,6 +98,44 @@ impl Update {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// Something is there that isn't a socket of this user's, or others can change the folder: then it listens nowhere.
+fn who_cant_listen_opens_the_new_app_and_touches_nothing() {
+    let refused = |before: &dyn Fn(&Path)| {
+        let mut it = Update::over(before, |_| "/bin/ls".into(), &format!("{SECRET}\n"));
+        let there = it.socket().symlink_metadata().ok().map(|there| (there.ino(), there.file_type()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!it.is_opened(), "the old app still runs");
+        it.quit();
+        it.until("it ends", |it| it.helper.0.try_wait().unwrap().is_some());
+        assert!(it.is_opened(), "{}", it.log());
+        assert!(it.log().contains("gets no secret") && !it.helper.0.wait().unwrap().success(), "{}", it.log());
+        assert_eq!(it.socket().symlink_metadata().ok().map(|there| (there.ino(), there.file_type())), there);
+        it
+    };
+    let socket = |run: &Path| run.join("v2/successor.sock");
+    let it = refused(&|run| std::fs::write(socket(run), "somebody's").unwrap());
+    assert_eq!(std::fs::read(it.socket()).unwrap(), b"somebody's");
+    refused(&|run| {
+        drop(std::os::unix::net::UnixListener::bind(run.join("v2/other.sock")).unwrap());
+        std::os::unix::fs::symlink("other.sock", socket(run)).unwrap();
+    });
+    refused(&|run| std::fs::set_permissions(run, PermissionsExt::from_mode(0o777)).unwrap());
+    refused(&|run| std::fs::set_permissions(run.join("v2"), PermissionsExt::from_mode(0o755)).unwrap());
+}
+
+/// It takes the place of a helper that was killed, and leaves alone who took its own place.
+fn only_its_own_socket_is_taken_away() {
+    let left = |run: &Path| drop(std::os::unix::net::UnixListener::bind(run.join("v2/successor.sock")).unwrap());
+    let mut it = Update::over(left, |folder| copy_signed(&this(), &folder.join("window"), "dev.deckhand.app"), &format!("{SECRET}\n"));
+    it.quit();
+    let its = it.folder.path().join("run/v2/its.sock");
+    std::fs::rename(it.socket(), &its).unwrap();
+    std::fs::write(it.socket(), "the next one's").unwrap();
+    assert_eq!(it.ask_at(&its, &it.folder.path().join("window"), "self"), format!("{SECRET}\n"));
+    it.until("it ends", |it| it.helper.0.try_wait().unwrap().is_some());
+    assert_eq!(std::fs::read(it.socket()).unwrap(), b"the next one's");
 }
 
 fn this() -> PathBuf {

@@ -100,6 +100,8 @@ fn schema() -> Value {
             "UPGRADE": "number: as in HELLO. data: the path of the new program",
             "messages": frozen,
             "handoff": {
+                "started as": handoff::Taker::Real { socket: 5, keeper: 77 }.arguments("RUN", "DATA"),
+                "tried as": handoff::Taker::Dry { socket: 5 }.arguments("RUN", "DATA"),
                 "take": hex(&handoff::TAKE), "go": hex(&handoff::GO),
                 "give": hex(&handoff::Give { descriptors: 5, state: 300 }.to_bytes()),
                 "done": hex(&handoff::Took::Done.to_bytes()),

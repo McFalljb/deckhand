@@ -518,8 +518,10 @@ fn a_run_ends_with_all_that_it_started() {
         Git { program: &program, guests: &[], limits }.run(&repository, Command::Status, STATUS, b"", stop)
     };
     let short = RunLimits { time: Duration::from_millis(300), grace: Duration::from_millis(100), output: 1000 };
+    // (every script ends by itself too: nothing else ends it where `run` doesn't)
+    let repeat = |times: u32, what: &str| format!("i=0; while [ $i -lt {times} ]; do i=$((i+1)); {what}; done");
     // it writes a line for as long as it lives, and holds the pipes
-    let child = format!("(trap '' TERM; while :; do echo >> '{alive}'; sleep 0.02; done) &");
+    let child = format!("(trap '' TERM; {}) &", repeat(1000, &format!("echo >> '{alive}'; sleep 0.02")));
     let is_quiet = || {
         let size = || fs::metadata(&alive).unwrap().len();
         let before = size();
@@ -528,12 +530,12 @@ fn a_run_ends_with_all_that_it_started() {
         fs::remove_file(&alive).unwrap();
         is_quiet
     };
-    let wait = format!("while [ ! -s '{alive}' ]; do sleep 0.01; done");
+    let wait = repeat(1000, &format!("[ -s '{alive}' ] && break; sleep 0.01"));
 
     let start = Instant::now();
-    assert!(matches!(run(&format!("{child}\n{wait}\nsleep 60"), short, &GO), Err(GitError::TimedOut)));
+    assert!(matches!(run(&format!("{child}\n{wait}\nsleep 20"), short, &GO), Err(GitError::TimedOut)));
     assert!(is_quiet());
-    assert!(matches!(run(&format!("trap '' TERM\n{child}\n{wait}\nwhile :; do sleep 1; done"), short, &GO), Err(GitError::TimedOut)));
+    assert!(matches!(run(&format!("trap '' TERM\n{child}\n{wait}\nsleep 20"), short, &GO), Err(GitError::TimedOut)));
     assert!(is_quiet());
     let output = run(&format!("{child}\n{wait}\necho done; echo wrong >&2; exit 3"), LIMITS, &GO).unwrap();
     assert_eq!((output.bytes.as_slice(), output.code, output.errors.as_str()), (&b"done\n"[..], 3, "wrong\n"));
@@ -541,11 +543,11 @@ fn a_run_ends_with_all_that_it_started() {
 
     // it is asked to end first, and has the time to tidy up
     let tidy = place.at("tidy");
-    let asks = format!("trap \"echo > '{}'; exit\" TERM\nwhile :; do sleep 0.01; done", tidy.display());
+    let asks = format!("trap \"echo > '{}'; exit\" TERM\n{}", tidy.display(), repeat(3000, "sleep 0.01"));
     assert!(matches!(run(&asks, RunLimits { grace: Duration::from_secs(10), ..short }, &GO), Err(GitError::TimedOut)) && tidy.exists());
 
     // too much, for ever, on either side
-    assert!(matches!(run("while :; do echo 12345678; done", RunLimits { time: LIMITS.time, ..short }, &GO), Err(GitError::TooMuch)));
+    assert!(matches!(run("yes 12345678", RunLimits { time: LIMITS.time, ..short }, &GO), Err(GitError::TooMuch)));
     assert!(matches!(run("yes >&2", short, &GO), Err(GitError::TimedOut)));
     assert_eq!(run("head -c 1000 /dev/zero", RunLimits { time: LIMITS.time, ..short }, &GO).unwrap().bytes.len(), 1000);
     assert!(matches!(run("head -c 1001 /dev/zero", RunLimits { time: LIMITS.time, ..short }, &GO), Err(GitError::TooMuch)));
@@ -557,7 +559,7 @@ fn a_run_ends_with_all_that_it_started() {
             std::thread::sleep(Duration::from_millis(100));
             stop.store(true, Relaxed);
         });
-        assert!(matches!(run("sleep 60", LIMITS, &stop), Err(GitError::Stopped)));
+        assert!(matches!(run("sleep 20", LIMITS, &stop), Err(GitError::Stopped)));
     });
     assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
 }

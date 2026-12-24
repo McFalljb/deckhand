@@ -285,9 +285,9 @@ fn failed(cx: &mut Cx<'_>, child: ChildKey, why: Refusal) {
     cx.tell(News::Failed { child, owner, why });
 }
 fn over(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
-    let Some(start) = cx.model.launch.get(child) else { return };
-    // (what is written down of it stays)
-    let exit = if let How::Over(exit) = start.how { exit } else { exit };
+    if cx.model.launch.get(child).is_none() {
+        return;
+    }
     let Start { owner, token, .. } = goes_on(cx, child, How::Over(exit));
     token.iter().for_each(|token| tokens::take_back(cx, token));
     cx.tell(News::Over { child, owner, exit });

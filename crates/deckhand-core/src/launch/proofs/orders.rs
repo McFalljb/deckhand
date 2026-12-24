@@ -189,6 +189,9 @@ impl Seen {
         // Whoever wants a start has it, and nobody else.
         let owned: BTreeSet<_> = [1, 2].into_iter().filter_map(|n| self.of_tab(n)).collect();
         assert_eq!(model.launch.starts.iter().map(|(child, _)| *child).collect::<BTreeSet<_>>(), owned);
+        for child in owned {
+            assert!(world.on_drive.contains_key(&("starts".into(), child.get().to_string())), "the holder was told, and the drive doesn't know of it");
+        }
     }
     /// The disturbance is over: every start has its end, and every program its owner.
     fn comes_to_rest(&mut self) {

@@ -19,7 +19,7 @@ pub enum Code {
     Reserved,
     /// The upgrade didn't happen. The link goes on with all that was sent on it.
     Upgrade,
-    /// The same, and it can work in a moment: a child is being started.
+    /// The same, and it can work in a moment: a child is being started, or the core hadn't read what was sent before.
     Busy,
     /// Only the attached core may ask that.
     NotAttached,

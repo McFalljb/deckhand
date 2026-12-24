@@ -87,7 +87,8 @@ pub const DRY_RUN_WAIT: Duration = Duration::from_secs(5);
 /// The same for checking who a window is, or a core before it is started. The holder hears and answers nobody meanwhile, in
 /// a dry run neither, so the waits of a core are longer than these together.
 pub const CHECK_WAIT: Duration = Duration::from_secs(2);
-/// Before that, how long it goes on sending what is queued for the core.
+/// Before that, how long it goes on sending what is queued for the core. If some of it still waits then, the upgrade is
+/// refused.
 pub const FLUSH_WAIT: Duration = Duration::from_secs(3);
 /// How long a core that asked for an upgrade waits, before it attaches again.
 pub const UPGRADE_WAIT: Duration = Duration::from_secs(12);

@@ -90,6 +90,11 @@ ui_command {"type":"set_claude_usage","statusline":false}
 waitstate 5000 usage.# 0
 ui_command {"type":"set_claude_usage","statusline":true,"background":true}
 waitstate 5000 usage.# 3
+# nothing is read any more: the check of what claude did needs each read's end
+eventually 60000
+assert_state usage.0.reading false
+assert_state usage.1.reading false
+assert_state usage.2.reading false
 ui_command {"type":"quit"}
 assert_result error needs_confirmation
 ui_command {"type":"quit","confirm":"$token"}

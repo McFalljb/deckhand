@@ -138,8 +138,13 @@ fn what_cant_go_on_is_refused_and_nothing_changes() {
         let program = stand_in(&rig, orders);
         refused(&mut rig, &mut core, &program, why);
     }
-    // the file is gone when it is to be started for good
-    std::fs::copy(rig.path("other"), rig.path("data/other")).unwrap();
+    // somebody else than the one that was checked asks for a copy of everything
+    another(&rig);
+    let _ = std::fs::remove_file(rig.path("data/took"));
+    let program = stand_in(&rig, "dry becomes another");
+    refused(&mut rig, &mut core, &program, couldnt);
+    assert!(!rig.path("data/took").exists(), "it was given everything");
+    // the file can't be started any more when it is to be started for good
     std::fs::set_permissions(rig.path("data/other"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let program = stand_in(&rig, "dry swaps the file");
     refused(&mut rig, &mut core, &program, "couldn't be started");
@@ -150,6 +155,12 @@ fn what_cant_go_on_is_refused_and_nothing_changes() {
     assert_eq!(core.upgrade(&program), None);
     core.attach(&mut rig);
     assert_eq!(core.kids[&1].pid(), pid);
+}
+
+/// `data/other`: this program, but nobody would take it for Deckhand's. macOS judges by its name, Linux by who may write it.
+fn another(rig: &Rig) {
+    let other = copy_signed(&std::env::current_exe().unwrap(), &rig.path("data/other"), "dev.deckhand.other");
+    std::fs::set_permissions(other, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
 }
 
 /// The holder's program was replaced, and the new one didn't come up. Everybody goes on, with the copy that the holder had
@@ -233,11 +244,13 @@ fn a_file_that_is_swapped_after_the_check_gets_nothing() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);
     let pids = three(&mut rig, &mut core);
-    // it was tried with the right one, which puts another one in its place
-    std::fs::copy("/bin/cat", rig.path("data/other")).unwrap();
-    let program = stand_in(&rig, "dry swaps the file");
+    // it was tried with the right one, which puts another one in its place. That one knows what to say
+    another(&rig);
+    let program = stand_in(&rig, "dry swaps the file\nreal ends after it took");
     assert_eq!(core.upgrade(&program), None);
     is_adopted(&mut rig, &mut core, &pids);
+    assert!(rig.log().contains("it isn't one of ours"), "{}", rig.log());
+    assert!(!rig.path("data/took").exists(), "it was given everything");
     go_on(&mut rig, &mut core);
 
     let mut rig = Rig::new();
@@ -258,6 +271,7 @@ fn hangs(orders: &str) {
     is_adopted(&mut rig, &mut core, &pids);
     assert!((9..13).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
     assert!(rig.has_ended(), "it can't become a second owner any more");
+    assert!(!rig.path("data/let-go").exists(), "it could take the keeper for dead, and serve too");
     go_on(&mut rig, &mut core);
 }
 fn a_new_program_that_hangs_is_ended_by_the_keeper() {

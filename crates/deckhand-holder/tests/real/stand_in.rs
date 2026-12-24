@@ -93,6 +93,7 @@ pub fn holder(words: &[&str]) -> ! {
         let Give { descriptors, state } = Give::read(&head).unwrap();
         hear(&mut vec![0; descriptors.div_ceil(64)]);
         hear(&mut vec![0; state]);
+        std::fs::write(data.join("took"), "").unwrap(); // a test sees by that who was given anything
     };
     match order {
         "" => {}
@@ -104,7 +105,22 @@ pub fn holder(words: &[&str]) -> ! {
         }
         "hangs after it took" => {
             take();
+            // the giver's end is open for as long as this process lives, or it would have to take that for its death
+            crate::rig::readable(&socket, Duration::from_secs(crate::rig::ALARM.into()));
+            std::fs::write(data.join("let-go"), "").unwrap();
             hang()
+        }
+        // what was checked is this program; what then asks for everything is another
+        "becomes another" => {
+            let other = data.join("other");
+            if std::env::current_exe().unwrap().canonicalize().unwrap() != other.canonicalize().unwrap() {
+                rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::empty()).unwrap();
+                let _keep = std::mem::ManuallyDrop::new(socket);
+                panic!("{}", Command::new(other).args(words).exec())
+            }
+            take();
+            say(&Took::Dry { revision: 99, wire: deckhand_holder_wire::limits::WIRE }.to_bytes());
+            exit(0)
         }
         "is older" => {
             take();

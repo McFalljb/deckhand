@@ -134,7 +134,9 @@ fn a_start_that_fails_says_where_and_leaves_nothing() {
 fn a_start_that_hangs_costs_only_that_child() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);
-    core.start(&mut rig, 9, agent(Role::Stdio, &["echo"]));
+    for n in [8, 9] {
+        core.start(&mut rig, n, agent(Role::Stdio, &["echo"]));
+    }
     let pipe = |name: &str| {
         let role = service(&rig, name);
         let path = rig.path("data/services").join(name).join("current.log");
@@ -151,6 +153,10 @@ fn a_start_that_hangs_costs_only_that_child() {
     }
     assert!(start.elapsed() < Duration::from_secs(2), "the others don't wait: {:?}", start.elapsed());
     assert_eq!((core.kids[&1].process(), core.kids[&2].process()), (Process::Starting, Process::Starting));
+    // they hold nobody else's pipes open: this one ends when its input does
+    core.close_input(8);
+    assert_eq!(core.until_exit(8), (Some(0), None));
+    assert!(start.elapsed() < Duration::from_secs(5), "only when the others were gone: {:?}", start.elapsed());
     // nothing is replaced meanwhile
     let (code, _) = core.upgrade(&rig.programs.holder).expect("refused");
     assert_eq!(code, deckhand_holder_wire::message::Code::Busy);

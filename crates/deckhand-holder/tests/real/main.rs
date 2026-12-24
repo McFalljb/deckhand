@@ -17,6 +17,7 @@ mod rig;
 mod services;
 mod stand_in;
 mod system;
+mod takers;
 mod upgrades;
 
 /// Each is a test, as `cargo nextest` runs it: in a process of its own.
@@ -29,6 +30,7 @@ const TESTS: &[Tests] = &[
     upgrades::TESTS,
     kills::TESTS,
     system::TESTS,
+    takers::TESTS,
     #[cfg(target_os = "macos")]
     relaunches::TESTS,
 ];

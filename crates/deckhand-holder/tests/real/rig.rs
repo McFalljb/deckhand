@@ -31,7 +31,7 @@ pub struct Programs {
     pub holder: PathBuf,
 }
 
-fn programs(folder: &Path) -> Programs {
+pub fn programs(folder: &Path) -> Programs {
     let holder = Path::new(env!("CARGO_BIN_EXE_deckhand-core"));
     Programs { holder: if cfg!(target_os = "macos") { copy_signed(holder, &folder.join("deckhand-core"), "dev.deckhand.core") } else { holder.into() } }
 }

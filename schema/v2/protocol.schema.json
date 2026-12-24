@@ -35,10 +35,13 @@
       "type": "object"
     },
     "AccountRow": {
-      "description": "`folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.",
+      "description": "`can_remove`: it isn't the one the user's own shell has, which stays. `folder`: only for the user at this machine.\n`method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.",
       "properties": {
         "account": {
           "$ref": "#/$defs/AccountName"
+        },
+        "can_remove": {
+          "type": "boolean"
         },
         "folder": {
           "anyOf": [
@@ -94,7 +97,8 @@
       "required": [
         "harness",
         "account",
-        "is_default"
+        "is_default",
+        "can_remove"
       ],
       "type": "object"
     },
@@ -24605,12 +24609,94 @@
         }
       ]
     },
+    "HarnessChoice": {
+      "description": "What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen\nthere: then the choice for everywhere holds, and without one the harness's own. (What a session would start with\nnow, the account that was used last included, `view.start` says.) `flag_count`: how many flags. Which ones, nobody\nis shown, since they can hold a password.",
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flag_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skips_permissions": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "used_here": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "harness"
+      ],
+      "type": "object"
+    },
     "HarnessId": {
       "pattern": "^[a-z][a-z0-9-]{0,31}$",
       "type": "string"
     },
     "HarnessRow": {
-      "description": "`can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.",
+      "description": "`can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.\n`models`: the names of those it offers, if it can say so.",
       "properties": {
         "can": {
           "additionalProperties": {
@@ -24649,6 +24735,15 @@
         "library": {
           "items": {
             "$ref": "#/$defs/LibrarySupport"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/Line"
           },
           "type": [
             "array",
@@ -27603,8 +27698,18 @@
       "type": "object"
     },
     "MachineRow": {
-      "description": "Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.",
+      "description": "Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.\n`address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.",
       "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "arch": {
           "$ref": "#/$defs/Line"
         },
@@ -27647,6 +27752,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "said": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
             },
             {
               "type": "null"
@@ -28177,6 +28292,22 @@
       ],
       "type": "string"
     },
+    "MemoryLink": {
+      "description": "Agents of each see the chats and notes of the other. One row for the two, in either order.",
+      "properties": {
+        "other": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "project",
+        "other"
+      ],
+      "type": "object"
+    },
     "MemoryLinkProjects": {
       "additionalProperties": false,
       "description": "Each project's agents see the other's chats and notes.",
@@ -28656,8 +28787,18 @@
       ],
       "type": "string"
     },
+    "NativeKind": {
+      "enum": [
+        "skill",
+        "agent_profile",
+        "instructions",
+        "mcp_server",
+        "plugin"
+      ],
+      "type": "string"
+    },
     "NativeRow": {
-      "description": "A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same\none. `path`, and `links`, the other paths that lead to it: only at this machine. `under_link`: so it can't be\narchived.",
+      "description": "What a harness keeps itself. `also`: harnesses that read the same one. `path`, and `links`, the other paths that lead\nto it: only at this machine. `under_link`: so it can't be archived. `on`: of a plugin. `transport`: of an MCP server.",
       "properties": {
         "account": {
           "anyOf": [
@@ -28728,6 +28869,9 @@
             "null"
           ]
         },
+        "kind": {
+          "$ref": "#/$defs/NativeKind"
+        },
         "links": {
           "items": {
             "$ref": "#/$defs/HostPath"
@@ -28739,6 +28883,12 @@
         },
         "name": {
           "$ref": "#/$defs/Line"
+        },
+        "on": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "path": {
           "anyOf": [
@@ -28776,6 +28926,16 @@
             }
           ]
         },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "under_link": {
           "type": [
             "boolean",
@@ -28784,6 +28944,7 @@
         }
       },
       "required": [
+        "kind",
         "name",
         "harness",
         "in_deckhand",
@@ -42919,13 +43080,29 @@
       "type": "array"
     },
     "SettingsView": {
-      "description": "`setup_done`: the user has seen Setup, so it doesn't open by itself.",
+      "description": "`setup_done`: the user has seen Setup, so it doesn't open by itself. `choices_problem`: why the projects' choices\ncan't be read. The defaults hold for them then, and `agent.configure_reset` starts over.",
       "properties": {
         "accounts": {
           "items": {
             "$ref": "#/$defs/AccountRow"
           },
           "type": "array"
+        },
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/HarnessChoice"
+          },
+          "type": "array"
+        },
+        "choices_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "extensions": {
           "items": {
@@ -42956,6 +43133,12 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "memory_links": {
+          "items": {
+            "$ref": "#/$defs/MemoryLink"
+          },
+          "type": "array"
         },
         "memory_on": {
           "type": "boolean"
@@ -43001,6 +43184,7 @@
         "settings",
         "policy",
         "accounts",
+        "choices",
         "folders",
         "extensions",
         "usage_sources",
@@ -43009,6 +43193,7 @@
         "machines_on",
         "memory_on",
         "memory_days",
+        "memory_links",
         "plugins_on",
         "plugins_paused",
         "plugins_hide_rows",
@@ -44354,12 +44539,23 @@
       ]
     },
     "StartView": {
+      "description": "`last`: what the user started last, to be offered first.",
       "properties": {
         "everywhere": {
           "items": {
             "$ref": "#/$defs/StartRow"
           },
           "type": "array"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "machines": {
           "items": {
@@ -46805,6 +47001,7 @@
     "UpdateState": {
       "enum": [
         "up_to_date",
+        "checking",
         "available",
         "downloading",
         "ready",
@@ -46814,7 +47011,7 @@
       "type": "string"
     },
     "UpdateView": {
-      "description": "`checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.",
+      "description": "`checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.\n`signed`: that release is, else it can't be installed. `problem`: why it didn't work, or why this copy can't be\nreplaced. `effects`: what the restart stops, once it is ready.",
       "properties": {
         "checked": {
           "anyOf": [
@@ -46827,6 +47024,19 @@
           ]
         },
         "checks": {
+          "type": "boolean"
+        },
+        "effects": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "later": {
           "type": "boolean"
         },
         "notes": {
@@ -46858,6 +47068,9 @@
             }
           ]
         },
+        "signed": {
+          "type": "boolean"
+        },
         "state": {
           "$ref": "#/$defs/UpdateState"
         },
@@ -46874,7 +47087,9 @@
       },
       "required": [
         "state",
-        "checks"
+        "checks",
+        "later",
+        "signed"
       ],
       "type": "object"
     },
@@ -48782,16 +48997,33 @@
       "type": "object"
     },
     "WebView": {
-      "description": "`pairing`: until when a code is good. Never the code.",
+      "description": "`listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until\nwhen a code is good. Never the code.",
       "properties": {
         "address": {
-          "$ref": "#/$defs/Line"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "browsers": {
           "items": {
             "$ref": "#/$defs/BrowserRow"
           },
           "type": "array"
+        },
+        "listen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListenAt"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "listening": {
           "type": "boolean"
@@ -48823,7 +49055,6 @@
       "required": [
         "on",
         "listening",
-        "address",
         "browsers"
       ],
       "type": "object"

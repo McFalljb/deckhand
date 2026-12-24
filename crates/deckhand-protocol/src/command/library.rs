@@ -144,6 +144,9 @@ choice! {
     pub enum SkillOp { Add, Update, Archive, Unarchive }
     pub enum CheckState { NotRun, Running, Passed, Failed }
 }
+choice! {
+    pub enum NativeKind { Skill, AgentProfile, Instructions, McpServer, Plugin }
+}
 wire! {
     pub struct SkillListReply { skills: Vec<SkillRow>, native: Vec<NativeRow> }
     /// Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many
@@ -156,12 +159,11 @@ wire! {
     pub struct SkillFiles { count: u32, bytes: Count, trusted: bool, changed: bool ; hash: Sha256 }
     /// A harness's own of the same name. `wins`: it is the one an agent gets. `path`: only at this machine.
     pub struct Shadow { harness: HarnessId, wins: bool ; path: HostPath, account: Line }
-    /// A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same
-    /// one. `path`, and `links`, the other paths that lead to it: only at this machine. `under_link`: so it can't be
-    /// archived.
+    /// What a harness keeps itself. `also`: harnesses that read the same one. `path`, and `links`, the other paths that lead
+    /// to it: only at this machine. `under_link`: so it can't be archived. `on`: of a plugin. `transport`: of an MCP server.
     pub struct NativeRow {
-        name: Line, harness: HarnessId, in_deckhand: bool, can_archive: bool
-        ; path: HostPath, description: Line, account: Line, is_link: bool, under_link: bool, can_remove: bool, also: Vec<HarnessId>, files: Vec<String>, links: Vec<HostPath>, format: Line, project: ProjectId, shadows: bool, tokens: Count
+        kind: NativeKind, name: Line, harness: HarnessId, in_deckhand: bool, can_archive: bool
+        ; path: HostPath, description: Line, account: Line, is_link: bool, under_link: bool, can_remove: bool, also: Vec<HarnessId>, files: Vec<String>, links: Vec<HostPath>, format: Line, project: ProjectId, shadows: bool, tokens: Count, on: bool, transport: Line
     }
     pub struct SkillReply { skill: SkillId, version: u32, status: SkillStatus ; change: ChangeId, proposal: ProposalId }
     pub struct SkillsTrusted { trusted: Vec<SkillId>, failed: Vec<SkillProblem> ; proposal: ProposalId }

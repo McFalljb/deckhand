@@ -25,7 +25,7 @@ use crate::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
-        desk::{DetailPage, FolderKind, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
+        desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
         files::{ChangeRow, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
@@ -556,7 +556,8 @@ union! {
 
 // ---- what can be started
 wire! {
-    pub struct StartView { everywhere: Vec<StartRow>, projects: Vec<ProjectStart> ; machines: Vec<MachineStart> }
+    /// `last`: what the user started last, to be offered first.
+    pub struct StartView { everywhere: Vec<StartRow>, projects: Vec<ProjectStart> ; machines: Vec<MachineStart>, last: HarnessId }
     /// Where a project chose otherwise.
     pub struct ProjectStart { project: ProjectId, rows: Vec<StartRow> }
     pub struct MachineStart { machine: MachineId, rows: Vec<StartRow> }
@@ -618,9 +619,10 @@ wire! {
     /// `name`: what to call it, since a browser is given no path.
     pub struct RecentFolder { folder: FileArg, name: Line, missing: bool }
     /// Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
+    /// `address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.
     pub struct MachineRow {
         machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
-        ; version: Line, problem: Line, doing: Line, core: Line, can_update: bool, starts_at_login: bool, seen: Wall
+        ; version: Line, problem: Line, said: Text, address: Line, doing: Line, core: Line, can_update: bool, starts_at_login: bool, seen: Wall
     }
     /// `selected`, `diff`, `search`: not for a plugin. `root` is one of `checkouts`, or a folder in one, which can't be
     /// changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
@@ -678,12 +680,20 @@ wire! {
     pub struct RoleUsage { today: RoleSum, week: RoleSum, month: RoleSum ; role: Line, average_ms: Count }
     pub struct RoleSum { runs: Count, tokens: Count, usd: f64 }
 
-    /// `setup_done`: the user has seen Setup, so it doesn't open by itself.
+    /// `setup_done`: the user has seen Setup, so it doesn't open by itself. `choices_problem`: why the projects' choices
+    /// can't be read. The defaults hold for them then, and `agent.configure_reset` starts over.
     pub struct SettingsView {
-        settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, folders: Vec<FolderRow>, extensions: Vec<ExtensionRow>, usage_sources: Vec<UsageSourceRow>, web: WebView, reachable: bool, machines_on: bool,
-        memory_on: bool, memory_days: u32, plugins_on: bool, plugins_paused: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
-        ; job_pi: FileArg
+        settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, choices: Vec<HarnessChoice>, folders: Vec<FolderRow>, extensions: Vec<ExtensionRow>, usage_sources: Vec<UsageSourceRow>, web: WebView, reachable: bool, machines_on: bool,
+        memory_on: bool, memory_days: u32, memory_links: Vec<MemoryLink>, plugins_on: bool, plugins_paused: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
+        ; job_pi: FileArg, choices_problem: Line
     }
+    /// What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
+    /// there: then the choice for everywhere holds, and without one the harness's own. (What a session would start with
+    /// now, the account that was used last included, `view.start` says.) `flag_count`: how many flags. Which ones, nobody
+    /// is shown, since they can hold a password.
+    pub struct HarnessChoice { harness: HarnessId ; project: ProjectId, account: AccountName, model: Line, thinking: Line, fallback: Line, skips_permissions: bool, used_here: bool, flag_count: u32 }
+    /// Agents of each see the chats and notes of the other. One row for the two, in either order.
+    pub struct MemoryLink { project: ProjectId, other: ProjectId }
     /// Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)
     pub struct FolderRow { folder: FolderKind, path: FileArg, chosen: bool }
     /// One of Deckhand's own for a harness, for `agent.extension`.
@@ -694,16 +704,20 @@ wire! {
     pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
     pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
-    /// `folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.
-    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool ; signed_in: bool, method: Line, models: u32, folder: AccountFolder, problem: Line }
-    /// `pairing`: until when a code is good. Never the code.
-    pub struct WebView { on: bool, listening: bool, address: Line, browsers: Vec<BrowserRow> ; pairing: Wall, problem: Line }
+    /// `can_remove`: it isn't the one the user's own shell has, which stays. `folder`: only for the user at this machine.
+    /// `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
+    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool, can_remove: bool ; signed_in: bool, method: Line, models: u32, folder: AccountFolder, problem: Line }
+    /// `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until
+    /// when a code is good. Never the code.
+    pub struct WebView { on: bool, listening: bool, browsers: Vec<BrowserRow> ; listen: ListenAt, address: Line, pairing: Wall, problem: Line }
     pub struct BrowserRow { device: DeviceId, name: Line, paired: Wall ; seen: Wall, connected: bool, this_one: bool }
 
     /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
     pub struct StatusView { version: Line, holder: HolderState, update: UpdateView ; not_saved: Line, shell_env_problem: Line }
-    /// `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
-    pub struct UpdateView { state: UpdateState, checks: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, checked: Wall }
+    /// `checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.
+    /// `signed`: that release is, else it can't be installed. `problem`: why it didn't work, or why this copy can't be
+    /// replaced. `effects`: what the restart stops, once it is ready.
+    pub struct UpdateView { state: UpdateState, checks: bool, later: bool, signed: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, effects: Text, checked: Wall }
 }
 union! {
     "kind"
@@ -722,7 +736,7 @@ choice! {
     pub enum PaidBy { ApiKey, Bedrock, Vertex, Foundry, Gateway, Other }
     pub enum MachineState { Here, Connecting, Online, Stale, Reconnecting, Offline, NeedsLogin, NeedsUpdate, NotInstalled, Refused, Unsupported, Updating }
     pub enum HolderState { Connected, Connecting, Lost, FromAnotherBuild }
-    pub enum UpdateState { UpToDate, Available, Downloading, Ready, Installing, Failed }
+    pub enum UpdateState { UpToDate, Checking, Available, Downloading, Ready, Installing, Failed }
 }
 
 // ---- one client's own

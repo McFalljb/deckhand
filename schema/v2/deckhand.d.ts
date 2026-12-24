@@ -56,9 +56,10 @@ declare module "deckhand" {
   export type AccountFolder = HostPath;
   export type AccountName = string;
   /**
-   * `folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.
+   * `can_remove`: it isn't the one the user's own shell has, which stays. `folder`: only for the user at this machine.
+   * `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
    */
-  export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: AccountFolder, problem?: Line, };
+  export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, can_remove: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: AccountFolder, problem?: Line, };
   /**
    * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
    */
@@ -274,11 +275,19 @@ declare module "deckhand" {
    * Something that happened, for whoever listens. What is so now is in the views.
    */
   export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
+  /**
+   * What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
+   * there: then the choice for everywhere holds, and without one the harness's own. (What a session would start with
+   * now, the account that was used last included, `view.start` says.) `flag_count`: how many flags. Which ones, nobody
+   * is shown, since they can hold a password.
+   */
+  export type HarnessChoice = { harness: HarnessId, project?: ProjectId, account?: AccountName, model?: Line, thinking?: Line, fallback?: Line, skips_permissions?: boolean, used_here?: boolean, flag_count?: number, };
   export type HarnessId = "pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {});
   /**
    * `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
+   * `models`: the names of those it offers, if it can say so.
    */
-  export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, };
+  export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, models?: Array<Line>, };
   export type HeldText = { text: Text, at: Wall, from?: AgentId, };
   /**
    * Why a text for an agent isn't given to it now.
@@ -345,6 +354,7 @@ declare module "deckhand" {
   export type Lift = { setting: SettingRef, also: Array<SettingRef>, capability?: Capability, };
   export type Line = string;
   export type LineEnd = "lf" | "crlf";
+  export type ListenAt = { "address": SocketAddress } | { "all_interfaces": Yes };
   /**
    * The user reviewed a plugin installed here: it may run here, with these capabilities.
    */
@@ -353,8 +363,9 @@ declare module "deckhand" {
   export type MachineId = string;
   /**
    * Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
+   * `address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.
    */
-  export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
+  export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, said?: Text, address?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
   export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
   export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
   export type MailId = `mail_${number}` | `mail_${number}@${string}`;
@@ -373,6 +384,10 @@ declare module "deckhand" {
    * asked something is at `question`, whether the user looked or not.)
    */
   export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "done" | "exited" | "quiet";
+  /**
+   * Agents of each see the chats and notes of the other. One row for the two, in either order.
+   */
+  export type MemoryLink = { project: ProjectId, other: ProjectId, };
   export type ModelSum = { tokens: Count, usd: number, };
   export type ModelUsage = { model: Line, today: ModelSum, week: ModelSum, month: ModelSum, };
   export type NamedSetting = { name: SettingName, };
@@ -674,9 +689,10 @@ declare module "deckhand" {
    */
   export type Settings = Array<Setting>;
   /**
-   * `setup_done`: the user has seen Setup, so it doesn't open by itself.
+   * `setup_done`: the user has seen Setup, so it doesn't open by itself. `choices_problem`: why the projects' choices
+   * can't be read. The defaults hold for them then, and `agent.configure_reset` starts over.
    */
-  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
+  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, choices: Array<HarnessChoice>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, memory_links: Array<MemoryLink>, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, choices_problem?: Line, };
   export type Sha256 = string;
   /**
    * What a shell is at. One function in the core decides it.
@@ -686,6 +702,7 @@ declare module "deckhand" {
   export type SidebarFilter = { text: Line, running: boolean, waiting: boolean, pinned: boolean, show_hidden: boolean, };
   export type SidebarSection = "open" | "projects" | "sessions" | "chats" | "this_mac";
   export type SidebarView = "projects" | "attention";
+  export type SocketAddress = string;
   export type SortBy = "recent" | "name" | "created" | "attention";
   export type SplitId = `split_${number}` | `split_${number}@${string}`;
   export type Staged = "none" | "partly" | "all";
@@ -702,7 +719,10 @@ declare module "deckhand" {
    */
   export type StartRow = { harness: HarnessId, name: Line, state: StartState, account?: AccountName, accounts?: Array<AccountName>, model?: Line, needs?: Line, skips_permissions?: boolean, install?: InstallOffer, };
   export type StartState = "ready" | "looking" | "missing" | "too_old";
-  export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, };
+  /**
+   * `last`: what the user started last, to be offered first.
+   */
+  export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, };
   /**
    * `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
    */
@@ -798,11 +818,13 @@ declare module "deckhand" {
    * Who reports for it is gone or silent, so nothing is claimed.
    */
   export type Unknown = { since: Wall, };
-  export type UpdateState = "up_to_date" | "available" | "downloading" | "ready" | "installing" | "failed";
+  export type UpdateState = "up_to_date" | "checking" | "available" | "downloading" | "ready" | "installing" | "failed";
   /**
-   * `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
+   * `checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.
+   * `signed`: that release is, else it can't be installed. `problem`: why it didn't work, or why this copy can't be
+   * replaced. `effects`: what the restart stops, once it is ready.
    */
-  export type UpdateView = { state: UpdateState, checks: boolean, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
+  export type UpdateView = { state: UpdateState, checks: boolean, later: boolean, signed: boolean, version?: Line, notes?: Text, per_cent?: number, problem?: Line, effects?: Text, checked?: Wall, };
   /**
    * Without `percent` the harness didn't say how much of it is used. `minutes`: how long it runs, like five hours or a
    * week. Once `resets` has passed and `at` is older, nobody knows any more, and a client says so.
@@ -834,9 +856,10 @@ declare module "deckhand" {
   export type WaitingOnBackground = { what: [TaskId, ...Array<TaskId>], };
   export type Wall = number;
   /**
-   * `pairing`: until when a code is good. Never the code.
+   * `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until
+   * when a code is good. Never the code.
    */
-  export type WebView = { on: boolean, listening: boolean, address: Line, browsers: Array<BrowserRow>, pairing?: Wall, problem?: Line, };
+  export type WebView = { on: boolean, listening: boolean, browsers: Array<BrowserRow>, listen?: ListenAt, address?: Line, pairing?: Wall, problem?: Line, };
   export type Working = Record<symbol, never>;
   /**
    * `order`: how the projects are sorted, those of every machine.

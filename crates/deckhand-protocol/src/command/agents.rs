@@ -165,9 +165,10 @@ wire! {
     pub struct AccountReply { account: AccountName ; tab: TabId }
     pub struct AgentCapabilitiesReply { harnesses: Vec<HarnessRow> }
     /// `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
+    /// `models`: the names of those it offers, if it can say so.
     pub struct HarnessRow {
         harness: HarnessId, name: Line, installed: bool, can: BTreeMap<String, Support>, isolation: Support, terminals: bool
-        ; version: Line, notes: Vec<Line>, isolation_note: Line, instructions: Vec<Line>, library: Vec<LibrarySupport>
+        ; version: Line, notes: Vec<Line>, isolation_note: Line, instructions: Vec<Line>, library: Vec<LibrarySupport>, models: Vec<Line>
     }
     /// What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
     pub struct LibrarySupport { kind: Line, can: Vec<Line>, applies: Applies, managed_elsewhere: bool ; note: Line }

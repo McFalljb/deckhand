@@ -741,9 +741,10 @@ export type AccountFolder = HostPath;
 export type AccountName = string;
 export type AccountReply = { account: AccountName, tab?: TabId, };
 /**
- * `folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.
+ * `can_remove`: it isn't the one the user's own shell has, which stays. `folder`: only for the user at this machine.
+ * `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
  */
-export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: AccountFolder, problem?: Line, };
+export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, can_remove: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: AccountFolder, problem?: Line, };
 export type AccountSetting = { account?: AccountName, };
 /**
  * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
@@ -1691,11 +1692,19 @@ export type HandoffStatus = "opened" | "still_open" | "over_limit" | "failed";
  * Something that happened, for whoever listens. What is so now is in the views.
  */
 export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
+/**
+ * What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
+ * there: then the choice for everywhere holds, and without one the harness's own. (What a session would start with
+ * now, the account that was used last included, `view.start` says.) `flag_count`: how many flags. Which ones, nobody
+ * is shown, since they can hold a password.
+ */
+export type HarnessChoice = { harness: HarnessId, project?: ProjectId, account?: AccountName, model?: Line, thinking?: Line, fallback?: Line, skips_permissions?: boolean, used_here?: boolean, flag_count?: number, };
 export type HarnessId = "pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {});
 /**
  * `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
+ * `models`: the names of those it offers, if it can say so.
  */
-export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, };
+export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, models?: Array<Line>, };
 export type HarnessSetting = { "kind": "model" } & ModelSetting | { "kind": "flags" } & FlagsSetting | { "kind": "account" } & AccountSetting | { "kind": "fallback" } & FallbackSetting | { "kind": "skip_permissions" } & SkipPermissionsSetting | { "kind": "use" } & UseSetting;
 export type HeldAction = "send_first" | "drop_all";
 export type HeldText = { text: Text, at: Wall, from?: AgentId, };
@@ -1951,8 +1960,9 @@ export type MachineRepair = { machine: MachineId, cancel?: boolean, };
 export type MachineReply = { machine: MachineId, tab?: TabId, };
 /**
  * Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
+ * `address`: as the user added it, and `said`: what `ssh` said when `problem` came up. Both only at this machine.
  */
-export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
+export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, said?: Text, address?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
 export type MachineSetEnabled = { on: boolean, };
 export type MachineSetReachable = { on: boolean, };
 export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
@@ -1981,6 +1991,10 @@ export type MemoryForget = { note: NoteRef, };
  */
 export type MemoryHit = { open: MemoryRef, kind: MemoryKind, title: Line, snippet: string, date: Wall, owner?: NoteOwner, owner_name?: Line, harness?: HarnessId, project?: ProjectId, turns?: number, failed_calls?: number, pinned?: boolean, locked?: boolean, };
 export type MemoryKind = "notes" | "chats" | "skills";
+/**
+ * Agents of each see the chats and notes of the other. One row for the two, in either order.
+ */
+export type MemoryLink = { project: ProjectId, other: ProjectId, };
 /**
  * Each project's agents see the other's chats and notes.
  */
@@ -2030,12 +2044,12 @@ export type ModelUsage = { model: Line, today: ModelSum, week: ModelSum, month: 
 export type Modifier = "alt" | "control" | "meta" | "shift";
 export type MouseButton = "left" | "middle" | "right";
 export type NamedSetting = { name: SettingName, };
+export type NativeKind = "skill" | "agent_profile" | "instructions" | "mcp_server" | "plugin";
 /**
- * A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same
- * one. `path`, and `links`, the other paths that lead to it: only at this machine. `under_link`: so it can't be
- * archived.
+ * What a harness keeps itself. `also`: harnesses that read the same one. `path`, and `links`, the other paths that lead
+ * to it: only at this machine. `under_link`: so it can't be archived. `on`: of a plugin. `transport`: of an MCP server.
  */
-export type NativeRow = { name: Line, harness: HarnessId, in_deckhand: boolean, can_archive: boolean, path?: HostPath, description?: Line, account?: Line, is_link?: boolean, under_link?: boolean, can_remove?: boolean, also?: Array<HarnessId>, files?: Array<string>, links?: Array<HostPath>, format?: Line, project?: ProjectId, shadows?: boolean, tokens?: Count, };
+export type NativeRow = { kind: NativeKind, name: Line, harness: HarnessId, in_deckhand: boolean, can_archive: boolean, path?: HostPath, description?: Line, account?: Line, is_link?: boolean, under_link?: boolean, can_remove?: boolean, also?: Array<HarnessId>, files?: Array<string>, links?: Array<HostPath>, format?: Line, project?: ProjectId, shadows?: boolean, tokens?: Count, on?: boolean, transport?: Line, };
 /**
  * `drawer`: Atlas's.
  */
@@ -2778,9 +2792,10 @@ export type SettingSet = { setting: Setting, };
  */
 export type Settings = Array<Setting>;
 /**
- * `setup_done`: the user has seen Setup, so it doesn't open by itself.
+ * `setup_done`: the user has seen Setup, so it doesn't open by itself. `choices_problem`: why the projects' choices
+ * can't be read. The defaults hold for them then, and `agent.configure_reset` starts over.
  */
-export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
+export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, choices: Array<HarnessChoice>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, memory_links: Array<MemoryLink>, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, choices_problem?: Line, };
 export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
 export type Sha256 = string;
@@ -2881,7 +2896,10 @@ export type StartRow = { harness: HarnessId, name: Line, state: StartState, acco
  */
 export type StartSize = { "pane": Grid } | "not_laid_out";
 export type StartState = "ready" | "looking" | "missing" | "too_old";
-export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, };
+/**
+ * `last`: what the user started last, to be offered first.
+ */
+export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, };
 /**
  * Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.
  */
@@ -3131,11 +3149,13 @@ export type UpdateInstall = { unsaved?: Array<DocDecision>, };
 export type UpdateLater = Record<symbol, never>;
 export type UpdateSetCheck = { on: boolean, };
 export type UpdateSkip = Record<symbol, never>;
-export type UpdateState = "up_to_date" | "available" | "downloading" | "ready" | "installing" | "failed";
+export type UpdateState = "up_to_date" | "checking" | "available" | "downloading" | "ready" | "installing" | "failed";
 /**
- * `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
+ * `checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.
+ * `signed`: that release is, else it can't be installed. `problem`: why it didn't work, or why this copy can't be
+ * replaced. `effects`: what the restart stops, once it is ready.
  */
-export type UpdateView = { state: UpdateState, checks: boolean, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
+export type UpdateView = { state: UpdateState, checks: boolean, later: boolean, signed: boolean, version?: Line, notes?: Text, per_cent?: number, problem?: Line, effects?: Text, checked?: Wall, };
 /**
  * `files`: by their names.
  */
@@ -3497,9 +3517,10 @@ export type WebRevoke = { device: DeviceId, };
 export type WebSetAccess = { on: boolean, };
 export type WebSetListen = { at: ListenAt, };
 /**
- * `pairing`: until when a code is good. Never the code.
+ * `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until
+ * when a code is good. Never the code.
  */
-export type WebView = { on: boolean, listening: boolean, address: Line, browsers: Array<BrowserRow>, pairing?: Wall, problem?: Line, };
+export type WebView = { on: boolean, listening: boolean, browsers: Array<BrowserRow>, listen?: ListenAt, address?: Line, pairing?: Wall, problem?: Line, };
 /**
  * The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
  * resumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has

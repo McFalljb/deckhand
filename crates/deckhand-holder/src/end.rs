@@ -23,9 +23,14 @@ pub enum Over {
 #[derive(Debug)]
 pub(crate) enum Life {
     /// `idle`: since when nobody needs it.
-    On { idle: Option<Moment> },
+    On {
+        idle: Option<Moment>,
+    },
     /// Everything ends. `killed`: the time to end by itself is over.
-    Ending { until: Moment, killed: bool },
+    Ending {
+        until: Moment,
+        killed: bool,
+    },
     Over(Over),
 }
 

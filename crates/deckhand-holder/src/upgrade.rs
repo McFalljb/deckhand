@@ -6,9 +6,9 @@ use deckhand_holder_wire::limits::FLUSH_WAIT;
 use deckhand_holder_wire::message::{Code, Fault};
 use deckhand_holder_wire::state::State;
 
+use crate::Holder;
 use crate::core::Asked;
 use crate::end::{Life, Over};
-use crate::Holder;
 
 impl<Io: HolderIo> Holder<Io> {
     /// From here on nothing is heard on the core's link, and only what waits already is sent.

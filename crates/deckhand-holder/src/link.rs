@@ -1,6 +1,7 @@
 //! One connection: whether it is a core's, how long it may stay as it is, and whole frames out of what comes over it.
 //! The door they come in by.
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_holder_wire::Moment;
 use deckhand_holder_wire::attach::Drain;
 use deckhand_holder_wire::frame::{Broken, Frame, Type, measure, measure_first};
@@ -8,7 +9,6 @@ use deckhand_holder_wire::io::{Accept, HolderIo, LinkId, Read};
 use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, HELLO_WAIT, SILENCE_MAX};
 use deckhand_holder_wire::message::{Code, Fault, ToCore, ToHolder};
 use deckhand_holder_wire::secret::wipe;
-use deckhand_holder_wire::ChildKey;
 use deckhand_os::framed::{Incoming, Unreadable};
 
 use crate::Holder;
@@ -274,4 +274,3 @@ impl From<Unreadable> for Unheard {
 fn first_of(header: &[u8]) -> Result<usize, Unheard> {
     measure_first(header).map_err(|broken| if Type::of(header[4]).is_some_and(|t| t != Type::Hello && t != Type::Supervise) { Unheard::NotFirst } else { broken.into() })
 }
-

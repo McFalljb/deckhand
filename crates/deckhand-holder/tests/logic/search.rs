@@ -85,7 +85,7 @@ fn search(search: &Search, depth: usize) {
                             if !seen.lock().unwrap().insert(state) {
                                 return false;
                             }
-                            if state % search.sample == 0 {
+                            if state.is_multiple_of(search.sample) {
                                 finished.fetch_add(1, Ordering::Relaxed);
                                 saw.extend(sim.finish());
                             }
@@ -121,7 +121,7 @@ fn search(search: &Search, depth: usize) {
 /// The acts of a path, for whoever reads why a search failed.
 fn story(search: &Search, path: &[u8]) -> String {
     let mut sim = begin(search);
-    let mut story = format!("  (the opening)\n");
+    let mut story = "  (the opening)\n".to_owned();
     for (i, step) in path.iter().enumerate() {
         let act = sim.acts()[usize::from(*step)];
         story += &format!("  {act:?}\n");
@@ -172,7 +172,7 @@ fn streams() -> Search {
     Search {
         scope: Scope { upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
-        quick: 5,
+        quick: 6,
         deep: 11,
         sample: 8,
         sees: &[WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],

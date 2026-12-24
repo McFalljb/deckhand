@@ -85,7 +85,10 @@ pub enum Act {
     Close(u64),
     Type(u64),
     Release(u64),
-    Upgrade { from: usize, works: bool },
+    Upgrade {
+        from: usize,
+        works: bool,
+    },
     Leave(Leave),
     GiveLock,
     /// See [`mistakes`].
@@ -98,7 +101,10 @@ pub enum Act {
     Complains(u64, usize),
     Reads(u64),
     GoesDeaf(u64),
-    Exits { key: u64, alone: bool },
+    Exits {
+        key: u64,
+        alone: bool,
+    },
     Foreign(u64),
 }
 
@@ -222,8 +228,9 @@ pub struct Sim {
     pub run: Run,
     scope: Scope,
     store: BTreeMap<u64, Stored>,
-    /// What the last `BYE` gave to the next core.
-    pass: Option<[u8; 32]>,
+    /// What a core's `BYE` gave to the next one, and which core that was. It opens nothing any more once a newer one was
+    /// welcome, whichever of the two is heard first.
+    pass: Option<(usize, [u8; 32])>,
     lock: Option<Token>,
     cores: Vec<Core>,
     did: BTreeMap<u64, Did>,
@@ -546,7 +553,7 @@ impl Sim {
     fn connect(&mut self) {
         let link = self.run.connect();
         self.run.world.links.get_mut(&link).unwrap().room = self.scope.link_room;
-        self.run.say(link, &hello(self.pass.take().as_ref()));
+        self.run.say(link, &hello(self.pass.take().map(|p| p.1).as_ref()));
         self.cores.push(Core { link, alive: true, welcome: false, listed: false, waits: false, left: false, seen: BTreeMap::new(), typed: BTreeSet::new(), faults: VecDeque::new() });
     }
     fn die(&mut self, core: usize) {
@@ -591,6 +598,7 @@ impl Sim {
             News::Welcome { .. } => {
                 assert!(!core.welcome);
                 core.welcome = true;
+                self.pass.take_if(|(from, _)| *from < c);
                 let link = core.link;
                 let older = self.run.world.links.range(..link).any(|(_, w)| !w.holder_closed);
                 assert!(!older, "every older link has ended before this one is welcome");
@@ -615,6 +623,7 @@ impl Sim {
                 let from = seen.output.as_mut().expect("nothing comes before the core has said from where");
                 if kind(&self.scope, key) == Kind::Terminal && at > *from && !seen.flows {
                     self.sometimes.insert(Sometimes::OutputLost); // while no core was there
+                    assert!(at + self.scope.bounds.output as u64 <= self.did[&key].own, "and only what there was no room for");
                     *from = at;
                 }
                 seen.flows = true;
@@ -663,7 +672,9 @@ impl Sim {
             }
             News::Bye(secret) => {
                 assert!(core.left);
-                self.pass = secret;
+                if !self.cores[c + 1..].iter().any(|newer| newer.welcome) {
+                    self.pass = secret.map(|secret| (c, secret));
+                }
             }
             News::Pong(_) | News::Front(..) | News::Supervision(_) => panic!("nobody asked for that"),
         }

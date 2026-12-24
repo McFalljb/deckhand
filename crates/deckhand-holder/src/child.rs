@@ -427,7 +427,11 @@ impl Child {
         self.record(self.launched).check(self.kind).expect("what is said of a child can be");
         let Self { process, input, output, .. } = self;
         assert!(output.len() <= bounds.output && self.errors.len() <= bounds.errors && self.queued.len() <= bounds.input, "more is kept than there is room for");
-        assert_eq!(input.accepted - input.written, if input.state == InputState::Broken { input.accepted - input.written } else { (self.queued.len() - self.queued_if_idle) as u64 }, "input is written or queued");
+        assert_eq!(
+            input.accepted - input.written,
+            if input.state == InputState::Broken { input.accepted - input.written } else { (self.queued.len() - self.queued_if_idle) as u64 },
+            "input is written or queued"
+        );
         assert!(self.queued.is_empty() || input.state == InputState::Open, "nothing waits for an input that is over");
         assert!(self.queued_if_idle == 0 || self.kind == Kind::Terminal);
         assert!(!self.closing || (self.kind == Kind::Stdio && input.state == InputState::Open && !(self.queued.is_empty() && self.running().is_some())), "it is closed as soon as all is written");

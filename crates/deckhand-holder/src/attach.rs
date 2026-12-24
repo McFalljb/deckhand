@@ -1,7 +1,6 @@
 //! Who is the core. A `HELLO` makes its link the attached one and ends every older one; `GOODBYE` and a link that breaks
 //! end it.
 
-
 use deckhand_holder_wire::attach::{Drain, answer_hello};
 use deckhand_holder_wire::io::{HolderIo, LinkId};
 use deckhand_holder_wire::limits::SUCCESSOR_WAIT;
@@ -136,4 +135,3 @@ impl<Io: HolderIo> Holder<Io> {
         }
     }
 }
-

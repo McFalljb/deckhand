@@ -40,10 +40,11 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 **Wave 1 is being built.** Wave 0 is complete. Merged: W1-E, W1-B, W1-F, W1-C, W1-D, and `main` up to `v0.32.3`. All of CI passed at `5007cdde2` (by hand, the window on macOS, Linux and Windows and
 the browser scenes included) and what a push starts at `5f6125f88`; since then only plan documents changed here.
 
-1. **W1-A** (`rust/w1-a` at `546c7fc89`, parts 1 and 2 with the design review's changes and v1's answers): one half of its last review is done, with ten findings that are being fixed on `rust/w1-a-answers`; the other half (who may do and see what) runs on the throwaway branch `rust/break-w1a`. Then: check the fixes,
-   merge by the orchestrator's procedure, remove `rust-w1-a-answers` and v1's older source tree.
-2. **After that merge, side by side:** W1-A part 3 (the agent catalogue and `Activity`; only `deckhand-protocol`) and **W2-A part 1** (the engine; only `deckhand-core`). W2-A's worker sends its design first and waits for the orchestrator's answer.
-3. **W2-B part 1** (`rust/w2-b` at `747d31946`, the holder's logic) is built since 2026-12-24 and in its first review (throwaway branch `rust/break-w2b`). **Part 2**, the real system, runs beside it on `rust/w2-b-sys`,
+1. **W1-A** (`rust/w1-a` at `546c7fc89`, parts 1 and 2 with the design review's changes and v1's answers): both halves of its last review are done, ten findings (messages and commands) and eight (who may do and see what), all real.
+   The ten are fixed on `rust/w1-a-answers` (`c05a79802`), the eight are being fixed there. No review round is left, so the orchestrator checks the fixes itself, with the reviewers' own steps. Then: merge by the procedure,
+   remove `rust-w1-a-answers` and v1's older source tree.
+2. **After that merge, side by side:** W1-A part 3 (the agent catalogue and `Activity`), **a comparison of v1's views and events with v2's, field by field** (about 1,060 fields in 21 views of its window that nobody had compared; the first sample found a list of Settings missing), both only in `deckhand-protocol`, and **W2-A part 1** (the engine; only `deckhand-core`). W2-A's worker sends its design first and waits for the orchestrator's answer.
+3. **W2-B part 1** (`rust/w2-b` at `747d31946`, the holder's logic) is built since 2026-12-24. Its first review said *block*; the fixes are being made. **Part 2**, the real system, runs beside it on `rust/w2-b-sys`,
    which starts at the same commit and leaves part 1's files alone; U4 (macOS) is its first step, and a no there stops it. Fixes of the review go to `rust/w2-b`; then both are joined there, reviewed a second time (`unsafe`, descriptors) and merged.
 4. W1-G after W1-A part 3. That closes Wave 1.
 

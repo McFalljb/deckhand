@@ -78,7 +78,7 @@ impl Outbox {
         Sent::Yes
     }
     /// What it gives out is on its way: nothing takes its place any more.
-    pub fn next(&mut self) -> Next {
+    pub fn take(&mut self) -> Next {
         if let Some(Waits::Place) = self.waits.front() {
             return if std::mem::replace(&mut self.asked, true) { Next::Nothing } else { Next::AskForView };
         }
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn all(outbox: &mut Outbox) -> Vec<Next> {
-        std::iter::from_fn(|| Some(outbox.next()).filter(|next| *next != Next::Nothing)).collect()
+        std::iter::from_fn(|| Some(outbox.take()).filter(|next| *next != Next::Nothing)).collect()
     }
     fn message(text: &[u8]) -> Sending {
         Sending::Message(text.into())
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(outbox.view(vec![1], None), Sent::No, "one byte too many");
         assert_eq!(outbox.send(message(b"needs the last")), Sent::Yes);
         assert_eq!(all(&mut outbox), [Next::Send(message(b"before")), Next::AskForView]);
-        assert_eq!(outbox.next(), Next::Nothing, "it asks once");
+        assert_eq!(outbox.take(), Next::Nothing, "it asks once");
         assert_eq!(outbox.view(b"whole".into(), Some(stream(b"rest"))), Sent::Yes);
         assert_eq!(all(&mut outbox), [message(b"whole"), stream(b"rest"), message(b"needs the first"), message(b"needs the last")].map(Next::Send));
     }

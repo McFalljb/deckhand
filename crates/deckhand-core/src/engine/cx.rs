@@ -231,7 +231,10 @@ impl Cx<'_> {
         match &mut what {
             What::Call { to, what, .. } => {
                 let window = || self.model.engine.window().ok_or_else(|| Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open."));
-                let link = if let To::Link(link) = to { *link } else { window()? };
+                let link = match to {
+                    To::Link(link) if !what.is_for_window() => *link,
+                    _ => window()?,
+                };
                 if !self.model.engine.links().any(|(id, _)| *id == link) {
                     return Err(Refusal::new(ErrorCode::Gone, "Whoever could do this isn't connected any more."));
                 }

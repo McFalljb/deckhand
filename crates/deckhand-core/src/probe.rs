@@ -166,7 +166,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
-            "save" => return go_on(cx, on::save(&Place::new(two().0).unwrap(), two().1.to_string()), rest),
+            "save" => return go_on(cx, on::save(&Place::new(two().0).unwrap(), String::from(two().1)), rest),
             other => panic!("a script can't {other}"),
         }
     }

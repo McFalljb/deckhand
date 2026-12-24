@@ -9,8 +9,9 @@ use deckhand_protocol::{
         desk::{AnsweredRequest, ConfirmAccept, ConfirmCancel, Done, NoAnswer, RefusedRequest, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
     error::{ErrorCode, Refusal},
-    id::{AskId, RequestId, StoreEpoch},
-    message::{Final, WithRefusal, WithReply},
+    id::{AskId, MachineId, RequestId, StoreEpoch},
+    message::{Final, Finally, Pending, Said, WithRefusal, WithReply},
+    number::{Count, Serial},
     table::Table,
     text::{Secret, Text, Wall},
     version::OrNew,
@@ -19,9 +20,15 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
-use super::{Cx, Handle, Outcome, Own, command::stubs, cx::Ready, tokens::Given, waits::Waits};
+use super::{
+    Core, Cx, Handle, Outcome, Own, Ran, Store,
+    command::{Told, stubs},
+    cx::{Ready, Turn},
+    tokens::{self, Given},
+    waits::Waits,
+};
 use crate::{
-    limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, PENDING_PER_CLIENT_MAX},
+    limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
     views::See,
 };
 
@@ -159,6 +166,98 @@ impl Own {
         let theirs = self.asks.iter().filter(|(_, question)| question.asked.caller == asked.caller).count();
         if asked.caller.is_user() || theirs < ASKS_PER_CALLER_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "The user has too many of your questions to answer already.")) }
     }
+}
+
+impl Core {
+    /// What is said to a request that was here before, or that may have been.
+    pub(super) fn known(&self, asked: &Asked) -> Option<Said> {
+        let own = &self.model.engine;
+        let end = |refusal: Refusal| Some(Said::Final(Finally { answer: refusal.into() }));
+        if let Some(record) = own.requests.get(&asked.id) {
+            if record.by != asked.caller || record.command != asked.command.name() {
+                return end(Refusal::new(ErrorCode::RequestReused, "Another request had this id."));
+            }
+            return Some(record.again().map_or(Said::Pending(Pending {}), |answer| Said::Final(Finally { answer })));
+        }
+        if own.asked_about(asked.id).is_some() || self.waits.of_requests().any(|(_, other)| other.id == asked.id) {
+            return Some(Said::Pending(Pending {}));
+        }
+        if own.never_ran(asked.id) { None } else { end(nobody_knows("It was sent before, and nobody can tell whether it was done.")) }
+    }
+
+    /// What is to be known of the request after a crash: nothing, if it has done nothing.
+    pub(super) fn record(&self, asked: &Asked, told: &Result<Told, Refusal>, turn: &Turn, did: bool) -> Option<(RequestId, Record)> {
+        if asked.part_of.is_some() {
+            return None;
+        }
+        let had = self.model.engine.requests.get(&asked.id);
+        let record = match told {
+            Ok(Told::Asks) => return None,
+            Ok(Told::Later) => {
+                let begins = had.is_none() && (self.model.is_touched() || turn.acts() || turn.saves());
+                return begins.then(|| (asked.id, Record { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }));
+            }
+            Ok(Told::Reply(answer)) => Record::over(asked, answer, turn.streams.is_empty()),
+            Err(refusal) => Record::over(asked, &refusal.clone().into(), true),
+        };
+        // (one that the user turned down, too: whoever asks again hears the same)
+        (had.is_some() || did || asked.agreed.is_some()).then_some((asked.id, record))
+    }
+
+    /// Its end can't be stored, and is said all the same: the request began, and its client waits.
+    pub(super) fn owe(&mut self, asked: &Asked, refusal: &Refusal) {
+        self.model.engine.requests.insert(asked.id, Record::over(asked, &refusal.clone().into(), true));
+        let mut changes = vec![];
+        self.model.tables().iter().try_for_each(|table| table.changes(&mut changes)).expect("this row was there before");
+        self.owed.extend(changes);
+        self.model.settle();
+    }
+
+    pub(super) fn let_go(&mut self, ids: &[RequestId]) -> Ran {
+        if !ids.iter().any(|id| self.model.engine.requests.get(id).is_some()) {
+            return Ok(());
+        }
+        self.unit(None, None, |cx| {
+            cx.model.engine.let_go(ids);
+            Ok(Told::Later)
+        })
+    }
+    pub(super) fn let_go_of_too_many(&mut self) -> Ran {
+        let gone: Vec<_> = self.clients.0.values_mut().filter(|client| client.has_too_many()).flat_map(|client| client.drop_until(Count::default())).collect();
+        self.let_go(&gone)
+    }
+}
+
+/// The core has read its store. What was running then, nobody can tell the end of.
+pub(super) fn begin_run(cx: &mut Cx<'_>, may_lack: bool) -> Result<Told, Refusal> {
+    let run = cx.model.engine.store.get(&()).map_or(Serial::from(0), |store| store.run);
+    let next = Serial::new(run.get() + 1).expect("nobody starts it that often");
+    match cx.model.engine.store.change(&()) {
+        Some(store) => store.run = next,
+        None => {
+            let bytes = cx.io.random();
+            let machine = MachineId(bytes[..8].try_into().expect("eight bytes"));
+            cx.model.engine.store.insert((), Store { epoch: StoreEpoch(0), run: next, machine });
+        }
+    }
+    if may_lack || cx.model.engine.epoch() == StoreEpoch(0) || cx.model.engine.let_go.len() > CLIENTS_KEPT_MAX {
+        new_epoch(cx, |_| false);
+    }
+    cx.model.engine.requests.change_each(|_, record| {
+        if record.end == End::Running {
+            record.end = End::Over(nobody_knows("Deckhand stopped before it was over, and nobody can tell how far it was.").into());
+        }
+    });
+    tokens::sort_out(cx);
+    Ok(Told::Later)
+}
+/// The store may lack something that was in it. So from now on it says of nothing older that it never ran.
+pub(super) fn new_epoch(cx: &mut Cx<'_>, stays: impl Fn(u64) -> bool) {
+    let bytes = cx.io.random();
+    let epoch = StoreEpoch(u64::from_be_bytes(bytes[..8].try_into().expect("eight bytes")).max(1));
+    let own = &mut cx.model.engine;
+    own.store.change(&()).expect("a core has a store").epoch = epoch;
+    own.let_go.remove_each(|client, _| !stays(*client));
 }
 
 impl Question {

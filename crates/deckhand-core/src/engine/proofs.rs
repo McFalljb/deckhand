@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use deckhand_protocol::{
-    command::desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
+    command::{
+        CommandName,
+        desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
+    },
     policy::Level,
     text::Secret,
     view::ViewName,
@@ -137,6 +140,7 @@ fn a_mistake_costs_one_command_or_one_run_of_the_core() {
     std::panic::set_hook(Box::new(|_| {}));
     desk.runs(&mut window, "panic");
     assert_eq!(desk.answer(&mut window), Refused(ErrorCode::Internal));
+    assert_eq!(desk.there.0.borrow().notes, ["a mistake in terminal.send_text: nothing was done"]);
     let id = RequestId { epoch: window.epoch, client: window.run, seq: 9.into() };
     let bytes = write(&ClientMessage::Command(Request { id, command: a_script("set a 1; panic") }));
     let broken = desk.core.turn(Event::Said { link: window.link, bytes });
@@ -275,11 +279,7 @@ fn whoever_doesnt_answer_is_given_up() {
         desk.later(Duration::from_secs(9));
         assert_eq!(desk.hears(&mut agent), [], "{script}");
         desk.later(Duration::from_secs(21));
-        if script.starts_with("look") {
-            assert_eq!(desk.hears(&mut agent).len(), 0 + 1, "a job that doesn't end is given up, too");
-        } else {
-            assert_eq!(desk.answer(&mut agent), finished(Refused(late)), "{script}");
-        }
+        assert_eq!(desk.answer(&mut agent), finished(Refused(late)), "{script}");
     }
     desk.hears(&mut window);
     for (script, gone) in [("copy x", ErrorCode::Gone), ("open https://a.example", ErrorCode::Interrupted)] {
@@ -473,6 +473,24 @@ fn nothing_is_kept_of_a_client_that_doesnt_come_back() {
     assert_eq!(desk.core.model.engine.requests.len(), 1);
     desk.later(crate::limits::CLIENT_WAIT);
     assert!(desk.core.model.engine.requests.is_empty() && desk.core.clients.0.is_empty());
+}
+
+/// It is one client, and asks for its user and for its agents.
+#[test]
+fn a_machine_comes_back_after_a_restart_whatever_its_agents_asked() {
+    let mut desk = Desk::new();
+    let there = MachineId([7; 8]);
+    let agent = Caller::Agent { agent: deckhand_protocol::id::AgentId::on(there, 1), role: deckhand_protocol::caller::AgentRole::TabAgent };
+    let id = RequestId { epoch: desk.core.model.engine.epoch(), client: 0x1001, seq: 1.into() };
+    desk.does(|cx| _ = cx.model.engine.requests.insert(id, Record { by: agent, command: CommandName::AgentStart, end: requests::End::Untold }));
+    for (caller, theirs) in [(Caller::UserHere {}, false), (Caller::UserElsewhere { machine: MachineId([8; 8]) }, false), (Caller::UserElsewhere { machine: there }, true)] {
+        desk.restart(Ends::Killed);
+        let mut machine = desk.browser();
+        desk.does(|cx| cx.model.engine.links.change(&machine.link).unwrap().caller = Some(caller.clone()));
+        machine.run = id.client;
+        desk.asks(&mut machine, RequestOutcome { request: id });
+        assert_eq!(desk.hears(&mut machine).len(), usize::from(theirs), "{caller:?}");
+    }
 }
 
 /// Nobody gets somebody else's answers by saying to be them.
@@ -757,7 +775,7 @@ fn a_command_for_another_machine_passes_this_sides_gate_first() {
 fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     let mut desk = Desk::new();
     let (mut window, mut other) = (desk.window(), desk.another_user());
-    desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Finished, Line::new(&format!("{n} {}", "x".repeat(400))).unwrap(), None)));
+    desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Finished, Line::new(format!("{n} {}", "x".repeat(400))).unwrap(), None)));
     let (mut said, mut sent) = (0, 0);
     while sent < 2 * crate::limits::OUTBOX_VIEW_BYTES_MAX {
         desk.runs(&mut window, "bell one more");
@@ -966,7 +984,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     }
 }
 fn outcome_of(desk: &Desk, client: &Someone, id: RequestId) -> &'static str {
-    match desk.core.model.engine.requests.get(&id).map(|record| (&record.by == &client.welcome.caller, &record.end)) {
+    match desk.core.model.engine.requests.get(&id).map(|record| (record.by == client.welcome.caller, &record.end)) {
         Some((true, requests::End::Over(Final::Ok(_)))) => "done",
         None if !desk.core.model.engine.never_ran(id) => "unknown",
         other => panic!("{other:?}"),

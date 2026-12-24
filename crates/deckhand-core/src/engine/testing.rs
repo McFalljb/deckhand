@@ -12,12 +12,13 @@ use std::{
 use deckhand_protocol::{
     caller::AgentRole,
     frame::Channel,
-    hello::{BrowserHello, Client as Kind, MachineHello, ProgramHello, Resume, WindowHello, write_hello},
+    hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
     id::AgentId,
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
     policy::{Control, Level, Policies, Policy, PolicyChange, PolicyControl},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
+    version::PROTOCOL,
     view::{OneView, Replica, Selector, ViewName},
 };
 
@@ -408,7 +409,7 @@ impl Desk {
     /// The next message on its link. There is room again once it is read.
     fn next(&mut self, link: LinkId) -> Option<CoreMessage> {
         loop {
-            let next = self.there.0.borrow_mut().links.entry(link).or_default().next();
+            let next = self.there.0.borrow_mut().links.entry(link).or_default().take();
             match next {
                 Next::Send(Sending::Message(message)) => match read_core(&message) {
                     Ok(FromCore::Message(message)) => return Some(message),
@@ -421,7 +422,7 @@ impl Desk {
         }
     }
     fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
-        let next = self.there.0.borrow_mut().links.entry(link).or_default().next();
+        let next = self.there.0.borrow_mut().links.entry(link).or_default().take();
         let Next::Send(Sending::Stream(channel, bytes)) = next else { panic!("they come beside it: {next:?}") };
         let mut incoming = Incoming::new(of.clone(), u64::MAX >> 11).unwrap();
         assert_eq!(channel, of.channel);

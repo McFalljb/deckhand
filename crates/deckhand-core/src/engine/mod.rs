@@ -31,10 +31,9 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     authority::{Verdict, decide},
     caller::Caller,
-    command::{Command, CommandName},
+    command::Command,
     error::{ErrorCode, Refusal},
     frame::Channel,
-    hello::{Client as Kind, CoreInfo, FirstMessage, Hello, Refused, Welcome, read_hello},
     id::{AskId, MachineId, RequestId, StoreEpoch, machine_of},
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick,
@@ -42,7 +41,6 @@ use deckhand_protocol::{
     },
     number::{Count, Serial},
     text::{Line, Sha256},
-    version::{OrNew, PROTOCOL},
     view::{Selector, ViewRev},
 };
 use serde::{Deserialize, Serialize};
@@ -55,7 +53,7 @@ pub(crate) use requests::questions;
 
 use crate::{
     activity,
-    limits::{CLIENT_WAIT, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX, WRITE_AGAIN},
+    limits::{CLIENT_WAIT, WRITE_AGAIN},
     machines,
     model::{Domain, Model, place::Place, rows::state},
     tabhost,
@@ -68,7 +66,7 @@ use cx::{Begun, Came, Ready, Turn};
 use events::Events;
 use io::{Found, Lasts, Mark, Peer, Sent};
 use links::{Client, Clients, Link};
-use requests::{Asked, End, LetGo, Question, Record, nobody_knows};
+use requests::{Asked, End, LetGo, Question, Record, begin_run};
 use tokens::{Given, Token};
 use waits::{Leaves, Waits};
 
@@ -279,24 +277,7 @@ impl Core {
         self.ready.extend(self.waits.stop(wait, why, now, &mut *self.io));
     }
 
-    // ---- links
-    fn opened(&mut self, link: LinkId, peer: Peer) -> Ran {
-        if self.model.engine.links.len() >= LINKS_MAX {
-            self.refuse_link(link, Refusal::new(ErrorCode::TooManyLinks, "Too many clients are connected to Deckhand."));
-            return Ok(());
-        }
-        self.unit(None, None, |cx| {
-            let until = cx.now().mono.after(HELLO_WAIT);
-            let epoch = cx.model.engine.epoch();
-            cx.model.engine.links.insert(link, Link::new(peer, epoch, until));
-            Ok(Told::Later)
-        })
-    }
-    fn refuse_link(&mut self, link: LinkId, refusal: Refusal) {
-        let _ = self.io.send(link, write(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal })));
-        self.io.drop_link(link);
-    }
-
+    // ---- messages
     fn said(&mut self, link: LinkId, bytes: &[u8]) -> Ran {
         let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
         let Some(caller) = it.caller.clone() else { return self.hello(link, bytes) };
@@ -401,154 +382,6 @@ impl Core {
         Ok(())
     }
 
-    fn hello(&mut self, link: LinkId, bytes: &[u8]) -> Ran {
-        let (protocol, hello) = match read_hello(bytes) {
-            FirstMessage::Hello { protocol, hello } => (protocol, hello),
-            FirstMessage::Refuse(refused) => {
-                self.refuse_link(link, refused.refusal);
-                return Ok(());
-            }
-        };
-        let mut refused = None;
-        let back = self.back(&hello);
-        self.unit(None, None, |cx| {
-            match accept(cx, link, &hello, back.as_ref()) {
-                Ok(()) => cx.tell(links::News::Came(link)),
-                Err(refusal) => refused = Some(refusal),
-            }
-            Ok(Told::Later)
-        })?;
-        if let Some(refusal) = refused {
-            self.refuse_link(link, refusal);
-            return Ok(());
-        }
-        let caller = self.model.engine.links.get(&link).and_then(|link| link.caller.clone()).expect("just accepted");
-        let resumed = back.filter(|back| back.caller == caller).map(|back| back.client);
-        let received = hello.resume.as_ref().map(|resume| resume.received).unwrap_or_default();
-        let mut again = vec![];
-        let answers_from = resumed.map(|client| {
-            let client = self.clients.0.get_mut(&client).expect("just seen");
-            client.until = None;
-            let (from, messages) = client.again(received);
-            again = messages.cloned().collect();
-            from
-        });
-        let welcome = self.welcome(protocol, caller, answers_from);
-        self.send(link, &CoreMessage::Welcome(welcome));
-        again.iter().for_each(|message| self.send_bytes(link, message.to_vec()));
-        if let Some(client) = resumed {
-            let gone = self.clients.0.get_mut(&client).expect("just seen").drop_until(received);
-            self.let_go(&gone)?;
-        }
-        Ok(())
-    }
-    /// The run of a client that this hello wants to go on with.
-    fn back(&self, hello: &Hello) -> Option<Back> {
-        let run = &hello.resume.as_ref()?.run;
-        let client = u64::from_str_radix(run, 16).ok().filter(|_| run.len() == 16)?;
-        self.clients.0.get(&client).filter(|it| !it.is_from_before).map(|it| Back { client, caller: it.caller.clone(), epoch: it.epoch })
-    }
-    fn welcome(&self, protocol: u16, caller: Caller, answers_from: Option<Count>) -> Welcome {
-        let own = &self.model.engine;
-        let (store, setup) = (own.store.get(&()).expect("a core has a store"), own.setup.get(&()).expect("a core was set up"));
-        let core = CoreInfo {
-            machine: store.machine,
-            name: setup.name.clone(),
-            epoch: store.run,
-            os: setup.os.clone(),
-            arch: setup.arch.clone(),
-            managed: setup.managed,
-            version: setup.version.clone(),
-            runs_without_login: Some(setup.runs_without_login),
-        };
-        let door = if let Caller::App { tab } = caller { tabhost::door(&self.model, tab) } else { None };
-        Welcome { protocol, core, store_epoch: store.epoch, caller, commands: CommandName::ALL.iter().map(|name| OrNew::Known(*name)).collect(), answers_from, door }
-    }
-
-    fn client_of(&self, link: LinkId) -> Option<u64> {
-        self.model.engine.links.get(&link)?.client
-    }
-    fn keep_rev(&mut self, link: LinkId) {
-        let rev = self.shown.get(&link).map(Shown::rev);
-        if let Some(client) = self.client_of(link).and_then(|client| self.clients.0.get_mut(&client)) {
-            client.rev = rev.unwrap_or(client.rev);
-        }
-    }
-    /// Whether this request can be this client's. One link is of one run of a client, and nobody takes another's.
-    fn knows_client(&mut self, link: LinkId, caller: &Caller, id: RequestId) -> bool {
-        let rev = self.shown.get(&link).map(Shown::rev).unwrap_or_default();
-        let Some(it) = self.model.engine.links.get(&link) else { return false };
-        if let Some(client) = it.client {
-            return client == id.client;
-        }
-        let epoch = it.epoch;
-        if self.clients.0.get(&id.client).is_some_and(|it| !it.is_from_before || it.caller != *caller) {
-            return false;
-        }
-        self.clients.0.insert(id.client, Client::new(caller.clone(), epoch, rev));
-        // (no unit: nothing of it is stored, and no view shows it)
-        self.model.engine.links.change(&link).expect("just seen").client = Some(id.client);
-        self.model.settle();
-        true
-    }
-
-    fn closed(&mut self, link: LinkId) -> Ran {
-        self.keep_rev(link);
-        self.shown.remove(&link);
-        let Some(it) = self.model.engine.links.get(&link).cloned() else { return Ok(()) };
-        for wait in self.waits.on_link(link) {
-            self.stop(wait, Refusal::new(ErrorCode::Gone, "Whoever was to do this isn't connected any more."));
-        }
-        let went = it.client.filter(|client| self.model.engine.link_of(*client).is_none_or(|other| other == link));
-        if let Some(client) = went.and_then(|client| self.clients.0.get_mut(&client)) {
-            client.until = Some(self.io.now().mono.after(CLIENT_WAIT));
-        }
-        self.unit(None, None, |cx| {
-            cx.model.engine.links.remove(&link);
-            if it.caller.is_some() {
-                cx.tell(links::News::Went(link));
-            }
-            Ok(Told::Later)
-        })
-    }
-    /// This run of a client doesn't come back. Its questions go, what it waits for is ended, and its answers aren't kept.
-    fn forget(&mut self, client: u64) -> Ran {
-        self.clients.0.remove(&client);
-        let waits: Vec<_> = self.waits.of_requests().filter(|(_, asked)| asked.id.client == client).map(|(wait, _)| wait).collect();
-        for wait in waits {
-            self.waits.cancel(wait);
-            self.stop(wait, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."));
-        }
-        self.unit(None, None, |cx| {
-            let own = &mut cx.model.engine;
-            let asks: Vec<_> = own.asks.iter().filter(|(_, question)| question.asked.id.client == client).map(|(ask, question)| (*ask, question.asked.clone())).collect();
-            for (ask, asked) in asks {
-                own.asks.remove(&ask);
-                cx.turn.ready.push(Ready::Refuse(asked, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
-            }
-            let over: Vec<_> = own.requests.iter().filter(|(id, _)| id.client == client).map(|(id, _)| *id).collect();
-            own.let_go(&over);
-            if own.let_go.len() > CLIENTS_KEPT_MAX {
-                let here: Vec<_> = own.links.iter().filter_map(|(_, link)| link.client).collect();
-                new_epoch(cx, |client| here.contains(&client));
-            }
-            Ok(Told::Later)
-        })
-    }
-    fn let_go(&mut self, ids: &[RequestId]) -> Ran {
-        if !ids.iter().any(|id| self.model.engine.requests.get(id).is_some()) {
-            return Ok(());
-        }
-        self.unit(None, None, |cx| {
-            cx.model.engine.let_go(ids);
-            Ok(Told::Later)
-        })
-    }
-    fn let_go_of_too_many(&mut self) -> Ran {
-        let gone: Vec<_> = self.clients.0.values_mut().filter(|client| client.has_too_many()).flat_map(|client| client.drop_until(Count::default())).collect();
-        self.let_go(&gone)
-    }
-
     // ---- commands
     /// Whether it may be done, and what the user has to agree to first.
     fn may(cx: &mut Cx<'_>, asked: &Asked, command: &dyn AnyCommand) -> Result<Option<Question>, Refusal> {
@@ -588,22 +421,6 @@ impl Core {
             Ok(Told::Asks)
         })
     }
-    /// What is said to a request that was here before, or that may have been.
-    fn known(&self, asked: &Asked) -> Option<Said> {
-        let own = &self.model.engine;
-        let end = |refusal: Refusal| Some(Said::Final(Finally { answer: refusal.into() }));
-        if let Some(record) = own.requests.get(&asked.id) {
-            if record.by != asked.caller || record.command != asked.command.name() {
-                return end(Refusal::new(ErrorCode::RequestReused, "Another request had this id."));
-            }
-            return Some(record.again().map_or(Said::Pending(Pending {}), |answer| Said::Final(Finally { answer })));
-        }
-        if own.asked_about(asked.id).is_some() || self.waits.of_requests().any(|(_, other)| other.id == asked.id) {
-            return Some(Said::Pending(Pending {}));
-        }
-        if own.never_ran(asked.id) { None } else { end(nobody_knows("It was sent before, and nobody can tell whether it was done.")) }
-    }
-
     /// The step after a wait. Who may what, and what it is about, is looked at again.
     fn go_on(&mut self, wait: u64, came: Came) -> Ran {
         let Some(waiting) = self.waits.take(wait) else { return Ok(()) };
@@ -653,7 +470,11 @@ impl Core {
         let mut told = match ran {
             Ok(told) => told,
             Err(_) if did => return Err(Broken),
-            Err(_) => Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing.")),
+            Err(_) => {
+                let what = asked.map_or("work that nobody asked for".into(), |asked| asked.command.name().to_string());
+                self.io.note(&format!("a mistake in {what}: nothing was done"));
+                Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."))
+            }
         };
         if told.is_err() {
             assert!(asked.is_none() || self.model.can_undo(), "a command changed what nothing takes back, and was refused");
@@ -667,25 +488,6 @@ impl Core {
             told = Err(why.clone());
         }
         Ok(Unit { turn, did, told, not_stored })
-    }
-
-    /// What is to be known of the request after a crash: nothing, if it has done nothing.
-    fn record(&self, asked: &Asked, told: &Result<Told, Refusal>, turn: &Turn, did: bool) -> Option<(RequestId, Record)> {
-        if asked.part_of.is_some() {
-            return None;
-        }
-        let had = self.model.engine.requests.get(&asked.id);
-        let record = match told {
-            Ok(Told::Asks) => return None,
-            Ok(Told::Later) => {
-                let begins = had.is_none() && (self.model.is_touched() || turn.acts() || turn.saves());
-                return begins.then(|| (asked.id, Record { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }));
-            }
-            Ok(Told::Reply(answer)) => Record::over(asked, answer, turn.streams.is_empty()),
-            Err(refusal) => Record::over(asked, &refusal.clone().into(), true),
-        };
-        // (one that the user turned down, too: whoever asks again hears the same)
-        (had.is_some() || did || asked.agreed.is_some()).then_some((asked.id, record))
     }
 
     /// The commit. If it fails, everything is as it was before.
@@ -723,15 +525,6 @@ impl Core {
         self.model.settle();
         stored
     }
-    /// Its end can't be stored, and is said all the same: the request began, and its client waits.
-    fn owe(&mut self, asked: &Asked, refusal: &Refusal) {
-        self.model.engine.requests.insert(asked.id, Record::over(asked, &refusal.clone().into(), true));
-        let mut changes = vec![];
-        self.model.tables().iter().try_for_each(|table| table.changes(&mut changes)).expect("this row was there before");
-        self.owed.extend(changes);
-        self.model.settle();
-    }
-
     /// The unit is stored. Now everybody is told: the views first, then what was asked of others, then the answer.
     fn leave(&mut self, unit: Unit, asked: Option<Asked>) {
         let Unit { turn, did, told, not_stored } = unit;
@@ -952,65 +745,6 @@ impl<'a> Whose<'a> {
             Self::Elsewhere(it) => it,
         }
     }
-}
-
-/// The core has read its store. What was running then, nobody can tell the end of.
-fn begin_run(cx: &mut Cx<'_>, may_lack: bool) -> Result<Told, Refusal> {
-    let run = cx.model.engine.store.get(&()).map_or(Serial::from(0), |store| store.run);
-    let next = Serial::new(run.get() + 1).expect("nobody starts it that often");
-    match cx.model.engine.store.change(&()) {
-        Some(store) => store.run = next,
-        None => {
-            let bytes = cx.io.random();
-            let machine = MachineId(bytes[..8].try_into().expect("eight bytes"));
-            cx.model.engine.store.insert((), Store { epoch: StoreEpoch(0), run: next, machine });
-        }
-    }
-    if may_lack || cx.model.engine.epoch() == StoreEpoch(0) || cx.model.engine.let_go.len() > CLIENTS_KEPT_MAX {
-        new_epoch(cx, |_| false);
-    }
-    cx.model.engine.requests.change_each(|_, record| {
-        if record.end == End::Running {
-            record.end = End::Over(nobody_knows("Deckhand stopped before it was over, and nobody can tell how far it was.").into());
-        }
-    });
-    tokens::sort_out(cx);
-    Ok(Told::Later)
-}
-/// The store may lack something that was in it. So from now on it says of nothing older that it never ran.
-fn new_epoch(cx: &mut Cx<'_>, stays: impl Fn(u64) -> bool) {
-    let bytes = cx.io.random();
-    let epoch = StoreEpoch(u64::from_be_bytes(bytes[..8].try_into().expect("eight bytes")).max(1));
-    let own = &mut cx.model.engine;
-    own.store.change(&()).expect("a core has a store").epoch = epoch;
-    own.let_go.remove_each(|client, _| !stays(*client));
-}
-
-/// A run of a client that somebody says to be, and whose it is.
-struct Back {
-    client: u64,
-    caller: Caller,
-    epoch: StoreEpoch,
-}
-/// Lets somebody in, if they are who they say.
-fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> Result<(), Refusal> {
-    let peer = cx.model.engine.links.get(&link).expect("it said this").peer.clone();
-    let (caller, token) = links::who(cx, &peer, hello)?;
-    let own = &mut cx.model.engine;
-    let back = back.filter(|back| back.caller == caller);
-    // One window, and one link for each run of a client: whoever comes later is the one that still lives.
-    let is_older = |it: &Link| it.caller.as_ref() == Some(&caller) && (caller == (Caller::UserHere {}) || back.is_some_and(|back| it.client == Some(back.client)));
-    let older: Vec<_> = own.links.iter().filter(|(_, it)| is_older(it)).map(|(id, _)| *id).collect();
-    let it = own.links.change(&link).expect("just seen");
-    (it.caller, it.token, it.until) = (Some(caller), token, None);
-    if let Kind::Integration(of) = &hello.client {
-        it.integration = Some(of.integration.clone());
-    }
-    if let Some(back) = back {
-        (it.client, it.epoch) = (Some(back.client), back.epoch);
-    }
-    older.into_iter().for_each(|link| cx.drop_link(link));
-    Ok(())
 }
 
 impl Own {

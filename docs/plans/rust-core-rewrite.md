@@ -745,7 +745,7 @@ Deckhand can only tell agents apart when they are separate processes. Many subag
 - **Asking for less than can be enforced is refused.** `agent_start` with narrower rights on a harness that can't separate them fails with that reason.
 - **Whoever starts an agent makes its token,** and gives it to that process alone. For what Deckhand starts, that is the core. An agent that a harness starts itself, such as the fork's runner, gets it from the harness, which tells the core only the token's **hash** and the process. So no answer of the core ever holds a secret, and the child still gets what the core worked out for it.
 - **A token is bound after the process starts,** and does nothing before. It belongs to that one start: an agent with two processes, such as a Codex terminal beside its app-server (D16), has two starts and two tokens.
-- **Tokens outlive the core.** Terminals, stdio agents and background runners keep working while the core restarts, so the core stores each token's hash with its rights, its processes (pid and start time) and its holder child. At start it keeps those whose process still checks out and drops the rest.
+- **Tokens outlive the core.** Terminals, stdio agents and background runners keep working while the core restarts, so the core stores each token's hash with its processes (pid and start time) and its holder child, but not its rights: the gate asks `policy` for those each time. At start it keeps those whose process still checks out and drops the rest.
 - **What a token is for:** knowing which agent is calling, and holding a well-behaved agent to its limits. It doesn't stop a hostile program that already runs as the user.
 
 **D. One `wait`, one notice stream**

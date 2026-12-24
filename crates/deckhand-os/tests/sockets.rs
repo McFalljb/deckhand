@@ -215,3 +215,37 @@ fn a_borrowed_descriptor_goes_along_and_stays_ours() {
     reader.read_to_string(&mut text).unwrap();
     assert_eq!(text, "through");
 }
+
+/// Each byte is laid to the process that wrote it, also when that is gone, and two writers are never in one read.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_system_names_who_wrote() {
+    let folder = tempfile::Builder::new().prefix("dh").permissions(PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
+    let path = folder.path().join("s");
+    let listener = sock::listen(&path).unwrap();
+    sock::name_writers(&listener).unwrap();
+    let client = sock::connect(&path).unwrap();
+    let ours = Some(sock::Writer { pid: std::process::id() as i32, user: rustix::process::getuid().as_raw() });
+    let (_r, w) = fd::pipe().unwrap();
+    sock::send(&client, b"before it is let in", &[w.as_fd()]).unwrap();
+    let server = sock::accept(&listener).unwrap();
+    sock::send(&client, b"!", &[]).unwrap();
+    // somebody else who has the same end
+    let mut other = Command::new("/bin/echo").arg("-n").arg("other").stdout(client.try_clone().unwrap()).spawn().unwrap();
+    let other_pid = other.id() as i32;
+    let _guard = started::Guard(rustix::process::Pid::from_child(&other));
+    other.wait().unwrap();
+    sock::send(&client, b"after", &[]).unwrap();
+    let read = || {
+        let mut into = [0; 64];
+        let got = sock::receive(&server, &mut into).unwrap();
+        (String::from_utf8_lossy(&into[..got.bytes]).into_owned(), got.fds.len(), got.writer)
+    };
+    let mut heard = vec![read()];
+    while heard.iter().map(|h| h.0.len()).sum::<usize>() < 30 {
+        heard.push(read());
+    }
+    let by = |writer| heard.iter().filter(|h| h.2 == writer).map(|h| h.0.as_str()).collect::<String>();
+    assert_eq!((by(ours), by(ours.map(|w| sock::Writer { pid: other_pid, ..w }))), ("before it is let in!after".into(), "other".into()));
+    assert_eq!(heard.iter().map(|h| h.1).sum::<usize>(), 1);
+}

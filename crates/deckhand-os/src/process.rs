@@ -1,6 +1,8 @@
 //! Processes: forking safely, noticing ends, and telling one from another that got its number.
 
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
@@ -115,6 +117,26 @@ impl Ends {
         Ok(self.watched.remove(&pid).map_or(Ok(()), |fd| rustix::event::epoll::delete(&self.set, fd))?)
     }
 
+    /// Sends a signal to a watched process, or to the whole group that it leads, and never to one that got its number since.
+    /// `None`: it isn't watched, or its end was read.
+    pub fn signal(&self, process: Pid, signal: i32, group: bool) -> Option<io::Result<()>> {
+        let fd = self.watched.get(&process.as_raw_nonzero().get())?;
+        let send = |signal: i32, flags: u32| -> io::Result<()> {
+            // SAFETY: the descriptor is open, no other information goes along, and it answers with an error or 0.
+            let sent = unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), flags) };
+            if sent == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        };
+        if !group {
+            return Some(send(signal, 0));
+        }
+        const TO_THE_GROUP: u32 = 1 << 2; // PIDFD_SIGNAL_PROCESS_GROUP
+        Some(match send(signal, TO_THE_GROUP) {
+            // before Linux 6.9. That it is still there is asked just before
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => send(0, 0).and_then(|()| signal_group(process, signal)),
+            sent => sent,
+        })
+    }
+
     /// Those that ended since, each once. Linux doesn't say how to anybody but the parent.
     pub fn read(&mut self) -> io::Result<Vec<(Pid, Option<Exit>)>> {
         use rustix::event::{Timespec, epoll};
@@ -181,6 +203,21 @@ impl Ends {
             }
         }
     }
+}
+
+/// To a process by its number: whoever has it now. Sure to be the right one only for a child of ours that wasn't reaped.
+pub fn signal(process: Pid, signal: i32) -> io::Result<()> {
+    // SAFETY: it takes numbers only.
+    if unsafe { libc::kill(process.as_raw_nonzero().get(), signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// To all of a group, by its number.
+pub fn signal_group(group: Pid, signal: i32) -> io::Result<()> {
+    if group == Pid::INIT {
+        return Err(io::ErrorKind::InvalidInput.into()); // the system takes -1 for everybody
+    }
+    // SAFETY: it takes numbers only.
+    if unsafe { libc::kill(-group.as_raw_nonzero().get(), signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 // ---- telling one from another

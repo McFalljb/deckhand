@@ -24,6 +24,9 @@ const TESTS: &[(&str, fn())] = &[
     ("a_fork_beside_another_thread_is_refused", a_fork_beside_another_thread_is_refused),
     ("a_child_that_panics_ends_there", a_child_that_panics_ends_there),
     ("a_program_on_a_terminal", a_program_on_a_terminal),
+    ("a_copy_lets_go_of_all_but_what_is_kept", a_copy_lets_go_of_all_but_what_is_kept),
+    #[cfg(target_os = "linux")]
+    ("a_signal_reaches_a_watched_process_or_its_group", a_signal_reaches_a_watched_process_or_its_group),
 ];
 
 fn main() {
@@ -211,4 +214,53 @@ fn a_program_started_meanwhile_gets_nothing() {
         });
         assert_eq!(leaks, 0, "{what} in {leaks} of 500 copies");
     }
+}
+
+/// The kept ones are the lowest, a middle one and one above a lowered limit, each with neighbours that aren't kept.
+fn a_copy_lets_go_of_all_but_what_is_kept() {
+    let ends: Vec<_> = (0..20).flat_map(|_| <[_; 2]>::from(fd::pipe().unwrap())).collect();
+    let numbers: Vec<_> = ends.iter().map(|end| end.as_raw_fd()).collect();
+    let kept = [numbers[0], numbers[21], *numbers.last().unwrap()];
+    let child = fork((numbers, kept), |(numbers, kept)| {
+        // SAFETY: what owned them is in the parent's stack frames, and this process never returns there.
+        unsafe { fd::close_all_but(&[kept[2], kept[0], kept[1]]) };
+        // SAFETY: it asks for a number's flags, and says so if nothing is open there.
+        let is_open = |n: &i32| unsafe { libc::fcntl(*n, libc::F_GETFD) } != -1;
+        let right = numbers.iter().all(|n| is_open(n) == kept.contains(n)) && [0, 1, 2].iter().all(is_open);
+        std::process::exit(if right { 0 } else { 1 })
+    })
+    .unwrap();
+    let _guard = Guard(child);
+    assert_eq!(ended(child), Exit { code: Some(0), signal: None });
+    assert!(ends.iter().all(|end| rustix::io::fcntl_getfd(end).is_ok()), "ours stay");
+}
+
+#[cfg(target_os = "linux")]
+fn a_signal_reaches_a_watched_process_or_its_group() {
+    for group in [false, true] {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let mut ends = Ends::new().unwrap();
+        let child = fork(writer, |writer| {
+            rustix::process::setsid().unwrap();
+            let mut shell = Command::new("/bin/sh");
+            // the second one ends by itself, too
+            panic!("{}", shell.args(["-c", "sleep 3 & echo ready; wait"]).stdout(writer).exec());
+        })
+        .unwrap();
+        let _guard = Guard(child);
+        assert!(ends.signal(child, libc::SIGTERM, group).is_none(), "it isn't watched yet");
+        ends.watch(child).unwrap();
+        std::io::Read::read_exact(&mut reader, &mut [0; 6]).unwrap();
+        ends.signal(child, libc::SIGTERM, group).unwrap().unwrap();
+        assert_eq!(ended(child), Exit { code: None, signal: Some(libc::SIGTERM) });
+        // whoever is left has the pipe still
+        let left = poll::wait(&[poll::Want { name: (), fd: reader.as_fd(), read: true, write: false }], Some(Duration::from_millis(if group { 2000 } else { 200 }))).unwrap();
+        assert_eq!(left.is_empty(), !group);
+        if !group {
+            deckhand_os::process::signal_group(child, libc::SIGKILL).unwrap(); // as long as somebody is in it, the number is its own
+        }
+        assert_eq!(ends.read().unwrap(), [(child, None)]);
+        assert!(ends.signal(child, libc::SIGTERM, group).is_none(), "its end was read");
+    }
+    assert!(deckhand_os::process::signal_group(Pid::INIT, 0).is_err(), "that would be everybody");
 }

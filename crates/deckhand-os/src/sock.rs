@@ -1,12 +1,13 @@
 //! Unix sockets, and descriptors sent over them. Who is at the other end, `deckhand-trust` says.
 
-use std::io::{self, IoSlice, IoSliceMut};
+use std::ffi::c_int;
+use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use rustix::net::{AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
+use rustix::net::{AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 
 /// The most descriptors that a kernel takes with one message: 253 on Linux, 254 on macOS.
 const KERNEL_MOST: usize = 254;
@@ -95,12 +96,30 @@ pub fn send(socket: impl AsFd, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Resu
     Ok(rustix::net::sendmsg(socket, &[IoSlice::new(bytes)], &mut control, flags)?)
 }
 
+/// Linux: from now on the system names the writer of all that comes ([`Received::writer`]). Asked of a listener, it holds
+/// for each socket that is accepted there, from its first byte on. macOS doesn't do that: there, who has the other end is
+/// asked after each read.
+#[cfg(target_os = "linux")]
+pub fn name_writers(socket: impl AsFd) -> io::Result<()> {
+    Ok(rustix::net::sockopt::set_socket_passcred(socket, true)?)
+}
+
+/// A process, as the system named it when it wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Writer {
+    pub pid: i32,
+    pub user: u32,
+}
+
 #[derive(Debug)]
 pub struct Received {
     /// 0: the other end is closed.
     pub bytes: usize,
     /// What came with them. Dropping one closes it.
     pub fds: Vec<OwnedFd>,
+    /// Who wrote them, all of them. Only on Linux, and only if that was asked for ([`name_writers`]). `None` then: it is
+    /// nobody that can be named, such as a process outside of our container.
+    pub writer: Option<Writer>,
 }
 
 /// Reads what is there. **Every read of a socket whose other end may be a stranger's goes through this one:** macOS puts
@@ -112,25 +131,53 @@ pub struct Received {
 pub fn receive(socket: impl AsFd, into: &mut [u8]) -> io::Result<Received> {
     assert!(!into.is_empty(), "nothing read would look like the end");
     // There must be room for all that can come: what doesn't fit is open on macOS all the same, and nobody knows
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(KERNEL_MOST))];
-    let mut control = RecvAncillaryBuffer::new(&mut space);
+    const ROOM: usize = 2048;
+    // SAFETY: it only computes a size.
+    const _: () = assert!(ROOM >= unsafe { libc::CMSG_SPACE((KERNEL_MOST * size_of::<c_int>()) as u32) as usize + 64 });
+    let mut control = [0_u64; ROOM / 8]; // aligned as a control message has to be
+    let mut space = libc::iovec { iov_base: into.as_mut_ptr().cast(), iov_len: into.len() };
+    // SAFETY: a msghdr of zeros is an empty one.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    (message.msg_iov, message.msg_iovlen) = (&mut space, 1);
+    (message.msg_control, message.msg_controllen) = (control.as_mut_ptr().cast(), ROOM as _);
     #[cfg(target_os = "linux")]
-    let flags = RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC;
+    let flags = libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC;
     #[cfg(not(target_os = "linux"))]
-    let flags = RecvFlags::DONTWAIT;
-    let got = rustix::net::recvmsg(socket, &mut [IoSliceMut::new(into)], &mut control, flags)?;
+    let flags = libc::MSG_DONTWAIT;
+    // SAFETY: `message` points to `into` and `control`, both writable for the lengths it says, and both outlive the call.
+    let bytes = unsafe { libc::recvmsg(socket.as_fd().as_raw_fd(), &mut message, flags) };
+    let bytes = usize::try_from(bytes).map_err(|_| io::Error::last_os_error())?;
     let mut fds = vec![];
-    for message in control.drain() {
-        if let RecvAncillaryMessage::ScmRights(sent) = message {
-            fds.extend(sent);
+    #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only Linux names it"))]
+    let mut writer = None;
+    // SAFETY: recvmsg filled `message` in, `control` still lives, and each header lies within the length it set. What is
+    // read lies within the length that its header says. The descriptors are new, and nobody else knows them.
+    unsafe {
+        let mut head = libc::CMSG_FIRSTHDR(&message);
+        while let Some(it) = head.as_ref() {
+            #[allow(clippy::unnecessary_cast, reason = "macOS counts in 32 bits")]
+            let (data, length) = (libc::CMSG_DATA(it), it.cmsg_len as usize - libc::CMSG_LEN(0) as usize);
+            match (it.cmsg_level, it.cmsg_type) {
+                (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
+                    let count = length / size_of::<c_int>();
+                    fds.extend((0..count).map(|i| OwnedFd::from_raw_fd(data.cast::<c_int>().add(i).read_unaligned())));
+                }
+                #[cfg(target_os = "linux")]
+                (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) if length >= size_of::<libc::ucred>() => {
+                    let it = data.cast::<libc::ucred>().read_unaligned();
+                    writer = (it.pid > 0).then_some(Writer { pid: it.pid, user: it.uid });
+                }
+                _ => {}
+            }
+            head = libc::CMSG_NXTHDR(&message, it);
         }
     }
-    if got.flags.contains(ReturnFlags::CTRUNC) {
+    if message.msg_flags & libc::MSG_CTRUNC != 0 {
         return Err(io::Error::other("fewer descriptors came than were sent"));
     }
     #[cfg(not(target_os = "linux"))]
     for fd in &fds {
         crate::fd::keep(fd)?;
     }
-    Ok(Received { bytes: got.bytes, fds })
+    Ok(Received { bytes, fds, writer })
 }

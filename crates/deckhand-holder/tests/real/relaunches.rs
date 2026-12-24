@@ -100,8 +100,9 @@ fn the_new_app_gets_the_secret_and_nobody_else() {
     it.quit();
     it.until("it opens the new app", |it| it.is_opened());
 
-    let somebody = it.helper.0.id().to_string();
-    assert_eq!(it.ask(&window, &somebody), "", "the right program, but it says it is another process");
+    // the same program runs twice, and one says it is the other
+    let twin = Ends(Command::new(&window).args(["agent", "echo"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+    assert_eq!(it.ask(&window, &twin.0.id().to_string()), "", "the right program, but it says it is another process");
     assert_eq!(it.ask(&other, "self"), "", "signed as the app is, but not the file that was installed");
     assert_eq!(it.ask(&window, "nobody"), "");
     let silent = std::os::unix::net::UnixStream::connect(it.socket()).unwrap();

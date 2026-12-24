@@ -7,7 +7,7 @@ use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::record::Process;
 
 use crate::core::Core;
-use crate::rig::{Rig, SIZE, agent};
+use crate::rig::{Rig, SIZE, agent, copy_signed};
 
 pub const TESTS: &[(&str, fn())] = &[
     ("two_hundred_children_are_no_trouble", two_hundred_children_are_no_trouble),
@@ -136,10 +136,17 @@ fn two_hundred_children_are_no_trouble() {
     let upgrade = start.elapsed();
     assert_eq!(core.kids.values().map(|kid| kid.pid()).collect::<Vec<_>>(), pids);
     assert!(core.kids.values().all(|kid| kid.process() == Process::Running));
+    // a file that this machine has never run, as after every update. Nobody reads the terminals for so long, and macOS throws
+    // the last output of one that ends away when that takes 0.6 s
+    let new = copy_signed(&rig.programs.holder, &rig.path("new"), "dev.deckhand.core");
+    let start = Instant::now();
+    assert_eq!(core.upgrade(&new), None);
+    core.attach(&mut rig);
+    let first_time = start.elapsed();
     let again = round(&mut core, 1);
-    println!("{MANY} children: ready after {started:?}, a line to each and back {busy:?} and {again:?}, an upgrade {upgrade:?}, {before} KiB, then {} KiB", memory(&rig));
-    println!("{}", rig.log().lines().find(|line| line.contains("the try")).unwrap());
-    assert!([started, busy, again, upgrade].iter().all(|it| it.as_secs() < 5));
+    println!("{MANY} children: ready after {started:?}, a line to each and back {busy:?} and {again:?}, an upgrade {upgrade:?}, to a new file {first_time:?}, {before} KiB, then {} KiB", memory(&rig));
+    rig.log().lines().filter(|line| line.contains("the try")).for_each(|line| println!("{line}"));
+    assert!([started, busy, again, upgrade, first_time].iter().all(|it| it.as_secs() < 5));
 
     let start = Instant::now();
     (1..=MANY).for_each(|key| core.signal(key, libc::SIGKILL, Whom::Group));

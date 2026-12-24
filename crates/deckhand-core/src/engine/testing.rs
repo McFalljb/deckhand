@@ -16,11 +16,17 @@ use deckhand_protocol::{
     id::AgentId,
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
     policy::{Control, Level, Policies, Policy, PolicyChange, PolicyControl},
+    stream::{Incoming, Streamed},
     text::{Secret, Text, Wall},
     view::{OneView, Replica, Selector, ViewName},
 };
 
-use super::{io::*, tokens::*, *};
+use super::{
+    io::*,
+    outbox::{Next, Outbox, Sending},
+    tokens::*,
+    *,
+};
 use crate::{model::rows::Change, probe};
 
 /// A folder that nobody elsewhere may be told of.
@@ -41,11 +47,8 @@ pub struct World {
     pub files: BTreeMap<String, Vec<u8>>,
     /// Why nothing can be written.
     pub trouble: Option<Refusal>,
-    pub sent: Vec<(LinkId, CoreMessage)>,
-    pub streams: BTreeMap<LinkId, Arc<[u8]>>,
-    /// Links that have no room for a change of the views, and those that have none for anything.
-    pub slow: BTreeSet<LinkId>,
-    pub stuck: BTreeSet<LinkId>,
+    /// Whoever doesn't read lets it fill.
+    pub links: BTreeMap<LinkId, Outbox>,
     pub dropped: BTreeSet<LinkId>,
     elsewhere: BTreeSet<LinkId>,
     pub jobs: BTreeMap<Slot, Box<dyn Job>>,
@@ -109,33 +112,25 @@ impl Storage for There {
     }
 }
 impl There {
-    fn sends(&mut self, to: LinkId, message: &[u8]) -> Sent {
+    fn sends(&mut self, to: LinkId, message: &[u8]) {
         let mut world = self.0.borrow_mut();
-        if world.dropped.contains(&to) {
-            return Sent::Yes;
-        }
-        if world.stuck.contains(&to) {
-            return Sent::No;
-        }
         let text = String::from_utf8(message.to_vec()).expect("JSON");
         assert!(!world.elsewhere.contains(&to) || !text.contains(HOME), "somebody elsewhere is told a folder: {text}");
-        let Ok(FromCore::Message(message)) = read_core(message) else { panic!("not a message: {text}") };
-        let what = serde_json::to_value(&message).unwrap()["type"].as_str().unwrap().to_string();
+        let what = serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"].as_str().unwrap().to_string();
         world.trail.push(format!("{what} {}", to.0));
-        world.sent.push((to, message));
-        Sent::Yes
     }
 }
 impl MessageBus for There {
     fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
-        self.sends(to, &message)
+        self.sends(to, &message);
+        self.0.borrow_mut().links.entry(to).or_default().send(Sending::Message(message))
     }
-    fn view(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
-        if self.0.borrow().slow.contains(&to) { Sent::No } else { self.sends(to, &message) }
+    fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
+        self.sends(to, &message);
+        self.0.borrow_mut().links.entry(to).or_default().view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
     }
-    fn stream(&mut self, to: LinkId, _: Channel, bytes: Arc<[u8]>) -> Sent {
-        self.0.borrow_mut().streams.insert(to, bytes);
-        Sent::Yes
+    fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
+        self.0.borrow_mut().links.entry(to).or_default().send(Sending::Stream(channel, bytes))
     }
     fn drop_link(&mut self, link: LinkId) {
         self.0.borrow_mut().dropped.insert(link);
@@ -242,7 +237,7 @@ impl Desk {
             }
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
-            (world.jobs, world.cancelled, world.sent) = Default::default();
+            (world.jobs, world.cancelled, world.links) = Default::default();
         }
         self.core = start(&self.there);
     }
@@ -343,11 +338,7 @@ impl Desk {
         }
         let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, resume };
         self.turn(Event::Said { link, bytes: write_hello(&hello) });
-        let mut said = self.sent_to(link);
-        let rest = said.split_off(1.min(said.len()));
-        let answer = said.pop().expect("a hello is answered");
-        self.there.0.borrow_mut().sent.extend(rest.into_iter().map(|message| (link, message)));
-        match answer {
+        match self.next(link).expect("a hello is answered") {
             CoreMessage::Welcome(welcome) => {
                 Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
             }
@@ -388,26 +379,46 @@ impl Desk {
     pub fn leaves(&mut self, client: &Someone) {
         self.turn(Event::Closed { link: client.link });
     }
-    fn sent_to(&mut self, link: LinkId) -> Vec<CoreMessage> {
-        let mut world = self.there.0.borrow_mut();
-        let (to, others) = std::mem::take(&mut world.sent).into_iter().partition(|(to, _)| *to == link);
-        world.sent = others;
-        let to: Vec<_> = to;
-        to.into_iter().map(|(_, message)| message).collect()
+    /// The next message on its link. There is room again once it is read.
+    fn next(&mut self, link: LinkId) -> Option<CoreMessage> {
+        loop {
+            let next = self.there.0.borrow_mut().links.entry(link).or_default().next();
+            match next {
+                Next::Send(Sending::Message(message)) => match read_core(&message) {
+                    Ok(FromCore::Message(message)) => return Some(message),
+                    other => panic!("not a message: {other:?}"),
+                },
+                Next::Send(Sending::Stream(..)) => panic!("bytes that nothing told of"),
+                Next::AskForView => self.turn(Event::Room { link }),
+                Next::Nothing => return None,
+            }
+        }
+    }
+    fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
+        let next = self.there.0.borrow_mut().links.entry(link).or_default().next();
+        let Next::Send(Sending::Stream(channel, bytes)) = next else { panic!("they come beside it: {next:?}") };
+        let mut incoming = Incoming::new(of.clone(), u64::MAX >> 11).unwrap();
+        assert_eq!(channel, of.channel);
+        incoming.piece(0, &bytes).unwrap();
+        incoming.done().unwrap()
     }
     /// What a client was sent, but for its views, which it takes in. No answer comes before its view, and none is lost.
     pub fn hears(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
         let mut others = vec![];
         // (an answer that comes again on a new link can be there before the views are)
         let mut early = vec![];
-        for message in self.sent_to(client.link) {
+        while let Some(message) = self.next(client.link) {
             match &message {
                 CoreMessage::ViewDelta(delta) => client.views.delta(delta.clone()).expect("each change follows the one before"),
                 CoreMessage::ViewFull(full) => {
                     client.views.full(full.clone());
                     client.has_views = true;
                 }
-                CoreMessage::ViewLarge(large) => client.views.large(large.at, &self.there.0.borrow_mut().streams.remove(&client.link).expect("they come beside it")).unwrap(),
+                CoreMessage::ViewLarge(large) => {
+                    let bytes = self.bytes(client.link, &large.views);
+                    client.views.large(large.at, &bytes).unwrap();
+                    client.has_views = true;
+                }
                 CoreMessage::Result(ResultMessage { needs, serial, .. }) | CoreMessage::Finished(Finished { needs, serial, .. }) => {
                     assert_eq!(serial.get(), client.serial.get() + 1, "an answer is missing, or came twice: {message:?}");
                     client.serial = *serial;

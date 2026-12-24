@@ -20,9 +20,11 @@ pub(crate) mod testing;
 
 use std::{
     any::Any,
+    cell::Cell,
     collections::{BTreeMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
+    sync::Arc,
 };
 
 use deckhand_holder_wire::Moment;
@@ -31,6 +33,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{Command, CommandName},
     error::{ErrorCode, Refusal},
+    frame::Channel,
     hello::{Client as Kind, CoreInfo, FirstMessage, Hello, Refused, Welcome, read_hello},
     id::{AskId, MachineId, RequestId, StoreEpoch, machine_of},
     message::{
@@ -40,7 +43,7 @@ use deckhand_protocol::{
     number::{Count, Serial},
     text::{Line, Sha256},
     version::{OrNew, PROTOCOL},
-    view::ViewRev,
+    view::{Selector, ViewRev},
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +61,7 @@ use crate::{
     tabhost,
     tables::{self, handlers},
     terminal,
-    views::{See, Shown},
+    views::{See, Shown, To},
 };
 use command::{AnyCommand, Elsewhere, Told};
 use cx::{Begun, Came, Ready, Turn};
@@ -138,6 +141,7 @@ pub struct Core {
     clients: Clients,
     shown: BTreeMap<LinkId, Shown>,
     events: Events,
+    last_channel: Cell<u32>,
     /// Answers that are said and that the store had no room for. They go with the next commit.
     owed: Vec<crate::model::rows::Change>,
     /// Until then nothing is begun that nobody asked for.
@@ -169,6 +173,7 @@ impl Core {
             clients: Clients::default(),
             shown: BTreeMap::new(),
             events: Events::default(),
+            last_channel: Cell::new(0),
             owed: vec![],
             not_before: Moment(0),
         };
@@ -347,14 +352,11 @@ impl Core {
                 Ok(())
             }
             M::ViewSubscribe(it) => {
-                let rev = self.shown.get(&link).map(Shown::rev).or_else(|| self.clients.0.get(&self.client_of(link)?).map(|client| client.rev)).unwrap_or_default();
-                self.shown.insert(link, Shown::of(&it.views, rev));
-                self.show_all(link);
+                self.watch(link, &it.views);
                 Ok(())
             }
             M::ViewUnsubscribe(_) => {
-                self.keep_rev(link);
-                self.shown.remove(&link);
+                self.watch(link, &[]);
                 Ok(())
             }
             M::EventsSubscribe(it) => self.listen(link, Some(it)),
@@ -406,7 +408,7 @@ impl Core {
         let back = self.back(link, &hello);
         self.unit(None, None, |cx| {
             match accept(cx, link, &hello, back.as_ref().map(|(client, epoch)| (*client, *epoch))) {
-                Ok(()) => cx.tell(News::Links(links::News::Came(link))),
+                Ok(()) => cx.tell(links::News::Came(link)),
                 Err(refusal) => refused = Some(refusal),
             }
             Ok(Told::Later)
@@ -492,13 +494,14 @@ impl Core {
         for wait in self.waits.on_link(link) {
             self.stop(wait, Refusal::new(ErrorCode::Gone, "Whoever was to do this isn't connected any more."));
         }
-        if let Some(client) = it.client.and_then(|client| self.clients.0.get_mut(&client)) {
+        let went = it.client.filter(|client| self.model.engine.link_of(*client).is_none_or(|other| other == link));
+        if let Some(client) = went.and_then(|client| self.clients.0.get_mut(&client)) {
             client.until = Some(self.io.now().mono.after(CLIENT_WAIT));
         }
         self.unit(None, None, |cx| {
             cx.model.engine.links.remove(&link);
             if it.caller.is_some() {
-                cx.tell(News::Links(links::News::Went(link)));
+                cx.tell(links::News::Went(link));
             }
             Ok(Told::Later)
         })
@@ -626,7 +629,7 @@ impl Core {
         let mut turn = Turn::default();
         let now = self.io.now();
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            let mut cx = Cx { model: &mut self.model, caller, asked, now, turn: &mut turn, io: &mut *self.io, waits: &self.waits };
+            let mut cx = Cx { model: &mut self.model, caller, asked, now, turn: &mut turn, io: &mut *self.io, waits: &self.waits, last_channel: &self.last_channel };
             let told = run(&mut cx);
             while let Some(news) = cx.turn.news.pop_front() {
                 tables::hear(&mut cx, &news);
@@ -662,8 +665,8 @@ impl Core {
                 let begins = had.is_none() && (self.model.is_touched() || turn.acts() || turn.saves());
                 return begins.then(|| (asked.id, Record { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }));
             }
-            Ok(Told::Reply(answer)) => Record::over(asked, answer),
-            Err(refusal) => Record::over(asked, &refusal.clone().into()),
+            Ok(Told::Reply(answer)) => Record::over(asked, answer, turn.streams.is_empty()),
+            Err(refusal) => Record::over(asked, &refusal.clone().into(), true),
         };
         // (one that the user turned down, too: whoever asks again hears the same)
         (had.is_some() || did || asked.agreed.is_some()).then_some((asked.id, record))
@@ -701,7 +704,7 @@ impl Core {
     }
     /// Its end can't be stored, and is said all the same: the request began, and its client waits.
     fn owe(&mut self, asked: &Asked, refusal: &Refusal) {
-        self.model.engine.requests.insert(asked.id, Record::over(asked, &refusal.clone().into()));
+        self.model.engine.requests.insert(asked.id, Record::over(asked, &refusal.clone().into(), true));
         let mut changes = vec![];
         self.model.tables().iter().try_for_each(|table| table.changes(&mut changes)).expect("this row was there before");
         self.owed.extend(changes);
@@ -735,24 +738,34 @@ impl Core {
         self.publish(happened, asked.as_ref());
         let waiting = turn.waiting.map(|begun| (begun, asked.clone()));
         self.begin(waiting.into_iter().chain(turn.begun.into_iter().map(|begun| (begun, None))).collect());
-        turn.dropped.into_iter().for_each(|link| self.io.drop_link(link));
-
-        let Some(asked) = asked else { return };
-        if let Some(answer) = answer {
-            self.answer(&asked, answer);
-        } else if self.clients.0.get(&asked.id.client).is_some_and(|client| client.has_result(asked.id)) {
-            // It had its `pending`. A new question is among those that the user sees.
-        } else {
-            let ask = self.model.engine.asked_about(asked.id);
-            self.clients.0.get_mut(&asked.id.client).into_iter().for_each(|client| client.has_result_now(asked.id));
-            self.say(asked.id, &asked.caller, |see| match ask.and_then(|ask| Some((ask, see.model.engine.asks.get(&ask)?))) {
-                Some((ask, question)) => {
-                    let (summary, token) = question.told(see);
-                    Said::NeedsConfirmation(NeedsConfirmation { ask, summary, token, detail: None })
-                }
-                None => Said::Pending(Pending {}),
-            });
+        for link in turn.dropped {
+            self.keep_rev(link);
+            self.shown.remove(&link);
+            self.io.drop_link(link);
         }
+
+        if let Some(asked) = asked {
+            match answer {
+                Some(answer) => self.answer(&asked, answer),
+                None => self.not_yet(&asked),
+            }
+        }
+        turn.streams.into_iter().for_each(|stream| self.stream(stream));
+    }
+    /// It gets one `result`, and `finished` when it is over. (A question that comes later is among those that the user sees.)
+    fn not_yet(&mut self, asked: &Asked) {
+        let first = self.clients.0.get_mut(&asked.id.client).is_some_and(|client| client.has_result_now(asked.id));
+        if !first {
+            return;
+        }
+        let ask = self.model.engine.asked_about(asked.id);
+        self.say(asked.id, &asked.caller, |see| match ask.and_then(|ask| Some((ask, see.model.engine.asks.get(&ask)?))) {
+            Some((ask, question)) => {
+                let (summary, token) = question.told(see);
+                Said::NeedsConfirmation(NeedsConfirmation { ask, summary, token, detail: None })
+            }
+            None => Said::Pending(Pending {}),
+        });
     }
     /// Registers everything before anything is sent, so that no answer finds nobody waiting.
     fn begin(&mut self, all: Vec<(Begun, Option<Asked>)>) {
@@ -772,6 +785,11 @@ impl Core {
     }
 
     // ---- telling
+    fn stream(&mut self, (link, channel, bytes): (LinkId, Channel, Arc<[u8]>)) {
+        if self.io.stream(link, channel, bytes) == Sent::No {
+            self.io.drop_link(link);
+        }
+    }
     fn send(&mut self, link: LinkId, message: &CoreMessage) {
         self.send_bytes(link, write(message));
     }
@@ -824,21 +842,35 @@ impl Core {
     }
 
     // ---- views
+    fn watch(&mut self, link: LinkId, views: &[Selector]) {
+        self.keep_rev(link);
+        let (rev, waits) = self.shown.remove(&link).map_or_else(|| (self.kept_rev(link), false), |shown| (shown.rev(), shown.waits()));
+        // (while its link has no room, there is a place for the views to come: they must)
+        if waits || !views.is_empty() {
+            self.shown.insert(link, Shown::of(views, rev, waits));
+        }
+        if !waits {
+            self.show_all(link);
+        }
+    }
+    fn kept_rev(&self, link: LinkId) -> Count {
+        self.client_of(link).and_then(|client| self.clients.0.get(&client)).map(|client| client.rev).unwrap_or_default()
+    }
     fn run(&self) -> Serial {
         self.model.engine.store.get(&()).expect("a core has a store").run
     }
     fn show(&mut self) {
         let run = self.run();
-        for (id, shown) in &mut self.shown {
-            let Some(who) = self.model.engine.links.get(id).and_then(|link| link.caller.as_ref()) else { continue };
-            shown.moved(&See { model: &self.model, who }, run, *id, &mut *self.io);
+        for (link, shown) in &mut self.shown {
+            let Some(who) = self.model.engine.links.get(link).and_then(|link| link.caller.as_ref()) else { continue };
+            shown.moved(&See { model: &self.model, who }, &mut To { link: *link, run, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
     fn show_all(&mut self, link: LinkId) {
         let run = self.run();
         let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
         if let Some(shown) = self.shown.get_mut(&link) {
-            shown.all(&See { model: &self.model, who }, run, link, &mut *self.io);
+            shown.all(&See { model: &self.model, who }, &mut To { link, run, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
 
@@ -928,10 +960,6 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<(u64, Store
     // One window, and one link for each run of a client: whoever comes later is the one that still lives.
     let same_client = |it: &Link| back.is_some_and(|(client, _)| it.client == Some(client)) && it.caller.as_ref() == Some(&caller);
     let older: Vec<_> = own.links.iter().filter(|(_, it)| same_client(it) || caller == (Caller::UserHere {}) && it.caller.as_ref() == Some(&caller)).map(|(id, _)| *id).collect();
-    for id in &older {
-        let it = own.links.change(id).expect("just seen");
-        (it.caller, it.client, it.events) = (None, None, None);
-    }
     let it = own.links.change(&link).expect("just seen");
     (it.caller, it.token, it.until) = (Some(caller), token, None);
     if let Kind::Integration(of) = &hello.client {
@@ -940,10 +968,7 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<(u64, Store
     if let Some((client, epoch)) = back {
         (it.client, it.epoch) = (Some(client), epoch);
     }
-    for id in older {
-        cx.tell(News::Links(links::News::Went(id)));
-        cx.drop_link(id);
-    }
+    older.into_iter().for_each(|link| cx.drop_link(link));
     Ok(())
 }
 
@@ -970,6 +995,12 @@ impl Own {
         let (handle, inside) = ways.min_by_key(|(_, inside)| inside.len())?;
         Some(if inside.is_empty() { format!("@{handle}") } else { format!("@{handle}/{inside}") })
     }
+}
+/// Each channel is one stream. (After four thousand million of them, the first ones are long closed.)
+fn next_channel(last: &Cell<u32>) -> Channel {
+    let next = Channel::new(last.get().wrapping_add(1)).unwrap_or(Channel::MIN);
+    last.set(next.get());
+    next
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

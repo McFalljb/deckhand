@@ -145,11 +145,9 @@ impl Client {
         self.bytes += message.len();
         self.kept.push_back(Kept { serial: self.serial, of, message: message.into() });
     }
-    pub fn has_result(&self, id: RequestId) -> bool {
-        self.told.contains(&id)
-    }
-    pub fn has_result_now(&mut self, id: RequestId) {
-        self.told.insert(id);
+    /// Whether it had none before.
+    pub fn has_result_now(&mut self, id: RequestId) -> bool {
+        self.told.insert(id)
     }
     /// It is over. Whether it had a `result` before.
     pub fn is_over(&mut self, id: RequestId) -> bool {

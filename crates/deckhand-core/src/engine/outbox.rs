@@ -24,7 +24,8 @@ impl Sending {
 
 enum Waits {
     Other(Sending),
-    View(Vec<u8>),
+    /// With what is too large to be in it.
+    View(Vec<u8>, Option<Sending>),
     /// The next view goes here.
     Place,
 }
@@ -56,23 +57,24 @@ impl Outbox {
         self.waits.push_back(Waits::Other(what));
         Sent::Yes
     }
-    pub fn view(&mut self, message: Vec<u8>) -> Sent {
+    pub fn view(&mut self, message: Vec<u8>, beside: Option<Sending>) -> Sent {
+        let bytes = view_bytes(&message, &beside);
         if let Some(place) = self.waits.iter().position(|waits| matches!(waits, Waits::Place)) {
             assert!(self.asked, "a view came before there was room");
             self.asked = false;
-            self.bytes.0 = message.len();
-            self.waits[place] = Waits::View(message);
+            self.bytes.0 = bytes;
+            self.waits[place] = Waits::View(message, beside);
             return Sent::Yes;
         }
-        if self.bytes.0 > 0 && self.bytes.0 + message.len() > OUTBOX_VIEW_BYTES_MAX {
-            let first = self.waits.iter().position(|waits| matches!(waits, Waits::View(_))).expect("their bytes are counted");
+        if self.bytes.0 > 0 && self.bytes.0 + bytes > OUTBOX_VIEW_BYTES_MAX {
+            let first = self.waits.iter().position(|waits| matches!(waits, Waits::View(..))).expect("their bytes are counted");
             self.waits[first] = Waits::Place;
-            self.waits.retain(|waits| !matches!(waits, Waits::View(_)));
+            self.waits.retain(|waits| !matches!(waits, Waits::View(..)));
             self.bytes.0 = 0;
             return Sent::No;
         }
-        self.bytes.0 += message.len();
-        self.waits.push_back(Waits::View(message));
+        self.bytes.0 += bytes;
+        self.waits.push_back(Waits::View(message, beside));
         Sent::Yes
     }
     /// What it gives out is on its way: nothing takes its place any more.
@@ -86,13 +88,21 @@ impl Outbox {
                 self.bytes.1 -= what.bytes();
                 Next::Send(what)
             }
-            Some(Waits::View(message)) => {
-                self.bytes.0 -= message.len();
+            Some(Waits::View(message, beside)) => {
+                self.bytes.0 -= view_bytes(&message, &beside);
+                if let Some(beside) = beside {
+                    self.bytes.1 += beside.bytes();
+                    self.waits.push_front(Waits::Other(beside));
+                }
                 Next::Send(Sending::Message(message))
             }
             Some(Waits::Place) => unreachable!("looked at above"),
         }
     }
+}
+
+fn view_bytes(message: &[u8], beside: &Option<Sending>) -> usize {
+    message.len() + beside.as_ref().map_or(0, Sending::bytes)
 }
 
 #[cfg(test)]
@@ -106,28 +116,32 @@ mod tests {
         Sending::Message(text.into())
     }
 
+    fn stream(bytes: &[u8]) -> Sending {
+        Sending::Stream(Channel::MIN, bytes.into())
+    }
+
     #[test]
     fn the_whole_view_comes_where_the_first_change_was() {
         let mut outbox = Outbox::default();
         let half = vec![1; OUTBOX_VIEW_BYTES_MAX / 2];
         assert_eq!(outbox.send(message(b"before")), Sent::Yes);
-        assert_eq!((outbox.view(half.clone()), outbox.send(message(b"needs the first")), outbox.view(half)), (Sent::Yes, Sent::Yes, Sent::Yes));
-        assert_eq!(outbox.view(vec![1]), Sent::No, "one byte too many");
+        assert_eq!((outbox.view(half.clone(), None), outbox.send(message(b"needs the first")), outbox.view(half, None)), (Sent::Yes, Sent::Yes, Sent::Yes));
+        assert_eq!(outbox.view(vec![1], None), Sent::No, "one byte too many");
         assert_eq!(outbox.send(message(b"needs the last")), Sent::Yes);
         assert_eq!(all(&mut outbox), [Next::Send(message(b"before")), Next::AskForView]);
         assert_eq!(outbox.next(), Next::Nothing, "it asks once");
-        assert_eq!(outbox.view(b"whole".into()), Sent::Yes);
-        assert_eq!(all(&mut outbox), [b"whole".as_slice(), b"needs the first", b"needs the last"].map(|text| Next::Send(message(text))));
+        assert_eq!(outbox.view(b"whole".into(), Some(stream(b"rest"))), Sent::Yes);
+        assert_eq!(all(&mut outbox), [message(b"whole"), stream(b"rest"), message(b"needs the first"), message(b"needs the last")].map(Next::Send));
     }
 
     #[test]
     fn one_large_message_always_fits() {
         let mut outbox = Outbox::default();
         assert_eq!(outbox.send(message(b"small")), Sent::Yes);
-        assert_eq!(outbox.view(vec![1; 2 * OUTBOX_VIEW_BYTES_MAX]), Sent::Yes);
+        assert_eq!(outbox.view(vec![1; 2 * OUTBOX_VIEW_BYTES_MAX], None), Sent::Yes);
         assert_eq!(outbox.send(Sending::Stream(Channel::MIN, vec![1; OUTBOX_BYTES_MAX].into())), Sent::Yes);
         assert_eq!(outbox.send(message(b"x")), Sent::No, "and then nothing more");
         assert_eq!(all(&mut outbox).len(), 3);
-        assert_eq!((outbox.send(message(b"x")), outbox.view(vec![1])), (Sent::Yes, Sent::Yes));
+        assert_eq!((outbox.send(message(b"x")), outbox.view(vec![1], None)), (Sent::Yes, Sent::Yes));
     }
 }

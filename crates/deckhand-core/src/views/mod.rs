@@ -28,8 +28,15 @@ use crate::{
     tables,
 };
 
-/// The channel that a whole view goes over when it is too large for a message. Terminals get those above it.
-const LARGE: Channel = Channel::MIN;
+/// Where the views of a client go.
+pub struct To<'a> {
+    pub link: LinkId,
+    /// Of the core: a revision is of one run.
+    pub run: Serial,
+    pub io: &'a mut dyn Io,
+    /// What is too large for a message gets one.
+    pub channel: &'a dyn Fn() -> Channel,
+}
 
 /// What a client was sent last, and what that was built from.
 pub struct Shown {
@@ -65,27 +72,30 @@ pub(crate) fn client(see: &See<'_>) -> ClientView {
 }
 
 impl Shown {
-    /// `rev`: the last one that this client was sent, by whichever link.
-    pub fn of(wanted: &[Selector], rev: Count) -> Self {
+    /// `rev`: the last one that this client was sent, by whichever link. `waits`: its link has no room yet.
+    pub fn of(wanted: &[Selector], rev: Count, waits: bool) -> Self {
         let each = |selector: &Selector| match selector {
             Selector::View(one) => vec![one.view],
             Selector::Mirror(_) => MIRROR.to_vec(),
         };
-        Self { wanted: wanted.iter().flat_map(each).collect(), views: Views::default(), read: BTreeMap::new(), rev, waits: false }
+        Self { wanted: wanted.iter().flat_map(each).collect(), views: Views::default(), read: BTreeMap::new(), rev, waits }
     }
     pub fn rev(&self) -> Count {
         self.rev
     }
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
 
     /// Everything whole: at first, and where a slow reader has room again.
-    pub fn all(&mut self, see: &See<'_>, run: Serial, link: LinkId, io: &mut dyn Io) {
+    pub fn all(&mut self, see: &See<'_>, to: &mut To<'_>) {
         self.build_all(see);
         self.rev = next(self.rev);
         self.waits = false;
-        self.send_whole(run, link, io);
+        self.send_whole(to);
     }
     /// What moved. Built again is only what was built from something that moved.
-    pub fn moved(&mut self, see: &See<'_>, run: Serial, link: LinkId, io: &mut dyn Io) {
+    pub fn moved(&mut self, see: &See<'_>, to: &mut To<'_>) {
         let tables = see.model.tables();
         let has_moved = |read: &Read| read.iter().any(|(table, generation)| tables[*table].generation() != *generation);
         if self.waits {
@@ -96,9 +106,9 @@ impl Shown {
             let before = std::mem::take(&mut self.views);
             self.build_all(see);
             if !had.iter().eq(self.read.keys()) {
-                return self.all(see, run, link, io);
+                return self.all(see, to);
             }
-            return self.send_moved(before.diff(&self.views), run, link, io);
+            return self.send_moved(before.diff(&self.views), to);
         }
         let (mut old, mut new) = (Views::default(), Views::default());
         for (view, read) in &mut self.read {
@@ -111,7 +121,7 @@ impl Shown {
         }
         let moved = old.diff(&new);
         self.read.keys().flatten().for_each(|view| tables::take(*view, &mut new, &mut self.views));
-        self.send_moved(moved, run, link, io);
+        self.send_moved(moved, to);
     }
 
     fn build_all(&mut self, see: &See<'_>) {
@@ -121,29 +131,27 @@ impl Shown {
         self.read = seen.into_iter().map(|view| (Some(view), noting(see.model, || tables::build(view, see, &mut self.views)))).collect();
         self.read.insert(None, who);
     }
-    fn send_moved(&mut self, moved: Option<ViewsDelta>, run: Serial, link: LinkId, io: &mut dyn Io) {
+    fn send_moved(&mut self, moved: Option<ViewsDelta>, to: &mut To<'_>) {
         let Some(moved) = moved else { return };
         let after = self.rev;
         self.rev = next(after);
-        let message = write(&CoreMessage::ViewDelta(ViewDelta { after, at: ViewRev { epoch: run, rev: self.rev }, moved }));
+        let message = write(&CoreMessage::ViewDelta(ViewDelta { after, at: ViewRev { epoch: to.run, rev: self.rev }, moved }));
         if message.len() > FRAME_BYTES_MAX as usize {
-            self.send_whole(run, link, io);
+            self.send_whole(to);
         } else {
-            self.waits = io.view(link, message) == Sent::No;
+            self.waits = to.io.view(to.link, message, None) == Sent::No;
         }
     }
-    fn send_whole(&mut self, run: Serial, link: LinkId, io: &mut dyn Io) {
-        let at = ViewRev { epoch: run, rev: self.rev };
+    fn send_whole(&mut self, to: &mut To<'_>) {
+        let at = ViewRev { epoch: to.run, rev: self.rev };
         let message = write(&CoreMessage::ViewFull(ViewFull { at, views: self.views.clone() }));
         if message.len() <= FRAME_BYTES_MAX as usize {
-            self.waits = io.view(link, message) == Sent::No;
+            self.waits = to.io.view(to.link, message, None) == Sent::No;
             return;
         }
-        let bytes = write(&self.views);
-        self.waits = io.view(link, write(&CoreMessage::ViewLarge(ViewLarge { at, views: Streamed::new(LARGE, &bytes) }))) == Sent::No;
-        if !self.waits && io.stream(link, LARGE, bytes.into()) == Sent::No {
-            io.drop_link(link);
-        }
+        let (bytes, channel) = (write(&self.views), (to.channel)());
+        let message = write(&CoreMessage::ViewLarge(ViewLarge { at, views: Streamed::new(channel, &bytes) }));
+        self.waits = to.io.view(to.link, message, Some((channel, bytes.into()))) == Sent::No;
     }
 
     /// What was put together from changes is what it would be if it were built now.

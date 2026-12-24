@@ -140,7 +140,8 @@ pub trait MessageBus {
     fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent;
     /// The same for a change of the views. Without room, every one that still waits goes too, and the place of the first
     /// is kept: `Event::Room` comes when it is the next to be sent, and the next `view` takes it.
-    fn view(&mut self, to: LinkId, message: Vec<u8>) -> Sent;
+    /// `beside`: what is too large to be in it, on the channel that it names.
+    fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent;
     /// What is too large for a message, on a channel that one has named.
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent;
     /// Once what waits is sent, or right away if it doesn't move. Its `Closed` comes as an event.

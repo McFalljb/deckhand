@@ -33,6 +33,10 @@ macro_rules! domains {
             fn from(news: crate::$name::News) -> Self { Self::$state(news) }
         } )*
 
+        impl From<crate::engine::links::News> for News {
+            fn from(news: crate::engine::links::News) -> Self { Self::Links(news) }
+        }
+
         /// Where each stands. Who names one that doesn't stand above it doesn't compile, so there are no circles.
         const _: () = {
             #[allow(dead_code)]

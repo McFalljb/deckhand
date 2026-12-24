@@ -77,10 +77,11 @@ pub(super) fn nobody_knows(why: &str) -> Refusal {
 }
 
 impl Record {
-    pub fn over(asked: &Asked, answer: &Final) -> Self {
+    /// `whole`: nothing of the answer comes beside it.
+    pub fn over(asked: &Asked, answer: &Final, whole: bool) -> Self {
         let command = asked.command.name();
         let kept = match answer {
-            Final::Ok(WithReply { reply }) => !is_secret(command) && reply.text().len() <= ANSWER_STORED_BYTES_MAX,
+            Final::Ok(WithReply { reply }) => whole && !is_secret(command) && reply.text().len() <= ANSWER_STORED_BYTES_MAX,
             Final::Refused(_) => true,
         };
         Self { by: asked.caller.clone(), command, end: if kept { End::Over(answer.clone()) } else { End::Untold } }

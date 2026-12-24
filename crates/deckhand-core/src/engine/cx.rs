@@ -1,13 +1,15 @@
 //! What a handler works with: the model, and everything else it may do.
 
-use std::{any::Any, collections::VecDeque, fmt::Debug, time::Duration};
+use std::{any::Any, cell::Cell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
 
 use deckhand_protocol::{
     caller::Caller,
     command::Wire,
     error::{ErrorCode, Refusal},
+    frame::Channel,
     id::{Id, Kind, Seq, SessionId, TabId},
     message::{CallWhat, CoreMessage, Happened},
+    stream::Streamed,
     text::{FileArg, Secret, Sha256},
 };
 
@@ -15,6 +17,7 @@ use super::{
     command::{Answer, Later, Outcome, Told, told},
     hex,
     io::{Effect, Io, LinkId, Now, ProcessId},
+    links, next_channel,
     on::{On, To, What},
     requests::Asked,
     waits::Waits,
@@ -79,6 +82,8 @@ pub(super) struct Turn {
     pub ready: Vec<Ready>,
     pub events: Vec<Happened>,
     pub messages: Vec<(LinkId, CoreMessage)>,
+    /// After the answer.
+    pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
     pub dropped: Vec<LinkId>,
 }
 impl Turn {
@@ -86,7 +91,7 @@ impl Turn {
         self.waiting.iter().chain(&self.begun)
     }
     pub fn did(&self) -> bool {
-        self.all_begun().next().is_some() || !(self.ready.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.dropped.is_empty())
+        self.all_begun().next().is_some() || !(self.ready.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
     }
     /// Whether something leaves that must not be done twice. (Not a save: its file is synced by itself, and what became of
     /// its request nobody knows after a power cut anyway: the store begins a new epoch then.)
@@ -107,6 +112,7 @@ pub struct Cx<'a> {
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
     pub(super) waits: &'a Waits,
+    pub(super) last_channel: &'a Cell<u32>,
 }
 
 impl Cx<'_> {
@@ -173,8 +179,25 @@ impl Cx<'_> {
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         self.turn.messages.push((link, message));
     }
-    /// Ends a link: whoever is there may nothing any more.
+    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel of
+    /// their own.
+    pub fn stream(&mut self, to: LinkId, bytes: Arc<[u8]>) -> Streamed {
+        let channel = self.new_channel();
+        let streamed = Streamed::new(channel, &bytes);
+        self.turn.streams.push((to, channel, bytes));
+        streamed
+    }
+    /// One that no link has used.
+    pub fn new_channel(&self) -> Channel {
+        next_channel(self.last_channel)
+    }
+    /// Ends a link: whoever is there may nothing any more, whatever they have sent already.
     pub(super) fn drop_link(&mut self, link: LinkId) {
+        let Some(it) = self.model.engine.links.change(&link) else { return };
+        if it.caller.is_some() {
+            (it.caller, it.events) = (None, None);
+            self.tell(links::News::Went(link));
+        }
         self.turn.dropped.push(link);
     }
 

@@ -69,6 +69,40 @@ pub fn on_quit_event(ask: impl Fn() + 'static) {
     }
 }
 
+/// The name of the clipboard a scene's window has instead of the user's.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+static SCENE_BOARD: OnceLock<String> = OnceLock::new();
+
+/// Gives this process a clipboard of its own in place of the user's, for a scene script: whatever asks AppKit
+/// for the general one, GPUI's own copies too, gets it. Before GPUI starts, which keeps the one it finds.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+pub fn leave_the_clipboard() {
+    use objc2::{
+        ClassType as _, ffi,
+        runtime::{AnyClass, Imp, Sel},
+        sel,
+    };
+    extern "C-unwind" fn own(_: &AnyClass, _: Sel) -> *mut NSPasteboard {
+        let name = SCENE_BOARD.get().expect("it is named before AppKit has this");
+        Retained::autorelease_return(NSPasteboard::pasteboardWithName(&NSString::from_str(name)))
+    }
+    type General = extern "C-unwind" fn(&AnyClass, Sel) -> *mut NSPasteboard;
+    SCENE_BOARD.get_or_init(|| format!("dev.deckhand.scene.{}", std::process::id()));
+    let class = NSPasteboard::class().metaclass();
+    // SAFETY: the function is what the types say, id (Class, SEL), as the one it takes the place of.
+    unsafe { ffi::class_replaceMethod(std::ptr::from_ref(class).cast_mut(), sel!(generalPasteboard), std::mem::transmute::<General, Imp>(own), c"@@:".as_ptr()) };
+    assert!(SCENE_BOARD.get().is_some_and(|name| NSPasteboard::generalPasteboard().name().to_string() == *name), "a scene would write the user's clipboard");
+}
+
+/// Its clipboard goes with the scene. (A named one outlives the process.)
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+pub fn drop_the_clipboard() {
+    if SCENE_BOARD.get().is_some() {
+        // SAFETY: made by this process, which ends. The method takes nothing and gives nothing.
+        let _: () = unsafe { objc2::msg_send![&*NSPasteboard::generalPasteboard(), releaseGlobally] };
+    }
+}
+
 /// What a quit from the Dock runs, for a scene script. False: nobody asked for it.
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 pub fn quit_event() -> bool {
@@ -258,6 +292,10 @@ impl Machine {
 
     #[cfg(target_os = "macos")]
     fn board(&self) -> Retained<NSPasteboard> {
+        #[cfg(feature = "test-hooks")]
+        if SCENE_BOARD.get().is_some() {
+            return NSPasteboard::generalPasteboard(); // (the scene's, which GPUI has too)
+        }
         if self.quiet { self.own_board.get_or_init(NSPasteboard::pasteboardWithUniqueName).clone() } else { NSPasteboard::generalPasteboard() }
     }
 

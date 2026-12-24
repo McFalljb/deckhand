@@ -571,8 +571,8 @@ run side by side. What they share, and how the runner keeps them apart (tags in 
 - **`idle`**: `browser-rlz` and `browser-netpolicy` sit idle on purpose; they take no `-j` slot (at
   most two at a time), but still a Chromium slot.
 - **`alone`**: benchmarks run with nothing beside them.
-- **The clipboard**: a script's copies and pastes use the app's own pasteboard. Only a page in
-  Chromium writes the system one.
+- **The clipboard**: a scene's window has one of its own, whatever copies: AppKit itself gives it that
+  in place of the user's (`leave_the_clipboard`, `window/src/os.rs`).
 
 Concurrency: `-j 8` on a Mac with 10+ CPUs, 4 with 8+, 2 otherwise (`SCENE_JOBS`, `SCENE_CEF_JOBS`).
 A memory budget (`--mem-gb`, `SCENE_MEM_GB`, default 3.5 GB of total RSS) holds a scene back while

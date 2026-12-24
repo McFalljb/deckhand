@@ -185,25 +185,26 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
   | Domain | Uses | | Domain | Uses |
   |---|---|---|---|---|
   | `settings` | – | | `acp_harness` | activity harness acp |
-  | `policy` | – | | `sessions` | settings workspace docs terminal activity harness |
+  | `policy` | – | | `sessions` | settings workspace docs terminal activity library harness |
   | `terminal` | – | | `mail` | workspace activity harness sessions |
   | `workspace` | settings policy | | `viewer` | workspace docs sessions |
   | `ledger` | policy workspace | | `tabhost` | workspace terminal activity sessions |
   | `docs` | workspace | | `comments` | docs activity harness sessions tabhost |
   | `activity` | settings terminal | | `web` | docs activity sessions tabhost |
-  | `usage` | settings activity | | `atlas` | memory ledger harness activity sessions |
-  | `memory` | settings workspace ledger | | `jobs` | workspace terminal activity ledger harness sessions |
+  | `usage` | settings activity | | `atlas` | settings memory ledger harness activity sessions |
+  | `memory` | settings workspace ledger | | `jobs` | settings workspace terminal activity ledger harness sessions viewer atlas |
   | `library` | workspace ledger | | `plugins` | settings ledger services activity harness sessions tabhost jobs |
-  | `services` | workspace terminal activity ledger | | `updates` | terminal docs activity sessions jobs |
+  | `services` | workspace terminal activity ledger | | `updates` | terminal docs activity services sessions jobs |
   | `harness` | settings policy terminal workspace ledger activity usage memory library | | `machines` | settings terminal activity harness sessions tabhost services plugins updates |
   | `acp` | terminal activity harness | | `toolset` | nearly all |
   | `claude`, `pi`, `agents` | terminal activity usage memory harness; `agents` also acp | | | |
 
   `launch` has no state and is no domain: everybody may use it.
-- **Three rules for two that seem to need each other:**
-  - A command stands in the highest domain that it touches.
+- **Four rules for two that seem to need each other:**
+  - A command stands in the highest domain that it touches. So one that names a tab or a session is in `sessions` or above it.
   - What a lower one has to know of a higher one, the higher one tells it beforehand, as a fact in the lower one's row.
-  - A lower one that has to call upwards defines a trait, and one shared table names who implements it. There is one: `harness` and its adapters.
+  - A lower one that has to call upwards defines a trait, and one shared table names who implements it. There are two: `harness` and its adapters, and closing (`sessions::InTabs`), which asks whoever has something in a tab what would be lost with it.
+  - A view that several domains know something of is put together in the shared table `views!`: the first on its line makes it, the others fill in what is theirs. So `settings` or `confirmations` make nobody call upwards.
 - **TigerStyle guides, it isn't a gate** (user, 2026-12-23). About 70 lines is where one asks whether a function does more than one thing. Reviewers judge that; no tool refuses a build for it.
 - **Binary names stay.** `deckhand-core` (holder) and `deckhand-core-serve` keep their signing identity `dev.deckhand.core`, so macOS privacy grants should carry over (W2-B checks that first, U4).
 - **Two release profiles.** Cargo can't set `panic` per package, so `[profile.release-cli]` inherits `release` and adds `panic = "abort"`. Only `cargo build --profile release-cli -p deckhand-cli` uses it, and packaging takes the CLI from `target/release-cli/`. Everything else is built with `release`, which unwinds. `deckhand-core`, `-serve`, `-holder` and `-plugin-host` refuse to compile under `cfg(panic = "abort")`.
@@ -262,11 +263,11 @@ How it is built, and what a lane writes to add a domain: [`rust-core-engine.md`]
 - **Slow work uses `Process::start`:** git, ssh, curl, indexing, long scans, child exits. Results return with a slot and generation. A stale payload is discarded, **never its reply**: the requester gets one private failure. A cancelled job keeps its slot until its end arrives. The generation says *which job*, not *whether its rows may still be seen*: that is the domain's stamp.
 - **Programs start one way.** A job, terminal or service that runs a program is built from a `LaunchPlan` ([§3.12](#312-sandbox-seams-issue-625-readiness)). Domains can't spawn directly.
 - **Projections take `&Model`**, so building a view can't do I/O.
-- **One pipeline per command:** read → authority → confirmation → handler → the domains above hear its news → one commit, only if something durable changed → `view.delta` → what goes to others → `finished` or `result` (final, `pending` or a question). A turn does several of these one after the other if one ends what another waited for.
+- **One pipeline per command:** read → authority → confirmation → handler → the domains above hear its news → one commit, only if something durable changed → `view.delta` → what goes to others → `finished` or `result` (final, `pending` or a question). A turn does several of these one after the other if one ends what another waited for, but at most 1,000: then the next turn goes on.
 - **A refused command changes nothing.** The tables remember what was changed, and the engine takes it back. So a handler may refuse at any point of its work.
 - **Determinism:** Clippy bans `std::{fs,net,process,thread}`, ambient clocks, `std::env` and `HashMap` in `deckhand-core`. Randomness comes from `rng`.
 - **Panics:** `turn` is caught at its boundary. If the turn provably changed and sent nothing, only its request fails. Otherwise the core exits and the holder's supervisor starts a fresh one from the last committed state; terminals are unaffected. `check()` can't decide this, because a half-done change can pass every invariant. The mark *this did something* covers the whole model (terminals' screens, tokens and used confirmations are in it) and anything that is to leave.
-- **A state file that can't be written is an expected error, not a panic.** Starts and messages leave only after the durable write, so a failed one has nothing outside to take back. On a full disk the durable sections go back to what they were before the turn, its command is refused with a typed error, and no view shows the change. A file the user saves is written between two commits, so a failed one never takes back that it *was* saved. The core keeps running on the last good state and says so in the window. A state file that can't be *read* isn't the same as none: the core never starts empty over it.
+- **A state file that can't be written is an expected error, not a panic.** Starts and messages leave only after the durable write, so a failed one has nothing outside to take back. On a full disk the durable sections go back to what they were before the turn, its command is refused with a typed error, and no view shows the change. A file the user saves is written by a worker, between two commits: a dead network folder stops nobody else, and a commit that fails never takes back that the file *was* saved. The worker is told what it is to replace, and writes nothing over anything else. The core keeps running on the last good state and says so in the window; a full disk doesn't keep it from starting either. A state file that can't be *read* isn't the same as none: the core never starts empty over it.
 - **An older core opens a newer one's store,** for *Use previous core*, which is needed just when the newer one crashes. So what is stored only grows: a new field has a default, and an old name stays. A row of every table is kept in the repository, and a test reads all of them. A row that a core can't read stays as it is, its key stays taken, the log names it, and nobody may more because it is missing. Anything else is a numbered step, done once.
 - **How safe a write is, is decided per store in W1-C:** surviving a core crash needs no sync, and surviving a power cut needs `F_FULLFSYNC` on macOS and a sync of the folder. U2 measured 0.2 ms for v1's `fsync` and 4.6 ms for the full one on a small file.
 - **At most one full flush for each operation**, however many files or steps it has: `F_FULLFSYNC` takes about 15 ms and makes every program on the Mac wait. What only has to be in order before a rename gets `F_BARRIERFSYNC`. A counter of syncs, which tests read, holds each operation to its number. (SQLite flushes a second time at a checkpoint, and at the first commit after one. Nothing avoids that.)

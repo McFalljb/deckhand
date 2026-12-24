@@ -62,7 +62,7 @@ fn any_of(names: Names<'_>) -> Vec<Needs> {
     let (shell, tool) = (Needs { shell: true, ..Needs::default() }, |tool| Needs { tools: vec![tool], ..Needs::default() });
     match names {
         Names::Arg(_) => vec![Needs::default()],
-        Names::Tool(named) => vec![tool(named)],
+        Names::Tool(named) | Names::Call(named, _) => vec![tool(named)],
         Names::Named(Named::Own(_)) | Names::Line(Named::Own(_), _) => vec![shell],
         Names::Named(Named::Command(command)) | Names::Line(Named::Command(command), _) => match command.entry() {
             None => vec![],

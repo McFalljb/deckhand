@@ -285,7 +285,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             TAB.about("a shell's tab, like `tab_7`"),
             TEXT.about("what is typed"),
             on("submit", "press Enter after it", "it stands at the prompt"),
-        ] "tab_7 'git status' --submit").or(&[E::NotNow, E::TakenOver]),
+        ] "tab_7 'git status' --submit").or(&[E::NotNow, E::TakenOver]).know(&["Only for shells. To say something to an agent, use {agent.send}."]),
 
         // What the window shows
         ViewFocus => gets!(Changes [must("widget", Line, "the part of the window, like `files`")] "files"),
@@ -407,7 +407,10 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentWatch => gets!(Changes [
             AGENT.about(WATCHED),
             some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("all three"),
-        ] "tab_12 --for finished"),
+        ] "tab_12 --for finished").know(&[
+            "Only if the user wants to be told of it. You are told of what you started without this.",
+            "What is so already isn't told. Look first with {agent.status}.",
+        ]),
         AgentUnwatch => gets!(Changes [
             AGENT.about(WATCHED).into("which.agent").one_of("{--agent}, or {--all}").placed(),
             ALL.about("all that you watch").one_of("{--agent}, or {--all}"),
@@ -454,7 +457,11 @@ pub(super) const fn of(command: CommandName) -> Offer {
             SEVERAL,
             FREE_TEXT,
             may("otherwise", Long, "what you do until there is an answer", "the user isn't told"),
-        ] "database 'Which database?' --options SQLite --options Postgres --otherwise 'I go on with SQLite.'"),
+        ] "database 'Which database?' --options SQLite --options Postgres --otherwise 'I go on with SQLite.'").know(&[
+            "Only for what can wait. If you can't go on at all without the answer, use {ask_user}.",
+            "Keep few open, and never leave the same question twice. The answer comes to you by itself, so don't look for it again and again.",
+            "Once all that needs no answer is done, say what you wait for, and stop. An answer can be changed later: go by the newest.",
+        ]),
         ActionItemWithdraw => gets!(Changes [ITEM] "database").or(&[E::AlreadyAnswered]),
         ActionItemList => gets!(Reads [] ""),
 
@@ -592,12 +599,15 @@ pub(super) const fn of(command: CommandName) -> Offer {
             IN_FIELD,
             on("clear", "empty the field first", "it is added to what is there"),
             on("submit", "press Enter after it", "it only stands there"),
-        ] "tab_7 'blue shoes' --selector ref=e4 --submit").or(IN_PAGE),
+        ] "tab_7 'blue shoes' --selector ref=e4 --submit").or(IN_PAGE).know(&["All of the text goes in at once. What listens for single keys needs {browser.press}."]),
         BrowserPress => gets!(ActsInTab [
             PAGE_TAB,
             must("keys", Line, "keys one after the other: `ArrowDown Enter`, `Shift+Tab`").many(Rest),
             IN_FIELD,
-        ] "tab_7 ArrowDown Enter").or(IN_PAGE),
+        ] "tab_7 ArrowDown Enter").or(IN_PAGE).know(&[
+            "It stops when the page changes, and says how many were pressed.",
+            "The user's clipboard is out of reach: `Meta+C`, `Meta+V` and `Meta+X` are refused.",
+        ]),
         BrowserScroll => gets!(ActsInTab [
             PAGE_TAB,
             AT.may("the page itself").placed(),
@@ -611,10 +621,15 @@ pub(super) const fn of(command: CommandName) -> Offer {
             SELECTOR.about("the list: a simple CSS selector or `ref=e12`"),
             must("label", Text, "the option, by the text that shows").into("option.label").beside("by", "label").one_of("{--label} or {--value}"),
             must("value", Text, "the option, by its value in the page").into("option.value").beside("by", "value").one_of("{--label} or {--value}"),
-        ] "tab_7 ref=e9 --label Large").or(IN_PAGE),
+        ] "tab_7 ref=e9 --label Large").or(IN_PAGE).know(&[
+            "Only for a list that the browser itself draws, a `<select>`. Any other one takes two clicks with {browser.click}: the first opens it, the second is on the option.",
+        ]),
         BrowserUpload => gets!(ActsInTab [PAGE_TAB, SELECTOR.about("the file field: a simple CSS selector or `ref=e12`"), paths("the files")] "tab_7 ref=e30 build/report.pdf")
             .or(&[E::NoWindow, E::NoPage, E::NotOnPage, E::PageChanged, E::PageNotAllowed, E::UserHasControl, E::Stopped, E::NotAField, E::NotReadable, E::CredentialsFile, E::OutsideProject, E::Busy])
-            .know(&["It waits for the user, so tell them that you ask."]),
+            .know(&[
+                "It waits for the user, so tell them that you ask. After a no, ask again only if they want it. If nobody answered, find out first whether to try again.",
+                "For a file that is refused, ask them for another one.",
+            ]),
 
         AppOpen => gets!(Changes [
             NAME.about("one of the project's apps").into("app.name").kind("listed").one_of("{--name}, or {--argv}").placed(),
@@ -848,7 +863,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
             FOLDER.about("where it runs").may("its owner's folder"),
             JOB_OWNER.may("its folder decides"),
             OWNER_PROJECT.may("its folder decides"),
-        ] "nightly --prompt 'Run the tests and report what fails.' --schedule '0 7 * * 1-5' --project prj_2").or(JOBS),
+        ] "nightly --prompt 'Run the tests and report what fails.' --schedule '0 7 * * 1-5' --project prj_2").or(JOBS).know(&[
+            "Nobody is there to answer while it runs, so its {--prompt} says all it has to know, and what to do if it can't go on.",
+        ]),
         JobMarkRead => gets!(Changes [ONE_JOB, ALL_JOBS, RUN.may("every run"), on("handled", "their open points are dealt with, too", "those stay open")] "nightly"),
         JobSetEnabled => gets!(Changes [JOB, say("on", "whether it runs by itself")] "nightly --on=false").or(JOBS),
         JobTrash => gets!(Changes [JOB] "nightly").or(JOBS),

@@ -8,13 +8,16 @@ use crate::{
     catalogue::{
         Arg, GROUPS, Need, Own, Takes,
         given::{self, Named},
-        help::help,
+        help::{GUIDES, help},
         names::{self, Names, Piece, pieces},
         tools::{self, INSTRUCTIONS, TOGETHER, Tool},
     },
     command::CommandName,
     error::ErrorCode,
-    r#gen::catalogue::{TYPED, cached},
+    r#gen::{
+        agent::{calls, pages},
+        catalogue::{TYPED, cached},
+    },
 };
 
 /// What a text is about.
@@ -40,6 +43,11 @@ pub enum Kind {
     Sentences,
     /// The same, and what only the user can do.
     NextStep,
+    /// What a line prints: commands, and lines of those that are tools, too. No tool, since the text is the same for whoever
+    /// has none.
+    Guide,
+    /// A file for the agents of a harness: sentences, and calls of its tools.
+    Page,
 }
 
 pub fn problems() -> Vec<String> {
@@ -59,10 +67,16 @@ pub fn problems() -> Vec<String> {
     for (group, about) in GROUPS.iter().flat_map(|(_, groups)| *groups) {
         hold(group, about, About::Nothing, &[], Kind::Is);
     }
+    for (group, text) in GUIDES {
+        for (_, _, part) in names::parts(text) {
+            hold(&format!("the guide of {group}"), &part, About::Nothing, &[], Kind::Guide);
+        }
+    }
     hold("the instructions", INSTRUCTIONS, About::Nothing, &[], Kind::Sentences);
     for code in ErrorCode::ALL {
         hold(code.as_str(), code.next_step().say, About::Nothing, &[], Kind::NextStep);
     }
+    found.extend(pages::problems());
     found
 }
 
@@ -76,7 +90,7 @@ pub fn of_text(text: &str, about: About, args: &[Arg], kind: Kind) -> Vec<String
             Piece::Names(names) => found.extend(unfit(names, about, args, kind).map(|why| format!("{why}: {text}"))),
         }
     }
-    found.extend(by_hand(text, args, &values(about, args)).into_iter().map(|name| format!("“{name}” is written by hand in: {text}")));
+    found.extend(by_hand(text, args, &values(about, args), kind).into_iter().map(|name| format!("“{name}” is written by hand in: {text}")));
     found
 }
 
@@ -93,12 +107,16 @@ fn unfit(names: Names<'_>, about: About, args: &[Arg], kind: Kind) -> Option<Str
         (Names::Line(named, rest), Kind::Is | Kind::Arg) => taken(about, named, rest).err(),
         // (the two tools that take lines give no advice that they can't follow)
         (Names::Line(named, rest), _) if matches!(about, About::Tool(Tool::Read | Tool::Run)) => taken(about, named, rest).err(),
+        (Names::Tool(_) | Names::Call(..), Kind::Guide) => Some("a guide is read where there is only the command line".into()),
+        (Names::Line(named, rest), Kind::Guide) => typed(named, rest).err(),
+        (Names::Call(tool, given), Kind::Page) => called(tool, given).err().map(|why| format!("the call of {} doesn't work: {why}", tool.name())),
+        (Names::Call(tool, _), _) => Some(format!("a call of {} is for a page", tool.name())),
         (Names::Line(named, _), _) if named.entry().native => Some(format!("`{}` is a tool, and a tool takes no line", named.words())),
         (Names::Line(named, rest), _) => typed(named, rest).err(),
         (Names::Named(named), Kind::Is | Kind::Arg) => of_its_own(named.words()),
         (Names::Tool(tool), Kind::Is) if itself(tool) => None,
         (Names::Tool(tool), Kind::Is | Kind::Arg) => of_its_own(tool.name()),
-        (Names::Named(_) | Names::Tool(_), Kind::Sentences | Kind::NextStep) => None,
+        (Names::Named(_) | Names::Tool(_), _) => None,
     }
 }
 
@@ -113,6 +131,12 @@ fn taken(about: About, named: Named, rest: &str) -> Result<(), String> {
         About::Named(about) if about == named => typed(named, rest),
         About::Named(_) | About::Tool(_) | About::Nothing => Err(format!("`{}` is another command, so say it in a sentence of its own", named.words())),
     }
+}
+
+/// Whether a tool takes these arguments, written as JSON.
+fn called(tool: Tool, given: &str) -> Result<(), String> {
+    let given = serde_json::from_str(given).map_err(|why| why.to_string())?;
+    calls::taken(tool, given).map_err(|why| why.message().into())
 }
 
 fn typed(named: Named, rest: &str) -> Result<(), String> {
@@ -134,8 +158,8 @@ pub fn works(named: Named, args: &[Arg], rest: &str) -> Result<(), String> {
 }
 
 /// Names that aren't references: a line, a flag, a tool, one with a harness's prefix, and in backticks a command or an
-/// argument, too.
-fn by_hand(text: &str, args: &[Arg], values: &BTreeSet<String>) -> Vec<String> {
+/// argument, too. A page has lines of other programs, so there a flag is ours if it stands alone in backticks and we have it.
+fn by_hand(text: &str, args: &[Arg], values: &BTreeSet<String>, kind: Kind) -> Vec<String> {
     let plain = |name: &str| name.replace(['.', '_', '-'], " ");
     let mut found = vec![];
     for piece in pieces(text) {
@@ -143,15 +167,14 @@ fn by_hand(text: &str, args: &[Arg], values: &BTreeSet<String>) -> Vec<String> {
         let lines = text.match_indices("deckhand ").filter(|(at, _)| text[at + 9..].starts_with(|c: char| c.is_ascii_lowercase()));
         found.extend(lines.map(|(at, _)| text[at..].split(['`', ',', '.', ':', ';']).next().unwrap_or_default().into()));
         let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
-        found.extend(
-            words
-                .filter(|word| word.contains('_') && is_tool(word) || word.starts_with("mcp__") || word.strip_prefix("--").is_some_and(|flag| flag.starts_with(|c: char| c.is_ascii_lowercase())))
-                .map(Into::into),
-        );
+        let is_flag = |word: &str| kind != Kind::Page && word.strip_prefix("--").is_some_and(|flag| flag.starts_with(|c: char| c.is_ascii_lowercase()));
+        found.extend(words.filter(|word| word.contains('_') && is_tool(word) || word.starts_with("mcp__") || is_flag(word)).map(Into::into));
     }
+    let flag = |word: &str| word.strip_prefix("--").map(|flag| flag.replace('-', "_"));
+    let ours = |word: &str| flag(word).is_some_and(|flag| Named::all().any(|named| named.args().iter().any(|arg| arg.name == flag)));
     let named = |word: &str| args.iter().any(|arg| arg.name == word) || is_tool(word) || word.contains([' ', '.']) && Named::all().any(|named| plain(&named.words()) == plain(word));
     // (what stands in backticks)
-    found.extend(text.split('`').skip(1).step_by(2).filter(|word| named(word) && !values.contains(*word)).map(Into::into));
+    found.extend(text.split('`').skip(1).step_by(2).filter(|word| (named(word) || kind == Kind::Page && ours(word)) && !values.contains(*word)).map(Into::into));
     found.sort();
     found.dedup();
     found

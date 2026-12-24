@@ -192,6 +192,7 @@ impl World {
         while self.now() < until && !self.kids.running().is_empty() {
             let mut heard = false;
             for (key, _) in self.kids.running() {
+                self.kids.started(key); // one that never ran is let go by this, and by nothing else
                 for read in [Kids::read_output, Kids::read_errors] {
                     heard |= matches!(read(&self.kids, key, &mut words), Read::Bytes(_));
                 }

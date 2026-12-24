@@ -19,6 +19,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("its_log_is_bounded_and_lives_with_a_broken_line", its_log_is_bounded_and_lives_with_a_broken_line),
     ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
     ("a_program_that_is_no_core_is_never_started", a_program_that_is_no_core_is_never_started),
+    ("one_that_never_ran_doesnt_hold_up_the_end", one_that_never_ran_doesnt_hold_up_the_end),
 ];
 
 /// One that doesn't care, one that cleans up, and a service.
@@ -183,6 +184,22 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     core.leave();
     let line = launched(&mut rig, 2);
     assert!(line.starts_with(&cores.join("previous").join(PLACE).display().to_string()), "{line}");
+}
+
+/// Its start hangs, and is over as soon as it is told to end.
+fn one_that_never_ran_doesnt_hold_up_the_end() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    let role = service(&rig, "hangs");
+    let owner = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    rustix::fs::mknodat(rustix::fs::CWD, rig.path("data/services/hangs/current.log"), rustix::fs::FileType::Fifo, owner, 0).unwrap();
+    core.spawn(1, shell(role, "echo never"));
+    core.ping();
+    rig.wait_until("it is being started", |rig| rig.children().len() == 1);
+    let start = Instant::now();
+    process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
+    rig.wait_until("it ends", Rig::has_ended);
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
 }
 
 fn a_program_that_is_no_core_is_never_started() {

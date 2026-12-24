@@ -10065,7 +10065,7 @@ row = [
   { id = "window_action:user_guide", status = "kept", lane = "W5-B", fp = "c572bce2f4006fdf" },
   { id = "window_action:zoom_pane", status = "kept", lane = "W5-B", fp = "e01f9cf4a07493ff" },
   # ---- window_flag: 12 ----
-  { id = "window_flag:--attach", status = "kept", lane = "W2-F", fp = "9d66b351fbca639d" },
+  { id = "window_flag:--attach", status = "kept", lane = "W2-F", v2 = "deckhand shot --live", note = "over a link of its own, with the caller's rights: the user's window stays (§3.14 C)", fp = "9d66b351fbca639d" },
   { id = "window_flag:--claude", status = "kept", lane = "W2-F", fp = "42eb75a7f7b085f1" },
   { id = "window_flag:--ctl", status = "kept", lane = "W2-F", fp = "89e298b1291f1c75" },
   { id = "window_flag:--fresh", status = "kept", lane = "W2-F", fp = "ce9a8a4ead68dba4" },

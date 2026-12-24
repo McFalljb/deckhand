@@ -128,6 +128,8 @@ pub const ALL: Arg = must("all", Mark("true"), "all there are").flag().into("whi
 /// Where something is offered: a skill or an agent profile.
 pub const EVERYWHERE: Arg = must("everywhere", Mark("true"), "in every project").flag();
 /// Where a choice counts. A project's own choice comes first.
+/// Chats are in no project, and have tools of their own.
+pub const IN_CHATS: Arg = must("chats", Mark("true"), "in chats, which are in no project").into("place.chats");
 pub const DEFAULT: Arg = must("default", Mark("true"), "wherever a project didn't choose for itself").into("place.default").one_of(DEFAULT_OR);
 pub const IN_PROJECT: Arg = PROJECT.into("place.project").one_of(DEFAULT_OR);
 const DEFAULT_OR: &str = "`project`, or `default`";

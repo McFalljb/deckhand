@@ -90,6 +90,8 @@ choice! {
         Detached,
     }
     pub enum TodoState { Pending, Working, Done }
+    /// What somebody has to do before it goes on.
+    pub enum WaitsFor { Permission, Question, SignIn }
     pub enum TurnEnd { Finished, Question, Failed, Interrupted }
     /// What an integration can do for Deckhand beyond reporting.
     pub enum IntegrationAbility { Prompt, Notices, Reload, Rename, Panels, Images }

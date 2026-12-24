@@ -115,9 +115,15 @@ const THING_CONVERSATION: Arg = CONVERSATION.into("what.conversation").kind("con
 const WHICH_AGENTS: &str = "`agent`, or a `harness` with `changed` or `all`";
 const ONE_AGENT: Arg = AGENT.into("which.agent").kind("one").one_of(WHICH_AGENTS).placed();
 const OF_HARNESS: Arg = HARNESS.into("which.harness").may("it is about one `agent`");
-const CHANGED_AGENTS: Arg = must("changed", Mark("\"changed\""), "the harness's agents whose files changed since they started").into("which.kind").one_of(WHICH_AGENTS);
+const CHANGED_AGENTS: Arg = must(
+    "changed",
+    Text,
+    "the harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`",
+)
+.into("which.offer")
+.kind("changed")
+.one_of(WHICH_AGENTS);
 const ALL_AGENTS: Arg = must("all", Mark("\"all\""), "all of the harness's agents").into("which.kind").one_of(WHICH_AGENTS);
-const OLDER: Arg = on("update", "with `changed`: those that run an older version of the harness, instead", "those whose files changed").into("which.update");
 const WATCHED: &str = "an agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Or a tab without one, like a shell's";
 const WHICH_JOB: &str = "`job`, or `all`";
 const ONE_JOB: Arg = JOB.into("which.job").one_of(WHICH_JOB).placed();
@@ -150,6 +156,10 @@ const FREE_TEXT: Arg = on("free_text", "the user may write an answer instead", "
 const ITEM: Arg = must("item", Text, "your own name for the question, like `database`");
 const WHICH_ENDED: &str = "`agent` or `conversation`";
 const TOOL_CHOICES: &str = "`tool` with `set`, or `choices`";
+const ANY_PLACE: &str = "wherever nothing else was chosen";
+/// What can follow a template.
+const FOLLOWS: Arg = PROJECT.into("place.project").one_of(FOLLOWER).placed();
+const FOLLOWER: &str = "`project`, or `chats`";
 const EACH_CHOICE: &str = "each of `choices` says it";
 const WAIT_ENDS: &str = "anything you started ends it";
 const PLUGIN_PACKAGE: Arg = must("package", Text, "the plugin's package, as `deckhand plugin list` prints it");
@@ -365,10 +375,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
             OF_HARNESS,
             CHANGED_AGENTS,
             ALL_AGENTS,
-            OLDER,
             on("pick_model", "open its model chooser once it is up", "it goes on with its model"),
         ] "agt_5").or(&[E::Unsupported, E::NotNow]),
-        AgentReload => gets!(Changes [ONE_AGENT, OF_HARNESS, CHANGED_AGENTS, ALL_AGENTS, OLDER] "--harness claude --changed").or(&[E::Unsupported]),
+        AgentReload => gets!(Changes [ONE_AGENT, OF_HARNESS, CHANGED_AGENTS, ALL_AGENTS] "--harness claude --changed files").or(&[E::Unsupported]),
         AgentSend => gets!(Changes [
             AGENT.into("to"),
             TEXT.about("the message, with all the other agent has to know"),
@@ -751,7 +760,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
             DEFAULT,
         ] "claude --project prj_2").or(LIBRARY),
         LibraryTools => gets!(Reads [
-            PROJECT.may("where there is no project"),
+            PROJECT.into("place.project").may(ANY_PLACE),
+            IN_CHATS.may(ANY_PLACE),
+            DEFAULT.about("wherever nothing else was chosen").may("the same"),
             HARNESS.may("every harness"),
             MODEL.may("every model"),
             may("kind", Text, "only this kind, like `skills`", "all kinds"),
@@ -762,8 +773,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
             some("tool", "a tool's id, like `skill:deploy`, or several").into("choices[].tool").one_of(TOOL_CHOICES).placed(),
             must("set", Text, INHERITED).into("choices[].set").may(EACH_CHOICE).placed(),
             PROJECT.into("choices[].place.project").may(EACH_CHOICE),
-            must("default", Mark("true"), "wherever a project didn't choose for itself, instead of in a `project`").into("choices[].place.default").may(EACH_CHOICE),
-            must("choices", Json, "different ones in one go, which are undone together: a list of `{\"tool\": …, \"set\": \"on\", \"off\" or \"inherit\", \"place\": {\"project\": …} or {\"default\": true}}`").one_of(TOOL_CHOICES),
+            IN_CHATS.into("choices[].place.chats").may(EACH_CHOICE),
+            must("default", Mark("true"), "wherever nothing else was chosen").into("choices[].place.default").may(EACH_CHOICE),
+            must("choices", Json, "different ones in one go, which are undone together: a list of `{\"tool\": …, \"set\": \"on\", \"off\" or \"inherit\", \"place\": {\"project\": …}, {\"chats\": true} or {\"default\": true}}`").one_of(TOOL_CHOICES),
         ] "skill:deploy on --project prj_2").or(LIBRARY),
         LibraryToolPolicy => gets!(Changes [must("managed_only", Text, INHERITED), IN_PROJECT, DEFAULT] "on --default"),
         LibraryPromptCreate => gets!(Changes [HARNESS, NAME, PROFILE_PROJECT, PROFILE_EVERYWHERE, must("from", Text, "another prompt to begin with").may("an empty one")] "claude release --everywhere").or(LIBRARY),
@@ -776,9 +788,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PROJECT.about("the project it was made from").into("created_from").may("none"),
             on("sync", "bring it to the projects that follow it, too", "they keep what they have"),
         ] r#"web claude --tools '[{"tool": "skill:deploy", "set": "on"}]'"#).or(LIBRARY),
-        LibraryTemplateApply => gets!(Changes [TEMPLATE, PROJECT, say("pinned", "whether the project keeps the template as it is now, and doesn't follow later changes"), PREVIEW] "tpl_web prj_2 --pinned=false --preview").or(LIBRARY),
+        LibraryTemplateApply => gets!(Changes [TEMPLATE, FOLLOWS, IN_CHATS.one_of(FOLLOWER), say("pinned", "whether it keeps the template as it is now, and doesn't follow later changes"), PREVIEW] "tpl_web prj_2 --pinned=false --preview").or(LIBRARY),
         LibraryTemplateSync => gets!(Changes [TEMPLATE, PREVIEW] "tpl_web --preview").or(LIBRARY),
-        LibraryTemplateUnlink => gets!(Changes [PROJECT] "prj_2"),
+        LibraryTemplateUnlink => gets!(Changes [FOLLOWS, IN_CHATS.one_of(FOLLOWER)] "prj_2"),
         LibraryAdoptions => gets!(Reads [] ""),
         LibraryAdoptionRestore => gets!(Changes [BACKUP, on("remove_copy", "remove what was made of it in Deckhand", "that stays"), on("overwrite", "also if something is there now", "it is refused then")] "adopt_81a4").or(LIBRARY),
         LibraryAdoptionPurge => gets!(Changes [BACKUP] "adopt_81a4"),

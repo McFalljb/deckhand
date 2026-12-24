@@ -13,13 +13,13 @@ use serde_json::Value;
 
 use crate::{
     activity::{ActivityState, Exit, Outcome},
-    agent::{News, TurnEnd},
+    agent::{News, TurnEnd, WaitsFor},
     authority::AcceptToken,
     caller::Caller,
     command::{
         Command, CommandArgs, CommandName,
         agents::{ImageData, Tone},
-        automation::{ExecStatusReply, RunRow, ServiceStatus},
+        automation::{ExecStatusReply, RunRow, ServiceHealth, ServiceStatus},
         desk::NoticeKind,
         files::DocChange,
     },
@@ -36,7 +36,7 @@ use crate::{
     settings::NoticeSound,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     version::OrNew,
-    view::{AppState, BrowserTab, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
+    view::{AppState, BrowserTab, Mark, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
 
 // ---- asking the core
@@ -217,6 +217,9 @@ events! {
     SessionFocused(SessionFocused) = "session.focused";
     /// A tab's program ended.
     TabExited(TabExited) = "tab.exited";
+    /// The dot of a tab moved (`TabRow.mark`), with an agent or without. Whoever wants to know how a tab is needs no other.
+    TabChanged(TabChanged) = "tab.changed";
+    /// An agent is at something else, also one without a tab.
     AgentChanged(AgentChanged) = "agent.changed";
     TurnFinished(TurnFinished) = "turn.finished";
     /// The user, or somebody for them, gave an agent something to do.
@@ -228,7 +231,7 @@ events! {
     PluginAction(PluginActionEvent) = "plugin.action";
     /// For the plugin that ran it.
     PluginExecDone(PluginExecDone) = "plugin.exec_done";
-    /// Once a minute, for plugins that look at the time.
+    /// Every 30 seconds, for plugins that look at the time.
     Tick(Tick) = "core.tick";
 }
 wire! {
@@ -236,13 +239,16 @@ wire! {
     /// whose ids they are. A private reply isn't in it either.
     pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Typed, code: ErrorCode }
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
-    pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId }
+    /// `emptied`: its last tab was closed, and it went with that.
+    pub struct SessionClosed { session: SessionId, by: Caller, emptied: bool ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionFocused { session: SessionId, title: Line }
     pub struct TabExited { tab: TabId, session: SessionId, outcome: Outcome ; exit: Exit }
+    /// `waits_for`: what the user has to do, if `to` is `waiting` or `question` and it is known.
+    pub struct TabChanged { tab: TabId, session: SessionId, from: Mark, to: Mark ; agent: AgentId, harness: HarnessId, waits_for: WaitsFor }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
-    pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, restarts: u32 ; last_exit: Outcome }
+    pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: u32 ; last_exit: Outcome, exit: Exit }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }
     pub struct NoticePosted { kind: NoticeKind, title: Line ; summary: Line, session: SessionId, tab: TabId }
     pub struct PluginActionEvent { plugin: PluginId, action: Line ; args: Json, session: SessionId, project: ProjectId }
@@ -275,11 +281,16 @@ wire! {
     pub struct RevealPath { path: HostPath }
     pub struct GoTo { tab: TabId ; line: u32, column: u32, anchor: Line }
     /// A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
-    /// system. Otherwise only its sound is played.
-    pub struct Notify { title: Line, body: Line, shown: bool, sound: NoticeSound ; session: SessionId, tab: TabId }
+    /// system, `in_front` also while Deckhand is in front. Otherwise only its sound is played. A click leads to the tab, the
+    /// session or the job. `ask`, or `item` of `agent` with its `rev`: the only question that is open there, if it takes a
+    /// text, so that the user can reply in the notification itself (`ask.answer`, `action_item.answer`). A plugin's
+    /// notice never has one.
+    pub struct Notify { kind: NoticeKind, title: Line, body: Line, shown: bool, in_front: bool, sound: NoticeSound ; session: SessionId, tab: TabId, job: JobId, agent: AgentId, ask: AskId, item: Line, rev: Count }
     /// Deckhand's own commands changed something in these folders: look again now.
     pub struct LookAgain { paths: Vec<HostPath> }
-    pub struct ShowSetup { open: bool }
+    /// `main_folder`: what it offers as the main folder while there is none. `found`: where Deckhand read of it. No view has
+    /// them, since they come from the user's own instructions for agents.
+    pub struct ShowSetup { open: bool ; main_folder: HostPath, found: Line }
     /// The form for a job, filled in.
     pub struct ShowJobForm { open: bool ; job: JobId, text: Text }
     /// The core ends on purpose. The window ends, too, and doesn't try again.

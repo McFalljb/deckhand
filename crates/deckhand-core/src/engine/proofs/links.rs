@@ -206,3 +206,25 @@ fn an_answer_to_the_core_before_answers_nothing() {
     desk.answers(&window, new, done());
     assert_eq!((desk.heard(&mut window), row(&desk, "b").as_deref()), (vec![finished(Done)], Some("1")));
 }
+/// Nor if an older store is put back and the clock is set back, so that the run has the number of the one before.
+#[test]
+fn nor_does_it_when_the_run_has_the_same_number() {
+    let mut desk = Desk::new();
+    let copy = desk.there.0.borrow().store.clone();
+    desk.restart(Ends::Killed);
+    let mut window = desk.window();
+    desk.runs(&mut window, "open https://a.example; set a 1");
+    let [Called(old), Pending] = desk.heard(&mut window)[..] else { panic!() };
+    let run = desk.core.run();
+    {
+        let mut world = desk.there.0.borrow_mut();
+        (world.copy, world.wall) = (Some(copy), world.wall - 1);
+    }
+    desk.restart(Ends::PutBack);
+    assert_eq!(desk.core.run(), run, "else this shows nothing");
+    let mut window = desk.window();
+    desk.runs(&mut window, "open https://b.example; set b 1");
+    let [Called(_), Pending] = desk.heard(&mut window)[..] else { panic!() };
+    desk.answers(&window, old, done());
+    assert_eq!((desk.heard(&mut window), row(&desk, "b")), (vec![], None));
+}

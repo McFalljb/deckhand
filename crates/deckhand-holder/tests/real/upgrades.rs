@@ -73,8 +73,10 @@ fn under_load_nothing_is_lost_or_told_twice() {
     core.until("the terminal has said all of it back", |core| core.kids[&4].output.len() >= "ready\n".len() + core.kids[&4].input.len());
     assert!(core.kids[&4].output.ends_with(&core.kids[&4].input));
     core.ping();
-    assert!(check_numbers(&core.kids[&1].output) > 500);
-    assert!(check_numbers(&core.kids[&2].output) > 5_000);
+    for n in [1, 2] {
+        core.until("it wrote all the time", |core| core.kids[&n].output.len() > 20_000);
+        check_numbers(&core.kids[&n].output);
+    }
     // they are its children still: it alone can say how they ended
     pids.remove(2);
     for (n, _) in [1, 2, 4, 5].into_iter().zip(&pids) {

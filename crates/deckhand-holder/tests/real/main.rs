@@ -8,6 +8,7 @@
 mod agent;
 mod children;
 mod core;
+mod kills;
 mod life;
 mod links;
 mod rig;
@@ -16,7 +17,7 @@ mod stand_in;
 mod upgrades;
 
 /// Each is a test, as `cargo nextest` runs it: in a process of its own.
-const TESTS: &[&[(&str, fn())]] = &[children::TESTS, services::TESTS, links::TESTS, life::TESTS, upgrades::TESTS];
+const TESTS: &[&[(&str, fn())]] = &[children::TESTS, services::TESTS, links::TESTS, life::TESTS, upgrades::TESTS, kills::TESTS];
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();

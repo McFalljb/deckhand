@@ -76,6 +76,13 @@ pub fn holder(words: &[&str]) -> ! {
             into = &mut into[got.bytes..];
         }
     };
+    // says that it is there, and goes on when the test wants it to
+    let meet = |place: &str| {
+        std::fs::write(data.join(format!("at-{place}")), after("--keeper").unwrap_or("0")).unwrap();
+        while !data.join(format!("go-{place}")).exists() {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    };
     let take = || {
         say(&TAKE);
         let mut head = [0; 16];
@@ -117,6 +124,14 @@ pub fn holder(words: &[&str]) -> ! {
             let mut go = [0; 4];
             hear(&mut go);
             assert_eq!(go, GO);
+            exit(1)
+        }
+        "waits before it takes" => meet("begin"),
+        "waits when it took" => {
+            take();
+            meet("took");
+            say(&Took::Done.to_bytes());
+            meet("done");
             exit(1)
         }
         // from here on the path holds another program, that was never checked

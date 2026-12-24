@@ -468,7 +468,7 @@ fn whoever_does_what_refusals_say_gets_there() {
             for ((who, make), most) in agents.iter().zip(&most) {
                 turn += 1;
                 // (which ones changes from one time to the next that the same settings are there)
-                let [off, lost] = [1, 2].map(|bit| turn / all.len() & bit > 0);
+                let [off, lost] = [1, 2].map(|bit| (turn / all.len()) & bit > 0);
                 let mut policies = all[turn % all.len()].clone();
                 // (no switch takes away what an agent does with itself)
                 let mut target = Target { off: (off && row(command).agents != Agents::Itself).then_some(MemorySetEnabled), ..target };

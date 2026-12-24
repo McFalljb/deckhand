@@ -14,6 +14,12 @@ workspace = true
 name = "deckhand-core-serve"
 path = "src/main.rs"
 
+# It is also the programs that it installs and starts: so it has a `main` of its own
+[[test]]
+name = "lifecycle"
+path = "tests/lifecycle/main.rs"
+harness = false
+
 [dependencies]
 axum.workspace = true
 deckhand-core.workspace = true

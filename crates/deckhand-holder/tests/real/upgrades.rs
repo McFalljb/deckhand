@@ -59,6 +59,7 @@ fn under_load_nothing_is_lost_or_told_twice() {
         let attached = core.attached.as_ref().unwrap();
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!((attached.holder.pid, attached.holder.after, &attached.holder.upgrade_failed), (rig.pid(), After::Upgrade, &None));
+        assert!(rig.has_lock());
         for (n, pid) in (1..).zip(&pids) {
             assert_eq!((core.kids[&n].process(), core.kids[&n].pid()), (Process::Running, *pid), "child {n}");
         }
@@ -129,6 +130,7 @@ fn what_cant_go_on_is_refused_and_nothing_changes() {
         let before = core.kids[&1].output.len();
         core.until("it goes on", |core| core.kids[&1].output.len() > before);
         rig.wait_until("nothing is left of it", |rig| rig.children().len() == 2 && rig.open_files() == files);
+        assert!(rig.has_lock());
     };
     let not_ours = "isn't a session holder of Deckhand's";
     refused(&mut rig, &mut core, Path::new("/no/such/file"), not_ours);
@@ -179,6 +181,7 @@ pub fn is_adopted(rig: &mut Rig, core: &mut Core, pids: &[(u64, i32)]) {
     let about = core.attached.as_ref().unwrap().holder.clone();
     assert_ne!(about.pid, rig.pid());
     assert!(about.upgrade_failed.is_some(), "{about:?}");
+    assert!(rig.has_lock());
     for (n, pid) in pids {
         let record = core.kids[n].record.as_ref().unwrap();
         assert_eq!((&record.process, record.program.unwrap().pid, record.adopted), (&Process::Running, *pid, true), "child {n}");
@@ -240,6 +243,8 @@ fn if_the_new_program_fails_its_copy_goes_on() {
 pub fn is_over(rig: &mut Rig, pids: &[(u64, i32)]) {
     rig.wait_until("the holder is gone", Rig::has_ended);
     rig.wait_until("nobody listens", |rig| rig.socket().is_none());
+    // (what was forked of the holder for an upgrade is gone soon. The service that goes on never had it)
+    rig.wait_until("nobody has its lock", |rig| !rig.has_lock());
     for (n, pid) in pids {
         let pid = Pid::from_raw(*pid).unwrap();
         match n {

@@ -49,7 +49,7 @@ pub const TERMINALS_MAX: usize = 4096;
 pub const SERVICES_MAX: usize = 1024;
 pub const STDIO_MAX: usize = 1024;
 /// Every descriptor a handoff can carry: the listener, the lock, one for a terminal, three for a stdio child.
-pub const DESCRIPTORS_MAX: usize = 2 + TERMINALS_MAX + 3 * STDIO_MAX;
+pub const DESCRIPTORS_MAX: usize = 3 + TERMINALS_MAX + 3 * STDIO_MAX;
 const _: () = assert!(DESCRIPTORS_MAX < 10_240 - 1024, "the holder needs some for links and starts");
 
 // ---- one child's buffers

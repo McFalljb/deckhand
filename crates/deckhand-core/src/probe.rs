@@ -225,6 +225,10 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let granted = cx.granted().to_string();
                 cx.model.probe.set(with, &granted);
             }
+            "after" => {
+                let after = format!("{:?}", cx.came_after());
+                cx.model.probe.set(with, &after);
+            }
             // (it begins itself again, in the same turn)
             "round" => {
                 cx.end(&String::new(), |step: &Rest<String>| step.0 == "round");

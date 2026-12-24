@@ -219,6 +219,21 @@ fn r03_a_call_that_acts_goes_to_its_end() {
     d.answers(&w, call, done());
     assert_eq!((d.heard(&mut a), outcome(&mut d, &mut a, id)), (vec![finished(Done)], "done"));
 }
+/// But not for as long as the call may take: here the user's three minutes.
+#[test]
+fn r03_a_cancel_ends_a_call_that_acts_in_a_moment() {
+    let mut d = Desk::new();
+    let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
+    let id = d.runs(&mut a, "upload; set a 1");
+    let Called(call) = d.answer(&mut w) else { panic!() };
+    d.asks(&mut a, RequestCancel { request: id });
+    d.later(limits::CANCEL_WAIT - Duration::from_millis(1));
+    assert_eq!(d.heard(&mut a), [Pending, Done]);
+    d.later(Duration::from_millis(1));
+    assert_eq!((d.heard(&mut a), outcome(&mut d, &mut a, id)), (vec![finished(Refused(ErrorCode::Interrupted))], "unknown"));
+    d.answers(&w, call, done());
+    assert_eq!((d.heard(&mut a), row(&d, "a")), (vec![], None));
+}
 /// Whoever has a full disk can still stop what they began.
 #[test]
 fn r03_a_cancel_counts_on_a_full_disk() {
@@ -392,52 +407,90 @@ fn r14_what_is_begun_beside_a_request_is_nobodys() {
     assert_eq!((d.answer(&mut w), started(&d, "work")), (Done, true));
 }
 
-// ---- what it costs
-/// `cargo test --release -- --ignored --nocapture what_a_turn_costs`
+/// The user decided about what was there when the whole came.
 #[test]
-#[ignore = "a measurement"]
-#[allow(clippy::disallowed_methods, clippy::disallowed_macros, reason = "a measurement")]
-fn what_a_turn_costs() {
+fn a_part_came_when_its_whole_did() {
     let mut d = Desk::new();
-    had_answers(&mut d, (0..10_000).map(|n| (1 + n / 200, 1 + n % 200)));
-    let mut others: Vec<_> = (1..=2).map(|n| d.agent(n, Level::Free)).collect();
-    let mut a = d.agent(9, Level::Free);
-    others.iter_mut().for_each(|it| (0..50).for_each(|_| _ = d.runs(it, "wait")));
-    let bytes = |a: &mut Someone, d: &mut Desk, script: &str| {
-        // (the ids go up, and nothing is sent yet)
-        let id = d.runs(a, script);
-        d.hears(a);
-        (id.seq.get(), script.to_string())
-    };
-    d.there.0.borrow_mut().measures = true;
-    let (mut seq, _) = bytes(&mut a, &mut d, "set a 0");
-    for (what, script) in [("answers at once", "set a 1"), ("looks, and its answer comes", "look x; set a 1")] {
-        let mut best = u128::MAX;
-        for _ in 0..200 {
-            let rounds = 100u64;
-            let all: Vec<_> = (0..rounds)
-                .map(|n| {
-                    let id = RequestId { epoch: a.epoch, client: a.run, seq: (seq + 1 + n).into() };
-                    write(&ClientMessage::Command(Request { id, command: probe::a_script(script) }))
-                })
-                .collect();
-            seq += rounds;
-            let begun = std::time::Instant::now();
-            for bytes in all {
-                d.core.turn(Event::Said { link: a.link, bytes }).unwrap();
-                if script.starts_with("look") {
-                    let slot = *d.there.0.borrow().jobs.keys().next().unwrap();
-                    d.there.0.borrow_mut().jobs.clear();
-                    d.core.turn(Event::Done { slot, made: Ok(Box::new(String::new())) }).unwrap();
-                }
-                std::hint::black_box(d.core.next_deadline());
+    let mut w = d.window();
+    let before = format!("{:?}", d.core.unit);
+    d.runs(&mut w, "after whole; look x; do (after part)");
+    d.does(|cx| cx.model.probe.set("newer", "1"));
+    d.works("x");
+    assert_eq!((d.heard(&mut w), row(&d, "whole"), row(&d, "part")), (vec![Pending, finished(Done)], Some(before.clone()), Some(before.clone())));
+    d.runs(&mut w, "after next");
+    assert_ne!(row(&d, "next"), Some(before));
+}
+
+// ---- what stands in the way of the rest
+/// Whoever hears `disk_full` or `not_found` sends it again.
+#[test]
+fn nothing_that_was_done_is_called_undone() {
+    let (gone, disk, unknown) = (ErrorCode::NotFound, ErrorCode::DiskFull, ErrorCode::Interrupted);
+    for (script, if_gone, if_full) in [
+        ("act x; set a 1", unknown, unknown),
+        ("do (act x); set a 1", unknown, unknown),
+        ("open x; set a 1", unknown, unknown),
+        ("look x; set a 1", gone, disk),
+        ("do (look x); set a 1", gone, disk),
+        ("copy x; set a 1", gone, disk),
+    ] {
+        for (is_full, end) in [(false, if_gone), (true, if_full)] {
+            let mut d = Desk::new();
+            let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
+            let id = d.runs(&mut a, script);
+            if is_full {
+                trouble(&d, true)
+            } else {
+                d.does(|cx| cx.model.probe.set("gone", "1"))
             }
-            best = best.min(begun.elapsed().as_nanos() / u128::from(rounds));
-            d.there.0.borrow_mut().trail.clear();
-            let serial = d.core.clients.0[&a.run].again(Count::default()).0.get() + d.core.clients.0[&a.run].again(Count::default()).1.count() as u64;
-            d.core.turn(Event::Said { link: a.link, bytes: write(&ClientMessage::Received(deckhand_protocol::message::Received { serial: Count::new(serial).unwrap() })) }).unwrap();
-            d.there.0.borrow_mut().links.clear();
+            match d.heard(&mut w).pop() {
+                Some(Called(call)) => d.answers(&w, call, done()),
+                _ => d.works("x"),
+            }
+            assert_eq!((d.heard(&mut a), row(&d, "a")), (vec![Pending, finished(Refused(end))], None), "{script} {is_full}");
+            if end == unknown {
+                let record = &d.core.model.engine.requests.get(&id).unwrap().end;
+                let requests::End::Over(Final::Refused(it)) = record else { panic!("{record:?}") };
+                let why = if is_full { "The disk is full." } else { "There is no such thing any more." };
+                assert_eq!(it.refusal.message(), format!("Something of it was done, and the rest wasn't: {why}"));
+            }
         }
-        println!("{what}: {best} ns");
+    }
+}
+/// Nothing was done by a job that never began.
+#[test]
+fn what_got_no_place_did_nothing() {
+    let mut d = Desk::new();
+    let mut w = d.window();
+    fill(&mut d);
+    d.runs(&mut w, "act x; set b 1 or set a 1");
+    trouble(&d, true);
+    d.later(limits::QUEUE_WAIT);
+    assert_eq!((d.heard(&mut w), started(&d, "x")), (vec![Pending, finished(Refused(ErrorCode::DiskFull))], false));
+}
+/// A refusal is an end: there is nothing left to do again, only that to store.
+#[test]
+fn a_full_disk_doesnt_change_why_something_was_refused() {
+    for script in ["act x; refuse no", "set b 1; look x; refuse no", "look x; set b 1; refuse no", "set b 1; refuse no"] {
+        let mut d = Desk::new();
+        let mut w = d.window();
+        let mut said = vec![finished(Refused(ErrorCode::NotNow))];
+        let id = if script.contains('x') {
+            let id = d.runs(&mut w, script);
+            said.insert(0, Pending);
+            trouble(&d, true);
+            d.works("x");
+            id
+        } else {
+            trouble(&d, true);
+            said = vec![Refused(ErrorCode::NotNow)];
+            d.runs(&mut w, script)
+        };
+        assert_eq!((d.heard(&mut w), outcome(&mut d, &mut w, id)), (said, "refused"), "{script}");
+        trouble(&d, false);
+        d.later(limits::WRITE_AGAIN);
+        d.restart(Ends::Killed);
+        d.comes_back(&mut w);
+        assert_eq!(outcome(&mut d, &mut w, id), "refused", "{script}");
     }
 }

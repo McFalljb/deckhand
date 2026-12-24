@@ -37,7 +37,8 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     type Reply: Wire;
     /// `came`, or why it doesn't: too late, cancelled, whoever was asked is gone. `came?` refuses the request with that.
     ///
-    /// If what it does can't be stored, it is undone, and this is called again with that as the reason.
+    /// If what it changes or begins can't be stored, that is undone, and this is called again with the reason. What it refuses
+    /// is said, whatever the disk says.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
 }
 /// A step of what nobody asked for: `Cx::begin`.

@@ -73,7 +73,7 @@ use gate::Whose;
 use io::{Effect, Found, Lasts, Mark, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link};
-use requests::{Asked, End, Known, LetGo, Question, Record, begin_run};
+use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, nobody_knows};
 use tokens::Token;
 
 state! {
@@ -137,8 +137,8 @@ struct By {
 struct Unit {
     turn: Turn,
     told: Result<Told, Refusal>,
-    /// It changed something, or begins more than a look.
     changed: bool,
+    /// Why nothing of it was done, if it could have been.
     not_stored: Option<Refusal>,
 }
 /// What becomes of a unit that can't be stored.
@@ -240,7 +240,7 @@ impl Core {
                 units += 1;
                 match goes {
                     Goes::Command(id) => self.does(id)?,
-                    Goes::Step { of, step, came } => self.go_on(of, &*step, came)?,
+                    Goes::Step { of, step, came, did } => self.go_on(of, &*step, came, did)?,
                 }
             }
             if !self.end_questions()? {
@@ -433,25 +433,27 @@ impl Core {
             }
         })
     }
-    /// The step after a wait. Who may what, and what it is about, is looked at again.
-    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came) -> Ran {
+    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.
+    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool) -> Ran {
+        // Whoever hears that the disk is full, or that a tab is gone, takes it that nothing was done, and sends it again.
+        let said = |why: Refusal| if did { nobody_knows(&format!("Something of it was done, and the rest wasn't: {}", why.message())) } else { why };
         let go_on = |core: &mut Self, came: Came| {
             core.attempt(of, None, IfNotStored::Undone, |cx| {
                 // (if it didn't come, that is the better reason)
                 if cx.asked.is_some()
                     && let Err(refusal) = cx.still()
                 {
-                    return Err(came.err().unwrap_or(refusal));
+                    return Err(came.err().unwrap_or_else(|| said(refusal)));
                 }
                 step.go_on(cx, came)
             })
         };
         let mut unit = go_on(self, came)?;
         if let Some(why) = unit.not_stored.take() {
-            unit = go_on(self, Err(why))?;
+            unit = go_on(self, Err(said(why)))?;
         }
-        if let (Some(id), Some(why)) = (of, &unit.not_stored) {
-            self.owe(id, why);
+        if let Some(why) = unit.not_stored.take() {
+            unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
         }
         self.leave(unit, of);
         Ok(())
@@ -476,6 +478,7 @@ impl Core {
             Effect::Writes if self.model.owes() => self.pay(Lasts::Crash)?,
             Effect::Writes | Effect::Acts => {}
         }
+        self.life.acts(id);
         self.io.leaves(effect, of);
         Ok(())
     }
@@ -572,21 +575,19 @@ impl Core {
             turn = Turn::default();
             self.model.undo();
         }
-        let mut changed = self.model.is_touched() || turn.effect() > Effect::Looks;
+        let mut changed = self.model.is_touched();
         self.write_down(of, &told, &turn, did, changed);
-        // (a no and a cancel count whatever the disk says)
-        let if_not = if turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..))) { IfNotStored::Owed } else { if_not };
-        let not_stored = self.store(turn.effect(), if_not).err();
-        if let Some(why) = &not_stored
-            && if_not == IfNotStored::Undone
-        {
+        // What ends counts whatever the disk says: it was refused, somebody said no, or nobody wants it any more.
+        let ends = told.is_err() || turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..)));
+        let not_stored = self.store(turn.effect(), if ends { IfNotStored::Owed } else { if_not }).err();
+        if let Some(why) = &not_stored {
             (turn, changed) = (Turn::default(), false);
             told = Err(why.clone());
         }
         Ok(Unit { turn, told, changed, not_stored })
     }
 
-    /// Stores what was changed, before anything that does as much leaves.
+    /// Stores what was changed, before anything that does as much leaves. An error: it is undone.
     fn store(&mut self, effect: Effect, if_not: IfNotStored) -> Result<(), Refusal> {
         let mut changes = vec![];
         if let Err(refusal) = self.model.tables().iter().try_for_each(|table| table.changes(&mut changes)) {
@@ -600,7 +601,7 @@ impl Core {
             self.model.settle();
             return Ok(());
         }
-        self.commit(changes, lasts, if_not)
+        self.commit(changes, lasts, if_not).or_else(|why| if if_not == IfNotStored::Owed { Ok(()) } else { Err(why) })
     }
     /// All that is owed, and a sync if it has to last.
     fn pay(&mut self, lasts: Lasts) -> Result<(), Refusal> {

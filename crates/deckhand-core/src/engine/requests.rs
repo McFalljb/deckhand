@@ -31,6 +31,7 @@ use super::{
     cx::{Decided, Turn, UnitNo},
     events::Named,
     gate::Seen,
+    io::Effect,
     life::At,
     tokens::{self, Given},
 };
@@ -196,7 +197,7 @@ impl Core {
     }
 
     /// Writes down what the next core is to know of the requests that a unit moves, in that unit: its own, and those that it
-    /// ends. `did`: it left more than a refusal. `changed`: it changed something, or begins more than a look.
+    /// ends. `did`: it left more than a refusal. `changed`: something in the model.
     pub(super) fn write_down(&mut self, of: Option<RequestId>, told: &Result<Told, Refusal>, turn: &Turn, did: bool, changed: bool) {
         let own = of.and_then(|id| Some((id, self.record(id, told, turn, did, changed)?)));
         let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, why) = it { Some((*id, why)) } else { None });
@@ -218,19 +219,10 @@ impl Core {
             Ok(Told::Asks(_)) => return None,
             Ok(Told::Reply(answer)) if request.part.is_none() => Record::over(&request.whole.asked, answer, turn.streams.is_empty()),
             Err(refusal) if request.part.is_none() => Record::over(&request.whole.asked, &refusal.clone().into(), true),
-            _ => return (changed && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
+            _ => return ((changed || turn.effect() > Effect::Looks) && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
         };
         // (one that the user agreed to, too: whoever asks again hears the same)
         (had.is_some() || did || request.whole.agreed.is_some()).then_some(over)
-    }
-    /// Its end can't be stored, and is said all the same: the request began, and its client waits.
-    pub(super) fn owe(&mut self, id: RequestId, why: &Refusal) {
-        let request = self.life.request(id);
-        if request.part.is_none() && self.model.engine.requests.get(&id).is_some() {
-            let record = Record::over(&request.whole.asked, &why.clone().into(), true);
-            self.model.engine.write_down(id, record, self.clients.0.contains_key(&id.client));
-            self.model.owe();
-        }
     }
 
     pub(super) fn let_go(&mut self, ids: &[RequestId]) -> Ran {

@@ -143,7 +143,7 @@ fn an_answer_that_couldnt_be_stored_is_stored_later() {
     for (later, ends, end) in [(0, Ends::Killed, "unknown"), (5, Ends::Killed, "refused"), (5, Ends::PowerCut, "unknown")] {
         let mut desk = Desk::new();
         let mut window = desk.window();
-        let id = desk.runs(&mut window, "act x; set a 1");
+        let id = desk.runs(&mut window, "set b 1; look x; set a 1");
         desk.there.0.borrow_mut().trouble = Some(full());
         desk.works("x");
         assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::DiskFull))]);
@@ -2169,6 +2169,8 @@ mod every_order {
         fn came(&mut self, n: usize) {
             let is_full = self.desk.there.0.borrow().trouble.is_some();
             let stands_in_the_way = self.gone.then_some(ErrorCode::NotFound).or(is_full.then(|| full().code()));
+            // (what acted isn't called undone)
+            let stands_in_the_way = stands_in_the_way.map(|why| if n == 2 { ErrorCode::Interrupted } else { why });
             self.in_time[n] |= self.waits[n] && stands_in_the_way.is_none();
             self.ends(n, stands_in_the_way);
         }
@@ -2262,9 +2264,7 @@ mod every_order {
             };
             assert!(fits, "request {n} is {outcome}, was told {said:?}, and did something: {there}");
             assert!(!seen.in_time[n] || there, "what request {n} waited for came in time, and it wasn't done: {said:?}");
-            // (a refusal that can't be stored is told as `disk_full`: the next change)
-            let open = n == 2 && said == Some("disk_full");
-            assert!(open || refused.is_none_or(|code| code == seen.why[n]), "request {n} was told {said:?}, and it ended because of {:?}", seen.why[n]);
+            assert!(refused.is_none_or(|code| code == seen.why[n]), "request {n} was told {said:?}, and it ended because of {:?}", seen.why[n]);
             assert!(!there || seen.in_time[n], "request {n} did something after it had ended because of {:?}", seen.why[n]);
             // What may have been done is never called undone.
             assert!(n != 2 || *outcome != "not run", "it had begun");

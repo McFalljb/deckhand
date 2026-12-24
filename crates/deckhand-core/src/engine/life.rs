@@ -58,7 +58,7 @@ pub(super) struct Part {
     task: Task,
     /// What the whole waits with. The part's answer ends it.
     wait: u64,
-    /// It changed something, or did more than look.
+    /// It changed something, or did more than look: as for a wait.
     did: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,8 @@ pub(super) struct Wait {
     pub step: Box<dyn AnyStep>,
     /// Of what is waited for.
     pub effect: Effect,
+    /// It does more than look, and has left: nobody may say that nothing was done.
+    did: bool,
     on: Held,
     until: Option<Moment>,
     /// Why its job was told to end.
@@ -129,7 +131,13 @@ enum Next {
 /// What goes on now, in a unit of its own.
 pub(super) enum Goes {
     Command(RequestId),
-    Step { of: Option<RequestId>, step: Box<dyn AnyStep>, came: Came },
+    /// `did`: what it waited for did something, however it came out.
+    Step {
+        of: Option<RequestId>,
+        step: Box<dyn AnyStep>,
+        came: Came,
+        did: bool,
+    },
 }
 /// What leaves once a wait is registered.
 pub(super) enum Leaves {
@@ -186,20 +194,28 @@ impl Life {
     pub fn has_result_now(&mut self, id: RequestId) -> bool {
         !std::mem::replace(&mut self.change(id).told, true)
     }
-    /// A unit of it changed something, or began more than a look.
+    /// A unit of it changed something.
     pub fn did(&mut self, id: RequestId) {
         self.change(id).part.iter_mut().for_each(|part| part.did = true);
     }
-    /// Nobody wants it any more. Whoever takes it up next sees that, and what it waits for ends. Not a call that acts:
-    /// whoever was asked can't be stopped, and says what became of it.
+    /// This leaves now, and does more than look.
+    pub fn acts(&mut self, id: u64) {
+        let wait = self.waits.get_mut(&id).expect("nothing has ended it yet");
+        wait.did = true;
+        if let Some(of) = wait.of {
+            self.did(of);
+        }
+    }
+    /// Nobody wants it any more. Whoever takes it up next sees that, and what it waits for ends. Whoever was called can't be
+    /// stopped: if that acts, they get the moment that a job has, to say what became of it.
     pub fn cancel(&mut self, id: RequestId, why: Refusal, now: Moment, io: &mut dyn Io) {
         // (it can have ended in the very unit that cancels it)
         let Some(request) = self.requests.get_mut(&id).filter(|request| request.cancelled.is_none()) else { return };
         request.cancelled = Some(why.clone());
-        if let At::Waits(wait) = request.at
-            && !matches!(self.waits[&wait], Wait { on: Held::Call { .. }, effect: Effect::Writes | Effect::Acts, .. })
-        {
-            self.stop(wait, why, now, io);
+        let At::Waits(wait) = request.at else { return };
+        match self.waits.get_mut(&wait) {
+            Some(Wait { on: Held::Call { .. }, effect: Effect::Writes | Effect::Acts, until: Some(until), .. }) => *until = (*until).min(now.after(CANCEL_WAIT)),
+            _ => self.stop(wait, why, now, io),
         }
     }
     /// It has its end, and isn't here any more. If that was only its part, the whole goes on with it: `None`.
@@ -223,16 +239,16 @@ impl Life {
             Next::Command(id) => return Some(Goes::Command(id)),
             Next::Step(id) => id,
         };
-        let Some(Wait { of, step, effect, on: Held::Came(mut came), .. }) = self.waits.remove(&id) else { panic!("only what has come is in the line") };
+        let Some(Wait { of, step, mut did, on: Held::Came(mut came), .. }) = self.waits.remove(&id) else { panic!("only what has come is in the line") };
         if let Some(of) = of {
             let request = self.change(of);
             request.at = At::Next;
-            let did = request.part.take_if(|part| part.wait == id).map_or(effect > Effect::Looks, |part| part.did);
+            did = request.part.take_if(|part| part.wait == id).map_or(did, |part| part.did);
             if let Some(why) = request.cancelled.as_ref().filter(|_| !did) {
                 came = Err(why.clone());
             }
         }
-        Some(Goes::Step { of, step, came })
+        Some(Goes::Step { of, step, came, did })
     }
 }
 
@@ -257,7 +273,7 @@ impl Life {
             }
             What::Word => (Held::Word, Some(begun.at_most), Leaves::Nothing),
         };
-        self.waits.insert(id, Wait { of, step: begun.step, effect, on, until: at_most.map(|at_most| now.after(at_most)), why: None });
+        self.waits.insert(id, Wait { of, step: begun.step, effect, did: false, on, until: at_most.map(|at_most| now.after(at_most)), why: None });
         if let Some(of) = of {
             self.change(of).at = at;
         }

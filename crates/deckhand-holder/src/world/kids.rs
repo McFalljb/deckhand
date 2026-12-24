@@ -200,7 +200,7 @@ impl Kids {
                 continue;
             };
             kid.gone = true;
-            self.ended.forget(key);
+            self.ended.forget(key, Some(process));
             return Some((key, Exit { code: exit.code, signal: exit.signal }));
         }
         None
@@ -276,8 +276,8 @@ impl Kids {
         }
     }
     pub fn forget(&mut self, key: ChildKey) {
-        self.all.remove(&key);
-        self.ended.forget(key);
+        let process = self.all.remove(&key).and_then(|kid| kid.process);
+        self.ended.forget(key, process);
     }
 
     /// Those that still run, and whether they are on a terminal.

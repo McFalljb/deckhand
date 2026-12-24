@@ -57,8 +57,12 @@ impl Ended {
         }
     }
 
-    /// Nothing more is to be heard of it.
-    pub fn forget(&mut self, key: ChildKey) {
+    /// Nothing more is to be heard of it, also not that it has ended: that would wait for ever for somebody to ask.
+    pub fn forget(&mut self, key: ChildKey, process: Option<Pid>) {
+        if let Some(process) = process.filter(|p| self.watched.get(&p.as_raw_nonzero().get()) == Some(&key)) {
+            self.watched.remove(&process.as_raw_nonzero().get());
+            self.ends.unwatch(process);
+        }
         self.unwatched.remove(&key);
         self.told.remove(&key);
         self.ask.retain(|k| *k != key);
@@ -105,5 +109,23 @@ impl Ended {
     #[cfg(not(target_os = "linux"))]
     pub fn signal(&self, _process: Pid, _signal: i32, _group: bool) -> Option<io::Result<()>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failed start can be reaped before its end is told. Kept, that would wake the holder every 2 ms for ever.
+    #[test]
+    fn the_end_of_a_forgotten_one_is_not_kept() {
+        let (mut ends, key) = (Ended::new().unwrap(), ChildKey::new(1).unwrap());
+        let mut child = std::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let pid = Pid::from_child(&child);
+        ends.watch(key, pid).unwrap();
+        child.wait().unwrap();
+        ends.forget(key, Some(pid));
+        assert!(!ends.look().unwrap());
+        assert_eq!(ends.look_after(), None);
     }
 }

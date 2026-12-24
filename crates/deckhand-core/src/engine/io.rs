@@ -64,9 +64,11 @@ pub enum Event {
         link: LinkId,
         bytes: Vec<u8>,
     },
-    /// It is gone, whoever ended it.
+    /// It is gone. `by_them`: the other end closed it, or its program ended. Not after a `drop_link`, nor when the edge gave it
+    /// up, over a broken frame for example: then whoever it was may still live, and come back.
     Closed {
         link: LinkId,
+        by_them: bool,
     },
     /// The link has room for the views that `MessageBus::view` had none for.
     Room {

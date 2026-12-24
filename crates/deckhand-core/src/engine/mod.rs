@@ -263,7 +263,7 @@ impl Core {
         match event {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
-            Event::Closed { link } => self.closed(link),
+            Event::Closed { link, by_them } => self.closed(link, by_them),
             Event::Room { link } => {
                 // (a call can have taken its view with it meanwhile)
                 if self.shown.get(&link).is_some_and(Shown::waits) {
@@ -919,4 +919,5 @@ impl Domain for Own {
         }
     }
 }
-const TICK: std::time::Duration = std::time::Duration::from_secs(60);
+/// As in v1: plugins count on it.
+const TICK: std::time::Duration = std::time::Duration::from_secs(30);

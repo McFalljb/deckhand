@@ -211,6 +211,10 @@ impl Waits {
             asked.cancelled = true;
         }
     }
+    /// What a client's requests wait for from somebody else: an answer to a call, or a word. No job, begun or queued.
+    pub fn only_waited_for_by(&self, client: u64) -> impl Iterator<Item = u64> {
+        self.all.iter().filter(move |(_, wait)| matches!(wait.on, Held::Call { .. } | Held::Word) && wait.asked.as_ref().is_some_and(|asked| asked.id.client == client)).map(|(id, _)| *id)
+    }
     pub fn on_link(&self, link: LinkId) -> Vec<u64> {
         self.all.iter().filter(|(_, wait)| matches!(wait.on, Held::Call { link: of, .. } if of == link)).map(|(id, _)| *id).collect()
     }

@@ -216,20 +216,22 @@ fn the_user_is_asked_before_something_is_lost() {
     assert_eq!(desk.answer(&mut window), Refused(ErrorCode::AlreadyAnswered));
 }
 
-/// Also when it was about a part. Whoever sends it again hears the same, and the user isn't asked twice.
+/// From the browser as well, and also when it was about a part. Whoever sends it again hears the same, and the user isn't
+/// asked twice.
 #[test]
 fn a_no_is_recorded() {
     let mut desk = Desk::new();
-    let mut window = desk.window();
     let mut agent = desk.agent(1, Level::Free);
-    for script in ["set a 1", "of whole; do (set a 1)"] {
+    for (script, here) in [("set a 1", true), ("of whole; do (set a 1)", false)] {
+        let mut user = if here { desk.window() } else { desk.browser() };
         desk.does(|cx| cx.model.probe.set("lost", "npm"));
         let id = desk.runs(&mut agent, script);
         let ask = *desk.core.model.engine.asks.iter().next().unwrap().0;
-        desk.asks(&mut window, ConfirmCancel { ask });
+        desk.asks(&mut user, ConfirmCancel { ask });
+        desk.asks(&mut user, ConfirmCancel { ask });
+        assert_eq!(desk.heard(&mut user), [Done, Refused(ErrorCode::AlreadyAnswered)]);
         desk.restart(Ends::Killed);
         desk.does(|cx| cx.model.probe.unset("lost"));
-        desk.comes_back(&mut window);
         desk.comes_back(&mut agent);
         assert_eq!(outcome(&mut desk, &mut agent, id), "refused", "{script}");
         desk.says(&agent, &ClientMessage::Command(Request { id, command: a_script(script) }));
@@ -736,6 +738,67 @@ fn a_command_whose_sender_went_is_done_once_and_nobody_else_hears_of_it() {
     assert_eq!(outcome(&mut desk, &mut agent, id), "unknown");
 }
 
+/// Nobody is there for the answer any more. A tool that gives a command line up after a minute leaves no page behind that is
+/// waited for.
+#[test]
+fn what_a_program_only_waits_for_ends_with_it() {
+    // (all places for programs are taken, so `act` is still in the queue)
+    for (script, by_them, end) in [
+        ("copy x; set a 1", true, "not run"),
+        ("wait w; set a 1", true, "not run"),
+        ("of b; do (wait w; set a 1)", true, "not run"),
+        ("open https://a.example; set a 1", true, "unknown"),
+        ("look x; set a 1", true, "done"),
+        ("act x; set a 1", true, "done"),
+        ("copy x; set a 1", false, "running"),
+        ("wait w; set a 1", false, "running"),
+    ] {
+        let mut desk = Desk::new();
+        let (_window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+        let places = crate::limits::workers(io::Pool::Programs).0;
+        desk.does(|cx| (0..places).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
+        let id = desk.runs(&mut agent, script);
+        if by_them {
+            desk.hangs_up(&agent)
+        } else {
+            desk.leaves(&agent)
+        }
+        if end == "done" {
+            desk.works("n0.");
+            desk.works("\"x\"");
+        }
+        assert_eq!(desk.core.waits.of_requests().count(), usize::from(end == "running"), "{script}");
+        // (its next command line asks)
+        let mut next = desk.agent(1, Level::Free);
+        assert_eq!((outcome(&mut desk, &mut next, id), row(&desk, "a").is_some()), (end, end == "done"), "{script}");
+    }
+    // The window and a browser come back, and so does an agent's integration.
+    let mut desk = Desk::new();
+    for user in [desk.window(), desk.browser()] {
+        let mut user = user;
+        desk.runs(&mut user, "wait w");
+        desk.hangs_up(&user);
+    }
+    assert_eq!(desk.core.waits.of_requests().count(), 2);
+}
+
+/// The user is seldom back at the desk by the time that a command line is given up. What they are asked is the command itself.
+#[test]
+fn a_question_stays_when_the_program_that_asked_has_ended() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    desk.does(|cx| cx.model.probe.set("lost", "npm"));
+    let id = desk.runs(&mut agent, "set a 1; bell Done");
+    desk.hangs_up(&agent);
+    let (ask, _, token) = desk.question(&mut window).unwrap();
+    for end in [Done, Refused(ErrorCode::AlreadyAnswered)] {
+        desk.asks(&mut window, ConfirmAccept { ask, token: token.clone() });
+        assert_eq!(desk.answer(&mut window), end);
+    }
+    let mut next = desk.agent(1, Level::Free);
+    assert_eq!((outcome(&mut desk, &mut next, id), row(&desk, "a").as_deref(), unread(&window)), ("done", Some("1"), 1));
+}
+
 /// That is nearly every command of the CLI: it has its answer, and ends.
 #[test]
 fn a_client_with_nothing_to_come_back_for_is_forgotten_at_once() {
@@ -1006,6 +1069,25 @@ fn there_is_one_window_and_it_is_the_newer_one() {
     assert!(opens(&mut desk, 50, 5).is_ok());
 }
 
+/// A client that is older or newer than this core, for example. It hears which command it was, and goes on.
+#[test]
+fn a_message_that_cant_be_read_costs_only_itself() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let id = desk.runs(&mut window, "set a 1");
+    assert_eq!(desk.answer(&mut window), Done);
+    let store = desk.there.0.borrow().store.clone();
+    let next = RequestId { seq: (id.seq.get() + 1).into(), ..id };
+    let old = format!(r#"{{"type":"command","id":"{next}","command":{{"type":"set_pi_inline","on":false}}}}"#);
+    for (bytes, said) in [(old.as_str(), vec![Refused(ErrorCode::UnknownCommand)]), ("no JSON", vec![]), (r#"{"type":"term.prompts"}"#, vec![])] {
+        desk.turn(Event::Said { link: window.link, bytes: bytes.into() });
+        assert_eq!(desk.heard(&mut window), said, "{bytes}");
+    }
+    assert!(desk.there.0.borrow().store == store);
+    desk.runs(&mut window, "set b 1");
+    assert_eq!((desk.answer(&mut window), row(&desk, "b").as_deref()), (Done, Some("1")));
+}
+
 #[test]
 fn before_its_hello_a_link_is_nobody() {
     let mut desk = Desk::new();
@@ -1018,7 +1100,7 @@ fn before_its_hello_a_link_is_nobody() {
     desk.turn(Event::Opened { link: silent, peer: a_browser().0 });
     desk.later(crate::limits::HELLO_WAIT);
     assert!(desk.there.0.borrow().dropped.contains(&silent));
-    desk.turn(Event::Closed { link: silent });
+    desk.turn(Event::Closed { link: silent, by_them: false });
 }
 
 /// Also what they had sent before that isn't done any more.
@@ -1232,6 +1314,20 @@ fn others_hear_of_each_command_that_is_meant_to_change_something() {
     assert_eq!(events(desk.hears(&mut agent)), [], "it isn't told of its own");
     // The log has each of them once.
     assert_eq!(desk.there.0.borrow().happened, heard.iter().map(|event| serde_json::to_string(event).unwrap()).collect::<Vec<_>>());
+}
+
+#[test]
+fn whoever_listens_hears_every_30_seconds_that_time_goes_on() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.later(Duration::from_secs(120));
+    assert_eq!(desk.core.next_deadline(), None, "nobody is woken for nothing");
+    desk.says(&window, &ClientMessage::EventsSubscribe(listens()));
+    let ticks = |desk: &mut Desk, window: &mut Someone, seconds| {
+        desk.later(Duration::from_secs(seconds));
+        events(desk.hears(window)).iter().filter(|event| matches!(event.what, Happened::Tick(_))).count()
+    };
+    assert_eq!([29, 1, 29, 1].map(|seconds| ticks(&mut desk, &mut window, seconds)), [0, 1, 0, 1]);
 }
 
 /// Two agents that heard of themselves would talk to themselves for ever. It is the same now and later.
@@ -1456,6 +1552,15 @@ fn only_what_moved_is_built_again() {
     assert_eq!(built(&mut desk, &bell), [ViewName::Notifications]);
     // (a domain that only fills something in counts as well)
     assert_eq!(built(&mut desk, &|cx| cx.model.probe.set("a", "1")), [ViewName::Confirmations]);
+
+    // It is sent once for each time that it moved, and not when nothing did.
+    let mut agent = desk.agent(1, Level::Free);
+    let sent = |desk: &Desk| desk.there.0.borrow().trail.iter().filter(|it| **it == format!("view.delta {}", window.link.0)).count();
+    for (script, moves) in [("bell x", 1), ("set a 1", 0), ("bell y; refuse no", 0), ("look x", 0), ("bell y", 1)] {
+        let before = sent(&desk);
+        desk.runs(&mut agent, script);
+        assert_eq!(sent(&desk) - before, moves, "{script}");
+    }
 }
 
 // ---- the store
@@ -1572,7 +1677,7 @@ fn one_client_too_many_is_told_so() {
     let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
     let full = desk.opens(Peer::Program { line: vec![], ours: true }, kind).err().map(|refusal| refusal.code());
     assert_eq!(full, Some(ErrorCode::TooManyLinks));
-    desk.turn(Event::Closed { link: more[0] });
+    desk.turn(Event::Closed { link: more[0], by_them: false });
     desk.window();
     desk.runs(&mut agent, "set a 1");
     assert_eq!(desk.answer(&mut agent), Done);

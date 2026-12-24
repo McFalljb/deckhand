@@ -56,6 +56,10 @@ impl Link {
     pub(super) fn new(peer: Peer, epoch: StoreEpoch, until: Moment) -> Self {
         Self { peer, caller: None, integration: None, client: None, epoch, token: None, events: None, until: Some(until) }
     }
+    /// A command line, or an agent's tools: it has one link, and no other when that is gone.
+    fn is_a_program(&self) -> bool {
+        self.integration.is_none() && matches!(self.caller, Some(Caller::Agent { .. } | Caller::Script {} | Caller::Sandboxed { .. }))
+    }
 }
 
 /// For the domains above.
@@ -280,7 +284,7 @@ impl Core {
         true
     }
 
-    pub(super) fn closed(&mut self, link: LinkId) -> Ran {
+    pub(super) fn closed(&mut self, link: LinkId, by_them: bool) -> Ran {
         self.keep_rev(link);
         self.shown.remove(&link);
         let Some(it) = self.model.engine.links.get(&link).cloned() else { return Ok(()) };
@@ -296,6 +300,12 @@ impl Core {
         })?;
         // (its client can have another link by now)
         let Some(client) = it.client.filter(|client| self.model.engine.link_of(*client).is_none()) else { return Ok(()) };
+        // A program that hung up has ended, and nobody is there for its answer: what it only waited for ends with it. Not if the
+        // link was closed on this side, for then it can come back. And not a job, nor a question to the user: a tool gives a
+        // command line up long before they are back at the desk, and their yes still does it.
+        if by_them && it.is_a_program() {
+            self.ready.extend(self.waits.only_waited_for_by(client).map(Ready::Cancel));
+        }
         if !self.has_something_for(client) {
             return self.forget(client);
         }

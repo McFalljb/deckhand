@@ -455,8 +455,12 @@ impl Desk {
     pub fn has(&mut self, client: &Someone) {
         self.says(client, &ClientMessage::Received(Received { serial: client.serial }));
     }
+    /// Its link is lost, and it may come back.
     pub fn leaves(&mut self, client: &Someone) {
-        self.turn(Event::Closed { link: client.link });
+        self.turn(Event::Closed { link: client.link, by_them: false });
+    }
+    pub fn hangs_up(&mut self, client: &Someone) {
+        self.turn(Event::Closed { link: client.link, by_them: true });
     }
     /// The next message on its link. There is room again once it is read.
     fn next(&mut self, link: LinkId) -> Option<CoreMessage> {

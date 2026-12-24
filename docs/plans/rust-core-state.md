@@ -37,8 +37,8 @@ Facts about the build Mac are in a file outside the repository, named by the orc
   test is corrected in #711; v2 doesn't copy the behaviour (plan §3.2).
 
 ## Now
-**Wave 1 is being built.** Wave 0 is complete. Merged: W1-E, W1-B, W1-F, W1-C, W1-D, W1-A (but for its part 3), **W2-B**, and `main` up to `v0.32.3`. All of CI passed at `5007cdde2` (by hand, the window on macOS, Linux and Windows and
-the browser scenes included) and what a push starts at `3ac356d08` (run 51563219943, with W1-A and W2-B in it); since then only plan documents changed here.
+**Wave 1 is being built.** Wave 0 is complete. Merged: W1-E, W1-B, W1-F, W1-C, W1-D, W1-A (but for its part 3; with the comparison of v1's views), **W2-B**, and `main` up to `v0.32.3`. All of CI passed at `5007cdde2` (by hand, the window on macOS, Linux and Windows and
+the browser scenes included) and what a push starts at `53033bc1b` (run 51586565747, with W1-A parts 1 and 2, the views comparison and W2-B in it).
 
 1. **W1-A is merged** (parts 1 and 2, with the design review's changes, v1's answers and both halves of the last review). The orchestrator checked the last fixes itself: the reviewers' own steps, 11 planted faults, all caught, the search for refusals whose named settings
    don't lift them with ten times the settings and five seeds, and damaged messages again. Green on GitHub's macOS and Linux (run 51545536411), 507 tests. In it, one ability came back that a fix had taken from Atlas: to set one project's flags and account when the user agrees.

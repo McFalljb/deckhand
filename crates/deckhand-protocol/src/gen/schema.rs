@@ -40,7 +40,7 @@ pub fn whole() -> Value {
     let errors: Map<String, Value> = (ErrorCode::ALL.iter())
         .map(|code| {
             let next = code.next_step();
-            (code.as_str().into(), json!({ "then": next.then, "say": next.say, "commands": next.commands }))
+            (code.as_str().into(), json!({ "then": next.then, "say": next.say, "commands": next.commands() }))
         })
         .collect();
     json!({

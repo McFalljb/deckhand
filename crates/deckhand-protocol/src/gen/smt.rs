@@ -20,8 +20,9 @@ pub const FOLDER: &str = "schema/smt";
 
 const CONFINEMENTS: &[Confinement] = &[Confinement::None, Confinement::Sandboxed, Confinement::ReadOnly, Confinement::NotKnown];
 
-pub fn files() -> BTreeMap<&'static str, String> {
-    [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial()), ("tool_calls.json", super::catalogue::calls())].into()
+pub(super) fn files() -> super::Files {
+    let files = [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial()), ("tool_calls.json", super::agent::calls::calls())];
+    files.map(|(name, text)| (name.into(), text)).into()
 }
 
 /// A steady stream of choices: the same examples each time.

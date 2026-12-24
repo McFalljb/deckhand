@@ -1,40 +1,141 @@
 //! The committed files are what the types make: whoever changes a type, or a file by hand, hears of it here.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use deckhand_protocol::{
-    r#gen::{FOLDER, differing, files, smt, stale, write},
+    r#gen::{FOLDER, Files, make, stale, write},
     view::ViewName,
 };
+
+/// What is in `schema/v2`.
+fn files() -> Files {
+    make().unwrap().into_iter().find(|(folder, _)| *folder == FOLDER).unwrap().1
+}
 
 #[test]
 fn the_committed_files_are_up_to_date() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let found = [stale(&root.join(FOLDER)).unwrap(), differing(&root.join(smt::FOLDER), &smt::files()).unwrap()].concat();
-    assert_eq!(found, Vec::<std::path::PathBuf>::new(), "run: cargo run -p deckhand-protocol --features export --bin deckhand-gen");
+    let found: Vec<_> = make().unwrap().iter().flat_map(|(folder, files)| stale(&root.join(folder), files).unwrap()).collect();
+    assert_eq!(found, Vec::<PathBuf>::new(), "run: cargo run -p deckhand-protocol --features export --bin deckhand-gen");
 }
 
 #[test]
 fn the_same_bytes_every_time() {
-    assert_eq!(files(), files());
-    assert_eq!(smt::files(), smt::files());
+    assert_eq!(make().unwrap(), make().unwrap());
 }
 
+/// In the folders of the folder, too, which is where the agents' files are.
 #[test]
 fn a_hand_edit_a_missing_file_and_a_strange_one_are_found() {
-    let folder = tempfile::tempdir().unwrap();
+    let (folder, files) = (tempfile::tempdir().unwrap(), files());
     let folder = folder.path();
-    let names = |found: Vec<std::path::PathBuf>| found.iter().map(|path| path.file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!(names(stale(&folder.join("not there")).unwrap()).len(), files().len());
-    write(folder).unwrap();
-    assert_eq!(names(stale(folder).unwrap()), [""; 0]);
+    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(left().len(), files.len());
+    write(folder, &files).unwrap();
+    assert_eq!(left(), [""; 0]);
 
-    let edited = folder.join("deckhand.d.ts");
-    fs::write(&edited, fs::read_to_string(&edited).unwrap().replacen("string", "number", 1)).unwrap();
-    fs::remove_file(folder.join("protocol.gen.ts")).unwrap();
-    fs::write(folder.join("old.gen.ts"), "").unwrap();
-    fs::create_dir(folder.join("agent")).unwrap(); // the agent surface's own
-    assert_eq!(names(stale(folder).unwrap()), ["deckhand.d.ts", "old.gen.ts", "protocol.gen.ts"]);
+    for name in ["deckhand.d.ts", "agent/mcp/claude.json"] {
+        let edited = fs::read_to_string(folder.join(name)).unwrap().replacen("string", "number", 1);
+        fs::write(folder.join(name), edited).unwrap();
+    }
+    for gone in ["protocol.gen.ts", "agent/pi.gen.ts"] {
+        fs::remove_file(folder.join(gone)).unwrap();
+    }
+    // (an empty folder, too)
+    fs::create_dir(folder.join("agent/skills")).unwrap();
+    for strange in ["old.gen.ts", "agent/mcp/cursor.json"] {
+        fs::write(folder.join(strange), "").unwrap();
+    }
+    let all = ["agent/mcp/claude.json", "agent/mcp/cursor.json", "agent/pi.gen.ts", "agent/skills", "deckhand.d.ts", "old.gen.ts", "protocol.gen.ts"];
+    assert_eq!(left(), all);
+    // Written anew only the strange ones are left. They are somebody's to delete.
+    write(folder, &files).unwrap();
+    assert_eq!(left(), ["agent/mcp/cursor.json", "agent/skills", "old.gen.ts"]);
+}
+
+/// A link is replaced and never followed, a pipe is named without being opened, and where something is in the way nothing
+/// is written at all.
+#[test]
+fn only_plain_files_are_read_and_written() {
+    let (there, elsewhere, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), files());
+    let folder = there.path();
+    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+    write(folder, &files).unwrap();
+    let (theirs, linked) = (elsewhere.path().join("theirs"), folder.join("agent/mcp/claude.json"));
+    // (with the same text, so only what it is can give it away)
+    fs::rename(&linked, &theirs).unwrap();
+    symlink(&theirs, &linked).unwrap();
+    symlink(&theirs, folder.join("agent/mcp/claude.json.new")).unwrap();
+    fs::write(folder.join("agent/commands.md.new"), "by hand").unwrap();
+    let pipe = folder.join("protocol.gen.ts");
+    fs::remove_file(&pipe).unwrap();
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    assert_eq!(left(), ["agent/commands.md.new", "agent/mcp/claude.json", "agent/mcp/claude.json.new", "protocol.gen.ts"]);
+    fs::write(&theirs, "theirs").unwrap();
+    write(folder, &files).unwrap();
+    // (what somebody else left beside a file is theirs, whatever it is called)
+    let not_ours = ["agent/commands.md.new", "agent/mcp/claude.json.new"];
+    assert_eq!((left(), &*fs::read_to_string(&theirs).unwrap()), (not_ours.map(Into::into).into(), "theirs"));
+    assert_eq!(fs::read_to_string(folder.join(not_ours[0])).unwrap(), "by hand");
+    not_ours.iter().for_each(|name| fs::remove_file(folder.join(name)).unwrap());
+
+    // In the way: a folder where a file belongs, and a link where a folder does.
+    let edited = folder.join("agent/commands.md");
+    for (at, link) in [("protocol.schema.json", false), ("agent/mcp", true)] {
+        let at = folder.join(at);
+        fs::write(&edited, "edited").unwrap();
+        fs::rename(&at, elsewhere.path().join("before")).unwrap();
+        if link {
+            symlink(elsewhere.path(), &at).unwrap()
+        } else {
+            fs::create_dir(&at).unwrap()
+        }
+        assert!(stale(folder, &files).unwrap().contains(&at), "{}", at.display());
+        assert!(write(folder, &files).unwrap_err().to_string().ends_with("is in the way"));
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "edited");
+        if link {
+            fs::remove_file(&at).unwrap()
+        } else {
+            fs::remove_dir(&at).unwrap()
+        }
+        fs::rename(elsewhere.path().join("before"), &at).unwrap();
+    }
+    write(folder, &files).unwrap();
+    assert_eq!(left(), [""; 0]);
+}
+
+/// If one can't be written, all stay as they were, nothing of this run is left, and nothing else is gone.
+#[test]
+fn all_are_written_or_none() {
+    let there = tempfile::tempdir().unwrap();
+    let folder = there.path();
+    let files = |text: &str, last: &str| Files::from([("a".to_string(), text.to_string()), ("in/b".into(), text.into()), (last.into(), text.into())]);
+    let read = || {
+        let mut all: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| (path.file_name().unwrap().to_owned(), fs::read_to_string(&path).unwrap()))
+            .collect();
+        all.sort();
+        (all, fs::read_dir(folder.join("in")).unwrap().count(), fs::read_to_string(folder.join("in/b")).unwrap())
+    };
+    write(folder, &files("before", "z")).unwrap();
+    for theirs in ["a.new", "z.new"] {
+        fs::write(folder.join(theirs), "theirs").unwrap();
+    }
+    let before = read();
+    assert_eq!((before.0.len(), before.1), (4, 1));
+    // (no folder takes a name of that length)
+    assert!(write(folder, &files("after", &"z".repeat(300))).is_err());
+    assert_eq!(read(), before);
+    write(folder, &files("after", "z")).unwrap();
+    assert_eq!((read().0.len(), read().2.as_str()), (4, "after"));
 }
 
 /// The plugin SDK has everything a plugin can meet, and nothing it isn't shown.

@@ -6,6 +6,7 @@
       "description": "What `confirm.accept` takes: whoever has it may say yes. Only somebody who `may_answer` is told it."
     },
     "AccountName": {
+      "maxLength": 512,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
     },
@@ -28131,6 +28132,7 @@
       "type": "object"
     },
     "Line": {
+      "maxLength": 512,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
     },
@@ -54049,7 +54051,7 @@
       "commands": [
         "app.events"
       ],
-      "say": "See what the app said before with {0}.",
+      "say": "See what the app said before with {app.events}.",
       "then": "change"
     },
     "app_not_responding": {
@@ -54057,14 +54059,14 @@
         "app.events",
         "app.restart"
       ],
-      "say": "See what it said last with {0}. If that is no help, start it again with {1}.",
+      "say": "See what it said last with {app.events}. If that is no help, start it again with {app.restart}.",
       "then": "change"
     },
     "bad_arguments": {
       "commands": [
         "help"
       ],
-      "say": "See the arguments and an example with {0}.",
+      "say": "See the arguments and an example with {help}.",
       "then": "change"
     },
     "bad_message": {
@@ -54108,7 +54110,7 @@
         "doc.keep",
         "doc.reload"
       ],
-      "say": "Compare with {0}. Then keep yours with {1}, or take the file's with {2}.",
+      "say": "Compare with {doc.compare}. Then keep yours with {doc.keep}, or take the file's with {doc.reload}.",
       "then": "change"
     },
     "core_outdated": {
@@ -54120,7 +54122,7 @@
       "commands": [
         "browser.screenshot"
       ],
-      "say": "Something lies over it. Look at the page with {0}, close what covers it, or scroll.",
+      "say": "Something lies over it. Look at the page with {browser.screenshot}, close what covers it, or scroll.",
       "then": "change"
     },
     "credentials_file": {
@@ -54137,7 +54139,7 @@
       "commands": [
         "browser.read"
       ],
-      "say": "Do first what the page wants done before it: {0}.",
+      "say": "Do first what the page wants done before it: {browser.read}.",
       "then": "change"
     },
     "disk_full": {
@@ -54149,7 +54151,7 @@
       "commands": [
         "agent.send"
       ],
-      "say": "Nobody waits for this answer any more. Send a message of your own with {0} if it still matters.",
+      "say": "Nobody waits for this answer any more. Send a message of your own with {agent.send} if it still matters.",
       "then": "stop"
     },
     "forgotten": {
@@ -54161,14 +54163,14 @@
       "commands": [
         "agent.send"
       ],
-      "say": "If another agent started you, tell it what is needed: {0}. If none did, tell the user.",
+      "say": "If another agent started you, tell it what is needed: {agent.send}. If none did, tell the user.",
       "then": "change"
     },
     "gone": {
       "commands": [
         "state.get"
       ],
-      "say": "See what is still open with {0}.",
+      "say": "See what is still open with {state.get}.",
       "then": "change"
     },
     "hello_first": {
@@ -54210,14 +54212,14 @@
       "commands": [
         "machine.update"
       ],
-      "say": "Update Deckhand there with {0}.",
+      "say": "Update Deckhand there with {machine.update}.",
       "then": "ask_user"
     },
     "missing_tools": {
       "commands": [
         "agent.capabilities"
       ],
-      "say": "Choose a harness or profile that has them: {0}.",
+      "say": "Choose a harness or profile that has them: {agent.capabilities}.",
       "then": "change"
     },
     "mixed_machines": {
@@ -54244,14 +54246,14 @@
       "commands": [
         "browser.navigate"
       ],
-      "say": "Load a page in the tab first: {0}.",
+      "say": "Load a page in the tab first: {browser.navigate}.",
       "then": "change"
     },
     "no_result": {
       "commands": [
         "agent.status"
       ],
-      "say": "See how far it got with {0}. Send it what is missing, or start it again.",
+      "say": "See how far it got with {agent.status}. Send it what is missing, or start it again.",
       "then": "change"
     },
     "no_room": {
@@ -54273,7 +54275,7 @@
       "commands": [
         "browser.read"
       ],
-      "say": "Find the right field with {0}, and name it.",
+      "say": "Find the right field with {browser.read}, and name it.",
       "then": "change"
     },
     "not_accepting": {
@@ -54300,7 +54302,7 @@
       "commands": [
         "state.get"
       ],
-      "say": "It may have been closed or renamed. See what there is now with {0}.",
+      "say": "It may have been closed or renamed. See what there is now with {state.get}.",
       "then": "change"
     },
     "not_in_document": {
@@ -54312,21 +54314,21 @@
       "commands": [
         "agent.install"
       ],
-      "say": "Install it with {0}.",
+      "say": "Install it with {agent.install}.",
       "then": "ask_user"
     },
     "not_now": {
       "commands": [
         "state.get"
       ],
-      "say": "Look at its state with {0} first.",
+      "say": "Look at its state with {state.get} first.",
       "then": "change"
     },
     "not_on_page": {
       "commands": [
         "browser.read"
       ],
-      "say": "Read the page with {0}, and name something that is there now.",
+      "say": "Read the page with {browser.read}, and name something that is there now.",
       "then": "change"
     },
     "not_permitted": {
@@ -54353,14 +54355,14 @@
       "commands": [
         "browser.read"
       ],
-      "say": "Read the page again with {0}: it isn't the one you saw.",
+      "say": "Read the page again with {browser.read}: it isn't the one you saw.",
       "then": "change"
     },
     "page_error": {
       "commands": [
         "browser.reload"
       ],
-      "say": "The page didn't answer. Load it again with {0}.",
+      "say": "The page didn't answer. Load it again with {browser.reload}.",
       "then": "change"
     },
     "page_not_allowed": {
@@ -54382,7 +54384,7 @@
       "commands": [
         "wait"
       ],
-      "say": "Wait until some of what was started has ended: {0}.",
+      "say": "Wait until some of what was started has ended: {wait}.",
       "then": "later"
     },
     "quota_exhausted": {
@@ -54419,7 +54421,7 @@
       "commands": [
         "memory.note"
       ],
-      "say": "Replace the one shown, or say that both are to be kept: {0}.",
+      "say": "Replace the one shown, or say that both are to be kept: {memory.note}.",
       "then": "change"
     },
     "slow_place": {
@@ -54436,7 +54438,7 @@
       "commands": [
         "agent.send"
       ],
-      "say": "It still runs, so just write to it: {0}.",
+      "say": "It still runs, so just write to it: {agent.send}.",
       "then": "change"
     },
     "stopped": {
@@ -54458,7 +54460,7 @@
       "commands": [
         "request.outcome"
       ],
-      "say": "It may still happen. Look with {0} before asking again.",
+      "say": "It may still happen. Look with {request.outcome} before asking again.",
       "then": "later"
     },
     "too_large": {
@@ -54475,7 +54477,7 @@
       "commands": [
         "tab.close"
       ],
-      "say": "Close tabs you opened and no longer need: {0}.",
+      "say": "Close tabs you opened and no longer need: {tab.close}.",
       "then": "change"
     },
     "unattended": {
@@ -54487,7 +54489,7 @@
       "commands": [
         "help"
       ],
-      "say": "See the commands there are with {0}.",
+      "say": "See the commands there are with {help}.",
       "then": "change"
     },
     "unknown_token": {
@@ -54514,14 +54516,14 @@
       "commands": [
         "agent.capabilities"
       ],
-      "say": "See what this harness can do with {0}.",
+      "say": "See what this harness can do with {agent.capabilities}.",
       "then": "stop"
     },
     "use_upload": {
       "commands": [
         "browser.upload"
       ],
-      "say": "Give the page its files with {0} instead.",
+      "say": "Give the page its files with {browser.upload} instead.",
       "then": "change"
     },
     "user_has_control": {
@@ -54538,7 +54540,7 @@
       "commands": [
         "agent.reply"
       ],
-      "say": "Answer the other agent first: {0}.",
+      "say": "Answer the other agent first: {agent.reply}.",
       "then": "change"
     },
     "window_too_old": {
@@ -54550,7 +54552,7 @@
       "commands": [
         "state.get"
       ],
-      "say": "See what it is with {0}, and use the command for that kind.",
+      "say": "See what it is with {state.get}, and use the command for that kind.",
       "then": "change"
     }
   },

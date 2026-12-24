@@ -184,22 +184,22 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 
   | Domain | Uses | | Domain | Uses |
   |---|---|---|---|---|
-  | `settings` | – | | `acp_harness` | activity harness acp |
-  | `policy` | – | | `sessions` | settings workspace docs terminal activity library harness |
-  | `terminal` | – | | `mail` | workspace activity harness sessions |
+  | `settings` | – | | `claude`, `pi`, `agents` | terminal activity usage memory harness; `agents` also acp |
+  | `policy` | – | | `acp_harness` | activity harness acp |
+  | `terminal` | – | | `sessions` | settings workspace docs terminal launch activity library harness |
+  | `launch` | policy terminal | | `mail` | workspace activity harness sessions |
   | `workspace` | settings policy | | `viewer` | workspace docs sessions |
   | `ledger` | policy workspace | | `tabhost` | workspace terminal activity sessions |
   | `docs` | workspace | | `comments` | docs activity harness sessions tabhost |
   | `activity` | settings terminal | | `web` | docs activity sessions tabhost |
   | `usage` | settings activity | | `atlas` | settings memory ledger harness activity sessions |
-  | `memory` | settings workspace ledger | | `jobs` | settings workspace terminal activity ledger harness sessions viewer atlas |
-  | `library` | workspace ledger | | `plugins` | settings ledger services activity harness sessions tabhost jobs |
-  | `services` | workspace terminal activity ledger | | `updates` | terminal docs activity services sessions jobs |
-  | `harness` | settings policy terminal workspace ledger activity usage memory library | | `machines` | settings terminal activity harness sessions tabhost services plugins updates |
-  | `acp` | terminal activity harness | | `toolset` | nearly all |
-  | `claude`, `pi`, `agents` | terminal activity usage memory harness; `agents` also acp | | | |
+  | `memory` | settings workspace ledger | | `jobs` | settings workspace terminal launch activity ledger harness sessions viewer atlas |
+  | `library` | workspace ledger | | `plugins` | settings launch ledger services activity harness sessions tabhost jobs |
+  | `services` | workspace terminal launch activity ledger | | `updates` | terminal docs activity services sessions jobs |
+  | `harness` | settings policy terminal launch workspace ledger activity usage memory library | | `machines` | settings terminal activity harness sessions tabhost services plugins updates |
+  | `acp` | terminal launch activity harness | | `toolset` | nearly all |
 
-  `launch` has no state and is no domain: everybody may use it.
+  `launch` keeps one stored record for each program that somebody wants, so it is a domain like any other (2026-12-24).
 - **Four rules for two that seem to need each other:**
   - A command stands in the highest domain that it touches. So one that names a tab or a session is in `sessions` or above it.
   - What a lower one has to know of a higher one, the higher one tells it beforehand, as a fact in the lower one's row.
@@ -261,7 +261,7 @@ How it is built, and what a lane writes to add a domain: [`rust-core-engine.md`]
 
   Closing a starting shell asks nothing. Text sent by a command waits for `AtPrompt` as a pending request. On `Unknown` it is sent as v1 does, if the shell itself is in front. If someone types first, or the deadline passes, it is refused. The holder checks the same facts again in the conditional write. It also keeps them, with the launch time, so a restarted core doesn't start the clock again. One function decides, and close, `send_text`, restart and `Activity` all read it.
 - **Slow work uses `Process::start`:** git, ssh, curl, indexing, long scans, child exits. Results return with a slot and generation. A stale payload is discarded, **never its reply**: the requester gets one private failure. A cancelled job keeps its slot until its end arrives. The generation says *which job*, not *whether its rows may still be seen*: that is the domain's stamp.
-- **Programs start one way.** A job, terminal or service that runs a program is built from a `LaunchPlan` ([§3.12](#312-sandbox-seams-issue-625-readiness)). Domains can't spawn directly.
+- **Programs start one way.** A job, terminal or service that runs a program is built from a `LaunchPlan` ([§3.12](#312-sandbox-seams-issue-625-readiness)). Domains can't spawn directly. **Whatever does something is the holder's child,** a job's script and a plugin's program too. Workers run only programs that look (`git status`, `claude --version`), with a time limit and in a group of their own that is killed at its end. So a core that is killed leaves nothing behind that nobody owns.
 - **Projections take `&Model`**, so building a view can't do I/O.
 - **One pipeline per command:** read → authority → confirmation → handler → the domains above hear its news → one commit, only if something durable changed → `view.delta` → what goes to others → `finished` or `result` (final, `pending` or a question). A turn does several of these one after the other if one ends what another waited for, but at most 1,000: then the next turn goes on.
 - **A refused command changes nothing.** The tables remember what was changed, and the engine takes it back. So a handler may refuse at any point of its work.
@@ -567,7 +567,7 @@ Sandboxed agents are a later project. Nine small seams go in now, because each s
 | 3 | `deckhand-protocol` | `Caller::Sandboxed { sandbox, session }` in the authority table | Fail-closed: denied unless a row allows it, and no row does yet | W1-A |
 | 4 | `deckhand-protocol` | `SandboxProfile` → `ResolvedSandbox`: canonical, hashed, versioned | Unknown fields and versions are refused | W1-A |
 | 5 | `deckhand-core` | Pure `CapSet::is_subset_of`, `Isolation`, `PolicySnapshot` and `decide` | A child's capabilities never exceed its parent's, proved in Z3 | W2-A |
-| 6 | `deckhand-core` | One `LaunchPlan { spec, placement, caps }` for every spawn | Only the `launch` module turns a plan into a job, holder request or `__pty` start | W2-A builds it; W2-E and every Wave 3–4 domain use it |
+| 6 | `deckhand-core` | One `LaunchPlan { spec, role, placement, speaks }` for every spawn. What its agent may isn't in it: `policy` says that when it starts, and again when it runs | Only the `launch` domain turns a plan into a holder request, and only it makes what a worker may run | W2-A builds it; W2-E and every Wave 3–4 domain use it |
 | 7 | `deckhand-holder-wire` | Extensible child kinds: `Pty`, `Service`, `Stdio`, and a reserved number for `SandboxHelper` | An unknown or reserved kind, or an unknown confinement field, is **refused, never ignored** | W1-B; enforced in W2-B |
 | 8 | `deckhand-serve` | Links run over any `ByteStream`, not only Unix sockets | A new stream type is refused until the hello matrix has a row for it | W2-D |
 | 9 | `deckhand-files` | One hardened `git` launcher and one copy-out helper | See below | W1-C; used by W3-A |
@@ -742,7 +742,8 @@ Deckhand can only tell agents apart when they are separate processes. Many subag
 | Subagents that Claude Code, Codex or Copilot start themselves | Inside their parent | The parent's. Deckhand can't narrow them and **never shows them as narrower** |
 
 - **Asking for less than can be enforced is refused.** `agent_start` with narrower rights on a harness that can't separate them fails with that reason.
-- **A token is bound after the process starts.** `agent_start` returns an unbound one, the spawner reports the pid, and only then does it work. An agent with two processes, such as a Codex terminal beside its app-server (D16), may have both bound.
+- **Whoever starts an agent makes its token,** and gives it to that process alone. For what Deckhand starts, that is the core. An agent that a harness starts itself, such as the fork's runner, gets it from the harness, which tells the core only the token's **hash** and the process. So no answer of the core ever holds a secret, and the child still gets what the core worked out for it.
+- **A token is bound after the process starts,** and does nothing before. It belongs to that one start: an agent with two processes, such as a Codex terminal beside its app-server (D16), has two starts and two tokens.
 - **Tokens outlive the core.** Terminals, stdio agents and background runners keep working while the core restarts, so the core stores each token's hash with its rights, its processes (pid and start time) and its holder child. At start it keeps those whose process still checks out and drops the rest.
 - **What a token is for:** knowing which agent is calling, and holding a well-behaved agent to its limits. It doesn't stop a hostile program that already runs as the user.
 

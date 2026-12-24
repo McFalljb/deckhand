@@ -95,6 +95,31 @@ impl Domain for Jobs {
 ```
 `Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
 
+**A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
+```rust
+let plan = LaunchPlan {
+    spec: Spec { program, args, folder, env: Env { is_for: For::User, sets } },  // or `For::Nobody`: a short list, and what was approved
+    role: Role::Terminal(size),
+    placement: Placement::Host,
+    speaks: Some(Speaks { speaker: Speaker::Agent(agent), tab, session }),       // it gets a token of its own
+};
+let child = launch::start(cx, Owner::Tab(tab), plan)?;                           // or it is refused, and nothing was begun
+…child = Some(child);                                                            // its key goes into your row, in the same unit
+cx.wait(on::word(launch::WAIT), Started(tab))                                    // if somebody waits to hear how it went
+
+// in `hear`. The first and the last are said again after each new link to the holder
+launch::News::Runs { child, owner, program } => …
+launch::News::Failed { child, owner, why } => …                                  // it never ran, and nothing of it is left
+launch::News::Over { child, owner, exit } => …                                   // write down how it ended, then `let_go`
+
+launch::let_go(cx, child);                                                       // in the very unit in which its owner goes. It ends what still runs
+cx.wait(on::work(launch::look(cx, spec)?), step)                                 // a program that only looks (`claude --version`) is a worker's
+```
+- **A start is never sent twice.** Its record is on the drive before the holder hears of it, and the holder's next list says what became of it. So whoever has waited in vain lets go of the child before starting another.
+- **`start` never waits.** It refuses if the holder is away or full. In the unit of something that has happened it refuses, too, since that can't be undone if the drive doesn't take the record: whoever wants a program by itself starts it in `due`, or in a step.
+- **What an agent may, `policy` says,** when it starts and again when it runs. So the row of where its rights come from is written before `start`, in the same unit.
+- **Who still has something to put in.** *W2-E:* all else that the holder is told (`cx.tell_holder` with `terminal::Sole`); `Event::Holder` from the real link, `Gone` too when a frame couldn't be sent whole; and `Exited` only after all that the program printed. *W2-D:* `Setup::installed`, `Setup::socket`, and the real `Outside::look`. *W3-C:* `launch::users_environment`, before anything can start. *W3-B:* a new tab goes with `Failed`; one that is started again keeps its old child, and so its screen and how it ended, until the new one `Runs`.
+
 **What isn't about the domain:** 5 lines for a domain with a view, 4 for each command, 7 for each wait. What can be forgotten doesn't build: a command without a handler, one that is about something and has no `about` (`cargo build` and the tests say so, `cargo check` doesn't), a reply of another type, `pending` without a wait.
 
 | `on::` | What comes | How long at most |
@@ -161,6 +186,7 @@ Until then `status` says why, and nothing that does more than look begins by its
 - **Answers are kept** until the client says that it has them, or an hour after its link. A client that has nothing to come back for, like nearly every CLI call, is forgotten at once. A no of the user's is an answer like any other. A secret and an answer over 64 KiB aren't written down: *it was done, and its answer isn't kept*. One small row for each run of a client stays, so that nobody is told `not_run` of what was let go; one that can't be read counts as *up to everything*.
 - **A file of the user's is saved by a worker** (`io::Save`), and only over what it is to replace: what the text began from, or nothing, if there was nothing. `Saved` says what became of it. If another program was there first, nothing is written, and the text stays unsaved.
 - **`folders`** holds what a handle stands for that somebody elsewhere was given. It loses a folder with its project, and that is W3-B's to do. Nothing bounds it before.
+- **What the holder is told waits for that, too.** If the store lacks what led to it, a start and a release stay here, and so does whatever comes later for the same child. A new link clears them: its list is newer.
 - **The holder's mark** (§3.4) is `Process::stored`, after each commit and before anything leaves. W2-E passes it on.
 - **A row that can't be read** stays, and its key stays taken. `unread` names it, and whoever finds no row where one is `unread` allows less, never more.
 

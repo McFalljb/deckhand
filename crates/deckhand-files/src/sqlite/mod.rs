@@ -341,7 +341,11 @@ mod tests {
         let files = || ["", "-wal", "-journal"].map(|end| std::fs::read(beside(&path, end)).ok());
         let before = files();
         assert!(before[1].as_ref().is_some_and(|log| !log.is_empty()) && look(&path, &OLD).unwrap().is_none());
-        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, false, |_| Ok(drop(other))), Err(OpenError::Newer)));
+        let it_ends = |_| {
+            drop(other);
+            Ok(())
+        };
+        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, false, it_ends), Err(OpenError::Newer)));
         assert!(files() == before);
     }
 }

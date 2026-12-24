@@ -11,9 +11,9 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::TabId,
-    message::{CallWhat, CopyText, OpenOutside},
+    message::{CallWhat, CopySecret, CopyText, OpenOutside},
     policy::Reach,
-    text::{Line, Text},
+    text::{Line, Secret, Text},
 };
 
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
     engine::{
         Cx, On, Outcome, Step, Warning,
         command::{AnyCommand, Told, told},
-        io::{Effect, Outside, Pool, Work},
+        io::{Effect, LinkId, Outside, Pool, Work},
         on,
     },
     model::{Domain, News as AnyNews, place::Place, rows::state},
@@ -162,6 +162,11 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "begin" => begin(cx, with, "")?,
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
+            // (somebody else is named, and it must not go there)
+            "secret" => {
+                let what = CallWhat::CopySecret(CopySecret { secret: Secret::new("s3"), clear_ms: 1.into() });
+                return go_on(cx, on::call(with.parse().map(LinkId).ok(), what), rest);
+            }
             "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(with).unwrap() })), rest),
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),

@@ -721,6 +721,53 @@ fn whoever_isnt_here_is_told_no_folders() {
 }
 
 #[test]
+fn nobody_sees_or_is_asked_what_isnt_for_them() {
+    use deckhand_protocol::{
+        hello::{Client as Kind, PluginHello},
+        plugin::PluginCapability,
+        policy::{Control, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
+    };
+    let mut desk = Desk::new();
+    let package = Sha256([5; 32]);
+    let mut plugin = |name: &str, may| {
+        let (mut secret, caller) = (None, Caller::Plugin { plugin: name.parse().unwrap() });
+        let given = Token { caller, gets: tokens::Gets::Plugin { package, may }, tab: None, session: None, good: tokens::Good::Anywhere };
+        desk.does(|cx| secret = Some(tokens::give(cx, given)));
+        let hello = Kind::Plugin(PluginHello { package, token: secret.unwrap() });
+        desk.opens(Peer::Program { line: vec![testing::program(9)], ours: false }, hello).unwrap()
+    };
+    let (reads, displays) = (plugin("notes", vec![PluginCapability::ReadState]), plugin("clock", vec![PluginCapability::Display]));
+    let (window, browser, mut agent) = (desk.window(), desk.browser(), desk.agent(1, Level::Free));
+    let sees = |client: &Someone| (client.views.views().notifications.is_some(), client.views.views().confirmations.is_some());
+    for (client, bell, questions) in [(&window, true, true), (&browser, true, true), (&agent, false, false), (&reads, true, false), (&displays, false, false)] {
+        let mut client = client.clone();
+        desk.watch(&mut client, &[ViewName::Notifications, ViewName::Confirmations]);
+        assert_eq!(sees(&client), (bell, questions), "{:?}", client.welcome.caller);
+    }
+    // An agent sees the desk as soon as it reaches that far.
+    let Caller::Agent { agent: id, role } = agent.welcome.caller.clone() else { panic!() };
+    let mut policies = Policies::new(Policy::preset(Level::Free));
+    for change in [PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal }), PolicyChange::Control(PolicyControl { role, control: Control::Workspace })] {
+        policies.change(None, change).unwrap();
+    }
+    let rights = policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap();
+    desk.does(|cx| tokens::change_rights(cx, &id, &rights));
+    assert_eq!((desk.hears(&mut agent), sees(&agent)), (vec![], (true, true)));
+    // What only this machine's window is for goes to no other, whoever is named.
+    let mut agent = desk.agent(3, Level::Free);
+    let mut window = desk.window();
+    let there = browser.link.0;
+    desk.runs(&mut agent, &format!("secret {there}"));
+    let [Called(call)] = desk.heard(&mut window)[..] else { panic!("the window has it") };
+    desk.answers(&window, call, done());
+    assert_eq!(desk.heard(&mut agent), [Pending, finished(Done)]);
+    desk.leaves(&window);
+    desk.runs(&mut agent, &format!("secret {there}"));
+    assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::NoWindow));
+    assert!(!desk.there.0.borrow().trail.contains(&format!("call {there}")));
+}
+
+#[test]
 fn listeners_hear_what_they_asked_for() {
     let mut desk = Desk::new();
     let (mut window, mut browser) = (desk.window(), desk.browser());

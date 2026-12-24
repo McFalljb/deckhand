@@ -354,7 +354,8 @@ fn nobody_gets_past_what_confines_them() {
                 continue;
             }
             let listed = target.is == Is::App { listed: true };
-            let near = target.at == Reach::OwnSession;
+            // What is about Deckhand as a whole writes outside every session, wherever the core says that it is.
+            let near = target.at == Reach::OwnSession && !matches!(target.is, Is::Deckhand | Is::Extent { .. });
             let lasts = !may(Confinement::ReadOnly, true);
             let [sandboxed, without_shell] = match row(*command).effect {
                 Effect::None | Effect::Lasts => [true, true],
@@ -413,7 +414,6 @@ fn nobody_gets_past_what_confines_them() {
         ProposalRestore,
         DockRecipeSave,
         DockRecipeDelete,
-        JobResume,
         JobSetEnabled,
         JobSetOwner,
         JobPause,
@@ -425,8 +425,13 @@ fn nobody_gets_past_what_confines_them() {
     assert_eq!(lasting.iter().copied().filter(|command| !files(command)).collect::<BTreeSet<_>>(), BTreeSet::from(written));
     // The commands that start a program or write a file, by name: a new one has to be looked at.
     let with = |effect| CommandName::ALL.iter().copied().filter(|command| row(*command).effect == effect).collect::<BTreeSet<_>>();
-    assert_eq!(with(Effect::MayStartPrograms), BTreeSet::from([PaneSplit]));
-    assert_eq!(with(Effect::Programs), BTreeSet::from([ShellOpen, TerminalSendText, AppOpen, AppRestart, SkillVerify, JobRun, JobSave, JobCreate, ServiceStart, ServiceRestart]));
+    assert_eq!(with(Effect::MayStartPrograms), BTreeSet::from([PaneSplit, JobSetEnabled]));
+    assert_eq!(with(Effect::Programs), BTreeSet::from([ShellOpen, TerminalSendText, AppOpen, AppRestart, SkillVerify, JobRun, JobResume, JobSave, JobCreate, ServiceStart, ServiceRestart]));
+    // To switch a job off starts nothing, and is asked about like switching it on.
+    let job = |harmless| Target { harmless, ..Target::new(Reach::AllLocal, Is::Job) };
+    let sandboxed = |level| Policy::preset(level).rights(AgentRole::Atlas, Confinement::Sandboxed, true).unwrap();
+    assert_eq!([true, false].map(|off| code(&ask(&sandboxed(Level::Balanced), JobSetEnabled, job(off)))), [None, Some(ErrorCode::UserOnly)]);
+    assert_eq!([true, false].map(|off| ask(&rights_on(Level::Strict, AgentRole::Atlas), JobSetEnabled, job(off))), [Verdict::Ask, Verdict::Ask]);
     let files = [
         WorktreeRemove,
         FileCreate,
@@ -591,6 +596,19 @@ fn only_the_user_changes_what_isnt_about_looks() {
         let target = Target::new(Reach::AllLocal, Is::setting(name));
         assert_eq!([Asker::UserInBrowser, Asker::UserElsewhere].map(|asker| code(&decide(asker, SettingSet, &target))), [away, away]);
         assert_eq!(decide(Asker::UserHere, SettingSet, &target), Verdict::Allow);
+    }
+}
+
+/// §3.7: v1 had a command for each kind of these, and only the one for the model was for Atlas in every place.
+#[test]
+fn atlas_chooses_a_harness_s_model_and_nothing_else_of_it() {
+    use deckhand_protocol::command::agents::HarnessSetting;
+    let of = |json| Is::harness_setting(&serde_json::from_value::<HarnessSetting>(json).unwrap());
+    let atlas = everything(AgentRole::Atlas, Level::Free);
+    for kind in ["model", "flags", "account", "fallback", "skip_permissions", "use"] {
+        let target = Target::new(Reach::AllLocal, of(serde_json::json!({ "kind": kind })));
+        assert_eq!(ask(&atlas, AgentConfigure, target) == Verdict::Allow, kind == "model", "{kind}");
+        assert_eq!(decide(Asker::UserHere, AgentConfigure, &target), Verdict::Allow, "{kind}");
     }
 }
 

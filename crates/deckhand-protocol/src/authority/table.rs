@@ -77,6 +77,9 @@ impl Row {
     const fn starts_programs(self) -> Self {
         Self { effect: Effect::Programs, ..self }
     }
+    const fn may_start_programs(self) -> Self {
+        Self { effect: Effect::MayStartPrograms, ..self }
+    }
     const fn writes_files(self) -> Self {
         Self { effect: Effect::Files, ..self }
     }
@@ -134,7 +137,7 @@ pub const fn of(command: CommandName) -> Row {
         TabClose => workspace(Workspace, Thing).act(CloseTab).or_what_it_started().plugin(RunProcess),
         TabFocus | TabKeep | PaneFocus | PaneZoom => workspace(Workspace, Thing).plugin(Focus),
         // (what it begins with may be a shell)
-        PaneSplit => Row { effect: Effect::MayStartPrograms, ..workspace(Workspace, Thing) }.plugin(RunProcess),
+        PaneSplit => workspace(Workspace, Thing).may_start_programs().plugin(RunProcess),
         TabMove | PaneClose | PaneResize | PaneEqualize => workspace(Workspace, Thing).plugin(RunProcess),
         TerminalCopySelection => workspace(Workspace, Thing),
         TerminalOpenLink => user(OWNER),
@@ -315,7 +318,10 @@ pub const fn of(command: CommandName) -> Row {
         JobRun => workspace(Jobs, Job).starts_programs().plugin(RunProcess),
         JobStop => workspace(Jobs, Job).plugin(RunProcess),
         JobPause => workspace(Jobs, Job).lasting().plugin(RunProcess),
-        JobResume | JobSetEnabled | JobSetOwner => deckhand(OWNER, Jobs, Job).act(WriteLibrary),
+        // (the job runs again by itself, with whatever its note says)
+        JobResume => deckhand(OWNER, Jobs, Job).act(WriteLibrary).starts_programs(),
+        JobSetEnabled => deckhand(OWNER, Jobs, Job).act(WriteLibrary).may_start_programs(),
+        JobSetOwner => deckhand(OWNER, Jobs, Job).act(WriteLibrary),
         JobSave => deckhand(HERE, Jobs, JobText).act(WriteLibrary).starts_programs(),
         JobCreate => workspace(Jobs, JobText).starts_programs().plugin(FileWrite),
         JobMarkRead => workspace(Jobs, Job).plugin(Display),

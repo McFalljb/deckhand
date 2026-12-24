@@ -98,9 +98,12 @@ export async function authority(table = load('authority')) {
     const free = r.level.eq(on('level', 'free'));
     const strict = r.level.eq(on('level', 'strict'));
 
+    const reach = { itself: 'near', library_item: 'near', deckhand: 'all', setting: 'all', extent: 'all' }[row.about];
+    const at = row.about === 'agent' ? If(And(fact('atlas'), Not(far)), Int.val(0), t.at) : { near: If(far, t.at, Int.val(0)), all: p.max(t.at, Int.val(on('reach', 'all_local'))) }[reach] ?? t.at;
+
     const programs = And(r.shell, Or(r.confinement.eq(on('confinement', 'none')), And(fact('listed'), r.confinement.le(on('confinement', 'sandboxed')))));
     const may = { none: yes, lasts: yes, programs, may_start_programs: Or(t.harmless, programs),
-      files: Or(r.confinement.eq(on('confinement', 'none')), t.at.eq(on('reach', 'own_session'))),
+      files: Or(r.confinement.eq(on('confinement', 'none')), (off === 'distance' ? t.at : at).eq(on('reach', 'own_session'))),
     }[row.effect];
     const fits = And(may, Or(row.lasts ? no : yes, r.confinement.le(on('confinement', 'sandboxed'))));
     const whatever = [
@@ -115,7 +118,7 @@ export async function authority(table = load('authority')) {
       when('atlas', And(fact('atlas'), act('message_agent'), strict)),
     ];
 
-    const canBeHarmless = act('close_tab', 'write_files', 'write_library', 'open_link');
+    const canBeHarmless = row.effect === 'may_start_programs' ? no : act('close_tab', 'write_files', 'write_library', 'open_link');
     const ownAgent = And(row.about === 'agent' ? yes : no, fact('started'), act('close_tab', 'message_agent'));
     const acts = And(row.act === null ? no : yes, Not(ownAgent), Not(And(t.harmless, canBeHarmless)));
     const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))));
@@ -132,8 +135,6 @@ export async function authority(table = load('authority')) {
     const shared = And(row.about === 'shared' && row.agents.capability !== 'agents' && off !== 'links' ? yes : no, t.at.gt(on('reach', notes ? 'linked_projects' : 'same_project')));
     const beyond = Int.val(on('control', row.act === null && !notes ? 'workspace' : 'deckhand'));
     const takes = If(others, p.max(base, Int.val(on('control', 'workspace'))), If(shared, p.max(base, beyond), base));
-    const reach = { itself: 'near', library_item: 'near', deckhand: 'all', setting: 'all', extent: 'all' }[row.about];
-    const at = row.about === 'agent' ? If(And(fact('atlas'), Not(far)), Int.val(0), t.at) : { near: If(far, t.at, Int.val(0)), all: p.max(t.at, Int.val(on('reach', 'all_local'))) }[reach] ?? t.at;
 
     const refused = Or(...whatever, off === 'grant' ? And(denied, Not(granted)) : denied, unattended, takes.gt(r.control), at.gt(r.reach));
     const answered = off === 'grant' ? granted : And(asks, granted);
@@ -211,6 +212,13 @@ export async function authority(table = load('authority')) {
   );
   await p.never('who can only read changes nothing that lasts, and starts no program through the core', world, effects());
   await p.caught('who can only read, without the rule for the confined', world, effects('confined'));
+  // Whatever the core says of where that is: Deckhand as a whole is in nobody's session.
+  const outside = (off) => And(r.confinement.ge(on('confinement', 'sandboxed')), Or(
+    among('writing a file of a session', (row) => row.effect === 'files' && row.about === 'thing', (row) => And(at.gt(on('reach', 'own_session')), agent(row, r, t, off).gt(REFUSE))),
+    among('writing a file of Deckhand', (row) => row.effect === 'files' && row.about !== 'thing', (row) => agent(row, r, t, off).gt(REFUSE))));
+  await p.never('from a sandbox nobody writes a file outside their own session through the core', world, outside());
+  await p.caught('from a sandbox nobody writes one outside, if the word for where it is were enough', world, outside('distance'));
+  await p.sometimes('from a sandbox one in the own session is written', world, r.confinement.eq(on('confinement', 'sandboxed')), any((row) => (row.effect === 'files' ? agent(row, r, t).eq(ALLOW) : no)));
   await p.sometimes('who can write does', world, Not(confined), any((row) => (row.effect === 'files' ? agent(row, r, t).eq(ALLOW) : no)));
 
   const waits = (off) => And(job, any((row) => agent(row, r, t, off).eq(ASK)));

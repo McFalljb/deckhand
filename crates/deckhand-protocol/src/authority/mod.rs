@@ -18,7 +18,7 @@ pub mod v1;
 use crate::{
     agent::Confinement,
     caller::{AgentRole, Caller},
-    command::CommandName,
+    command::{CommandName, agents::HarnessSetting},
     error::{ErrorCode, Liftable, Refusal},
     id::{AgentId, PluginId},
     macros::choice,
@@ -111,7 +111,7 @@ pub enum Effect {
     Lasts,
     Files,
     Programs,
-    /// Starts one, unless the target is `harmless`.
+    /// Starts one, unless the target is `harmless`, which says only that here.
     MayStartPrograms,
 }
 
@@ -229,8 +229,8 @@ pub struct Target {
     /// the farthest of them. `PairedMachines` for whatever another machine is asked for.
     pub at: Reach,
     /// Nothing gets lost: the tab is idle, the text is saved, the file to be written is in the agent's own project,
-    /// or it is only a preview. Then there is nothing to ask about. For `pane.split`: it moves a tab that is there,
-    /// so no shell is started. When in doubt, false.
+    /// or it is only a preview. Then there is nothing to ask about. For a row that `MayStartPrograms`: it starts none.
+    /// `pane.split` moves a tab that is there, `job.set_enabled` switches the job off. When in doubt, false.
     pub harmless: bool,
     /// The command of the switch that is off, if this belongs to something the user switched off.
     pub off: Option<CommandName>,
@@ -273,7 +273,8 @@ pub enum Is {
     App {
         listed: bool,
     },
-    /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting`.
+    /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting` and
+    /// `Is::harness_setting`.
     /// `atlas.show`: guarded when it closes Atlas's drawer, and when Atlas itself asks. `view.focus`: guarded for
     /// whatever takes the user's keys (the palette, Settings, a sheet, a picker, the prompt of Atlas).
     Setting {
@@ -443,7 +444,7 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
         // Another machine's sandbox, or a run whose confinement nobody knows, counts as one that may only read.
         _ if row.lasts() && confinement > Confinement::Sandboxed => false,
         Effect::None | Effect::Lasts => true,
-        Effect::Files => confinement == Confinement::None || target.at == Reach::OwnSession,
+        Effect::Files => confinement == Confinement::None || distance(row, target) == Reach::OwnSession,
         Effect::MayStartPrograms if target.harmless => true,
         Effect::Programs | Effect::MayStartPrograms => {
             // A listed app is the project's own, and the harness still asks as it does.
@@ -617,7 +618,7 @@ fn takes(row_says: Control, capability: Capability, row: &Row, target: &Target) 
 fn act_of(row: &Row, target: &Target) -> Option<Act> {
     // Whether a tab is idle or a file is in the agent's own project makes a difference to these. To delete
     // something, to restart an agent or to change a setting is never without effect.
-    let can_be_harmless = matches!(row.act, Some(Act::CloseTab | Act::WriteFiles | Act::WriteLibrary | Act::OpenLink));
+    let can_be_harmless = matches!(row.act, Some(Act::CloseTab | Act::WriteFiles | Act::WriteLibrary | Act::OpenLink)) && row.effect != Effect::MayStartPrograms;
     let own_agent = matches!((target.is, row.act), (Is::Agent { started: true, .. }, Some(Act::CloseTab | Act::MessageAgent)));
     row.act.filter(|_| !own_agent && !(target.harmless && can_be_harmless))
 }
@@ -679,5 +680,15 @@ impl Is {
     pub const fn setting(name: SettingName) -> Self {
         use SettingName::*;
         Self::Setting { guarded: !matches!(name, Theme | Appearance | TextSize | TerminalTextSize | ReduceMotion | DimPanes), window: matches!(name, AtlasNotifications | Notifications) }
+    }
+    /// The same for `agent.configure`: Atlas chooses a model and how it thinks. How a harness is started, on which account,
+    /// what it goes on with at a limit, and whether a project uses it at all, only the user does.
+    pub const fn harness_setting(setting: &HarnessSetting) -> Self {
+        use HarnessSetting::*;
+        let guarded = match setting {
+            Model(_) => false,
+            Flags(_) | Account(_) | Fallback(_) | SkipPermissions(_) | Use(_) => true,
+        };
+        Self::Setting { guarded, window: false }
     }
 }

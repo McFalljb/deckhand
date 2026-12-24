@@ -74,7 +74,8 @@ refuses | everyone | set_appearance set_dim_panes set_reduce_motion set_terminal
 refuses | everyone | set_appearance set_dim_panes set_reduce_motion set_terminal_text_size set_text_size set_theme set_close_confirm set_keep_sessions set_tidy_projects | window | command_table.odin:71
 # (neither is a setting, so no fact of a setting of the window's is ever so)
 refuses | browser elsewhere | set_home set_focus | window | commands.odin:1862
-refuses | everyone | set_harness_model set_project_harness | guarded | command_table.odin:141
+# (`set_project_harness` took a project's flags and account from Atlas, too, once the user agreed)
+refuses | everyone | set_harness_model | guarded | command_table.odin:141
 refuses | browser elsewhere | mod_open | wide | mod_open.odin:263
 refuses | browser elsewhere | set_mods_paused restart_without_mods | wide | safety_dial.odin:288
 refuses | browser elsewhere | job_sheet | always | commands.odin:2347

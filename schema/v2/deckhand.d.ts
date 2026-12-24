@@ -259,10 +259,12 @@ declare module "deckhand" {
    * Why something was refused.
    */
   export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "unsent_comments" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+  export type Event = { place: EventPlace, at: Wall, what: Happened, };
   /**
-   * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
+   * Which event of which run of the core. `epoch`: as in every `ViewRev`. `seq` begins at 1 in each run, and goes up
+   * by one with every event, those that this client doesn't get included.
    */
-  export type Event = { seq: Count, at: Wall, what: Happened, };
+  export type EventPlace = { epoch: Serial, seq: Count, };
   export type Everything = { all: Yes, };
   export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
   export type ExecState = "queued" | "running" | "done";
@@ -697,6 +699,7 @@ declare module "deckhand" {
   export type SearchHit = { path: string, line: number, text: string, };
   export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
+  export type Serial = string;
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
   export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
   export type ServiceId = string;

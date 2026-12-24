@@ -52,7 +52,7 @@ args! {
     pub struct ViewSubscribe { views: Vec<Selector> }
     pub struct ViewUnsubscribe {}
     /// `since`: the last event the client has, to be sent those it missed.
-    pub struct EventsSubscribe { ; only: Vec<EventName>, session: SessionId, project: ProjectId, harness: HarnessId, since: Count }
+    pub struct EventsSubscribe { ; only: Vec<EventName>, session: SessionId, project: ProjectId, harness: HarnessId, since: EventPlace }
     pub struct EventsUnsubscribe {}
 
     /// The size of every pane on this client's screen, when it attaches and whenever one changes: by the
@@ -76,6 +76,10 @@ args! {
 }
 
 args! {
+    /// Which event of which run of the core. `epoch`: as in every `ViewRev`. `seq` begins at 1 in each run, and goes up
+    /// by one with every event, those that this client doesn't get included.
+    #[derive(Copy, Eq, PartialOrd, Ord)]
+    pub struct EventPlace { epoch: Serial, seq: Count }
     /// Where somebody is in a stream. `run`: which program it is of, since a restarted one begins at 0.
     pub struct StreamPlace { run: String, offset: Count }
 }
@@ -255,10 +259,10 @@ wire! {
     pub struct PluginExecDone { plugin: PluginId, status: ExecStatusReply }
     pub struct Tick {}
 
-    /// `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
-    pub struct Event { seq: Count, at: Wall, what: Happened }
-    /// These events are gone. The views say how everything is.
-    pub struct Missed { from: Count, to: Count }
+    pub struct Event { place: EventPlace, at: Wall, what: Happened }
+    /// What came after `since`, the last event that the client has, up to `to`: that is gone. They can be of two runs, and
+    /// then nobody knows how many it was. The views say how everything is.
+    pub struct Missed { since: EventPlace, to: EventPlace }
     pub struct NewsMessage { news: Vec<News> }
     pub struct Toast { text: Line, tone: Tone }
     pub struct PluginBundles { plugins: Vec<PluginBundle> }

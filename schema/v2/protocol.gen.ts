@@ -1556,15 +1556,17 @@ export type EntryKind = "file" | "folder" | "link";
  * Why something was refused.
  */
 export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "unsent_comments" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
-/**
- * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
- */
-export type Event = { seq: Count, at: Wall, what: Happened, };
+export type Event = { place: EventPlace, at: Wall, what: Happened, };
 export type EventName = "command" | "session.opened" | "session.closed" | "session.focused" | "tab.exited" | "tab.changed" | "agent.changed" | "turn.finished" | "prompt.submitted" | "service.changed" | "job.finished" | "notice.posted" | "plugin.action" | "plugin.exec_done" | "core.tick";
+/**
+ * Which event of which run of the core. `epoch`: as in every `ViewRev`. `seq` begins at 1 in each run, and goes up
+ * by one with every event, those that this client doesn't get included.
+ */
+export type EventPlace = { epoch: Serial, seq: Count, };
 /**
  * `since`: the last event the client has, to be sent those it missed.
  */
-export type EventsSubscribe = { only?: Array<EventName>, session?: SessionId, project?: ProjectId, harness?: HarnessId, since?: Count, };
+export type EventsSubscribe = { only?: Array<EventName>, session?: SessionId, project?: ProjectId, harness?: HarnessId, since?: EventPlace, };
 export type EventsUnsubscribe = Record<symbol, never>;
 export type Everything = { all: Yes, };
 export type ExecArgv = { argv: Array<string>, };
@@ -2081,9 +2083,10 @@ export type MemorySetRetention = { days: number, };
  */
 export type MemorySql = { query?: Text, limit?: number, };
 /**
- * These events are gone. The views say how everything is.
+ * What came after `since`, the last event that the client has, up to `to`: that is gone. They can be of two runs, and
+ * then nobody knows how many it was. The views say how everything is.
  */
-export type Missed = { from: Count, to: Count, };
+export type Missed = { since: EventPlace, to: EventPlace, };
 export type ModelFact = { model: Line, provider?: Line, thinking?: Line, };
 export type ModelSetting = { model?: Line, thinking?: Line, };
 export type ModelSum = { tokens: Count, usd: number, };

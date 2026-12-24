@@ -6616,7 +6616,7 @@
             "since": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Count"
+                  "$ref": "#/$defs/EventPlace"
                 },
                 {
                   "type": "null"
@@ -22210,20 +22210,19 @@
       ]
     },
     "Event": {
-      "description": "`seq` goes up by one with every event of this run of the core, those that this client doesn't get included.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
         },
-        "seq": {
-          "$ref": "#/$defs/Count"
+        "place": {
+          "$ref": "#/$defs/EventPlace"
         },
         "what": {
           "$ref": "#/$defs/Happened"
         }
       },
       "required": [
-        "seq",
+        "place",
         "at",
         "what"
       ],
@@ -22284,6 +22283,23 @@
           "type": "string"
         }
       ]
+    },
+    "EventPlace": {
+      "additionalProperties": false,
+      "description": "Which event of which run of the core. `epoch`: as in every `ViewRev`. `seq` begins at 1 in each run, and goes up\nby one with every event, those that this client doesn't get included.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Serial"
+        },
+        "seq": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "epoch",
+        "seq"
+      ],
+      "type": "object"
     },
     "Everything": {
       "additionalProperties": false,
@@ -28977,17 +28993,17 @@
       "type": "object"
     },
     "Missed": {
-      "description": "These events are gone. The views say how everything is.",
+      "description": "What came after `since`, the last event that the client has, up to `to`: that is gone. They can be of two runs, and\nthen nobody knows how many it was. The views say how everything is.",
       "properties": {
-        "from": {
-          "$ref": "#/$defs/Count"
+        "since": {
+          "$ref": "#/$defs/EventPlace"
         },
         "to": {
-          "$ref": "#/$defs/Count"
+          "$ref": "#/$defs/EventPlace"
         }
       },
       "required": [
-        "from",
+        "since",
         "to"
       ],
       "type": "object"

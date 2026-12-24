@@ -1,0 +1,44 @@
+//! A desk.
+#![allow(dead_code)]
+use std::{collections::HashMap, fmt::{self, Display as Show}};
+
+/// The most panes.
+pub const LIMIT: usize = 0x40_usize;
+static mut COUNT: u32 = 1_000;
+pub type Names<'a> = HashMap<&'a str, Vec<String>>;
+
+#[derive(Debug, Clone)]
+pub struct Pane<T: Default> { pub name: String, value: T }
+pub(crate) enum Side { Left, Right(u8), Both { by: f32 } }
+union Bits { f: f32, i: u32 }
+
+pub trait Desk {
+    const SIZE: usize;
+    type Item;
+    fn open(&mut self, name: &str) -> Result<(), fmt::Error>;
+    fn close(&self) {}
+}
+
+impl<T: Default> Pane<T> {
+    pub async fn new(name: impl Into<String>) -> Self { Self { name: name.into(), value: T::default() } }
+}
+
+impl<'a, T> Show for Pane<T> where T: Default + 'a {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = format!("{}\n\u{41}", self.name);
+        match text.len() { 0 => return Ok(()), n @ 1..=9 if n > 2 => {}, _ => 'out: loop { break 'out } }
+        write!(f, r#"raw "x""#)?;
+        let c = |x: i32| -> bool { x as f64 >= 1.5e3 && !true };
+        unsafe { COUNT += c(b'a' as i32) as u32 };
+        Ok(())
+    }
+}
+
+macro_rules! pane { ($name:expr) => { Pane { name: $name.to_owned(), value: () } }; }
+
+mod tests {
+    /* nested /* comment */ */
+    fn helper() {}
+    mod deep { pub fn inner() {} const HIDDEN: u8 = 1; }
+}
+extern "C" { fn getpid() -> i32; }

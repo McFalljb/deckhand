@@ -1,0 +1,85 @@
+0..8 Comment # A job.
+9..15 Property title 
+15..16 Operator =
+16..17 Property  
+17..25 String "Weekly"
+26..32 Property count 
+32..33 Operator =
+33..34 Property  
+34..39 Number 1_000
+40..44 Property site
+44..45 Punctuation .
+45..50 String "a.b"
+51..52 Operator =
+53..57 Constant true
+59..60 Punctuation [
+60..64 Type when
+64..65 Punctuation ]
+66..71 Property cron 
+71..72 Operator =
+72..73 Property  
+73..84 String "0 9 * * 1"
+85..91 Property start 
+91..92 Operator =
+92..93 Property  
+93..113 Escape 2026-12-23T09:00:00Z
+114..119 Property rate 
+119..120 Operator =
+120..121 Property  
+121..122 Punctuation [
+122..125 Number 1.5
+125..126 Punctuation ,
+126..127 Property  
+127..131 Number -inf
+131..132 Punctuation ,
+132..133 Property  
+133..137 Number 0x1F
+137..138 Punctuation ]
+140..141 Punctuation [
+141..145 Type when
+145..146 Punctuation .
+146..150 Type zone
+150..151 Punctuation ]
+152..157 Property name 
+157..158 Operator =
+158..159 Property  
+159..173 String 'Europe/Paris'
+174..181 Property inline 
+181..182 Operator =
+182..183 Property  
+183..184 Punctuation {
+184..187 Property  a 
+187..188 Operator =
+188..189 Property  
+189..190 Number 1
+190..191 Punctuation ,
+191..192 Property  
+192..197 String "b c"
+197..198 Property  
+198..199 Operator =
+199..200 Property  
+200..218 String """\nlong\ttext\n"""
+218..219 Property  
+219..220 Punctuation }
+222..224 Punctuation [[
+224..229 Type steps
+229..231 Punctuation ]]
+232..236 Property run 
+236..237 Operator =
+237..238 Property  
+238..247 String '''raw'''
+248..249 Punctuation [
+249..263 String "quoted table"
+263..264 Punctuation ]
+265..267 Property x 
+267..268 Operator =
+268..269 Property  
+269..274 Constant false
+outline
+2-2 0 key title
+3-3 0 key count
+4-4 0 key site."a.b"
+6-10 0 key when
+11-16 0 key when.zone
+17-18 0 key steps
+19-20 0 key quoted table

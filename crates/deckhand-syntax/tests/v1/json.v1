@@ -1,0 +1,23 @@
+4..37 Comment // a comment, as in tsconfig.json
+40..46 String "name"
+48..54 String "desk"
+58..64 String "size"
+67..68 Number 1
+70..76 Number -2.5e3
+78..82 Constant true
+84..89 Constant false
+91..95 Constant null
+100..108 String "nested"
+112..119 String "inner"
+123..129 String "deep"
+131..133 String "a
+133..137 Escape \n\u
+137..142 String 0041"
+150..152 String ""
+154..165 String "empty key"
+169..175 String "last"
+outline
+3-3 0 key name
+4-4 0 key size
+5-5 0 key nested
+7-7 0 key last

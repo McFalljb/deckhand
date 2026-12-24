@@ -1,0 +1,2 @@
+comptime {
+    const a = 1;

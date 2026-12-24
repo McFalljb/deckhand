@@ -1,0 +1,158 @@
+0..8 Keyword #include
+9..17 String <string>
+18..25 Keyword #define
+26..31 Constant LIMIT
+35..44 Keyword namespace
+59..64 Keyword using
+65..69 Type Name
+70..71 Operator =
+77..83 Type string
+83..84 Punctuation ;
+86..97 Comment /// A pane.
+98..106 Keyword template
+107..108 Operator <
+108..116 Keyword typename
+117..118 Type T
+118..119 Operator >
+120..125 Keyword class
+126..130 Type Pane
+133..139 Keyword public
+140..144 Type Base
+147..153 Keyword public
+156..164 Keyword explicit
+165..169 Function Pane
+170..171 Type T
+181..187 Property value_
+207..215 Keyword override
+216..217 Operator =
+218..225 Keyword default
+225..226 Punctuation ;
+228..232 Type bool
+241..243 Operator ==
+244..249 Keyword const
+250..254 Type Pane
+255..256 Operator &
+263..268 Keyword const
+271..277 Keyword return
+285..287 Operator ==
+293..294 Punctuation .
+294..300 Property value_
+300..301 Punctuation ;
+305..312 Keyword virtual
+313..316 Type int
+317..322 Function width
+325..330 Keyword const
+331..339 Keyword noexcept
+342..348 Keyword return
+349..353 Constant this
+353..355 Operator ->
+355..361 Property value_
+361..362 Punctuation ;
+365..372 Keyword private
+375..376 Type T
+377..383 Property value_
+384..385 Operator =
+386..393 Constant nullptr
+393..394 Punctuation ;
+396..397 Punctuation ;
+399..405 Keyword struct
+406..410 Type Size
+413..416 Type int
+417..418 Property w
+418..419 Punctuation ;
+420..423 Type int
+424..428 Function area
+433..439 Keyword return
+442..443 Operator *
+444..445 Number 2
+445..446 Punctuation ;
+450..451 Punctuation ;
+452..456 Keyword enum
+457..462 Keyword class
+463..467 Type Side
+470..474 Type char
+490..491 Punctuation ;
+492..497 Keyword union
+498..502 Type Bits
+505..510 Type float
+511..512 Property f
+512..513 Punctuation ;
+514..517 Type int
+518..519 Property i
+519..520 Punctuation ;
+522..523 Punctuation ;
+527..536 Keyword namespace
+539..548 Keyword constexpr
+549..553 Type auto
+554..557 Constant RAW
+558..559 Operator =
+560..579 String R"x(a "raw" text)x"
+579..580 Punctuation ;
+584..587 Type int
+601..605 Type Tree
+613..616 Type int
+623..627 Type auto
+634..635 Operator =
+637..638 Operator =
+640..643 Type int
+647..649 Operator ->
+650..653 Type int
+656..662 Keyword return
+665..666 Operator *
+667..668 Number 2
+668..669 Punctuation ;
+671..672 Punctuation ;
+674..677 Keyword try
+680..688 Keyword co_await
+689..691 Function go
+693..694 Punctuation ;
+697..702 Keyword catch
+704..709 Keyword const
+715..724 Type exception
+725..726 Operator &
+731..736 Keyword throw
+736..737 Punctuation ;
+741..743 Keyword if
+744..753 Keyword constexpr
+761..767 Keyword delete
+768..771 Keyword new
+772..775 Type int
+776..780 Number 0b11
+781..782 Punctuation ;
+784..790 Keyword return
+791..802 Function static_cast
+802..803 Operator <
+803..806 Type int
+806..807 Operator >
+808..813 Function twice
+818..819 Operator +
+820..825 Number 1'000
+825..826 Punctuation ;
+829..832 Type int
+833..834 Operator *
+834..838 Function find
+843..849 Keyword return
+850..857 Constant nullptr
+857..858 Punctuation ;
+861..864 Type int
+865..866 Operator &
+866..869 Function ref
+874..880 Keyword static
+881..884 Type int
+886..887 Punctuation ;
+888..894 Keyword return
+896..897 Punctuation ;
+outline
+2-2 0 const LIMIT
+3-21 0 mod desk::panes
+8-16 1 class Pane
+10-10 2 method Pane
+11-11 2 method ~Pane
+12-12 2 method operator==
+13-13 2 method width
+18-18 1 struct Size
+18-18 2 method area
+19-19 1 enum Side
+20-20 1 type Bits
+25-30 0 fn desk::panes::Tree::count
+31-31 0 fn find

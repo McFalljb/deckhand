@@ -1,0 +1,32 @@
+#import <Foundation/Foundation.h>
+#define kLimit 3
+
+@protocol Desk <NSObject>
+- (void)openTab:(NSString *)name;
+@optional
+@property (nonatomic, readonly) NSInteger count;
+@end
+
+@interface Pane : NSObject <Desk>
+@property (nonatomic, copy, nullable) NSString *title;
++ (instancetype)pane;
+- (BOOL)moveTo:(CGPoint)point animated:(BOOL)animated;
+@end
+
+@implementation Pane
++ (instancetype)pane { return [[self alloc] init]; }
+- (BOOL)moveTo:(CGPoint)point animated:(BOOL)animated {
+	@autoreleasepool {
+		NSArray *all = @[@"a\n", @1, @YES];
+		for (NSString *s in all) { NSLog(@"%@", s); }
+		void (^done)(void) = ^{ [super description]; };
+		if (self.title == nil) return NO;
+		@try { done(); } @catch (NSException *e) { @throw; } @finally { }
+	}
+	return YES; // moved
+}
+@end
+
+typedef NS_ENUM(NSInteger, Side) { SideLeft, SideRight };
+struct Size { int w; };
+static int helper(int a) { return a + kLimit; }

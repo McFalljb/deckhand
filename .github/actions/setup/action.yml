@@ -109,11 +109,11 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           window/target
-        key: window-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}${{ env.WINDOW_PART }}-${{ hashFiles('window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'crates/ghostty-sys/build.rs', 'vendor/tree-sitter/grammars/**') }}-${{ hashFiles('window/Cargo.lock', 'window/Cargo.toml') }}
+        key: window-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}${{ env.WINDOW_PART }}-${{ hashFiles('window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'crates/ghostty-sys/build.rs', 'vendor/tree-sitter/grammars/**', 'vendor/tree-sitter/rust/**') }}-${{ hashFiles('window/Cargo.lock', 'window/Cargo.toml') }}
         # With other dependencies a branch starts from main's and compiles what differs (cargo knows a
         # downloaded crate by its version), but not with other vendored sources: they all look old (below).
         # main itself starts afresh, or what is no longer used would pile up in its cache.
-        restore-keys: ${{ github.ref != 'refs/heads/main' && format('window-v4-{0}-{1}-{2}{3}-{4}-', runner.os, runner.arch, env.DECKHAND_NO_CEF, env.WINDOW_PART, hashFiles('window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'crates/ghostty-sys/build.rs', 'vendor/tree-sitter/grammars/**')) || '' }}
+        restore-keys: ${{ github.ref != 'refs/heads/main' && format('window-v4-{0}-{1}-{2}{3}-{4}-', runner.os, runner.arch, env.DECKHAND_NO_CEF, env.WINDOW_PART, hashFiles('window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'crates/ghostty-sys/build.rs', 'vendor/tree-sitter/grammars/**', 'vendor/tree-sitter/rust/**')) || '' }}
     # rustup is on every GitHub runner and reads the pinned release from window/ itself
     - name: Rust (window/rust-toolchain.toml)
       if: inputs.rust == 'true'
@@ -135,7 +135,7 @@ runs:
     - name: The vendored crates are as old as the cache
       if: inputs.rust == 'true'
       shell: bash
-      run: find window/vendor window/crates/deckhand-shell/vendor window/crates/*/build.rs crates/ghostty-sys/build.rs vendor/tree-sitter/grammars -exec touch -t 202001010000 {} +
+      run: find window/vendor window/crates/deckhand-shell/vendor window/crates/*/build.rs crates/ghostty-sys/build.rs vendor/tree-sitter/grammars vendor/tree-sitter/rust -exec touch -t 202001010000 {} +
 
     # The root workspace (crates/). cargo-nextest and cargo-deny are the releases devbox.json names, by
     # checksum: scripts/check-rust.sh refuses to run any other. cargo-deny looks at every target from one system.

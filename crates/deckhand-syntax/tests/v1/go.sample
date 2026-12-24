@@ -1,0 +1,45 @@
+// Package desk opens tabs.
+package desk
+
+import (
+	"fmt"
+	str "strings"
+)
+
+const Limit = 10
+const (
+	Left Side = iota
+	Right
+)
+
+type Side int
+type Name = string
+type Desk interface {
+	Open(name string) error
+}
+type Pane[T any] struct {
+	Name  string `json:"name"`
+	next  *Pane[T]
+	Lines map[string][]int
+}
+
+var current = &Pane[int]{Name: "a\n", Lines: nil}
+
+func (p *Pane[T]) Open(name string) (err error) {
+	const inner = 'x'
+	defer func() { recover() }()
+	go p.close(0x1F, 1.5e3, 2i)
+	for i, r := range name {
+		if r == inner && i <= Limit || !true {
+			continue
+		}
+	}
+	select {
+	case c := <-make(chan int): fmt.Println(c, `raw`)
+	default:
+	}
+	return fmt.Errorf("no: %w", err)
+}
+
+/* Closes. */
+func Close(names ...string) { _ = len(str.Join(names, "")) }

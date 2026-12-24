@@ -1,0 +1,29 @@
+# Builds the desk.
+CC ?= clang
+OBJS := $(patsubst %.c,%.o,$(wildcard src/*.c))
+export PATH
+include config.mk
+.PHONY: all clean
+
+all: desk | build
+
+desk: $(OBJS)
+	$(CC) -o $@ $^ -lm
+	@echo "done $(shell date)"
+
+%.o: %.c desk.h
+	$(CC) -c $< -o $@
+
+ifeq ($(DEBUG),1)
+CFLAGS += -g
+else
+CFLAGS += -O2
+endif
+
+define rule
+echo $(1)
+endef
+
+clean test::
+	-rm -rf build \
+	  desk

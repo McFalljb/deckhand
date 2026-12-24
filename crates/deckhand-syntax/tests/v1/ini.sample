@@ -1,0 +1,10 @@
+; settings
+root = true
+# more
+[*.{js,ts}]
+indent_style = space
+indent_size=2
+
+[remote "origin"]
+	url = git@example.com:desk.git
+empty =

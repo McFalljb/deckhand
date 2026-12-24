@@ -1,0 +1,20 @@
+# A job.
+title = "Weekly"
+count = 1_000
+site."a.b" = true
+
+[when]
+cron = "0 9 * * 1"
+start = 2026-12-23T09:00:00Z
+rate = [1.5, -inf, 0x1F]
+
+[when.zone]
+name = 'Europe/Paris'
+inline = { a = 1, "b c" = """
+long\ttext
+""" }
+
+[[steps]]
+run = '''raw'''
+["quoted table"]
+x = false

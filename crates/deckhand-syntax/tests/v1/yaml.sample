@@ -1,0 +1,26 @@
+%YAML 1.2
+---
+# Runs the checks.
+name: checks
+"on": {push: [main, "rel/*"], schedule: null}
+'quoted': yes
+env: &env
+  LIMIT: 10
+  RATE: -1.5e3
+  WHEN: 2026-12-23
+jobs:
+  test:
+    <<: *env
+    runs-on: !custom ubuntu
+    steps:
+      - run: |
+          echo "a"
+          echo b
+      - name: >-
+          folded text
+        if: true
+? complex
+: value
+---
+second: document
+...

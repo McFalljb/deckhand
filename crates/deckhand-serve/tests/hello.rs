@@ -32,7 +32,7 @@ use deckhand_core::{
     model::{place::Place, rows::Change},
 };
 use deckhand_holder_wire::Moment;
-use deckhand_os::{fd, places, poll, process, pty, sock, wake::Waker};
+use deckhand_os::{fd, lock, places, poll, process, pty, sock, wake::Waker};
 use deckhand_protocol::{
     agent::{Confinement, Integration},
     caller::{AgentRole, Caller},
@@ -994,6 +994,23 @@ fn a_second_core_touches_nothing_of_the_first() {
     fs::set_permissions(home.socket(), fs::Permissions::from_mode(0o600)).unwrap();
     sock::connect(&home.socket()).unwrap();
     sock::accept(&somebody).unwrap();
+}
+
+/// Another one begins in the same runtime folder just when this one ends. Whose the names there are by then, nobody can say.
+#[test]
+fn whoever_ends_while_another_one_starts_takes_nothing_away() {
+    let home = Home::new();
+    let core = home.core();
+    let of_window = home.window_token();
+    let starts = lock::be_the_one(&home.run).unwrap().expect("a core that serves has it no more");
+    drop(core);
+    assert!(home.socket().exists() && home.window_token() == of_window);
+    drop(starts);
+    // Whoever comes next replaces them, and takes its own away.
+    let core = home.core();
+    assert_ne!(home.window_token(), of_window);
+    drop(core);
+    assert!(!home.socket().exists() && !home.token_file().exists());
 }
 
 /// Two data folders with one runtime folder, and both start at once. One of them serves, with all that belongs to it. The other

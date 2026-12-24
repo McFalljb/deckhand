@@ -20,6 +20,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
     ("a_program_that_is_no_core_is_never_started", a_program_that_is_no_core_is_never_started),
     ("one_that_never_ran_doesnt_hold_up_the_end", one_that_never_ran_doesnt_hold_up_the_end),
+    #[cfg(target_os = "linux")]
+    ("a_core_that_couldnt_be_forked_is_tried_again", a_core_that_couldnt_be_forked_is_tried_again),
 ];
 
 /// One that doesn't care, one that cleans up, and a service.
@@ -200,6 +202,30 @@ fn one_that_never_ran_doesnt_hold_up_the_end() {
     process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
     rig.wait_until("it ends", Rig::has_ended);
     assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+}
+
+/// The holder may have one more process than itself: enough for the one that starts the core, and not for the core.
+#[cfg(target_os = "linux")]
+fn a_core_that_couldnt_be_forked_is_tried_again() {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let mut rig = Rig::with(|command| {
+        crate::rig::before(command, || {
+            // Those of this user are counted, but in a namespace of its own only the ones that are in it
+            // SAFETY: a system call with a number only.
+            if unsafe { libc::unshare(libc::CLONE_NEWUSER) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(setrlimit(Resource::Nproc, Rlimit { current: Some(2), maximum: Some(2) })?)
+        });
+    });
+    let mut core = Core::new(&mut rig);
+    let program = install(&rig, "1.0", "dev.deckhand.core");
+    watch(&mut core, program.to_str().unwrap());
+    let start = Instant::now();
+    core.leave();
+    rig.wait_until("it is tried twice", |rig| rig.log().matches("the core couldn't be started").count() == 2);
+    assert!((3000..4500).contains(&start.elapsed().as_millis()), "after one second and two more: {:?}", start.elapsed());
+    assert!(!rig.log().contains("started the core again") && rig.log().contains("os error 11"), "{}", rig.log());
 }
 
 fn a_program_that_is_no_core_is_never_started() {

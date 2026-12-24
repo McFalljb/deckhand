@@ -80,8 +80,9 @@ fn detached(plan: Plan, until: Instant) -> io::Result<()> {
     // This child only starts the program, and ends at once: so the program is nobody's child
     let between = process::fork((plan, says), |(plan, says)| {
         // SAFETY: this copy has one thread, as the holder has, and ends right after it.
-        if unsafe { libc::fork() } == 0 {
-            let error = become_it(&plan, &says);
+        let forked = unsafe { libc::fork() };
+        if forked <= 0 {
+            let error = if forked == 0 { become_it(&plan, &says) } else { io::Error::last_os_error() };
             let _ = rustix::io::write(&says, &error.raw_os_error().unwrap_or(libc::EIO).to_ne_bytes());
         }
         // SAFETY: it ends this copy, and nothing of the holder's is done at its end.

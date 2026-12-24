@@ -96,8 +96,8 @@ impl Run {
         self.epoch = welcome.store_epoch;
         self.link += 1;
         // Without `again` the core has nothing of this run, and counts from 1. So it does if it has given fewer answers than are
-        // here: it was started anew, and the welcome that said so was lost. (What is between ours and a later `after` is gone: it
-        // is asked about.)
+        // here: it was started anew, and the welcome that said so was lost. (The hello may have said less than is here, so
+        // `after` alone doesn't tell. What is between ours and a later `after` is gone: it is asked about.)
         let (after, up_to) = welcome.again.map_or_else(Default::default, |again| (again.after, again.up_to));
         self.has = self.has.max(after).min(up_to);
         (self.told, self.again) = (self.told.min(self.has), up_to);

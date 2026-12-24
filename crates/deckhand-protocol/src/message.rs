@@ -43,6 +43,9 @@
 //!      - less than that: the core counts anew, for it was started anew or had forgotten this run. All that comes now is new,
 //!        also under a number that was there before. (Whoever took the larger one would pass over the next answers, and then
 //!        say that it has them.)
+//!    - It may say less than it has: while an earlier request is open that may never have arrived, so that the core can still say
+//!      `not_run` of it. Then what it has comes again, and it passes over that. And it goes by `up_to`, the last answer that the
+//!      core gave: if it has more than that, the core counts anew.
 //!    - What comes again can begin with a `finished` whose `pending` was read on an earlier link, or was let go and never came.
 //!      It is taken like any other.
 //!    - A new answer brings its streams, right behind it. What comes again brings none, also if they were cut off with their

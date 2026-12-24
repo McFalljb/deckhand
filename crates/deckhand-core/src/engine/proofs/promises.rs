@@ -773,9 +773,9 @@ fn whoever_is_offered_a_command_can_do_something_with_it_and_nobody_else() {
 /// else was told.
 #[test]
 fn a_question_says_what_its_reader_may_answer() {
-    let [window, browser, _, agent, _, script, ..] = &everybody()[..] else { panic!() };
+    let [window, browser, _, agent, _, script, .., plugin] = &everybody()[..] else { panic!() };
     let mut desks = Desks::new();
-    let mut all: Vec<_> = [window, browser, &a_paired("dev_2"), agent, script].map(|who| desks.comes(who)).into();
+    let mut all: Vec<_> = [window, browser, &a_paired("dev_2"), agent, script, plugin].map(|who| desks.comes(who)).into();
     let views = [ViewName::Confirmations].map(|view| Selector::View(deckhand_protocol::view::OneView { view }));
     for it in &mut all {
         let said = desks.says(it.link, write(&ClientMessage::ViewSubscribe(ViewSubscribe { views: views.clone().into() })));
@@ -821,6 +821,75 @@ fn a_question_says_what_its_reader_may_answer() {
         desks.core.ask_first(name, None);
     }
     assert!(each.iter().all(|times| *times > 20), "{each:?}");
+}
+
+/// One of each kind there is, each named by the one before. So a new kind doesn't build until it has its place here, and is
+/// tried below.
+fn kinds() -> impl Iterator<Item = Caller> {
+    let after = |caller: &Caller| {
+        Some(match caller {
+            Caller::UserHere {} => Caller::UserInBrowser { device: "dev_1".parse().unwrap() },
+            Caller::UserInBrowser { .. } => Caller::UserElsewhere { machine: MachineId([7; 8]) },
+            Caller::UserElsewhere { .. } => an_agent(),
+            Caller::Agent { .. } => Caller::Sandboxed { sandbox: "box_1".parse().unwrap(), session: "ses_1".parse().unwrap() },
+            Caller::Sandboxed { .. } => Caller::Script {},
+            Caller::Script {} => Caller::Plugin { plugin: "notes".parse().unwrap() },
+            Caller::Plugin { .. } => Caller::App { tab: "tab_1".parse().unwrap() },
+            Caller::App { .. } => Caller::TabHost { tab: "tab_1".parse().unwrap() },
+            Caller::TabHost { .. } => Caller::Core {},
+            Caller::Core {} => return None,
+        })
+    };
+    std::iter::successors(Some(Caller::UserHere {}), after)
+}
+/// Whoever is told that they may say no can, and nobody else, whichever kind asked and whichever reads it. The gate says the
+/// second, and doesn't look at what was told.
+#[test]
+fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
+    let mut desk = Desk::new();
+    desk.does(|cx| cx.model.probe.set("lost", "x"));
+    let mut runs = BTreeMap::new();
+    for (run, caller) in (1..).zip(kinds()) {
+        let gets = match &caller {
+            Caller::Agent { .. } => tokens::Gets::Rights(Box::new(rights(Level::Free, None))),
+            Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: PluginCapability::ALL.into() },
+            _ => tokens::Gets::Nothing,
+        };
+        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: tokens::Good::Anywhere }));
+        desk.core.clients.0.insert(run, Client::from_before(caller.clone(), StoreEpoch(1), Moment(u64::MAX)));
+        runs.insert(run, caller);
+    }
+    let mut seq = 0;
+    let mut sends = |desk: &mut Desk, run: u64, command: Command| {
+        seq += 1;
+        let id = RequestId { epoch: desk.core.model.engine.epoch(), client: run, seq: seq.into() };
+        desk.core.command(requests::Asked::new(&desk.core.model, id, runs[&run].clone(), None, command, UnitNo::default())).unwrap();
+        desk.core.go_on_with_all().unwrap();
+        desk.core.check();
+    };
+    let asks = |desk: &Desk| desk.model().engine.asks.iter().next().map(|(ask, question)| (*ask, question.clone()));
+    let (mut askers, mut each) = (vec![], [0; 2]);
+    for asker in 1..=runs.len() as u64 {
+        for reader in 1..=runs.len() as u64 {
+            sends(&mut desk, asker, a_script("set a 1"));
+            let Some((ask, question)) = asks(&desk) else { continue };
+            askers.push(asker);
+            let told = question.told(&See { model: &desk.core.model, who: &runs[&reader] }).may_cancel;
+            sends(&mut desk, reader, ConfirmCancel { ask }.into());
+            assert_eq!(asks(&desk).is_none(), told, "asked by {:?}, for {:?}", runs[&asker], runs[&reader]);
+            each[usize::from(told)] += 1;
+            if !told {
+                desk.does(|cx| cx.turn_down(ask, full()));
+            }
+        }
+    }
+    askers.dedup();
+    let askers: Vec<_> = askers.iter().map(|run| &runs[run]).collect();
+    assert!(
+        matches!(askers[..], [Caller::UserHere {}, Caller::UserInBrowser { .. }, Caller::UserElsewhere { .. }, Caller::Agent { .. }, Caller::Script {}, Caller::Plugin { .. }, Caller::Core {}]),
+        "{askers:?}"
+    );
+    assert!(each.iter().all(|times| *times > 10), "{each:?}");
 }
 
 // ---- 6. a link that the core ends says why

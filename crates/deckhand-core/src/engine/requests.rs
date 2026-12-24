@@ -331,9 +331,13 @@ impl Question {
             detail: None,
         }
     }
-    /// Whoever asked, and whoever could have agreed to it. The user at this machine may drop any.
+    /// Whoever asked, and whoever could have agreed to it. The user at this machine may drop any. Nobody whom the table of
+    /// authority doesn't let say no at all: the gate would refuse them.
     fn may_cancel(&self, model: &Model, who: &Caller) -> bool {
-        self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(who.asker(&Given(model)), self.asked.command.name(), &self.seen.about)
+        let given = Given(model);
+        let asker = who.asker(&given);
+        let its = self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(asker, self.asked.command.name(), &self.seen.about);
+        its && offers(asker, CommandName::ConfirmCancel)
     }
 }
 

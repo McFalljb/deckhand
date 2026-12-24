@@ -419,7 +419,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Tab], "foreign muted @own_session..linked_projects, atlas @local", "agent.status", "§3.14 C: of the agents it sees in agent.list, which said as much in v1 (peer_list)"),
     ("more", &[Job, Tab], "@own_session..same_project", "memory.forget", "§3.16 A, C: an agent may remove notes of its own project"),
     ("more", &[Tab], "started @own_session..linked_projects", "agent.resume", "§3.14 C: it goes on with a child of its own, as v1's skills taught with the harness's own tools"),
-    ("more", &[Tab], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
+    ("more", &[Tab, Plugin], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
     ("more", &[Atlas, Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
     // ---- more, for the user
     ("more", &[Elsewhere], "@local", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "§3.11, D10: from the window of a paired machine"),
@@ -678,8 +678,8 @@ fn a_plugin_needs_the_capability_it_needed() {
             Plugins::With(capability) => [Some(capability)].into(),
         };
         // (which command replaced which decides for these: nothing of v1's can do all the new one does)
-        // (and §3.10 C gives each plugin a store, one without a panel included)
-        let merged = matches!(command, CommandName::RequestCancel | CommandName::SettingSet | CommandName::PluginStore);
+        // (and §3.10 C gives each plugin a store, one without a panel included; and what it asked for itself it may take back)
+        let merged = matches!(command, CommandName::ConfirmCancel | CommandName::RequestCancel | CommandName::SettingSet | CommandName::PluginStore);
         assert!(now == needed || merged || needed.len() > 1 && now.is_subset(&needed), "{command}: {needed:?} before, {now:?} now");
         looked += now.len();
     }

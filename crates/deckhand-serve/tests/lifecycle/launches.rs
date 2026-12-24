@@ -45,8 +45,8 @@ fn from_nothing_a_holder_and_a_core_run() {
     rig.check_one_of_each();
     let (holder, core) = (rig.holder(), rig.core());
     let lines: Vec<_> = done.lines().filter(|line| !line.contains("started directly")).collect();
-    assert!(lines[0].starts_with(&format!("started the session holder of version {version} (process {holder},")), "{done}");
-    assert!(lines[1].starts_with(&format!("started the core of version {version} (process {core},")), "{done}");
+    assert!(lines[0].starts_with(&format!("started the session holder of version {version} (process {holder})")), "{done}");
+    assert!(lines[1].starts_with(&format!("started the core of version {version} (process {core})")), "{done}");
     assert_eq!(lines.len(), 2, "{done}");
     println!("from nothing: {took:?}");
 
@@ -178,8 +178,7 @@ fn a_dead_holders_socket_is_in_nobodys_way() {
     assert_eq!(sockets(&place), 2, "neither of them had the time to remove its own");
     rig.launch().unwrap();
     rig.check_one_of_each();
-    // Linux knows that it is dead. On macOS it could be one that has too much to do, whose sessions nobody would find again
-    assert_eq!(sockets(&place), if cfg!(target_os = "linux") { 2 } else { 3 });
+    assert_eq!(sockets(&place), 2, "the new holder removes what nobody listens on");
 }
 
 fn a_version_that_was_changed_is_not_started() {
@@ -210,8 +209,12 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     rig.play(json!({ "core": "hangs" }));
     let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
     assert!(why.contains("doesn't answer yet") && why.contains("core.log"), "{why}");
-    assert_eq!(rig.running("serve").len(), 1, "it may be busy with what is the user's");
+    let core = rig.core(); // it may be busy with what is the user's
     assert_eq!(rig.holder(), holder);
+    // another one is started, and finds it
+    let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
+    assert!(why.contains(&format!("the core runs already (process {core}), but doesn't answer")), "{why}");
+    assert_eq!((rig.starts().len(), rig.core(), rig.holder()), (3, core, holder));
     rig.kill(rig.core());
     rig.play(json!({ "core": "runs" }));
     rig.launch().unwrap();
@@ -284,7 +287,7 @@ fn the_first_version_of_deckhand_stays_as_it_is() {
             if shared.contains(&path) {
                 *said = said.split(' ').next().unwrap().to_owned();
             }
-            let is_the_tests = ["stand-in.json", "stand-in.new", "started", "one core"].iter().any(|name| path.ends_with(name));
+            let is_the_tests = ["stand-in.json", "stand-in.new", "started"].iter().any(|name| path.ends_with(name));
             !is_the_tests && !ours.iter().any(|ours| path.starts_with(ours))
         });
         all

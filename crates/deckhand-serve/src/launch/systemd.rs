@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use deckhand_os::places::{self, Cores, Which};
 
+use super::Now;
 use super::system::System;
 
 /// The unit's text. An error: what can't be written in one.
@@ -84,17 +85,20 @@ fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Inst
     system.ask(systemctl, &words, until)
 }
 
-/// An error: it doesn't run, and nothing of it will.
+/// An error: systemd says that it didn't start it. If it did all the same, there is still one core.
 pub(super) fn start_unit(system: &System, systemctl: &Path, until: Instant) -> Result<(), String> {
-    let Err(why) = systemctl_user(system, systemctl, &["start", system.names.unit], until) else { return Ok(()) };
-    // it may be about to start it again by itself
-    if matches!(state(system, systemctl, until).as_deref(), Some("active" | "activating" | "reloading")) { Ok(()) } else { Err(why) }
+    systemctl_user(system, systemctl, &["start", system.names.unit], until).map(drop)
 }
 
-/// systemd's word for how the unit is.
-pub(super) fn state(system: &System, systemctl: &Path, until: Instant) -> Option<String> {
-    let said = systemctl_user(system, systemctl, &["show", "--property=ActiveState", "--value", system.names.unit], until).ok()?;
-    Some(said.trim().to_owned()).filter(|state| !state.is_empty())
+pub(super) fn now(system: &System, systemctl: &Path, until: Instant) -> Now {
+    let Ok(said) = systemctl_user(system, systemctl, &["show", "--property=ActiveState,MainPID,ExecMainStatus", system.names.unit], until) else { return Now::Unknown };
+    let value = |name: &str| said.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+    let number = |name: &str| value(name).and_then(|value| value.parse().ok()).filter(|number| *number != 0);
+    match (value("ActiveState"), number("MainPID")) {
+        (_, Some(pid)) => Now::Runs(pid),
+        (Some(state @ ("failed" | "inactive")), None) => Now::Ended { code: number("ExecMainStatus"), how: format!("the unit is {state}") },
+        _ => Now::Unknown, // it is about to be started, for the first time or again
+    }
 }
 
 /// What comes before a program and its arguments, to have them in a scope with that name. `systemd-run` goes into the scope

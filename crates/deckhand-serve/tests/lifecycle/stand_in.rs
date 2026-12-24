@@ -15,9 +15,9 @@ use deckhand_holder_wire::frame::{Broken, Frame, measure};
 use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, WIRE};
 use deckhand_holder_wire::message::{Leave, Supervise, ToCore, ToHolder};
 use deckhand_os::framed::{Framed, Unreadable};
-use deckhand_os::places::{self, Account};
+use deckhand_os::places::{self, Account, Cores};
 use deckhand_os::process::{self, Life};
-use deckhand_os::{poll, sock};
+use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
 use deckhand_serve::launch::system::{Manager, Names, System};
 use deckhand_trust::AuditToken;
@@ -116,6 +116,9 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     // (GitHub's machine has no test that could be gone)
     let is_alone = || data.join("stand-in.json").is_file() && !is_wanted(&orders(data));
     note_down(run, data);
+    // as every core does, before anything that takes long
+    Cores::of(data).make().unwrap();
+    let Some(_lock) = lock::be_the_one(&places::core_lock(data)).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
     let how = if data.join("stand-in.json").is_file() && !is_alone() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
     match how.as_str() {
         "runs" => {}
@@ -130,11 +133,6 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
             exit(1)
         }
         _ => panic!("no core does {how:?}"),
-    }
-    // a real one lets no second one beside it either
-    let lock = std::fs::File::options().create(true).truncate(false).write(true).open(data.join("one core")).unwrap();
-    if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
-        exit(3)
     }
     let told: extern "C" fn(libc::c_int) = told_to_end;
     // SAFETY: the handler only sets a flag.

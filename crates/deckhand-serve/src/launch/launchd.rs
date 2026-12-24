@@ -9,13 +9,15 @@ use std::fs::File;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use deckhand_release::Digest;
 
-use super::login;
 use super::system::System;
+use super::{Now, login};
 
 /// This user's jobs in the login at the screen.
 pub(super) fn domain() -> String {
@@ -111,15 +113,14 @@ pub(super) fn start(system: &System, launchctl: &Path, label: &str, list: &str, 
     Err(if login::was_refused_for_it(&why, login::own()) { Refused::LoginEnded(why) } else { Refused::Other(why) })
 }
 
-/// How the job's program ended, if it has. What launchd doesn't say is no end.
-pub(super) fn end_of(system: &System, launchctl: &Path, label: &str, until: Instant) -> Option<String> {
-    let said = system.ask(launchctl, &["list".as_ref(), label.as_ref()], until).ok()?;
-    let value = |name: &str| said.lines().find_map(|line| line.trim().strip_prefix(&format!("\"{name}\" = "))?.strip_suffix(';').map(str::to_owned));
-    if value("PID").is_some() {
-        return None;
+pub(super) fn now(system: &System, launchctl: &Path, label: &str, until: Instant) -> Now {
+    let Ok(said) = system.ask(launchctl, &["list".as_ref(), label.as_ref()], until) else { return Now::Unknown };
+    let value = |name: &str| said.lines().find_map(|line| line.trim().strip_prefix(&format!("\"{name}\" = "))?.strip_suffix(';')?.parse().ok());
+    match (value("PID"), value("LastExitStatus").map(<ExitStatus as ExitStatusExt>::from_raw)) {
+        (Some(pid), _) => Now::Runs(pid),
+        (None, Some(status)) => Now::Ended { code: status.code(), how: status.to_string() },
+        _ => Now::Unknown,
     }
-    let status = value("LastExitStatus")?.parse().ok()?;
-    Some(<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(status).to_string())
 }
 
 #[cfg(test)]

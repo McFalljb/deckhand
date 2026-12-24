@@ -3,7 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::frame::{Broken, Frame, measure};
@@ -15,10 +15,6 @@ use deckhand_trust::secframework::{NotForked, check_peer};
 use deckhand_trust::{AuditToken, CORE_IDS, Decision, own_uid, peer_allowed, peer_read_token};
 use rustix::process::Pid;
 
-/// A socket that nobody listens on is tried so often before its holder counts as dead: on macOS one that has too much to do
-/// looks the same.
-const TRIES: u32 = 5;
-const BETWEEN: Duration = Duration::from_millis(30);
 /// How long a holder may take for its answer. It answers at once, but for the time that it is being replaced by a newer one.
 const HOLDER_WAIT: Duration = Duration::from_secs(6);
 
@@ -42,6 +38,7 @@ enum Knock {
 fn knock(proof: &NotForked, path: &Path) -> Result<Knock, String> {
     let socket = match sock::connect(path) {
         Ok(socket) => socket,
+        // (macOS says the same of one that has too much to do. Then another one is started, and finds it)
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(Knock::Nobody),
         Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(format!("whoever listens on {} lets nobody in any more: it hangs", path.display())),
         Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -70,11 +67,6 @@ pub(super) fn core(proof: &NotForked, place: &Path) -> Result<Option<Found>, Str
     }
 }
 
-/// The same, asked several times.
-pub(super) fn core_at_last(proof: &NotForked, place: &Path) -> Result<Option<Found>, String> {
-    several_times(|| core(proof, place))
-}
-
 /// The holder of this runtime folder, if one is there. `strangers`: whoever else has a holder's name there; that is told and
 /// passed over, since a new holder has a name of its own.
 pub(super) fn holder(proof: &NotForked, run: &Path, until: Instant, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
@@ -93,30 +85,6 @@ pub(super) fn holder(proof: &NotForked, run: &Path, until: Instant, strangers: &
         }
     }
     Ok(None)
-}
-
-/// The same, asked several times. What no process listens on any more is removed then, where that is sure.
-pub(super) fn holder_at_last(proof: &NotForked, run: &Path, until: Instant, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
-    let before: Vec<PathBuf> = places::holder_sockets(run).unwrap_or_default();
-    let found = several_times(|| holder(proof, run, until, strangers))?;
-    // Linux tells one that is dead from one that is busy
-    if cfg!(target_os = "linux") && found.is_none() {
-        let is_dead = |path: &PathBuf| sock::connect(path).is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused);
-        before.iter().filter(|path| is_dead(path)).for_each(|path| {
-            let _ = std::fs::remove_file(path); // (it is only one more to look at)
-        });
-    }
-    Ok(found)
-}
-
-fn several_times<T>(mut look: impl FnMut() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
-    for _ in 1..TRIES {
-        if let Some(found) = look()? {
-            return Ok(Some(found));
-        }
-        std::thread::sleep(BETWEEN);
-    }
-    look()
 }
 
 /// Whether the holder answers. `false`: it closed the link without a word. An error: what it does instead.

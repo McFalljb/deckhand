@@ -8,6 +8,8 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use deckhand_os::places::{self, Cores, Which};
@@ -203,6 +205,31 @@ impl Rig {
         let answers = places::holder_sockets(&self.run).unwrap().iter().filter(|path| sock::connect(path).is_ok()).count();
         assert_eq!(answers, 1);
         sock::connect(&place.join(places::CORE_SOCKET)).unwrap();
+    }
+
+    /// Does it, and looks all the time whether more than one holder listens. The kernel is asked, so no holder notices.
+    #[cfg(target_os = "linux")]
+    pub fn never_two<T>(&self, what: impl FnOnce() -> T) -> T {
+        let holders = places::run_v2(&self.run).join("holder-");
+        // (`00010000`: it listens)
+        let is_one = |line: &str| line.contains(" 00010000 ") && line.contains(holders.to_str().unwrap());
+        let is_over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let looks = scope.spawn(|| {
+                let (mut most, mut looks) = (0, 0);
+                while !is_over.load(Ordering::Relaxed) {
+                    most = most.max(fs::read_to_string("/proc/net/unix").unwrap().lines().filter(|line| is_one(line)).count());
+                    looks += 1;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (most, looks)
+            });
+            let done = what();
+            is_over.store(true, Ordering::Relaxed);
+            let (most, looks) = looks.join().unwrap();
+            assert!(most == 1 && looks > 10, "{most} holders at once, in {looks} looks");
+            done
+        })
     }
 
     pub fn wait_until(&self, what: &str, mut is_so: impl FnMut() -> bool) {

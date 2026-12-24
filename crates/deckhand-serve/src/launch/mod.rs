@@ -1,8 +1,9 @@
 //! `launch`: afterwards a session holder and a core run for a runtime folder, or it is said why not. The window, the command
 //! line and the holder, whose core has crashed, all start them this way.
 //!
-//! **Never two of one kind.** One launcher at a time is in a runtime folder. What runs there and answers is left as it is. And
-//! a program is only started in a second way if nothing runs of the first.
+//! **Never two of one kind,** and that isn't the launcher's doing: a holder or a core that finds another one ends by itself
+//! ([`deckhand_os::lock`]). So a launcher starts what doesn't answer, needs no proof that nothing of an earlier start still comes,
+//! and says at the end who answers.
 //!
 //! It always comes to its end within a limit. Whoever is started belongs to the system and not to the launcher: a job of
 //! launchd's ([`launchd`]), or the user's own unit or a scope ([`systemd`]). If the system refuses, it is started directly.
@@ -21,11 +22,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deckhand_os::places;
 use deckhand_os::process::{self, Exit};
 use deckhand_os::start::Start;
+use deckhand_os::{lock, places};
 use deckhand_trust::secframework::NotForked;
-use rustix::fs::{FlockOperation, flock};
 use rustix::process::Pid;
 
 use crate::versions::{self, Chosen};
@@ -34,6 +34,8 @@ use system::{Manager, System};
 
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
+/// How a holder or a core ends that finds another one.
+const THERE_IS_ONE: i32 = lock::THERE_IS_ONE as i32;
 /// How long `systemd-run` may take to become the program that it is to start.
 const SCOPE_WAIT: Duration = Duration::from_secs(3);
 
@@ -56,6 +58,12 @@ impl Part {
             Self::Core => "serve",
         }
     }
+    fn lock(self, place: &Path, data: &Path) -> PathBuf {
+        match self {
+            Self::Holder => place.join(places::HOLDER_LOCK),
+            Self::Core => places::core_lock(data),
+        }
+    }
     fn log(self) -> &'static str {
         match self {
             Self::Holder => "holder.log",
@@ -69,6 +77,13 @@ enum Started {
     Child(Pid),
     Job(String),
     Unit,
+}
+
+/// What became of it, as whoever has it says.
+enum Now {
+    Runs(i32),
+    Ended { code: Option<i32>, how: String },
+    Unknown,
 }
 
 struct Launch<'a> {
@@ -113,13 +128,18 @@ impl Launch<'_> {
         Ok(())
     }
 
+    /// The one that answers. `strangers`: whoever else listens there.
+    fn look(&self, part: Part, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
+        match part {
+            Part::Core => answers::core(&self.proof, &self.place),
+            Part::Holder => answers::holder(&self.proof, self.run, self.until, strangers),
+        }
+    }
+
     /// The one that runs, unless it is from a login that has ended: that one is ended itself.
     fn of_this_login(&mut self, part: Part) -> Result<Option<Found>, String> {
         let mut strangers = vec![];
-        let found = match part {
-            Part::Core => answers::core_at_last(&self.proof, &self.place)?,
-            Part::Holder => answers::holder_at_last(&self.proof, self.run, self.until, &mut strangers)?,
-        };
+        let found = self.look(part, &mut strangers)?;
         strangers.into_iter().for_each(&mut self.say);
         let Some(left_over) = found.as_ref().filter(|found| (self.system.is_left_over)(self.system, &found.token)) else { return Ok(found) };
         (self.say)(format!("{} (process {}) is from a login that has ended, so it is ended and another one is started", part.name(), left_over.pid));
@@ -127,8 +147,9 @@ impl Launch<'_> {
         Ok(None)
     }
 
+    /// Starts one and waits until one answers, which can be another one that was there already.
     fn start(&mut self, part: Part, chosen: &Chosen) -> Result<(), String> {
-        let log = self.place.join(part.log());
+        let (name, log) = (part.name(), self.place.join(part.log()));
         let begins = log.metadata().map_or(0, |about| about.len());
         let started = self.begin(part, chosen, &log)?;
         let by = match &started {
@@ -136,77 +157,58 @@ impl Launch<'_> {
             Started::Job(label) => format!("launchd's job {label}"),
             Started::Unit => format!("systemd's unit {}", self.system.names.unit),
         };
-        match self.answer(part, &started) {
-            Ok(found) => {
-                (self.say)(format!("started {} of {} (process {}, {by})", part.name(), chosen.name, found.pid));
-                Ok(())
-            }
-            Err(why) => {
-                let says = match started {
-                    Started::Unit => format!("More: journalctl --user -u {}", self.system.names.unit),
-                    _ => last_words(&log, begins).map_or_else(|| format!("It said nothing in {}", log.display()), |words| format!("Its last words in {}: {words}", log.display())),
-                };
-                self.clear_away(part, started);
-                Err(format!("{} of {} was started ({by}), but {why}. {says}", part.name(), chosen.name))
-            }
-        }
-    }
-
-    /// Waits until it answers. An error: it has ended, or the time has.
-    fn answer(&mut self, part: Part, started: &Started) -> Result<Found, String> {
+        let mut there_is_one = false;
         let mut ask_at = Instant::now() + Duration::from_millis(300);
         loop {
-            let found = match part {
-                Part::Core => answers::core(&self.proof, &self.place)?,
-                Part::Holder => answers::holder(&self.proof, self.run, self.until, &mut vec![])?,
-            };
-            if let Some(found) = found {
-                return Ok(found);
-            }
+            let found = self.look(part, &mut vec![])?;
             let now = Instant::now();
+            let is_over = now >= self.until;
             // (a child is asked about for nothing, and the system's programs take their time)
-            if matches!(started, Started::Child(_)) || now >= ask_at || now >= self.until {
+            if matches!(started, Started::Child(_)) || found.is_some() || is_over || now >= ask_at {
                 ask_at = now + Duration::from_millis(500);
-                if let Some(how) = self.end_of(started) {
-                    return Err(format!("it ended at once ({how})"));
+                match (self.now(&started), &found) {
+                    (Now::Runs(pid), Some(found)) => there_is_one = found.pid.as_raw_nonzero().get() != pid,
+                    (Now::Ended { .. }, Some(_)) | (Now::Ended { code: Some(THERE_IS_ONE), .. }, _) => there_is_one = true,
+                    (Now::Ended { how, .. }, None) => return Err(format!("{name} of {} was started ({by}), but it ended at once ({how}). {}", chosen.name, self.said(&started, &log, begins))),
+                    _ => {}
                 }
             }
-            if now >= self.until {
-                return Err(match part {
-                    Part::Holder => "it never answered".into(),
-                    Part::Core => "it doesn't answer yet. It goes on, and may only need more time".into(),
-                });
+            if let Some(found) = found {
+                let who = if matches!(started, Started::Child(_)) { by } else { format!("process {}, {by}", found.pid) };
+                (self.say)(if there_is_one { format!("{name} runs already (process {})", found.pid) } else { format!("started {name} of {} ({who})", chosen.name) });
+                return Ok(());
+            }
+            if is_over && there_is_one {
+                let who = lock::signed_by(&part.lock(&self.place, self.data)).map(|pid| format!(" (process {pid})")).unwrap_or_default();
+                let sessions = if part == Part::Holder { ", and its sessions with it" } else { "" };
+                return Err(format!("{name} runs already{who}, but doesn't answer. Try again; if it stays so, end that process{sessions}"));
+            }
+            if is_over {
+                return Err(format!("{name} of {} was started ({by}), but doesn't answer yet. It goes on, and may only need more time. {}", chosen.name, self.said(&started, &log, begins)));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    fn end_of(&self, started: &Started) -> Option<String> {
-        match (started, &self.system.manager) {
-            (Started::Child(pid), _) => Some(match process::reap(*pid).ok()?? {
-                Exit { signal: Some(signal), .. } => format!("signal {signal}"),
-                Exit { code, .. } => format!("exit code {}", code.unwrap_or(-1)),
-            }),
-            (Started::Job(label), Manager::Launchd { launchctl }) => launchd::end_of(self.system, launchctl, label, self.soon()),
-            (Started::Unit, Manager::Systemd { systemctl, .. }) => {
-                systemd::state(self.system, systemctl, self.soon()).filter(|state| matches!(state.as_str(), "failed" | "inactive")).map(|state| format!("the unit is {state}"))
-            }
-            _ => unreachable!("only who started it is asked"),
+    /// What it said since it was started, or where to look for it.
+    fn said(&self, started: &Started, log: &Path, begins: u64) -> String {
+        match started {
+            Started::Unit => format!("More: journalctl --user -u {}", self.system.names.unit),
+            _ => last_words(log, begins).map_or_else(|| format!("It said nothing in {}", log.display()), |words| format!("Its last words in {}: {words}", log.display())),
         }
     }
 
-    /// What was started and never answered. A holder like that has nothing yet, so it is ended: another one would be started
-    /// beside it. A core may be busy with the user's data. It is left, and its lock keeps a second one away.
-    fn clear_away(&self, part: Part, started: Started) {
-        match (&started, &self.system.manager) {
-            (Started::Child(pid), _) if part == Part::Holder && matches!(process::reap(*pid), Ok(None)) => {
-                let _ = process::signal(*pid, libc::SIGKILL); // our own child, which isn't reaped: it can't be another one
-                let _ = rustix::process::waitpid(Some(*pid), rustix::process::WaitOptions::empty());
-            }
-            (Started::Job(label), Manager::Launchd { launchctl }) if part == Part::Holder || self.end_of(&started).is_some() => {
-                let _ = launchd::take_out(self.system, launchctl, label); // (else the next launch does)
-            }
-            _ => {}
+    fn now(&self, started: &Started) -> Now {
+        match (started, &self.system.manager) {
+            (Started::Child(pid), _) => match process::reap(*pid) {
+                Ok(None) => Now::Runs(pid.as_raw_nonzero().get()),
+                Ok(Some(Exit { signal: Some(signal), .. })) => Now::Ended { code: None, how: format!("signal {signal}") },
+                Ok(Some(Exit { code, .. })) => Now::Ended { code, how: format!("exit code {}", code.unwrap_or(-1)) },
+                Err(_) => Now::Unknown,
+            },
+            (Started::Job(label), Manager::Launchd { launchctl }) => launchd::now(self.system, launchctl, label, self.soon()),
+            (Started::Unit, Manager::Systemd { systemctl, .. }) => systemd::now(self.system, systemctl, self.soon()),
+            _ => unreachable!("only who started it is asked"),
         }
     }
 
@@ -273,7 +275,7 @@ impl Launch<'_> {
         let pid = self.directly(systemd_run, &systemd::scope(name, &command)?, log).map_err(|e| format!("{}: {e}", systemd_run.display()))?;
         let until = self.until.min(Instant::now() + SCOPE_WAIT);
         while process::program(pid) != Some(wanted) {
-            if let Some(how) = self.end_of(&Started::Child(pid)) {
+            if let Now::Ended { how, .. } = self.now(&Started::Child(pid)) {
                 return Err(format!("systemd-run ended ({how}){}", last_words(log, begins).map(|words| format!(": {words}")).unwrap_or_default()));
             }
             if Instant::now() >= until {
@@ -287,19 +289,12 @@ impl Launch<'_> {
     }
 }
 
-/// Waits until then to be the only one who has this lock. It is let go when the file is closed, also by a process that is
-/// killed.
+/// Waits until then to be the only one who has this lock.
 pub(crate) fn only_one(path: &Path, until: Instant) -> Result<File, String> {
-    let said = |e: std::io::Error| format!("{}: {e}", path.display());
-    let file = File::options().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(said)?;
-    loop {
-        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(file),
-            Err(rustix::io::Errno::WOULDBLOCK) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Err(rustix::io::Errno::WOULDBLOCK) => return Err(format!("another process has {}", path.display())),
-            Err(rustix::io::Errno::INTR) => {}
-            Err(e) => return Err(said(e.into())),
-        }
+    match lock::take(path, until) {
+        Ok(Some(file)) => Ok(file),
+        Ok(None) => Err(format!("another process has {}", path.display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 

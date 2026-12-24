@@ -75,12 +75,17 @@ fn each_is_a_job_of_launchds_and_ended_ones_are_taken_out() {
     assert_eq!((plain(&starts[0]), &starts[1]["parent"]), (["HOME", "LOGNAME", "PATH", "SHELL", "USER"].map(String::from).to_vec(), &json!(1)));
     assert_eq!(plain(&starts[1]), plain(&starts[0]));
 
-    // a core that ends at once: launchd says how, and no job is left of it
+    // a core that ends at once: launchd says how, and the next launch takes the job out
     rig.kill(rig.holder());
     rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
     rig.play(json!({ "core": "ends" }));
-    let why = rig.launch().unwrap_err();
-    assert!(why.contains("ended at once (exit status: 7)") && why.contains("the core's store is broken"), "{why}");
+    for _ in 0..2 {
+        let why = rig.launch().unwrap_err();
+        assert!(why.contains("ended at once (exit status: 7)") && why.contains("the core's store is broken"), "{why}");
+        assert_eq!(jobs(&cores).len(), 1);
+    }
+    rig.play(json!({ "core": "runs" }));
+    rig.launch().unwrap();
     let listed = launchctl(&["list"]);
     assert_eq!(ended(&listed, &[holders, cores]), <[&str; 0]>::default());
 }

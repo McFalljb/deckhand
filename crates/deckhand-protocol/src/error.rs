@@ -437,6 +437,23 @@ mod tests {
         assert_eq!(serde_json::from_value::<Refusal>(gone).unwrap().lift(), None);
     }
 
+    /// Whoever makes one, and whatever they put in: it fits a frame many times over, and is read as it was sent.
+    #[test]
+    fn a_refusal_is_never_large() {
+        let long = "\u{1}ä".repeat(1 << 20);
+        let text = || Text::new("\"ä".repeat(1 << 20)).unwrap();
+        let data = AppErrorDetail { data: Json::of(&"\"\\".repeat(200 << 10)).unwrap() };
+        let details = [Detail::Present(PresentDetail { text: text() }), Detail::Answered(AnsweredDetail { mail: MailId::here(1), text: text() }), Detail::App(data)];
+        let plain = [Refusal::new(ErrorCode::NotFound, long.clone()), Refusal::liftable(Liftable::NotPermitted, long.clone(), lift())];
+        let with = details.map(|detail| Refusal::new(ErrorCode::NotFound, long.clone()).with(detail));
+        for refusal in plain.into_iter().chain(with) {
+            assert!(refusal.message().len() <= REFUSAL_BYTES_MAX && refusal.message().ends_with('…'));
+            let sent = serde_json::to_vec(&refusal).unwrap();
+            assert!(sent.len() <= 6 * (REFUSAL_BYTES_MAX + REFUSAL_DETAIL_BYTES_MAX), "{} bytes", sent.len());
+            assert_eq!(serde_json::from_slice::<Refusal>(&sent).unwrap(), refusal);
+        }
+    }
+
     #[test]
     #[should_panic(expected = "has to name its setting")]
     fn a_liftable_refusal_without_a_setting_cant_be_made() {

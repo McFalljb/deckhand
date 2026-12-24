@@ -11,13 +11,18 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    command::{Command, CommandArgs, CommandName, EachCommand, Replied, each_command, files::unsaved},
+    agent::Confinement,
+    caller::AgentRole,
+    command::{Command, CommandArgs, CommandName, EachCommand, Replied, each_command, files::unsaved, library::SkillWrite},
+    error::ErrorCode,
     hello::{FirstMessage, FirstWords, read_hello},
     json::{self, Typed},
-    limits::{APP_PARAMS_BYTES_MAX, JSON, JSON_BYTES_MAX},
+    limits::{APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, JSON, JSON_BYTES_MAX, TEXT_BYTES_MAX},
     message::{AgentRequest, Call, CallWhat, ClientMessage, CoreMessage, Final, Finished, FromCore, Request, TabCall, WithReply, read_client, read_core, read_passed_on, write},
     number::Count,
+    policy::{AgentRights, Level, Policy, RoleRights},
     sample::{Sample, Source},
+    text::Text,
     version::PROTOCOL,
 };
 
@@ -372,6 +377,27 @@ fn whatever_is_taken_can_be_passed_on() {
     schema.at_every_place(&core, sent.map(|message| write(&message)), &mut |within, with| {
         assert!(matches!(read_core(&with(nested(JSON.depth))), Ok(FromCore::Message(_))), "{within}");
     });
+}
+
+/// The largest message of a client still fits a frame when another machine is sent it, with an agent's rights around it.
+#[test]
+fn the_largest_message_can_be_passed_on() {
+    let skill = |body: usize, evidence: usize| {
+        let text = |bytes| Some(Text::new("x".repeat(bytes)).unwrap());
+        ClientMessage::Command(Request { id: sample_of(1), command: SkillWrite { body: text(body), evidence: text(evidence), ..sample_of(3) }.into() })
+    };
+    let room = CLIENT_BYTES_MAX as usize - write(&skill(TEXT_BYTES_MAX, 0)).len();
+    let sent = write(&skill(TEXT_BYTES_MAX, room));
+    let Ok(ClientMessage::Command(Request { id, command })) = read_client(&sent) else { panic!("{} bytes", sent.len()) };
+    assert_eq!(read_client(&write(&skill(TEXT_BYTES_MAX, room + 1))).unwrap_err().refusal.code(), ErrorCode::TooLarge);
+
+    // (one for each role, in the agent's own project and over a link)
+    let policy = Policy::preset(Level::Balanced);
+    let of = |role| policy.rights(role, Confinement::None, true);
+    let of_each = AgentRole::ALL.iter().filter_map(|role| of(*role)).flat_map(|it| it.set).flat_map(|it| [it.clone(), RoleRights { over_link: true, ..it }]);
+    let rights = AgentRights { set: of_each.collect(), ..of(AgentRole::TabAgent).unwrap() };
+    let relayed = write(&ClientMessage::AgentCommand(AgentRequest { id, agent: sample_of(5), rights, command }));
+    assert!(relayed.len() <= FRAME_BYTES_MAX as usize && read_passed_on(&relayed).is_ok(), "{} bytes", relayed.len());
 }
 
 /// Nobody reads a record from an array, which would need its fields in order; and a client can't send a field nobody

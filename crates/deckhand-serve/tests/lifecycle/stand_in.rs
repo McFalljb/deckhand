@@ -43,6 +43,11 @@ pub fn play(words: &[&str]) -> ! {
             deckhand_serve::versions::remove_unused(&after("--data").unwrap(), &Users { processes: &[], children: &[] }).unwrap();
             ExitCode::SUCCESS
         }
+        // `log --data DIR --run DIR`
+        ["log", ..] => {
+            crate::logs::play(&after("--data").unwrap(), &after("--run").unwrap());
+            ExitCode::SUCCESS
+        }
         // `store --data DIR`: stores a few things, and writes down each that is done
         #[cfg(target_os = "linux")]
         ["store", ..] => {

@@ -9,8 +9,8 @@ use deckhand_protocol::{
     command::Command,
     error::ErrorCode,
     id::AgentId,
-    message::{ClientMessage, Request},
-    policy::{Act, Bounds, Capability, Control, Decision, PolicyAct, PolicyCapability, PolicyControl, PolicyFollow, PolicyReach, PolicyScript, Preset, Reach, Starting},
+    message::{ClientMessage, CoreMessage, Final, Finally, Request, ResultMessage, Said},
+    policy::{Act, Bounds, Capability, Control, Decision, PolicyAct, PolicyCapability, PolicyControl, PolicyFollow, PolicyPreset, PolicyReach, PolicyScript, Preset, Reach, SettingRef, Starting},
     text::Line,
     view::ViewName,
     which::{Everything, OneRole, OrAll},
@@ -212,6 +212,34 @@ fn what_cant_be_read_never_allows_more() {
     assert!(was_closed > 1000 && was_opened > 10, "{was_closed} {was_opened}");
 }
 
+/// Whoever does what a refusal says gets there, also where something can't be read. That is named first, each place for itself, and
+/// what the project chose is still there then, and is named as well.
+#[test]
+fn what_a_refusal_names_lifts_it() {
+    let own_work = PolicyChange::Control(PolicyControl { role: TAB, control: Control::OwnWork });
+    for (unread, steps) in [(vec![], vec![Some(1)]), (vec![None], vec![None, Some(1)]), (vec![Some(1)], vec![Some(1), Some(1)]), (vec![None, Some(1)], vec![None, Some(1), Some(1)])] {
+        let mut desk = Desk::new();
+        let (mut window, mut client) = (desk.window(), desk.agent(1, Level::Free));
+        desk.asks(&mut window, choose(None, preset(Level::Free)));
+        desk.asks(&mut window, choose(Some(project(1)), own_work.clone()));
+        unread.iter().for_each(|place: &Option<u64>| finds(&mut desk, "policy", &json!(place.map(project)), &json!(7)));
+        [&mut window, &mut client].into_iter().for_each(|it| desk.comes_back(it));
+        for (at, step) in steps.iter().enumerate() {
+            desk.runs(&mut client, "set a 1");
+            let said = desk.hears(&mut client).pop();
+            let Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(refused) }), .. })) = said else { panic!("{unread:?}, {at}: {said:?}") };
+            let lift = refused.refusal.lift().unwrap_or_else(|| panic!("{unread:?}, {at}: {:?}", refused.refusal));
+            let SettingRef::Policy(set) = &lift.setting else { panic!("{lift:?}") };
+            let change = if at < unread.len() { preset(Level::NEW) } else { PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace }) };
+            assert_eq!((set, &lift.also[..]), (&choose(step.map(project), change), &[][..]), "{unread:?}, {at}");
+            desk.asks(&mut window, set.clone());
+            desk.hears(&mut window);
+        }
+        desk.runs(&mut client, "set a 1");
+        assert_eq!((desk.answer(&mut client), desk.model().probe.row("a")), (Done, Some("1")), "{unread:?}");
+    }
+}
+
 /// A row whose very key can't be read could be about any place, so it counts for all. The user's next choice for everywhere
 /// takes it out.
 #[test]
@@ -292,7 +320,7 @@ mod whose_child_an_agent_is_is_kept {
         for (nth, order) in orders.into_iter().enumerate().skip(third).step_by(3) {
             let mut desk = Desk::new();
             let mut origins = origins.clone();
-            let mut set = Policies::new(Rules::preset(NEW));
+            let mut set = Policies::new(Rules::preset(Level::NEW));
             let user = |desk: &mut Desk, set: &mut Policies, place: Option<ProjectId>, change: PolicyChange| {
                 set.change(place.as_ref(), change.clone()).unwrap();
                 desk.does(|cx| drop(choose(place, change).run(cx).unwrap()));

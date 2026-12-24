@@ -525,7 +525,11 @@ struct InTheWay {
 impl InTheWay {
     fn add(&mut self, code: Liftable, lifts: Option<Vec<SettingRef>>) {
         self.given_less |= lifts.is_none();
-        self.settings.extend(lifts.into_iter().flatten().map(|setting| (code, setting)));
+        for setting in lifts.into_iter().flatten() {
+            if !self.settings.iter().any(|(_, there)| *there == setting) {
+                self.settings.push((code, setting));
+            }
+        }
     }
     fn refusal(self, message: &str, capability: Option<Capability>) -> Option<Refusal> {
         let mut settings = self.settings.into_iter();
@@ -605,7 +609,11 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
     if way.given_less {
         return Err(Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes."));
     }
-    let message = way.settings.first().map_or("", why_not);
+    let is_anew = |(_, setting): &(Liftable, SettingRef)| rights.is_anew(setting);
+    if way.settings.iter().any(is_anew) {
+        way.settings.retain(|it| is_anew(it) || matches!(it.1, SettingRef::Switch(_)));
+    }
+    let message = way.settings.first().map_or("", |first| if is_anew(first) { NOT_READ } else { why_not(first) });
     if let Some(refusal) = way.refusal(message, Some(capability)) {
         return Err(refusal);
     }
@@ -617,6 +625,8 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
     })
 }
 
+/// The refusal names the place.
+const NOT_READ: &str = "Deckhand can't read what the user chose for agents there, so this waits until they choose again.";
 /// What an agent is told about the first thing in its way.
 const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
     let change = if let SettingRef::Policy(set) = &first.1 { Some(&set.change) } else { None };

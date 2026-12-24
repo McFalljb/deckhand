@@ -34,7 +34,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId},
     number::Count,
-    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, PolicyPreset, ProjectPolicy, StandingApproval},
+    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, StandingApproval},
     view::{PolicyView, PolicyWithin, SettingsView},
     which::{Place, Yes},
 };
@@ -49,9 +49,6 @@ use crate::{
 };
 use choice::Choice;
 pub use origin::{Origin, StartedBy};
-
-/// What a new Deckhand has.
-const NEW: Level = Level::Balanced;
 
 state! {
     pub struct Policy {
@@ -87,28 +84,16 @@ impl Policy {
         // (a row that names no place counts for all)
         self.chosen.unread().chain(self.chosen.has_unread_key().then_some(None)).collect()
     }
-    fn chosen_at(&self, place: &Option<ProjectId>) -> Vec<PolicyChange> {
-        self.chosen.get(place).into_iter().flatten().filter_map(Choice::counts).collect()
-    }
     /// What the user's choices come to now.
     fn all_set(&self) -> Policies {
         let unread = self.unread();
         let is_new = self.chosen.get(&None).is_none() && !unread.contains(&None);
-        let mut all = Policies::new(if is_new { Rules::preset(NEW) } else { Rules::unread() });
-        for place in self.chosen.iter().map(|(place, _)| place).filter(|place| !unread.contains(place)) {
+        let mut all = Policies::new(if is_new { Rules::preset(Level::NEW) } else { Rules::unread() });
+        for (place, row) in self.chosen.iter().filter(|(place, _)| !unread.contains(place)) {
             // (scripts belong to no project, whatever a row says)
-            self.chosen_at(place).into_iter().for_each(|choice| drop(all.change(place.as_ref(), choice)));
+            row.iter().filter_map(Choice::counts).for_each(|choice| drop(all.change(place.as_ref(), choice)));
         }
-        let of_a_project = |changes: Vec<PolicyChange>| changes.into_iter().filter(|change| !matches!(change, PolicyChange::Script(_))).collect::<Vec<_>>();
-        if unread.contains(&None) {
-            for at in 0..all.projects.len() {
-                let least = all.within(Some(&all.projects[at].project)).both(&all.everywhere);
-                all.projects[at].changes = of_a_project(least.unlike(&all.everywhere));
-            }
-            all.projects.retain(|own| !own.changes.is_empty());
-        }
-        let closed = of_a_project(all.everywhere.both(&Rules::unread()).choices());
-        all.projects.extend(unread.into_iter().flatten().map(|project| ProjectPolicy { project, changes: closed.clone() }));
+        all.unread = unread.into_iter().map(|place| place.map_or(Place::Default(Yes), Place::Project)).collect();
         all.approvals = self.approvals.iter().filter_map(|(_, approval)| approval.clone()).collect();
         let last = self.approvals.unread().chain(self.approvals.iter().map(|(id, _)| *id)).max();
         all.next_approval = Count::new(last.unwrap_or_default().get() + 1).unwrap_or(Count::MAX);
@@ -175,19 +160,13 @@ impl Policy {
     }
 
     fn choose(&mut self, place: &Option<ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
-        let mut set = self.set().clone();
-        let shown = match place {
-            None => Some(set.everywhere.choices()),
-            Some(project) => set.projects.iter().find(|own| own.project == *project).map(|own| own.changes.clone()),
-        };
-        // (it says whether that can be chosen there at all)
-        set.change(place.as_ref(), change.clone())?;
-        let mut row = if self.unread().contains(place) {
-            // Everything else stays as it was shown: one choice doesn't open what nobody can read.
-            shown.into_iter().flatten().map(Choice::Known).collect()
-        } else {
-            let first = || place.is_none().then_some(Choice::Known(PolicyChange::Preset(PolicyPreset { preset: NEW, role: None })));
-            self.chosen.get(place).cloned().unwrap_or_else(|| first().into_iter().collect())
+        change.fits(place.as_ref())?;
+        let mut row = match self.chosen.get(place) {
+            Some(row) if !self.unread().contains(place) => row.clone(),
+            // The first choice for a project is its only one. For everywhere, and where nobody can read what was chosen, all else
+            // stays as it is.
+            None if place.is_some() && !self.unread().contains(place) => vec![],
+            _ => self.set().choices(place.as_ref()).into_iter().map(Choice::Known).collect(),
         };
         self.chosen.let_go_of(|key| key == Some(place) || key.is_none() && place.is_none());
         if matches!(change, PolicyChange::Follow(_)) {
@@ -285,18 +264,18 @@ impl Handle for StandingApprovalRevoke {
 }
 
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
-    let policy = &see.model.policy;
-    let set = policy.set();
+    let set = see.model.policy.set();
     let names = |rules: &Rules| AgentRole::ALL.iter().map(|role| (*role, rules.name(*role))).collect();
-    let within = |own: &ProjectPolicy| {
-        let rules = set.within(Some(&own.project));
-        PolicyWithin { project: own.project, level: rules.level, names: names(&rules), policy: see.only_here(rules) }
+    let within = |project: ProjectId| {
+        let rules = set.within(Some(&project));
+        PolicyWithin { project, level: rules.level, names: names(&rules), policy: see.only_here(rules) }
     };
+    let unread = set.unread.iter().filter_map(|place| if let Place::Project(project) = place { Some(*project) } else { None });
     view.policy = PolicyView {
         level: set.everywhere.level,
         names: names(&set.everywhere),
-        within: set.projects.iter().map(within).collect(),
-        unread: policy.unread().into_iter().map(|place| place.map_or(Place::Default(Yes), Place::Project)).collect(),
+        within: set.projects.iter().map(|own| own.project).chain(unread).map(within).collect(),
+        unread: set.unread.clone(),
         set: see.only_here(set.clone()),
     };
 }

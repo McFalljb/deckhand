@@ -160,7 +160,9 @@ args! {
     /// What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
     /// so they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where
     /// it is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.
-    pub struct RoleRights { role: AgentRole, level: Level, allows: RolePolicy, over_link: bool, placed: Reach ; own: ProjectPolicy }
+    /// `unread`: where nobody can read what the user chose. While that counts, this is the least, and only a new choice there
+    /// makes it more.
+    pub struct RoleRights { role: AgentRole, level: Level, allows: RolePolicy, over_link: bool, placed: Reach ; own: ProjectPolicy, unread: Place }
     /// What one running agent may do, as the machine it runs on worked it out: the least of all of these.
     /// `bounds`: what no setting of this machine changes, since whoever started it chose so, or its own machine says
     /// so. `set`: the settings here, for its own role and for those of the agents it was started by.
@@ -206,8 +208,14 @@ wire! {
     /// instruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every
     /// agent of the project is told.
     pub struct StandingApproval { id: Count, project: ProjectId, text: Line, granted_at: Wall ; role: AgentRole }
-    /// Everything the user set. What holds in a project: `within`.
-    pub struct Policies { everywhere: Policy, projects: Vec<ProjectPolicy>, approvals: Vec<StandingApproval>, next_approval: Count }
+    /// Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`
+    /// is `Policy::unread` then, and such a project isn't among `projects`.
+    pub struct Policies { everywhere: Policy, projects: Vec<ProjectPolicy>, unread: Vec<Place>, approvals: Vec<StandingApproval>, next_approval: Count }
+}
+
+impl Level {
+    /// What a new Deckhand has.
+    pub const NEW: Self = Self::Balanced;
 }
 
 impl Policy {
@@ -295,6 +303,15 @@ impl Policy {
 }
 
 impl PolicyChange {
+    /// Whether it can be chosen there at all.
+    pub fn fits(&self, project: Option<&ProjectId>) -> Result<(), Refusal> {
+        let unfit = |why| Err(Refusal::new(ErrorCode::BadArguments, why));
+        match (self, project) {
+            (Self::Follow(_), None) => unfit("Say for which project."),
+            (Self::Script(_), Some(_)) => unfit("Scripts belong to no project, so this can only be said for everywhere: `default`."),
+            _ => Ok(()),
+        }
+    }
     /// The one role that it is about, if it is only about one.
     const fn role(&self) -> Option<AgentRole> {
         match self {
@@ -327,17 +344,26 @@ impl PolicyChange {
 
 impl Policies {
     pub fn new(everywhere: Policy) -> Self {
-        Self { everywhere, projects: vec![], approvals: vec![], next_approval: 1.into() }
+        Self { everywhere, projects: vec![], unread: vec![], approvals: vec![], next_approval: 1.into() }
     }
 
     fn own(&self, project: Option<&ProjectId>) -> Option<&ProjectPolicy> {
         self.projects.iter().find(|own| Some(&own.project) == project)
     }
-    /// What holds in this project, or for one that is in none.
+    /// Where nobody can read what counts in this project.
+    fn unread_for(&self, project: Option<&ProjectId>) -> Option<&Place> {
+        self.unread.iter().find(|place| matches!(place, Place::Default(_)) || matches!(place, Place::Project(it) if Some(it) == project))
+    }
+    /// What holds in this project, or for one that is in none. Where something can't be read, no choice for another place widens
+    /// it, and what is denied stays denied.
     pub fn within(&self, project: Option<&ProjectId>) -> Policy {
         let mut policy = self.everywhere.clone();
         self.own(project).into_iter().flat_map(|own| &own.changes).for_each(|change| policy.change(change));
-        policy
+        if self.unread_for(project).is_some() { policy.both(&Policy::unread()) } else { policy }
+    }
+    /// What would have to be chosen there to have what holds there now.
+    pub fn choices(&self, project: Option<&ProjectId>) -> Vec<PolicyChange> {
+        self.within(project).choices().into_iter().filter(|change| change.fits(project).is_ok()).collect()
     }
 
     /// What an agent of this role gets in this project that the user or Deckhand itself starts. Unless the role is
@@ -349,15 +375,26 @@ impl Policies {
         let mut policy = self.within(project);
         let of_role = |own: &ProjectPolicy| ProjectPolicy { project: own.project, changes: own.changes.iter().filter(|change| change.is_about(role)).cloned().collect() };
         let own = self.own(project).map(of_role).filter(|own| !own.changes.is_empty());
-        Some(RoleRights { role, level: policy.level, allows: policy.roles.remove(&role)?, over_link: false, placed: Reach::OwnSession, own })
+        let unread = self.unread_for(project).cloned();
+        Some(RoleRights { role, level: policy.level, allows: policy.roles.remove(&role)?, over_link: false, placed: Reach::OwnSession, own, unread })
     }
 
-    /// Makes one change of `policy.set`. A refusal changes nothing.
+    /// Makes one change of `policy.set`. A refusal changes nothing. Where nobody could read what was chosen before, everything
+    /// else stays as it was: one choice doesn't open the rest.
     pub fn change(&mut self, project: Option<&ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
-        let unfit = |why| Err(Refusal::new(ErrorCode::BadArguments, why));
+        change.fits(project)?;
+        let place = project.map_or(Place::Default(Yes), |project| Place::Project(*project));
+        if self.unread.contains(&place) {
+            let rest = self.choices(project);
+            self.unread.retain(|unread| *unread != place);
+            rest.into_iter().for_each(|choice| self.put(project, choice));
+        }
+        self.put(project, change);
+        debug_assert_eq!(self.check(), Ok(()));
+        Ok(())
+    }
+    fn put(&mut self, project: Option<&ProjectId>, change: PolicyChange) {
         match (change, project) {
-            (PolicyChange::Follow(_), None) => return unfit("Say for which project."),
-            (PolicyChange::Script(_), Some(_)) => return unfit("Scripts belong to no project, so this can only be said for everywhere: `default`."),
             (PolicyChange::Follow(_), Some(project)) => self.projects.retain(|own| own.project != *project),
             (change, None) => self.everywhere.change(&change),
             (change, Some(project)) => {
@@ -370,8 +407,6 @@ impl Policies {
                 changes.push(change);
             }
         }
-        debug_assert_eq!(self.check(), Ok(()));
-        Ok(())
     }
 
     /// `standing_approval.add`. A refusal changes nothing.
@@ -409,6 +444,12 @@ impl Policies {
         let ids = self.approvals.windows(2).all(|two| two[0].id < two[1].id) && self.approvals.last().is_none_or(|last| last.id < self.next_approval);
         if !ids || self.next_approval == Count::MAX {
             return Err("two approvals have one id, or the next will");
+        }
+        if self.unread.contains(&Place::Default(Yes)) && self.everywhere != Policy::unread() {
+            return Err("something holds everywhere that nobody can read");
+        }
+        if self.unread.iter().enumerate().any(|(i, place)| self.unread[..i].contains(place) || self.projects.iter().any(|own| Place::Project(own.project) == *place)) {
+            return Err("a place that can't be read is there twice");
         }
         for (i, own) in self.projects.iter().enumerate() {
             if own.changes.is_empty() || self.projects[..i].iter().any(|other| other.project == own.project) {
@@ -489,6 +530,12 @@ impl RoleRights {
     /// The least to set for the role so that the agent gets that far.
     fn reach_for(&self, at: Reach) -> Reach {
         *Reach::ALL.iter().find(|set| self.carried(**set) >= at).expect("the farthest gets everywhere")
+    }
+    /// What helps while nobody can read what the user chose, and nothing else does: a new choice there. What else is in the way
+    /// can't be said before that, since a project's own choices count again then.
+    fn anew(&self) -> Option<SettingRef> {
+        let change = PolicyChange::Preset(PolicyPreset { preset: Level::NEW, role: None });
+        self.unread.clone().map(|place| SettingRef::Policy(PolicySet { change, place }))
     }
     /// Where a change has to be made so that it counts here: in the project, if it set the same thing itself.
     fn place_of(&self, change: &PolicyChange) -> Place {
@@ -594,13 +641,17 @@ impl AgentRights {
         in_bounds.then(|| {
             let mut all = vec![];
             for (it, change) in self.set.iter().filter_map(|it| Some((it, lift(it)?))) {
-                let setting = SettingRef::Policy(PolicySet { place: it.place_of(&change), change });
+                let setting = it.anew().unwrap_or_else(|| SettingRef::Policy(PolicySet { place: it.place_of(&change), change }));
                 if !all.contains(&setting) {
                     all.push(setting);
                 }
             }
             all
         })
+    }
+    /// Whether this is what helps where nobody can read what the user chose.
+    pub(crate) fn is_anew(&self, setting: &SettingRef) -> bool {
+        self.set.iter().any(|it| it.anew().as_ref() == Some(setting))
     }
     pub(crate) fn lifts_level(&self, needed: Level) -> Option<Vec<SettingRef>> {
         self.lifts(self.bounds.level >= needed, |it| (it.level < needed).then_some(PolicyChange::Preset(PolicyPreset { preset: needed, role: None })))

@@ -3334,7 +3334,6 @@ Save a setup template.
   --model TEXT     A model, as its harness names it. Without it: the harness's own.
   --tools JSON     A list of `{"tool": …, "set": "on", "off" or "inherit"}`. `-` reads it from the input. Without it: no choice about tools.
   --project TEXT   The project it was made from. Without it: none.
-  --sync[=false]   Bring it to the projects that follow it, too. Without it: they keep what they have.
 
 Example:
   deckhand library template-save web claude --tools '[{"tool": "skill:deploy", "set": "on"}]'

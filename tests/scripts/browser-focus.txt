@@ -1,54 +1,64 @@
 # Keys and clicks reach the page only while it has Deckhand's keyboard
 # (tests/scripts/browser.sh; review fix 1). Page: tests/web/browser.html.
 wait 1500
+window key
 web_open tests/web/browser.html
 web_waitpaint 10000
 web_title ready 5000
 web_click 170 130
+eventually
+web_assert focused yes
 type ab
 web_title v=ab
-web_assert focused yes
-# Atlas is active: typing goes there, not into the page
+# Atlas is in front: typing goes there, not into the page
 key j cmd
+eventually
 assert_state home.open true
-wait 100
+web_assert focused no tab=$last
 type zz
 key backspace
 key j cmd
+eventually
 assert_state home.open false
-wait 100
+web_assert focused yes
 web_js document.title = 'chk1 v=' + document.getElementById('field').value + ' z=' + keys.includes('KeyZ') + ' bs=' + keys.includes('Backspace')
 web_title chk1 v=ab z=false bs=false
-# the palette is open: a click on the page does not reach it
+# the palette is open: a click on the page only closes it
 key k cmd
+eventually
 assert_state focus.id palette
+assert_focused overlay-0/*
+web_assert focused no
 web_click 120 50
+eventually
+assert_no_node overlay-0
+web_assert focused yes
 web_js document.title = 'chk2 c=' + clicks + ' d=' + downs
 web_title chk2 c=0 d=1
-key escape
-# New job now lives on the Jobs canvas. Set up Deckhand is a modal over the live page:
-# neither clicks, the wheel nor keys may reach the page behind it.
+# Set up Deckhand is a dialog over the live page: neither clicks, the wheel nor keys reach the page behind it
 ui_command {"type":"setup_sheet","open":true}
 assert_result ok true
 eventually
 assert_state focus.id setup
-eventually
-assert_focused deckhand.setup/folder
+assert_node form-cancel Cancel
 web_assert focused no
-web_click 170 130
-web_click 120 50
-web_scroll -10 400 400
-assert_state focus.id setup
-clicknode deckhand.setup/folder
+clicknode overlay-0/"Main folder"
+eventually
+assert_focused overlay-0/*
 type qq
 key backspace
+web_scroll -10 10 700
+assert_state focus.id setup
 web_js document.title = 'chk3 c=' + clicks + ' d=' + downs + ' y=' + Math.round(scrollY) + ' q=' + keys.includes('KeyQ') + ' bs=' + keys.includes('Backspace')
 web_title chk3 c=0 d=1 y=0 q=false bs=false
-key escape
+# (a click beside the dialog closes it, and does no more)
+web_click 10 700
 eventually
-assert_no_node deckhand.setup/folder
+assert_no_node form-cancel
 assert_state focus.id <missing>
 web_assert focused yes
+web_js document.title = 'chk4 c=' + clicks + ' d=' + downs
+web_title chk4 c=0 d=1
 web_click 120 50
 web_title ready c=1
 web_assert focused yes

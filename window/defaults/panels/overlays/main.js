@@ -158,6 +158,7 @@ export default class Overlays extends View {
       if (wanted && !this.shown[name]) {
         this.shown[name] = true;
         state.open();
+        if (name === "new_menu_open") this.title.focus(); // in a field Enter starts what is shown
       } else if (!wanted && this.shown[name]) {
         // a palette closes by the user alone, and a draft asks them first: until then it is still open
         const asks = !("close" in state) || (name === "new_menu_open" && this.isDraft());

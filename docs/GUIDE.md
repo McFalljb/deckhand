@@ -1146,7 +1146,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
   **New session** and **Projects**, even when you have no projects or no matches. Use **Clear filters**
   to see everything again. Check the highlighted folder and machine, then pick
-  a harness, account and optional **Extra flags**. Press Enter or the named start button, such as
+  a harness and account. Press Enter or the named start button, such as
   **Start pi in Harbor**. With just one installed harness and no account choice, **New session**
   in Projects starts directly; **Options…** opens the form instead. `build/deckhand --claude DIR` starts a Claude session in DIR.
 - **Which agent starts.** Deckhand looks for pi, Claude Code and Codex the same way, as a new tab
@@ -2294,7 +2294,7 @@ Either way a bar ("Comment on `src/main.odin:42`:", "Comment on button “Save�
   - **Edit** (change its text; **Save** or Enter, **Cancel** or Esc) and **Delete** per comment.
     **Clear** removes them all; nothing is sent.
 - **Edit comments** in the tools of a tab with pending comments lists them, each with **Edit** (a
-  field, then **Save**) and **Delete**. In a browser, a comment whose text had this Mac's paths
+  field, then **Save** or ⌘Enter; Esc leaves it) and **Delete**. In a browser, a comment whose text had this Mac's paths
   shortened offers **Delete** only, so saving can't overwrite the paths.
 - **Send to agent** sends all open (unresolved) comments on their own, formatted with `file:line`
   citations for code comments, as a message "Here are my comments:". It is disabled, and the strip

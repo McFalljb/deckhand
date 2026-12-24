@@ -220,7 +220,7 @@ set restore
   ~ settings.settings.forgotten_projects.# = 0
   ~ settings.settings.forgotten_projects[0] gone
 
-# -- added by hand: forgotten no more
+# -- added by hand: refused while the folder is missing, and then forgotten no more
 fixture project id=600 label=gone-x cwd=$HOME/gone-x
 set project:600.missing true
   ~ projects.projects[7].missing = true
@@ -234,6 +234,9 @@ set project:600.missing true
   ~ projects.selected_project = 3
   ~ settings.settings.forgotten_projects.# = 1
   ~ settings.settings.forgotten_projects[0] = {added = 0, by_hand = false, cwd = "$HOME/gone-x", name = ""}
+> {"type":"add_project","cwd":"$HOME/gone-x"}
+  [ui] {"ok":false,"error":"no such folder: $HOME/gone-x"}
+fixture dir gone-x
 > {"type":"add_project","cwd":"$HOME/gone-x"}
   [ui] {"ok":true,"created_id":4}
   @ workspace.json projects.# = 7
@@ -256,7 +259,6 @@ set project:600.missing true
   ~ projects.projects[0].cwd = "$HOME/gone-x"
   ~ projects.projects[0].id = 4
   ~ projects.projects[0].label = "$HOME/gone-x"
-  ~ projects.projects[0].missing = true
   ~ projects.projects[0].name = ""
   ~ projects.projects[1].by_hand = true
   ~ projects.projects[1].cwd = "$HOME/gone-hand"

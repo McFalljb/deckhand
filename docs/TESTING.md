@@ -606,6 +606,10 @@ A scene script waits in three ways (commands: `window/src/autotest.rs`):
   a script's first line, CPU and frame windows, idle periods, and the input guards that refuse a
   click too soon (`BAR_GUARD` 300 ms, `BARS_GUARD` 500 ms, `TIP_DELAY` 500 ms).
 
+A scene's window never has the user's keyboard, so nothing in it hears that it has the focus: no field
+tells the core `focus.id`, and a page and an app take no keys. **`window key`** has it as if the window had
+the keyboard, until `window back`.
+
 To turn fixed waits into `eventually` in a new script: run its scene with `DECKHAND_WAIT_AUDIT=1`,
 then `tests/wait_audit.py --apply build/<scene>/*.log` and review the diff. It converts a wait only
 when every check after it failed before the wait and passed after it in every run seen; it never

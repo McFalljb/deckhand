@@ -976,7 +976,7 @@ impl SurfacesOptions {
             downloads_dir: if test_mode { data_dir.join("downloads") } else { home.join("Downloads") },
             off: env.get("DECKHAND_NO_CEF").is_some_and(|v| v == "1"),
             cpu_frames: shared.is_some_and(|v| v == "0"),
-            no_network: hook("DECKHAND_CEF_OFFLINE").is_some(),
+            no_network: test_mode || hook("DECKHAND_CEF_OFFLINE").is_some(),
             test_pages: test_mode.then(|| PathBuf::from("tests/web")),
             data_dir: data_dir.clone(),
             home,
@@ -1015,6 +1015,10 @@ pub enum SurfacesEvent {
         tab_id: u64,
         comment_id: u64,
     },
+    /// For the user's default browser, a file's own app and the Finder ([`crate::os::Machine`]).
+    OpenUrl(String),
+    OpenFile(PathBuf),
+    Reveal(PathBuf),
     /// Setup's install started, ended or was closed.
     Install(InstallRun),
     /// Files came or went in the folders of what is open, or git's own did.
@@ -1151,6 +1155,9 @@ impl Surfaces {
                 cx.emit(match event {
                     BrowserTabsEvent::Toast(text) => SurfacesEvent::Toast(text.clone()),
                     BrowserTabsEvent::EditComment { tab_id, comment_id } => SurfacesEvent::EditComment { tab_id: *tab_id, comment_id: *comment_id },
+                    BrowserTabsEvent::OpenUrl(url) => SurfacesEvent::OpenUrl(url.clone()),
+                    BrowserTabsEvent::OpenFile(path) => SurfacesEvent::OpenFile(path.clone()),
+                    BrowserTabsEvent::Reveal(path) => SurfacesEvent::Reveal(path.clone()),
                 });
             }),
         ];
@@ -3203,6 +3210,11 @@ impl Surfaces {
         let apps = self.apps.read(cx);
         let last = || self.state.local().map(|(_, t)| t.id).filter_map(|id| apps.view(id).map(|view| (id, view))).max_by_key(|(id, _)| *id);
         apps.view(self.active_tab()).or_else(|| last().map(|(_, view)| view)).cloned()
+    }
+
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn script_browsers(&self) -> &Entity<BrowserTabs> {
+        &self.browsers
     }
 
     /// Where a mounted tab takes the keyboard.

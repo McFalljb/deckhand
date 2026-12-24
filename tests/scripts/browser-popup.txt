@@ -2,6 +2,7 @@
 # click open a new browser tab in the opener's session, with window.opener kept; window.open
 # without a user gesture is refused (blocked_popup in State; step 3 adds its bar).
 wait 1500
+window key
 command {"type":"browser_open","url":"deckhand-test://web/nav-a.html"}
 web_title Nav A 10000
 web_waitpaint 10000
@@ -44,5 +45,5 @@ assert_state open_sessions.0.tabs.# 4
 # closing a popup's tab while it loads is fine; every tab closes cleanly
 command {"type":"close_tab","tab_id":$tab}
 waitstate 5000 open_sessions.1.tabs.# 2
-web_assert overwrites 0
+web_assert inflight_writes 0
 quit

@@ -2,7 +2,7 @@
 # --no-daemon): a Codex tab never starts, and says how to update. From 0.157 up to 0.163 (OSC 7501)
 # a tab starts plain instead (#157; src/codex_test.odin).
 wait 1500
-window_active on
+window front
 command {"type":"select_project","project_id":$project}
 command {"type":"new_claude_session","project_id":$project,"harness":"codex"}
 assert_result error Codex 0.156.0 is older than 0.157.0: update it with `npm install -g @openai/codex@latest`

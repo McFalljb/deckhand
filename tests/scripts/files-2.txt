@@ -1,10 +1,9 @@
-# Files scene, run 2: the saved workspace brings the Files tab and its open folders back.
-wait 1500
-assert_state layout.left_tab files
-assert_state files.expanded.0.dirs.# 2
-assert_files src/\n
-assert_files huge/\n
-assert_node pages/page 0 1 / 21
-assert_node path:huge%2Ff0.txt f0.txt
+# Files scene, run 2: the saved workspace brings the IDE and its open files back.
+waitstate 15000 open_sessions.# 1
+eventually
+assert_menu show_files checked
+eventually
+assert_node tree/"src, folder" src, folder|Actions for src
+assert_state open_sessions.0.tabs.1.title util.c
 shot files/restored
 quit

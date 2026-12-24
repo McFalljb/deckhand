@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_core_client::env::Env;
+use deckhand_core_client::env::{Env, Hook};
 use deckhand_terminal::StreamState;
 use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
@@ -19,13 +19,14 @@ use deckhand_wire::result::CommandResult;
 use deckhand_wire::{Frame, Kind};
 use gpui_kit::base::test_support::{self, ElementSnapshot};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Pixels, PlatformInput, Point, WeakEntity, Window, px, size};
+use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Modifiers, MouseButton, Pixels, PlatformInput, Point, WeakEntity, Window, px, size};
 use serde_json::{Value, json};
 
 mod idle;
 mod markdown;
 mod marks;
 mod panes;
+mod web;
 
 use crate::app::{BridgeQueue, DeckhandApp, Links, WINDOW_SIZE};
 use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, ScriptHost};
@@ -62,6 +63,8 @@ pub struct Script {
     waits: Option<(Instant, u64)>,
     /// an `idle` step that waits: it alone draws the window
     idle: Option<idle::Idle>,
+    /// how often Chromium's message loop had run at `web_mark`
+    pumps: u64,
     last_id: u64,
     results: HashMap<u64, Value>,
     finished: HashMap<u64, Value>,
@@ -98,6 +101,8 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
     }
     // (a small screen cuts a window down as it opens, as that of GitHub's Macs does: scenes are written for this size)
     let _ = window.update(cx, |_, window, _| window.resize(size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)))); // kit-lint-allow: no-raw-size (the window's own size)
+    let lag = env.hook(Hook::GpuLag).parse().unwrap_or(0);
+    deckhand_surfaces::testing::test_track(true, lag);
     draw_covered(window, app.clone(), cx);
     autotest::spawn(driver, cx, move |driver, cx| {
         let queue = links.borrow().clone();
@@ -243,8 +248,9 @@ impl Desk<'_> {
         }
     }
 
-    /// `app_waitframe [N] [MS]`, `app_waitstatus STATUS [MS]`, `assert_app_pixel X Y RRGGBB` of the app
-    /// on screen, else the last one opened.
+    /// `app_waitframe [N] [MS]`, `app_waitstatus STATUS [MS]`, `assert_app_pixel X Y RRGGBB`, `app_click X Y`,
+    /// `app_waitlog TEXT [MS]` (a line of what it printed), `assert_app_log TEXT`, `assert_not_app_log TEXT` of
+    /// the app on screen, else the last one opened.
     fn app_step(&mut self, verb: &str, args: &[&str]) -> HostStep {
         let number = |i: usize| args.get(i).and_then(|n| n.parse::<f32>().ok());
         let most = Duration::from_millis(number(1).unwrap_or(5000.) as u64);
@@ -274,6 +280,26 @@ impl Desk<'_> {
                 }
                 self.log(&format!("assert ok: pixel {x},{y} = {got}"));
                 HostStep::Held
+            }
+            ("app_click", _) => {
+                let place = app.read(self.cx).surface().and_then(|slot| slot.layout());
+                let Some((place, (x, y))) = place.zip(number(0).zip(number(1))) else { return HostStep::Missing("app_click: nowhere".into()) };
+                let at = place.rect([x * place.scale, y * place.scale, 0., 0.]).origin;
+                self.move_to(at, None, Modifiers::default());
+                self.press_at(at, MouseButton::Left, Modifiers::default(), 1);
+                self.release_at(at, MouseButton::Left, Modifiers::default(), 1);
+                HostStep::Done
+            }
+            ("app_waitlog" | "assert_app_log" | "assert_not_app_log", [.., last]) => {
+                let ms = last.parse().ok().filter(|_| verb == "app_waitlog" && args.len() > 1);
+                let line = args[..args.len() - usize::from(ms.is_some())].join(" ");
+                let has = std::fs::read_to_string(app.read(self.cx).log_path()).is_ok_and(|log| log.lines().any(|one| one.contains(&line)));
+                let holds = if has != (verb == "assert_not_app_log") { Ok(()) } else { Err(format!("{verb} {line:?}: it does not hold")) };
+                match holds {
+                    _ if verb == "app_waitlog" => self.wait(Duration::from_millis(ms.unwrap_or(5000)), holds),
+                    Ok(()) => HostStep::Held,
+                    Err(why) => HostStep::Failed(why),
+                }
             }
             _ => HostStep::Failed(format!("{verb}: it lacks something")),
         }
@@ -480,7 +506,15 @@ impl ScriptHost for Desk<'_> {
     fn step(&mut self, verb: &str, rest: &str) -> HostStep {
         let args: Vec<&str> = rest.split_whitespace().collect();
         match (verb, &args[..]) {
-            ("window", [side @ ("back" | "front")]) => self.see(|seen| seen.active = *side == "front"),
+            // `key`: in front, and with the user's keyboard, as far as GPUI knows. Without it no field and no page is
+            // told that it has the focus. (macOS never gives it to a window of a script's.)
+            ("window", [side @ ("back" | "front" | "key")]) => {
+                let (key, was) = (*side == "key", self.in_window(|window, _| window.is_window_active()) == Some(true));
+                if key != was && *side != "front" {
+                    self.in_window(|window, cx| window.simulate_activation(key, cx));
+                }
+                self.see(|seen| seen.active = *side != "back");
+            }
             ("hide", []) => {
                 self.cx.hide();
                 self.see(|seen| seen.hidden = true);
@@ -495,7 +529,7 @@ impl ScriptHost for Desk<'_> {
             }
             ("idle", [ms]) if ms.parse::<u64>().is_ok() => return self.idle(Duration::from_millis(ms.parse().expect("just read"))),
             ("screen_hashes", []) => return self.screen_hashes(),
-            ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
+            ("app_waitframe" | "app_waitstatus" | "assert_app_pixel" | "app_click" | "app_waitlog" | "assert_app_log" | "assert_not_app_log", _) => return self.app_step(verb, &args),
             ("menu", [id]) => return self.menu(id),
             #[cfg(target_os = "macos")]
             ("dock_quit", []) => {
@@ -503,12 +537,16 @@ impl ScriptHost for Desk<'_> {
                     return HostStep::Failed("dock_quit: nobody asks about it: macOS would end the app now".into());
                 }
             }
+            ("toast_clear", []) => drop(self.in_window(gpui_kit::component::WindowExt::clear_notifications)),
             ("tree_dump", [name]) => return self.tree_dump(name),
             _ => {
-                return match self.pane_step(verb, rest) {
-                    HostStep::Unknown => self.core_step(verb, rest),
-                    done => done,
-                };
+                let mut done = self.pane_step(verb, rest);
+                for more in [Self::web_step, Self::core_step] {
+                    if let HostStep::Unknown = done {
+                        done = more(self, verb, rest);
+                    }
+                }
+                return done;
             }
         }
         HostStep::Done
@@ -527,7 +565,7 @@ impl ScriptHost for Desk<'_> {
                 if holds { Ok(format!("{id} {want}")) } else { Err(format!("{id} is not {want}")) }
             }),
             ("assert_focused", [path]) => self.focused(path),
-            _ => return self.pane_check(verb, rest).or_else(|| self.mark_check(verb, rest)),
+            _ => return self.pane_check(verb, rest).or_else(|| self.mark_check(verb, rest)).or_else(|| self.web_check(verb, rest)),
         })
     }
 }

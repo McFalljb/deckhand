@@ -160,6 +160,14 @@ pub trait Engine {
     fn clipboard_count(&self) -> Option<isize> {
         None
     }
+    /// Runs code in the page, for a scene script.
+    #[cfg(feature = "test-hooks")]
+    fn test_js(&self, _: BrowserId, _: &str) {}
+    /// How the page was painted, for a scene script. None: how often the engine was pumped alone.
+    #[cfg(feature = "test-hooks")]
+    fn test_stats(&self, _: Option<BrowserId>) -> crate::script::PaintStats {
+        crate::script::PaintStats::default()
+    }
     /// Every browser closes and the engine stops. Blocks for 2 s at most.
     fn shutdown(&self);
 }

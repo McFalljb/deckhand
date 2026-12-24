@@ -1,34 +1,32 @@
-# Files-session scene, first run (tests/scripts/files-session.sh): no session; the project's
-# Files tab; a click on a file opens it in the project's Files session.
-wait 800
+# Files-session scene, first run (tests/scripts/files-session.sh): a project with no session open. A click on
+# a file opens it all the same, in the project's own Files session, where no agent and no program runs.
 command {"type":"add_project","cwd":"@PROJ@"}
-wait 300
 menu show_files
-wait 400
-assert_files a.txt\nb.md\n
-assert_node project a.txt|b.md
+eventually
+assert_node tree/rows/file:* 0 a.txt|Actions for a.txt
+assert_node tree/rows/file:* 1 b.md|Actions for b.md
 assert_state open_sessions.# 0
-clicknode project/path:a.txt
+dblclicknode tree/"a.txt"
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent files
 assert_state open_sessions.0.tabs.0.kind editor
 assert_state open_sessions.0.tabs.0.title a.txt
-assert_rows open Files
-# the tree stays on the project
-assert_files a.txt\nb.md\n
-shot files-session/opened
-# Drop onto the actual editor's open area. Escape cannot open or pin a tab.
-dragnode project/path:b.md doc_bar/drop_open esc
 eventually
+assert_state open_sessions.0.tabs.0.preview <missing>
+# the tree stays on the project
+assert_node tree/"b.md" b.md|Actions for b.md
+shot files-session/opened
+# ---- dragged on the open file another one opens beside it, to stay; with Escape on the way none does
+dragnode tree/"b.md" pane-*/body-* esc
+wait 500
 assert_state open_sessions.0.tabs.# 1
-dragnode project/path:b.md doc_bar/drop_open
+dragnode tree/"b.md" pane-*/body-*
 eventually
 assert_state open_sessions.0.tabs.1.title b.md
 assert_state open_sessions.0.tabs.1.preview <missing>
-clicknode tabs/close:$strip1
-eventually
-assert_state open_sessions.0.tabs.# 1
+ui_command {"type":"close_tab","tab_id":$strip1}
+assert_result ok true
 # nothing runs in it
 command {"type":"new_shell_tab","session":$session}
 assert_result error Start a session in notes for a terminal

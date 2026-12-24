@@ -868,6 +868,9 @@ impl DeckhandApp {
             SurfacesEvent::Install(run) => this.set_ui("harness_run", run.as_ui(), cx),
             SurfacesEvent::Commit { path, commit } => this.show_history(path.clone(), Some(commit.clone()), cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
+            SurfacesEvent::OpenUrl(url) => _ = this.machine.open_url(url, cx),
+            SurfacesEvent::OpenFile(path) => this.machine.open_file(path, cx),
+            SurfacesEvent::Reveal(path) => _ = this.machine.reveal(&path.to_string_lossy(), cx),
             // it is edited in the session's list (work/notices.js), which goes to its tab first
             SurfacesEvent::EditComment { tab_id, comment_id } => {
                 this.comment_asks += 1;

@@ -162,7 +162,7 @@ fn parse_step(text: &str) -> Step {
 }
 
 /// A node's key path and what follows it. Its last part may be a label in quotes, spaces and all.
-fn split_path(text: &str) -> (&str, &str) {
+pub fn split_path(text: &str) -> (&str, &str) {
     let text = text.trim();
     let space = text.find(' ').unwrap_or(text.len());
     let end = match text.find('"').filter(|at| *at < space) {
@@ -249,6 +249,11 @@ fn step_of(verb: &str, rest: &str) -> Option<Step> {
             }
             Some(Step::Command { caller: ScriptCaller::Script, json: serde_json::json!({ "type": "new_app_tab", "argv": argv }).to_string(), background: false })
         }
+        // the user's: an agent opens no files
+        "web_open" => {
+            let url = if rest.contains("://") { rest.to_string() } else { format!("file://$cwd/{rest}") };
+            Some(Step::Command { caller: ScriptCaller::Ui, json: format!(r#"{{"type":"browser_open","session":$session,"url":"{url}"}}"#), background: false })
+        }
         "quit" => Some(Step::Quit { keep_core: false }),
         "quit_window" => Some(Step::Quit { keep_core: true }),
         _ if is_check(verb) => Some(Step::Check { verb: verb.into(), rest: rest.into() }),
@@ -256,17 +261,16 @@ fn step_of(verb: &str, rest: &str) -> Option<Step> {
     }
 }
 
-/// `script_is_check`. The page and app-tab asserts (`web_assert`, `assert_app_log`...) are steps:
-/// `eventually` does not cover them.
+/// `script_is_check`. The app-tab asserts (`assert_app_log`...) are steps: `eventually` does not cover them.
 fn is_check(verb: &str) -> bool {
     let name = verb.strip_prefix("assert_").unwrap_or("");
     let tested = name.strip_prefix("not_").unwrap_or(name);
-    verb == "hittest"
+    matches!(verb, "hittest" | "web_assert" | "page_assert" | "annot_assert" | "agent_assert")
         || matches!(tested, "file" | "drawn" | "md" | "files" | "screen") // assert_not_* too
         || matches!(
             name,
             "image_textures" | "opened" | "menurows" | "revealed" | "toast" | "clipboard" | "notice" | "rows" | "link" | "drawn_selection" | "selection" | "pane_selection"
-                | "pane_cols" | "in_window" | "under" | "window" | "menu" | "state" | "view" | "result" | "finished" | "ui_diag" | "tip" | "node" | "no_node" | "palette" | "focused"
+                | "pane_cols" | "in_window" | "under" | "window" | "menu" | "state" | "view" | "result" | "finished" | "ui_diag" | "tip" | "node" | "no_node" | "palette" | "focused" | "shot_pixel"
         )
 }
 
@@ -987,6 +991,34 @@ impl Driver {
                 let (selector, want) = split(rest.trim());
                 if host.view(selector).is_some_and(|text| text.contains(want)) { Ok(format!("view {selector} has {want}")) } else { Err(format!("view {selector} has no {want}")) }
             }
+            // `X Y RRGGBB`: a pixel of the picture an `app_screenshot` or a `browser_screenshot` ended with, give or take 8
+            "assert_shot_pixel" => {
+                let path = json_path(self.last_finished.as_ref(), "data.path");
+                let picture = image::open(&path).map_err(|e| format!("the screenshot {path:?}: {e}"))?.into_rgb8();
+                let wrong = || "assert_shot_pixel X Y RRGGBB".to_string();
+                let [x, y, want] = rest.split_whitespace().collect::<Vec<_>>()[..] else { return Err(wrong()) };
+                let (Ok(x), Ok(y), Ok(want)) = (x.parse(), y.parse(), u32::from_str_radix(want, 16)) else { return Err(wrong()) };
+                let got = picture.get_pixel_checked(x, y).ok_or("it is not that large")?.0;
+                let near = got.iter().zip(&want.to_be_bytes()[1..]).all(|(got, want)| got.abs_diff(*want) <= 8);
+                if near { Ok(format!("{x},{y} is {got:02x?}")) } else { Err(format!("{x},{y} is {got:02x?}, want {want:06x}")) }
+            }
+            // `has|not result|finished PATH TEXT`: a part of the value there; of the whole answer, if that is a list
+            "agent_assert" => {
+                let mut words = rest.trim().splitn(4, ' ');
+                let (Some(want @ ("has" | "not")), Some(of @ ("result" | "finished")), Some(path), Some(text)) = (words.next(), words.next(), words.next(), words.next()) else {
+                    return Err("agent_assert has|not result|finished PATH TEXT".into());
+                };
+                let answer = if of == "result" { &self.last_result } else { &self.last_finished }.as_ref();
+                let got = match json_path(answer, path) {
+                    got if got == "<object>" => answer.map(Value::to_string).unwrap_or_default(),
+                    got => got,
+                };
+                let text = self.expand(text, host);
+                if got == "<missing>" || got == "<invalid json>" {
+                    return Err(format!("{of} {path} is not there: {}", answer.map(Value::to_string).unwrap_or_default()));
+                }
+                has(got.contains(&text), want == "has", format!("{of} {path} {got:?} has {text:?}"))
+            }
             "assert_screen" | "assert_not_screen" => has(host.screen_text().contains(rest), verb == "assert_screen", format!("{verb} {rest:?}")),
             "assert_drawn" | "assert_not_drawn" => has(host.drawn_texts().iter().any(|t| t.contains(rest)), verb == "assert_drawn", format!("{verb} {rest:?}")),
             "assert_file" | "assert_not_file" => {
@@ -1419,7 +1451,7 @@ mod tests {
         fn step(&mut self, verb: &str, rest: &str) -> HostStep {
             match (verb, rest) {
                 ("menu", _) => HostStep::Done,
-                ("web_assert", _) => HostStep::Held,
+                ("assert_app_log", _) => HostStep::Held,
                 ("app_waitframe", _) if self.ticks.is_multiple_of(10) => HostStep::Done,
                 ("app_waitframe", _) => HostStep::Again,
                 ("clickid", _) => HostStep::Missing("no element".into()),
@@ -1484,7 +1516,7 @@ assert_state settings.scale 1.5
 assert_screen ready
 assert_toast Saved
 menu palette
-web_assert title
+assert_app_log title
 app_waitframe
 waitexit
 replace_in_file {note} two|2
@@ -1574,7 +1606,7 @@ command {nope
 command {\"type\":\"close_tab\"}
 waitresult 100 ok false
 await_bg 10
-web_assert ok
+assert_app_log ok
 assert_toast Lost
 assert_nonsense 1
 assert_view tools other

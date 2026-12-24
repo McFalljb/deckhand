@@ -346,7 +346,8 @@ fn each_choice_about_a_tool_says_where() {
 /// Where a skill is offered is said. Left out, it is never everywhere.
 #[test]
 fn a_scope_says_everywhere_or_names_something() {
-    let nothing = [json!({}), json!({ "all": false }), json!({ "projects": [] }), json!({ "projects": ["prj_2"], "models": [] }), json!({ "all": true, "projects": ["prj_2"] }), json!({ "projects": null })];
+    let nothing =
+        [json!({}), json!({ "all": false }), json!({ "projects": [] }), json!({ "projects": ["prj_2"], "models": [] }), json!({ "all": true, "projects": ["prj_2"] }), json!({ "projects": null })];
     let something = [json!({ "all": true }), json!({ "projects": ["prj_2"] }), json!({ "harnesses": ["pi"], "models": ["m"] })];
     // whether it can be left out
     for (command, without) in [
@@ -474,7 +475,11 @@ fn who_follows_a_setup_is_said() {
         // edited since, and one that it doesn't set any more
         follows("prj_2", 2, json!({ "applied": ["skill:review", "mcp:db"], "changes": [{ "tool": "mcp:db", "set": "off" }, { "tool": "skill:old", "set": "inherit" }] })),
         follows("prj_3", 1, json!({ "pinned_rev": 1, "applied": ["skill:review"] })),
-        follows("prj_4", 3, json!({ "overridden": ["skill:review"], "blocked": ["mcp:db"], "changes": [{ "tool": "skill:review", "set": "on", "why_not": "This project chose otherwise." }, { "tool": "mcp:db", "set": "off", "why_not": "It isn't there." }] })),
+        follows(
+            "prj_4",
+            3,
+            json!({ "overridden": ["skill:review"], "blocked": ["mcp:db"], "changes": [{ "tool": "skill:review", "set": "on", "why_not": "This project chose otherwise." }, { "tool": "mcp:db", "set": "off", "why_not": "It isn't there." }] }),
+        ),
     ];
     assert_eq!(comes_back_as::<ToolsView>(&json!({ "harnesses": [], "tools": [], "templates": [setup], "links": links })), Ok(()));
     let unread = json!({ "harnesses": [], "tools": [], "templates": [], "links": [], "templates_problem": "setup-templates.json can't be read." });

@@ -1,8 +1,20 @@
-title = "Make, move and copy files in a project, and never over one that is there"
+title = "Open a folder that is there as a project, then make, move and copy files in it, never over one that is there"
 domain = "Projects, files, git"
 
 [[step]]
-write = { "$project/a.txt" = "a\n", "$project/b.txt" = "b\n" }
+write = { "$project/a.txt" = "a\n", "$project/b.txt" = "b\n", "$home/desk/plan.txt" = "p\n" }
+
+[[step]]
+do = "open a project"
+with = { folder = "$project-typo" }
+refused = "there is no such folder"
+same = ["project folders"]
+
+# as the user types it
+[[step]]
+do = "open a project"
+with = { folder = "~/desk" }
+see = { "project folders" = { has = "$home/desk" } }
 
 [[step]]
 do = "open a project"
@@ -40,4 +52,5 @@ command = { type = "rename_path", from = "$from", to = "$to" }
 command = { type = "fs_copy", from = "$from", to = "$to" }
 
 [v1.refusals]
+"there is no such folder" = "no such folder"
 "something is there already" = "exists|already"

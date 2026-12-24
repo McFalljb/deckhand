@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readFrame, textOf } from "../src/net/frames.ts";
-import type { ClientMessage, Command, CommandName, CoreMessage, Hello, RequestId } from "../src/net/protocol.ts";
+import type { ClientMessage, Command, CommandName, CoreMessage, DeviceId, Hello, Protocol, RequestId } from "../src/net/protocol.ts";
 import type { OnSocket, Socket, World } from "../src/net/world.ts";
 
 /** What the core takes from a browser: the same table that the core decides by. */
@@ -254,8 +254,14 @@ export class Browser implements World {
   readonly clock: Clock;
   /** The page's half of the pairing, in the browser's storage. */
   stored: string | null = "1".repeat(64);
-  /** The other half. */
+  /** The core's half: the key that it paired this browser with. `null`: it isn't paired. */
+  paired: string | null = "1".repeat(64);
+  /** The cookie of that pairing. Without it no socket opens. */
   hasCookie = true;
+  /** As the core knows it. */
+  device: DeviceId = "dev_1";
+  /** What this page says in its hello that it speaks, if it is one of another build. */
+  protocol: Protocol | null = null;
   visible = true;
   reloads = 0;
   readonly wires: Wire[] = [];

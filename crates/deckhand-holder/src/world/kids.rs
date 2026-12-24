@@ -229,9 +229,12 @@ impl Kids {
             // nobody else is with it
             by_number().or_else(|e| if group && e.raw_os_error() == Some(libc::ESRCH) { process::signal(process, signal) } else { Err(e) })
         } else {
-            // Somebody else reaps it, and its number may be free by now, or another's. Then nobody is left in its group
+            // Somebody else reaps it, and its number may be free by now, or another's. Linux names its group all the same. On macOS
+            // there is only the number: if a process has it, nobody is left in this group. One way to a stranger remains: between its
+            // end and now the group emptied, the number was given out anew, to one that led a group of its own, and that one is gone,
+            // too, but not its group
             let is_its_own = || kid.born != 0 && (process::born(process) == Some(kid.born) || group && !process::is_taken(process));
-            self.ended.signal(process, signal, group).unwrap_or_else(|| if is_its_own() { by_number() } else { Ok(()) })
+            self.ended.signal(key, process, signal, group).unwrap_or_else(|| if is_its_own() { by_number() } else { Ok(()) })
         };
         true
     }

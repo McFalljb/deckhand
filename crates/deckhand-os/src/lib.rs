@@ -11,6 +11,7 @@
 //! - [`fd`] - which descriptors a started program gets.
 //! - [`lock`] - that there is only one of something.
 //! - [`places`] - where Deckhand's folders are, and which installed core is meant.
+//! - [`log`] - lines at the end of a file, which never grows too long.
 //! - [`machine`] - the time that all programs share, which start of the machine this is, and chance.
 //!
 //! **Nothing but [`poll::wait`] waits.** Sockets and terminals made here don't block, and an operation that can't go on
@@ -26,6 +27,8 @@ pub mod fd;
 pub mod framed;
 #[cfg(unix)]
 pub mod lock;
+#[cfg(unix)]
+pub mod log;
 #[cfg(unix)]
 pub mod machine;
 #[cfg(unix)]

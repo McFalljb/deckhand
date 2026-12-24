@@ -3147,3 +3147,83 @@ answer."history.record" = "gone: `conversation.rename` names a saved conversatio
 answer."history.resume_id" = "view.history: conversation"
 answer."history.session_path" = "gone: the core finds a conversation's file by its id; no client opens it"
 answer."history.transcript" = "gone: unread"
+
+["view:navigation"]
+is = "view.navigation"
+answer.focus_widget = "focus"
+answer.focus_target = "focus"
+answer.left_tab = "view.desk: left_tab"
+answer.home_open = "view.desk: atlas_open"
+answer."page_detail.page" = "page"
+answer."page_detail.id" = "plugin" # or `service`
+
+["view:actions"]
+is = "view.actions"
+answer.allowed = "can"
+answer."items.id" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
+answer."items.title" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
+answer."items.shortcut" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
+answer."items.device" = "gone: a client knows itself what it does without the core"
+answer."items.enabled" = "can"
+answer."items.reason" = "can" # it isn't there, and a refusal of the command says why
+answer."items.local_edit" = "can"
+answer."items.command" = "gone: a client has its own list of what a palette offers, with the words and keys; the core says which commands it may send"
+
+["view:client"]
+is = "view.client"
+answer.profile = "gone: self"
+answer.platform = "gone: self"
+answer.width_class = "gone: a panel is drawn by a window, which knows its own size; the core doesn't"
+answer."caps.surfaces" = "gone: unread"
+answer."caps.local_window" = "caller" # `user_here`
+
+["view:status"]
+is = "view.status"
+answer.current_session = "view.desk: session"
+answer.active_tab = "view.desk: tab"
+answer.left_tab = "view.desk: left_tab"
+answer.session_project = "view.desk: project"
+answer.workspace_at_mac = "gone: §3.6: each client has its own selection, so no browser shows what the window has open"
+answer.workspace = "view.workspaces: recent.name" # the folder that is open is among them
+answer.workspace_path = "view.file_tree: root"
+answer.back_session = "view.desk: back_to"
+answer.session_count = "gone: rest"
+answer.focus_widget = "view.navigation: focus"
+answer.focus_target = "view.navigation: focus"
+answer.home_open = "view.desk: atlas_open"
+answer.return_session = "view.desk: back_to"
+answer.system_light = "gone: a client asks its own system whether it is light or dark"
+answer.left_open = "view.navigation: left_open"
+answer.right_open = "view.navigation: right_open"
+answer.left_width = "view.navigation: left_width"
+answer.right_width = "view.navigation: right_width"
+answer.reload_gen = "gone: unread"
+answer.holder_lost = "holder"
+answer.machine = "view.desk: session" # the machine is in the id
+answer.host_name = "view.workspaces: here.name"
+answer.allowed = "view.actions: can"
+
+["view:desk"]
+is = "view.desk"
+answer.current_session = "session"
+answer.active_tab = "tab"
+answer.session_project = "project"
+answer.workspace_at_mac = "gone: §3.6: each client has its own selection, so no browser shows what the window has open"
+answer.workspace = "view.workspaces: recent.name" # the folder that is open is among them
+answer.workspace_path = "view.file_tree: root"
+answer.back_session = "back_to"
+answer.session_count = "gone: rest"
+answer.atlas_focus = "view.navigation: focus"
+answer.files_focus = "view.navigation: focus"
+answer.home_open = "atlas_open"
+answer.return_session = "back_to"
+answer.system_light = "gone: a client asks its own system whether it is light or dark"
+answer.left_open = "view.navigation: left_open"
+answer.right_open = "view.navigation: right_open"
+answer.left_width = "view.navigation: left_width"
+answer.right_width = "view.navigation: right_width"
+answer.reload_gen = "gone: unread"
+answer.holder_lost = "view.status: holder"
+answer.machine = "session" # the machine is in the id
+answer.host_name = "view.workspaces: here.name"
+answer.allowed = "view.actions: can"

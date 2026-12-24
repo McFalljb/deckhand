@@ -1,0 +1,624 @@
+//! The links by themselves, over real sockets and pipes, with a test in the core's place. Whoever is let in, and with a real
+//! core, is in `tests/hello.rs`.
+
+use std::{
+    fs::File,
+    io::{Read, Write},
+};
+
+use deckhand_core::limits::{INBOX_MESSAGES_MAX, OUTBOX_VIEW_BYTES_MAX};
+use deckhand_os::{fd, sock};
+use deckhand_protocol::{
+    frame::Frame,
+    limits::{FRAME_BYTES_MAX, HELLO_BYTES_MAX},
+    stream::{Incoming, Streamed},
+};
+use proptest::prelude::*;
+
+use super::*;
+
+const NOBODY: Peer = Peer::Program { line: vec![], ours: None };
+
+#[derive(Debug, Clone, PartialEq)]
+enum Heard {
+    Message(Vec<u8>),
+    /// All of a stream.
+    Stream(Vec<u8>),
+}
+
+/// The other end of a link. Neither of its two waits.
+struct Client {
+    link: LinkId,
+    has_frames: bool,
+    write: Option<File>,
+    read: Option<File>,
+    /// What the system hasn't taken yet.
+    to_write: Vec<u8>,
+    bytes: Vec<u8>,
+    streams: BTreeMap<Channel, Vec<u8>>,
+    heard: Vec<Heard>,
+    /// The link has ended.
+    is_over: bool,
+}
+
+impl Client {
+    fn say(&mut self, message: &[u8]) {
+        if self.has_frames {
+            Frame::Message(message).write(&mut self.to_write);
+        } else {
+            self.to_write.extend_from_slice(message);
+            self.to_write.push(b'\n');
+        }
+        self.write(usize::MAX);
+    }
+    /// Writes so much of what waits, if it goes. How much that was.
+    fn write(&mut self, most: usize) -> usize {
+        let Some(write) = &mut self.write else { return 0 };
+        let count = most.min(self.to_write.len());
+        let done = write.write(&self.to_write[..count]).unwrap_or(0);
+        self.to_write.drain(..done);
+        done
+    }
+    /// Reads all that is there, but no more than this.
+    fn hear(&mut self, most: usize) {
+        let mut into = vec![0; most.min(1 << 20)];
+        let mut left = most;
+        while left > 0
+            && let Some(read) = &mut self.read
+        {
+            let count = left.min(into.len());
+            match read.read(&mut into[..count]) {
+                Ok(0) => {
+                    self.is_over = true;
+                    break;
+                }
+                Ok(count) => {
+                    self.bytes.extend_from_slice(&into[..count]);
+                    left -= count;
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        loop {
+            let count = if self.has_frames {
+                let Some((frame, count)) = Frame::split(&self.bytes, FRAME_BYTES_MAX).unwrap() else { break };
+                match frame {
+                    Frame::Message(message) => self.heard.push(Heard::Message(message.into())),
+                    Frame::Data { channel, offset, bytes } => {
+                        let stream = self.streams.entry(channel).or_default();
+                        assert_eq!(offset as usize, stream.len());
+                        stream.extend_from_slice(bytes);
+                    }
+                    Frame::Close { channel } => self.heard.push(Heard::Stream(self.streams.remove(&channel).expect("it had begun"))),
+                    other => panic!("{other:?}"),
+                }
+                count
+            } else {
+                let Some(end) = self.bytes.iter().position(|byte| *byte == b'\n') else { break };
+                self.heard.push(Heard::Message(self.bytes[..end].into()));
+                end + 1
+            };
+            self.bytes.drain(..count);
+        }
+    }
+    fn hang_up(&mut self) {
+        (self.write, self.read) = (None, None);
+    }
+    /// It still listens.
+    fn say_no_more(&mut self) {
+        if let Some(write) = self.write.take() {
+            let _ = rustix::net::shutdown(&write, rustix::net::Shutdown::Write); // (a pipe is closed now)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    Socket,
+    Pipes,
+}
+
+/// The two ends of a link.
+fn ends(over: Over) -> (ByteStream, File, File) {
+    match over {
+        Over::Socket => {
+            let (here, there) = sock::pair().unwrap();
+            (ByteStream::socket(here).unwrap(), there.try_clone().unwrap().into(), there.into())
+        }
+        Over::Pipes => {
+            let ((read, to), (from, write)) = (fd::pipe().unwrap(), fd::pipe().unwrap());
+            (ByteStream::pipes(read, write).unwrap(), to.into(), from.into())
+        }
+    }
+}
+
+/// The links, and what a core would have heard of them.
+struct Desk {
+    links: Links,
+    opened: u64,
+    heard: Vec<(LinkId, What)>,
+    /// How many events came in the last round.
+    round: usize,
+}
+#[derive(Debug, Clone, PartialEq)]
+enum What {
+    Opened,
+    Said(Vec<u8>),
+    Closed { by_them: bool },
+    Room,
+}
+
+impl Desk {
+    fn new() -> Self {
+        Self { links: Links::new().unwrap(), opened: 0, heard: vec![], round: 0 }
+    }
+    fn open(&mut self, over: Over, has_frames: bool) -> Client {
+        let (stream, write, read) = ends(over);
+        assert!(self.links.door().open(stream, NOBODY));
+        self.opened += 1;
+        Client { link: LinkId(self.opened), has_frames, write: Some(write), read: Some(read), to_write: vec![], bytes: vec![], streams: BTreeMap::new(), heard: vec![], is_over: false }
+    }
+    fn round(&mut self) {
+        self.waits(Duration::ZERO);
+    }
+    fn waits(&mut self, most: Duration) {
+        self.links.wait(Some(most)).unwrap();
+        self.round = 0;
+        while let Some(event) = self.links.next() {
+            self.round += 1;
+            self.heard.push(match event {
+                Event::Opened { link, .. } => (link, What::Opened),
+                Event::Said { link, bytes } => (link, What::Said(bytes)),
+                Event::Closed { link, by_them } => (link, What::Closed { by_them }),
+                Event::Room { link } => (link, What::Room),
+                Event::Done { .. } | Event::Deadline => unreachable!("not of a link"),
+            });
+        }
+        self.links.check();
+    }
+    fn of(&self, link: LinkId) -> Vec<What> {
+        self.heard.iter().filter(|(of, _)| *of == link).map(|(_, what)| what.clone()).collect()
+    }
+    /// What it said, until its end.
+    fn said(&self, link: LinkId) -> Vec<Vec<u8>> {
+        self.of(link).into_iter().filter_map(|what| if let What::Said(bytes) = what { Some(bytes) } else { None }).collect()
+    }
+    /// Until it is so. Everybody reads what there is meanwhile.
+    fn until(&mut self, what: &str, clients: &mut [&mut Client], is_so: impl Fn(&Self, &[&mut Client]) -> bool) {
+        let begin = Instant::now();
+        while !is_so(self, clients) {
+            assert!(begin.elapsed() < Duration::from_secs(40), "never: {what}. {:?}", self.heard.last());
+            self.waits(Duration::from_millis(1));
+            clients.iter_mut().for_each(|client| {
+                client.write(usize::MAX);
+                client.hear(usize::MAX);
+            });
+        }
+    }
+}
+
+// ---- any history
+
+#[derive(Debug, Clone)]
+enum Act {
+    /// So many bytes long, and so much of it goes now.
+    Say(usize, usize, usize),
+    Write(usize, usize),
+    Hear(usize, usize),
+    SayNoMore(usize),
+    HangUp(usize),
+    /// Nobody could read on after this.
+    Break(usize),
+    Send(usize, usize),
+    Call(usize, usize),
+    Stream(usize, usize),
+    Drop(usize),
+    Round,
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    let who = 0..4usize;
+    let long = || prop_oneof![8 => 1..60usize, 2 => 1000..HELLO_BYTES_MAX as usize, 1 => 100_000..700_000usize];
+    prop_oneof![
+        6 => (who.clone(), long(), long()).prop_map(|(who, long, now)| Act::Say(who, long, now)),
+        3 => (who.clone(), long()).prop_map(|(who, most)| Act::Write(who, most)),
+        3 => (who.clone(), long()).prop_map(|(who, most)| Act::Hear(who, most)),
+        1 => who.clone().prop_map(Act::SayNoMore),
+        1 => who.clone().prop_map(Act::HangUp),
+        1 => who.clone().prop_map(Act::Break),
+        4 => (who.clone(), long()).prop_map(|(who, long)| Act::Send(who, long)),
+        1 => (who.clone(), long()).prop_map(|(who, long)| Act::Call(who, long)),
+        2 => (who.clone(), long()).prop_map(|(who, long)| Act::Stream(who, long)),
+        1 => who.prop_map(Act::Drop),
+        8 => Just(Act::Round),
+    ]
+}
+
+/// What a link was told and has said, as it should be.
+#[derive(Default)]
+struct Model {
+    /// The messages, and where each ends in all that is written.
+    said: Vec<(Vec<u8>, usize)>,
+    /// All bytes that were to be written, and those that were.
+    bytes: usize,
+    written: usize,
+    /// Where what can't be read begins, and by when that can be seen.
+    broke: Option<usize>,
+    breaks_at: usize,
+    hung_up: bool,
+    was_dropped: bool,
+    messages: Vec<Vec<u8>>,
+    streams: Vec<Vec<u8>>,
+}
+
+fn text(long: usize, n: usize) -> Vec<u8> {
+    let mut text = format!("{n}:").into_bytes();
+    text.resize(long.max(text.len()), b'a' + (n % 26) as u8);
+    text
+}
+
+/// What anybody says to anybody, in whatever pieces it comes, and whoever ends it when: each hears all of it, in its order, up
+/// to the end, and hears of the end once.
+fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
+    let mut desk = Desk::new();
+    let mut clients: Vec<_> = kinds.map(|(over, has_frames)| desk.open(over, has_frames)).into();
+    let mut models: Vec<Model> = (0..4).map(|_| Model::default()).collect();
+    desk.round();
+    let mut n = 0;
+    let mut bus = desk.links.clone();
+    let write = |client: &mut Client, model: &mut Model, most: usize| model.written += client.write(most);
+    for act in acts {
+        n += 1;
+        match *act {
+            Act::Say(who, long, now) if clients[who].write.is_some() && models[who].broke.is_none() => {
+                let (client, model) = (&mut clients[who], &mut models[who]);
+                let message = text(if model.said.is_empty() { long.min(HELLO_BYTES_MAX as usize - 1) } else { long }, n);
+                let before = client.to_write.len();
+                if client.has_frames {
+                    Frame::Message(&message).write(&mut client.to_write)
+                } else {
+                    client.to_write.extend([&message[..], b"\n"].concat())
+                }
+                model.bytes += client.to_write.len() - before;
+                model.said.push((message, model.bytes));
+                write(client, model, now);
+            }
+            Act::Write(who, most) => write(&mut clients[who], &mut models[who], most),
+            Act::Hear(who, most) => clients[who].hear(most),
+            Act::SayNoMore(who) => {
+                clients[who].say_no_more();
+                models[who].hung_up = true;
+            }
+            Act::HangUp(who) => {
+                clients[who].hang_up();
+                models[who].hung_up = true;
+            }
+            // (a line is only broken if it is too long. 16 MiB of it, after the hello, would take too long here)
+            Act::Break(who) if clients[who].write.is_some() && models[who].broke.is_none() && (clients[who].has_frames || models[who].said.is_empty()) => {
+                let (client, model) = (&mut clients[who], &mut models[who]);
+                let bad = if client.has_frames { [0, 0, 0, 0, 7, 255, 255, 255, 255].to_vec() } else { vec![b'x'; HELLO_BYTES_MAX as usize + 1] };
+                model.breaks_at = model.bytes + bad.len();
+                model.broke = Some(model.bytes);
+                client.to_write.extend(bad);
+                write(client, model, usize::MAX);
+            }
+            // (the core says nothing before it has heard a hello)
+            Act::Send(who, _) | Act::Call(who, _) | Act::Stream(who, _) if desk.said(clients[who].link).is_empty() => {}
+            Act::Send(who, long) | Act::Call(who, long) => {
+                let message = text(long, n);
+                let sent = if matches!(act, Act::Send(..)) { bus.send(clients[who].link, message.clone()) } else { bus.call(clients[who].link, message.clone()) };
+                if sent == Sent::Yes {
+                    models[who].messages.push(message);
+                }
+            }
+            Act::Stream(who, long) => {
+                let bytes = text(long, n);
+                if bus.stream(clients[who].link, Channel::new(n as u32).unwrap(), bytes.clone().into()) == Sent::Yes {
+                    models[who].streams.push(bytes);
+                }
+            }
+            Act::Drop(who) => {
+                bus.drop_link(clients[who].link);
+                models[who].was_dropped |= !desk.of(clients[who].link).iter().any(|what| matches!(what, What::Closed { .. }));
+            }
+            Act::Round => desk.round(),
+            Act::Say(..) | Act::Break(_) => {}
+        }
+    }
+    // Whoever hasn't ended it yet says the rest, reads everything and hangs up.
+    let begin = Instant::now();
+    while desk.links.count() > 0 {
+        assert!(begin.elapsed() < Duration::from_secs(40), "{} links don't end", desk.links.count());
+        desk.waits(Duration::from_millis(1));
+        for (client, model) in clients.iter_mut().zip(&mut models) {
+            write(client, model, usize::MAX);
+            client.hear(usize::MAX);
+            let has_all = client.heard.len() >= model.messages.len() + if client.has_frames { model.streams.len() } else { 0 };
+            if client.to_write.is_empty() && has_all && client.write.is_some() {
+                client.say_no_more();
+                model.hung_up = true;
+            }
+            if client.is_over {
+                client.hang_up();
+            }
+        }
+    }
+    for (client, model) in clients.iter().zip(&models) {
+        let told = desk.of(client.link);
+        let said = desk.said(client.link);
+        let whole = model.said.iter().filter(|(_, end)| *end <= model.written && model.broke.is_none_or(|broke| *end <= broke)).map(|(message, _)| message.clone()).collect::<Vec<_>>();
+        let Some(What::Closed { by_them }) = told.last() else { panic!("its end is the last: {told:?}") };
+        assert_eq!((told[0].clone(), told.iter().filter(|what| matches!(what, What::Opened | What::Closed { .. })).count()), (What::Opened, 2));
+        if model.was_dropped {
+            assert!(!by_them && whole.starts_with(&said));
+        } else {
+            let has_broken = model.broke.is_some() && model.written >= model.breaks_at;
+            assert_eq!((said.len(), said == whole, *by_them), (whole.len(), true, !has_broken), "{:?}", client.link);
+        }
+        // Whoever read to the end has everything that was on its way.
+        if client.is_over {
+            let messages: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Message(message) = heard { Some(message) } else { None }).collect();
+            let streams: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Stream(bytes) = heard { Some(bytes) } else { None }).collect();
+            let is_told_why = usize::from(messages.len() > model.messages.len() && model.broke.is_some());
+            assert_eq!(messages.len(), model.messages.len() + is_told_why);
+            assert!(model.messages.iter().zip(&messages).all(|(sent, heard)| sent == *heard));
+            assert!(!client.has_frames || streams == model.streams.iter().collect::<Vec<_>>());
+            assert!(client.bytes.is_empty() && client.streams.is_empty(), "and nothing is cut off");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
+    #[test]
+    fn everybody_hears_all_of_it_up_to_the_end(kinds in prop::array::uniform4((prop_oneof![Just(Over::Socket), Just(Over::Pipes)], any::<bool>())), acts in prop::collection::vec(act(), 1..60)) {
+        any_history(kinds, &acts);
+    }
+}
+
+// ---- one thing each
+
+const EVERY_KIND: [(Over, bool); 4] = [(Over::Socket, true), (Over::Socket, false), (Over::Pipes, true), (Over::Pipes, false)];
+
+/// What is written waits for the other end, which reads nothing. The core drops it, and has nothing to do with it any more.
+#[test]
+fn whoever_reads_nothing_is_closed_soon_after_the_end() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let mut silent = desk.open(over, has_frames);
+        let mut other = desk.open(over, has_frames);
+        silent.say(b"hello");
+        desk.until("it says hello", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let mut bus = desk.links.clone();
+        while bus.send(silent.link, vec![b'x'; 1 << 20]) == Sent::Yes {}
+        bus.drop_link(silent.link);
+        assert_eq!(bus.send(silent.link, b"more".into()), Sent::No);
+        let begin = Instant::now();
+        desk.until("the core hears of it", &mut [&mut other], |desk, _| desk.of(LinkId(1)).last() == Some(&What::Closed { by_them: false }));
+        assert!(begin.elapsed() < LAST_WORDS, "at once");
+        desk.until("it is closed", &mut [&mut other], |desk, _| desk.links.count() == 1);
+        assert!((LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&begin.elapsed()), "{:?}", begin.elapsed());
+        assert!(!other.is_over);
+        silent.hear(usize::MAX);
+        assert!(silent.is_over, "and hears that, once it reads");
+    }
+}
+
+/// The core sleeps while there is nothing to do, whatever state a link is in.
+#[test]
+fn nobody_keeps_the_core_awake() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let mut clients: Vec<_> = (0..6).map(|_| desk.open(over, has_frames)).collect();
+        let (mut bus, stuck) = (desk.links.clone(), vec![b'x'; 4 << 20]);
+        clients.iter_mut().for_each(|client| client.say(b"hello"));
+        desk.until("they are there", &mut [], |desk, _| (1..=6).all(|link| !desk.said(LinkId(link)).is_empty()));
+        // The first is idle. One doesn't read, one is half gone, and one is gone altogether. The core drops two, of which one
+        // reads nothing.
+        for client in [1, 2, 5] {
+            assert_eq!(bus.send(clients[client].link, stuck.clone()), Sent::Yes);
+        }
+        clients[2].say_no_more();
+        clients[3].hang_up();
+        bus.drop_link(clients[4].link);
+        bus.drop_link(clients[5].link);
+        (0..20).for_each(|_| desk.waits(Duration::from_millis(1)));
+        let (begin, mut rounds) = (Instant::now(), 0);
+        while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) {
+            desk.waits(Duration::from_millis(500));
+            rounds += 1;
+        }
+        assert!(rounds < 20, "{over:?}: {rounds} rounds");
+        assert_eq!(desk.links.count(), 2, "the idle one, and the one that doesn't read");
+    }
+}
+
+/// One doesn't read, one says things as fast as it can, and the wake pipe is full. Whoever says something now is heard in the
+/// next round, whatever that is: a command, or the window's answer to what the core asked it for that command.
+#[test]
+fn a_flood_and_a_full_link_cost_nobody_a_round() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let [mut stalled, mut flood, mut window, mut third] = [(); 4].map(|()| desk.open(over, has_frames));
+        let mut bus = desk.links.clone();
+        [&mut stalled, &mut flood, &mut window, &mut third].into_iter().for_each(|client| client.say(b"hello"));
+        desk.until("they are there", &mut [], |desk, _| (1..=4).all(|link| !desk.said(LinkId(link)).is_empty()));
+        while bus.send(stalled.link, vec![b'x'; 1 << 20]) == Sent::Yes {}
+        let waker = desk.links.waker();
+        let much = (0..2000).map(|n| text(300, n)).collect::<Vec<_>>();
+        for n in 0..200 {
+            while flood.to_write.len() < 1 << 20 {
+                much.iter().for_each(|message| flood.say(message));
+            }
+            flood.write(usize::MAX);
+            stalled.say(b"and so on");
+            (0..100_000).take_while(|_| n % 50 == 0).for_each(|_| waker.wake());
+            let [command, call, answer, result] = ["command", "call", "answer", "result"].map(|what| format!("{what} {n}").into_bytes());
+            let heard = |desk: &mut Desk, client: &Client, message: &[u8]| {
+                desk.round();
+                assert_eq!(desk.of(client.link).last(), Some(&What::Said(message.into())), "in round {n}");
+                assert!(desk.round <= 4, "one message of each: {}", desk.round);
+            };
+            third.say(&command);
+            heard(&mut desk, &third, &command);
+            assert_eq!(bus.call(window.link, call.clone()), Sent::Yes);
+            desk.round();
+            window.hear(usize::MAX);
+            assert_eq!(window.heard.last(), Some(&Heard::Message(call)));
+            window.say(&answer);
+            heard(&mut desk, &window, &answer);
+            assert_eq!(bus.send(third.link, result.clone()), Sent::Yes);
+            desk.round();
+            third.hear(usize::MAX);
+            assert_eq!(third.heard.last(), Some(&Heard::Message(result)));
+        }
+        // What it has said beyond its share still waits with the system, and not here.
+        let all = desk.links.0.borrow();
+        assert!(all.in_inbox <= INBOX_MESSAGES_MAX + 1 && all.links[&flood.link].reading.waiting() <= 2 * AT_ONCE, "{} messages", all.in_inbox);
+    }
+}
+
+/// The core has ended. Whoever reads has all of it, and nobody is waited for who doesn't.
+#[test]
+fn at_the_end_everybody_has_what_was_on_its_way() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let [mut reads, mut stalled, mut gone] = [(); 3].map(|()| desk.open(over, has_frames));
+        [&mut reads, &mut stalled, &mut gone].into_iter().for_each(|client| client.say(b"hello"));
+        desk.until("they are there", &mut [], |desk, _| (1..=3).all(|link| !desk.said(LinkId(link)).is_empty()));
+        let mut bus = desk.links.clone();
+        let large = text(3 << 20, 1);
+        [1, 2, 3].into_iter().for_each(|link| assert_eq!(bus.send(LinkId(link), large.clone()), Sent::Yes));
+        gone.hang_up();
+        let begin = Instant::now();
+        let reader = thread::spawn(move || {
+            while !reads.is_over {
+                assert!(begin.elapsed() < Duration::from_secs(40));
+                reads.hear(usize::MAX);
+            }
+            (reads.heard, begin.elapsed())
+        });
+        desk.links.part().unwrap();
+        let took = begin.elapsed();
+        let (heard, read_in) = reader.join().unwrap();
+        assert!(heard == [Heard::Message(large)], "{} came", heard.len());
+        assert!(read_in < LAST_WORDS && (LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&took), "{read_in:?}, {took:?}");
+        let (late, _write, _read) = ends(over);
+        desk.links.door().open(late, NOBODY);
+        desk.round();
+        assert_eq!(desk.links.count(), 0, "nobody comes in any more");
+    }
+}
+
+/// Between its pieces there is room for others, on the same link too.
+#[test]
+fn a_large_stream_holds_up_nobody() {
+    for over in [Over::Socket, Over::Pipes] {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, true);
+        client.say(b"hello");
+        desk.until("it is there", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let mut bus = desk.links.clone();
+        let (large, second) = (text(3 << 20, 1), text(100_000, 2));
+        let of = Streamed::new(Channel::MIN, &large);
+        assert_eq!(bus.view(client.link, b"view".into(), Some((Channel::MIN, large.clone().into()))), Sent::Yes);
+        assert_eq!(bus.send(client.link, b"answer".into()), Sent::Yes);
+        assert_eq!((bus.view(client.link, b"after".into(), None), bus.send(client.link, b"last".into())), (Sent::Yes, Sent::Yes));
+        assert_eq!(bus.stream(client.link, Channel::new(2).unwrap(), second.clone().into()), Sent::Yes);
+        desk.until("the answer", &mut [&mut client], |_, clients| clients[0].heard.len() >= 2);
+        assert_eq!(client.heard, [b"view", &b"answer"[..]].map(|message| Heard::Message(message.into())));
+        assert!(client.streams.get(&Channel::MIN).map_or(0, Vec::len) < large.len() / 2, "long before the end of the stream");
+        desk.until("all of it", &mut [&mut client], |_, clients| clients[0].heard.len() >= 6);
+        let mut incoming = Incoming::new(of, large.len() as u64).unwrap();
+        let [_, _, Heard::Stream(bytes), after, last, Heard::Stream(second_bytes)] = &client.heard[..] else { panic!("{} came", client.heard.len()) };
+        incoming.piece(0, bytes).unwrap();
+        assert!(incoming.done().is_ok() && *second_bytes == second);
+        assert_eq!([after, last], [&Heard::Message(b"after".into()), &Heard::Message(b"last".into())], "no view goes between the pieces of one");
+    }
+}
+
+/// The core gives the view that there is, when the reader comes to it, and is asked once.
+#[test]
+fn a_view_that_had_no_room_is_asked_for_once() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, has_frames);
+        client.say(b"hello");
+        desk.until("it is there", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let mut bus = desk.links.clone();
+        let change = vec![b'c'; OUTBOX_VIEW_BYTES_MAX / 4];
+        // (the system takes some of it)
+        let sent = (0..)
+            .take_while(|_| {
+                bus.view(client.link, change.clone(), None) == Sent::Yes && {
+                    desk.round();
+                    true
+                }
+            })
+            .count();
+        desk.round();
+        assert_eq!(bus.send(client.link, b"answer".into()), Sent::Yes);
+        assert!(!desk.of(client.link).contains(&What::Room), "it isn't its turn: what was on its way still is");
+        desk.until("the core is asked", &mut [&mut client], |desk, _| desk.of(LinkId(1)).contains(&What::Room));
+        (0..5).for_each(|_| desk.waits(Duration::from_millis(1)));
+        assert_eq!(desk.of(client.link).iter().filter(|what| **what == What::Room).count(), 1);
+        assert!(client.heard.len() < sent, "the changes behind it aren't sent any more");
+        assert_eq!(bus.view(client.link, b"whole".into(), None), Sent::Yes);
+        desk.until("all of it", &mut [&mut client], |_, clients| clients[0].heard.last() == Some(&Heard::Message(b"answer".into())));
+        assert_eq!(client.heard[client.heard.len() - 2], Heard::Message(b"whole".into()));
+    }
+}
+
+/// They wait until somebody has gone, and none of them is lost.
+#[test]
+fn with_too_many_links_the_next_ones_wait() {
+    let (_, most) = many_descriptors();
+    assert!(most as usize > 3 * HELD_MOST, "this machine lets a program have {most} descriptors");
+    let mut desk = Desk::new();
+    let mut clients = vec![];
+    for _ in 0..HELD_MOST {
+        clients.push(desk.open(Over::Socket, true));
+        desk.round();
+    }
+    assert_eq!((desk.links.count(), desk.heard.len()), (HELD_MOST, HELD_MOST));
+    let late = desk.open(Over::Socket, true);
+    (0..5).for_each(|_| desk.round());
+    assert_eq!(desk.of(late.link), []);
+    clients[7].hang_up();
+    desk.until("there is a place", &mut [], |desk, _| !desk.of(late.link).is_empty());
+    assert_eq!(desk.links.count(), HELD_MOST);
+}
+/// Whoever connects waits with the system until there is one, the core doesn't try all the time, and says it in its log.
+#[test]
+fn without_a_descriptor_nobody_is_let_in_for_a_while() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
+    let mut desk = Desk::new();
+    desk.links.listen(Some(Listening::new(place.path()).unwrap()));
+    let _somebody = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
+    let limit = getrlimit(Resource::Nofile);
+    // (the next one gets the lowest number that is free, and there is none below this)
+    let next = std::os::fd::AsRawFd::as_raw_fd(&rustix::io::dup(desk.links.0.borrow().wakes.as_fd()).unwrap());
+    setrlimit(Resource::Nofile, Rlimit { current: Some(next as u64), ..limit }).unwrap();
+    let (begin, mut rounds) = (Instant::now(), 0);
+    while begin.elapsed() < 3 * LET_IN_AGAIN {
+        desk.waits(LET_IN_AGAIN);
+        rounds += 1;
+    }
+    setrlimit(Resource::Nofile, limit).unwrap();
+    let notes = desk.links.notes();
+    assert!(rounds < 12 && !notes.is_empty() && notes.iter().all(|note| note.contains("nobody can be let in")), "{rounds} rounds: {notes:?}");
+    assert_eq!(desk.heard, []);
+    desk.until("there is one", &mut [], |desk, _| desk.heard == [(LinkId(1), What::Opened)]);
+}
+
+/// As many as this program may have. Each test is a process of its own. (what it had, and has now)
+fn many_descriptors() -> (u64, u64) {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    // (macOS says that there is no limit, and has one)
+    let most = limit.maximum.unwrap_or(u64::MAX).min(10_240);
+    setrlimit(Resource::Nofile, Rlimit { current: Some(most), ..limit }).unwrap();
+    (limit.current.unwrap_or(0), most)
+}

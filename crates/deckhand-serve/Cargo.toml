@@ -46,5 +46,6 @@ yamux.workspace = true
 cc.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

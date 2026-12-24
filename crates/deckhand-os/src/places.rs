@@ -96,6 +96,8 @@ pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
 const V2: &str = "v2";
 /// In [`run_v2`].
 pub const CORE_SOCKET: &str = "core.sock";
+/// Beside it: what the window of this machine shows the core. A new one for each run of the core.
+pub const WINDOW_TOKEN: &str = "window.token";
 
 /// The longest path that a socket can have, without the zero at its end.
 const SOCKET_PATH_MOST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };

@@ -648,6 +648,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "process-wrap",
+ "proptest",
  "quinn",
  "rustix",
  "rustls",

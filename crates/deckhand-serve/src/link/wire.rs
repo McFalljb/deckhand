@@ -35,7 +35,12 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// Their very first byte says how they speak. (What is neither is a line that isn't JSON, and is told so.)
+    pub fn begins(&mut self, first: u8) {
+        self.speaks.get_or_insert(if first == 0 { Speaks::Frames } else { Speaks::Lines });
+    }
     pub fn came(&mut self, bytes: &[u8]) {
+        bytes.first().into_iter().for_each(|first| self.begins(*first));
         self.bytes.drain(..self.start);
         self.looked = self.looked.saturating_sub(self.start);
         self.start = 0;
@@ -45,14 +50,12 @@ impl Reading {
     pub fn next(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
         let most = if self.has_begun { FRAME_BYTES_MAX } else { HELLO_BYTES_MAX };
         loop {
-            let Some(first) = self.bytes.get(self.start) else {
+            let Some(speaks) = self.speaks.filter(|_| self.start < self.bytes.len()) else {
                 (self.start, self.looked) = (0, 0);
                 self.bytes.clear();
                 self.bytes.shrink_to(KEPT);
                 return Ok(None);
             };
-            // (what is neither is a line that isn't JSON, and is told so)
-            let speaks = *self.speaks.get_or_insert(if *first == 0 { Speaks::Frames } else { Speaks::Lines });
             let (message, length) = match speaks {
                 Speaks::Frames => match Frame::split(&self.bytes[self.start..], most).map_err(refusal)? {
                     None => return Ok(None),
@@ -85,9 +88,9 @@ impl Reading {
     pub fn waiting(&self) -> usize {
         self.bytes.len() - self.start
     }
-    /// Whoever never said anything is answered in lines, which a person can read.
-    pub fn has_frames(&self) -> bool {
-        self.speaks == Some(Speaks::Frames)
+    /// Whether they speak in frames. `None`: they haven't said anything, so nobody knows how to tell them anything.
+    pub fn has_frames(&self) -> Option<bool> {
+        self.speaks.map(|speaks| speaks == Speaks::Frames)
     }
 }
 

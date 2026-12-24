@@ -341,7 +341,7 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
         for (client, model) in clients.iter_mut().zip(&mut models) {
             write(client, model, usize::MAX);
             client.hear(usize::MAX);
-            let has_all = client.heard.len() >= model.messages.len() + if client.has_frames { model.streams.len() } else { 0 };
+            let has_all = model.written == 0 || client.heard.len() >= model.messages.len() + if client.has_frames { model.streams.len() } else { 0 };
             if client.to_write.is_empty() && has_all && client.write.is_some() {
                 client.say_no_more();
                 model.hung_up = true;
@@ -368,7 +368,9 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
             let messages: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Message(message) = heard { Some(message) } else { None }).collect();
             let streams: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Stream(bytes) = heard { Some(bytes) } else { None }).collect();
             let is_told_why = usize::from(messages.len() > model.messages.len() && model.broke.is_some());
-            assert_eq!(messages.len(), model.messages.len() + is_told_why);
+            // (whoever never said anything can't be told anything)
+            let is_told = if model.written > 0 { model.messages.len() + is_told_why } else { 0 };
+            assert_eq!(messages.len(), is_told);
             assert!(model.messages.iter().zip(&messages).all(|(sent, heard)| sent == *heard));
             assert!(!client.has_frames || streams == model.streams.iter().collect::<Vec<_>>());
             assert!(client.bytes.is_empty() && client.streams.is_empty(), "and nothing is cut off");
@@ -440,6 +442,57 @@ fn what_had_no_room_is_heard_without_a_wake() {
         desk.waits(LONG);
         assert_eq!(desk.said(client.link)[2..], [b"next"]);
         assert!(begin.elapsed() < LONG / 2, "{:?}", begin.elapsed());
+    }
+}
+
+/// It is refused with much more of it behind its hello. None of that is heard, and nothing of it keeps the core busy.
+#[test]
+fn whoever_is_refused_takes_what_they_said_with_them() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, has_frames);
+        for _ in 0..51 {
+            if has_frames { Frame::Message(b"x").write(&mut client.to_write) } else { client.to_write.extend(b"x\n") }
+        }
+        client.write(usize::MAX);
+        client.say_no_more();
+        desk.until("it says hello", &mut [], |desk, _| desk.said(LinkId(1)).len() == 1);
+        desk.links.clone().end_link(client.link, LAST.into());
+        desk.until("it is gone", &mut [&mut client], |desk, _| desk.links.count() == 0);
+        assert_eq!((client.heard, desk.of(LinkId(1)).len()), (vec![Heard::Message(LAST.into())], 3), "{over:?}");
+        let begin = Instant::now();
+        desk.waits(Duration::from_millis(200));
+        assert!(begin.elapsed() >= Duration::from_millis(200), "it doesn't sleep");
+    }
+}
+
+/// An answer that has come is heard before a deadline, however much came before it. Nothing is that comes after.
+#[test]
+fn all_that_was_read_is_heard_before_a_deadline() {
+    for (over, has_frames) in EVERY_KIND {
+        for before in [0, 1, INBOX_MESSAGES_MAX - 1, INBOX_MESSAGES_MAX, INBOX_MESSAGES_MAX + 1, INBOX_MESSAGES_MAX + 100] {
+            let mut desk = Desk::new();
+            let [mut client, mut other] = [(); 2].map(|()| desk.open(over, has_frames));
+            [&mut client, &mut other].into_iter().for_each(|client| client.say(b"hello"));
+            desk.until("they are there", &mut [], |desk, _| (1..=2).all(|link| !desk.said(LinkId(link)).is_empty()));
+            let mut all = vec![];
+            for message in std::iter::repeat_n(&b"x"[..], before).chain([&b"answer"[..]]) {
+                if has_frames { Frame::Message(message).write(&mut all) } else { all.extend([message, b"\n"].concat()) }
+            }
+            client.to_write = all;
+            assert!(client.write(usize::MAX) > 0 && client.to_write.is_empty(), "the system takes all of it at once");
+            desk.links.wait(Some(Duration::ZERO)).unwrap();
+            desk.links.hear_all();
+            let mut said = vec![];
+            while let Some(event) = desk.links.next() {
+                let Event::Said { link, bytes } = event else { panic!("{event:?}") };
+                assert_eq!(link, client.link, "it came too late");
+                said.push(bytes);
+                other.say(b"more");
+                client.say(b"more");
+            }
+            assert_eq!((said.len(), said.last().map(Vec::as_slice)), (before + 1, Some(&b"answer"[..])), "{over:?}, {before} before it");
+        }
     }
 }
 
@@ -530,8 +583,9 @@ fn a_flood_and_a_full_link_cost_nobody_a_round() {
         let heard = &desk.said(flood.link)[1..];
         assert!(heard.len() > 2 * INBOX_MESSAGES_MAX && heard.iter().eq(much.iter().cycle().take(heard.len())), "all of it is heard, once and in its order");
         // What it has said beyond its share still waits with the system, and not here.
-        let all = desk.links.0.borrow();
-        assert!(all.in_inbox <= INBOX_MESSAGES_MAX + 1 && all.links[&flood.link].reading.waiting() <= 2 * AT_ONCE, "{} messages", all.in_inbox);
+        let mut all = desk.links.0.borrow_mut();
+        let waits = std::iter::from_fn(|| all.inbox.take(flood.link)).count();
+        assert!(waits <= INBOX_MESSAGES_MAX + AT_ONCE / 300 && all.links[&flood.link].reading.waiting() <= AT_ONCE, "{waits} messages");
     }
 }
 
@@ -591,6 +645,29 @@ fn a_large_stream_holds_up_nobody() {
         incoming.piece(0, bytes).unwrap();
         assert!(incoming.done().is_ok() && *second_bytes == second);
         assert_eq!([after, last], [&Heard::Message(b"after".into()), &Heard::Message(b"last".into())], "no view goes between the pieces of one");
+    }
+}
+
+/// Not its change, and not what the core asks about that. An answer that is about none does.
+#[test]
+fn nothing_of_a_view_goes_between_the_parts_of_another() {
+    for over in [Over::Socket, Over::Pipes] {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, true);
+        client.say(b"hello");
+        desk.until("it is there", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let mut bus = desk.links.clone();
+        let large = text(3 << 20, 1);
+        assert_eq!(bus.view(client.link, b"view".into(), Some((Channel::MIN, large.clone().into()))), Sent::Yes);
+        assert_eq!(bus.send(client.link, b"answer".into()), Sent::Yes);
+        // (its first pieces are on their way)
+        desk.round();
+        assert_eq!((bus.view(client.link, b"change".into(), None), bus.call(client.link, b"call".into())), (Sent::Yes, Sent::Yes));
+        desk.until("all of it", &mut [&mut client], |_, clients| clients[0].heard.len() >= 5);
+        let heard = [b"view", &b"answer"[..]].map(|message| Heard::Message(message.into())).into_iter().chain([Heard::Stream(large)]);
+        let heard: Vec<_> = heard.chain([b"change", &b"call"[..]].map(|message| Heard::Message(message.into()))).collect();
+        let order: Vec<_> = client.heard.iter().map(|heard| if let Heard::Message(message) = heard { String::from_utf8_lossy(message).into() } else { "a stream".to_string() }).collect();
+        assert!(client.heard == heard, "{order:?}");
     }
 }
 

@@ -85,10 +85,6 @@ struct Link {
     window: Option<Opener>,
     comes: Comes,
     reading: Reading,
-    /// There can be more messages in what was read, and the inbox had no room for them. Until then nothing more is read.
-    waits: bool,
-    /// The inbox had no room for it.
-    kept: Option<Vec<u8>>,
     outbox: Outbox,
     writing: Writing,
     /// It goes on when the system says that there is room.
@@ -111,8 +107,6 @@ impl Link {
             window,
             comes: Comes::More,
             reading: Reading::default(),
-            waits: false,
-            kept: None,
             outbox: Outbox::default(),
             writing: Writing::default(),
             is_stuck: false,
@@ -128,11 +122,12 @@ impl Link {
     }
 
     // ---- what comes
-    fn wants_to_read(&self) -> bool {
-        if self.until.is_some() { self.comes != Comes::HungUp } else { self.comes == Comes::More && !self.waits && !self.is_dropped }
+    fn wants_to_read(&self, id: LinkId, inbox: &Inbox) -> bool {
+        if self.until.is_some() { self.comes != Comes::HungUp } else { self.comes == Comes::More && !self.is_dropped && inbox.has_room(id) }
     }
-    /// Reads once. After the end it is thrown away: then it only matters whether they have hung up.
-    fn read(&mut self, into: &mut [u8]) {
+    /// Reads once, and gives the inbox every message that is whole by then: nothing that could be heard waits here. After the
+    /// end it is thrown away, and only matters for how they speak and whether they have hung up.
+    fn read(&mut self, id: LinkId, into: &mut [u8], inbox: &mut Inbox) {
         let count = match self.stream.read(into) {
             Ok(0) => return self.comes = Comes::HungUp,
             Ok(count) => count,
@@ -148,38 +143,23 @@ impl Link {
             Err(_) => return self.breaks(Refusal::new(ErrorCode::BadMessage, "What was sent can't be read.")),
         };
         if self.until.is_some() {
-            return;
+            return self.reading.begins(into[0]);
         }
         if self.window.as_ref().is_some_and(|window| !window.still_speaks(self.stream.reads())) {
             return self.breaks(Refusal::new(ErrorCode::NotDeckhand, "Another program speaks on this link than the one that opened it."));
         }
         self.reading.came(&into[..count]);
-        self.waits = true;
+        loop {
+            match self.reading.next() {
+                Ok(Some(message)) => inbox.put(id, message),
+                Ok(None) => return,
+                Err(why) => return self.breaks(why),
+            }
+        }
     }
     fn breaks(&mut self, why: Refusal) {
         // (after the end nobody is told anything any more)
         self.comes = if self.until.is_some() { Comes::HungUp } else { Comes::Broken(why) };
-    }
-    /// Gives the inbox what has come, as far as it has room. How many messages.
-    fn hand_on(&mut self, id: LinkId, inbox: &mut Inbox) -> usize {
-        let mut count = 0;
-        while self.waits && self.is_open() {
-            match self.kept.take().map_or_else(|| self.reading.next(), |kept| Ok(Some(kept))) {
-                Ok(Some(mut message)) => {
-                    if inbox.put(id, &mut message) == Sent::No {
-                        self.kept = Some(message);
-                        break;
-                    }
-                    count += 1;
-                }
-                Ok(None) => self.waits = false,
-                Err(why) => {
-                    self.waits = false;
-                    self.breaks(why);
-                }
-            }
-        }
-        count
     }
 
     // ---- what goes
@@ -188,7 +168,12 @@ impl Link {
         let (mut left, mut wants_view) = (4 * AT_ONCE, false);
         while !self.is_stuck && !self.is_deaf && !self.has_said_all {
             if self.writing.waiting().is_empty() {
-                wants_view |= self.writing.fill(&mut self.outbox, self.reading.has_frames()) == Next::AskForView;
+                match self.reading.has_frames() {
+                    Some(has_frames) => wants_view |= self.writing.fill(&mut self.outbox, has_frames) == Next::AskForView,
+                    None if self.outbox.is_empty() || self.comes == Comes::HungUp => {}
+                    // (their first byte says how to tell them. After the end it has as long for that as they have to read)
+                    None => break,
+                }
             }
             if self.writing.waiting().is_empty() {
                 if self.until.is_some() {
@@ -214,11 +199,12 @@ impl Link {
     // ---- its end
     /// Whether the core has heard all of it, and is to be told that it has ended.
     fn is_over(&self, id: LinkId, inbox: &Inbox) -> bool {
-        self.until.is_none() && (self.is_dropped || self.comes != Comes::More && !self.waits && inbox.is_empty(id))
+        self.until.is_none() && (self.is_dropped || self.comes != Comes::More && inbox.is_empty(id))
     }
-    /// The event for the core, and why it ended, for the log.
-    fn ends(&mut self, id: LinkId) -> (Event, String) {
+    /// The event for the core, and why it ended, for the log. Nothing that it said counts any more.
+    fn ends(&mut self, id: LinkId, inbox: &mut Inbox) -> (Event, String) {
         assert!(self.until.is_none(), "a link ends once");
+        inbox.forget(id);
         let why = match &self.comes {
             _ if self.is_dropped => "this core ended it".into(),
             Comes::Broken(why) => {
@@ -238,9 +224,8 @@ impl Link {
     }
 
     fn check(&self, id: LinkId, inbox: &Inbox) {
-        assert!(self.kept.is_none() || self.waits, "{id:?} keeps a message, and nobody comes back for it");
         assert!(!self.has_said_all || self.until.is_some(), "{id:?} was silenced, and the core doesn't know");
-        assert!(self.until.is_none() || self.is_dropped || inbox.is_empty(id), "{id:?} ended before its last message was heard");
+        assert!(self.until.is_none() || inbox.is_empty(id), "{id:?} has ended, and something of it is still to be heard");
     }
 }
 
@@ -282,9 +267,10 @@ struct All {
     links: BTreeMap<LinkId, Link>,
     last: u64,
     inbox: Inbox,
-    /// How many messages are in it, and how many of them belong to this round.
-    in_inbox: usize,
-    round: usize,
+    /// Whose next message still belongs to this round. If all of them do ([`Links::hear_all`]), they begin anew until there is
+    /// none.
+    round: VecDeque<LinkId>,
+    hears_all: bool,
     /// The core hears of them before it hears from them.
     opened: VecDeque<(LinkId, Peer)>,
     /// They have room for a view.
@@ -317,8 +303,8 @@ impl Links {
             links: BTreeMap::new(),
             last: 0,
             inbox: Inbox::default(),
-            in_inbox: 0,
-            round: 0,
+            round: VecDeque::new(),
+            hears_all: false,
             opened: VecDeque::new(),
             rooms: vec![],
             listening: None,
@@ -357,10 +343,10 @@ impl Links {
         all.take_in(&ready);
         Ok(())
     }
-    /// Everything that has come belongs to this round. For a deadline: no answer comes too late that was here before it.
+    /// Everything that was read belongs to this round, and nothing is read before the next. For a deadline: no answer comes too
+    /// late that was here before it, and whoever says more and more doesn't put it off.
     pub fn hear_all(&self) {
-        let mut all = self.0.borrow_mut();
-        all.round = all.in_inbox;
+        self.0.borrow_mut().hears_all = true;
     }
     /// Not while somebody still works on the event before it.
     pub fn next(&self) -> Option<Event> {
@@ -369,10 +355,10 @@ impl Links {
     /// The core has ended. What was on its way is still sent, and then everybody is let go, whoever reads nothing soon after.
     fn part(&self) -> io::Result<()> {
         {
-            let mut all = self.0.borrow_mut();
+            let all = &mut *self.0.borrow_mut();
             (all.listening, all.is_over) = (None, true);
             for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
-                link.ends(*id);
+                link.ends(*id, &mut all.inbox);
             }
         }
         loop {
@@ -399,7 +385,7 @@ impl Links {
     pub fn check(&self) {
         let all = self.0.borrow();
         all.links.iter().for_each(|(id, link)| link.check(*id, &all.inbox));
-        assert!(all.round <= all.in_inbox, "more belong to a round than there are");
+        assert!(all.inbox.links().all(|id| all.links.contains_key(&id)), "nobody says something that is still to be heard");
         assert!(all.links.len() <= HELD_MOST && all.looked_at <= AT_THE_DOOR, "too many are held");
     }
 }
@@ -413,20 +399,15 @@ enum Ready {
 }
 
 impl All {
-    fn hand_on(&mut self) {
-        for (id, link) in &mut self.links {
-            self.in_inbox += link.hand_on(*id, &mut self.inbox);
-        }
-    }
-    /// What the last round has made possible: a full inbox has room again, and there is something to send.
+    /// What the last round has made possible: there is something to send. (Whose inbox has room again is read from.)
     fn go_on(&mut self) {
-        self.hand_on();
         self.rooms.extend(self.links.iter_mut().filter_map(|(id, link)| link.write().then_some(*id)));
     }
 
     /// Whether the next round has something to do that no descriptor tells of.
     fn is_busy(&self) -> bool {
-        self.in_inbox > 0 || !self.rooms.is_empty() || self.links.iter().any(|(id, link)| link.is_over(*id, &self.inbox) || link.is_deaf && link.wants_to_read())
+        let is_busy = |(id, link): (&LinkId, &Link)| link.is_over(*id, &self.inbox) || link.is_deaf && link.wants_to_read(*id, &self.inbox);
+        self.inbox.links().next().is_some() || !self.rooms.is_empty() || self.links.iter().any(is_busy)
     }
     fn has_place(&self) -> bool {
         self.links.len() + self.looked_at < HELD_MOST && self.looked_at < AT_THE_DOOR
@@ -445,7 +426,7 @@ impl All {
         let lets_in = self.has_place() && self.let_in_again.is_none();
         wants.extend(self.listening.iter().filter(|_| lets_in).map(|it| Want { name: Ready::Listener, fd: it.as_fd(), read: true, write: false }));
         for (id, link) in &self.links {
-            wants.push(Want { name: Ready::Reads(*id), fd: link.stream.reads(), read: link.wants_to_read(), write: false });
+            wants.push(Want { name: Ready::Reads(*id), fd: link.stream.reads(), read: link.wants_to_read(*id, &self.inbox), write: false });
             let writes = link.stream.writes().filter(|_| link.is_stuck && !link.is_deaf);
             wants.extend(writes.map(|fd| Want { name: Ready::Writes(*id), fd, read: false, write: true }));
         }
@@ -457,12 +438,14 @@ impl All {
             match name {
                 Ready::Wakes => self.wakes.clear(),
                 Ready::Listener => self.let_in(),
-                Ready::Reads(id) => self.links.get_mut(id).expect("it was just asked for").read(&mut self.space),
+                Ready::Reads(id) => self.links.get_mut(id).expect("it was just asked for").read(*id, &mut self.space, &mut self.inbox),
                 Ready::Writes(id) => self.links.get_mut(id).expect("it was just asked for").is_stuck = false,
             }
         }
-        for link in self.links.values_mut().filter(|link| link.is_deaf && link.wants_to_read()) {
-            link.read(&mut self.space);
+        for (id, link) in &mut self.links {
+            if link.is_deaf && link.wants_to_read(*id, &self.inbox) {
+                link.read(*id, &mut self.space, &mut self.inbox);
+            }
         }
         while self.links.len() < HELD_MOST
             && let Ok(arrival) = self.arrivals.try_recv()
@@ -470,8 +453,7 @@ impl All {
             self.looked_at -= usize::from(arrival.was_looked_at);
             self.comes_in(arrival);
         }
-        self.hand_on();
-        self.round = self.links.keys().filter(|id| !self.inbox.is_empty(**id)).count();
+        (self.round, self.hears_all) = (self.inbox.links().collect(), false);
     }
 
     fn next(&mut self) -> Option<Event> {
@@ -483,20 +465,26 @@ impl All {
                 return Some(Event::Room { link });
             }
         }
-        while self.round > 0 {
-            (self.round, self.in_inbox) = (self.round - 1, self.in_inbox - 1);
-            let (link, bytes) = self.inbox.take().expect("they were counted");
+        while let Some(link) = self.whose_turn() {
             // (nothing that came behind the last word of a link counts)
-            if self.open(link).is_some() {
+            if self.open(link).is_some()
+                && let Some(bytes) = self.inbox.take(link)
+            {
                 return Some(Event::Said { link, bytes });
             }
         }
         let (id, link) = self.links.iter_mut().find(|(id, link)| link.is_over(**id, &self.inbox))?;
-        let (event, why) = link.ends(*id);
+        let (event, why) = link.ends(*id, &mut self.inbox);
         if link.window.is_some() || matches!(link.comes, Comes::Broken(_)) {
             self.notes.push(format!("the link to {} ended: {why}", link.name));
         }
         Some(event)
+    }
+    fn whose_turn(&mut self) -> Option<LinkId> {
+        if self.hears_all && self.round.is_empty() {
+            self.round = self.inbox.links().filter(|id| self.links[id].is_open()).collect();
+        }
+        self.round.pop_front()
     }
     fn open(&mut self, link: LinkId) -> Option<&mut Link> {
         self.links.get_mut(&link).filter(|link| link.is_open())

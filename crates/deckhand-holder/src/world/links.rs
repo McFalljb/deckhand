@@ -142,8 +142,9 @@ impl Link {
     fn wrote(&self, got: &sock::Received) -> bool {
         got.writer == Some(sock::Writer { pid: self.peer.pid, user: self.peer.euid })
     }
-    /// With the bytes in hand: whoever used the other end last wrote them, or somebody did who was there before. If that is
-    /// who was let in, it was that one. If nobody can be named, the last one is gone, and nobody knows who it was.
+    /// The system only knows who used the other end last. If that is who was let in, it was that one, or one that it shares
+    /// its end with and that wrote just before; who has a core's end can do all that the core can anyway. If nobody can be
+    /// named, the last one is gone, and nobody knows who it was.
     #[cfg(target_os = "macos")]
     fn wrote(&self, _got: &sock::Received) -> bool {
         self.is_still_it()

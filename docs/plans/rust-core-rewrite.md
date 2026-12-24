@@ -1227,6 +1227,7 @@ Each of these holds several independent results or tens of thousands of v1 lines
 | W1-A | 1. Ids, frames, codec, limits · 2. Authority, policy and Z3 · 3. The agent catalogue and `Activity` |
 | W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3. `policy` and `launch` |
 | W2-B | 1. The logic, against W1-B's traits: links, children, hand-over, supervision · 2. The real system: processes, `execve` and keeper, services' set-up, `relaunch`, the program |
+| W2-D | 1. Install, version folders, starting holder and core, `check`, `linger` · 2. `serve`: the writer loop, links, hello, tokens, the real `Io`, handover, `web`, macOS shims |
 | W3-A | `workspace` · `docs` |
 | W4-B | 1. The shared ACP client · 2. Codex · Antigravity · Copilot |
 | W4-F | `jobs` · `services` with the login agent |

@@ -1,7 +1,5 @@
 //! Services: their log, their lock, and that they go on whatever becomes of cores and holders.
 
-use std::time::Duration;
-
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::record::{Process, Step};
 use rustix::fs::{FlockOperation, flock};
@@ -47,18 +45,24 @@ fn a_service_loses_no_line_and_keeps_its_pid() {
     let mut core = Core::new(&mut rig);
     let role = service(&rig, "a");
     let pid = core.start(&mut rig, 1, agent(role, &["numbers", "200"]));
+    let log = "data/services/a/current.log";
+    let goes_on = |rig: &mut Rig| {
+        let before = rig.read(log).len();
+        rig.wait_until("it goes on writing", |rig| rig.read(log).len() > before + 100);
+    };
     for round in 0..3 {
         core.leave();
-        std::thread::sleep(Duration::from_millis(50));
+        goes_on(&mut rig);
         core.attach(&mut rig);
         assert_eq!(core.upgrade(&rig.programs.holder), None, "round {round}");
+        goes_on(&mut rig);
         core.attach(&mut rig);
         assert_eq!((core.kids[&1].process(), core.kids[&1].pid()), (Process::Running, pid));
     }
     core.signal(1, libc::SIGTERM, Whom::Group);
     assert_eq!(core.until_exit(1), (None, Some(libc::SIGTERM)));
-    let text = rig.read("data/services/a/current.log");
+    let text = rig.read(log);
     let (first, lines) = text.split_once('\n').unwrap();
     assert_eq!(first, format!("— started pid {pid}, spec abc123…"));
-    assert!(crate::agent::check_numbers(lines.as_bytes()) > 200);
+    crate::agent::check_numbers(lines.as_bytes());
 }

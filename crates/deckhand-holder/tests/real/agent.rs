@@ -129,13 +129,10 @@ fn leaves(late: &str) {
 }
 
 /// Every line that `numbers` wrote, in order. The last one may be cut off, and on a terminal there are carriage returns.
-pub fn check_numbers(output: &[u8]) -> u64 {
+pub fn check_numbers(output: &[u8]) {
     let text = String::from_utf8_lossy(output).replace('\r', "");
     let whole = &text[..text.rfind('\n').map_or(0, |at| at + 1)];
-    let mut next = 0;
-    for line in whole.lines() {
-        assert_eq!(line, format!("line {next}"), "a line is lost or told twice");
-        next += 1;
+    for (n, line) in whole.lines().enumerate() {
+        assert_eq!(line, format!("line {n}"), "a line is lost or told twice");
     }
-    next
 }

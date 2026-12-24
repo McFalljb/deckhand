@@ -97,8 +97,8 @@ pub fn send(socket: impl AsFd, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Resu
 }
 
 /// Linux: from now on the system names the writer of all that comes ([`Received::writer`]). Asked of a listener, it holds
-/// for each socket that is accepted there, from its first byte on. macOS doesn't do that: there, who has the other end is
-/// asked after each read.
+/// for each socket that is accepted there, from its first byte on. macOS doesn't do that: there, who used the other end last
+/// is asked after each read, and that needn't be who wrote.
 #[cfg(target_os = "linux")]
 pub fn name_writers(socket: impl AsFd) -> io::Result<()> {
     Ok(rustix::net::sockopt::set_socket_passcred(socket, true)?)

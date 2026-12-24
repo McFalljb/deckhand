@@ -1,0 +1,186 @@
+//! What the user is asked before a command is done, and what their answer is to.
+
+use super::*;
+
+#[test]
+fn the_user_is_asked_before_something_is_lost() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.runs(&mut window, "set lost npm; set title site");
+    desk.hears(&mut window);
+    let id = desk.runs(&mut agent, "set a 1");
+    let Asks(ask, words, None) = desk.answer(&mut agent) else { panic!("an agent gets no token") };
+    assert_eq!((words.as_str(), row(&desk, "a")), ("Do it? site would be lost.", None));
+    assert_eq!(outcome(&mut desk, &mut agent, id), "running");
+
+    // What it is called moves on while they read, and it is the same thing.
+    desk.does(|cx| cx.model.probe.set("title", "site *"));
+    desk.hears(&mut window);
+    let shown = &window.views.views().confirmations.as_ref().unwrap().0[&ask];
+    let deckhand_protocol::view::Asked::Confirm(asked) = &shown.asked else { panic!("{shown:?}") };
+    let token = asked.token.clone().expect("the user may answer");
+    desk.asks(&mut agent, ConfirmAccept { ask, token: token.clone() });
+    assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::UserOnly), "not even with the token");
+    desk.asks(&mut window, ConfirmAccept { ask, token: token.clone() });
+    assert_eq!((desk.answer(&mut window), desk.answer(&mut agent)), (Done, finished(Done)));
+    assert_eq!((row(&desk, "a").as_deref(), outcome(&mut desk, &mut agent, id)), (Some("1"), "done"));
+    assert!(window.views.views().confirmations.as_ref().unwrap().0.is_empty());
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    assert_eq!(desk.answer(&mut window), Refused(ErrorCode::AlreadyAnswered));
+}
+
+/// From the browser as well, and also when it was about a part. Whoever sends it again hears the same, and the user isn't
+/// asked twice.
+#[test]
+fn a_no_is_recorded() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    for (script, here) in [("set a 1", true), ("of whole; do (set a 1)", false)] {
+        let mut user = if here { desk.window() } else { desk.browser() };
+        desk.does(|cx| cx.model.probe.set("lost", "npm"));
+        let id = desk.runs(&mut agent, script);
+        let ask = *desk.core.model.engine.asks.iter().next().unwrap().0;
+        desk.asks(&mut user, ConfirmCancel { ask });
+        desk.asks(&mut user, ConfirmCancel { ask });
+        assert_eq!(desk.heard(&mut user), [Done, Refused(ErrorCode::AlreadyAnswered)]);
+        desk.restart(Ends::Killed);
+        desk.does(|cx| cx.model.probe.unset("lost"));
+        desk.comes_back(&mut agent);
+        assert_eq!(outcome(&mut desk, &mut agent, id), "refused", "{script}");
+        desk.says(&agent, &ClientMessage::Command(Request { id, command: a_script(script) }));
+        assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (Refused(ErrorCode::Declined), None));
+    }
+}
+
+#[test]
+fn a_yes_is_to_what_was_shown() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "set lost npm");
+    desk.hears(&mut window);
+    desk.runs(&mut window, "set a 1");
+    let asks = desk.answer(&mut window);
+    desk.does(|cx| cx.model.probe.set("lost", "make"));
+    accept(&mut desk, &mut window, asks);
+    // it is asked again, about what it is now
+    assert_eq!((desk.answer(&mut window), row(&desk, "a")), (Done, None));
+    let again = desk.core.model.engine.asks.iter().map(|(ask, it)| (*ask, it.seen.lost.clone())).collect::<Vec<_>>();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1, ["\"make\""]);
+
+    // After a wait there is nobody to ask, so what isn't as it was agreed to is refused.
+    desk.asks(&mut window, ConfirmCancel { ask: again[0].0 });
+    assert_eq!(desk.heard(&mut window), [Done, finished(Refused(ErrorCode::Declined))]);
+    desk.runs(&mut window, "look x; set a 1");
+    let asks = desk.answer(&mut window);
+    accept(&mut desk, &mut window, asks);
+    desk.hears(&mut window);
+    desk.does(|cx| cx.model.probe.set("lost", "cargo"));
+    desk.works("x");
+    assert_eq!((desk.answer(&mut window), row(&desk, "a")), (finished(Refused(ErrorCode::Stale)), None));
+}
+
+/// The thing itself, and not only what would be lost with it.
+#[test]
+fn a_yes_is_to_the_very_thing() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.does(|cx| cx.model.probe.set("lost", "npm"));
+    desk.runs(&mut window, "set a 1");
+    let asks = desk.answer(&mut window);
+    desk.does(|cx| cx.model.probe.set("far", "1"));
+    accept(&mut desk, &mut window, asks);
+    assert_eq!((desk.answer(&mut window), row(&desk, "a"), desk.core.model.engine.asks.len()), (Done, None, 1), "it is asked again");
+}
+
+#[test]
+fn who_asks_the_same_again_is_asked_about_once() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    desk.does(|cx| cx.model.probe.set("lost", "npm"));
+    let shown = |window: &Someone| window.views.views().confirmations.as_ref().unwrap().0.values().cloned().collect::<Vec<_>>();
+    let first = desk.runs(&mut agent, "bell x");
+    let Asks(ask, ..) = desk.answer(&mut agent) else { panic!() };
+    desk.hears(&mut window);
+    let before = shown(&window);
+    let second = desk.runs(&mut agent, "bell x");
+    let said = desk.heard(&mut agent);
+    assert!(matches!(&said[..], [Asks(same, ..), Finished(how)] | [Finished(how), Asks(same, ..)] if *same == ask && **how == Refused(ErrorCode::Cancelled)), "{said:?}");
+    desk.hears(&mut window);
+    assert_eq!(shown(&window), before, "id, place and token are the same");
+    // Something else, and somebody else, is another question.
+    desk.runs(&mut agent, "bell y");
+    desk.runs(&mut other, "bell x");
+    desk.hears(&mut window);
+    assert_eq!((desk.core.model.engine.asks.len(), shown(&window).len()), (3, 3));
+    let deckhand_protocol::view::Asked::Confirm(asked) = &before[0].asked else { panic!() };
+    desk.asks(&mut window, ConfirmAccept { ask, token: asked.token.clone().unwrap() });
+    desk.hears(&mut window);
+    assert_eq!((unread(&window), [first, second].map(|id| outcome(&mut desk, &mut agent, id))), (1, ["refused", "done"]));
+}
+
+#[test]
+fn a_question_goes_with_its_thing_and_with_the_rights_of_whoever_asked() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.does(|cx| ["lost", "lost.b", "lost.c"].iter().for_each(|it| cx.model.probe.set(it, "npm")));
+    desk.runs(&mut window, "set a 1");
+    desk.runs(&mut window, "of b; set a 1");
+    desk.runs(&mut agent, "of c; set a 1");
+    desk.runs(&mut agent, "of d; do (of c; set a 2)");
+    [&window, &agent].into_iter().for_each(|client| desk.has(client));
+    let left = |desk: &mut Desk, window: &mut Someone| {
+        desk.hears(window);
+        (desk.core.model.engine.asks.len(), window.views.views().confirmations.as_ref().unwrap().0.len())
+    };
+    assert_eq!(left(&mut desk, &mut window), (4, 4));
+    desk.hears(&mut agent);
+    desk.does(|cx| ["gone.b", "gone.d"].iter().for_each(|it| cx.model.probe.set(it, "1")));
+    assert_eq!(left(&mut desk, &mut window), (2, 2), "one is gone, and one is a part of what is");
+    assert_eq!(desk.answer(&mut agent), finished(Refused(ErrorCode::NotFound)));
+    desk.does(|cx| tokens::revoke(cx, |caller| matches!(caller, Caller::Agent { .. })));
+    assert_eq!((left(&mut desk, &mut window), row(&desk, "a")), ((1, 1), None));
+}
+
+#[test]
+fn who_may_what_is_asked_again_after_every_wait() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Balanced);
+    for gone in ["far", "gone"] {
+        desk.runs(&mut agent, "look x; set a 1");
+        assert_eq!(desk.answer(&mut agent), Pending);
+        desk.runs(&mut window, &format!("set {gone} 1"));
+        desk.works("x");
+        let Finished(how) = desk.answer(&mut agent) else { panic!() };
+        assert_eq!((*how, row(&desk, "a")), (Refused(if gone == "far" { ErrorCode::OutOfReach } else { ErrorCode::NotFound }), None));
+        desk.does(|cx| cx.model.probe.unset(gone));
+    }
+}
+
+#[test]
+fn whoever_asked_can_take_it_back() {
+    let mut desk = Desk::new();
+    let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    desk.does(|cx| cx.model.probe.set("lost", "npm"));
+    let id = desk.runs(&mut agent, "set a 1");
+    let Asks(ask, ..) = desk.answer(&mut agent) else { panic!() };
+    desk.asks(&mut other, ConfirmCancel { ask });
+    assert_eq!(desk.answer(&mut other), Refused(ErrorCode::UserOnly));
+    desk.asks(&mut other, RequestCancel { request: id });
+    assert_eq!(desk.answer(&mut other), Refused(ErrorCode::NotFound), "it isn't told that there is one");
+    assert_eq!(outcome(&mut desk, &mut other, id), "unknown");
+    desk.asks(&mut agent, RequestCancel { request: id });
+    assert_eq!(desk.heard(&mut agent), [Done, finished(Refused(ErrorCode::Cancelled))]);
+    desk.does(|cx| cx.model.probe.unset("lost"));
+
+    // What has begun is told to stop, and says how far it was.
+    let id = desk.runs(&mut agent, "act x; set a 1");
+    desk.asks(&mut agent, RequestCancel { request: id });
+    assert_eq!(desk.heard(&mut agent), [Pending, Done]);
+    desk.works("x");
+    assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (finished(Refused(ErrorCode::Interrupted)), None));
+}

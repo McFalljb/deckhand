@@ -190,3 +190,25 @@ fn a_descriptor_comes_with_its_own_message() {
         }
     }
 }
+
+/// A message may hold a secret, also when it is half there: its bytes are never shown, only that they differ. And it can be
+/// wiped where it was read.
+#[test]
+fn what_was_read_isnt_shown_and_can_be_wiped() {
+    let with = |bytes: &[u8]| {
+        let mut incoming = Incoming::<u8>::new(HEADER, 100);
+        incoming.room()[..bytes.len()].copy_from_slice(bytes);
+        incoming.came(bytes.len(), vec![]).unwrap();
+        incoming
+    };
+    let shown = |bytes: &[u8]| format!("{:?}", with(bytes));
+    assert!(!shown(&[201; HEADER]).contains("201"));
+    assert_eq!(shown(&[7; 2]), shown(&[7; 2]));
+    assert!(shown(&[7]) != shown(&[7, 7]) && shown(&[7, 7]) != shown(&[7, 8]));
+    let mut incoming = with(&[7; HEADER]);
+    incoming.next(|_| Ok::<_, Unreadable>(HEADER)).unwrap().unwrap();
+    assert_eq!(format!("{incoming:?}"), shown(&[]), "one that was taken leaves no trace");
+    assert!(incoming.memory().contains(&7));
+    incoming.memory().fill(0);
+    assert_eq!(incoming.memory(), [0; HEADER]);
+}

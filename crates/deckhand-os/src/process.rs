@@ -1,6 +1,8 @@
 //! Processes: forking safely, noticing ends, and telling one from another that got its number.
 
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
@@ -37,6 +39,11 @@ pub fn fork<T: Send>(state: T, child: fn(T) -> !) -> io::Result<Pid> {
 /// Every signal does what it does by default, and none is held back. For a child on its way to become a program: what
 /// is ignored stays so through an exec, and a shell that ignores `SIGPIPE` isn't one.
 pub fn reset_signals() {
+    reset_signals_but(None);
+}
+
+/// The same, but `held` is held back, if it was already or not: what comes of it waits for [`let_through`].
+pub fn reset_signals_but(held: Option<i32>) {
     // `NSIG` isn't in libc for both; numbers that are no signal are refused, and so are the two that can't be caught
     for signal in 1..=64 {
         // SAFETY: the default needs no code of ours.
@@ -44,9 +51,28 @@ pub fn reset_signals() {
     }
     // SAFETY: a sigset_t of zeros is a valid value, and `sigemptyset` then sets it.
     unsafe {
-        let mut none: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut none);
-        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        let mut back: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut back);
+        held.map(|signal| libc::sigaddset(&mut back, signal));
+        libc::sigprocmask(libc::SIG_SETMASK, &back, std::ptr::null_mut());
+    }
+}
+
+/// What comes of a signal from now on waits for [`let_through`], also if this process becomes another program meanwhile.
+pub fn hold_back(signal: i32) {
+    change_mask(libc::SIG_BLOCK, signal);
+}
+pub fn let_through(signal: i32) {
+    change_mask(libc::SIG_UNBLOCK, signal);
+}
+
+fn change_mask(how: i32, signal: i32) {
+    // SAFETY: a sigset_t of zeros is a valid value, `sigemptyset` then sets it, and a number that is no signal isn't added.
+    unsafe {
+        let mut one: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut one);
+        libc::sigaddset(&mut one, signal);
+        libc::sigprocmask(how, &one, std::ptr::null_mut());
     }
 }
 
@@ -73,6 +99,18 @@ pub fn reap(child: Pid) -> io::Result<Option<Exit>> {
             Err(rustix::io::Errno::INTR) => {}
             ended => return Ok(ended?.map(|(_, status)| Exit::of(status))),
         }
+    }
+}
+
+/// Some child of this process that has ended and wasn't reaped yet; it is left so. For what the system made our child: in a
+/// container, everybody whose parent has ended.
+pub fn unreaped() -> Option<Pid> {
+    // SAFETY: a siginfo_t of zeros is valid, `it` is writable, and `si_pid` is what waitid fills in; it stays 0 if there is
+    // nobody.
+    unsafe {
+        let mut it: libc::siginfo_t = std::mem::zeroed();
+        let done = libc::waitid(libc::P_ALL, 0, &mut it, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
+        if done == 0 { Pid::from_raw(it.si_pid()) } else { None }
     }
 }
 
@@ -111,8 +149,33 @@ impl Ends {
         Ok(())
     }
 
+    /// Its end isn't told any more, and no signal reaches it here.
+    pub fn unwatch(&mut self, process: Pid) {
+        let _ = self.forget(process.as_raw_nonzero().get()); // an error: it isn't in the set, and that is what is wanted
+    }
+
     fn forget(&mut self, pid: i32) -> io::Result<()> {
         Ok(self.watched.remove(&pid).map_or(Ok(()), |fd| rustix::event::epoll::delete(&self.set, fd))?)
+    }
+
+    /// Sends a signal to a watched process, or to the whole group that it leads, and never to one that got its number since.
+    /// `None`: it isn't watched, or its end was read.
+    pub fn signal(&self, process: Pid, signal: i32, group: bool) -> Option<io::Result<()>> {
+        let fd = self.watched.get(&process.as_raw_nonzero().get())?;
+        let send = |signal: i32, flags: u32| -> io::Result<()> {
+            // SAFETY: the descriptor is open, no other information goes along, and it answers with an error or 0.
+            let sent = unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), flags) };
+            if sent == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        };
+        if !group {
+            return Some(send(signal, 0));
+        }
+        const TO_THE_GROUP: u32 = 1 << 2; // PIDFD_SIGNAL_PROCESS_GROUP
+        Some(match send(signal, TO_THE_GROUP) {
+            // before Linux 6.9. That it is still there is asked just before
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => send(0, 0).and_then(|()| signal_group(process, signal)),
+            sent => sent,
+        })
     }
 
     /// Those that ended since, each once. Linux doesn't say how to anybody but the parent.
@@ -156,6 +219,15 @@ impl Ends {
         Ok(())
     }
 
+    /// Its end isn't told any more, also if it has happened already.
+    pub fn unwatch(&mut self, process: Pid) {
+        use rustix::event::kqueue::{Event, EventFilter, EventFlags, ProcessEvents};
+        let event = Event::new(EventFilter::Proc { pid: process, flags: ProcessEvents::EXIT }, EventFlags::DELETE, std::ptr::null_mut());
+        let nothing: &mut [Event] = &mut [];
+        // SAFETY: as above.
+        let _ = unsafe { rustix::event::kqueue::kevent(&self.set, &[event], nothing, Some(Duration::ZERO)) }; // an error: it isn't watched
+    }
+
     /// Those that ended since, each once, and how.
     pub fn read(&mut self) -> io::Result<Vec<(Pid, Option<Exit>)>> {
         use rustix::event::kqueue::{Event, EventFilter, ProcessEvents, kevent};
@@ -181,6 +253,21 @@ impl Ends {
             }
         }
     }
+}
+
+/// To a process by its number: whoever has it now. Sure to be the right one only for a child of ours that wasn't reaped.
+pub fn signal(process: Pid, signal: i32) -> io::Result<()> {
+    // SAFETY: it takes numbers only.
+    if unsafe { libc::kill(process.as_raw_nonzero().get(), signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// To all of a group, by its number.
+pub fn signal_group(group: Pid, signal: i32) -> io::Result<()> {
+    if group == Pid::INIT {
+        return Err(io::ErrorKind::InvalidInput.into()); // the system takes -1 for everybody
+    }
+    // SAFETY: it takes numbers only.
+    if unsafe { libc::kill(-group.as_raw_nonzero().get(), signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 // ---- telling one from another

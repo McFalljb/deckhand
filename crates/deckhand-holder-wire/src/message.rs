@@ -19,17 +19,17 @@ pub enum Code {
     Reserved,
     /// The upgrade didn't happen. The link goes on with all that was sent on it.
     Upgrade,
-    /// The same, and it can work in a moment: a child is being started.
+    /// The same, and it can work in a moment: a child is being started, or the core hadn't read what was sent before.
     Busy,
     /// Only the attached core may ask that.
     NotAttached,
-    /// The descriptor that should have come along didn't.
+    /// The descriptor that should have come along didn't, or it is no regular file. The lock that was held stays.
     Lock,
     // about one message, or the child it names
     /// It can't be read, or is of a type this holder doesn't know.
     Message,
     NoChild,
-    /// A kind of child it doesn't know, or doesn't start.
+    /// A kind of child it doesn't know or doesn't start, or one that has no such thing: only a terminal has a size.
     Kind,
     /// A limit on the child that it doesn't know.
     Confinement,
@@ -207,7 +207,8 @@ pub enum ToHolder<'a> {
         signal: u8,
         whom: Whom,
     },
-    /// Kills it if it runs, drops everything of it, and forgets it once it is reaped. Nobody hears of it again.
+    /// Kills it if it runs, drops everything of it, and forgets it once it is reaped. Nobody hears of it again. A
+    /// terminal is hung up first, so that a shell can end its jobs, and killed if it still runs after that.
     Release {
         key: ChildKey,
     },
@@ -222,7 +223,8 @@ pub enum ToHolder<'a> {
     },
     /// `SUPERVISION` answers.
     Supervise(Supervise<'a>),
-    /// `BYE` answers, and is the last frame.
+    /// `BYE` answers, and is the last frame. **A core waits for it before it ends:** on macOS nothing counts that a process
+    /// left unread when it ended, and then its goodbye is taken for a crash, and a core is started again.
     Goodbye(Leave),
     /// The descriptor that comes with this frame's first byte is to be held, through upgrades too, and given to the
     /// next core. No child gets it.

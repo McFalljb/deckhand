@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::launch::{Kind, Size, is_path};
-use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINALS_MAX, end_of};
+use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINAL_LAST_MAX, TERMINALS_MAX, end_of};
 use crate::record::{ChildRecord, Input, InputState, Process, Program};
 use crate::secret::Secret;
 use crate::{ChildKey, Instance, Moment};
@@ -284,7 +284,9 @@ impl Child {
     fn check(&self, owned: &BTreeSet<Owner>) -> Result<(), Refused> {
         let Self { key, kind, input, .. } = self;
         self.record(self.launched).check(*kind).map_err(Refused)?;
-        if self.queued.len() > INPUT_HELD_MAX || self.output.len() > OUTPUT_HELD_MAX || self.errors.len() > ERRORS_HELD_MAX {
+        let ended_terminal = *kind == Kind::Terminal && matches!(self.process, Process::Ended { .. });
+        let last = if ended_terminal { TERMINAL_LAST_MAX } else { 0 };
+        if self.queued.len() > INPUT_HELD_MAX || self.output.len() > OUTPUT_HELD_MAX + last || self.errors.len() > ERRORS_HELD_MAX {
             return Err(Refused("a child with more than a holder keeps"));
         }
         let output_end = end_of(self.output_base, self.output.len()).ok_or(Refused("output that no stream reaches"))?;
@@ -297,8 +299,8 @@ impl Child {
             Process::Starting => return Err(Refused("a child that is still starting")),
             Process::Running => true,
             Process::Failed { .. } => false,
-            // what isn't read yet must still be there to read
-            Process::Ended { out_end, .. } if out_end < output_end || (out_end > output_end && !reads) => return Err(Refused("an end that isn't where the output ends")),
+            // what isn't read yet must still be there to read, and a terminal is read to its end at once
+            Process::Ended { out_end, .. } if out_end < output_end || (out_end > output_end && (!reads || ended_terminal)) => return Err(Refused("an end that isn't where the output ends")),
             Process::Ended { .. } => false,
         };
         let left = input.accepted - input.written;
@@ -309,7 +311,7 @@ impl Child {
             InputState::Open => writes && left == (self.queued.len() - self.queued_if_idle) as u64,
             InputState::Closed | InputState::Broken => self.queued.is_empty(),
         };
-        if !right || (*kind == Kind::Stdio && writes != (input.state == InputState::Open)) || (self.closing && (*kind, input.state) != (Kind::Stdio, InputState::Open)) {
+        if !right || (*kind == Kind::Stdio && writes != (input.state == InputState::Open)) || (self.closing && ((*kind, input.state) != (Kind::Stdio, InputState::Open) || self.queued.is_empty())) {
             return Err(Refused("input that doesn't add up"));
         }
         let silent = self.output.is_empty() && self.errors.is_empty() && self.queued.is_empty();

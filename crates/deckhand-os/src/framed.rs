@@ -5,6 +5,7 @@
 //! a descriptor to the first byte of its message, and a read that ends before that byte doesn't bring it. So one that
 //! comes belongs to the message being read, whatever the system joined together on the way.
 
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -12,7 +13,6 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 const KEPT: usize = 128 * 1024;
 
 /// The message that is being read. `D`: a descriptor, closed by dropping it.
-#[derive(Debug)]
 pub struct Incoming<D = OwnedFd> {
     /// `[..end]` has come.
     bytes: Vec<u8>,
@@ -97,6 +97,20 @@ impl<D> Incoming<D> {
     /// Something came that isn't a whole message. At the end of a link, that was cut off.
     pub fn is_partial(&self) -> bool {
         self.end > 0
+    }
+
+    /// All its memory, messages that were taken already too: for whoever has to wipe a secret.
+    pub fn memory(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+}
+
+/// Of the message that is being read. It may have a secret in it, so its bytes aren't shown, only whether they are the same.
+impl<D: std::fmt::Debug> std::fmt::Debug for Incoming<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut came = DefaultHasher::new();
+        came.write(&self.bytes[..self.end]);
+        f.debug_struct("Incoming").field("end", &self.end).field("hash", &came.finish()).field("awaited", &self.awaited).field("descriptor", &self.descriptor).finish_non_exhaustive()
     }
 }
 

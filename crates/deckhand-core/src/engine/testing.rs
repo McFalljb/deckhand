@@ -54,6 +54,7 @@ pub struct World {
     pub store: Table,
     /// What of it survives a power cut.
     pub on_drive: Table,
+    /// Since the last power cut nothing was stored.
     pub may_lack: bool,
     pub unreadable: bool,
     pub revision: u64,
@@ -130,6 +131,7 @@ impl Storage for There {
         if lasts == Lasts::PowerCut {
             world.on_drive = world.store.clone();
         }
+        world.may_lack = false;
         world.trail.push(format!("commit {lasts:?}"));
         let now = world.snapshots.is_some().then(|| world.store.clone());
         world.snapshots.iter_mut().for_each(|all| all.extend(now.clone()));
@@ -305,9 +307,9 @@ impl Desk {
     pub fn restart(&mut self, how: Ends) {
         {
             let mut world = self.there.0.borrow_mut();
-            world.may_lack = how == Ends::PowerCut;
             if how == Ends::PowerCut {
                 world.store = world.on_drive.clone();
+                world.may_lack = true;
             }
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);

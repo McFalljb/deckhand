@@ -16,7 +16,7 @@ use std::{
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::Command,
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{AskId, RequestId},
     message::{CallWhat, Final},
     number::Count,
@@ -28,7 +28,7 @@ use super::{
     gate::Seen,
     io::{Effect, Io, Job, LinkId, Pool, Slot},
     on::{Read, To, What},
-    requests::{Asked, End, nobody_knows},
+    requests::{Asked, End, half_done, nobody_knows},
 };
 use crate::{
     limits::{CANCEL_WAIT, QUEUE_WAIT, workers},
@@ -46,6 +46,10 @@ pub(super) struct Living {
     pub cancelled: Option<Refusal>,
     /// It has had its `result`. What comes next of it is `finished`.
     pub told: bool,
+    /// Something of it was stored, or has left and acts. From then on nobody may say that nothing was done.
+    did: bool,
+    /// The last reason that the engine itself had for not doing what was wanted. Its step may pass that on as it is.
+    why: Option<Refusal>,
 }
 /// A command that is to be done, and what the user agreed to for it.
 #[derive(Debug)]
@@ -58,7 +62,7 @@ pub(super) struct Part {
     task: Task,
     /// What the whole waits with. The part's answer ends it.
     wait: u64,
-    /// It changed something, or did more than look: as for a wait.
+    /// As for the whole.
     did: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +165,7 @@ impl Life {
     /// It is done at once, before what stands in the line.
     pub fn let_in(&mut self, asked: Asked) {
         let id = asked.id;
-        let before = self.requests.insert(id, Living { whole: Task { asked, agreed: None }, part: None, at: At::Next, cancelled: None, told: false });
+        let before = self.requests.insert(id, Living { whole: Task { asked, agreed: None }, part: None, at: At::Next, cancelled: None, told: false, did: false, why: None });
         assert!(before.is_none(), "{id} is here already");
     }
     pub fn get(&self, id: RequestId) -> Option<&Living> {
@@ -194,9 +198,35 @@ impl Life {
     pub fn has_result_now(&mut self, id: RequestId) -> bool {
         !std::mem::replace(&mut self.change(id).told, true)
     }
-    /// A unit of it changed something.
+    /// A unit of it changed something that is stored.
     pub fn did(&mut self, id: RequestId) {
-        self.change(id).part.iter_mut().for_each(|part| part.did = true);
+        let request = self.change(id);
+        request.did = true;
+        request.part.iter_mut().for_each(|part| part.did = true);
+    }
+    /// The engine itself can't do what this request wanted.
+    pub fn because(&mut self, of: Option<RequestId>, why: &Refusal) {
+        if let Some(id) = of {
+            self.change(id).why = Some(why.clone());
+        }
+    }
+    /// What its unit was refused with, as whoever asked is told it. If they hear that the disk is full, that a tab is gone or
+    /// that there was no time, they take it that nothing was done, and send it again. So if something of it was done, that is
+    /// said. Not of what a step says in its own words, or whoever did the work: they know best. Nor of a cancel or a no, for
+    /// nobody sends it again after that.
+    /// `why`: the engine's reason in this unit, if it had one.
+    pub fn as_told(&mut self, of: Option<RequestId>, refusal: Refusal, why: Option<Refusal>) -> Refusal {
+        let Some(id) = of else { return refusal };
+        let request = self.change(id);
+        request.why = why.or(request.why.take());
+        let did = request.part.as_ref().map_or(request.did, |part| part.did);
+        let by_somebody = matches!(refusal.code(), ErrorCode::Cancelled | ErrorCode::Declined | ErrorCode::Interrupted);
+        if !did || by_somebody || request.why.as_ref() != Some(&refusal) {
+            return refusal;
+        }
+        let refusal = half_done(&refusal);
+        request.why = Some(refusal.clone());
+        refusal
     }
     /// This leaves now, and does more than look.
     pub fn acts(&mut self, id: u64) {
@@ -316,6 +346,11 @@ impl Life {
             Held::Running(_) | Held::Call { .. } if wait.effect > Effect::Looks => nobody_knows("It didn't answer in time, and nobody can tell whether it was done."),
             Held::Running(_) | Held::Call { .. } | Held::Queued { .. } | Held::Word => wait.why.take().unwrap_or(why),
         };
+        self.refused(id, why);
+    }
+    /// The engine ends it, and not whoever was to do it.
+    pub fn refused(&mut self, id: u64, why: Refusal) {
+        self.because(self.waits.get(&id).and_then(|wait| wait.of), &why);
         self.came(id, Err(why));
     }
     /// What a client's requests wait for from somebody else: an answer to a call, or a word. No job, begun or queued.
@@ -381,7 +416,10 @@ impl Life {
         let Some((id, wait)) = self.waits.iter_mut().find(|(_, wait)| matches!(wait.on, Held::Running(on) if on == slot)) else { return };
         // What was done in time isn't called late. And what only looked says why it was ended, not how.
         let (id, why) = (*id, wait.why.take().filter(|_| wait.effect == Effect::Looks));
-        self.came(id, made.map_err(|refusal| why.unwrap_or(refusal)));
+        match (made, why) {
+            (Err(_), Some(why)) => self.refused(id, why),
+            (made, _) => self.came(id, made),
+        }
     }
 }
 

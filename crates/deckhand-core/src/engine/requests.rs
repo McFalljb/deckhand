@@ -95,6 +95,10 @@ fn is_secret(command: CommandName) -> bool {
 pub(super) fn nobody_knows(why: &str) -> Refusal {
     Refusal::new(ErrorCode::Interrupted, why)
 }
+/// `why`: the rest of it wasn't.
+pub(super) fn half_done(why: &Refusal) -> Refusal {
+    nobody_knows(&format!("Something of it was done, and the rest wasn't: {}", why.message()))
+}
 
 impl Record {
     /// `whole`: nothing of the answer comes beside it.

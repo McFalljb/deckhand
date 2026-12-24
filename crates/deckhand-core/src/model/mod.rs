@@ -29,6 +29,13 @@ impl Model {
     pub(crate) fn is_touched(&self) -> bool {
         self.tables().iter().any(|table| table.touched())
     }
+    /// Whether a domain has changed something that is stored. What the engine writes down for itself, like a question or the
+    /// last id, is nothing that anybody wanted.
+    pub(crate) fn has_lasting_change(&self) -> bool {
+        let own = self.engine.tables();
+        let is_own = |name| own.iter().any(|table| table.kept() == Some(name));
+        self.tables().iter().any(|table| table.touched() && table.kept().is_some_and(|name| !is_own(name)))
+    }
     /// Whether all that was changed can be taken back.
     pub(crate) fn can_undo(&self) -> bool {
         self.tables().iter().all(|table| table.can_undo() || !table.touched())

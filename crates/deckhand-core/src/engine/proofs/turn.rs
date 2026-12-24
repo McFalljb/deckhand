@@ -97,10 +97,10 @@ fn an_answer_that_couldnt_be_stored_is_stored_later() {
     for (later, ends, end) in [(0, Ends::Killed, "unknown"), (5, Ends::Killed, "refused"), (5, Ends::PowerCut, "unknown")] {
         let mut desk = Desk::new();
         let mut window = desk.window();
-        let id = desk.runs(&mut window, "set b 1; look x; set a 1");
+        let id = desk.runs(&mut window, "set b 1; look x; refuse no");
         desk.there.0.borrow_mut().trouble = Some(full());
         desk.works("x");
-        assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::DiskFull))]);
+        assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::NotNow))]);
         assert_eq!(outcome(&mut desk, &mut window, id), "refused");
         desk.there.0.borrow_mut().trouble = None;
         desk.later(Duration::from_secs(later));

@@ -428,6 +428,57 @@ fn nothing_that_was_done_is_called_undone() {
         }
     }
 }
+/// The same, whichever of its steps did it, and whatever the engine has against the next one.
+#[test]
+fn what_an_earlier_step_did_isnt_called_undone_either() {
+    type Then = fn(&mut Desk, &mut Someone);
+    let gone: Then = |d, _| d.does(|cx| cx.model.probe.set("gone", "1"));
+    let is_full: Then = |d, _| trouble(d, true);
+    let nobody: Then = |_, _| ();
+    let window_leaves: Then = |d, w| d.leaves(w);
+    let (no_place, asked): (Then, Then) = (|d, _| fill(d), |d, _| d.does(|cx| cx.model.probe.set("lost.y", "npm")));
+    for (first, does, meanwhile, then, end) in [
+        ("act x", true, is_full, "look y; set a 1", ErrorCode::DiskFull),
+        ("act x", true, gone, "look y; set a 1", ErrorCode::NotFound),
+        ("act x", true, no_place, "act y; set a 1", ErrorCode::Timeout),
+        ("act x", true, window_leaves, "copy y; set a 1", ErrorCode::NoWindow),
+        ("act x", true, nobody, "wait y; set a 1", ErrorCode::Timeout),
+        ("act x", true, nobody, "panic", ErrorCode::Internal),
+        ("set b 1; look x", true, gone, "look y; set a 1", ErrorCode::NotFound),
+        ("do (act x)", true, gone, "look y; set a 1", ErrorCode::NotFound),
+        ("act x", true, asked, "do (of y; act y); set a 1", ErrorCode::NotFound),
+        ("do (set b 1); look x", true, gone, "do (look y; set a 1)", ErrorCode::NotFound),
+        ("look x", false, is_full, "look y; set a 1", ErrorCode::DiskFull),
+        ("look x", false, gone, "do (look y; set a 1)", ErrorCode::NotFound),
+        ("look x", false, no_place, "act y; set a 1", ErrorCode::Timeout),
+        ("look x", false, window_leaves, "copy y; set a 1", ErrorCode::NoWindow),
+        ("look x", false, nobody, "panic", ErrorCode::Internal),
+        // (that the user is asked is nothing of it)
+        ("look x", false, asked, "do (of y; act y); set a 1", ErrorCode::NotFound),
+    ] {
+        let mut d = Desk::new();
+        let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
+        let id = d.runs(&mut a, &format!("{first}; {then}"));
+        meanwhile(&mut d, &mut w);
+        _ = silently(|| d.works("(\"x\")"));
+        if end == ErrorCode::NotFound {
+            gone(&mut d, &mut w);
+        }
+        if d.there.0.borrow().jobs.values().any(|job| format!("{job:?}") == "Looks(\"y\")") {
+            d.works("(\"y\")");
+        }
+        d.later(limits::QUEUE_WAIT);
+        let last = d.hears(&mut a).pop();
+        let Some(CoreMessage::Finished(crate::engine::Finished { answer: Final::Refused(it), .. })) = last else { panic!("{first}; {then}: {last:?}") };
+        let (code, said) = (it.refusal.code(), it.refusal.message());
+        assert_eq!((code, row(&d, "a")), (if does { ErrorCode::Interrupted } else { end }, None), "{first}; {then}: {said}");
+        assert_eq!(said.starts_with("Something of it was done, and the rest wasn't: "), does, "{first}; {then}: {said}");
+        trouble(&d, false);
+        d.later(limits::WRITE_AGAIN);
+        let known: &[&str] = if does { &["unknown"] } else { &["refused", "not run"] };
+        assert!(known.contains(&outcome(&mut d, &mut a, id)), "{first}; {then}");
+    }
+}
 /// Nothing was done by a job that never began.
 #[test]
 fn what_got_no_place_did_nothing() {

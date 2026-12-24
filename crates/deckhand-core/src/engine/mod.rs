@@ -71,7 +71,7 @@ use gate::Whose;
 use io::{Effect, Found, Lasts, Mark, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link};
-use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, nobody_knows};
+use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, half_done};
 use tokens::Token;
 
 state! {
@@ -135,7 +135,8 @@ struct By {
 struct Unit {
     turn: Turn,
     told: Result<Told, Refusal>,
-    changed: bool,
+    /// See `Model::has_lasting_change`.
+    lasting: bool,
     /// Why nothing of it was done, if it could have been.
     not_stored: Option<Refusal>,
 }
@@ -424,8 +425,7 @@ impl Core {
     /// The command of a request, or of its part, from its beginning.
     fn does(&mut self, id: RequestId) -> Ran {
         self.unit(Some(id), |cx| {
-            cx.wanted()?;
-            match cx.may()? {
+            match cx.wanted().and_then(|()| cx.may()).map_err(|why| cx.because(why))? {
                 None => Whose::of(&cx.asked.expect("a request").command, cx.handlers)?.it().run(cx),
                 Some((seen, words)) => cx.ask(seen, words),
             }
@@ -433,15 +433,15 @@ impl Core {
     }
     /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.
     fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool) -> Ran {
-        // Whoever hears that the disk is full, or that a tab is gone, takes it that nothing was done, and sends it again.
-        let said = |why: Refusal| if did { nobody_knows(&format!("Something of it was done, and the rest wasn't: {}", why.message())) } else { why };
+        // (else its step would take it that nothing was done)
+        let said = |why: Refusal| if did { half_done(&why) } else { why };
         let go_on = |core: &mut Self, came: Came| {
             core.attempt(of, None, IfNotStored::Undone, |cx| {
                 // (if it didn't come, that is the better reason)
                 if cx.asked.is_some()
                     && let Err(refusal) = cx.still()
                 {
-                    return Err(came.err().unwrap_or_else(|| said(refusal)));
+                    return Err(came.err().unwrap_or_else(|| cx.because(said(refusal))));
                 }
                 step.go_on(cx, came)
             })
@@ -485,7 +485,7 @@ impl Core {
         while let Some(wait) = self.life.next_job(pool) {
             match self.may_leave(wait) {
                 Ok(()) => self.life.start(pool, self.io.now().mono, &mut *self.io),
-                Err(why) => self.life.came(wait, Err(why)),
+                Err(why) => self.life.refused(wait, why),
             }
         }
     }
@@ -495,6 +495,9 @@ impl Core {
         let gone: Vec<_> = all.into_iter().filter_map(|(ask, id)| Some((ask, self.look(Some(id), |cx| cx.may()).err()?))).collect();
         if gone.is_empty() {
             return Ok(false);
+        }
+        for (ask, why) in &gone {
+            self.life.because(self.model.engine.asks.get(ask).map(|question| question.asked.id), why);
         }
         self.news(None, |cx| gone.into_iter().for_each(|(ask, why)| cx.turn_down(ask, why)))?;
         Ok(true)
@@ -541,7 +544,7 @@ impl Core {
     fn mistake(&mut self, of: Option<RequestId>) -> Refusal {
         let what = of.map_or("work that nobody asked for".into(), |id| self.life.request(id).task().asked.command.name().to_string());
         self.io.note(&format!("a mistake in {what}: nothing was done"));
-        Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing.")
+        Refusal::new(ErrorCode::Internal, "Deckhand made a mistake there, and left it undone.")
     }
     /// Looks at something, and changes nothing.
     fn look<T>(&mut self, of: Option<RequestId>, look: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
@@ -566,23 +569,25 @@ impl Core {
         let mut told = match ran {
             Ok(told) => told,
             Err(_) if did => return Err(Broken),
-            Err(_) => Err(self.mistake(of)),
+            Err(_) => Err(turn.why.insert(self.mistake(of)).clone()),
         };
         assert!(if_not == IfNotStored::Owed || self.model.can_undo(), "only what has happened changes a `Loose` table: this can still be refused, or not be stored");
-        if told.is_err() {
-            turn = Turn::default();
+        if let Err(refusal) = told {
+            let why = std::mem::take(&mut turn).why;
             self.model.undo();
+            told = Err(self.life.as_told(of, refusal, why));
         }
-        let mut changed = self.model.is_touched();
-        self.write_down(of, &told, &turn, did, changed);
+        let mut lasting = self.model.has_lasting_change();
+        self.write_down(of, &told, &turn, did, self.model.is_touched());
         // What ends counts whatever the disk says: it was refused, somebody said no, or nobody wants it any more.
         let ends = told.is_err() || turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..)));
         let not_stored = self.store(turn.effect(), if ends { IfNotStored::Owed } else { if_not }).err();
         if let Some(why) = &not_stored {
-            (turn, changed) = (Turn::default(), false);
+            (turn, lasting) = (Turn::default(), false);
+            self.life.because(of, why);
             told = Err(why.clone());
         }
-        Ok(Unit { turn, told, changed, not_stored })
+        Ok(Unit { turn, told, lasting, not_stored })
     }
 
     /// Stores what was changed, before anything that does as much leaves. An error: it is undone.
@@ -633,8 +638,8 @@ impl Core {
     }
     /// The unit is stored. Now everybody is told: the views first, then what was asked of others, then the answer.
     fn leave(&mut self, unit: Unit, of: Option<RequestId>) {
-        let Unit { turn, told, changed, .. } = unit;
-        if let Some(id) = of.filter(|_| changed) {
+        let Unit { turn, told, lasting, .. } = unit;
+        if let Some(id) = of.filter(|_| lasting) {
             self.life.did(id);
         }
         self.show();
@@ -705,7 +710,7 @@ impl Core {
             match leaves {
                 Leaves::Call(link, what) => match self.may_leave(wait) {
                     Ok(()) => self.call(link, Call { call: Count::new(wait).expect("counted"), what: *what }),
-                    Err(why) => self.life.came(wait, Err(why)),
+                    Err(why) => self.life.refused(wait, why),
                 },
                 Leaves::Job(pool) => self.start_jobs(pool),
                 Leaves::Nothing => {}

@@ -125,6 +125,8 @@ pub(super) struct Turn {
     /// After the answer.
     pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
     pub dropped: Vec<LinkId>,
+    /// Why the engine itself couldn't do something for it: `Life::because`.
+    pub why: Option<Refusal>,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -259,9 +261,8 @@ impl Cx<'_> {
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
         let asked = self.asked.expect("nobody asked for this: `cx.begin`, which can say whether it is still wanted");
-        self.wanted()?;
-        self.has_room(asked)?;
-        let begun = self.hold(on, Box::new(step))?;
+        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(on, Box::new(step)));
+        let begun = begun.map_err(|why| self.because(why))?;
         assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
         Ok(Answer::Later(Later(())))
     }
@@ -275,9 +276,13 @@ impl Cx<'_> {
                 return Ok(());
             }
         }
-        let begun = self.hold(on, Box::new(step))?;
+        let begun = self.hold(on, Box::new(step)).map_err(|why| self.because(why))?;
         self.turn.begun.push(begun);
         Ok(())
+    }
+    /// A reason of the engine's own, for whoever asked: `Life::as_told`.
+    pub(super) fn because(&mut self, why: Refusal) -> Refusal {
+        self.turn.why.insert(why).clone()
     }
     /// Whether work with such a step still waits for its place: then nothing of it has been done.
     pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {

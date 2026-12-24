@@ -415,7 +415,7 @@ const COMMITS: usize = 6;
 fn changes(n: usize) -> [Change; 3] {
     let row = |key: &str, row| Change { table: "tabs", key: key.into(), row };
     let text = Some(format!("{n} {}", "x".repeat(6000)));
-    [row("a", text.clone()), row("b", text), row("c", n.is_multiple_of(2).then(|| String::new()))]
+    [row("a", text.clone()), row("b", text), row("c", n.is_multiple_of(2).then(String::new))]
 }
 /// This is the program that is killed.
 pub fn store(data: &Path) {

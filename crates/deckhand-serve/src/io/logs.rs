@@ -3,8 +3,9 @@
 //! what it says, and [`mistakes_say_where`] in what a panic says.
 
 use std::{
+    fs::File,
     io::Write,
-    os::unix::fs::MetadataExt,
+    os::{fd::AsFd, unix::fs::MetadataExt},
     panic::{self, PanicHookInfo},
     path::Path,
 };
@@ -29,9 +30,8 @@ impl Logs {
     /// Whoever starts a core gives it `core.log` as its error output. Then this takes the file over.
     pub fn new(data: &Path, run: &Path) -> Self {
         let core = places::run_v2(run).join("core.log");
-        let is = |about: std::fs::Metadata| (about.dev(), about.ino());
-        let output = rustix::fs::fstat(rustix::stdio::stderr()).ok().map(|it| (it.st_dev as u64, it.st_ino));
-        let is_ours = core.symlink_metadata().is_ok_and(|about| Some(is(about)) == output);
+        let output = std::io::stderr().as_fd().try_clone_to_owned().and_then(|output| File::from(output).metadata());
+        let is_ours = output.is_ok_and(|output| core.symlink_metadata().is_ok_and(|log| (log.dev(), log.ino()) == (output.dev(), output.ino())));
         Self { core: is_ours.then(|| Log::with_output(core, MOST, OLD)), commands: Log::new(places::data_v2(data).join("commands.log"), MOST, OLD) }
     }
 }

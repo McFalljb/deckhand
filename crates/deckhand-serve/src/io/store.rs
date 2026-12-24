@@ -57,7 +57,11 @@ impl Storage for Store {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
 
     use super::*;
 
@@ -120,5 +124,29 @@ mod tests {
             fs::set_permissions(what, before).unwrap();
         }
         assert_eq!(texts(load().unwrap()), ["tabs \"a\" 1"], "and it is all there");
+    }
+    /// More than anybody has: v1's largest state is a few thousand. On a real disk, with real waits.
+    #[test]
+    fn ten_thousand_rows_are_no_wait() {
+        let (data, path) = data();
+        let mut store = Store::of(data.path());
+        store.load().unwrap();
+        let text = format!("\"{}\"", "x".repeat(400));
+        let rows = |keys: std::ops::Range<usize>| keys.map(|key| change(&key.to_string(), Some(&text))).collect::<Vec<_>>();
+        let measure = |what: &str, most: u64, times: u32, does: &mut dyn FnMut(usize)| {
+            let begun = Instant::now();
+            (0..times as usize).for_each(does);
+            let each = begun.elapsed() / times;
+            println!("{what}: {each:?}");
+            assert!(each < Duration::from_millis(most), "{what} took {each:?}");
+        };
+        let all = rows(0..10_000);
+        measure("a commit of 10,000 rows", 10_000, 1, &mut |_| _ = store.commit(&all, Lasts::PowerCut).unwrap());
+        measure("a commit of a row, for a crash", 100, 500, &mut |n| _ = store.commit(&rows(n..n + 1), Lasts::Crash).unwrap());
+        measure("a commit of a row, for a power cut", 5_000, 5, &mut |n| _ = store.commit(&rows(n..n + 1), Lasts::PowerCut).unwrap());
+        drop(store);
+        let mut store = Store::of(data.path());
+        measure("opening and loading them", 5_000, 1, &mut |_| assert_eq!(store.load().unwrap().rows.len(), 10_000));
+        println!("{} bytes", path.metadata().unwrap().len());
     }
 }

@@ -271,3 +271,38 @@ fn a_link_ends_with_the_reason_that_the_test_gives() {
     ]);
     holds(&talk);
 }
+
+/// Each comes with a token of its own, and may what the table of authority says of such a caller.
+#[test]
+fn agents_scripts_and_plugins_come_with_their_tokens() {
+    let hash = "05".repeat(32);
+    let open = |link: u64, peer: &Value| json!({ "do": "open", "link": link, "peer": peer });
+    let hello = |link: u64, run: u64, client: Value| {
+        let run = json!({ "id": format!("{run:016x}"), "received": 0 });
+        say(link, json!({ "type": "hello", "protocol": { "speaks": 2, "accepts": 2 }, "client": client, "run": run }))
+    };
+    let agent = |level: &str| json!({ "kind": "agent", "agent": "agt_1", "level": level, "token": "a" });
+    let plugin = |may: Value| json!({ "kind": "plugin", "plugin": "notes", "package": hash, "may": may, "token": "p" });
+    let of_plugin = |hash: &str| json!({ "kind": "plugin", "token": "p", "package": hash });
+    let note = |seq: u64| command(1, seq, json!({ "type": "memory.note", "text": "It is so." }));
+    let program = |token: &str| json!({ "kind": "program", "token": token });
+    let refused: &[&str] = &[r#"…\"refused\"…\"unknown_token\"…"#, r#"{"is":"ended"…}"#, DONE];
+    holds(&[
+        (begin(), &[DONE]),
+        (open(1, &agent("free")), &[DONE]),
+        (hello(1, 0xa1, program("a")), &[r#"…\"caller\":{\"kind\":\"agent\",\"agent\":\"agt_1\"…\"tab.close\"…"#, DONE]),
+        (note(1), &[r#"{"is":"runs",…"by":{"kind":"agent","agent":"agt_1"…}"#]),
+        (json!({ "do": "does", "then": { "how": "refused", "refusal": { "code": "busy", "message": "No." } } }), &[r#"…\"busy\"…"#, DONE]),
+        // The level is the agent's, whichever link it was said with.
+        (open(2, &agent("strict")), &[DONE]),
+        (note(2), &[r#"…\"type\":\"result\"…\"refused\"…\"not_permitted\"…"#, DONE]),
+        (hello(2, 2, program("b")), refused),
+        (open(3, &json!({ "kind": "script", "token": "s" })), &[DONE]),
+        (hello(3, 3, program("s")), &[r#"…\"caller\":{\"kind\":\"script\"}…"#, DONE]),
+        (open(4, &plugin(json!(["read_state"]))), &[DONE]),
+        (hello(4, 4, of_plugin(&hash)), &[r#"…\"caller\":{\"kind\":\"plugin\",\"plugin\":\"notes\"}…\"state.get\"…"#, DONE]),
+        (open(5, &plugin(json!([]))), &[DONE]),
+        (hello(5, 5, of_plugin(&"06".repeat(32))), refused),
+        (open(6, &plugin(json!(["to_fly"]))), &[r#"{"is":"wrong","why":"unknown variant `to_fly`…"#, DONE]),
+    ]);
+}

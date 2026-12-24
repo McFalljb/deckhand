@@ -16,9 +16,7 @@ use std::{
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use deckhand_core::engine::{
     LinkId,
-    io::Peer,
-    stand_in::{Does, Done, Out, Shows, StandIn, Then, Wrong},
-    testing,
+    stand_in::{Does, Done, Out, Shows, StandIn, Then, Who, Wrong},
 };
 use deckhand_protocol::{
     command::CommandName,
@@ -94,8 +92,16 @@ fn does(core: &mut Option<StandIn>, line: FromTest, talk: &Rc<RefCell<Talk>>) ->
     let core = core.as_mut().ok_or_else(|| Wrong("`begin` comes first".into()))?;
     match line {
         FromTest::Begin { .. } => unreachable!("done above"),
-        FromTest::Open { link, peer: lines::Peer::Browser { device, key } } => core.open(LinkId(link), Peer::Browser { device }, key.as_ref().map(|key| key.reveal())),
-        FromTest::Open { link, peer: lines::Peer::Window {} } => core.open(LinkId(link), Peer::Program { line: vec![testing::program(100)], ours: true }, None),
+        FromTest::Open { link, peer } => core.open(
+            LinkId(link),
+            match peer {
+                lines::Peer::Browser { device, key } => Who::Browser(device, key),
+                lines::Peer::Window {} => Who::Window,
+                lines::Peer::Agent { agent, level, token } => Who::Agent(agent, level, token),
+                lines::Peer::Script { token } => Who::Script(token),
+                lines::Peer::Plugin { plugin, package, may, token } => Who::Plugin(plugin, package, may, token),
+            },
+        ),
         FromTest::Say { link, text } => core.say(LinkId(link), text.into_bytes()),
         FromTest::Close { link, by_them } => core.close(LinkId(link), by_them),
         FromTest::Read { link, on } => core.read(LinkId(link), on),

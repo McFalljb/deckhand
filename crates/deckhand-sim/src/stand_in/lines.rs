@@ -39,8 +39,10 @@ use deckhand_protocol::{
     command::{Command, CommandName},
     error::Refusal,
     frame::Channel,
-    id::{AskId, DeviceId, RequestId},
-    text::{Line, Secret},
+    id::{AgentId, AskId, DeviceId, PluginId, RequestId},
+    plugin::PluginCapability,
+    policy::Level,
+    text::{Line, Secret, Sha256},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value};
@@ -95,8 +97,8 @@ pub enum FromTest {
 /// ids that it won't come to, like `ask_1000`.
 pub type Shows = Map<String, Value>;
 
-/// Who is at the other end, as the edge has proved it. (The command line, agents and plugins come with a token of their own,
-/// and aren't here yet.)
+/// Who is at the other end, as the edge has proved it. `token`: the one that Deckhand gave them, and that their hello has to
+/// say. They have it from now on. Whoever opens a link with the wrong one says another in the hello.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Peer {
@@ -105,6 +107,13 @@ pub enum Peer {
     Browser { device: DeviceId, key: Option<Secret> },
     /// Deckhand's window on the core's own machine. The token in its hello is `window`.
     Window {},
+    /// The agent of a tab: its command line, or Deckhand's part inside it. `level`: it may what such an agent may on this
+    /// level, on all its links and from now on.
+    Agent { agent: AgentId, level: Level, token: Secret },
+    /// The user's own script, or the command line in a tab of theirs.
+    Script { token: Secret },
+    /// A plugin's worker. `package`: the hash of its version, which its hello has to say too. `may`: what the user agreed to.
+    Plugin { plugin: PluginId, package: Sha256, may: Vec<PluginCapability>, token: Secret },
 }
 
 /// What a command does, or the rest of one.

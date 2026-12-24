@@ -6,17 +6,20 @@
 use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 use deckhand_protocol::{
+    agent::Confinement,
     authority::Target,
-    caller::Caller,
+    caller::{AgentRole, Caller},
     command::{Command, CommandName, Replied},
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{AskId, RequestId},
+    id::{AgentId, AskId, DeviceId, PluginId, RequestId},
     json::Typed,
     limits::FRAME_BYTES_MAX,
     message::{CoreMessage, FromCore, read_core, write},
+    plugin::PluginCapability,
+    policy::{Level, Policies, Policy},
     stream::Streamed,
-    text::{Line, Secret},
+    text::{Line, Secret, Sha256},
     view::{ViewName, Views},
 };
 use serde_json::{Map, Value};
@@ -28,8 +31,8 @@ use super::{
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, setup},
-    tokens,
+    testing::{Desk, Ends, program, setup},
+    tokens::{self, Gets, Good, Token},
 };
 use crate::{model::Model, tables, views::See};
 
@@ -237,6 +240,44 @@ pub enum Out {
     Stream(LinkId, Channel, Arc<[u8]>),
     Ended(LinkId),
 }
+/// Who is at the other end of a link. What their hello has to say is the test's: a browser's key, everybody else's token.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Who {
+    /// `None`: it isn't paired.
+    Browser(DeviceId, Option<Secret>),
+    Window,
+    /// The agent of a tab, with the rights that this level gives one. They count on all its links.
+    Agent(AgentId, Level, Secret),
+    Script(Secret),
+    Plugin(PluginId, Sha256, Vec<PluginCapability>, Secret),
+}
+/// The one place where a stand-in's agent gets its rights.
+fn has_rights_of(cx: &mut Cx<'_>, agent: &AgentId, level: Level) {
+    let rights = Policies::new(Policy::preset(level)).rights(None, AgentRole::TabAgent, Confinement::None, true);
+    tokens::change_rights(cx, agent, &rights.expect("a tab's agent has some"));
+}
+impl Who {
+    /// Lets them in from now on, and says what the edge would of them.
+    fn comes(self, cx: &mut Cx<'_>) -> Peer {
+        let mut has = |caller, gets, token: &Secret| {
+            cx.model.engine.tokens.insert(tokens::hash(token), Token { caller, gets, tab: None, session: None, good: Good::Anywhere });
+        };
+        match self {
+            Self::Browser(device, key) => {
+                cx.model.probe.pair(&device, key.as_ref().map(Secret::reveal));
+                return Peer::Browser { device };
+            }
+            Self::Window => return Peer::Program { line: vec![program(100)], ours: true },
+            Self::Agent(agent, level, token) => {
+                has(Caller::Agent { agent, role: AgentRole::TabAgent }, Gets::Nothing, &token);
+                has_rights_of(cx, &agent, level);
+            }
+            Self::Script(token) => has(Caller::Script {}, Gets::Nothing, &token),
+            Self::Plugin(plugin, package, may, token) => has(Caller::Plugin { plugin }, Gets::Plugin { package, may }, &token),
+        }
+        Peer::Program { line: vec![program(200)], ours: false }
+    }
+}
 pub struct StandIn {
     desk: Desk,
     /// Those that haven't ended, and whether each reads.
@@ -330,16 +371,15 @@ impl StandIn {
     }
 
     // ---- links
-    pub fn open(&mut self, link: LinkId, peer: Peer, key: Option<&str>) -> Made<()> {
+    pub fn open(&mut self, link: LinkId, who: Who) -> Made<()> {
         if link <= self.last {
             return wrong(format_args!("link {} comes after link {}", link.0, self.last.0));
         }
-        if let Peer::Browser { device } = &peer {
-            self.desk.does(|cx| cx.model.probe.pair(device, key));
-        }
         self.links.insert(link, true);
         self.last = link;
-        self.desk.turn(Event::Opened { link, peer });
+        let mut peer = None;
+        self.desk.does(|cx| peer = Some(who.comes(cx)));
+        self.desk.turn(Event::Opened { link, peer: peer.expect("just said") });
         Ok(())
     }
     /// Whether it is still open. (What is said on one that has just ended is lost, as it is in life.)

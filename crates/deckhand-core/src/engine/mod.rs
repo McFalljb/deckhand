@@ -40,6 +40,7 @@ use deckhand_protocol::{
     },
     number::{Count, Serial},
     text::{Line, Sha256},
+    version::WindowFloor,
     view::{Selector, ViewRev},
 };
 use serde::{Deserialize, Serialize};
@@ -90,6 +91,8 @@ state! {
         folders: Kept<String, Place> = "folders",
         asks: Live<AskId, Question>,
         links: Live<LinkId, Link>,
+        /// The newest window that these sessions were used in.
+        window_floor: Kept<(), WindowFloor> = "window_floor",
         /// The program that was the window last.
         window_is: Live<(), io::ProcessId>,
         setup: Live<(), Setup>,

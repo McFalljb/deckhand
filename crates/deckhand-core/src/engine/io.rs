@@ -10,6 +10,7 @@ use deckhand_protocol::{
     frame::Channel,
     id::{DeviceId, MachineId, RequestId, StoreEpoch},
     text::Wall,
+    version::Release,
 };
 
 use crate::model::{place::Place, rows::Change};
@@ -26,12 +27,19 @@ pub struct ProcessId {
     pub started: u64,
 }
 
+/// What a program's signature says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signed {
+    /// A development build has none.
+    pub version: Option<Release>,
+}
+
 /// Who is at the other end of a link, as far as the edge has proved it. Nothing here is what they say themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Peer {
-    /// A program of this user. `line`: it, the one that started it, and so on. `ours`: signed as Deckhand, and started by
-    /// neither the core nor the holder.
-    Program { line: Vec<ProcessId>, ours: bool },
+    /// A program of this user. `line`: it, the one that started it, and so on. `ours`: it is signed as Deckhand's window, and
+    /// neither the core nor the holder started it.
+    Program { line: Vec<ProcessId>, ours: Option<Signed> },
     /// Its cookie was good.
     Browser { device: DeviceId },
     /// The connection was made with the key of this paired machine.

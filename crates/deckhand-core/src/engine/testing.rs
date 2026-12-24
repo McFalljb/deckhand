@@ -23,7 +23,7 @@ use deckhand_protocol::{
     policy::{AgentRights, Control, Level, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
-    version::PROTOCOL,
+    version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
 };
 
@@ -294,6 +294,10 @@ pub fn rights(level: Level, reach: Option<Reach>) -> AgentRights {
     changes.into_iter().flatten().for_each(|change| policies.change(None, change).unwrap());
     policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap()
 }
+/// Signed as Deckhand's window. What isn't a release is a development build.
+pub fn signed(version: &str) -> Option<Signed> {
+    Some(Signed { version: Release::parse(version) })
+}
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
@@ -383,7 +387,7 @@ impl Desk {
     // ---- clients
     pub fn window(&mut self) -> Someone {
         let kind = Kind::Window(WindowHello { token: Secret::new(WINDOW) });
-        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: true }, kind).unwrap();
+        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: signed("1.0.0") }, kind).unwrap();
         self.watch(&mut window, &[ViewName::Notifications, ViewName::Confirmations, ViewName::Client]);
         window
     }
@@ -402,7 +406,7 @@ impl Desk {
     pub fn program(&mut self, token: Token) -> Someone {
         let mut secret = None;
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
-        self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
+        self.opens(Peer::Program { line: vec![program(200)], ours: None }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
     }
     /// The user in a paired browser. (Pairing isn't the engine's.)
     pub fn browser(&mut self) -> Someone {

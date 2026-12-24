@@ -14,7 +14,7 @@ fn one_client_too_many_is_told_so() {
         }
     });
     let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
-    let full = desk.opens(Peer::Program { line: vec![], ours: true }, kind).err().map(|refusal| refusal.code());
+    let full = desk.opens(Peer::Program { line: vec![], ours: testing::signed("1.0.0") }, kind).err().map(|refusal| refusal.code());
     assert_eq!(full, Some(ErrorCode::TooManyLinks));
     desk.turn(Event::Closed { link: more[0], by_them: false });
     desk.window();

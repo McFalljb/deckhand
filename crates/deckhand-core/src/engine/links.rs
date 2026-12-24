@@ -22,7 +22,7 @@ use deckhand_protocol::{
 
 use super::{
     Core, Cx, Outcome, Own, Ran, Step, Unasked,
-    io::{LinkId, Peer, ProcessId},
+    io::{LinkId, Peer, ProcessId, Signed},
     on,
     requests::new_epoch,
     tokens::{self, Gets},
@@ -92,8 +92,8 @@ pub(super) fn who(cx: &Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Op
         (Kind::Window(window), Peer::Program { ours, .. }) => {
             let known = own.setup.get(&()).is_some_and(|setup| setup.window == tokens::hash(&window.token));
             return match (known, ours) {
-                (true, true) => Ok((Caller::UserHere {}, None)),
-                (true, false) => refuse(ErrorCode::NotDeckhand, "Only Deckhand's own window can be its window."),
+                (true, Some(_)) => Ok((Caller::UserHere {}, None)),
+                (true, None) => refuse(ErrorCode::NotDeckhand, "Only Deckhand's own window can be its window."),
                 _ => refuse(ErrorCode::UnknownToken, "This isn't the token of this Deckhand's window."),
             };
         }
@@ -124,9 +124,11 @@ struct Back {
 fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> Result<(), Refusal> {
     let peer = cx.model.engine.links.get(&link).expect("it said this").peer.clone();
     let (caller, token) = who(cx, &peer, hello)?;
-    if let (Caller::UserHere {}, Peer::Program { line, .. }) = (&caller, &peer) {
+    if let (Caller::UserHere {}, Peer::Program { line, ours: Some(signed) }) = (&caller, &peer) {
         let this = line.first().ok_or_else(|| Refusal::new(ErrorCode::NotDeckhand, "Nobody can tell which program this is."))?;
+        is_new_enough(cx, *signed)?;
         is_the_window(cx, *this)?;
+        raise_floor(cx, *signed);
     }
     let own = &mut cx.model.engine;
     let back = back.filter(|back| back.caller == caller);
@@ -143,6 +145,22 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     }
     older.into_iter().for_each(|link| cx.drop_link(link));
     Ok(())
+}
+
+/// An older window may not understand what a newer one has stored.
+fn is_new_enough(cx: &Cx<'_>, signed: Signed) -> Result<(), Refusal> {
+    let own = &cx.model.engine;
+    let floor = own.window_floor.get(&()).copied().unwrap_or_default();
+    // (one that only a later Deckhand can read is above every window that this one knows)
+    let is_unread = own.window_floor.unread().next().is_some();
+    if floor.allows(signed.version) && !is_unread { Ok(()) } else { Err(Refusal::new(ErrorCode::WindowTooOld, "This Deckhand is older than the one last used with these sessions.")) }
+}
+fn raise_floor(cx: &mut Cx<'_>, signed: Signed) {
+    let own = &mut cx.model.engine;
+    let floor = own.window_floor.get(&()).copied().unwrap_or_default();
+    if floor.raised(signed.version) != floor {
+        own.window_floor.insert((), floor.raised(signed.version));
+    }
 }
 
 /// There is one window, and it is the newer one. The older is told to close, and can't come back to push the newer one out

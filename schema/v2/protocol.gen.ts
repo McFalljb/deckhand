@@ -914,7 +914,9 @@ export type AgentSet = { "kind": "one" } & OneAgent | { "kind": "changed" } & Ch
  */
 export type AgentSetReply = { now: Array<AgentId>, once_idle: Array<AgentId>, cant: Array<AgentId>, };
 /**
- * `key`: the caller's own name for this agent. The same key again gives the one already running.
+ * `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
+ * and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
+ * asks less.
  */
 export type AgentStart = { harness: HarnessId, place: AgentPlace, key?: Line, title?: Line, prompt?: Text, profile?: Line, model?: Line, thinking?: Line, account?: AccountName, folder?: FileArg, flags?: Array<string>, rights?: Bounds, placement?: Placement, required_tools?: Array<Line>, launch_revision?: Line, use_default_for_now?: boolean, size?: StartSize, };
 export type AgentStarted = { agent: AgentId, tab?: TabId, session?: SessionId, conversation?: ConversationId, already_running?: boolean, warnings?: Array<Line>, };

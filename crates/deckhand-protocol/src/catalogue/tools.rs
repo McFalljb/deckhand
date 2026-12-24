@@ -114,7 +114,7 @@ impl Profile {
         tools
     }
 
-    /// Those that this agent may use at all. `may`: whether its rights let it use a command on something of its own.
+    /// Those that this agent may use at all. `may`: `authority::offers`, for its rights.
     pub fn offered(self, may: impl Fn(CommandName) -> bool) -> Vec<Tool> {
         self.tools().into_iter().filter(|tool| if let Tool::Command(command) = tool { may(*command) } else { true }).collect()
     }

@@ -10,7 +10,12 @@ use std::{
     path::Path,
 };
 
-use deckhand_protocol::{command::CommandName, error::ErrorCode, view::ViewName};
+use deckhand_protocol::{
+    catalogue::tools::{Profile, Tool},
+    command::CommandName,
+    error::ErrorCode,
+    view::ViewName,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
@@ -313,7 +318,8 @@ fn the_sections_there_are() {
 fn every_name_in_the_plans_list_is_there() {
     let parity = parity();
     let known: Vec<_> = parity["known"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
-    // (a name without a dot is an agent's tool; those come with the agent surface)
-    let missing: Vec<_> = known.iter().filter(|name| name.contains('.') && !is_there(name)).collect();
+    // (the others are an agent's tools)
+    let tools: BTreeSet<_> = Profile::all().flat_map(Profile::tools).map(Tool::name).collect();
+    let missing: Vec<_> = known.iter().filter(|name| !is_there(name) && !tools.contains(**name)).collect();
     assert!(known.len() > 300 && missing.is_empty(), "{missing:?}");
 }

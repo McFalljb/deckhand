@@ -339,7 +339,6 @@ pub(super) const fn of(command: CommandName) -> Offer {
             THINKING.may("the profile's, or the harness's own"),
             ACCOUNT.may("the project's, or the harness's own"),
             FOLDER.about("where it works").may("your own folder"),
-            must("flags", Text, "more flags for the harness's own command line").many(Again).may("the user's own flags"),
         ] "claude 'Review the diff of this branch. List only real bugs.' --key review").native().or(STARTS),
         AgentResume => gets!(Changes [
             CONVERSATION,

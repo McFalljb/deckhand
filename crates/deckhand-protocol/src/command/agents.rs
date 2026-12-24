@@ -18,7 +18,9 @@ use crate::{
 
 // ---- starting and ending
 args! {
-    /// `key`: the caller's own name for this agent. The same key again gives the one already running.
+    /// `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
+    /// and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
+    /// asks less.
     pub struct AgentStart {
         harness: HarnessId, place: AgentPlace
         ; key: Line, title: Line, prompt: Text, profile: Line, model: Line, thinking: Line, account: AccountName, folder: FileArg,

@@ -187,6 +187,7 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("replacing", "the user decides that, in the window that shows them both texts"),
     ("placement", "nothing can be started in a sandbox yet"),
     ("rights", "a profile says what an agent started with it may do"),
+    ("flags", "only the user and their scripts give a harness more flags: with them it starts other programs, and asks less"),
     ("launch_revision", "what starts an agent for its integration fills it in"),
     ("use_default_for_now", "the user decides that, when what their project chose is gone"),
     ("copy", "it is for the user's clipboard"),
@@ -317,22 +318,29 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("diagnostics", "Deckhand's own logs"),
 ];
 
-/// Checked when this is compiled: every command that a row lets an agent use has an entry, and no other; what is said to
-/// change nothing has a row that says so too; and an entry has a budget.
+/// Where what agents get of a command contradicts its row: every command that a row lets an agent use has an entry, and no
+/// other; what is said to change nothing has a row that says so too; and an entry has a budget.
+pub const fn mistake(row: &Row, offer: &Offer) -> Option<&'static str> {
+    let may = !matches!(row.agents, Agents::Never);
+    match offer {
+        Offer::Never if may => Some("agents may use it, so they get an entry"),
+        Offer::Never => None,
+        Offer::Integration | Offer::Agents(_) if !may => Some("no row lets an agent use it"),
+        Offer::Integration => None,
+        Offer::Agents(entry) if entry.budget < 1 << 10 => Some("an answer needs some room"),
+        Offer::Agents(entry) => {
+            let quiet = row.act.is_none() && matches!(row.effect, Effect::None);
+            if quiet || matches!(entry.does, Does::Changes) { None } else { Some("its row says that it changes something") }
+        }
+    }
+}
+/// With one there, this doesn't compile.
 const _: () = {
     let mut i = 0;
     while i < CommandName::ALL.len() {
         let command = CommandName::ALL[i];
-        let row = row(command);
-        match offer(command) {
-            Offer::Never => assert!(matches!(row.agents, Agents::Never), "agents may use it, so they get an entry"),
-            Offer::Integration => assert!(!matches!(row.agents, Agents::Never), "no row lets an agent, so its integration can't, either"),
-            Offer::Agents(entry) => {
-                assert!(!matches!(row.agents, Agents::Never), "no row lets an agent use it");
-                assert!(entry.budget >= 1 << 10, "an answer needs some room");
-                let quiet = row.act.is_none() && matches!(row.effect, Effect::None);
-                assert!(matches!(entry.does, Does::Changes) || quiet, "its row says that it changes something");
-            }
+        if let Some(why) = mistake(&row(command), &offer(command)) {
+            panic!("{}", why);
         }
         i += 1;
     }

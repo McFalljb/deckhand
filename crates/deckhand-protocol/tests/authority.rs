@@ -7,7 +7,7 @@ use std::{
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, may_answer, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, may_answer, offers, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
@@ -141,6 +141,47 @@ fn a_sandbox_a_page_and_a_stranger_get_nothing() {
             }
             assert_eq!(decide(Caller::Core {}.asker(&given), *command, &target), Verdict::Allow, "{command}");
         }
+    }
+}
+
+/// What a caller is told that it can use is what it can use: neither a command whose every use is refused, nor is one kept
+/// from it that would have worked for something.
+#[test]
+fn what_is_offered_is_what_it_may() {
+    let mut rights = vec![];
+    for role in AgentRole::ALL {
+        for level in Level::ALL {
+            for policy in [Policy::preset(*level), all_allowed(*level)] {
+                let most = started(&policy, *role);
+                rights.push(bounded(most.clone(), |bounds| bounds.shell = false));
+                rights.extend([Confinement::Sandboxed, Confinement::ReadOnly].map(|confinement| bounded(most.clone(), |bounds| bounds.confinement = confinement)));
+                rights.push(most);
+            }
+        }
+    }
+    let scripts: Vec<_> = Level::ALL.iter().flat_map(|level| [Policy::preset(*level), all_allowed(*level)]).collect();
+    let user = [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere, Asker::Content, Asker::Sandboxed, Asker::Nobody, Asker::Core];
+    let plugins = [&[][..], &[PluginCapability::ReadState], PluginCapability::ALL].map(Asker::Plugin);
+    let askers: Vec<_> = user.into_iter().chain(plugins).chain(rights.iter().map(Asker::Agent)).chain(scripts.iter().map(Asker::Script)).collect();
+    let (mut told, mut kept) = (0, 0);
+    for command in CommandName::ALL {
+        let targets = targets(*command, Reach::ALL);
+        for asker in &askers {
+            let may = targets.iter().any(|target| !matches!(decide(*asker, *command, target), Verdict::Refuse(_)));
+            assert_eq!(offers(*asker, *command), may, "{command}: {asker:?}");
+            *(if may { &mut told } else { &mut kept }) += 1;
+        }
+    }
+    println!("{} callers: {told} commands told, {kept} not", askers.len());
+    assert!(told > 1000 && kept > 1000);
+
+    // As v1's `pi_reports_listed_as_allowed`: what a browser shows is offered to it, and no user is offered what an
+    // agent's integration reports.
+    for command in [ChangesSelect, FileTreePage, FileSearch] {
+        assert!(offers(Asker::UserInBrowser, command) && offers(Asker::UserHere, command), "{command}");
+    }
+    for asker in [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere] {
+        assert!(![AgentReport, PanelSet, ActionItemSet, AgentInbox].iter().any(|command| offers(asker, *command)), "{asker:?}");
     }
 }
 

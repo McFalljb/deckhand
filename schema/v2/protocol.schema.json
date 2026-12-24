@@ -2292,7 +2292,7 @@
     },
     "AgentStart": {
       "additionalProperties": false,
-      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running.",
+      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user\nand their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and\nasks less.",
       "properties": {
         "account": {
           "anyOf": [

@@ -321,6 +321,24 @@ impl Is {
             Self::Extent { .. } => About::Extent,
         }
     }
+    /// What a caller may do the most with, of what a command can be about.
+    const fn easiest(about: About) -> Self {
+        match about {
+            About::Itself => Self::Itself,
+            About::Deckhand => Self::Deckhand,
+            About::Thing => Self::Thing { started: true, taken_over: false },
+            About::Shared => Self::Shared,
+            About::LibraryItem => Self::LibraryItem { granted: true },
+            About::Agent => Self::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false },
+            About::NewAgent => Self::NewAgent { beside: false },
+            About::Job => Self::Job,
+            About::JobText => Self::JobText { beyond_author: false },
+            About::App => Self::App { listed: true },
+            About::Setting => Self::Setting { guarded: false, window: false },
+            About::HarnessSetting => Self::HarnessSetting { guarded: false, weakens: false },
+            About::Extent => Self::Extent { wide: false },
+        }
+    }
     const fn started(&self) -> bool {
         matches!(self, Self::Thing { started: true, .. } | Self::Agent { started: true, .. })
     }
@@ -379,6 +397,14 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
         Asker::Nobody => Err(users_only("Deckhand doesn't know this caller any more.")),
     };
     outcome.unwrap_or_else(Verdict::Refuse)
+}
+
+/// Whether there is anything that `asker` may do with `command`, at once or after the user's yes. **What a caller is told
+/// of goes by this:** the commands in `deckhand help`, and an agent's tools (`Profile::offered`). If not, each try would be
+/// refused.
+pub fn offers(asker: Asker<'_>, command: CommandName) -> bool {
+    let easiest = Target { harmless: true, ..Target::new(Reach::OwnSession, Is::easiest(row(command).about)) };
+    !matches!(decide(asker, command, &easiest), Verdict::Refuse(_))
 }
 
 /// Whether this place of the user may say yes to a question about `command`: only one that could have sent

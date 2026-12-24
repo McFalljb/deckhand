@@ -1,6 +1,6 @@
-//! What the Z3 proofs in `tests/formal/smt` read. `authority.json` is the authority table itself, with what
-//! `decide` answers. The other three are examples of the rules in this crate: until the core has code of its own
-//! for them, a proof holds the rules, and the examples hold the proof to them.
+//! What `tests/formal` reads. `authority.json` is the authority table itself, with what `decide` answers. Three are
+//! examples of the rules in this crate: until the core has code of its own for them, a proof holds the rules, and the
+//! examples hold the proof to them. `tool_calls.json` has no proof: a validator holds the agents' tools to it.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub const FOLDER: &str = "schema/smt";
 const CONFINEMENTS: &[Confinement] = &[Confinement::None, Confinement::Sandboxed, Confinement::ReadOnly, Confinement::NotKnown];
 
 pub fn files() -> BTreeMap<&'static str, String> {
-    [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial())].into()
+    [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial()), ("tool_calls.json", super::catalogue::calls())].into()
 }
 
 /// A steady stream of choices: the same examples each time.
@@ -97,7 +97,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
         Is::Agent { started, taken_over, muted, other_account, atlas } => {
             vec![("started", started), ("taken_over", taken_over), ("muted", muted), ("other_account", other_account), ("atlas", atlas)]
         }
-        Is::NewAgent { beside } => vec![("beside", beside)],
+        Is::NewAgent { beside, started, other_account } => vec![("beside", beside), ("started", started), ("other_account", other_account)],
         Is::JobText { beyond_author } => vec![("beyond_author", beyond_author)],
         Is::App { listed } => vec![("listed", listed)],
         Is::Setting { guarded, window } => vec![("guarded", guarded), ("window", window)],
@@ -116,7 +116,7 @@ fn all_facts(about: About) -> Vec<Is> {
             About::Thing => Is::Thing { started: bit(0), taken_over: bit(1) },
             About::LibraryItem => Is::LibraryItem { granted: bit(0) },
             About::Agent => Is::Agent { started: bit(0), taken_over: bit(1), muted: bit(2), other_account: bit(3), atlas: bit(4) },
-            About::NewAgent => Is::NewAgent { beside: bit(0) },
+            About::NewAgent => Is::NewAgent { beside: bit(0), started: bit(1), other_account: bit(2) },
             About::JobText => Is::JobText { beyond_author: bit(0) },
             About::App => Is::App { listed: bit(0) },
             About::Setting => Is::Setting { guarded: bit(0), window: bit(1) },

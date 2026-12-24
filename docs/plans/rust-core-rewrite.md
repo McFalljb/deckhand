@@ -448,6 +448,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 
 | v2 | Replaces, for example |
 |---|---|
+| `action_item.{set,withdraw,list,answer}` | `action_items.set`, `action_item_answer`, and the list that Pi's `action_item` tool kept itself |
 | `agent.start`, `agent.resume`, `agent.stop`, `agent.restart`, `agent.reload` | `new_claude_tab`, `pi_tab_open`, `claude_resume`, `pi_restart`, `claude_restart`, `pi_reload` |
 | `agent.send`, `agent.reply`, `agent.status`, `agent.rename`, `agent.held` | `pi_prompt`, `claude_prompt`, `peer_send`, `peer_ask`, `peer_reply`, `pi_rename`, `claude_rename`, `claude_held` |
 | `wait` | `pi_wait_idle`, `claude_wait_idle`, `peer_wait`. Waiting for a page to load stays `browser.wait`, since it isn't work that finishes |
@@ -668,7 +669,7 @@ pub enum Outcome { Done { warnings: Vec<Warning> }, Failed { code: ErrorCode }, 
 - **When several states fit, the first of these wins:** `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`, `WaitingOnBackground`, `Idle`. An agent that asks a question while a subagent runs therefore shows as needing you.
 - **A run with a valid result is `Done`**, with warnings if a tool was missing or the process exited badly afterwards. Only a run without one can be `Failed`.
 - **Tools are checked before launch.** A missing required tool refuses the start by name, and a missing optional one is a warning.
-- **A lost reporter means `Unknown`**, never *idle* or *stopped*. Claude Code and Copilot report through short hooks, so there is no link to lose. They are `Unknown` until their first hook arrives, and again when a hook that must follow a prompt doesn't come in time. Harness texts such as Antigravity's "all your subagents have been stopped" are replaced with facts from the core.
+- **A lost reporter means `Unknown`**, never *idle* or *stopped*. Claude Code and Copilot report through short hooks, so there is no link to lose. They are `Unknown` until their first hook arrives, and again when a hook that must follow a prompt doesn't come in time. A hook can also come late or twice: of each thing the newest word counts, by when its hook began, and the end of a task counts whether it comes before or after its beginning. Harness texts such as Antigravity's "all your subagents have been stopped" are replaced with facts from the core.
 
 **B. One typed API, everything else generated**
 - **`deckhand-protocol` holds one catalogue.** Each entry has a command, its arguments, a one-line description, an authority row, an output budget, its error codes with their next steps ([§3.7](#37-one-protocol)), and the profiles that offer it as a native tool.
@@ -686,7 +687,7 @@ pub enum Outcome { Done { warnings: Vec<Warning> }, Failed { code: ErrorCode }, 
 - **Skills keep hand-written guidance** (when to use what) in templates. Every command, flag and tool name in them is a reference that the generator resolves, so a renamed or missing one fails the build.
 - **One name per idea (D12):** `tab`, `id`, `text`, `command`. Ids carry their kind (`tab_`, `ses_`, `conv_`, `run_`), and passing the wrong kind says so.
 - **Old names are gone.** A short fixed table of argument aliases seen in the audit (`tab_id` and `tabId` for `tab`, `cmd` for `command`, `content` for `text`) is applied at the agent edge only: the CLI's parser, `deckhand mcp` and the Pi registration. The core never sees an alias. Sending both names with different values is refused. **Pi and MCP clients check arguments against the schema before Deckhand sees them,** so a strict schema would reject the alias first. A tool with an aliased argument therefore lists that argument as optional and allows extra ones, and Deckhand checks for missing and unknown arguments itself, after applying the aliases.
-- **Generated texts name a tool as that harness shows it,** prefix included, so an agent never has to guess one.
+- **Generated texts name a tool as that harness shows it,** prefix included, so an agent never has to guess one. **A next step is made for its reader:** what this agent can't do, because it is the user's, because its shell is off or because it wasn't given that tool, is said as "Ask the user to …".
 - **Panels keep one command, `panel.set`.** Pi already sends it at most once a second and only on a change, and a panel is small. Its share of the command log is fixed by leaving routine updates out of the log, not by a second protocol.
 
 **C. CLI first, a small native set second**
@@ -711,16 +712,21 @@ The `deckhand` CLI is the default interface in **every** harness. Claude Code ta
 | `agent_start` | Starts a `child` (the default) or a `tab`, which needs a reason. The core checks authority, tools and quota and gives the id; the harness spawns. The same `key` returns the agent already running | `subagent`, `pi_tab_open`, `desk_run new_*_tab`, Pi's `antigravity` tool (now `harness: "antigravity"`) |
 | `agent_send` | One message to one agent: `wake`, `expects_reply`, optional `images`, and `parent` as a target. The core picks the route, steering included | `intercom`, `peer`, `desk_prompt`, `pi_tab_send`, `contact_supervisor`, steering |
 | `agent_reply` | Answers a request. A late one gets `already_answered` or `expired`, with the outcome | `subagent_reply`, `peer` replies |
-| `agent_status` | Reads the `Activity` and collects a finished agent's result | `pi_tab_status`, `subagent_status` |
+| `agent_status` | Reads the `Activity` and collects a finished agent's result, with `tail` also the last entries of its conversation | `pi_tab_status`, `subagent_status` |
 | `agent_stop` | Ends the agent | `pi_tab_close`, `subagent_stop` |
 | `app_screenshot`, `browser_screenshot` | Return the image itself. The CLI versions write a file and print its path | The same names, and a file to open by hand |
 
 - **All nine are CLI commands too,** so an agent without MCP loses convenience, not ability. Everything else is CLI only: browser, apps, desk state, memory, skills, jobs, panels.
-- **Two uses that don't wait stay, as CLI commands:** leaving the user a question without stopping (`action_item` today), and being told once when another session finishes (`desk_watch`), which arrives as a notice.
+- **Two uses that don't wait stay, as CLI commands:**
+  - **Leaving the user a question without stopping** (`action_item` today). `action_item.set` makes or changes one, by the agent's own name for it; `action_item.withdraw` takes one back; `action_item.list` says what became of each. **The core keeps them** and counts their revisions, so an agent never has to repeat the others.
+  - **Being told once when another session finishes** (`desk_watch`), as a notice: `agent.watch`. It also follows a tab without an agent, by its dot (`tab.changed`): it has finished when it no longer works, unless it waits, and it needs the user when it waits or ends with a question.
+- **An agent that has ended can go on:** `agent.resume` takes an agent as well as a conversation, with a `prompt` and a `model` if they are wanted. It stays what it was: a child stays its parent's child, with the rights it had, never more. One that still runs is refused with `still_running`, and the next step is `agent.send`. An agent may do this with what it started itself.
+- **`deckhand shot --live` draws what Deckhand shows now** (v1's `--attach`). The window's program makes the picture over a link of its own, **as the caller**: it reads the views with the caller's rights, never as the window. So the user's window stays open, and no terminal is shown that the caller couldn't read.
 - **Tools that must run inside the harness** are a kind of their own in the catalogue, `harness_local`. They count toward the budget and the handshake list but have no CLI twin. Only Pi has any, three in all: `bg_shell` starts a background command, a watch or a timer; `bg_control` lists and stops them; and the fork's workflow tool. They replace six of today's tools, which brings Pi to exactly 12.
 - **Agents are offered only what they may use.** The native list a session gets is its harness's profile, narrowed by the authority table and its policy ([§3.13](#313-configurable-agent-policy--scope)). The core still checks every call. If a permission changes mid-session, harnesses that can refresh their list do so, and elsewhere the refusal explains it.
 - **Budgets in CI:** at most 12 tools and 16 KB of definitions per profile, Pi's own extras included. That is half of the 32 KB that v1 allows itself for Antigravity.
 - **An agent whose shell the user turned off gets two more native tools** (decided by the user, 2026-12-22), so it keeps what it can do today: `deckhand_read` for commands that change nothing, and `deckhand_run` for the rest. Each runs one CLI command, with the same text, budgets and authority as the CLI.
+  - **`deckhand_read` changes nothing but what counts as read:** `agent inbox` with a message is the one such command, so an agent without a shell can read its mail without being asked.
   - **Neither can start a program:** no shell, script, job run or service start, no `deckhand do`, and no app that isn't open yet. The catalogue marks those commands, and the core refuses them for this caller, not just the tool. Otherwise the two tools would be a way around the switch the user turned off.
   - Only such an agent gets them, and a sandboxed Codex, unless W4-B shows that its shell can reach Deckhand's socket (D15). A Pi agent then doesn't get `bg_shell` and `bg_control`, so it still has at most 12 tools.
   - Deckhand's own helpers and read-only jobs don't get them, as today.
@@ -1236,7 +1242,12 @@ Stand-ins prove the wiring. Only a real agent shows whether it finds the right c
 - **Shared files have one owner, the orchestrator:** manifests, lockfiles, module roots, `deckhand-serve`'s router, and the scene map `tests/scenes.txt`. A lane that adds or ports a scene names it in its report. The parity file gives every scene to one lane, and that lane owns the scene's own files under `tests/scripts/` too. The core's shared tables need no such edits: W2-A gives every domain one line in the command table, `Model`, the views and the simulator, each pointing at a stub in that domain's own folder. A lane then fills in its own files, `crates/deckhand-sim/src/domains/<domain>.rs` included.
 - **A check that needs a lane running beside it is marked *at the join*.** The lane tests against a stand-in, and the orchestrator repeats the check against the real thing before the sub-wave ends. The lane isn't done until that passes.
 - **Try first.** A lane with a row in [§9](#9-try-first--risks) answers it before it builds the rest, writes the answer there, and takes the fallback if it fails. A worker doesn't need to ask for that, except where the row says *stop*.
-- **Big lanes are split between workers** along folders, in the order given in [Lanes to split](#lanes-to-split).
+- **Big lanes are split between workers** along folders, in the order given in [Lanes to split](#lanes-to-split). **A part is what one worker builds and tests in about an hour,** so that the first review comes early.
+- **How a lane goes:**
+  1. **Somebody reads first.** Before anything is built, a model of another provider reads v1's code and the lane's rows, and writes down what is easily lost and what can go wrong between two steps: killed there, two at once, late, twice, gone meanwhile. The builder takes each line up in a test. The parity reviewer checks that list at the end.
+  2. **It is built,** and pushed as soon as its own checks are green, so that CI's macOS and Linux run beside the first review and not only before the merge.
+  3. **The first review groups its findings by cause.** If three or more have one cause, that part is designed anew before anybody mends a line.
+  4. Fixes, a second and last review, and the orchestrator's own check of what that one found.
 - **The agent surface ([§3.14](#314-agent-surface)) is one piece of work in six steps:** the catalogue (W1-A), its generator (W1-G), the CLI (W2-C), the core (W2-H), the adapters (W3-C for the trait, then W4-A, W4-B and W4-E, with their `integrations/` side in W5-D), and the evals (W5-H). The core comes before Wave 3 because every domain reports into it. W4-K, the generic ACP fallback, blocks nothing.
 - **Two build machines:** a Linux machine builds and tests everything that isn't Mac-only; the Mac has the window, signing, the Keychain, launchd, Mac processes and terminals, and Mac speed. Code that differs by system is checked on both. A result names its system and its commit.
 - `cargo` means `devbox run -- cargo`. Lanes run **only the filter shown**: never full suites, and never `scenes --all`. **`BINS`** in a filter stands for `cargo build -p deckhand-serve -p deckhand-holder -p deckhand-cli -p deckhand-plugin-host`. A test that starts another Deckhand binary needs it built first in the same worktree, never a leftover. **A filter that runs no test, or skips one for a missing tool or signing identity, has failed**, and every word in it must match at least one test. Two exceptions: W6-D tests both workspaces, because it deletes files either may read, and W6-E runs the full gate. Only W5-H and W6-E start real agents, through the [agent evals](#agent-evals). U9 does too, but the user runs it or watches it.
@@ -1253,7 +1264,9 @@ Each of these holds several independent results or tens of thousands of v1 lines
 | W1-A | 1. Ids, frames, codec, limits · 2. Authority, policy and Z3 · 3. The agent catalogue and `Activity` |
 | W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3. `policy` and `launch` |
 | W2-B | 1. The logic, against W1-B's traits: links, children, hand-over, supervision · 2. The real system: processes, `execve` and keeper, services' set-up, `relaunch`, the program |
+| W2-C | 1. The plugin host: workers, `deck.store`, `do` · 2. The CLI: every command of the catalogue, output, help, hooks, MCP, status line, diagnostics · 3. The parity runner's side for v2 |
 | W2-D | 1. Install, version folders, starting holder and core, `check`, `linger` · 2. `serve`: the writer loop, links, hello, tokens, the real `Io`, handover, `web`, macOS shims |
+| W2-G | 1. The web client · 2. Pi's `lib/protocol.ts` and its suites |
 | W3-A | `workspace` · `docs` |
 | W4-B | 1. The shared ACP client · 2. Codex · Antigravity · Copilot |
 | W4-F | `jobs` · `services` with the login agent |

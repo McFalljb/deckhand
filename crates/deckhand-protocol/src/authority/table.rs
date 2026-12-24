@@ -187,13 +187,15 @@ pub const fn of(command: CommandName) -> Row {
 
         // Agents
         AgentStart => own(Agents, NewAgent).plugin(RunProcess),
-        AgentResume => workspace(Agents, NewAgent).plugin(RunProcess),
+        AgentResume => workspace(Agents, NewAgent).plugin(RunProcess).or_what_it_started(),
         AgentStop => workspace(Agents, Agent).act(CloseTab).or_what_it_started(),
         AgentRestart => workspace(Agents, Agent).act(RestartAgent).plugin(RunProcess),
         AgentReload => workspace(Agents, Agent).act(RestartAgent).asks(Asks::Always).plugin(RunProcess),
         AgentReloadLater | AgentDismissBanner | AgentHeld => user(ALL),
         AgentSend => own(Agents, Agent).act(MessageAgent).plugin(SendText),
-        AgentReply | AgentInbox | AgentMailCancel => itself(NOBODY),
+        AgentReply | AgentMailCancel => itself(NOBODY),
+        // (what it reads doesn't wait any more, for whoever sent it either)
+        AgentInbox => itself(NOBODY).lasting(),
         AgentStatus => own(Agents, Agent),
         AgentList => own(Agents, Shared).no_scripts(),
         AgentWatch => own(Agents, Agent).users(NOBODY).no_scripts(),
@@ -214,7 +216,8 @@ pub const fn of(command: CommandName) -> Row {
         AgentRuleSet | AgentRuleRemove => user(HERE).plugin(HarnessRules),
         AgentRuleApprove | AgentRuleReject => trust_root(HERE),
 
-        AgentReport | PanelSet | PanelRemove | ActionItemSet | CommentTake => itself(NOBODY),
+        AgentReport | PanelSet | PanelRemove | CommentTake => itself(NOBODY),
+        ActionItemSet | ActionItemWithdraw | ActionItemList => itself(NOBODY),
         PanelAction | ActionItemAnswer => user(OWNER),
 
         CommentAdd | CommentKeep => user(ALL),

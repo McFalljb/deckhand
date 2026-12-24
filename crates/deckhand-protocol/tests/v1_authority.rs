@@ -279,9 +279,9 @@ fn cells_of_plugin(line: &str) -> &str {
 
 /// Everything a command can be about, the most ordinary thing of its kind first. (A saved grant is left out: it
 /// answers what would be asked, as it did in v1.)
-fn all_facts(about: About) -> Vec<Is> {
+fn all_facts(command: CommandName) -> Vec<Is> {
     let agent = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
-    match about {
+    match row(command).about {
         About::Itself => vec![Is::Itself],
         About::Deckhand => vec![Is::Deckhand],
         About::Thing => [(false, false), (true, false), (true, true)].map(|(started, taken_over)| Is::Thing { started, taken_over }).into(),
@@ -295,7 +295,12 @@ fn all_facts(about: About) -> Vec<Is> {
             Is::Agent { started: false, taken_over: false, muted: false, other_account: true, atlas: false },
             Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: true },
         ],
-        About::NewAgent => [false, true].map(|beside| Is::NewAgent { beside }).into(),
+        About::NewAgent => {
+            let all = [(false, false, false), (true, false, false), (false, true, false), (false, false, true)];
+            // (only one that ended has an account before it is started)
+            let there = all.into_iter().filter(|(.., other_account)| !other_account || command == CommandName::AgentResume);
+            there.map(|(beside, started, other_account)| Is::NewAgent { beside, started, other_account }).collect()
+        }
         About::Job => vec![Is::Job],
         About::JobText => [false, true].map(|beyond_author| Is::JobText { beyond_author }).into(),
         About::App => [true, false].map(|listed| Is::App { listed }).into(),
@@ -413,6 +418,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Atlas], "@paired_machines", "agent.list", "§3.13: the reach PairedMachines covers other agents"),
     ("more", &[Tab], "foreign muted @own_session..linked_projects, atlas @local", "agent.status", "§3.14 C: of the agents it sees in agent.list, which said as much in v1 (peer_list)"),
     ("more", &[Job, Tab], "@own_session..same_project", "memory.forget", "§3.16 A, C: an agent may remove notes of its own project"),
+    ("more", &[Tab], "started @own_session..linked_projects", "agent.resume", "§3.14 C: it goes on with a child of its own, as v1's skills taught with the harness's own tools"),
     ("more", &[Tab], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
     ("more", &[Atlas, Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
     // ---- more, for the user
@@ -429,6 +435,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("new", &[Here, Browser], "", "request.outcome", "§3.4: what became of one's own request"),
     ("new", &[Elsewhere, Atlas, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),
     ("new", &[Atlas, Job, Tab], "@local", "ask_user", "§3.14 C"),
+    ("new", &[Atlas, Job, Tab], "@local", "action_item.list action_item.withdraw", "§3.14 C: v1's action_item, whose list Pi's integration kept"),
     ("new", &[Atlas, Job, Tab], "@local", "agent.unwatch", "§3.14 D: v1's desk_watch, which was Pi's integration's own"),
     ("new", &[Atlas], "atlas foreign muted started taken_over", "agent.watch", "the same: of the agents it may ask the status of"),
     ("new", &[Job], "atlas foreign muted started taken_over @local", "agent.watch", "the same"),
@@ -520,6 +527,8 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Script, Plugin], "other_account @local", "agent.restart agent.reload", "the same"),
     ("less", &[Atlas], "atlas foreign muted other_account", "agent.stop", "§3.7: v1 only ended agents that an agent had started. For any other it asks, as closing its tab did"),
     ("less", &[Job, Script], "atlas foreign muted other_account @local", "agent.stop", "the same"),
+    ("less", &[Atlas], "other_account", "agent.resume", "the same, once it has ended, too"),
+    ("less", &[Job, Script, Plugin], "other_account @local", "agent.resume", "the same"),
     ("less", &[Tab], "@all_local", "agent.start", "§3.13: it starts one no farther away than it reaches"),
     ("less", &[Tab], "started taken_over @all_local", "agent.send agent.status", "the same"),
     ("less", &[Tab], "started @all_local", "agent.stop", "the same"),
@@ -538,7 +547,9 @@ fn fact(is: &Is) -> &'static str {
         Is::Agent { other_account: true, .. } => "other_account",
         Is::Agent { atlas: true, .. } => "atlas",
         Is::Thing { .. } | Is::Agent { .. } => "foreign",
-        Is::NewAgent { beside: true } => "beside",
+        Is::NewAgent { beside: true, .. } => "beside",
+        Is::NewAgent { started: true, .. } => "started",
+        Is::NewAgent { other_account: true, .. } => "other_account",
         Is::JobText { beyond_author: true } => "beyond_author",
         Is::App { listed: false } => "unlisted",
         Is::Setting { window: true, .. } => "window",
@@ -550,8 +561,8 @@ fn fact(is: &Is) -> &'static str {
 }
 
 /// Where a difference is: nothing if it is everywhere, else about what and how far away.
-fn place(about: About, found: &BTreeSet<(Reach, &'static str)>) -> String {
-    let all: BTreeSet<&str> = all_facts(about).iter().map(fact).collect();
+fn place(command: CommandName, found: &BTreeSet<(Reach, &'static str)>) -> String {
+    let all: BTreeSet<&str> = all_facts(command).iter().map(fact).collect();
     let mut places: BTreeMap<Vec<Reach>, Vec<&str>> = BTreeMap::new();
     for it in &all {
         let ats: Vec<Reach> = found.iter().filter(|(_, fact)| fact == it).map(|(at, _)| *at).collect();
@@ -599,7 +610,7 @@ fn every_difference_from_v1_is_named() {
         let agents = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| rights(&policy, role));
         for command in CommandName::ALL {
             let olds = v1.of.get(command).map_or(&[][..], Vec::as_slice);
-            for (at, is) in Reach::ALL.iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (*at, is))) {
+            for (at, is) in Reach::ALL.iter().flat_map(|at| all_facts(*command).into_iter().map(move |is| (*at, is))) {
                 let target = Target::new(at, is);
                 for who in EVERYBODY {
                     let now = now(&asks(who, &policy, &agents, *command, &target));
@@ -625,7 +636,7 @@ fn every_difference_from_v1_is_named() {
             }
         }
     }
-    let found: BTreeSet<String> = found.iter().map(|((word, who, command), at)| format!("{word} {who:?} {command}{}", place(row(*command).about, at))).collect();
+    let found: BTreeSet<String> = found.iter().map(|((word, who, command), at)| format!("{word} {who:?} {command}{}", place(*command, at))).collect();
     let unnamed: Vec<_> = found.difference(&named).map(String::as_str).collect();
     let gone: Vec<_> = named.difference(&found).map(String::as_str).collect();
     assert!(unnamed.is_empty() && gone.is_empty(), "not named:\n{}\nnamed, and not there:\n{}", unnamed.join("\n"), gone.join("\n"));
@@ -644,7 +655,7 @@ fn a_row_knows_what_v1_refused_on() {
             let unknown = handler.when.iter().filter_map(When::needs).any(|needs| !needs.contains(&about));
             looked += usize::from(handler.when.iter().any(|when| when.needs().is_some()));
             let may = |who: &Who1| {
-                let targets = Reach::ALL.iter().flat_map(|at| all_facts(about).into_iter().map(move |is| Target::new(*at, is)));
+                let targets = Reach::ALL.iter().flat_map(|at| all_facts(*command).into_iter().map(move |is| Target::new(*at, is)));
                 targets.into_iter().any(|target| now(&asks(*who, &policy, &agents, *command, &target)) > Decision::Deny)
             };
             if unknown && handler.who.iter().any(may) {

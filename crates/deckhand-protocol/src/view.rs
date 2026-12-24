@@ -375,7 +375,7 @@ wire! {
 
     pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
     /// `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
-    /// (`HarnessOffer`) are for it.
+    /// (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
     pub struct AgentTab { agent: AgentId ; needs: Vec<AgentNeed>, held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     /// `compared_with`: what a `diff` compares the text with.
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId, compared_with: CompareWith }

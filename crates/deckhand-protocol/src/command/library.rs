@@ -110,8 +110,6 @@ args! {
     pub struct SkillList { ; status: SkillStatus, project: ProjectId, native: bool, edit: SkillId }
     pub struct SkillLint { text: Text }
     pub struct SkillGraduate { skill: SkillId ; version: u32, pinned: bool, why: Line }
-    /// `scope`: all of it, instead of the one there is.
-    pub struct SkillScope { skill: SkillId, scope: OrAll<ToolScope> ; version: u32, hash: Sha256, atlas_may_change: bool }
     /// `files`: the hash of the other files as the user saw them, of that skill or of all of them.
     pub struct SkillTrust { which: OrAll<OneSkill> ; files: Sha256 }
     pub struct SkillVerify { skill: SkillId ; project: ProjectId, run: bool, checks: Sha256 }
@@ -126,6 +124,8 @@ checked! {
     /// `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is
     /// offered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.
     pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: u32, hash: Sha256, scope: OrAll<ToolScope>, locked: bool, evidence: Text, why: Line }
+    /// What isn't said stays as it is, and one of the two is. `scope`: all of it, instead of the one there is.
+    pub struct SkillScope { skill: SkillId ; scope: OrAll<ToolScope>, atlas_may_change: bool, version: u32, hash: Sha256 }
     /// Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
     /// one of them is. Everywhere is `{"all": true}`.
     pub struct ToolScope { ; projects: NonEmpty<ProjectId>, harnesses: NonEmpty<HarnessId>, models: NonEmpty<Line> }
@@ -133,6 +133,11 @@ checked! {
 impl SkillWrite {
     pub fn check(&self) -> Result<(), &'static str> {
         if self.op == SkillOp::Add && self.scope.is_none() { Err("say where a new skill is offered: a `scope`") } else { Ok(()) }
+    }
+}
+impl SkillScope {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.scope.is_some() || self.atlas_may_change.is_some() { Ok(()) } else { Err("say a `scope`, or `atlas_may_change`") }
     }
 }
 impl ToolScope {

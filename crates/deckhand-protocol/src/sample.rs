@@ -8,7 +8,7 @@ use crate::{
     command::{
         automation::{ServiceSave, StyleMatch},
         files::{DocEdit, DocImage},
-        library::{AgentProfileCreate, SkillOp, SkillWrite, ToolScope},
+        library::{AgentProfileCreate, SkillOp, SkillScope, SkillWrite, ToolScope},
         pages::AppCall,
     },
     frame::Grid,
@@ -65,6 +65,12 @@ impl SkillWrite {
     pub fn mended(self) -> Self {
         let scope = self.scope.or((self.op == SkillOp::Add).then_some(OrAll::ALL));
         Self { scope, ..self }
+    }
+}
+impl SkillScope {
+    pub fn mended(self) -> Self {
+        let atlas_may_change = if self.check().is_ok() { self.atlas_may_change } else { Some(true) };
+        Self { atlas_may_change, ..self }
     }
 }
 impl AgentProfileCreate {

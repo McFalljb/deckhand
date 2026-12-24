@@ -10,6 +10,7 @@ use crate::{
     macros::{args, checked, choice, union, wire},
     number::Count,
     text::{FileArg, Line, Text},
+    which::{OneSession, OrAll},
 };
 
 args! {
@@ -19,7 +20,8 @@ args! {
     pub struct BrowserForward { tab: TabId }
     pub struct BrowserReload { tab: TabId }
     pub struct BrowserStop { tab: TabId }
-    pub struct BrowserTabs { ; session: SessionId }
+    /// Without `which`: those of the caller's own session.
+    pub struct BrowserTabs { ; which: OrAll<OneSession> }
     pub struct BrowserRead { tab: TabId ; mode: ReadMode, selector: Line, max_chars: u32 }
     pub struct BrowserScreenshot { tab: TabId ; rect: Rect }
     pub struct BrowserWait { tab: TabId, until: PageEvent ; timeout_ms: u32 }
@@ -30,7 +32,7 @@ args! {
     pub struct BrowserType { tab: TabId, text: Text ; selector: Line, clear: bool, submit: bool }
     /// Chords with a space between them: `Shift+Tab Enter`.
     pub struct BrowserPress { tab: TabId, keys: Line ; selector: Line }
-    pub struct BrowserScroll { tab: TabId ; at: Target, dx: i32, dy: i32 }
+    pub struct BrowserScroll { tab: TabId ; at: Target, dx: f64, dy: f64 }
     pub struct BrowserSelect { tab: TabId, selector: Line, option: PageOption }
     pub struct BrowserUpload { tab: TabId, selector: Line, paths: Vec<FileArg> }
     pub struct BrowserZoom { tab: TabId, step: ZoomStep }

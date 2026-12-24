@@ -52,12 +52,46 @@ pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::
     serde_json::from_str(std::str::from_utf8(bytes).map_err(Error::custom)?)
 }
 
-/// Whether `bytes` are one JSON value within the limits, with no key twice in an object.
+/// Whether `bytes` are one JSON value within the limits, with no key twice in an object. A number may be larger than any
+/// that a program here can hold.
 pub fn check(bytes: &[u8], limits: JsonLimits) -> Result<(), BadJson> {
-    let mut json = serde_json::Deserializer::from_slice(bytes);
-    let mut keys = limits.keys;
-    Walk { depth: limits.depth, keys: &mut keys }.deserialize(&mut json)?;
-    Ok(json.end()?)
+    let bad = |why: &str| Err(BadJson(why.into()));
+    let text = std::str::from_utf8(bytes).map_err(|error| BadJson(error.to_string()))?;
+    serde_json::from_str::<IgnoredAny>(text)?;
+    // It is JSON. What is left to do is counting, and looking into the texts.
+    let mut open: Vec<BTreeSet<String>> = vec![];
+    let (mut at, mut keys) = (0, 0);
+    while let Some(byte) = bytes.get(at) {
+        let mut long = 1;
+        match byte {
+            b'[' | b'{' if open.len() >= limits.depth as usize => return bad("nested too deeply"),
+            b'[' | b'{' => open.push(BTreeSet::new()),
+            b']' | b'}' => _ = open.pop(),
+            b'"' => {
+                while bytes[at + long] != b'"' {
+                    long += if bytes[at + long] == b'\\' { 2 } else { 1 };
+                }
+                long += 1;
+                let (string, rest) = (&text[at..at + long], &text[at + long..]);
+                let is_key = rest.trim_ascii_start().starts_with(':');
+                if is_key || string.contains('\\') {
+                    let string: String = serde_json::from_str(string)?;
+                    if is_key {
+                        keys += 1;
+                        if keys > limits.keys {
+                            return bad("too many keys");
+                        }
+                        if let Some(twice) = open.last_mut().and_then(|there| there.replace(string)) {
+                            return bad(&format!("the key {:?} twice in one object", short(&twice)));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += long;
+    }
+    Ok(())
 }
 
 macro_rules! raw_json {
@@ -345,67 +379,6 @@ pub(crate) fn read_word<'de, T, D: Deserializer<'de>>(from: D, find: fn(&str) ->
     find(&word).ok_or_else(|| D::Error::unknown_variant(short(&word), words))
 }
 
-struct Walk<'k> {
-    depth: u32,
-    keys: &'k mut u32,
-}
-
-impl Walk<'_> {
-    fn inside<E: Error>(&mut self) -> Result<Walk<'_>, E> {
-        let depth = self.depth.checked_sub(1).ok_or_else(|| E::custom("nested too deeply"))?;
-        Ok(Walk { depth, keys: self.keys })
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Walk<'_> {
-    type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
-        from.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Walk<'_> {
-    type Value = ();
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON")
-    }
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_str<E>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut items: A) -> Result<(), A::Error> {
-        let inside = self.inside()?;
-        while items.next_element_seed(Walk { depth: inside.depth, keys: &mut *inside.keys })?.is_some() {}
-        Ok(())
-    }
-    fn visit_map<A: MapAccess<'de>>(mut self, mut fields: A) -> Result<(), A::Error> {
-        let inside = self.inside()?;
-        let mut seen = BTreeSet::new();
-        while let Some(key) = fields.next_key::<String>()? {
-            *inside.keys = inside.keys.checked_sub(1).ok_or_else(|| Error::custom("too many keys"))?;
-            fields.next_value_seed(Walk { depth: inside.depth, keys: &mut *inside.keys })?;
-            if let Some(twice) = seen.replace(key) {
-                return Err(Error::custom(format_args!("the key {:?} twice in one object", short(&twice))));
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,11 +425,19 @@ mod tests {
         assert!(refusal(r#"[{"a":1,"b":2},{"a":1,"b":2,"c":3}]"#).contains("too many keys"));
     }
 
+    /// A number that no program here can hold may mean something to whom it is for. Who wants a number of it is told no.
+    #[test]
+    fn a_number_can_be_larger_than_ours() {
+        let json: Json = read(b"[1e400,-1e999]", SMALL).unwrap();
+        assert_eq!(json.text(), "[1e400,-1e999]");
+        assert!(read::<Vec<f64>>(b"[1e400]", SMALL).is_err() && read::<Value>(b"[1e400]", SMALL).is_err());
+    }
+
     #[test]
     fn hostile_text_is_refused() {
         assert!(refusal(r#"{"a":1,"a":2}"#).contains("twice"));
         assert!(refusal(r#"{"a":1,"\u0061":2}"#).contains("twice"), "however the key is spelled");
-        for bad in ["", " ", "{", "[1,]", "{\"a\"}", "1 2", "{} {}", "nul", "1e999", "\"\n\"", "'a'", "// a\n1", "0x10", "NaN", "\"\\ud800\""] {
+        for bad in ["", " ", "{", "[1,]", "{\"a\"}", "1 2", "{} {}", "nul", "1e", "\"\n\"", "'a'", "// a\n1", "0x10", "NaN", "\"\\ud800\""] {
             refusal(bad);
         }
         refusal(b"\"\xff\xfe\"");

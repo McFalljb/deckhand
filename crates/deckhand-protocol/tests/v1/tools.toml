@@ -1,0 +1,422 @@
+# What became of everything v1 gave an agent to call (`tools.txt`), with each argument. `tests/v1_tools.rs` reads both.
+#
+#   what = ["cli click", …]     the names in v1
+#   into = ["browser.click"]    who does it now: a command that agents get, `deckhand do` as `do`, or a tool as `bg_shell`
+#   user = ["plugin.approve"]   a command that only the user has. Then no argument needs a line
+#   gone = "reason"             nobody does it, and this is the plan's sentence that says so. The same
+#   args.old = "new"            an argument under another name. One that has the same name now, or one of `[names]`, needs
+#                               no line. Several, where one was split
+#   args.old = "gone: reason"   it isn't there any more
+#   args.old = "open: question" it isn't there, and nobody has decided that. The test counts these
+
+[names]
+tab_id = "tab"
+tabId = "tab"
+project-id = "project"
+project_id = "project"
+cwd = "folder"
+timeout = "timeout_ms"
+timeout_s = "timeout_ms"
+params_json = "params"
+events_json = "events"
+expected-version = "version"
+expected_version = "version"
+expected_hash = "hash"
+expected_digest = "digest"
+cleanup_symlinks = "links_too"
+source_path = "source"
+since = "after"
+
+[why]
+account = "§3.16 C: which accounts' chats a caller sees is the core's rule, not a wish of the caller"
+all_projects = "§3.16 C: without `project` it is everything the caller may see"
+diary = "§3.16 A: the diary and its summaries go"
+until = "§3.16 A: no filter of the approved search. The newest chats come first, and `after` goes on to older ones"
+where = "§3.16 A: a query says it itself (`WHERE`), and only the user and Atlas can make one"
+author = "§3.16 B: who wrote a note is worked out by the core"
+note_why = "§3.16 B: a note is its text, and the core fills in the chat it came from, which says why"
+tier = "§3.16 A: one kind of note, without tiers and kinds"
+action = "§3.14 B: each is a command of its own"
+raw = "§3.14 C, D14: every command is one of the CLI's, with its own arguments and its own help"
+
+# ---- pages
+[[v1]]
+what = ["cli tabs", "mcp browser_tabs", "pi browser_tabs"]
+into = ["browser.tabs"]
+[[v1]]
+what = ["cli open", "mcp browser_open", "pi browser_open"]
+into = ["browser.open"]
+[[v1]]
+what = ["cli navigate", "mcp browser_navigate", "pi browser_navigate"]
+into = ["browser.navigate"]
+[[v1]]
+what = ["cli back", "mcp browser_back"]
+into = ["browser.back"]
+[[v1]]
+what = ["cli forward", "mcp browser_forward"]
+into = ["browser.forward"]
+[[v1]]
+what = ["cli reload", "mcp browser_reload"]
+into = ["browser.reload"]
+[[v1]]
+what = ["cli stop", "mcp browser_stop"]
+into = ["browser.stop"]
+[[v1]]
+what = ["cli read", "mcp browser_read", "pi browser_read"]
+into = ["browser.read"]
+args.max = "max_chars"
+[[v1]]
+what = ["cli screenshot", "mcp browser_screenshot", "pi browser_screenshot"]
+into = ["browser.screenshot"]
+[[v1]]
+what = ["cli wait", "mcp browser_wait", "pi browser_wait"]
+into = ["browser.wait"]
+args.for = "loaded"
+args.value = ["selector", "text"]
+[[v1]]
+what = ["cli console", "mcp browser_console", "pi browser_console"]
+into = ["browser.console"]
+[[v1]]
+what = ["cli network", "mcp browser_network", "pi browser_network"]
+into = ["browser.network"]
+[[v1]]
+what = ["cli click", "mcp browser_click", "pi browser_click"]
+into = ["browser.click"]
+[[v1]]
+what = ["cli type", "mcp browser_type", "pi browser_type"]
+into = ["browser.type"]
+[[v1]]
+what = ["cli press", "mcp browser_press", "pi browser_press"]
+into = ["browser.press"]
+[[v1]]
+what = ["cli scroll", "mcp browser_scroll", "pi browser_scroll"]
+into = ["browser.scroll"]
+[[v1]]
+what = ["cli select", "mcp browser_select", "pi browser_select"]
+into = ["browser.select"]
+[[v1]]
+what = ["cli hover", "mcp browser_hover", "pi browser_hover"]
+into = ["browser.hover"]
+[[v1]]
+what = ["cli upload", "mcp browser_upload", "pi browser_upload"]
+into = ["browser.upload"]
+args.path = "paths"
+[[v1]]
+what = ["cli comments", "mcp comments", "pi browser_comments"]
+into = ["comment.list"]
+
+# ---- apps, files, the desk
+[[v1]]
+what = ["cli app.call", "mcp app_call", "pi app_call"]
+into = ["app.call"]
+[[v1]]
+what = ["cli app.screenshot", "mcp app_screenshot", "pi app_screenshot"]
+into = ["app.screenshot"]
+[[v1]]
+what = ["cli app.input", "mcp app_input", "pi app_input"]
+into = ["app.input"]
+[[v1]]
+what = ["cli app.events", "mcp app_events", "pi app_events"]
+into = ["app.events"]
+[[v1]]
+what = ["cli app.open", "mcp app_open", "pi app_open"]
+into = ["app.open"]
+[[v1]]
+what = ["cli app.close", "mcp app_close", "pi app_close"]
+into = ["tab.close"]
+[[v1]]
+what = ["cli app.restart", "mcp app_restart", "pi app_restart"]
+into = ["app.restart"]
+[[v1]]
+what = ["cli app.list-declared", "mcp app_list_declared", "pi app_tabs"]
+into = ["app.list", "state.get"] # `state.get` has the open ones
+[[v1]]
+# (without a `session` a relative path is from the caller's folder, as in a shell. v1 took the folder of its session)
+what = ["cli show", "mcp show_file", "pi desk_show"]
+into = ["file.show"]
+[[v1]]
+what = ["cli state", "mcp state", "pi desk_state"]
+into = ["state.get", "memory.search"]
+args.full = "gone: §3.14 C: state has selectors and pages, and there is no unbounded `full`"
+args.history = "gone: §3.16 A: `memory search` without words lists the past conversations"
+[[v1]]
+what = ["pi desk_events"]
+into = ["notice.list"]
+[[v1]]
+what = ["cli api.list", "cli api.describe"]
+into = ["help"]
+args.cmd = "command"
+[[v1]]
+what = ["cli api.call", "pi desk_run"]
+gone = "raw"
+[[v1]]
+what = ["cli diagnostics"]
+into = ["diagnostics"]
+[[v1]]
+what = ["cli shot"]
+into = ["shot"]
+args.out = "path"
+args.attach = "live" # with the caller's own rights, and beside the user's window, which v1 closed for it
+[[v1]]
+what = ["cli do"]
+into = ["do"]
+args.max-mem-mb = "max_memory_mb"
+args.max-instructions = "max_steps"
+
+# ---- other agents
+[[v1]]
+what = ["pi antigravity"]
+into = ["agent.start"]
+args.task = "prompt"
+[[v1]]
+what = ["pi antigravity_deferred_tool"]
+gone = "§3.14 E: no gateway: the packing of tools for Antigravity goes"
+[[v1]]
+what = ["pi pi_tab_open"]
+into = ["agent.start"]
+[[v1]]
+# (`--tail` adds the end of its conversation, which v1's skills read from the transcript)
+what = ["pi pi_tab_status"]
+into = ["agent.status"]
+args.tabId = "agent"
+[[v1]]
+what = ["pi pi_tab_send", "pi desk_prompt"]
+into = ["agent.send", "wait"]
+args.tabId = "agent"
+args.tab_id = "agent"
+args.message = "text"
+args.session = "gone: §3.14 B: an agent goes by its own id or its tab's, and `state` says which are in a session"
+args.wait = "gone: §3.14 C: `wait` is a call of its own"
+[[v1]]
+what = ["pi pi_tab_close"]
+into = ["agent.stop"]
+args.tabId = "agent"
+[[v1]]
+what = ["pi desk_wait"]
+into = ["wait"]
+args.tab_id = "agent"
+args.session = "gone: §3.14 B: an agent goes by its own id or its tab's, and `state` says which are in a session"
+[[v1]]
+what = ["pi desk_watch"]
+into = ["agent.watch", "agent.unwatch", "agent.list"] # `agent.list` says what is watched
+args.tab_id = "agent"
+args.session = "gone: §3.14 B: an agent goes by its own id or its tab's, and `state` says which are in a session"
+args.on = "for"
+args.cancel = "gone: `agent.unwatch` is a command of its own"
+[[v1]]
+what = ["cli peer.list"]
+into = ["agent.list"]
+[[v1]]
+what = ["cli peer.send", "cli peer.ask"]
+into = ["agent.send"]
+args.tab = "agent"
+args.message = "text"
+args.ttl = "expires_ms"
+args.expected-session-id = "conversation"
+args.cwd-guard = "folder"
+[[v1]]
+what = ["cli peer.wait"]
+into = ["wait"]
+args.ask_id = "mail"
+[[v1]]
+what = ["cli peer.reply"]
+into = ["agent.reply"]
+args.ask_id = "mail"
+args.message = "text"
+[[v1]]
+what = ["cli peer.cancel"]
+into = ["agent.mail_cancel"]
+args.ask_id = "mail"
+[[v1]]
+what = ["cli peer.pending", "cli peer.read"]
+into = ["agent.inbox"]
+args.mail_id = "mail"
+[[v1]]
+what = ["mcp peer_read", "mcp peer_write", "pi peer"]
+into = ["agent.list", "agent.send", "wait", "agent.reply", "agent.mail_cancel", "agent.inbox"]
+args.action = "gone: action"
+args."action=list" = "gone: action"
+args."action=pending" = "gone: action"
+args."action=read" = "gone: action"
+args."action=wait" = "gone: action"
+args."action=send" = "gone: action"
+args."action=ask" = "gone: action"
+args."action=reply" = "gone: action"
+args."action=cancel" = "gone: action"
+args.to_tab = "agent"
+args.message = "text"
+args.ask_id = "mail"
+args.mail_id = "mail"
+args.ttl_s = "expires_ms"
+args.expected_session_id = "conversation"
+args.cwd_guard = "folder"
+[[v1]]
+what = ["pi action_item"]
+into = ["ask_user", "action_item.set", "action_item.withdraw", "action_item.list"]
+args.title = "question"
+args.allow_free_text = "free_text"
+args.mode = "several"
+args.default_plan = "otherwise"
+args.id = "item"
+args.action = "gone: action"
+args.status_filter = "gone: `action_item list` says of each whether it is open, answered or withdrawn, and they are few"
+
+# ---- in the background
+[[v1]]
+what = ["pi bash_bg", "pi monitor", "pi wake_later"]
+into = ["bg_shell"]
+args.pattern = "watch"
+args.seconds = "after_ms"
+[[v1]]
+what = ["pi shell_list", "pi shell_stop"]
+into = ["bg_control"]
+
+# ---- memory
+[[v1]]
+what = ["cli memory.search", "pi memory_search", "cli memory.sessions", "pi memory_sessions"]
+into = ["memory.search"]
+args.query = "words"
+args.terms = "words"
+args.since = "since"
+args.kind = ["notes", "chats", "skills"]
+args.min-errors = "errors"
+args.min_errors = "errors"
+args.offset = "after"
+args.until = "gone: until"
+args.role = "gone: §3.16 A: a search doesn't choose by who spoke. `memory open` says it of each turn"
+args.account = "gone: account"
+args.all-accounts = "gone: account"
+args.all_accounts = "gone: account"
+args.all_projects = "gone: all_projects"
+[[v1]]
+what = ["cli memory.open", "pi memory_open", "cli memory.read-session", "pi memory_read_session", "pi memory_read"]
+into = ["memory.open"]
+args.before = "id"
+args.after = "id"
+args.session_id = "id"
+args.from = "id"
+args.to = "id"
+args.from_turn = "id"
+args.to_turn = "id"
+args.include-tools = "tool_calls"
+args.include_tools = "tool_calls"
+args.expect-hash = "gone: §3.16 A: a chat only grows, so a range of its turns stays what it was"
+args.expect_hash = "gone: §3.16 A: a chat only grows, so a range of its turns stays what it was"
+args.path = "id"
+args.offset = "after"
+args.limit = "gone: §3.16 A: a page of it comes at a time, and `after` goes on"
+[[v1]]
+what = ["cli memory.query", "pi memory_query", "cli memory.describe", "pi memory_describe"]
+into = ["memory.sql"]
+args.sql = "query"
+args.session = "gone: where"
+args.session_id = "gone: where"
+args.project-id = "gone: where"
+args.project_id = "gone: where"
+args.all_projects = "gone: where"
+args.account = "gone: account"
+args.all-accounts = "gone: account"
+args.all_accounts = "gone: account"
+[[v1]]
+what = ["cli memory.write", "pi memory_write", "cli memory.remember", "pi remember", "cli memory.note", "pi memory_note"]
+into = ["memory.note", "memory.forget"]
+args.op = "gone: §3.16 A: saving, replacing and forgetting are commands"
+args.tier = "pin"
+args.target = "owner"
+args.id = "replace"
+args.version = "replace"
+args.kind = "gone: tier"
+args.source = "gone: author"
+args.refs = "gone: note_why"
+args.why = "gone: note_why"
+args.locked = "user: memory.lock"
+args.unlock = "user: memory.lock"
+[[v1]]
+what = ["cli memory.rebuild"]
+into = ["memory.rebuild"]
+args.full = "from_scratch"
+[[v1]]
+what = ["cli memory.timeline", "pi memory_timeline", "cli memory.nap", "pi memory_nap", "cli memory.pending-naps", "cli memory.forget-block"]
+gone = "diary"
+[[v1]]
+what = ["cli memory.loaded"]
+gone = "§3.16 D: the core writes an agent's start-up text when it starts it, so no hook asks for it"
+
+# ---- skills and instructions
+[[v1]]
+what = ["cli skill.list", "pi skill_list", "pi skills_inventory"]
+into = ["skill.list"]
+[[v1]]
+what = ["cli skill.write", "pi skill_write"]
+into = ["skill.write"]
+args.name = "skill"
+args.body-file = "body" # `-` is what stands on the standard input
+args.unlock = "locked"
+[[v1]]
+what = ["cli skill.lint"]
+into = ["skill.lint"]
+args.content = "text"
+args.file = "text"
+[[v1]]
+what = ["cli skill.graduate"]
+into = ["skill.graduate"]
+args.name = "skill"
+[[v1]]
+what = ["cli skill.use"]
+gone = "§3.14 E: the integration sees which skill is read, and reports it (`skill.record_use`)"
+[[v1]]
+what = ["cli skill.recall"]
+gone = "§3.16 A: nothing is looked up at every prompt any more"
+[[v1]]
+what = ["pi skill_set_scope"]
+into = ["skill.scope"]
+args.name = "skill"
+args.allow_atlas_patches = "atlas_may_change"
+[[v1]]
+what = ["pi skill_trust_assets", "pi skills_trust_all"]
+into = ["skill.trust"]
+args.name = "skill"
+[[v1]]
+what = ["pi skill_adopt", "pi skills_adopt_all"]
+into = ["skill.adopt"]
+args.exclude_slugs = "except"
+[[v1]]
+what = ["pi instructions_get"]
+into = ["library.instructions"]
+[[v1]]
+what = ["pi instructions_set"]
+into = ["library.instructions_set"]
+args.target = ["harness", "everyone"]
+[[v1]]
+what = ["pi instructions_adopt"]
+into = ["library.instructions_adopt"]
+args.target = ["harness", "everyone"]
+
+# ---- plugins, which were mods
+[[v1]]
+what = ["cli mod.list"]
+into = ["plugin.list"]
+[[v1]]
+what = ["cli mod.check"]
+into = ["plugin.check"]
+[[v1]]
+what = ["cli mod.propose"]
+into = ["plugin.propose"]
+args.id = "plugin"
+args.manifest = "folder"
+args.worker = "folder"
+[[v1]]
+what = ["cli mod.reload"]
+user = ["plugin.reload"]
+[[v1]]
+what = ["cli mod.approve"]
+user = ["plugin.approve"]
+[[v1]]
+what = ["cli mod.disable"]
+user = ["plugin.disable"]
+[[v1]]
+what = ["cli mod.revert"]
+user = ["plugin.revert"]
+[[v1]]
+what = ["cli mod.pause"]
+user = ["plugin.pause_all"]

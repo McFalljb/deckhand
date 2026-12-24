@@ -7,16 +7,17 @@ use deckhand_protocol::{
     activity::Exit,
     caller::Placement,
     error::{ErrorCode, Refusal},
-    id::{SessionId, TabId},
+    id::{ConversationId, ProjectId, SessionId, TabId},
     table::Table,
     text::Line,
-    view::{Mark, ShellState, ShellTab, TabRow, TabShows},
+    view::{ActionsView, AttentionView, ConversationRow, DeskView, Mark, NavigationView, SessionPanes, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    engine::Cx,
-    model::{self, Domain, rows::state},
+    docs,
+    engine::{Cx, command::stubs},
+    model::{self, Domain, Model, rows::state},
     terminal,
     views::See,
 };
@@ -56,13 +57,22 @@ impl Sessions {
 
 impl Domain for Sessions {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let model::News::Terminals(terminal::News::Exited { child, exit }) = news {
-            let sessions = &mut cx.model.sessions;
-            let Some(tab) = sessions.tabs.iter().find(|(_, tab)| tab.child() == Some(*child)).map(|(id, _)| *id) else { return };
-            sessions.exits.insert(tab, exit.clone());
-            close::program_ended(cx, tab, exit);
+        match news {
+            model::News::Terminals(terminal::News::Exited { child, exit }) => {
+                let sessions = &mut cx.model.sessions;
+                let Some(tab) = sessions.tabs.iter().find(|(_, tab)| tab.child() == Some(*child)).map(|(id, _)| *id) else { return };
+                sessions.exits.insert(tab, exit.clone());
+                close::program_ended(cx, tab, exit);
+            }
+            model::News::Docs(docs::News::Saved { doc, rev }) => close::text_saved(cx, *doc, rev.clone().map(drop)),
+            _ => {}
         }
     }
+}
+
+/// The project that a session is in.
+pub fn project_of(_: &Model, _: SessionId) -> Option<ProjectId> {
+    None
 }
 
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
@@ -86,4 +96,33 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
         }
     };
     Table(sessions.tabs.iter().map(|(id, tab)| (*id, row(*id, tab))).collect())
+}
+
+pub fn sessions(_: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
+    None
+}
+pub fn panes(_: &See<'_>) -> Option<Table<SessionId, SessionPanes>> {
+    None
+}
+pub fn history(_: &See<'_>) -> Option<Table<ConversationId, ConversationRow>> {
+    None
+}
+pub fn attention(_: &See<'_>) -> Option<AttentionView> {
+    None
+}
+pub fn desk(_: &See<'_>) -> Option<DeskView> {
+    None
+}
+pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
+    None
+}
+pub fn actions(_: &See<'_>) -> Option<ActionsView> {
+    None
+}
+
+stubs! {
+    desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread SessionMarkAllRead ConversationInfo
+        ConversationRename ConversationResumeCopy ConversationReceiveCopy ShellOpen TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize
+        PaneEqualize PaneZoom ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail;
+    agents: AgentStart AgentResume AgentStop AgentRestart AgentReload;
 }

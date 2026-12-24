@@ -1,0 +1,248 @@
+//! What became of a request, and the questions that stand before one. An outcome is stored before it is said, and is said
+//! the same way each time. `not_run` is a promise: whoever hears it sends the command again.
+
+use deckhand_protocol::{
+    authority::{AcceptToken, Target, may_answer},
+    caller::Caller,
+    command::{
+        Command, CommandName, Replied,
+        desk::{AnsweredRequest, ConfirmAccept, ConfirmCancel, Done, NoAnswer, RefusedRequest, RequestCancel, RequestOutcome, RequestOutcomeReply},
+    },
+    error::{ErrorCode, Refusal},
+    id::{AskId, RequestId, StoreEpoch},
+    message::{Final, WithRefusal, WithReply},
+    table::Table,
+    text::{Secret, Text, Wall},
+    version::OrNew,
+    view::{AskRow, Asked as AskedOf, AskedToConfirm},
+};
+use serde::{Deserialize, Serialize};
+use std::rc::Rc;
+
+use super::{Cx, Handle, Outcome, Own, command::stubs, cx::Ready, tokens::Given, waits::Waits};
+use crate::{
+    limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, PENDING_PER_CLIENT_MAX},
+    views::See,
+};
+
+/// A command and who sent it. Cheap to copy, whatever is in it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Asked {
+    pub id: RequestId,
+    pub caller: Caller,
+    pub command: Rc<Command>,
+    /// What the user has agreed to. `Some(None)`: that it is done at all.
+    pub agreed: Option<Option<String>>,
+    /// Its sender doesn't want it any more. What was begun goes to its end, and nothing new is waited for.
+    pub cancelled: bool,
+}
+
+/// Something the user is asked before a command is done.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Question {
+    pub asked: Asked,
+    /// What the command is about, as it was then: who may answer hangs on it.
+    pub about: Target,
+    /// What would be lost: `Warning`.
+    pub what: Option<String>,
+    pub words: String,
+    pub at: Wall,
+    /// Whoever has it may say yes.
+    token: Secret,
+}
+
+/// A request that did something, or is about to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Record {
+    pub by: Caller,
+    pub command: CommandName,
+    pub end: End,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum End {
+    /// A core that finds this at its start doesn't know how far it was.
+    Running,
+    Over(Final),
+    /// It was done, and its answer was too large to keep, or a secret.
+    Untold,
+}
+
+/// Its answer goes to whoever asked, and is written down nowhere.
+fn is_secret(command: CommandName) -> bool {
+    command == CommandName::WebPair
+}
+/// What nobody can tell any more. Not a timeout, which says that nothing came of it.
+pub(super) fn nobody_knows(why: &str) -> Refusal {
+    Refusal::new(ErrorCode::Interrupted, why)
+}
+
+impl Record {
+    pub fn over(asked: &Asked, answer: &Final) -> Self {
+        let command = asked.command.name();
+        let kept = match answer {
+            Final::Ok(WithReply { reply }) => !is_secret(command) && reply.text().len() <= ANSWER_STORED_BYTES_MAX,
+            Final::Refused(_) => true,
+        };
+        Self { by: asked.caller.clone(), command, end: if kept { End::Over(answer.clone()) } else { End::Untold } }
+    }
+    fn outcome(&self) -> RequestOutcomeReply {
+        let untold = || Replied::Untold(self.command.as_str().into());
+        match &self.end {
+            End::Running => RequestOutcomeReply::Running(NoAnswer {}),
+            End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted => RequestOutcomeReply::Unknown(NoAnswer {}),
+            End::Over(Final::Refused(WithRefusal { refusal })) => RequestOutcomeReply::Refused(RefusedRequest { command: OrNew::Known(self.command), refusal: refusal.clone() }),
+            End::Over(Final::Ok(WithReply { reply })) => done(Replied::new(self.command, reply).unwrap_or_else(|_| untold())),
+            End::Untold => done(untold()),
+        }
+    }
+    /// The answer again, for a request that comes a second time.
+    pub fn again(&self) -> Option<Final> {
+        match &self.end {
+            End::Running => None,
+            End::Over(answer) => Some(answer.clone()),
+            End::Untold => Some(Refusal::new(ErrorCode::AlreadyDone, "It was done, and its answer isn't kept.").into()),
+        }
+    }
+}
+fn done(answer: Replied) -> RequestOutcomeReply {
+    RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(answer) })
+}
+
+/// Everything of a client's requests up to this one that isn't in `requests` was let go: nobody can say what it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct LetGo {
+    pub up_to: u64,
+}
+
+impl Own {
+    /// Whether nothing of this request means that it never did anything. Else nobody knows.
+    pub(super) fn never_ran(&self, id: RequestId) -> bool {
+        let let_go = self.let_go.get(&id.client).is_some_and(|gone| id.seq.get() <= gone.up_to);
+        // (the store began a new epoch, but this client's requests are all known)
+        let since = || self.links.iter().any(|(_, link)| link.client == Some(id.client) && link.epoch == id.epoch);
+        !let_go && (id.epoch == self.epoch() || since()) && !self.requests.unread().any(|unread| unread == id)
+    }
+    pub(super) fn epoch(&self) -> StoreEpoch {
+        self.store.get(&()).expect("a core has a store").epoch
+    }
+    /// A request that is over needn't be kept any longer.
+    pub(super) fn let_go(&mut self, ids: &[RequestId]) {
+        for id in ids {
+            // (one that is said to be running again isn't over: it came twice)
+            if self.requests.get(id).is_some_and(|record| record.end != End::Running) {
+                self.requests.remove(id);
+                let up_to = self.let_go.get(&id.client).map_or(0, |gone| gone.up_to).max(id.seq.get());
+                self.let_go.insert(id.client, LetGo { up_to });
+            }
+        }
+    }
+    pub(super) fn asked_about(&self, id: RequestId) -> Option<AskId> {
+        self.asks.iter().find(|(_, question)| question.asked.id == id).map(|(ask, _)| *ask)
+    }
+    /// Whether one more request of this client may wait.
+    pub(super) fn has_room(&self, asked: &Asked, waits: &Waits) -> Result<(), Refusal> {
+        let client = asked.id.client;
+        let waiting = waits.of_requests().filter(|(_, other)| other.id.client == client && other.id != asked.id).count();
+        let questions = self.asks.iter().filter(|(_, question)| question.asked.id.client == client && question.asked.id != asked.id).count();
+        if waiting + questions < PENDING_PER_CLIENT_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "Too many of your requests are waiting already.")) }
+    }
+    /// Whether this caller may put one more question to the user.
+    pub(super) fn may_ask(&self, asked: &Asked) -> Result<(), Refusal> {
+        let theirs = self.asks.iter().filter(|(_, question)| question.asked.caller == asked.caller).count();
+        if asked.caller.is_user() || theirs < ASKS_PER_CALLER_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "The user has too many of your questions to answer already.")) }
+    }
+}
+
+impl Question {
+    pub fn new(asked: Asked, about: Target, what: Option<String>, words: String, cx: &mut Cx<'_>) -> Self {
+        Self { asked, about, what, words, at: cx.now().wall, token: cx.random_secret() }
+    }
+    /// For this reader. The token is there only if they may say yes.
+    pub fn told(&self, see: &See<'_>) -> (Text, Option<AcceptToken>) {
+        let words = see.words(&self.words);
+        let shown = words.floor_char_boundary(words.len().min(4 << 10));
+        let token = AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.about, self.token.clone());
+        (Text::new(&words[..shown]).expect("a short text"), token)
+    }
+}
+
+/// What the user is asked before a command is done, for `views::confirmations`.
+pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
+    let row = |ask: AskId, it: &Question| {
+        let (summary, token) = it.told(see);
+        let place = see.model.engine.of(&it.asked.caller);
+        let asked = AskedOf::Confirm(AskedToConfirm { command: OrNew::Known(it.asked.command.name()), summary, token, detail: None });
+        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked, until: None, project: None, session: place.and_then(|token| token.session), tab: place.and_then(|token| token.tab) }
+    };
+    Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
+}
+
+fn answered() -> Refusal {
+    Refusal::new(ErrorCode::AlreadyAnswered, "This was answered, or isn't asked any more.")
+}
+
+impl Handle for ConfirmAccept {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let Question { asked, about, what, token, .. } = cx.model.engine.asks.remove(&self.ask).ok_or_else(answered)?;
+        let right = tokens_match(self.token.reveal(), token.reveal());
+        if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &about) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
+        }
+        cx.turn.ready.push(Ready::Command(Asked { agreed: Some(what), ..asked }));
+        Ok(Done {}.into())
+    }
+}
+/// (In the same time wherever they differ.)
+fn tokens_match(one: &str, other: &str) -> bool {
+    one.len() == other.len() && one.bytes().zip(other.bytes()).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+}
+
+impl Handle for ConfirmCancel {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let question = cx.model.engine.asks.get(&self.ask).ok_or_else(answered)?;
+        let theirs = question.asked.caller == *cx.caller;
+        // The user at the machine may drop any. Elsewhere they were asked only what they could have agreed to.
+        if !theirs && !matches!(cx.caller, Caller::UserHere {}) && !may_answer(cx.caller.asker(&Given(cx.model)), question.asked.command.name(), &question.about) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "This question isn't yours."));
+        }
+        let asked = cx.model.engine.asks.remove(&self.ask).expect("just seen").asked;
+        let why = if theirs && !cx.caller.is_user() { Refusal::new(ErrorCode::Cancelled, "It was cancelled.") } else { Refusal::new(ErrorCode::Declined, "The user doesn't want this.") };
+        cx.turn.ready.push(Ready::Refuse(asked, why));
+        Ok(Done {}.into())
+    }
+}
+
+impl Handle for RequestCancel {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let none = || Refusal::new(ErrorCode::NotFound, "None of your requests that still run has this id.");
+        if let Some(ask) = cx.model.engine.asked_about(self.request) {
+            let asked = cx.model.engine.asks.get(&ask).filter(|question| question.asked.caller == *cx.caller).ok_or_else(none)?.asked.clone();
+            cx.model.engine.asks.remove(&ask);
+            cx.turn.ready.push(Ready::Refuse(asked, Refusal::new(ErrorCode::Cancelled, "It was cancelled.")));
+            return Ok(Done {}.into());
+        }
+        let (wait, _) = cx.waits.of_requests().find(|(_, asked)| asked.id == self.request && asked.caller == *cx.caller).ok_or_else(none)?;
+        cx.turn.ready.push(Ready::Cancel(wait));
+        Ok(Done {}.into())
+    }
+}
+
+impl Handle for RequestOutcome {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<RequestOutcomeReply> {
+        let own = &cx.model.engine;
+        let unknown = RequestOutcomeReply::Unknown(NoAnswer {});
+        let mine = |by: &Caller, outcome| if by == cx.caller { outcome } else { unknown.clone() };
+        if let Some(record) = own.requests.get(&self.request) {
+            return Ok(mine(&record.by, record.outcome()).into());
+        }
+        let waits = cx.waits.of_requests().map(|(_, asked)| asked).chain(own.asks.iter().map(|(_, question)| &question.asked));
+        if let Some(asked) = waits.into_iter().find(|asked| asked.id == self.request) {
+            return Ok(mine(&asked.caller, RequestOutcomeReply::Running(NoAnswer {})).into());
+        }
+        Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
+    }
+}
+
+stubs! {
+    desk: Help StateGet;
+}

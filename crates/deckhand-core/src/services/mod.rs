@@ -1,1 +1,24 @@
 //! Long-running programs that Deckhand keeps running.
+
+use deckhand_protocol::{command::automation::ServiceRow, id::ServiceId, table::Table};
+
+use crate::{
+    engine::command::stubs,
+    model::{Domain, rows::state},
+    views::See,
+};
+
+state! {
+    pub struct Services {}
+}
+#[derive(Debug)]
+pub enum News {}
+impl Domain for Services {}
+
+pub fn services(_: &See<'_>) -> Option<Table<ServiceId, ServiceRow>> {
+    None
+}
+
+stubs! {
+    automation: ServiceList ServiceLogs ServiceStart ServiceStop ServiceRestart ServiceSave ServiceDelete;
+}

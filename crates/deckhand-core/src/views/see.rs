@@ -1,0 +1,161 @@
+//! Who reads, and so what may be said. Whatever tells somebody something goes through here: views, answers, questions to
+//! the user, and the sentences of a refusal.
+
+use deckhand_protocol::{
+    caller::Caller,
+    error::{ErrorCode, Refusal},
+    text::{FileArg, FileKind, HostPath},
+};
+
+use crate::model::{Model, place::Place};
+
+/// The model, for one reader.
+#[derive(Clone, Copy)]
+pub struct See<'a> {
+    pub model: &'a Model,
+    pub who: &'a Caller,
+}
+
+/// Whether somebody isn't at this machine: then they aren't told where things are on it.
+pub fn is_elsewhere(who: &Caller) -> bool {
+    match who {
+        Caller::UserInBrowser { .. } | Caller::UserElsewhere { .. } => true,
+        Caller::Agent { agent, .. } => agent.machine.is_some(),
+        _ => false,
+    }
+}
+
+impl See<'_> {
+    pub fn is_elsewhere(&self) -> bool {
+        is_elsewhere(self.who)
+    }
+    /// A path that the reader can send back: a handle for whoever isn't here (`Cx::place` takes both).
+    pub fn file(&self, place: &Place) -> FileArg {
+        if !self.is_elsewhere() {
+            return place.told().into();
+        }
+        let handle = self.model.engine.handle(place);
+        FileArg::new(handle.unwrap_or_else(|| name(place).into())).expect("a handle or a name")
+    }
+    /// A path to look at. Whoever isn't here gets none.
+    pub fn host(&self, place: &Place) -> Option<HostPath> {
+        (!self.is_elsewhere()).then(|| place.told())
+    }
+    /// For a sentence: the whole path, or its name for whoever isn't here.
+    pub fn named(&self, place: &Place) -> String {
+        if self.is_elsewhere() { name(place).into() } else { place.told().into_string() }
+    }
+    /// A sentence of somebody else, like git or an agent: every path in it becomes its name for whoever isn't here.
+    pub fn words(&self, text: &str) -> String {
+        if self.is_elsewhere() { without_folders(text) } else { text.into() }
+    }
+    /// The same for a refusal. The engine does it with every one that it sends.
+    pub fn refusal(&self, refusal: Refusal) -> Refusal {
+        // (one that a setting lifts says a sentence of the policy's own)
+        if !self.is_elsewhere() || refusal.lift().is_some() {
+            return refusal;
+        }
+        let said = Refusal::new(refusal.code(), self.words(refusal.message()));
+        refusal.detail().cloned().into_iter().fold(said, Refusal::with)
+    }
+    /// What the reader named: a path here, or what they were given in place of one. `base`: the folder of their session,
+    /// for a path that begins nowhere.
+    pub fn place(&self, arg: &FileArg, base: Option<&Place>) -> Result<Place, Refusal> {
+        let none = || Refusal::new(ErrorCode::NotFound, format!("There is no {arg}."));
+        let engine = &self.model.engine;
+        let found = match arg.kind() {
+            FileKind::Handle { checkout, inside } => engine.root(checkout).and_then(|root| root.inside(inside)),
+            FileKind::Relative(path) => base.and_then(|base| base.inside(path)),
+            FileKind::Whole(_) | FileKind::Home(_) if self.is_elsewhere() => None,
+            FileKind::Whole(path) => Place::new(path).ok(),
+            FileKind::Home(path) => engine.home().and_then(|home| home.inside(path)),
+        };
+        found.ok_or_else(none)
+    }
+}
+
+fn name(place: &Place) -> &str {
+    if place.name().is_empty() { "/" } else { place.name() }
+}
+
+/// Each path in a text, by its last part. One starts at `/`, `~/` or `C:\` after a start, a space or a mark, and ends at a
+/// quote, a bracket or the line's end. It goes on across a space only to a word with another `/` (`/Users/jane doe/x`).
+/// The address of a page isn't one.
+fn without_folders(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut before = None;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("://") && !rest.starts_with(":///") {
+            let (address, after) = rest.split_at(rest.find([' ', '\t', '\n', '"', '\'', '`', ')', ']', '>']).unwrap_or(rest.len()));
+            out += address;
+            rest = after;
+        } else if starts_path(rest) && !before.is_some_and(is_word) {
+            let (path, after) = rest.split_at(path_length(rest));
+            let core = path.trim_end_matches(['.', ',', ':', ';', '!', '?', '/', '\\']);
+            out += core.rsplit(['/', '\\']).next().unwrap_or_default();
+            out += &path[core.len()..];
+            before = path.chars().last();
+            rest = after;
+        } else {
+            out.push(c);
+            before = Some(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '-')
+}
+fn starts_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let drive = matches!(bytes, [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic());
+    text.starts_with('/') || text.starts_with("~/") || drive
+}
+fn path_length(text: &str) -> usize {
+    let ends = |c: char| matches!(c, '\n' | '\r' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | '|');
+    let mut at = 0;
+    loop {
+        at += text[at..].find(|c| c == ' ' || c == '\t' || ends(c)).unwrap_or(text.len() - at);
+        let after = text[at..].trim_start_matches([' ', '\t']);
+        if after.len() == text.len() - at || after.is_empty() {
+            return at;
+        }
+        // a space: does the next word go on with a folder?
+        let word = after.find(|c| c == ' ' || c == '\t' || c == '/' || c == '\\' || ends(c)).unwrap_or(after.len());
+        if word == 0 || !after[word..].starts_with(['/', '\\']) {
+            return at;
+        }
+        at = text.len() - after.len() + word;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v1's cases (`ui_view_redacts_paths_in_text`), and what they missed.
+    #[test]
+    fn a_text_loses_its_folders() {
+        for (text, want) in [
+            ("duplicate: /Users/jane doe/My Repo/AGENTS.md and /Users/jane doe/My Repo/CLAUDE.md", "duplicate: AGENTS.md and CLAUDE.md"),
+            (r#"read "/Users/jane doe/notes.md" twice"#, r#"read "notes.md" twice"#),
+            ("(/Users/jane/x/y.md)", "(y.md)"),
+            ("from file:///Users/jane/proj/z.md, then", "from file:z.md, then"),
+            ("project:/Users/jane/proj", "project:proj"),
+            ("~/jane-stuff/a.md changed", "a.md changed"),
+            (r"C:\Users\jane\b.md", "b.md"),
+            ("/Users/jane/repo/", "repo/"),
+            ("and/or 1/2 stays", "and/or 1/2 stays"),
+            ("see https://example.com/a/b (or /Users/jane/x)", "see https://example.com/a/b (or x)"),
+            ("no path at all", "no path at all"),
+            ("ö/Users/jane/ü.md", "ö/Users/jane/ü.md"),
+            ("é: /Users/jane/ü.md é", "é: ü.md é"),
+            ("two\n/Users/jane/a\n/Users/jane/b", "two\na\nb"),
+            ("", ""),
+        ] {
+            assert_eq!(without_folders(text), want, "{text}");
+        }
+    }
+}

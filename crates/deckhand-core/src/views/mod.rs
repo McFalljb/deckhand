@@ -1,94 +1,173 @@
-//! What each viewer sees, computed from the model alone.
+//! What each client sees, computed from the model alone. A view is a function of `See`: the model, and who looks.
+
+pub mod see;
 
 use std::collections::BTreeMap;
 
 use deckhand_protocol::{
+    authority::{Is, Target, Verdict, decide},
     caller::Caller,
-    number::Count,
-    view::{ViewName, Views, ViewsDelta},
+    command::CommandName,
+    frame::Channel,
+    limits::FRAME_BYTES_MAX,
+    message::{CoreMessage, write},
+    number::{Count, Serial},
+    policy::Reach,
+    stream::Streamed,
+    view::{ClientView, MIRROR, Selector, ViewDelta, ViewFull, ViewLarge, ViewName, ViewRev, Views, ViewsDelta},
 };
 
-use crate::model::Model;
+pub use see::See;
 
-/// What a view is built from: the model, and who it is for. What that one may not see goes through here, or not at all.
-pub struct See<'a> {
-    pub model: &'a Model,
-    pub who: &'a Caller,
-}
+use crate::{
+    engine::{
+        io::{Io, LinkId, Sent},
+        tokens::Given,
+    },
+    model::Model,
+    tables,
+};
+
+/// The channel that a whole view goes over when it is too large for a message. Terminals get those above it.
+const LARGE: Channel = Channel::MIN;
 
 /// What a client was sent last, and what that was built from.
-#[derive(Default)]
 pub struct Shown {
+    wanted: Vec<ViewName>,
     views: Views,
-    /// For each view it has: the tables that were looked at, and the generation each had.
-    read: BTreeMap<ViewName, Vec<(usize, u64)>>,
-    rev: u32,
+    /// For each view it has: the tables that were looked at, and the generation each had. The one under `None` is of who
+    /// may see what.
+    read: BTreeMap<Option<ViewName>, Read>,
+    rev: Count,
+    /// It has no room for a change now. It gets everything whole when it has.
+    waits: bool,
+}
+/// Which tables, and the generation each had.
+type Read = Vec<(usize, u64)>;
+
+/// Whether somebody may be shown a view at all. What of it is each view's own matter.
+fn may_see(see: &See<'_>, view: ViewName) -> bool {
+    match see.who {
+        Caller::UserHere {} | Caller::UserInBrowser { .. } | Caller::UserElsewhere { .. } => true,
+        Caller::Plugin { .. } => view.is_for_plugins() && may_look_everywhere(see),
+        Caller::Agent { .. } | Caller::Script {} => view != ViewName::Plugins && may_look_everywhere(see),
+        Caller::Sandboxed { .. } | Caller::App { .. } | Caller::TabHost { .. } | Caller::Core {} => false,
+    }
+}
+fn may_look_everywhere(see: &See<'_>) -> bool {
+    let all = Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false });
+    decide(see.who.asker(&Given(see.model)), CommandName::StateGet, &all) == Verdict::Allow
 }
 
-macro_rules! views {
-    ($( $field:ident $view:ident: $($build:ident)::*; )*) => {
-        fn build(view: ViewName, see: &See<'_>, views: &mut Views) {
-            match view {
-                $( ViewName::$view => views.$field = Some(crate::$($build)::*(see)), )*
-                _ => {}
-            }
-        }
-        fn take(view: ViewName, from: &mut Views, to: &mut Views) {
-            match view {
-                $( ViewName::$view => to.$field = from.$field.take(), )*
-                _ => {}
-            }
-        }
-        fn put(view: ViewName, from: &mut Views, to: &mut Views) {
-            match view {
-                $( ViewName::$view if from.$field.is_some() => to.$field = from.$field.take(), )*
-                _ => {}
-            }
-        }
-    };
-}
-views! {
-    tabs Tabs: sessions::tabs;
-    notifications Notifications: activity::bell;
+/// The caller's own view of itself.
+pub(crate) fn client(see: &See<'_>) -> ClientView {
+    ClientView { caller: see.who.clone() }
 }
 
 impl Shown {
-    pub fn views(&self) -> &Views {
-        &self.views
+    /// `rev`: the last one that this client was sent, by whichever link.
+    pub fn of(wanted: &[Selector], rev: Count) -> Self {
+        let each = |selector: &Selector| match selector {
+            Selector::View(one) => vec![one.view],
+            Selector::Mirror(_) => MIRROR.to_vec(),
+        };
+        Self { wanted: wanted.iter().flat_map(each).collect(), views: Views::default(), read: BTreeMap::new(), rev, waits: false }
     }
     pub fn rev(&self) -> Count {
-        self.rev.into()
+        self.rev
     }
-    /// A client subscribes: it is sent these views whole.
-    pub fn begin(&mut self, wanted: &[ViewName], model: &Model, who: &Caller) -> &Views {
-        self.views = Views::default();
-        self.read = wanted.iter().map(|view| (*view, build_noting(*view, model, who, &mut self.views))).collect();
-        self.rev += 1;
-        &self.views
+
+    /// Everything whole: at first, and where a slow reader has room again.
+    pub fn all(&mut self, see: &See<'_>, run: Serial, link: LinkId, io: &mut dyn Io) {
+        self.build_all(see);
+        self.rev = next(self.rev);
+        self.waits = false;
+        self.send_whole(run, link, io);
     }
-    /// Builds again what was built from something that moved. `None`: it looks the same.
-    pub fn moved(&mut self, model: &Model, who: &Caller) -> Option<ViewsDelta> {
-        let tables = model.tables();
+    /// What moved. Built again is only what was built from something that moved.
+    pub fn moved(&mut self, see: &See<'_>, run: Serial, link: LinkId, io: &mut dyn Io) {
+        let tables = see.model.tables();
+        let has_moved = |read: &Read| read.iter().any(|(table, generation)| tables[*table].generation() != *generation);
+        if self.waits {
+            return;
+        }
+        if self.read.get(&None).is_some_and(has_moved) {
+            let had: Vec<_> = self.read.keys().copied().collect();
+            let before = std::mem::take(&mut self.views);
+            self.build_all(see);
+            if !had.iter().eq(self.read.keys()) {
+                return self.all(see, run, link, io);
+            }
+            return self.send_moved(before.diff(&self.views), run, link, io);
+        }
         let (mut old, mut new) = (Views::default(), Views::default());
         for (view, read) in &mut self.read {
-            if read.iter().any(|(table, generation)| tables[*table].generation() != *generation) {
-                *read = build_noting(*view, model, who, &mut new);
-                take(*view, &mut self.views, &mut old);
+            if let Some(view) = view
+                && has_moved(read)
+            {
+                *read = noting(see.model, || tables::build(*view, see, &mut new));
+                tables::take(*view, &mut self.views, &mut old);
             }
         }
-        let delta = old.diff(&new);
-        self.read.keys().for_each(|view| put(*view, &mut new, &mut self.views));
-        self.rev += u32::from(delta.is_some());
-        delta
+        let moved = old.diff(&new);
+        self.read.keys().flatten().for_each(|view| tables::take(*view, &mut new, &mut self.views));
+        self.send_moved(moved, run, link, io);
+    }
+
+    fn build_all(&mut self, see: &See<'_>) {
+        self.views = Views::default();
+        let mut seen = vec![];
+        let who = noting(see.model, || seen = self.wanted.iter().copied().filter(|view| may_see(see, *view)).collect());
+        self.read = seen.into_iter().map(|view| (Some(view), noting(see.model, || tables::build(view, see, &mut self.views)))).collect();
+        self.read.insert(None, who);
+    }
+    fn send_moved(&mut self, moved: Option<ViewsDelta>, run: Serial, link: LinkId, io: &mut dyn Io) {
+        let Some(moved) = moved else { return };
+        let after = self.rev;
+        self.rev = next(after);
+        let message = write(&CoreMessage::ViewDelta(ViewDelta { after, at: ViewRev { epoch: run, rev: self.rev }, moved }));
+        if message.len() > FRAME_BYTES_MAX as usize {
+            self.send_whole(run, link, io);
+        } else {
+            self.waits = io.view(link, message) == Sent::No;
+        }
+    }
+    fn send_whole(&mut self, run: Serial, link: LinkId, io: &mut dyn Io) {
+        let at = ViewRev { epoch: run, rev: self.rev };
+        let message = write(&CoreMessage::ViewFull(ViewFull { at, views: self.views.clone() }));
+        if message.len() <= FRAME_BYTES_MAX as usize {
+            self.waits = io.view(link, message) == Sent::No;
+            return;
+        }
+        let bytes = write(&self.views);
+        self.waits = io.view(link, write(&CoreMessage::ViewLarge(ViewLarge { at, views: Streamed::new(LARGE, &bytes) }))) == Sent::No;
+        if !self.waits && io.stream(link, LARGE, bytes.into()) == Sent::No {
+            io.drop_link(link);
+        }
+    }
+
+    /// What was put together from changes is what it would be if it were built now.
+    pub fn check(&self, see: &See<'_>) {
+        if self.waits {
+            return;
+        }
+        let mut fresh = Views::default();
+        for view in self.wanted.iter().filter(|view| may_see(see, **view)) {
+            tables::build(*view, see, &mut fresh);
+        }
+        assert_eq!(self.views, fresh, "{:?} sees something old", see.who);
     }
 }
+fn next(rev: Count) -> Count {
+    Count::new(rev.get() + 1).expect("nobody counts that far")
+}
 
-/// Builds a view, and says which tables it looked at.
-fn build_noting(view: ViewName, model: &Model, who: &Caller, into: &mut Views) -> Vec<(usize, u64)> {
+/// Which tables somebody looks at meanwhile.
+fn noting(model: &Model, look: impl FnOnce()) -> Read {
     let tables = model.tables();
     for table in &tables {
         table.take_seen();
     }
-    build(view, &See { model, who }, into);
+    look();
     tables.iter().enumerate().filter(|(_, table)| table.take_seen()).map(|(at, table)| (at, table.generation())).collect()
 }

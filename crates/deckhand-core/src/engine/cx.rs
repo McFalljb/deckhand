@@ -1,49 +1,51 @@
 //! What a handler works with: the model, and everything else it may do.
 
-use std::{
-    any::Any,
-    collections::{BTreeMap, VecDeque},
-    fmt::Debug,
-    path::Path,
-    time::Duration,
-};
+use std::{any::Any, collections::VecDeque, fmt::Debug, time::Duration};
 
-use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
-    command::CommandArgs,
+    command::Wire,
     error::{ErrorCode, Refusal},
-    id::{Id, Kind, Seq, TabId},
-    message::{CallWhat, Final, TabCall, WithReply},
-    number::Count,
+    id::{Id, Kind, Seq, SessionId, TabId},
+    json::Typed,
+    message::{CallWhat, CoreMessage, Final, Happened, WithReply},
+    text::{FileArg, Secret, Sha256},
 };
 
 use super::{
-    Asked,
     command::{Answer, Later, Outcome, Told},
-    io::{Io, Job, LinkId, Now, Slot, Work},
-    slots::Slots,
+    hex,
+    io::{Effect, Io, LinkId, Now, ProcessId},
+    on::{On, To, What},
+    requests::Asked,
+    waits::Waits,
 };
-use crate::model::{Model, News};
+use crate::{
+    model::{Model, News, place::Place},
+    views::See,
+};
 
-/// What a request does once it needn't wait any more. It holds ids and what the caller said, never what the model says.
-pub trait Step: Debug + 'static {
+/// What goes on once something came. It holds ids and what the caller said, never what the model says: that has moved on.
+pub trait Step: Debug + Clone + 'static {
     /// What it waits for.
     type Came: 'static;
-    type Reply: deckhand_protocol::command::Wire;
-    /// `came`, or why it won't: too late, cancelled, the one who was asked is gone. `came?` refuses the request with that.
+    type Reply: Wire;
+    /// `came`, or why it doesn't: too late, cancelled, whoever was asked is gone. `came?` refuses the request with that.
+    ///
+    /// If what it does can't be stored, it is undone, and this is called again with that as the reason.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
 }
 
+pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
-    fn go_on(self: Box<Self>, cx: &mut Cx<'_>, came: Result<Box<dyn Any>, Refusal>) -> Result<Told, Refusal>;
+    fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
     fn as_any(&self) -> &dyn Any;
 }
 impl<S: Step> AnyStep for S {
-    fn go_on(self: Box<Self>, cx: &mut Cx<'_>, came: Result<Box<dyn Any>, Refusal>) -> Result<Told, Refusal> {
+    fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
-        Step::go_on(*self, cx, came).map(|answer| match answer {
-            Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: deckhand_protocol::json::Typed::of(&reply) })),
+        Step::go_on(self.clone(), cx, came).map(|answer| match answer {
+            Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: Typed::of(&reply) })),
             Answer::Later(_) => Told::Later,
         })
     }
@@ -52,50 +54,51 @@ impl<S: Step> AnyStep for S {
     }
 }
 
-type Read = fn(Final) -> Result<Box<dyn Any>, Refusal>;
-pub(super) enum On {
-    Call {
-        call: Count,
-        link: LinkId,
-        read: Read,
-    },
-    Slot(Slot),
-    /// A domain says when.
-    Word,
-}
-pub(super) struct Waiting {
-    pub asked: Option<Asked>,
+/// Something to wait for, and what goes on then.
+#[derive(Debug)]
+pub(super) struct Begun {
+    pub what: What,
+    pub at_most: Duration,
     pub step: Box<dyn AnyStep>,
-    pub on: On,
-    pub until: Option<Moment>,
 }
-/// A request that can go on.
+/// Something that can go on, in a unit of its own.
 pub(super) enum Ready {
-    Step(u64, Result<Box<dyn Any>, Refusal>),
+    Step(u64, Came),
     /// The user has agreed to it.
     Command(Asked),
-}
-pub(super) enum Out {
-    Call { link: LinkId, call: Count, what: CallWhat },
-    Start { slot: Slot, job: Box<dyn Job> },
+    /// It is over without having begun.
+    Refuse(Asked, Refusal),
+    /// Whoever sent it doesn't want it any more.
+    Cancel(u64),
 }
 
-/// What a turn did besides changing the model. It leaves once the turn is stored.
+/// What was done besides changing the model. It leaves once that is stored.
 #[derive(Default)]
 pub(super) struct Turn {
     pub news: VecDeque<News>,
-    pub out: Vec<Out>,
-    pub waiting: Option<Waiting>,
-    pub ended: Vec<Ready>,
-    /// A file of the user's was written: that can't be taken back.
-    pub wrote: bool,
+    /// What this request goes on with.
+    pub waiting: Option<Begun>,
+    /// What nobody waits for.
+    pub begun: Vec<Begun>,
+    pub ready: Vec<Ready>,
+    pub events: Vec<Happened>,
+    pub messages: Vec<(LinkId, CoreMessage)>,
+    pub dropped: Vec<LinkId>,
 }
 impl Turn {
-    pub fn did(&self) -> bool {
-        self.wrote || !self.out.is_empty() || self.waiting.is_some() || !self.ended.is_empty()
+    fn all_begun(&self) -> impl Iterator<Item = &Begun> {
+        self.waiting.iter().chain(&self.begun)
     }
-    pub fn leaves(&self) -> bool {
-        !self.out.is_empty()
+    pub fn did(&self) -> bool {
+        self.all_begun().next().is_some() || !(self.ready.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.dropped.is_empty())
+    }
+    /// Whether something leaves that must not be done twice. (Not a save: its file is synced by itself, and what became of
+    /// its request nobody knows after a power cut anyway: the store begins a new epoch then.)
+    pub fn acts(&self) -> bool {
+        self.all_begun().any(|begun| matches!(&begun.what, What::Call { effect: Effect::Acts, .. } | What::Job { effect: Effect::Acts, .. }))
+    }
+    pub fn saves(&self) -> bool {
+        self.all_begun().any(|begun| matches!(&begun.what, What::Save { .. }))
     }
 }
 
@@ -103,65 +106,127 @@ pub struct Cx<'a> {
     pub model: &'a mut Model,
     /// Whose command this is; the core's own for what nobody asked for.
     pub caller: &'a Caller,
+    pub(super) asked: Option<&'a Asked>,
     pub(super) now: Now,
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
-    pub(super) waits: &'a BTreeMap<u64, Waiting>,
-    pub(super) window: Option<LinkId>,
-    pub(super) slots: &'a mut Slots,
+    pub(super) waits: &'a Waits,
 }
 
 impl Cx<'_> {
     pub fn now(&self) -> Now {
         self.now
     }
+    /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
+    pub fn link(&self) -> Option<LinkId> {
+        self.model.engine.link_of(self.asked?.id.client)
+    }
+    /// The tab and the session that the caller is in itself.
+    pub fn at(&self) -> (Option<TabId>, Option<SessionId>) {
+        self.model.engine.of(self.caller).map_or((None, None), |token| (token.tab, token.session))
+    }
+    /// Refuses what somebody would do to the tab, or to the whole session, that they are in themselves.
+    pub fn not_itself(&self, tab: Option<TabId>, session: Option<SessionId>) -> Result<(), Refusal> {
+        let (own_tab, own_session) = self.at();
+        let itself = tab.is_some() && tab == own_tab || session.is_some() && session == own_session;
+        if itself { Err(Refusal::new(ErrorCode::NotNow, "This is where you run yourself.")) } else { Ok(()) }
+    }
+    /// The model for whoever sent the command: to say something with a path or somebody else's words in it.
+    pub fn see(&self) -> See<'_> {
+        See { model: self.model, who: self.caller }
+    }
+    /// What the caller means by a path. `base`: the folder of their session.
+    pub fn place(&self, arg: &FileArg, base: Option<&Place>) -> Result<Place, Refusal> {
+        self.see().place(arg, base)
+    }
     /// One that was never used, and never will be again.
     pub fn new_id<K: Kind<Local = Seq>>(&mut self) -> Id<K> {
-        let last = self.model.engine.ids.get(&K::PREFIX.to_string()).copied().unwrap_or(0);
-        self.model.engine.ids.insert(K::PREFIX.into(), last + 1);
-        Id::here(last + 1)
+        Id::here(self.model.engine.count(K::PREFIX))
+    }
+    /// From now on somebody elsewhere can be told of this folder and of what is in it: as a handle, and never its path.
+    pub fn show_folder(&mut self, folder: &Place) {
+        if !self.model.engine.folders.iter().any(|(_, it)| it == folder) {
+            let handle = hex(&self.io.random()[..16]);
+            self.model.engine.folders.insert(handle, folder.clone());
+        }
+    }
+    /// Nobody can guess it.
+    pub fn random_secret(&mut self) -> Secret {
+        Secret::new(Sha256(self.io.random()).to_string())
+    }
+    /// Whether this very program still runs. When in doubt, no.
+    pub fn runs(&self, process: ProcessId) -> bool {
+        self.io.runs(process)
     }
     /// To the domains that use this one: each hears it in this turn, after the handler.
     pub fn tell(&mut self, news: impl Into<News>) {
         self.turn.news.push_back(news.into());
     }
+    /// An event, for whoever listens.
+    pub fn happened(&mut self, what: Happened) {
+        self.turn.events.push(what);
+    }
+    /// To one client, after its views. What it says goes through a `See` for that client.
+    pub fn send(&mut self, link: LinkId, message: CoreMessage) {
+        self.turn.messages.push((link, message));
+    }
+    /// Ends a link: whoever is there may nothing any more.
+    pub(super) fn drop_link(&mut self, link: LinkId) {
+        self.turn.dropped.push(link);
+    }
 
-    fn later<S: Step>(&mut self, on: On, at_most: Duration, step: S) -> Outcome<S::Reply> {
-        let until = Some(self.now.mono.after(at_most));
-        let before = self.turn.waiting.replace(Waiting { asked: None, step: Box::new(step), on, until });
-        assert!(before.is_none(), "a request waits for one thing at a time");
+    /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
+    pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
+        if let Some(asked) = self.asked {
+            if asked.cancelled {
+                return Err(Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
+            }
+            self.model.engine.has_room(asked, self.waits)?;
+        }
+        let begun = self.hold(on, step)?;
+        assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
         Ok(Answer::Later(Later(())))
     }
-    /// Asks this machine's window about a tab, and goes on with its answer: a reply to `command`.
-    pub fn ask_window<C: CommandArgs, S: Step<Came = C::Reply>>(&mut self, tab: TabId, command: C, step: S) -> Outcome<S::Reply>
-    where
-        C::Reply: 'static,
-    {
-        let Some(link) = self.window else { return Err(Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open.")) };
-        let call = self.new_id::<deckhand_protocol::id::Ask>().local.get();
-        let call = Count::new(call).expect("counted");
-        self.turn.out.push(Out::Call { link, call, what: CallWhat::Tab(TabCall { tab, by: self.caller.clone(), command: command.into() }) });
-        let read: Read = |answer| answer.read::<C>().map(|reply| Box::new(reply) as Box<dyn Any>);
-        self.later(On::Call { call, link, read }, Duration::from_secs(10), step)
+    /// Begins something that nobody asked for: from `hear`, `due` or beside a request, which doesn't wait for it. The same
+    /// again, while the first hasn't started, is one. If there is no room, keep a mark and come back in `due`.
+    pub fn begin<S: Step>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
+        let begun = self.hold(on, step)?;
+        if let What::Job { pool, .. } = begun.what {
+            let same = |what: &dyn Debug, step: &dyn Debug| format!("{what:?} {step:?}") == format!("{:?} {:?}", begun.what, begun.step);
+            if self.waits.queued(pool).any(|(job, step)| same(job, step)) || self.turn.begun.iter().any(|other| same(&other.what, &other.step)) {
+                return Ok(());
+            }
+        }
+        self.turn.begun.push(begun);
+        Ok(())
     }
-    /// Has a worker do it, and goes on with what it made.
-    pub fn work<W: Work, S: Step<Came = W::Made>>(&mut self, work: W, at_most: Duration, step: S) -> Outcome<S::Reply> {
-        let slot = self.slots.take().ok_or_else(|| Refusal::new(ErrorCode::Busy, "Too much is being done already."))?;
-        self.turn.out.push(Out::Start { slot, job: Box::new(work) });
-        self.later(On::Slot(slot), at_most, step)
+    fn hold<S: Step>(&mut self, on: On<S::Came>, step: S) -> Result<Begun, Refusal> {
+        let On { mut what, at_most, .. } = on;
+        match &mut what {
+            What::Call { to, what, .. } => {
+                let window = || self.model.engine.window().ok_or_else(|| Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open."));
+                let link = if let To::Link(link) = to { *link } else { window()? };
+                if !self.model.engine.links().any(|(id, _)| *id == link) {
+                    return Err(Refusal::new(ErrorCode::Gone, "Whoever could do this isn't connected any more."));
+                }
+                *to = To::Link(link);
+                if let CallWhat::Tab(call) = what {
+                    call.by = self.caller.clone();
+                }
+            }
+            What::Job { pool, .. } => {
+                let more = self.turn.all_begun().filter(|begun| matches!(&begun.what, What::Job { pool: other, .. } if other == pool)).count();
+                if !self.waits.has_room(*pool, more) {
+                    return Err(Refusal::new(ErrorCode::QueueFull, "Too much of this is being done already."));
+                }
+            }
+            What::Save { .. } | What::Word => {}
+        }
+        Ok(Begun { what, at_most, step: Box::new(step) })
     }
-    /// Goes on when a domain says so, with `end`.
-    pub fn wait<S: Step>(&mut self, at_most: Duration, step: S) -> Outcome<S::Reply> {
-        self.later(On::Word, at_most, step)
-    }
-    /// What every request with such a step waited for has come. Each goes on in a turn of its own, right after this one.
+    /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {
-        let waits = self.waits.iter().filter(|(_, waiting)| waiting.step.as_any().downcast_ref::<S>().is_some_and(&which));
-        self.turn.ended.extend(waits.map(|(wait, _)| Ready::Step(*wait, Ok(Box::new(came.clone())))));
-    }
-    /// Writes a file of the user's. Not even a refusal takes it back.
-    pub fn save(&mut self, path: &Path, text: &[u8]) -> Result<(), Refusal> {
-        self.turn.wrote = true;
-        self.io.save(path, text)
+        let waits = self.waits.with::<S>().filter(|(_, step)| which(step));
+        self.turn.ready.extend(waits.map(|(wait, _)| Ready::Step(wait, Ok(Box::new(came.clone())))));
     }
 }

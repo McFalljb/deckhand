@@ -125,7 +125,7 @@ views! {
     panes Panes "panes": Table<SessionId, SessionPanes>;
     #[doc = "Every agent, in a tab or not."]
     agents Agents "agents": Table<AgentId, AgentRow>;
-    #[doc = "Conversations that aren't open."]
+    #[doc = "Conversations that aren't open, of every account. No plugin gets this."]
     history History "history": Table<ConversationId, ConversationRow>;
     #[doc = "Open documents. Their text comes with `doc.open`."]
     docs Docs "docs": Table<DocId, DocRow>;
@@ -196,14 +196,14 @@ pub const MIRROR: &[ViewName] = &[
 ];
 
 impl ViewName {
-    /// Whether a plugin may see it, if it may read what the desk shows at all. Not what other plugins store,
-    /// nor questions to the user, nor what is said in a conversation, nor the texts agents are instructed by.
+    /// Whether a plugin may see it, if it may read what the desk shows at all. Not what other plugins store, nor questions
+    /// to the user, nor the conversations there were or what is said in one, nor the texts agents are instructed by.
     pub fn is_for_plugins(self) -> bool {
         match self {
-            Self::Projects | Self::Sessions | Self::Tabs | Self::Panes | Self::Agents | Self::History | Self::Docs | Self::Start => true,
+            Self::Projects | Self::Sessions | Self::Tabs | Self::Panes | Self::Agents | Self::Docs | Self::Start => true,
             Self::Attention | Self::Notifications | Self::Workspaces | Self::FileTree | Self::Jobs | Self::Services | Self::Atlas | Self::Tools => true,
             Self::Usage | Self::Settings | Self::Status | Self::Desk | Self::Navigation | Self::Client | Self::Actions => true,
-            Self::Chat | Self::Recoverable | Self::Confirmations | Self::Plugins | Self::Library => false,
+            Self::History | Self::Chat | Self::Recoverable | Self::Confirmations | Self::Plugins | Self::Library => false,
         }
     }
 }

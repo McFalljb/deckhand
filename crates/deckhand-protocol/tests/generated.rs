@@ -2,7 +2,10 @@
 
 use std::{fs, path::Path};
 
-use deckhand_protocol::r#gen::{FOLDER, differing, files, smt, stale, write};
+use deckhand_protocol::{
+    r#gen::{FOLDER, differing, files, smt, stale, write},
+    view::ViewName,
+};
 
 #[test]
 fn the_committed_files_are_up_to_date() {
@@ -41,7 +44,16 @@ fn the_plugin_sdk_is_made_of_the_types_themselves() {
     for there in ["PluginManifest", "PluginCapability", "PluginCall", "StoredValue", "PluginShown", "PluginBar", "Happened", "ServiceSpec", "SessionRow", "LocalApproved", "RemoteUiApproved"] {
         assert!(sdk.contains(&format!("export type {there} =")), "{there}");
     }
-    for never in ["Secret", "AskedToConfirm", "PluginView ", "ChatItem", "SkillRow", "ClientMessage", "Command "] {
+    for never in ["Secret", "AskedToConfirm", "PluginView ", "ChatItem", "ConversationRow", "SkillRow", "ClientMessage", "Command "] {
         assert!(!sdk.contains(&format!("export type {never}")), "{never}");
     }
+}
+
+/// Named one by one, so that a view which gets another name keeps its answer. v1 had `bundled_only` for the first.
+#[test]
+fn the_views_that_no_plugin_gets() {
+    let hidden: Vec<_> = ViewName::ALL.iter().copied().filter(|view| !view.is_for_plugins()).collect();
+    // The conversations of every account; texts nobody saved; what is said to an agent; the tokens of questions; what
+    // other plugins store; and the texts agents are instructed by.
+    assert_eq!(hidden, [ViewName::History, ViewName::Recoverable, ViewName::Chat, ViewName::Confirmations, ViewName::Plugins, ViewName::Library]);
 }

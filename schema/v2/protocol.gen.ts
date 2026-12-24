@@ -3197,7 +3197,7 @@ panes?: { readonly [key in SessionId]?: SessionPanes },
  */
 agents?: { readonly [key in AgentId]?: AgentRow },
 /**
- *Conversations that aren't open.
+ *Conversations that aren't open, of every account. No plugin gets this.
  */
 history?: { readonly [key in ConversationId]?: ConversationRow },
 /**
@@ -3313,7 +3313,7 @@ panes?: { readonly [key in SessionId]?: SessionPanes | null },
  */
 agents?: { readonly [key in AgentId]?: AgentRow | null },
 /**
- *Conversations that aren't open.
+ *Conversations that aren't open, of every account. No plugin gets this.
  */
 history?: { readonly [key in ConversationId]?: ConversationRow | null },
 /**

@@ -47225,7 +47225,7 @@
         },
         {
           "const": "history",
-          "description": "Conversations that aren't open.",
+          "description": "Conversations that aren't open, of every account. No plugin gets this.",
           "type": "string"
         },
         {
@@ -47564,7 +47564,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConversationRow"
           },
-          "description": "Conversations that aren't open.",
+          "description": "Conversations that aren't open, of every account. No plugin gets this.",
           "type": [
             "object",
             "null"
@@ -47907,7 +47907,7 @@
               }
             ]
           },
-          "description": "Conversations that aren't open.",
+          "description": "Conversations that aren't open, of every account. No plugin gets this.",
           "type": [
             "object",
             "null"

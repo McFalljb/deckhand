@@ -14,8 +14,6 @@ declare module "deckhand" {
     readonly panes?: { readonly [key in SessionId]?: SessionPanes };
     /** Every agent, in a tab or not. */
     readonly agents?: { readonly [key in AgentId]?: AgentRow };
-    /** Conversations that aren't open. */
-    readonly history?: { readonly [key in ConversationId]?: ConversationRow };
     /** Open documents. Their text comes with `doc.open`. */
     readonly docs?: { readonly [key in DocId]?: DocRow };
     /** What can be started, and with which account and model it would be. */
@@ -183,10 +181,6 @@ declare module "deckhand" {
   export type Control = "own_work" | "workspace" | "deckhand";
   export type ControlSetting = { role: AgentRole, needed: Control, };
   export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
-  /**
-   * `gone`: its file isn't there any more.
-   */
-  export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, gone: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
   export type Count = number;
   /**
    * What happens when an agent uses a capability. In order: a later one allows more.

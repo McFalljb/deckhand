@@ -40,8 +40,9 @@ use crate::{
     probe::{self, a_script},
 };
 
-/// A folder that nobody elsewhere may be told of.
+/// Folders that nobody elsewhere may be told of: the user's own, and others.
 pub const HOME: &str = "/home/ada";
+const FOLDERS: [&str; 4] = [HOME, "/srv/work", "/tmp/", "/Volumes/"];
 pub const WINDOW: &str = "the window's token";
 
 type Table = BTreeMap<(String, String), String>;
@@ -69,6 +70,8 @@ pub struct World {
     pub cancelled: BTreeSet<Slot>,
     pub runs: BTreeSet<ProcessId>,
     pub notes: Vec<String>,
+    /// The lines of `commands.log`.
+    pub happened: Vec<String>,
     /// Everything that left the core, in its order.
     pub trail: Vec<String>,
     /// The requests for which something left that does more than look.
@@ -125,7 +128,7 @@ impl There {
         let mut world = self.0.borrow_mut();
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         let text = String::from_utf8(message.to_vec()).expect("JSON");
-        assert!(!world.elsewhere.contains(&to) || !text.contains(HOME), "somebody elsewhere is told a folder: {text}");
+        assert!(!world.elsewhere.contains(&to) || !FOLDERS.iter().any(|folder| text.contains(folder)), "somebody elsewhere is told a folder: {text}");
         let what = serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"].as_str().unwrap().to_string();
         world.trail.push(format!("{what} {}", to.0));
     }
@@ -134,6 +137,10 @@ impl MessageBus for There {
     fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
         self.sends(to, &message);
         self.0.borrow_mut().links.entry(to).or_default().send(Sending::Message(message))
+    }
+    fn call(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        self.sends(to, &message);
+        self.0.borrow_mut().links.entry(to).or_default().call(message)
     }
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
         self.sends(to, &message);
@@ -165,8 +172,11 @@ impl Process for There {
 }
 impl Log for There {
     fn note(&mut self, line: &str) {
-        assert!(!line.contains(HOME), "the log has a folder in it: {line}");
+        assert!(!FOLDERS.iter().any(|folder| line.contains(folder)), "the log has a folder in it: {line}");
         self.0.borrow_mut().notes.push(line.into());
+    }
+    fn happened(&mut self, line: &[u8]) {
+        self.0.borrow_mut().happened.push(String::from_utf8(line.into()).expect("JSON"));
     }
     fn leaves(&mut self, effect: Effect, of: Option<RequestId>) {
         let mut world = self.0.borrow_mut();
@@ -466,11 +476,15 @@ impl Desk {
         incoming.piece(0, &bytes).unwrap();
         incoming.done().unwrap()
     }
-    /// What a client was sent, but for its views, which it takes in. No answer comes before its view, and none is lost.
+    /// What a client was sent, but for its views, which it takes in. It holds an answer until it has the view that this
+    /// speaks of, as every client does. Only on a new link can one come before its view, and none is lost.
     pub fn hears(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
+        self.hears_until(client, |_| false)
+    }
+    /// The same, and it reads no further than this message.
+    pub fn hears_until(&mut self, client: &mut Someone, last: impl Fn(&CoreMessage) -> bool) -> Vec<CoreMessage> {
         let mut others = vec![];
-        // (an answer that comes again on a new link can be there before the views are)
-        let mut early = vec![];
+        let mut held: Vec<(ViewRev, CoreMessage)> = vec![];
         while let Some(message) = self.next(client.link) {
             match &message {
                 CoreMessage::ViewDelta(delta) => client.views.delta(delta.clone()).expect("each change follows the one before"),
@@ -486,14 +500,23 @@ impl Desk {
                 CoreMessage::Result(ResultMessage { needs, serial, .. }) | CoreMessage::Finished(Finished { needs, serial, .. }) => {
                     assert_eq!(serial.get(), client.serial.get() + 1, "an answer is missing, or came twice: {message:?}");
                     client.serial = *serial;
-                    assert!(client.watches.is_empty() || !client.has_views || client.views.covers(*needs), "it came before its view: {message:?}");
-                    early.push(*needs);
-                    others.push(message);
+                    let has_it = client.watches.is_empty() || client.views.covers(*needs);
+                    assert!(has_it || !client.has_views, "it came before its view: {message:?}");
+                    if has_it {
+                        others.push(message)
+                    } else {
+                        held.push((*needs, message))
+                    }
+                    continue;
                 }
                 _ => others.push(message),
             }
+            if others.last().is_some_and(&last) {
+                break;
+            }
+            others.extend(held.extract_if(.., |(needs, _)| client.views.covers(*needs)).map(|(_, message)| message));
         }
-        assert!(!client.has_views || early.iter().all(|needs| client.views.covers(*needs)), "the views of an answer never came");
+        assert!(held.is_empty(), "the views of an answer never came: {held:?}");
         others
     }
     /// Its answers and calls, in short.

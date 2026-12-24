@@ -61,7 +61,7 @@ fn may_see(see: &See<'_>, view: ViewName) -> bool {
         Caller::Sandboxed { .. } | Caller::App { .. } | Caller::TabHost { .. } | Caller::Core {} => false,
     }
 }
-fn may_look_everywhere(see: &See<'_>) -> bool {
+pub(crate) fn may_look_everywhere(see: &See<'_>) -> bool {
     let all = Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false });
     decide(see.who.asker(&Given(see.model)), CommandName::StateGet, &all) == Verdict::Allow
 }
@@ -171,7 +171,7 @@ impl Shown {
         assert_eq!(self.views, fresh, "{:?} sees something old", see.who);
     }
 }
-fn next(rev: Count) -> Count {
+pub(crate) fn next(rev: Count) -> Count {
     Count::new(rev.get() + 1).expect("nobody counts that far")
 }
 

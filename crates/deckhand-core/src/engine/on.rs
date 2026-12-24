@@ -5,11 +5,7 @@ use std::{any::Any, fmt, marker::PhantomData, time::Duration};
 use deckhand_protocol::{
     authority::row,
     caller::Caller,
-    command::{
-        Command, CommandArgs,
-        CommandName::{self, *},
-        desk::Done,
-    },
+    command::{Command, CommandArgs, desk::Done},
     error::Refusal,
     id::TabId,
     json::Typed,
@@ -17,7 +13,10 @@ use deckhand_protocol::{
     policy::Capability,
 };
 
-use super::io::{Effect, Job, LinkId, Pool, Work};
+use super::{
+    command::only_looks,
+    io::{Effect, Job, LinkId, Pool, Work},
+};
 use crate::limits::{ASKED_WAIT_MAX, CALL_WAIT, PAGE_WAIT, PERSON_WAIT};
 
 /// Something that comes later, or doesn't. `C` is what comes.
@@ -103,10 +102,6 @@ pub fn word<C>(at_most: Duration) -> On<C> {
     on(What::Word, at_most)
 }
 
-/// Of the commands that a window does for a tab, those that change nothing. Another one counts as acting.
-const fn only_looks(command: CommandName) -> bool {
-    matches!(command, BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork | AppList | AppEvents | AppScreenshot | DocState)
-}
 /// What would be wrong to do twice acts. What only shows something isn't, and copying a text again changes nothing.
 fn effect(what: &CallWhat) -> Effect {
     use CallWhat as W;
@@ -129,13 +124,3 @@ fn takes(command: &Command) -> Duration {
         _ => Duration::ZERO,
     }
 }
-
-/// What a table says of a command and what this list says of it fit together.
-const _: () = {
-    let mut i = 0;
-    while i < CommandName::ALL.len() {
-        let command = CommandName::ALL[i];
-        assert!(!only_looks(command) || row(command).act.is_none() && !row(command).lasts(), "a command that changes something only looks");
-        i += 1;
-    }
-};

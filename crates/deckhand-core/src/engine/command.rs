@@ -45,6 +45,35 @@ impl Warning {
     }
 }
 
+/// Whether a command changes nothing at all: not the model, a file, a page or what somebody sees. The table of authority
+/// says it of some, and doesn't of others that look like these. When in doubt, no: such a command counts as acting, and others
+/// are told of it.
+pub(crate) const fn only_looks(command: CommandName) -> bool {
+    use CommandName::*;
+    matches!(
+        command,
+        // the desk, agents and comments
+        StateGet | Help | RequestOutcome | NoticeList | ConversationSearch | ConversationInfo | WorktreeList | WebDevices | AtlasOverview
+            | AgentStatus | AgentList | AgentInbox | AgentCapabilities | AgentRuleList | Wait | CommentList
+            // files, pages and apps
+            | FileList | FileFind | FileSearch | DocCompare | DocImage | DocState | ChangesList | DockList
+            | BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork | AppList | AppEvents | AppScreenshot
+            // memory, the library, jobs and plugins
+            | MemorySearch | MemoryOpen | MemorySql | SkillList | SkillLint | AgentProfileList | LibraryTools | LibraryInstructions | LibraryInstructionPlan | LibraryAdoptions
+            | LedgerList | LedgerCheck | ProposalList | ProposalRejected | GrantList
+            | JobList | JobRuns | JobReport | ServiceList | ServiceLogs | PluginList | PluginCheck | PluginExecStatus
+    )
+}
+/// What the table says of a command and what this list says of it fit together.
+const _: () = {
+    let mut i = 0;
+    while i < CommandName::ALL.len() {
+        let command = CommandName::ALL[i];
+        assert!(!only_looks(command) || row(command).act.is_none() && !row(command).lasts(), "a command that changes something only looks");
+        i += 1;
+    }
+};
+
 /// What a domain writes for each of its commands.
 pub trait Handle: CommandArgs {
     /// What it is about, as the core knows it. The policy decides by it, before the first step and before each later one.

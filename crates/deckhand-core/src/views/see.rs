@@ -1,13 +1,18 @@
 //! Who reads, and so what may be said. Whatever tells somebody something goes through here: views, answers, questions to
-//! the user, and the sentences of a refusal.
+//! the user, events, and the sentences of a refusal.
 
 use deckhand_protocol::{
     caller::Caller,
     error::{ErrorCode, Refusal},
-    text::{FileArg, FileKind, HostPath},
+    message::{CoreMessage, Final, Finally, Finished, Happened, ResultMessage, Said, WithRefusal},
+    text::{FileArg, FileKind, HostPath, Line},
 };
+use serde_json::Value;
 
-use crate::model::{Model, place::Place};
+use crate::model::{
+    Model,
+    place::{Place, Words},
+};
 
 /// The model, for one reader.
 #[derive(Clone, Copy)]
@@ -45,17 +50,56 @@ impl See<'_> {
     pub fn named(&self, place: &Place) -> String {
         if self.is_elsewhere() { name(place).into() } else { place.told().into_string() }
     }
-    /// A sentence of somebody else, like git or an agent: every path in it becomes its name for whoever isn't here.
-    pub fn words(&self, text: &str) -> String {
-        if self.is_elsewhere() { without_folders(text) } else { text.into() }
+    /// What somebody else said, like git or an agent: every path in it becomes its name for whoever isn't here.
+    pub fn words(&self, words: &Words) -> String {
+        self.text(words.told())
     }
-    /// The same for a refusal. The engine does it with every one that it sends.
+    /// The same on one line.
+    pub fn line(&self, words: &Words) -> Line {
+        Line::cleaned(&self.words(words))
+    }
+    fn text(&self, text: &str) -> String {
+        if self.is_elsewhere() && text.contains(['/', '\\']) { without_folders(text) } else { text.into() }
+    }
+    /// A message, as this reader may have it. The engine does it with every one that it sends: the first time, when it is
+    /// said again, and when somebody asks for it later. Views, replies and what is in a document are made for the reader
+    /// already, by whoever made them.
+    pub fn message(&self, mut message: CoreMessage) -> CoreMessage {
+        use CoreMessage as M;
+        if !self.is_elsewhere() {
+            return message;
+        }
+        match &mut message {
+            M::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | M::Finished(Finished { answer, .. }) => *answer = self.answer(answer.clone()),
+            M::TerminalGone(it) => it.refusal = self.refusal(it.refusal.clone()),
+            M::Event(it) => it.what = self.event(&it.what),
+            M::Toast(it) => it.text = Line::cleaned(&self.text(it.text.as_str())),
+            M::Result(_) | M::Welcome(_) | M::Refused(_) | M::ViewFull(_) | M::ViewDelta(_) | M::ViewLarge(_) | M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) => {}
+            M::TerminalAttached(_) | M::Missed(_) | M::News(_) | M::PluginBundles(_) | M::Call(_) | M::Pong(_) => {}
+        }
+        message
+    }
+    pub fn answer(&self, answer: Final) -> Final {
+        match answer {
+            Final::Refused(WithRefusal { refusal }) => self.refusal(refusal).into(),
+            ok => ok,
+        }
+    }
+    /// Without a command's arguments: they couldn't tell whose ids they are.
+    fn event(&self, what: &Happened) -> Happened {
+        let mut value = serde_json::to_value(what).expect("an event is JSON");
+        if matches!(what, Happened::Command(_)) {
+            value.as_object_mut().expect("a record").remove("arguments");
+        }
+        each_text(&mut value, &|text| self.text(text));
+        serde_json::from_value(value).expect("only its texts are shorter")
+    }
     pub fn refusal(&self, refusal: Refusal) -> Refusal {
         // (one that a setting lifts says a sentence of the policy's own)
         if !self.is_elsewhere() || refusal.lift().is_some() {
             return refusal;
         }
-        let said = Refusal::new(refusal.code(), self.words(refusal.message()));
+        let said = Refusal::new(refusal.code(), self.text(refusal.message()));
         refusal.detail().cloned().into_iter().fold(said, Refusal::with)
     }
     /// What the reader named: a path here, or what they were given in place of one. `base`: the folder of their session,
@@ -74,6 +118,14 @@ impl See<'_> {
     }
 }
 
+fn each_text(value: &mut Value, change: &impl Fn(&str) -> String) {
+    match value {
+        Value::String(text) => *text = change(text),
+        Value::Array(list) => list.iter_mut().for_each(|it| each_text(it, change)),
+        Value::Object(fields) => fields.values_mut().for_each(|it| each_text(it, change)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
 fn name(place: &Place) -> &str {
     if place.name().is_empty() { "/" } else { place.name() }
 }

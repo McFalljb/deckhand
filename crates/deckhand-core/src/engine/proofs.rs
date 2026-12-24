@@ -5,8 +5,9 @@ use std::time::Duration;
 use deckhand_protocol::{
     command::{
         CommandName,
-        desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
+        desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
+    message::NoticePosted,
     policy::Level,
     text::Secret,
     view::ViewName,
@@ -689,6 +690,28 @@ fn an_answer_that_a_lost_link_took_with_it_comes_again() {
     assert_eq!(desk.answer(&mut window), Done, "the numbers go on where they were");
 }
 
+/// What an answer speaks of is on the screen before the answer. What happened while a client was away, or has no views on its
+/// new link yet, is only in the next ones it gets.
+#[test]
+fn an_answer_waits_for_the_view_that_the_next_link_brings() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "look x; bell new");
+    assert_eq!(desk.heard(&mut window), [Pending]);
+    let before = window.views.clone();
+    desk.leaves(&window);
+    desk.works("x");
+    desk.comes_back(&mut window);
+    let [CoreMessage::Finished(super::Finished { needs, .. })] = desk.hears(&mut window)[..] else { panic!() };
+    assert_eq!((before.covers(needs), window.views.covers(needs), unread(&window)), (false, true, 1));
+    let (before, watches) = (window.views.clone(), std::mem::take(&mut window.watches));
+    desk.comes_back(&mut window);
+    desk.runs(&mut window, "bell another");
+    let [CoreMessage::Result(ResultMessage { needs, .. })] = desk.hears(&mut window)[..] else { panic!() };
+    desk.watch(&mut window, &watches);
+    assert_eq!((before.covers(needs), window.views.covers(needs), unread(&window)), (false, true, 2));
+}
+
 #[test]
 fn a_command_whose_sender_went_is_done_once_and_nobody_else_hears_of_it() {
     let mut desk = Desk::new();
@@ -943,6 +966,38 @@ fn only_who_proves_it_gets_in() {
     assert!(secrets.iter().all(|secret| !store.contains(secret.reveal())) && !store.contains(WINDOW));
 }
 
+/// The newer one wins, in whichever order they come. The older is told to close, and doesn't push it out again.
+#[test]
+fn there_is_one_window_and_it_is_the_newer_one() {
+    let mut desk = Desk::new();
+    let opens = |desk: &mut Desk, pid, started| {
+        let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
+        desk.there.0.borrow_mut().runs.insert(io::ProcessId { pid, started });
+        desk.opens(Peer::Program { line: vec![io::ProcessId { pid, started }, program(1)], ours: true }, kind).map_err(|refusal| refusal.code())
+    };
+    let mut older = opens(&mut desk, 50, 5).unwrap();
+    let mut newer = opens(&mut desk, 40, 6).unwrap();
+    let said = desk.hears(&mut older);
+    let [CoreMessage::Call(Call { what: deckhand_protocol::message::CallWhat::CloseWindow(_), .. })] = said[..] else { panic!("{said:?}") };
+    let dropped = |desk: &Desk, client: &Someone| desk.there.0.borrow().dropped.contains(&client.link);
+    assert_eq!((dropped(&desk, &older), opens(&mut desk, 50, 5).err()), (true, Some(ErrorCode::AlreadyExists)));
+    desk.leaves(&older);
+
+    // One that only lost its link hears nothing of this, though the core hasn't seen the old link end.
+    let mut lost = newer.clone();
+    desk.runs(&mut newer, "set a 1");
+    desk.comes_back(&mut newer);
+    assert_eq!((desk.heard(&mut newer), desk.heard(&mut lost), dropped(&desk, &lost), dropped(&desk, &newer)), (vec![Done], vec![Done], true, false));
+    // (the older one is the first at the next core)
+    desk.restart(Ends::Killed);
+    let mut older = opens(&mut desk, 50, 5).unwrap();
+    desk.comes_back(&mut newer);
+    assert!(matches!(desk.heard(&mut older)[..], [Called(_)]) && !dropped(&desk, &newer));
+    // Once the newer one has ended, the one that is left is the window.
+    desk.there.0.borrow_mut().runs.remove(&io::ProcessId { pid: 40, started: 6 });
+    assert!(opens(&mut desk, 50, 5).is_ok());
+}
+
 #[test]
 fn before_its_hello_a_link_is_nobody() {
     let mut desk = Desk::new();
@@ -1037,6 +1092,27 @@ fn whoever_isnt_here_is_told_no_folders() {
     assert_eq!(rows(&window), ("Do it? /home/ada/work/b.md would be lost.".into(), true));
     assert_eq!(rows(&browser), ("Do it? b.md would be lost.".into(), true));
 
+    // Nor when it is said again, or asked for later, nor in what others said.
+    desk.does(|cx| ["lost", "title"].iter().for_each(|row| cx.model.probe.unset(row)));
+    let id = desk.runs(&mut browser, "set a 1; look x; refuse /srv/work/c.md is locked");
+    desk.works("x");
+    desk.hears(&mut browser);
+    desk.says(&browser, &ClientMessage::Command(Request { id, command: a_script("x") }));
+    desk.asks(&mut browser, RequestOutcome { request: id });
+    let said = desk.hears(&mut browser);
+    assert!(said.len() == 2 && said.iter().all(|it| format!("{it:?}").contains("c.md is locked")), "{said:?}");
+    desk.watch(&mut browser, &[ViewName::Notifications]);
+    desk.says(&browser, &ClientMessage::EventsSubscribe(listens()));
+    let posted = NoticePosted { kind: NoticeKind::Finished, title: Line::new("/tmp/d.md is done").unwrap(), summary: None, session: None, tab: None };
+    desk.does(|cx| {
+        crate::activity::post(cx, NoticeKind::Finished, "/tmp/d.md is done", None);
+        cx.happened(Happened::NoticePosted(posted));
+    });
+    let [CoreMessage::Event(ref event)] = desk.hears(&mut browser)[..] else { panic!() };
+    let Happened::NoticePosted(it) = &event.what else { panic!() };
+    let bell = &browser.views.views().notifications.as_ref().unwrap().rows[0];
+    assert_eq!((it.title.as_str(), bell.title.as_str()), ("d.md is done", "d.md is done"));
+
     // What they name is one of the folders they were shown.
     let work = Place::new("/home/ada/work").unwrap();
     desk.does(|cx| cx.show_folder(&work));
@@ -1103,38 +1179,140 @@ fn nobody_sees_or_is_asked_what_isnt_for_them() {
     assert!(!desk.there.0.borrow().trail.contains(&format!("call {there}")));
 }
 
+fn listens() -> EventsSubscribe {
+    EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }
+}
+fn events(said: Vec<CoreMessage>) -> Vec<deckhand_protocol::message::Event> {
+    said.into_iter().filter_map(|it| if let CoreMessage::Event(event) = it { Some(event) } else { None }).collect()
+}
+
 #[test]
-fn listeners_hear_what_they_asked_for() {
+fn others_hear_of_each_command_that_is_meant_to_change_something() {
     let mut desk = Desk::new();
     let (mut window, mut browser) = (desk.window(), desk.browser());
     let mut agent = desk.agent(1, Level::Free);
-    let listen = |since| ClientMessage::EventsSubscribe(deckhand_protocol::message::EventsSubscribe { only: None, session: None, project: None, harness: None, since });
-    for client in [&window, &browser] {
-        desk.says(client, &listen(None));
+    for client in [&window, &browser, &agent] {
+        desk.says(client, &ClientMessage::EventsSubscribe(listens()));
     }
-    desk.runs(&mut window, "set a 1");
-    assert_eq!(desk.answer(&mut window), Done, "it doesn't hear of its own");
+    // Done, refused, and refused before it began. Not what only looks, nor what was sent twice.
     desk.runs(&mut agent, "look x; set a 2");
-    assert_eq!((desk.hears(&mut agent).len(), desk.hears(&mut window)), (1, vec![]));
+    desk.runs(&mut agent, "refuse the user's words");
+    desk.asks(&mut agent, deckhand_protocol::command::desk::NoticeList { limit: None, after: None });
+    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    let id = desk.runs(&mut agent, "set a 3");
+    desk.does(|cx| cx.model.probe.unset("gone"));
     desk.works("x");
-    let event = |said: Vec<CoreMessage>| {
-        let [.., CoreMessage::Event(event)] = &said[..] else { panic!("{said:?}") };
-        let Happened::Command(it) = &event.what else { panic!("{event:?}") };
-        (said.len(), event.seq.get(), serde_json::to_value(it).unwrap())
+    let again = RequestId { seq: 1.into(), ..id };
+    desk.says(&agent, &ClientMessage::Command(Request { id: again, command: a_script("look x; set a 2") }));
+    let event = |ok: bool, code: Option<&str>| {
+        let mut it = serde_json::json!({ "command": "terminal.send_text", "by": { "kind": "agent", "agent": "agt_1", "role": "tab_agent" }, "ok": ok, "arguments": { "tab": "tab_1" } });
+        code.into_iter().for_each(|code| it["code"] = code.into());
+        it
     };
-    let whole = serde_json::json!({ "command": "terminal.send_text", "by": { "kind": "agent", "agent": "agt_1", "role": "tab_agent" }, "ok": true, "arguments": { "tab": "tab_1" } });
-    let mut less = whole.clone();
-    less.as_object_mut().unwrap().remove("arguments");
-    assert_eq!(event(desk.hears(&mut window)), (1, 2, whole));
-    assert_eq!(event(desk.hears(&mut browser)), (2, 2, less));
-    // What did nothing is no news, and whoever was away hears of the rest.
-    desk.runs(&mut agent, "copy x; set b 1 or refuse no");
-    desk.hears(&mut agent);
-    desk.leaves(&window);
-    desk.comes_back(&mut window);
-    desk.says(&window, &listen(Some(1.into())));
-    let missed: Vec<_> = desk.hears(&mut window).into_iter().filter(|it| matches!(it, CoreMessage::Event(_))).collect();
-    assert_eq!(missed.len(), 1, "the change of the agent, and nothing of a call that came to nothing: {missed:?}");
+    let all = [event(false, Some("not_now")), event(false, Some("not_found")), event(true, None)];
+    let command = |event: &deckhand_protocol::message::Event| {
+        let Happened::Command(it) = &event.what else { panic!("{event:?}") };
+        serde_json::to_value(it).unwrap()
+    };
+    let heard = events(desk.hears(&mut window));
+    assert_eq!(heard.iter().map(command).collect::<Vec<_>>(), all);
+    let less = all.clone().map(|mut it| {
+        it.as_object_mut().unwrap().remove("arguments");
+        it
+    });
+    assert_eq!(events(desk.hears(&mut browser)).iter().map(command).collect::<Vec<_>>(), less, "whose ids they are nobody elsewhere can tell");
+    assert_eq!(events(desk.hears(&mut agent)), [], "it isn't told of its own");
+    // The log has each of them once.
+    assert_eq!(desk.there.0.borrow().happened, heard.iter().map(|event| serde_json::to_string(event).unwrap()).collect::<Vec<_>>());
+}
+
+/// Two agents that heard of themselves would talk to themselves for ever. It is the same now and later.
+#[test]
+fn nobody_hears_of_themselves() {
+    use deckhand_protocol::{
+        activity::{Exit, Outcome as Ended},
+        id::{SessionId, TabId},
+        message::{SessionFocused, TabExited},
+        policy::{Control, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
+    };
+    let mut desk = Desk::new();
+    let script =
+        |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: tokens::Good::Anywhere };
+    let role = deckhand_protocol::caller::AgentRole::TabAgent;
+    let mut policies = Policies::new(Policy::preset(Level::Free));
+    for change in [PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal }), PolicyChange::Control(PolicyControl { role, control: Control::Workspace })] {
+        policies.change(None, change).unwrap();
+    }
+    let rights = policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap();
+    let agent = Token { caller: Caller::Agent { agent: "agt_1".parse().unwrap(), role }, gets: tokens::Gets::Rights(Box::new(rights)), ..script(1, 1) };
+    // (the agent has two clients: its CLI is another one than its integration)
+    let mut all = [desk.window(), desk.program(agent.clone()), desk.program(agent), desk.program(script(2, 1)), desk.program(script(3, 2))];
+    let start = events_after(&mut desk, &mut all[0], None).1;
+    all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
+    let title = Line::new("site").unwrap();
+    desk.does(|cx| {
+        cx.model.sessions.put(TabId::here(1), crate::sessions::Tab { session: SessionId::here(1), title: title.clone(), child: None });
+        cx.happened(Happened::SessionFocused(SessionFocused { session: SessionId::here(2), title: title.clone() }));
+        cx.happened(Happened::TabExited(TabExited { tab: TabId::here(1), session: SessionId::here(1), outcome: Ended::Lost(deckhand_protocol::activity::Lost {}), exit: Some(Exit::Code(0)) }));
+    });
+    for n in [0, 1, 3, 4] {
+        // (it is about the tab 1, which is in session 1)
+        desk.runs(&mut all[n], "set a 1");
+    }
+    // By their number: 1 and 2 as above, then a command of the window, the agent, the script in tab 2 and the one in tab 3.
+    for (n, want) in [vec![1, 2, 4, 5, 6], vec![1], vec![1], vec![1], vec![2, 3, 4, 5]].into_iter().enumerate() {
+        let live: Vec<_> = events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect();
+        let (later, _) = events_after(&mut desk, &mut all[n], Some(start));
+        assert_eq!((live, later), (want.clone(), want), "{n}");
+    }
+    // Nor of another session than the one that they asked for, or of another kind.
+    let only = |only, session| EventsSubscribe { only, session, since: Some(Count::new(start).unwrap()), ..listens() };
+    for (asks, want) in [(only(None, Some(SessionId::here(2))), vec![1]), (only(Some(vec![deckhand_protocol::message::EventName::TabExited]), None), vec![2])] {
+        desk.says(&all[0], &ClientMessage::EventsSubscribe(asks));
+        assert_eq!(events(desk.hears(&mut all[0])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want);
+    }
+    // After a restart whoever asks hears that they missed some, though nothing has happened since.
+    desk.later(Duration::from_secs(1));
+    desk.restart(Ends::Killed);
+    desk.comes_back(&mut all[0]);
+    desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { since: Some(Count::new(start + 6).unwrap()), ..listens() }));
+    let said = desk.hears(&mut all[0]);
+    assert!(matches!(&said[..], [CoreMessage::Missed(missed)] if missed.from.get() == start + 7), "{said:?}");
+}
+/// The numbers of the events after `since`, and the last one that there is.
+fn events_after(desk: &mut Desk, client: &mut Someone, since: Option<u64>) -> (Vec<u64>, u64) {
+    let from = since.unwrap_or_else(|| desk.core.run().get() * 1000);
+    desk.says(client, &ClientMessage::EventsSubscribe(EventsSubscribe { since: Count::new(from), ..listens() }));
+    (events(desk.hears(client)).iter().map(|event| event.seq.get() - from).collect(), from)
+}
+
+/// The change belongs to the undo group of the grant that answered for the user, and not of one that nobody needed.
+#[test]
+fn a_handler_knows_that_a_grant_answered() {
+    let write: Command = serde_json::from_str(r#"{"type":"skill.scope","skill":"tidy","scope":{"all":true}}"#).unwrap();
+    for (level, granted, want) in [(Level::Balanced, true, "true"), (Level::Balanced, false, "false"), (Level::Free, true, "false")] {
+        let mut desk = Desk::new();
+        let (mut window, mut agent) = (desk.window(), desk.agent(1, level));
+        if granted {
+            desk.does(|cx| cx.model.probe.set("grant", "1"));
+        }
+        desk.asks(&mut agent, write.clone());
+        desk.heard(&mut agent);
+        let question = window_question(&mut desk, &mut window);
+        assert_eq!(question.is_some(), level == Level::Balanced && !granted);
+        if let Some((ask, token)) = question {
+            desk.asks(&mut window, ConfirmAccept { ask, token });
+        }
+        desk.works("skill");
+        assert_eq!([row(&desk, "at first"), row(&desk, "then")], [Some(want.into()), Some(want.into())], "{level:?} {granted}");
+    }
+}
+/// The question that the window shows, if there is one.
+fn window_question(desk: &mut Desk, window: &mut Someone) -> Option<(AskId, deckhand_protocol::authority::AcceptToken)> {
+    desk.hears(window);
+    let (ask, row) = window.views.views().confirmations.as_ref()?.0.first_key_value()?;
+    let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!() };
+    Some((*ask, it.token.clone()?))
 }
 
 /// This side's own rules come first, whatever the other machine would say.
@@ -1158,7 +1336,7 @@ fn a_command_for_another_machine_passes_this_sides_gate_first() {
 fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     let mut desk = Desk::new();
     let (mut window, mut other) = (desk.window(), desk.another_user());
-    desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Finished, Line::new(format!("{n} {}", "x".repeat(400))).unwrap(), None)));
+    desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, NoticeKind::Finished, &format!("{n} {}", "x".repeat(400)), None)));
     let (mut said, mut sent) = (0, 0);
     while sent < 2 * crate::limits::OUTBOX_VIEW_BYTES_MAX {
         desk.runs(&mut window, "bell one more");
@@ -1177,6 +1355,33 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     window.has_views = false;
     assert_eq!(desk.heard(&mut window), vec![Done; said]);
     assert_eq!((unread(&window), &window.views.views().notifications), (200 + said as u64, &other.views.views().notifications));
+}
+
+/// However slow the window is. Else a click could come to a page that has changed since.
+#[test]
+fn what_a_window_is_asked_for_comes_with_the_view_of_that_moment() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    let one_more = |desk: &mut Desk| desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, &"x".repeat(900), None));
+    for calls in [1, 2] {
+        // (it has no room any more, and asked the core for a view)
+        while !desk.core.shown[&window.link].waits() {
+            one_more(&mut desk);
+        }
+        let mut then = vec![];
+        for _ in 0..calls {
+            one_more(&mut desk);
+            desk.runs(&mut agent, "copy x");
+            one_more(&mut desk);
+        }
+        for _ in 0..calls {
+            desk.hears_until(&mut window, |it| matches!(it, CoreMessage::Call(_)));
+            then.push(unread(&window));
+        }
+        desk.hears(&mut window);
+        let now = unread(&window);
+        assert_eq!(then, (0..calls as u64).map(|n| now - 2 * (calls as u64 - n) + 1).collect::<Vec<_>>());
+    }
 }
 
 #[test]
@@ -1213,7 +1418,7 @@ fn only_what_moved_is_built_again() {
     let before = read(&desk);
     desk.does(|cx| cx.model.probe.set("a", "1"));
     assert_eq!(read(&desk), before);
-    desk.does(|cx| crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Finished, Line::new("x").unwrap(), None));
+    desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, "x", None));
     let after = read(&desk);
     let moved: Vec<_> = before.iter().filter(|(view, read)| after[view] != **read).map(|(view, _)| *view).collect();
     assert_eq!(moved, [Some(ViewName::Notifications)]);
@@ -1306,17 +1511,17 @@ fn a_full_disk_doesnt_keep_it_from_starting() {
     assert_eq!((window.epoch, row(&desk, "a").as_deref()), (epoch, Some("1")), "the epoch that it began then is in the store");
 }
 
-/// A terminal's screen can't be copied, so nothing takes back what was drawn on it.
+/// A terminal's screen can't be copied, so nothing takes back what was drawn on it. So no request may draw, done or not.
 #[test]
 fn what_the_world_did_stays_and_no_command_does_it() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     desk.there.0.borrow_mut().trouble = Some(full());
-    desk.does(|cx| probe::does(cx, "loose screen x; set a 1"));
-    assert_eq!((desk.core.model.probe.loose("screen"), row(&desk, "a")), (Some("x"), None));
+    desk.core.news(None, |cx| probe::does(cx, "loose screen x; set a 1")).unwrap();
+    assert_eq!((desk.core.model.probe.loose("screen"), row(&desk, "a").as_deref()), (Some("x"), Some("1")));
     desk.there.0.borrow_mut().trouble = None;
-    assert!(quietly(&mut desk, &window, "loose screen y; refuse no").0, "a mistake of whoever wrote it");
     desk.hears(&mut window);
+    assert!(quietly(&mut desk, &window, "loose screen y").0, "a mistake of whoever wrote it");
 }
 
 // ---- limits: each when it is full
@@ -1383,7 +1588,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.
-    let asked = |id| Asked::new(id, agent.welcome.caller.clone(), a_script("x"));
+    let asked = |id| Asked::new(id, agent.welcome.caller.clone(), None, a_script("x"));
     let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {

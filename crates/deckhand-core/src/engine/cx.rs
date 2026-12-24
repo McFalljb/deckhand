@@ -117,7 +117,10 @@ pub struct Cx<'a> {
     pub model: &'a mut Model,
     /// Whose command this is; the core's own for what nobody asked for.
     pub caller: &'a Caller,
+    pub(super) token: Option<Sha256>,
     pub(super) asked: Option<&'a Asked>,
+    /// See `Cx::granted`.
+    pub(super) granted: bool,
     pub(super) now: Now,
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
@@ -143,7 +146,12 @@ impl Cx<'_> {
     }
     /// The tab and the session that the caller is in itself.
     pub fn at(&self) -> (Option<TabId>, Option<SessionId>) {
-        self.model.engine.of(self.caller).map_or((None, None), |token| (token.tab, token.session))
+        self.model.engine.at(self.token)
+    }
+    /// Whether a grant of the user's has answered for them, or they would have been asked. Then the change belongs to that
+    /// grant's undo group.
+    pub fn granted(&self) -> bool {
+        self.granted
     }
     /// Refuses what somebody would do to the tab, or to the whole session, that they are in themselves.
     pub fn not_itself(&self, tab: Option<TabId>, session: Option<SessionId>) -> Result<(), Refusal> {
@@ -186,7 +194,7 @@ impl Cx<'_> {
     pub fn happened(&mut self, what: Happened) {
         self.turn.events.push(what);
     }
-    /// To one client, after its views. What it says goes through a `See` for that client.
+    /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         self.turn.messages.push((link, message));
     }

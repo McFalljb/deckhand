@@ -59,7 +59,9 @@ impl Cx<'_> {
         let whose = Whose::of(&asked.command, self.handlers)?;
         let command = whose.it();
         let about = command.about(self)?;
-        let asks = match decide(asked.caller.asker(&Given(self.model)), asked.command.name(), &about) {
+        let verdict = decide(asked.caller.asker(&Given(self.model)), asked.command.name(), &about);
+        self.granted = verdict == Verdict::Granted;
+        let asks = match verdict {
             Verdict::Refuse(refusal) => return Err(refusal),
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,

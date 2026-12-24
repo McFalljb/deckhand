@@ -139,8 +139,10 @@ pub trait Storage {
 /// What goes to clients. None of it waits, and a link's messages arrive in the order of these calls.
 pub trait MessageBus {
     fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent;
-    /// The same for a change of the views. Without room, every one that still waits goes too, and the place of the first
-    /// is kept: `Event::Room` comes when it is the next to be sent, and the next `view` takes it.
+    /// The same for something that the core asks of the client. No view that comes after it takes the place of one before.
+    fn call(&mut self, to: LinkId, message: Vec<u8>) -> Sent;
+    /// The same for a change of the views. Without room, every one that still waits behind the last call goes too, and the
+    /// place of the first is kept: `Event::Room` comes when it is the next to be sent, and the next `view` takes it.
     /// `beside`: what is too large to be in it, on the channel that it names.
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent;
     /// What is too large for a message, on a channel that one has named.
@@ -160,6 +162,8 @@ pub trait Process {
 pub trait Log {
     /// One line for the core's log. No secrets, no texts of the user's.
     fn note(&mut self, line: &str);
+    /// One line for `commands.log`: an event, as whoever is here hears of it.
+    fn happened(&mut self, line: &[u8]);
     /// Something that does more than look is about to leave, for this request or for nobody's. The store knows of it already:
     /// whoever makes up a world for the core can look.
     fn leaves(&mut self, _: Effect, _: Option<RequestId>) {}

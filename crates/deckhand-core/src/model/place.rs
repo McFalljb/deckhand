@@ -1,6 +1,6 @@
 //! Where something is on this machine, as the core keeps it. A browser, another machine and a sentence aren't told that
 //! by accident: a `Place` can't be printed, and only `views::See`, which knows who reads, makes a path of the protocol
-//! from it.
+//! from it. The same goes for `Words`, in which somebody else can have named one.
 
 use std::{fmt, path::Path, sync::Arc};
 
@@ -68,6 +68,25 @@ impl fmt::Debug for Place {
     }
 }
 
+/// What a program, an agent or the system said: a notice's title, a question, an error. There can be paths in it, so it
+/// can't be printed either, and only `See` makes a text for somebody from it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Words(Box<str>);
+impl Words {
+    pub fn new(text: &str) -> Self {
+        Self(text.into())
+    }
+    pub(crate) fn told(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for Words {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Words({} bytes)", self.0.len())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +116,6 @@ mod tests {
     #[test]
     fn it_isnt_printed() {
         assert_eq!(format!("{:?}", Place::new("/home/ada/secret/a.md").unwrap()), "Place(…/a.md)");
+        assert_eq!(format!("{:?}", Words::new("/home/ada")), "Words(9 bytes)");
     }
 }

@@ -18,7 +18,7 @@ use deckhand_protocol::{
     message::{Final, WithRefusal, WithReply},
     number::{Count, Serial},
     table::Table,
-    text::{Secret, Text, Wall},
+    text::{Secret, Sha256, Text, Wall},
     version::OrNew,
     view::{AskRow, Asked as AskedOf, AskedToConfirm},
 };
@@ -36,6 +36,7 @@ use super::{
 };
 use crate::{
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
+    model::place::Words,
     views::See,
 };
 
@@ -44,6 +45,8 @@ use crate::{
 pub(super) struct Asked {
     pub id: RequestId,
     pub caller: Caller,
+    /// What they came with, if they had to have one.
+    pub token: Option<Sha256>,
     pub command: Rc<Command>,
     /// What the user said, once they were asked.
     pub user: Option<TheUser>,
@@ -56,8 +59,8 @@ impl Asked {
     pub fn has_agreed_to(&self, seen: &Seen) -> bool {
         matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed == seen)
     }
-    pub fn new(id: RequestId, caller: Caller, command: Command) -> Self {
-        Self { id, caller, command: Rc::new(command), user: None, cancelled: false, part_of: None }
+    pub fn new(id: RequestId, caller: Caller, token: Option<Sha256>, command: Command) -> Self {
+        Self { id, caller, token, command: Rc::new(command), user: None, cancelled: false, part_of: None }
     }
 }
 
@@ -74,7 +77,7 @@ pub(super) struct Question {
     pub asked: Asked,
     /// Who may answer hangs on it, too.
     pub seen: Seen,
-    pub words: String,
+    pub words: Words,
     pub at: Wall,
     /// Whoever has it may say yes.
     token: Secret,
@@ -118,12 +121,12 @@ impl Record {
     fn began(asked: &Asked) -> Self {
         Self { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }
     }
-    fn outcome(&self) -> RequestOutcomeReply {
+    fn outcome(&self, see: &See<'_>) -> RequestOutcomeReply {
         let untold = || Replied::Untold(self.command.as_str().into());
         match &self.end {
             End::Running => RequestOutcomeReply::Running(NoAnswer {}),
             End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted => RequestOutcomeReply::Unknown(NoAnswer {}),
-            End::Over(Final::Refused(WithRefusal { refusal })) => RequestOutcomeReply::Refused(RefusedRequest { command: OrNew::Known(self.command), refusal: refusal.clone() }),
+            End::Over(Final::Refused(WithRefusal { refusal })) => RequestOutcomeReply::Refused(RefusedRequest { command: OrNew::Known(self.command), refusal: see.refusal(refusal.clone()) }),
             End::Over(Final::Ok(WithReply { reply })) => done(Replied::new(self.command, reply).unwrap_or_else(|_| untold())),
             End::Untold => done(untold()),
         }
@@ -284,14 +287,14 @@ impl Cx<'_> {
         // The same again is one question, whose yes is for the later request. So it isn't done twice.
         let same = self.model.engine.asks.iter().find(|(_, it)| it.asked.caller == asked.caller && it.asked.command == asked.command && it.seen == seen).map(|(ask, _)| *ask);
         if let Some(question) = same.and_then(|ask| self.model.engine.asks.change(&ask)) {
-            question.words = words;
+            question.words = Words::new(&words);
             let before = std::mem::replace(&mut question.asked, asked.clone());
             self.turn.ready.push(Ready::Refuse(before, Refusal::new(ErrorCode::Cancelled, "The same was asked again, and the user answers that.")));
             return Ok(Told::Asks);
         }
         self.model.engine.may_ask(asked)?;
         let (ask, at, token) = (self.new_id(), self.now().wall, self.random_secret());
-        self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words, at, token });
+        self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words: Words::new(&words), at, token });
         Ok(Told::Asks)
     }
 }
@@ -309,9 +312,9 @@ impl Question {
 pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     let row = |ask: AskId, it: &Question| {
         let (summary, token) = it.told(see);
-        let place = see.model.engine.of(&it.asked.caller);
+        let (tab, session) = see.model.engine.at(it.asked.token);
         let asked = AskedOf::Confirm(AskedToConfirm { command: OrNew::Known(it.asked.command.name()), summary, token, detail: None });
-        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked, until: None, project: None, session: place.and_then(|token| token.session), tab: place.and_then(|token| token.tab) }
+        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked, until: None, project: None, session, tab }
     };
     Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
 }
@@ -375,7 +378,7 @@ impl Handle for RequestOutcome {
         let unknown = RequestOutcomeReply::Unknown(NoAnswer {});
         let mine = |by: &Caller, outcome| if by == cx.caller { outcome } else { unknown.clone() };
         if let Some(record) = own.requests.get(&self.request) {
-            return Ok(mine(&record.by, record.outcome()).into());
+            return Ok(mine(&record.by, record.outcome(&cx.see())).into());
         }
         let waits = cx.waits.of_requests().map(|(_, asked)| asked).chain(own.asks.iter().map(|(_, question)| &question.asked));
         if let Some(asked) = waits.into_iter().find(|asked| asked.id == self.request) {

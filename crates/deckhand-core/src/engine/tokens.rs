@@ -118,9 +118,9 @@ impl Own {
         };
         if good { Ok((hash, token)) } else { Err(unknown()) }
     }
-    /// Which of a caller's things say where they are.
-    pub(super) fn of(&self, caller: &Caller) -> Option<&Token> {
-        self.tokens.iter().map(|(_, token)| token).find(|token| token.caller == *caller)
+    /// Which tab and session somebody is in themselves. (By their token: all scripts are one caller.)
+    pub(super) fn at(&self, token: Option<Sha256>) -> (Option<TabId>, Option<SessionId>) {
+        token.and_then(|token| self.tokens.get(&token)).map_or((None, None), |token| (token.tab, token.session))
     }
 }
 

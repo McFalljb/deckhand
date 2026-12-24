@@ -88,6 +88,7 @@ pub fn a_script(script: &str) -> Command {
 pub fn handlers(command: &Command) -> &dyn AnyCommand {
     match command {
         Command::TerminalSendText(_) => &Script,
+        Command::SkillScope(_) => &Granted,
         other => tables::handlers(other),
     }
 }
@@ -118,6 +119,23 @@ impl AnyCommand for Script {
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         let script = cx.command_text();
         run(cx, &script).map(told)
+    }
+}
+
+/// Something that a grant can cover: `grant` says whether one does.
+struct Granted;
+impl AnyCommand for Granted {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model.probe.row("grant").is_some() }))
+    }
+    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
+        None
+    }
+    fn asks(&self, _: &Cx<'_>) -> String {
+        "Write it?".into()
+    }
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        run(cx, "granted at first; look skill; granted then").map(told)
     }
 }
 
@@ -170,9 +188,13 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "unset" => drop(cx.model.probe.rows.remove(&with.into())),
             "live" => drop(cx.model.probe.live.insert(two().0.into(), two().1.into())),
             "loose" => drop(cx.model.probe.loose.insert(two().0.into(), two().1.into())),
-            "bell" => activity::post(cx, NoticeKind::Finished, Line::cleaned(with), None),
+            "bell" => activity::post(cx, NoticeKind::Finished, with, None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
             "of" => {}
+            "granted" => {
+                let granted = cx.granted().to_string();
+                cx.model.probe.set(with, &granted);
+            }
             // (it begins itself again, in the same turn)
             "round" => {
                 cx.end(&String::new(), |step: &Rest<String>| step.0 == "round");

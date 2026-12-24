@@ -57,10 +57,22 @@ impl Outbox {
         self.waits.push_back(Waits::Other(what));
         Sent::Yes
     }
+    /// The same for what the core asks of a client: that is about what the views before it show, and nothing of the views
+    /// after it. So they stay as they are, and count like all else.
+    pub fn call(&mut self, message: Vec<u8>) -> Sent {
+        assert!(!self.waits.iter().any(|waits| matches!(waits, Waits::Place)), "the view comes first that it is about");
+        let before = std::mem::take(&mut self.waits);
+        self.waits = before
+            .into_iter()
+            .flat_map(|waits| if let Waits::View(message, beside) = waits { [Some(Sending::Message(message)), beside].map(|it| it.map(Waits::Other)) } else { [Some(waits), None] })
+            .flatten()
+            .collect();
+        self.bytes = (0, self.bytes.0 + self.bytes.1);
+        self.send(Sending::Message(message))
+    }
     pub fn view(&mut self, message: Vec<u8>, beside: Option<Sending>) -> Sent {
         let bytes = view_bytes(&message, &beside);
         if let Some(place) = self.waits.iter().position(|waits| matches!(waits, Waits::Place)) {
-            assert!(self.asked, "a view came before there was room");
             self.asked = false;
             self.bytes.0 = bytes;
             self.waits[place] = Waits::View(message, beside);
@@ -132,6 +144,19 @@ pub(super) mod tests {
         assert_eq!(outbox.take(), Next::Nothing, "it asks once");
         assert_eq!(outbox.view(b"whole".into(), Some(stream(b"rest"))), Sent::Yes);
         assert_eq!(all(&mut outbox), [message(b"whole"), stream(b"rest"), message(b"needs the first"), message(b"needs the last")].map(Next::Send));
+    }
+
+    /// Else a click could come to a page that has changed since.
+    #[test]
+    fn no_view_overtakes_a_call() {
+        let mut outbox = Outbox::default();
+        let half = vec![1; OUTBOX_VIEW_BYTES_MAX / 2];
+        assert_eq!((outbox.view(half.clone(), Some(stream(b"beside"))), outbox.call(b"call".into())), (Sent::Yes, Sent::Yes));
+        assert_eq!((outbox.view(half.clone(), None), outbox.view(half.clone(), None), outbox.view(vec![1], None)), (Sent::Yes, Sent::Yes, Sent::No));
+        // For the next call the view that it is about comes at once, whether there is room or not.
+        assert_eq!((outbox.view(b"whole".into(), None), outbox.call(b"another".into())), (Sent::Yes, Sent::Yes));
+        let all_of_it = [message(&half), stream(b"beside"), message(b"call"), message(b"whole"), message(b"another")].map(Next::Send);
+        assert_eq!((all(&mut outbox), outbox.bytes), (all_of_it.into(), (0, 0)));
     }
 
     #[test]

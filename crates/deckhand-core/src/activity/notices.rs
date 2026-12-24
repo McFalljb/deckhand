@@ -4,7 +4,7 @@ use deckhand_protocol::{
     command::desk::{Done, NoticeKind, NoticeList, NoticeListReply, NoticeMarkRead},
     id::{NoticeId, SessionId},
     number::Count,
-    text::{Line, Wall},
+    text::Wall,
     view::{NoticeRow, NotificationsView},
     which::{NoticesOf, OrAll},
 };
@@ -13,50 +13,49 @@ use serde::{Deserialize, Serialize};
 use super::Activity;
 use crate::{
     engine::{Cx, Handle, Outcome},
+    model::place::Words,
     views::See,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
     pub kind: NoticeKind,
-    pub title: Line,
+    pub title: Words,
     pub session: Option<SessionId>,
     pub at: Wall,
     pub read: bool,
 }
 
 /// Puts one into the bell.
-pub fn post(cx: &mut Cx<'_>, kind: NoticeKind, title: Line, session: Option<SessionId>) {
+pub fn post(cx: &mut Cx<'_>, kind: NoticeKind, title: &str, session: Option<SessionId>) {
     let (id, at) = (cx.new_id(), cx.now().wall);
-    cx.model.activity.notices.insert(id, Notice { kind, title, session, at, read: false });
+    cx.model.activity.notices.insert(id, Notice { kind, title: Words::new(title), session, at, read: false });
 }
 
 impl Activity {
     fn unread(&self) -> Count {
         (self.notices.iter().filter(|(_, notice)| !notice.read).count() as u32).into()
     }
-    fn newest_first(&self) -> impl Iterator<Item = NoticeRow> {
-        self.notices.iter().rev().map(|(id, notice)| row(*id, notice))
-    }
 }
 
-fn row(id: NoticeId, it: &Notice) -> NoticeRow {
+fn newest_first(see: See<'_>) -> impl Iterator<Item = NoticeRow> {
+    see.model.activity.notices.iter().rev().map(move |(id, notice)| row(&see, *id, notice))
+}
+fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
     let (summary, conversation, tab, job, ended, service, plugin) = Default::default();
-    NoticeRow { notice: id, kind: it.kind, title: it.title.clone(), at: it.at, read: it.read, session: it.session, summary, conversation, tab, job, ended, service, plugin }
+    NoticeRow { notice: id, kind: it.kind, title: see.line(&it.title), at: it.at, read: it.read, session: it.session, summary, conversation, tab, job, ended, service, plugin }
 }
 
 pub fn bell(see: &See<'_>) -> NotificationsView {
-    let activity = &see.model.activity;
-    NotificationsView { unread: activity.unread(), rows: activity.newest_first().collect() }
+    NotificationsView { unread: see.model.activity.unread(), rows: newest_first(*see).collect() }
 }
 
 impl Handle for NoticeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoticeListReply> {
-        let activity = &cx.model.activity;
-        let after = activity.newest_first().skip_while(|row| self.after.is_some_and(|after| row.notice >= after));
+        let after = newest_first(cx.see()).skip_while(|row| self.after.is_some_and(|after| row.notice >= after));
         let mut notices: Vec<_> = after.take(self.limit.unwrap_or(50) as usize + 1).collect();
         let next = (notices.len() > self.limit.unwrap_or(50) as usize).then(|| notices.pop()).and(notices.last()).map(|row| row.notice);
-        Ok(NoticeListReply { unread: activity.unread(), notices, next }.into())
+        Ok(NoticeListReply { unread: cx.model.activity.unread(), notices, next }.into())
     }
 }
 
@@ -83,7 +82,7 @@ mod tests {
         let mut desk = Desk::new();
         let mut window = desk.window();
         let session = |n: u64| Some(SessionId::here(n));
-        desk.does(|cx| [None, session(1), session(2), session(1)].into_iter().for_each(|of| post(cx, NoticeKind::Finished, Line::new("Done").unwrap(), of)));
+        desk.does(|cx| [None, session(1), session(2), session(1)].into_iter().for_each(|of| post(cx, NoticeKind::Finished, "Done", of)));
         for (which, unread) in [(OrAll::This(NoticesOf::Notice(NoticeId::here(1))), 3), (OrAll::This(NoticesOf::Session(SessionId::here(1))), 1), (OrAll::ALL, 0)] {
             desk.asks(&mut window, NoticeMarkRead { which });
             assert_eq!(desk.answer(&mut window), Heard::Done);
@@ -95,7 +94,7 @@ mod tests {
     fn notices_come_in_pages_newest_first() {
         let mut desk = Desk::new();
         let mut agent = desk.agent(1, deckhand_protocol::policy::Level::Free);
-        desk.does(|cx| (0..5).for_each(|_| post(cx, NoticeKind::Finished, Line::new("Done").unwrap(), None)));
+        desk.does(|cx| (0..5).for_each(|_| post(cx, NoticeKind::Finished, "Done", None)));
         let (mut after, mut all) = (None, vec![]);
         loop {
             desk.asks(&mut agent, NoticeList { limit: Some(2), after });

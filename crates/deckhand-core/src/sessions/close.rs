@@ -26,6 +26,7 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         cx.model.sessions.tab(self.tab)?;
+        cx.not_itself(Some(self.tab), None)?;
         let harmless = self.warns(cx).is_none() && cx.model.docs.lost_with(self.tab).is_none();
         Ok(Target { harmless, ..Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }) })
     }
@@ -114,12 +115,15 @@ pub(super) fn text_saved(cx: &mut Cx<'_>, doc: DocId, how: Result<(), Refusal>) 
 mod tests {
     use super::*;
     use crate::{
-        engine::testing::{Desk, Heard::*, Someone, finished, on_disk},
+        engine::{
+            testing::{Desk, Heard::*, Someone, finished, on_disk},
+            tokens::{Gets, Good, Token},
+        },
         model::place::Place,
         sessions::Tab,
     };
     use deckhand_holder_wire::ChildKey;
-    use deckhand_protocol::{command::desk::ConfirmAccept, error::ErrorCode, id::SessionId, message::Final, number::Count, text::Line, view::ViewName};
+    use deckhand_protocol::{caller::Caller, command::desk::ConfirmAccept, error::ErrorCode, id::SessionId, message::Final, number::Count, text::Line, view::ViewName};
 
     const TAB: u64 = 1;
     fn child() -> ChildKey {
@@ -176,6 +180,24 @@ mod tests {
         assert!(desk.heard(&mut window).is_empty() && desk.model().terminal.is_stopping(child()) && tabs(&window) == 1);
         exits(&mut desk);
         assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Done), 0));
+    }
+
+    /// All scripts are one caller, and yet each is in a tab of its own.
+    #[test]
+    fn nobody_closes_the_tab_that_they_run_in() {
+        let mut desk = Desk::new();
+        let tabs = [1, 2, 3].map(TabId::here);
+        desk.does(|cx| tabs.iter().for_each(|tab| cx.model.sessions.put(*tab, Tab { session: SessionId::here(1), title: Line::new("sh").unwrap(), child: None })));
+        for own in &tabs[..2] {
+            let token = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: Some(*own), session: None, good: Good::Anywhere };
+            let mut script = desk.program(token);
+            let mut closes = |tab: TabId| {
+                desk.asks(&mut script, TabClose { tab, comments: None, unsaved: None });
+                desk.answer(&mut script)
+            };
+            assert_eq!(closes(*own), Refused(ErrorCode::NotNow));
+            assert!(closes(tabs[2]) != Refused(ErrorCode::NotNow));
+        }
     }
 
     #[test]

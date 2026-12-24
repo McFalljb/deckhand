@@ -10,20 +10,21 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     agent::Integration,
     caller::Caller,
-    command::CommandName,
+    command::{CommandName, desk::Done},
     error::{ErrorCode, Refusal},
     hello::{Client as Kind, CoreInfo, FirstMessage, Hello, Refused, Welcome, read_hello},
     id::{RequestId, StoreEpoch},
-    message::{CoreMessage, EventsSubscribe, write},
+    message::{CallWhat, CloseWindow, CoreMessage, EventsSubscribe, write},
     number::Count,
-    text::Sha256,
+    text::{Line, Sha256},
     version::{OrNew, PROTOCOL},
 };
 
 use super::{
-    Core, Cx, Own, Ran,
+    Core, Cx, Outcome, Own, Ran, Step,
     cx::Ready,
-    io::{LinkId, Peer},
+    io::{LinkId, Peer, ProcessId},
+    on,
     requests::{Asked, new_epoch},
     tokens::{self, Gets},
 };
@@ -120,6 +121,10 @@ struct Back {
 fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> Result<(), Refusal> {
     let peer = cx.model.engine.links.get(&link).expect("it said this").peer.clone();
     let (caller, token) = who(cx, &peer, hello)?;
+    if let (Caller::UserHere {}, Peer::Program { line, .. }) = (&caller, &peer) {
+        let this = line.first().ok_or_else(|| Refusal::new(ErrorCode::NotDeckhand, "Nobody can tell which program this is."))?;
+        is_the_window(cx, *this)?;
+    }
     let own = &mut cx.model.engine;
     let back = back.filter(|back| back.caller == caller);
     // One window, and one link for each run of a client: whoever comes later is the one that still lives.
@@ -135,6 +140,30 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     }
     older.into_iter().for_each(|link| cx.drop_link(link));
     Ok(())
+}
+
+/// There is one window, and it is the newer one. The older is told to close, and can't come back to push the newer one out
+/// again. One that only lost its link is the same program, and none of this is said to it.
+fn is_the_window(cx: &mut Cx<'_>, this: ProcessId) -> Result<(), Refusal> {
+    let age = |of: ProcessId| (of.started, of.pid);
+    let Some(last) = cx.model.engine.window_is.insert((), this).filter(|last| *last != this) else { return Ok(()) };
+    if age(last) > age(this) && cx.runs(last) {
+        cx.model.engine.window_is.insert((), last);
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "Another window of Deckhand has been opened since."));
+    }
+    let why = Line::new("Another window of Deckhand was opened.").expect("a line");
+    // (without a link it hears of it when it comes back)
+    let _ = cx.begin(on::call(None, CallWhat::CloseWindow(CloseWindow { why })), Closes);
+    Ok(())
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Closes;
+impl Step for Closes {
+    type Came = Done;
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, _: Result<Done, Refusal>) -> Outcome<Done> {
+        Ok(Done {}.into())
+    }
 }
 
 pub(super) fn no_window() -> Refusal {
@@ -193,7 +222,7 @@ impl Core {
             from
         });
         let welcome = self.welcome(protocol, caller, answers_from);
-        self.send(link, &CoreMessage::Welcome(welcome));
+        self.send(link, CoreMessage::Welcome(welcome));
         again.iter().for_each(|message| self.send_bytes(link, message.to_vec()));
         if let Some(client) = resumed {
             let gone = self.clients.0.get_mut(&client).expect("just seen").drop_until(received);

@@ -56,7 +56,7 @@ use crate::{
     machines,
     model::{
         Domain, Model,
-        place::Place,
+        place::{Place, Words},
         rows::{Change, state},
     },
     tabhost,
@@ -90,9 +90,11 @@ state! {
         folders: Kept<String, Place> = "folders",
         asks: Live<AskId, Question>,
         links: Live<LinkId, Link>,
+        /// The program that was the window last.
+        window_is: Live<(), io::ProcessId>,
         setup: Live<(), Setup>,
         /// Why the last change didn't reach the disk.
-        not_saved: Live<(), Line>,
+        not_saved: Live<(), Words>,
         ticked: Live<(), Moment>,
     }
 }
@@ -123,10 +125,15 @@ pub struct Setup {
 #[derive(Debug)]
 pub struct Broken;
 
+/// Somebody at a link, who tells something.
+struct By {
+    caller: Caller,
+    token: Option<Sha256>,
+}
+
 /// What was done in one go, and what is to leave now that it is stored.
 struct Unit {
     turn: Turn,
-    did: bool,
     told: Result<Told, Refusal>,
     not_stored: Option<Refusal>,
 }
@@ -185,7 +192,7 @@ impl Core {
             ready: VecDeque::new(),
             clients: Clients::default(),
             shown: BTreeMap::new(),
-            events: Events::default(),
+            events: Events::of(0.into()),
             last_channel: Cell::new(0),
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
@@ -203,6 +210,7 @@ impl Core {
 
     fn first_units(&mut self, may_lack: bool) -> Ran {
         self.news(None, |cx| begin_run(cx, may_lack))?;
+        self.events = Events::of(self.run());
         for start in tables::STARTS {
             self.news(None, start)?;
         }
@@ -257,7 +265,10 @@ impl Core {
             Event::Said { link, bytes } => self.said(link, &bytes),
             Event::Closed { link } => self.closed(link),
             Event::Room { link } => {
-                self.show_all(link);
+                // (a call can have taken its view with it meanwhile)
+                if self.shown.get(&link).is_some_and(Shown::waits) {
+                    self.show_all(link);
+                }
                 Ok(())
             }
             Event::Done { slot, made } => {
@@ -319,12 +330,13 @@ impl Core {
     fn said(&mut self, link: LinkId, bytes: &[u8]) -> Ran {
         let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
         let Some(caller) = it.caller.clone() else { return self.hello(link, bytes) };
+        let of = By { caller: caller.clone(), token: it.token };
         if let Caller::App { tab } = caller {
-            return self.hint(caller, |cx| tabhost::app_said(cx, tab, bytes));
+            return self.news(Some(&of), |cx| tabhost::app_said(cx, tab, bytes));
         }
         let read = if matches!(it.peer, Peer::Machine { .. }) { read_passed_on(bytes) } else { read_client(bytes) };
         match read {
-            Ok(message) => self.heard(link, caller, message),
+            Ok(message) => self.heard(link, of, message),
             Err(bad) => {
                 self.io.note(&format!("a message of {caller:?} can't be read: {}", bad.refusal.code()));
                 if let Some(id) = bad.request.filter(|id| self.knows_client(link, &caller, *id)) {
@@ -335,15 +347,16 @@ impl Core {
         }
     }
 
-    fn heard(&mut self, link: LinkId, caller: Caller, message: ClientMessage) -> Ran {
+    fn heard(&mut self, link: LinkId, of: By, message: ClientMessage) -> Ran {
         use ClientMessage as M;
+        let caller = of.caller.clone();
         match message {
             M::Command(Request { id, command }) => {
                 if !self.knows_client(link, &caller, id) {
                     self.io.note(&format!("a request of {caller:?} has the id of another client"));
                     return Ok(());
                 }
-                self.command(Asked::new(id, caller, command))
+                self.command(Asked::new(id, caller, of.token, command))
             }
             M::AgentCommand(it) => {
                 if !self.knows_client(link, &caller, it.id) {
@@ -352,7 +365,7 @@ impl Core {
                 let mut agent = Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."));
                 self.news(None, |cx| agent = machines::agent_command(cx, &caller, &it))?;
                 match agent {
-                    Ok(agent) => self.command(Asked::new(it.id, agent, it.command)),
+                    Ok(agent) => self.command(Asked::new(it.id, agent, None, it.command)),
                     Err(refusal) => {
                         self.say(it.id, &caller, |_| Said::Final(Finally { answer: refusal.into() }));
                         Ok(())
@@ -369,7 +382,7 @@ impl Core {
                 self.let_go(&gone)
             }
             M::Ping(ping) => {
-                self.send(link, &CoreMessage::Pong(Pong { n: ping.n }));
+                self.send(link, CoreMessage::Pong(Pong { n: ping.n }));
                 Ok(())
             }
             M::ViewSubscribe(it) => {
@@ -382,31 +395,27 @@ impl Core {
             }
             M::EventsSubscribe(it) => self.listen(link, Some(it)),
             M::EventsUnsubscribe(_) => self.listen(link, None),
-            M::Panes(it) if caller.is_user() => self.hint(caller, |cx| terminal::panes(cx, link, it)),
-            M::Facts(it) if caller.is_user() => self.hint(caller, |cx| terminal::facts(cx, link, it)),
-            M::TerminalAttach(it) if caller.is_user() => self.hint(caller, |cx| terminal::attach(cx, link, it)),
-            M::TerminalDetach(it) if caller.is_user() => self.hint(caller, |cx| terminal::detach(cx, link, it)),
-            M::NewsSeen(it) if matches!(caller, Caller::Agent { .. }) => self.hint(caller, |cx| activity::news_seen(cx, it)),
-            M::TabReport(it) if caller == (Caller::UserHere {}) => self.hint(Caller::Core {}, |cx| tabhost::report(cx, it.what)),
+            // What a client tells and gets no answer to. It is a hint, never a permission.
+            M::Panes(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::panes(cx, link, it)),
+            M::Facts(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::facts(cx, link, it)),
+            M::TerminalAttach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::attach(cx, link, it)),
+            M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::detach(cx, link, it)),
+            M::NewsSeen(it) if matches!(caller, Caller::Agent { .. }) => self.news(Some(&of), |cx| activity::news_seen(cx, it)),
+            M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::report(cx, it.what)),
             M::Panes(_) | M::Facts(_) | M::TerminalAttach(_) | M::TerminalDetach(_) | M::NewsSeen(_) | M::TabReport(_) => {
                 self.io.note(&format!("{caller:?} said something that isn't for them to say"));
                 Ok(())
             }
         }
     }
-    /// What a client tells and gets no answer to. It is a hint, never a permission.
-    fn hint(&mut self, caller: Caller, run: impl FnOnce(&mut Cx<'_>)) -> Ran {
-        self.news(Some(&caller), run)
-    }
     fn listen(&mut self, link: LinkId, to: Option<EventsSubscribe>) -> Ran {
         let since = to.as_ref().and_then(|to| to.since);
-        self.news(None, |cx| cx.model.engine.links.change(&link).expect("it said this").events = to.clone())?;
-        let Some(caller) = self.model.engine.links.get(&link).and_then(|link| link.caller.clone()) else { return Ok(()) };
-        if let Some(since) = since {
-            let see = See { model: &self.model, who: &caller };
+        self.news(None, |cx| cx.model.engine.links.change(&link).expect("it said this").events = to)?;
+        if let (Some(since), Some(it)) = (since, self.model.engine.links.get(&link)) {
             let (missed, events) = self.events.since(since);
-            let messages: Vec<_> = missed.map(CoreMessage::Missed).into_iter().chain(events::messages(see, to.as_ref(), events)).collect();
-            messages.iter().for_each(|message| self.send(link, message));
+            let events = events.filter(|kept| kept.is_for(&self.model, it)).map(|kept| CoreMessage::Event(kept.event.clone()));
+            let messages: Vec<_> = missed.map(CoreMessage::Missed).into_iter().chain(events).collect();
+            messages.into_iter().for_each(|message| self.send(link, message));
         }
         Ok(())
     }
@@ -491,7 +500,7 @@ impl Core {
         Ok(())
     }
     /// What has happened, and what somebody tells: `by`, if it isn't the core. A full disk doesn't make it undone.
-    fn news(&mut self, by: Option<&Caller>, run: impl FnOnce(&mut Cx<'_>)) -> Ran {
+    fn news(&mut self, by: Option<&By>, run: impl FnOnce(&mut Cx<'_>)) -> Ran {
         let unit = self.attempt(None, by, IfNotStored::Owed, |cx| {
             run(cx);
             Ok(Told::Later)
@@ -500,10 +509,11 @@ impl Core {
         Ok(())
     }
     /// Runs something with all that a handler has. An error: a mistake in it.
-    fn with<T>(&mut self, asked: Option<&Asked>, by: Option<&Caller>, turn: &mut Turn, run: impl FnOnce(&mut Cx<'_>) -> T) -> std::thread::Result<T> {
-        let caller = asked.map(|asked| &asked.caller).or(by).unwrap_or(&Caller::Core {});
+    fn with<T>(&mut self, asked: Option<&Asked>, by: Option<&By>, turn: &mut Turn, run: impl FnOnce(&mut Cx<'_>) -> T) -> std::thread::Result<T> {
+        let caller = asked.map(|asked| &asked.caller).or(by.map(|by| &by.caller)).unwrap_or(&Caller::Core {});
+        let token = asked.map_or(by.and_then(|by| by.token), |asked| asked.token);
         let now = self.io.now();
-        let mut cx = Cx { model: &mut self.model, caller, asked, now, turn, io: &mut *self.io, waits: &self.waits, handlers: self.handlers, last_channel: &self.last_channel };
+        let mut cx = Cx { model: &mut self.model, caller, token, asked, granted: false, now, turn, io: &mut *self.io, waits: &self.waits, handlers: self.handlers, last_channel: &self.last_channel };
         catch_unwind(AssertUnwindSafe(|| run(&mut cx)))
     }
     fn mistake(&mut self, asked: Option<&Asked>) -> Refusal {
@@ -519,7 +529,7 @@ impl Core {
         looked.unwrap_or_else(|_| Err(self.mistake(asked)))
     }
     /// Runs it and stores what it did. Nothing of it has left yet.
-    fn attempt(&mut self, asked: Option<&Asked>, by: Option<&Caller>, if_not: IfNotStored, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
+    fn attempt(&mut self, asked: Option<&Asked>, by: Option<&By>, if_not: IfNotStored, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
         let mut turn = Turn::default();
         let ran = self.with(asked, by, &mut turn, |cx| {
             let told = run(cx);
@@ -535,8 +545,8 @@ impl Core {
             Err(_) if did => return Err(Broken),
             Err(_) => Err(self.mistake(asked)),
         };
+        assert!(if_not == IfNotStored::Owed || self.model.can_undo(), "only what has happened changes a `Loose` table: this can still be refused, or not be stored");
         if told.is_err() {
-            assert!(asked.is_none() || self.model.can_undo(), "a command changed what nothing takes back, and was refused");
             turn = Turn::default();
             self.model.undo();
         }
@@ -548,7 +558,7 @@ impl Core {
             turn = Turn::default();
             told = Err(why.clone());
         }
-        Ok(Unit { turn, did, told, not_stored })
+        Ok(Unit { turn, told, not_stored })
     }
 
     /// Stores what was changed, before anything that does as much leaves.
@@ -579,7 +589,7 @@ impl Core {
                 IfNotStored::Undone => self.model.undo(),
                 IfNotStored::Owed => self.model.owe(),
             }
-            self.model.engine.not_saved.insert((), Line::cleaned(why.message()));
+            self.model.engine.not_saved.insert((), Words::new(why.message()));
         }
         self.model.settle();
         stored
@@ -611,7 +621,7 @@ impl Core {
     }
     /// The unit is stored. Now everybody is told: the views first, then what was asked of others, then the answer.
     fn leave(&mut self, unit: Unit, asked: Option<Asked>) {
-        let Unit { turn, did, told, not_stored } = unit;
+        let Unit { turn, told, not_stored } = unit;
         if let (Some(asked), Some(why)) = (&asked, &not_stored)
             && asked.part_of.is_none()
             && self.model.engine.requests.get(&asked.id).is_some()
@@ -621,7 +631,7 @@ impl Core {
         self.show();
         self.ready.extend(turn.ready);
         for (link, message) in turn.messages {
-            self.send(link, &message);
+            self.send(link, message);
         }
         let answer = match told {
             Ok(Told::Reply(reply)) => Some(reply),
@@ -630,7 +640,7 @@ impl Core {
         };
         let mut happened = turn.events;
         if let (Some(asked), Some(answer)) = (&asked, &answer)
-            && (did || self.model.engine.requests.get(&asked.id).is_some())
+            && events::is_told(asked.command.name())
         {
             happened.push(events::of_command(asked, answer));
         }
@@ -688,13 +698,13 @@ impl Core {
                 self.io.leaves(effect, of.map(|asked| asked.id));
             }
             match leaves {
-                Leaves::Call { link, call, what } => self.send(link, &CoreMessage::Call(Call { call, what })),
+                Leaves::Call { link, call, what } => self.call(link, Call { call, what }),
                 // (if there is a free place: then none that came before it waits)
                 Leaves::Job(pool) if self.waits.next_job(pool).is_some() => self.waits.start(pool, now, &mut *self.io),
                 Leaves::Job(_) => {}
                 Leaves::Command(command) => {
                     let asked = asked.expect("only a request does another command");
-                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, command) }));
+                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, asked.token, command) }));
                 }
                 Leaves::Nothing => {}
             }
@@ -707,8 +717,20 @@ impl Core {
             self.io.drop_link(link);
         }
     }
-    fn send(&mut self, link: LinkId, message: &CoreMessage) {
-        self.send_bytes(link, write(message));
+    /// To whoever is there. If they may nothing any more, they aren't told anything either.
+    fn send(&mut self, link: LinkId, message: CoreMessage) {
+        let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
+        let message = See { model: &self.model, who }.message(message);
+        self.send_bytes(link, write(&message));
+    }
+    /// The core asks somebody for something: about what is so now, whatever they were shown last.
+    fn call(&mut self, link: LinkId, call: Call) {
+        if self.shown.get(&link).is_some_and(Shown::waits) {
+            self.show_all(link);
+        }
+        if self.io.call(link, write(&CoreMessage::Call(call))) == Sent::No {
+            self.io.drop_link(link);
+        }
     }
     /// A link that has no room for this doesn't read what it is sent. Its client can come back.
     fn send_bytes(&mut self, link: LinkId, message: Vec<u8>) {
@@ -718,27 +740,26 @@ impl Core {
     }
     fn answer(&mut self, asked: &Asked, answer: Final) {
         let told = self.clients.0.get_mut(&asked.id.client).is_some_and(|client| client.is_over(asked.id));
-        let answer = match answer {
-            Final::Refused(it) => Final::from(See { model: &self.model, who: &asked.caller }.refusal(it.refusal)),
-            ok => ok,
-        };
         if told {
-            self.numbered(asked.id, |serial, needs| CoreMessage::Finished(Finished { id: asked.id, serial, needs, answer }));
+            self.numbered(asked.id, &asked.caller, |serial, needs| CoreMessage::Finished(Finished { id: asked.id, serial, needs, answer }));
         } else {
             self.say(asked.id, &asked.caller, |_| Said::Final(Finally { answer }));
         }
     }
     fn say(&mut self, id: RequestId, caller: &Caller, result: impl FnOnce(&See<'_>) -> Said) {
         let result = result(&See { model: &self.model, who: caller });
-        self.numbered(id, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
+        self.numbered(id, caller, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
     }
     /// Sends an answer, and keeps it until the client says that it has it. `needs`: the view that shows what it speaks of.
-    fn numbered(&mut self, id: RequestId, message: impl FnOnce(Count, ViewRev) -> CoreMessage) {
+    /// While a client has no views, that is the next one it gets, after those that it had.
+    fn numbered(&mut self, id: RequestId, caller: &Caller, message: impl FnOnce(Count, ViewRev) -> CoreMessage) {
         let link = self.model.engine.link_of(id.client);
         let shown = link.and_then(|link| self.shown.get(&link)).map(Shown::rev);
+        let run = self.run();
         let Some(client) = self.clients.0.get_mut(&id.client) else { return };
-        let needs = ViewRev { epoch: self.model.engine.store.get(&()).expect("a core has a store").run, rev: shown.unwrap_or(client.rev) };
-        let message = write(&message(client.next(), needs));
+        let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| if client.rev > Count::default() { crate::views::next(client.rev) } else { client.rev }) };
+        let message = message(client.next(), needs);
+        let message = write(&See { model: &self.model, who: caller }.message(message));
         client.keep(id, &message);
         if let Some(link) = link {
             self.send_bytes(link, message);
@@ -746,15 +767,11 @@ impl Core {
     }
     fn publish(&mut self, happened: Vec<Happened>, asked: Option<&Asked>) {
         for what in happened {
-            let event = self.events.add(self.io.now().wall, what);
-            let mut messages = vec![];
-            for (id, link) in self.model.engine.links() {
-                let see = See { model: &self.model, who: link.caller.as_ref().expect("said hello") };
-                if !events::is_of(asked, link.client, &event) {
-                    messages.extend(events::heard(&see, link.events.as_ref(), &event).map(|event| (*id, CoreMessage::Event(event))));
-                }
-            }
-            messages.iter().for_each(|(link, message)| self.send(*link, message));
+            let (kept, line) = self.events.add(&self.model, asked, self.io.now().wall, what);
+            self.io.happened(&line);
+            let event = kept.event.clone();
+            let to: Vec<_> = self.model.engine.links().filter(|(_, link)| kept.is_for(&self.model, link)).map(|(id, _)| *id).collect();
+            to.into_iter().for_each(|link| self.send(link, CoreMessage::Event(event.clone())));
         }
     }
 
@@ -856,7 +873,7 @@ impl Own {
         self.setup.get(&()).map(|setup| &setup.home)
     }
     /// Why the last change didn't reach the disk, for the view `status`.
-    pub fn not_saved(&self) -> Option<&Line> {
+    pub fn not_saved(&self) -> Option<&Words> {
         self.not_saved.get(&())
     }
     /// The folder that a handle stands for.

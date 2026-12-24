@@ -366,6 +366,11 @@ fn what_a_child_leaves_in_its_group_ends_with_it() {
         assert_eq!(core.until_exit(n), (Some(0), None));
         is_gone(&mut rig, &core, n);
     }
+    // And when the system ends the holder: the first does as it is told, and the other doesn't.
+    core.start(&mut rig, 21, shell(Role::Stdio, "trap '' TERM; sleep 300 & trap - TERM; echo $!; wait"));
+    core.until_text(21, "\n");
+    process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
+    is_gone(&mut rig, &core, 21);
 }
 /// The other one, whose number this child has printed.
 pub fn is_gone(rig: &mut Rig, core: &Core, n: u64) {

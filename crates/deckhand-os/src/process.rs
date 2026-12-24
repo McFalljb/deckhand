@@ -125,6 +125,11 @@ impl Ends {
         Ok(())
     }
 
+    /// Its end isn't told any more, and no signal reaches it here.
+    pub fn unwatch(&mut self, process: Pid) {
+        let _ = self.forget(process.as_raw_nonzero().get()); // an error: it isn't in the set, and that is what is wanted
+    }
+
     fn forget(&mut self, pid: i32) -> io::Result<()> {
         Ok(self.watched.remove(&pid).map_or(Ok(()), |fd| rustix::event::epoll::delete(&self.set, fd))?)
     }
@@ -188,6 +193,15 @@ impl Ends {
         // SAFETY: a process is named by its number, so there is no descriptor that could be closed too early.
         unsafe { rustix::event::kqueue::kevent(&self.set, &[event], nothing, Some(Duration::ZERO)) }?;
         Ok(())
+    }
+
+    /// Its end isn't told any more, also if it has happened already.
+    pub fn unwatch(&mut self, process: Pid) {
+        use rustix::event::kqueue::{Event, EventFilter, EventFlags, ProcessEvents};
+        let event = Event::new(EventFilter::Proc { pid: process, flags: ProcessEvents::EXIT }, EventFlags::DELETE, std::ptr::null_mut());
+        let nothing: &mut [Event] = &mut [];
+        // SAFETY: as above.
+        let _ = unsafe { rustix::event::kqueue::kevent(&self.set, &[event], nothing, Some(Duration::ZERO)) }; // an error: it isn't watched
     }
 
     /// Those that ended since, each once, and how.

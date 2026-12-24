@@ -291,7 +291,7 @@ impl Desk {
                 Ok(Told::Later)
             })
             .unwrap();
-        self.core.run_ready().unwrap();
+        self.core.go_on_with_all().unwrap();
         self.check();
     }
     /// The time goes on, and whatever is due then is done.

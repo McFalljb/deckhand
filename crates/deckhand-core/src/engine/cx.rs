@@ -14,6 +14,7 @@ use deckhand_protocol::{
 };
 
 use super::{
+    Handlers,
     command::{Answer, Later, Outcome, Told, told},
     hex,
     io::{Effect, Io, LinkId, Now, ProcessId},
@@ -36,17 +37,26 @@ pub trait Step: Debug + Clone + 'static {
     ///
     /// If what it does can't be stored, it is undone, and this is called again with that as the reason.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
+    /// Whether work that nobody asked for is still wanted, once it has waited for its place. (For a request, its `about`
+    /// is asked instead.)
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
 }
 
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
+    fn still(&self, cx: &Cx<'_>) -> bool;
     fn as_any(&self) -> &dyn Any;
 }
 impl<S: Step> AnyStep for S {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
+    }
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        Step::still(self, cx)
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -108,6 +118,7 @@ pub struct Cx<'a> {
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
     pub(super) waits: &'a Waits,
+    pub(super) handlers: Handlers,
     pub(super) last_channel: &'a Cell<u32>,
 }
 

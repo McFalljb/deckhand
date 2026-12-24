@@ -75,12 +75,18 @@ impl Waits {
     pub fn take(&mut self, wait: u64) -> Option<Wait> {
         self.all.remove(&wait)
     }
+    pub fn asked(&self, wait: u64) -> Option<&Asked> {
+        self.all.get(&wait)?.asked.as_ref()
+    }
+    pub fn step(&self, wait: u64) -> &dyn AnyStep {
+        &*self.all[&wait].step
+    }
     pub fn of_requests(&self) -> impl Iterator<Item = (u64, &Asked)> {
         self.all.iter().filter_map(|(id, wait)| Some((*id, wait.asked.as_ref()?)))
     }
     /// The request that this is a part of, and that waits for it.
     pub fn whole_of(&self, asked: &Asked) -> Option<&Asked> {
-        self.all.get(&asked.part_of?)?.asked.as_ref()
+        self.asked(asked.part_of?)
     }
     /// The user doesn't want a part of it.
     pub fn turned_down(&mut self, id: u64) {
@@ -128,22 +134,25 @@ impl Waits {
         self.all.insert(id, Wait { asked, step: begun.step, on, until, why: None });
         (id, leaves)
     }
-    /// Gives free places to the jobs that wait. A job's time begins now.
-    pub fn start(&mut self, pool: Pool, now: Moment, io: &mut dyn Io) {
-        let workers = self.workers.entry(pool).or_default();
+    /// The job that is the next to start, if there is a place for it.
+    pub fn next_job(&mut self, pool: Pool) -> Option<u64> {
+        let workers = self.workers.get_mut(&pool)?;
         workers.places.resize(crate::limits::workers(pool).0, None);
-        while let Some(at) = workers.places.iter().position(Option::is_none)
-            && let Some((id, job)) = workers.queue.pop_front()
-        {
-            self.last += 1;
-            let slot = Slot { pool, at, generation: self.last };
-            workers.places[at] = Some(slot.generation);
-            let wait = self.all.get_mut(&id).expect("what is queued is waited for");
-            let Held::Queued { effect, at_most, .. } = wait.on else { panic!("it runs already") };
-            wait.on = Held::Running { slot, effect };
-            wait.until = Some(now.after(at_most));
-            io.start(slot, job);
-        }
+        workers.places.contains(&None).then(|| workers.queue.front().map(|(wait, _)| *wait))?
+    }
+    /// Starts `next_job`. Its time begins now.
+    pub fn start(&mut self, pool: Pool, now: Moment, io: &mut dyn Io) {
+        let workers = self.workers.get_mut(&pool).expect("it has a queue");
+        let at = workers.places.iter().position(Option::is_none).expect("there is a place");
+        let (id, job) = workers.queue.pop_front().expect("there is a next one");
+        self.last += 1;
+        let slot = Slot { pool, at, generation: self.last };
+        workers.places[at] = Some(slot.generation);
+        let wait = self.all.get_mut(&id).expect("what is queued is waited for");
+        let Held::Queued { effect, at_most, .. } = wait.on else { panic!("it runs already") };
+        wait.on = Held::Running { slot, effect };
+        wait.until = Some(now.after(at_most));
+        io.start(slot, job);
     }
     /// A job has ended: its place is free. What goes on, if anybody still waits for it.
     pub fn ended(&mut self, slot: Slot, made: Came) -> Option<Ready> {

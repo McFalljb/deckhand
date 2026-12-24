@@ -7,7 +7,7 @@
 //! the request itself ends it.
 
 use deckhand_protocol::{
-    authority::{AcceptToken, Target, may_answer},
+    authority::{AcceptToken, may_answer},
     caller::Caller,
     command::{
         Command, CommandName, Replied,
@@ -29,6 +29,7 @@ use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
     command::{Told, stubs},
     cx::{Ready, Turn},
+    gate::Seen,
     io::Effect,
     tokens::{self, Given},
     waits::Waits,
@@ -52,6 +53,9 @@ pub(super) struct Asked {
     pub part_of: Option<u64>,
 }
 impl Asked {
+    pub fn has_agreed_to(&self, seen: &Seen) -> bool {
+        matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed == seen)
+    }
     pub fn new(id: RequestId, caller: Caller, command: Command) -> Self {
         Self { id, caller, command: Rc::new(command), user: None, cancelled: false, part_of: None }
     }
@@ -59,8 +63,7 @@ impl Asked {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum TheUser {
-    /// Yes, to what would be lost. `None`: that it is done at all.
-    Agreed(Option<String>),
+    Agreed(Seen),
     /// No, or nobody waits for their answer any more.
     Refused,
 }
@@ -69,10 +72,8 @@ pub(super) enum TheUser {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Question {
     pub asked: Asked,
-    /// What the command is about, as it was then: who may answer hangs on it.
-    pub about: Target,
-    /// What would be lost: `Warning`.
-    pub what: Option<String>,
+    /// Who may answer hangs on it, too.
+    pub seen: Seen,
     pub words: String,
     pub at: Wall,
     /// Whoever has it may say yes.
@@ -274,15 +275,31 @@ pub(super) fn new_epoch(cx: &mut Cx<'_>, stays: impl Fn(u64) -> bool) {
     own.let_go.remove_each(|client, _| !stays(*client));
 }
 
-impl Question {
-    pub fn new(asked: Asked, about: Target, what: Option<String>, words: String, cx: &mut Cx<'_>) -> Self {
-        Self { asked, about, what, words, at: cx.now().wall, token: cx.random_secret() }
+impl Cx<'_> {
+    /// Puts it to the user, before anything of it is done.
+    pub(super) fn ask(&mut self, seen: Seen, words: String) -> Result<Told, Refusal> {
+        let asked = self.asked.expect("a request");
+        self.model.engine.has_room(asked, self.waits)?;
+        // The same again is one question, whose yes is for the later request. So it isn't done twice.
+        let same = self.model.engine.asks.iter().find(|(_, it)| it.asked.caller == asked.caller && it.asked.command == asked.command && it.seen == seen).map(|(ask, _)| *ask);
+        if let Some(question) = same.and_then(|ask| self.model.engine.asks.change(&ask)) {
+            question.words = words;
+            let before = std::mem::replace(&mut question.asked, asked.clone());
+            self.turn.ready.push(Ready::Refuse(before, Refusal::new(ErrorCode::Cancelled, "The same was asked again, and the user answers that.")));
+            return Ok(Told::Asks);
+        }
+        self.model.engine.may_ask(asked)?;
+        let (ask, at, token) = (self.new_id(), self.now().wall, self.random_secret());
+        self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words, at, token });
+        Ok(Told::Asks)
     }
+}
+impl Question {
     /// For this reader. The token is there only if they may say yes.
     pub fn told(&self, see: &See<'_>) -> (Text, Option<AcceptToken>) {
         let words = see.words(&self.words);
         let shown = words.floor_char_boundary(words.len().min(4 << 10));
-        let token = AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.about, self.token.clone());
+        let token = AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.seen.about, self.token.clone());
         (Text::new(&words[..shown]).expect("a short text"), token)
     }
 }
@@ -304,12 +321,12 @@ fn answered() -> Refusal {
 
 impl Handle for ConfirmAccept {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let Question { asked, about, what, token, .. } = cx.model.engine.asks.remove(&self.ask).ok_or_else(answered)?;
+        let Question { asked, seen, token, .. } = cx.model.engine.asks.remove(&self.ask).ok_or_else(answered)?;
         let right = tokens_match(self.token.reveal(), token.reveal());
-        if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &about) {
+        if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
         }
-        cx.turn.ready.push(Ready::Command(Asked { user: Some(TheUser::Agreed(what)), ..asked }));
+        cx.turn.ready.push(Ready::Command(Asked { user: Some(TheUser::Agreed(seen)), ..asked }));
         Ok(Done {}.into())
     }
 }
@@ -323,7 +340,7 @@ impl Handle for ConfirmCancel {
         let question = cx.model.engine.asks.get(&self.ask).ok_or_else(answered)?;
         let theirs = question.asked.caller == *cx.caller;
         // The user at the machine may drop any. Elsewhere they were asked only what they could have agreed to.
-        if !theirs && !matches!(cx.caller, Caller::UserHere {}) && !may_answer(cx.caller.asker(&Given(cx.model)), question.asked.command.name(), &question.about) {
+        if !theirs && !matches!(cx.caller, Caller::UserHere {}) && !may_answer(cx.caller.asker(&Given(cx.model)), question.asked.command.name(), &question.seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "This question isn't yours."));
         }
         let asked = cx.model.engine.asks.remove(&self.ask).expect("just seen").asked;

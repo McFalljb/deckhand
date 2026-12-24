@@ -17,6 +17,7 @@ use crate::machines;
 
 /// What a command, or a step of one, comes to. **Refused, it has changed nothing:** the engine takes back what it did.
 pub type Outcome<R> = Result<Answer<R>, Refusal>;
+#[must_use = "what waits is returned: `return cx.wait(…)`"]
 pub enum Answer<R> {
     Now(R),
     /// It waits for something, and its next step answers. Only `Cx` makes one.

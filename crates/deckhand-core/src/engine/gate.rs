@@ -1,0 +1,82 @@
+//! Whether something may be done: asked before a command, before each step after a wait, before a job that waited for its
+//! place, and of every open question. Always in the same way, about what is so now.
+
+use std::rc::Rc;
+
+use deckhand_protocol::{
+    authority::{Target, Verdict, decide},
+    command::Command,
+    error::{ErrorCode, Refusal},
+    id::machine_of,
+};
+
+use super::{
+    Cx, Handlers,
+    command::{AnyCommand, Elsewhere},
+    tokens::Given,
+};
+
+/// What the user is asked about. They agree to both by their value: if either is another by now, it is another question.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Seen {
+    pub about: Target,
+    /// What would be lost: `Warning`. `None`: it only has to be agreed to.
+    pub lost: Option<String>,
+}
+
+/// Who does a command: the domain that has it, or the other machine whose things it names.
+pub(super) enum Whose<'a> {
+    Ours(&'a dyn AnyCommand),
+    Elsewhere(Elsewhere),
+}
+impl<'a> Whose<'a> {
+    pub fn of(command: &'a Rc<Command>, handlers: Handlers) -> Result<Self, Refusal> {
+        match machine_of(&mut (**command).clone()) {
+            Ok(None) => Ok(Self::Ours(handlers(command))),
+            Ok(Some(machine)) => Ok(Self::Elsewhere(Elsewhere { machine, command: command.clone() })),
+            Err(_) => Err(Refusal::new(ErrorCode::MixedMachines, "This names things on two machines.")),
+        }
+    }
+    pub fn it(&self) -> &dyn AnyCommand {
+        match self {
+            Self::Ours(it) => *it,
+            Self::Elsewhere(it) => it,
+        }
+    }
+}
+
+impl Cx<'_> {
+    /// What the user has to agree to before this request is done, and how it is put to them. `None`: it may be done.
+    pub(super) fn may(&mut self) -> Result<Option<(Seen, String)>, Refusal> {
+        let asked = self.asked.expect("a request");
+        if let Some(whole) = self.waits.whole_of(asked) {
+            // What it is a part of has to be right still, too.
+            self.asked = Some(whole);
+            let still = self.still();
+            self.asked = Some(asked);
+            still?;
+        }
+        let whose = Whose::of(&asked.command, self.handlers)?;
+        let command = whose.it();
+        let about = command.about(self)?;
+        let asks = match decide(asked.caller.asker(&Given(self.model)), asked.command.name(), &about) {
+            Verdict::Refuse(refusal) => return Err(refusal),
+            Verdict::Ask => true,
+            Verdict::Allow | Verdict::Granted => false,
+        };
+        let warning = command.warns(self);
+        let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()) };
+        if warning.is_none() && !asks || asked.has_agreed_to(&seen) {
+            return Ok(None);
+        }
+        let words = warning.map_or(String::new(), |warning| format!(" {}", warning.words));
+        Ok(Some((seen, command.asks(self) + &words)))
+    }
+    /// Whether what has begun may go on. Nobody is asked any more.
+    pub(super) fn still(&mut self) -> Result<(), Refusal> {
+        match self.may()? {
+            None => Ok(()),
+            Some((_, words)) => Err(Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {words}"))),
+        }
+    }
+}

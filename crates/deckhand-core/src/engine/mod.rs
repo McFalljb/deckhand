@@ -4,6 +4,7 @@
 pub mod command;
 pub mod cx;
 mod events;
+mod gate;
 pub mod inbox;
 pub mod io;
 pub mod links;
@@ -23,18 +24,16 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
     sync::Arc,
 };
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    authority::{Verdict, decide},
     caller::Caller,
     command::Command,
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{AskId, MachineId, RequestId, StoreEpoch, machine_of},
+    id::{AskId, MachineId, RequestId, StoreEpoch},
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick,
         read_client, read_passed_on, write,
@@ -65,13 +64,14 @@ use crate::{
     terminal,
     views::{See, Shown, To},
 };
-use command::{AnyCommand, Elsewhere, Told};
+use command::{AnyCommand, Told};
 use cx::{Begun, Came, Ready, Turn};
 use events::Events;
-use io::{Effect, Found, Lasts, Mark, Peer, Sent};
+use gate::Whose;
+use io::{Effect, Found, Lasts, Mark, Peer, Pool, Sent};
 use links::{Client, Clients, Link};
 use requests::{Asked, End, Known, LetGo, Question, Record, TheUser, begin_run};
-use tokens::{Given, Token};
+use tokens::Token;
 use waits::{Leaves, Waits};
 
 state! {
@@ -209,10 +209,16 @@ impl Core {
         // (what breaks after a commit can't be taken back)
         catch_unwind(AssertUnwindSafe(|| {
             self.take(event)?;
-            self.run_ready()?;
-            self.let_go_of_too_many()
+            self.go_on_with_all()
         }))
         .unwrap_or(Err(Broken))
+    }
+    /// What follows from what was done.
+    fn go_on_with_all(&mut self) -> Ran {
+        self.run_ready()?;
+        self.end_questions()?;
+        self.run_ready()?;
+        self.let_go_of_too_many()
     }
     fn run_ready(&mut self) -> Ran {
         while let Some(ready) = self.ready.pop_front() {
@@ -245,7 +251,7 @@ impl Core {
             }
             Event::Done { slot, made } => {
                 self.ready.extend(self.waits.ended(slot, made.map(|made| made as Box<dyn Any>)));
-                self.waits.start(slot.pool, self.io.now().mono, &mut *self.io);
+                self.start_jobs(slot.pool);
                 Ok(())
             }
             Event::Deadline => self.deadline(),
@@ -392,24 +398,6 @@ impl Core {
     }
 
     // ---- commands
-    /// Whether it may be done, and what the user has to agree to first.
-    fn may(cx: &mut Cx<'_>, asked: &Asked, command: &dyn AnyCommand) -> Result<Option<Question>, Refusal> {
-        let about = command.about(cx)?;
-        let asks = match decide(asked.caller.asker(&Given(cx.model)), asked.command.name(), &about) {
-            Verdict::Refuse(refusal) => return Err(refusal),
-            Verdict::Ask => true,
-            Verdict::Allow | Verdict::Granted => false,
-        };
-        let warning = command.warns(cx);
-        let what = warning.as_ref().map(|warning| warning.what.clone());
-        if warning.is_none() && !asks || matches!(&asked.user, Some(TheUser::Agreed(agreed)) if *agreed == what) {
-            return Ok(None);
-        }
-        let words = warning.map_or(String::new(), |warning| format!(" {}", warning.words));
-        let words = command.asks(cx) + &words;
-        Ok(Some(Question::new(asked.clone(), about, what, words, cx)))
-    }
-
     fn command(&mut self, asked: Asked) -> Ran {
         // (one that waited for the user's yes is on nobody's list for the moment)
         if asked.user.is_none() && asked.part_of.is_none() {
@@ -422,30 +410,22 @@ impl Core {
                 }
             }
         }
-        let handlers = self.handlers;
-        self.unit(Some(asked.clone()), |cx| {
-            let whose = Whose::of(&asked.command, handlers)?;
-            let Some(question) = Self::may(cx, &asked, whose.it())? else { return whose.it().run(cx) };
-            cx.model.engine.may_ask(&asked)?;
-            cx.model.engine.has_room(&asked, cx.waits)?;
-            let ask: AskId = cx.new_id();
-            cx.model.engine.asks.insert(ask, question);
-            Ok(Told::Asks)
+        self.unit(Some(asked), |cx| match cx.may()? {
+            None => Whose::of(&cx.asked.expect("a request").command, cx.handlers)?.it().run(cx),
+            Some((seen, words)) => cx.ask(seen, words),
         })
     }
     /// The step after a wait. Who may what, and what it is about, is looked at again.
     fn go_on(&mut self, wait: u64, came: Came) -> Ran {
         let Some(waiting) = self.waits.take(wait) else { return Ok(()) };
-        let (asked, step, handlers) = (waiting.asked, waiting.step, self.handlers);
+        let (asked, step) = (waiting.asked, waiting.step);
         let go_on = |core: &mut Self, came: Came| {
             core.attempt(asked.as_ref(), None, IfNotStored::Undone, |cx| {
-                if let Some(asked) = &asked {
-                    // (if it didn't come, that is the better reason)
-                    match Whose::of(&asked.command, handlers).and_then(|whose| Self::may(cx, asked, whose.it())) {
-                        Ok(None) => {}
-                        Ok(Some(question)) => return Err(came.err().unwrap_or_else(|| Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {}", question.words)))),
-                        Err(refusal) => return Err(came.err().unwrap_or(refusal)),
-                    }
+                // (if it didn't come, that is the better reason)
+                if cx.asked.is_some()
+                    && let Err(refusal) = cx.still()
+                {
+                    return Err(came.err().unwrap_or(refusal));
                 }
                 step.go_on(cx, came)
             })
@@ -456,6 +436,36 @@ impl Core {
         }
         self.leave(unit, asked);
         Ok(())
+    }
+    /// Gives free places to the jobs that have waited for one. So much can have changed meanwhile that each is looked at
+    /// again: if it may not be done any more, or nobody wants it, it isn't started.
+    fn start_jobs(&mut self, pool: Pool) {
+        while let Some(wait) = self.waits.next_job(pool) {
+            let asked = self.waits.asked(wait).cloned();
+            let wanted = self.look(asked.as_ref(), |cx| match cx.asked {
+                Some(_) => cx.still(),
+                None if cx.waits.step(wait).still(cx) => Ok(()),
+                None => Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
+            });
+            match wanted {
+                Ok(()) => self.waits.start(pool, self.io.now().mono, &mut *self.io),
+                Err(why) => self.ready.push_back(self.waits.never(wait, why)),
+            }
+        }
+    }
+    /// Ends the questions about what is gone, and of whoever lost their rights.
+    fn end_questions(&mut self) -> Ran {
+        let all: Vec<_> = self.model.engine.asks.iter().map(|(ask, question)| (*ask, question.asked.clone())).collect();
+        let gone: Vec<_> = all.into_iter().filter_map(|(ask, asked)| Some((ask, self.look(Some(&asked), |cx| cx.may()).err()?, asked))).collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.news(None, |cx| {
+            for (ask, why, asked) in gone {
+                cx.model.engine.asks.remove(&ask);
+                cx.turn.ready.push(Ready::Refuse(asked, why));
+            }
+        })
     }
 
     // ---- a unit
@@ -474,28 +484,41 @@ impl Core {
         self.leave(unit, None);
         Ok(())
     }
+    /// Runs something with all that a handler has. An error: a mistake in it.
+    fn with<T>(&mut self, asked: Option<&Asked>, by: Option<&Caller>, turn: &mut Turn, run: impl FnOnce(&mut Cx<'_>) -> T) -> std::thread::Result<T> {
+        let caller = asked.map(|asked| &asked.caller).or(by).unwrap_or(&Caller::Core {});
+        let now = self.io.now();
+        let mut cx = Cx { model: &mut self.model, caller, asked, now, turn, io: &mut *self.io, waits: &self.waits, handlers: self.handlers, last_channel: &self.last_channel };
+        catch_unwind(AssertUnwindSafe(|| run(&mut cx)))
+    }
+    fn mistake(&mut self, asked: Option<&Asked>) -> Refusal {
+        let what = asked.map_or("work that nobody asked for".into(), |asked| asked.command.name().to_string());
+        self.io.note(&format!("a mistake in {what}: nothing was done"));
+        Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing.")
+    }
+    /// Looks at something, and changes nothing.
+    fn look<T>(&mut self, asked: Option<&Asked>, look: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let mut turn = Turn::default();
+        let looked = self.with(asked, None, &mut turn, look);
+        assert!(!self.model.is_touched() && !turn.did(), "whoever only looks changes nothing");
+        looked.unwrap_or_else(|_| Err(self.mistake(asked)))
+    }
     /// Runs it and stores what it did. Nothing of it has left yet.
     fn attempt(&mut self, asked: Option<&Asked>, by: Option<&Caller>, if_not: IfNotStored, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
-        let caller = asked.map(|asked| &asked.caller).or(by).unwrap_or(&Caller::Core {});
         let mut turn = Turn::default();
-        let now = self.io.now();
-        let ran = catch_unwind(AssertUnwindSafe(|| {
-            let mut cx = Cx { model: &mut self.model, caller, asked, now, turn: &mut turn, io: &mut *self.io, waits: &self.waits, last_channel: &self.last_channel };
-            let told = run(&mut cx);
+        let ran = self.with(asked, by, &mut turn, |cx| {
+            let told = run(cx);
             while let Some(news) = cx.turn.news.pop_front() {
-                tables::hear(&mut cx, &news);
+                tables::hear(cx, &news);
             }
+            assert!(!matches!(told, Ok(Told::Reply(_))) || cx.turn.waiting.is_none(), "it answers, and waits for something: `return cx.wait(…)`");
             told
-        }));
+        });
         let did = self.model.is_touched() || turn.did();
         let mut told = match ran {
             Ok(told) => told,
             Err(_) if did => return Err(Broken),
-            Err(_) => {
-                let what = asked.map_or("work that nobody asked for".into(), |asked| asked.command.name().to_string());
-                self.io.note(&format!("a mistake in {what}: nothing was done"));
-                Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."))
-            }
+            Err(_) => Err(self.mistake(asked)),
         };
         if told.is_err() {
             assert!(asked.is_none() || self.model.can_undo(), "a command changed what nothing takes back, and was refused");
@@ -651,7 +674,9 @@ impl Core {
             }
             match leaves {
                 Leaves::Call { link, call, what } => self.send(link, &CoreMessage::Call(Call { call, what })),
-                Leaves::Job(pool) => self.waits.start(pool, now, &mut *self.io),
+                // (if there is a free place: then none that came before it waits)
+                Leaves::Job(pool) if self.waits.next_job(pool).is_some() => self.waits.start(pool, now, &mut *self.io),
+                Leaves::Job(_) => {}
                 Leaves::Save { to, text } => {
                     let saved = self.io.save(&to, (*text).as_ref());
                     self.ready.push_back(Ready::Step(wait, saved.map(|()| Box::new(()) as Box<dyn Any>)));
@@ -776,27 +801,6 @@ impl Core {
         for (_, link) in own.links() {
             assert!(link.client.is_none_or(|client| !clients.contains(&client) && self.clients.0.contains_key(&client)), "a client has two links, or isn't known");
             clients.extend(link.client);
-        }
-    }
-}
-
-/// Who does a command: the domain that has it, or the other machine whose things it names.
-enum Whose<'a> {
-    Ours(&'a dyn AnyCommand),
-    Elsewhere(Elsewhere),
-}
-impl<'a> Whose<'a> {
-    fn of(command: &'a Rc<Command>, handlers: Handlers) -> Result<Self, Refusal> {
-        match machine_of(&mut (**command).clone()) {
-            Ok(None) => Ok(Self::Ours(handlers(command))),
-            Ok(Some(machine)) => Ok(Self::Elsewhere(Elsewhere { machine, command: command.clone() })),
-            Err(_) => Err(Refusal::new(ErrorCode::MixedMachines, "This names things on two machines.")),
-        }
-    }
-    fn it(&self) -> &dyn AnyCommand {
-        match self {
-            Self::Ours(it) => *it,
-            Self::Elsewhere(it) => it,
         }
     }
 }

@@ -134,6 +134,9 @@ impl<C> Debug for Rest<C> {
 impl<C: Debug + 'static> Step for Rest<C> {
     type Came = C;
     type Reply = Done;
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model.probe.row("unwanted").is_none()
+    }
     fn go_on(self, cx: &mut Cx<'_>, came: Result<C, Refusal>) -> Outcome<Done> {
         // `or`: it goes on with this if it didn't come
         match (came, self.0.split_once(" or ")) {
@@ -163,6 +166,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "bell" => activity::post(cx, NoticeKind::Finished, Line::cleaned(with), None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
             "of" => {}
+            "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),
             "refuse" => return Err(Refusal::new(ErrorCode::NotNow, with)),
             "panic" => panic!("as the test wants"),
             "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),

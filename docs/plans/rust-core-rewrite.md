@@ -564,14 +564,16 @@ In v1, what a tab agent (`Panel`) or Atlas (`Control`) could do to Deckhand and 
 
 1. **Immutable trust root (`Caller::UserHere` only, proved in Z3):** Changing permission or scope settings, pairing machines or browsers, approving plugins or service specs, weakening sandbox profiles, copying control tokens, and self-updating. No preset or setting can ever delegate these to an agent.
 2. **User-configurable agent policy (global default + per-project override + per-role: `Atlas`, `TabAgent`, `Job`):** `Sandboxed` exists in the schema only. It is fixed to *deny everything* and doesn't show in Settings until #625.
-   - **Presets:** `Strict` / `Balanced` / `Free` / `Custom` (so defaults remain 1-click).
-   - **Capability matrix (`Deny` / `Ask` / `Allow` per capability group):**
+   - **Settings shows three choices for each role.** *Preset:* `Strict`, `Balanced` or `Free`. *Reach:* how far from its own session an agent may go. *Control:* what it may handle there: its own work, the whole workspace, or Deckhand itself. `Custom` opens two lists: **areas** (the capability matrix) say what it may work in, and **changes** (acts) say which kinds need a yes in any area. The strictest that applies counts.
+   - **No two of these can be one.** Reading a file and deleting it are one area and two kinds of change, which v1 set apart. An agent may message an agent in another project without being allowed to close the user's tabs there. The preset's level also stays beside changed lists, for the rules that no list loosens: jobs that can do more than their author, Atlas on `Strict`, and saved grants.
+   - **A refusal names every setting it takes to lift it.** If the agent that started this one gave it less, the refusal says that and names no setting. What a browser may ask for but not agree to waits for the window.
+   - **Areas (`Deny` / `Ask` / `Allow` for each):**
      - **App / Engine tabs (e.g. Keel):** `new_app_tab`, `app_call`, `app_input`, `app_screenshot`, `app_events`. Opening a program that no list declares also needs an unconfined shell ([§3.15](#315-project-apps))
      - **Deckhand workspace control:** `read_state`, open/focus/split/close tabs & panes, shells, `send_text`, `restart_session`, `desk_show`
      - **Browser automation:** `browser_open`, `browser_read`, `browser_act`, `browser_comments`
      - **Multi-agent / peer control:** `peer` messaging, `pi_tab_*`, `pi_prompt`
      - **Files, Git, Memory, Library, Jobs, Services**
-   - **Explicit reach scope (ordered lattice):** `OwnSession` ⊂ `SameProject` ⊂ `LinkedProjects` ⊂ `AllLocal` ⊂ `PairedMachines`.
+   - **Reach, in order:** `OwnSession` ⊂ `SameProject` ⊂ `LinkedProjects` ⊂ `AllLocal` ⊂ `PairedMachines`.
    - **Monotonicity (proved in Z3):** whatever an agent starts gets at most that agent's effective capabilities and scope, and a confined agent starts only confined ones (`child_caps ⊆ parent_caps`, `child_scope ≤ parent_scope`, `confined(parent) ⇒ confined(child)`). This covers subagents, **new agent tabs**, agents on a paired machine, and jobs it runs. They can narrow, never widen.
 
 **Rules that the matrix can't loosen**

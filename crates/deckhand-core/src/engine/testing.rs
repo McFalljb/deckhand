@@ -55,6 +55,8 @@ type Table = BTreeMap<(String, String), String>;
 pub struct Left {
     /// The job as it prints, the call without its number, or `Spawn` and the key.
     pub what: String,
+    /// A call's number.
+    pub call: Option<u64>,
     /// What the core takes it for.
     pub effect: Effect,
     /// The drive had all that the store had.
@@ -116,7 +118,7 @@ pub struct World {
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
     pub holder: holder::Scripted,
-    random: u8,
+    random: u32,
 }
 impl World {
     /// Whether the store has something of this request, or says that it was let go.
@@ -133,11 +135,11 @@ impl World {
         self.lives = self.lives.map(|more| more.saturating_sub(1));
         !self.is_dead
     }
-    fn leaves(&mut self, what: String) {
+    fn leaves(&mut self, what: String, call: Option<u64>) {
         let requests = self.store.iter().filter(|((table, _), row)| table == "requests" && row.contains(r#""end":"Running""#));
         let running = requests.map(|((_, key), _)| serde_json::from_str(key).expect("a request's id")).collect();
         let effect = self.effect.take().unwrap_or(Effect::Looks);
-        self.left.push(Left { what, effect, is_on_drive: self.store == self.on_drive, running });
+        self.left.push(Left { what, call, effect, is_on_drive: self.store == self.on_drive, running });
     }
     fn link(&mut self, link: LinkId) -> &mut Outbox {
         let small = self.small;
@@ -157,7 +159,7 @@ impl Chance for There {
     fn random(&mut self) -> [u8; 32] {
         let mut world = self.0.borrow_mut();
         world.random += 1;
-        sha2::Sha256::digest([world.random]).into()
+        sha2::Sha256::digest(world.random.to_be_bytes()).into()
     }
 }
 impl Storage for There {
@@ -210,7 +212,7 @@ impl There {
         let what = message["type"].as_str().unwrap();
         world.trail.push(format!("{what} {}", to.0));
         if what == "call" {
-            world.leaves(message["what"].to_string());
+            world.leaves(message["what"].to_string(), message["call"].as_u64());
         }
         true
     }
@@ -259,7 +261,7 @@ impl Process for There {
         }
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         world.trail.push(format!("start {job:?}"));
-        world.leaves(format!("{job:?}"));
+        world.leaves(format!("{job:?}"), None);
         assert!(world.jobs.insert(slot, job).is_none(), "two jobs in one place");
     }
     fn cancel(&mut self, slot: Slot) {
@@ -284,7 +286,7 @@ impl Holder for There {
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything that follows from it");
         world.trail.push("holder".into());
         match holder::starts(&frame) {
-            Some(key) => world.leaves(format!("Spawn({})", key.get())),
+            Some(key) => world.leaves(format!("Spawn({})", key.get()), None),
             None => world.effect = None,
         }
         world.holder.told(frame);
@@ -625,9 +627,11 @@ impl Desk {
         let back = self.says_hello(client.peer.clone(), client.kind.clone(), client.run, Some(resume))?;
         let from = back.welcome.answers_from;
         client.link = back.link;
-        if from.is_none() {
+        match from {
             // (a new run of the core, or it was away for too long)
-            (client.serial, client.epoch) = (Count::default(), back.welcome.store_epoch);
+            None => (client.serial, client.epoch) = (Count::default(), back.welcome.store_epoch),
+            // (later than it has: those between are gone)
+            Some(from) => client.serial = client.serial.max(from),
         }
         client.welcome = back.welcome;
         client.has_views = false;

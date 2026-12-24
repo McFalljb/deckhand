@@ -1,3 +1,3 @@
 # Runs that broke once, each in as few steps as still showed it: what it was | its steps.
 the holder ran a program, and whoever asked for it heard after a while that nothing was done | children.attaches:9e82 children.asks:3147 faults.later:7531 faults.later:1320
-a late answer to the core before was taken for one to this core's call | scripts.asks:ecbb faults.power_cut:13fa scripts.asks:3280 people.comes_back:4262 people.comes_back:d117 scripts.asks:7b11 people.answers_late:3f5c
+a late answer to the core before was taken for one to this core's call | scripts.calls:f3ed faults.killed:364d activity.rings:927 people.comes_back:8cbf people.comes_back:efd8 people.comes_back:fe5f scripts.calls:228 scripts.calls:9dbb people.answers_late:6ec8

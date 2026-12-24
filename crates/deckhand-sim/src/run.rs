@@ -1,10 +1,7 @@
 //! One run: a core in the made-up world, the people at its links, and the book of what each asked. What people do and what
 //! goes wrong stands in `domains`; here is what it means for everybody, and when the book is looked at.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_core::{
     engine::{
@@ -103,8 +100,8 @@ pub struct Run {
     pub calls: Vec<Called>,
     /// Those that were answered, or whose link is gone.
     pub old_calls: Vec<Called>,
-    /// What left as a call and has no answer, whether somebody has read it or not.
-    unanswered: BTreeSet<String>,
+    /// What left as a call and has no answer, whether somebody has read it or not, and the number of the last such call.
+    unanswered: BTreeMap<String, u64>,
     /// The answers to what isn't in the book.
     replies: Vec<(RequestId, Final)>,
     dies: Option<Dies>,
@@ -290,7 +287,7 @@ impl Run {
         let until = self.now() + by.as_millis() as u64;
         let (jobs, full) = (self.jobs(), self.has_no_worker());
         for n in self.open() {
-            let waits = self.book[n].waits(|what| self.unanswered.contains(what) || jobs.iter().any(|(_, job)| job == what), full);
+            let waits = self.book[n].waits(|what| self.unanswered.contains_key(what) || jobs.iter().any(|(_, job)| job == what), full);
             if waits && until - self.book[n].since >= CALL_WAIT.as_millis() as u64 {
                 self.book[n].may_be(ErrorCode::Timeout);
             }
@@ -334,7 +331,7 @@ impl Run {
     /// Whoever was called answers. A refusal is in their own words.
     pub fn answers(&mut self, nth: usize, ok: bool) {
         let call = self.calls.remove(nth);
-        if self.calls.iter().chain(&self.old_calls).any(|newer| newer.what == call.what && newer.call > call.call) {
+        if self.unanswered.get(&call.what) != Some(&call.call.get()) {
             // (its request was over, and was sent again: nobody waits for this one)
             return self.says_again(&call, call.who, ok);
         }
@@ -404,7 +401,8 @@ impl Run {
                 return None;
             }
         };
-        let goes_on = was != Is::Over && it.welcome.answers_from.is_some();
+        // (some of its answers can be gone, or all)
+        let goes_on = was != Is::Over && it.welcome.answers_from == Some(self.people[who].it.serial);
         (self.people[who].it, self.people[who].is, self.people[who].reads) = (it, Is::Here, Reads::All);
         if self.people[who].kind == Kind::Window {
             self.no_trouble(ErrorCode::NoWindow);
@@ -586,7 +584,8 @@ impl Run {
         }))?;
         let (now, who, id, command) = (self.now(), self.book[n].who, self.book[n].id, self.book[n].command.clone());
         let reasons = self.reasons_for(who);
-        self.book[n].again(reasons, now);
+        let is_up_to_date = self.can_talk(who);
+        self.book[n].again(is_up_to_date, reasons, now);
         self.desk.says(&self.people[who].it, &ClientMessage::Command(deckhand_protocol::message::Request { id, command }));
         Some(())
     }
@@ -626,8 +625,8 @@ impl Run {
         let world = there.0.borrow();
         for at in self.looked..world.left.len() {
             let left = &world.left[at];
-            if left.what.starts_with('{') {
-                self.unanswered.insert(left.what.clone());
+            if let Some(number) = left.call {
+                self.unanswered.insert(left.what.clone(), number);
             }
             let claims: Vec<_> = self.book.iter().enumerate().filter_map(|(n, asked)| Some((n, asked.claims(&left.what)?))).collect();
             if self.is_loud {
@@ -700,7 +699,10 @@ impl Run {
                     None => self.replies.push((id, answer)),
                 }
             }
-            CoreMessage::Call(call) => self.calls.push(Called { who, call: call.call, what: json(&call.what), at: self.now() }),
+            CoreMessage::Call(call) => {
+                let called = Called { who, call: call.call, what: json(&call.what), at: self.now() };
+                self.calls.push(called);
+            }
             _ => {}
         }
     }

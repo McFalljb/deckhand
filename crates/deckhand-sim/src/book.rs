@@ -217,7 +217,7 @@ impl Asked {
     }
 
     // ---- what they hear
-    /// Each time that it is sent it has one `result`. Nothing: that wasn't the end.
+    /// Each time that it is sent it has one `result`, unless it runs already. Nothing: that wasn't the end.
     pub fn result(&mut self, end: Option<Final>, left: usize) {
         assert!(self.sent.pop_front().is_some(), "{self} has one result too many: {end:?} after {:?}", self.end);
         match end {
@@ -272,7 +272,7 @@ impl Asked {
         match code {
             ErrorCode::Interrupted => {
                 let unsure = self.forgotten || self.lacks;
-                assert!(self.may_have_begun() || unsure, "{self} is interrupted, and did nothing");
+                assert!(self.did() || self.killed && self.may_have_begun() || unsure, "{self} is interrupted, and did nothing");
                 assert!(!self.is_stored() || unsure || self.had_no_room, "{self} is interrupted, and all of it is stored");
                 assert!(self.killed || !self.always.is_empty() || !self.reasons.is_empty() || unsure, "{self} is interrupted, and nobody gave a reason");
             }
@@ -322,14 +322,15 @@ impl Asked {
                 "nobody knows"
             }
         };
+        self.is_pending = false;
         self.stopped.get_or_insert(left);
         if self.end.is_none() && self.after.is_none() {
             self.after = Some(said);
         }
         word
     }
-    /// It is sent a second time. If nothing was done, that is as if it were the first.
-    pub fn again(&mut self, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), now: u64) {
+    /// It is sent a second time. If nothing was done, that is as if it were the first. `is_up_to_date`: they have heard all.
+    pub fn again(&mut self, is_up_to_date: bool, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), now: u64) {
         let never = matches!(self.after, Some(RequestOutcomeReply::NotRun(_)));
         let refused = !self.did() && self.end.as_ref().and_then(code).is_some_and(|code| code != ErrorCode::Interrupted);
         if never || refused {
@@ -340,7 +341,10 @@ impl Asked {
             // (at most it had looked)
             (self.begun, self.made) = (vec![false; self.does.len()], vec![false; self.does.len()]);
         }
-        self.sent.push_back(self.did());
+        // (while it runs it has no other result)
+        if !(self.is_pending && is_up_to_date) {
+            self.sent.push_back(self.did());
+        }
     }
     /// The answers that were on their way are lost with the core.
     pub fn outlives_core(&mut self) {

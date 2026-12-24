@@ -30,7 +30,7 @@ impl Lane for Faults {
         ("put_back", 1, Self::put_back),
         ("disk_full", 2, Self::disk_full),
         ("has_room", 12, Self::has_room),
-        ("crowd", 2, Self::crowd),
+        ("crowd", 4, Self::crowd),
         ("crowd_ends", 12, Self::crowd_ends),
         ("clock_is_set", 1, Self::clock_is_set),
     ];

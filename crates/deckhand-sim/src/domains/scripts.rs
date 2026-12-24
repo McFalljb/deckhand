@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use deckhand_core::probe::{self, a_script};
+use deckhand_core::{
+    engine::testing::Ends,
+    probe::{self, a_script},
+};
 use deckhand_protocol::{
     error::ErrorCode,
     message::{CallWhat, CopyText, OpenOutside},
@@ -30,9 +33,6 @@ const SCRIPTS: &[&str] = &[
     "do (set j# 1); act a#; set k# 1",
     "do (look l#; act a#); look m#; set k# 1",
     "do (act a#; look l#); act b#; set k# 1",
-    "open https://o#.example; set k# 1",
-    "do (open https://o#.example); act a#; set k# 1",
-    "copy c#; act a#; set k# 1",
     "of q#; set k# 1",
     "of q#; act a#; set k# 1",
     "do (of q#; act a#); set k# 1",
@@ -48,6 +48,10 @@ const SCRIPTS: &[&str] = &[
     "set j# 1; begin g#; act a#; set k# 1",
     "do (wait w#; look w#z; act a#); set k# 1",
 ];
+/// Over in the turn that they come in.
+const QUICK: &[&str] = &["set k# 1", "do (set j# 1); set k# 1", "do (set j# 1); refuse no"];
+/// What only the window can do.
+const CALLS: &[&str] = &["open https://o#.example; set k# 1", "do (open https://o#.example); act a#; set k# 1", "copy c#; act a#; set k# 1", "copy c#; set k# 1"];
 
 #[derive(Default)]
 pub struct Scripts {
@@ -56,7 +60,15 @@ pub struct Scripts {
     is_gone: (bool, bool),
 }
 impl Lane for Scripts {
-    const STEPS: &[Step<Self>] = &[("asks", 30, Self::asks), ("gone", 2, Self::gone), ("is_back", 10, Self::is_back), ("loses", 3, Self::loses), ("word", 3, Self::word)];
+    const STEPS: &[Step<Self>] = &[
+        ("asks", 30, Self::asks),
+        ("calls", 10, Self::calls),
+        ("breaks_off", 1, Self::breaks_off),
+        ("gone", 2, Self::gone),
+        ("is_back", 10, Self::is_back),
+        ("loses", 3, Self::loses),
+        ("word", 3, Self::word),
+    ];
     const SOMETIMES: &[&str] = &["it was done", "it was refused"];
 
     /// Nothing is done to what is gone.
@@ -82,8 +94,20 @@ impl Lane for Scripts {
 }
 impl Scripts {
     fn asks(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        self.asks_one_of(SCRIPTS, run, dice)
+    }
+    fn calls(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        self.asks_one_of(CALLS, run, dice)
+    }
+    /// The core ends somewhere in the turn that does it, and nobody hears more.
+    fn breaks_off(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        run.somebody(dice)?;
+        run.dies(Ends::Killed, dice.below(8), false);
+        self.asks_one_of(QUICK, run, dice)
+    }
+    fn asks_one_of(&mut self, scripts: &[&str], run: &mut Run, dice: &mut Dice) -> Did {
         let (who, n) = (run.somebody(dice)?, run.next_request());
-        let script = dice.one_of(SCRIPTS)?.replace('#', &n.to_string());
+        let script = dice.one_of(scripts)?.replace('#', &n.to_string());
         if script.contains("of q") {
             run.does(|cx| probe::does(cx, &format!("set lost.q{n} npm")));
         }

@@ -52771,7 +52771,7 @@
         "doc.keep",
         "doc.reload"
       ],
-      "say": "Compare with {0}, then keep yours with {1} or take the file's with {2}.",
+      "say": "Compare with {0}. Then keep yours with {1}, or take the file's with {2}.",
       "then": "change"
     },
     "core_outdated": {

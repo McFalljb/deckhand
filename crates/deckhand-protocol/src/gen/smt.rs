@@ -1,6 +1,6 @@
-//! What the Z3 proofs in `tests/formal/smt` read. `authority.json` is the authority table itself, with what
-//! `decide` answers. The other three are examples of the rules in this crate: until the core has code of its own
-//! for them, a proof holds the rules, and the examples hold the proof to them.
+//! What `tests/formal` reads. `authority.json` is the authority table itself, with what `decide` answers. Three are
+//! examples of the rules in this crate: until the core has code of its own for them, a proof holds the rules, and the
+//! examples hold the proof to them. `tool_calls.json` has no proof: a validator holds the agents' tools to it.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub const FOLDER: &str = "schema/smt";
 const CONFINEMENTS: &[Confinement] = &[Confinement::None, Confinement::Sandboxed, Confinement::ReadOnly, Confinement::NotKnown];
 
 pub fn files() -> BTreeMap<&'static str, String> {
-    [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial())].into()
+    [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial()), ("tool_calls.json", super::catalogue::calls())].into()
 }
 
 /// A steady stream of choices: the same examples each time.

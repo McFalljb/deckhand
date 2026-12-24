@@ -120,22 +120,26 @@ impl Profile {
         self.tools().into_iter().filter(|tool| may(*tool)).collect()
     }
 
-    /// How a text for this agent names a command: as a tool, if it has it as one, and as this harness shows it. Or as a line
-    /// for its shell, or for `deckhand_run`. `None` for what it can't do: it is the user's, or it starts a program and this
-    /// agent's shell is off.
-    pub fn says(self, command: CommandName) -> Option<String> {
+    /// How a text for this agent names a command: as a tool, as this harness shows it, or as a line for its shell or for
+    /// `deckhand_run`. `given`: its tools, as they are registered. `None` for what it can't do: it is the user's, it isn't
+    /// among its tools, or it starts a program and this agent's shell is off.
+    pub fn says(self, command: CommandName, given: &[Tool]) -> Option<String> {
         let entry = command.entry()?;
-        let line = format!("deckhand {}", command.words());
-        Some(match (entry.native, self.shell) {
-            (true, _) => self.shows(Tool::Command(command)),
-            (false, true) => format!("`{line}`"),
-            (false, false) if by_line(command) => format!("{} with `{line}`", self.shows(if entry.does == Does::Reads { Tool::Read } else { Tool::Run })),
-            (false, false) => return None,
-        })
+        let tool = |tool| given.contains(&tool).then(|| self.shows(tool));
+        let line = format!("`deckhand {}`", command.words());
+        match (entry.native, self.shell) {
+            (true, _) => tool(Tool::Command(command)),
+            (false, true) => Some(line),
+            (false, false) if by_line(command) => {
+                let reads = if entry.does == Does::Reads { tool(Tool::Read) } else { None };
+                Some(format!("{} with {line}", reads.or_else(|| tool(Tool::Run))?))
+            }
+            (false, false) => None,
+        }
     }
-    /// What this agent can do about a refusal.
-    pub fn next_step(self, code: ErrorCode) -> String {
-        code.next_step().text(|command| self.says(command))
+    /// What this agent can do about a refusal. `given`: as for `says`.
+    pub fn next_step(self, code: ErrorCode, given: &[Tool]) -> String {
+        code.next_step().text(|command| self.says(command, given))
     }
 
     /// A tool's name as the agent sees it in its list.
@@ -257,7 +261,7 @@ pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Re
         return refuse("starts a program, and your shell is off.");
     }
     if tool == Tool::Read && entry.does != Does::Reads {
-        return Err(Refusal::new(ErrorCode::BadArguments, format!("`deckhand {}` changes something. Use `deckhand_run` for it.", command.words())));
+        return Err(Refusal::new(ErrorCode::BadArguments, format!("`deckhand {}` changes something, and this tool only reads. The one for that is `deckhand_run`, if you have it.", command.words())));
     }
     let given = given::words(entry.args, rest, &WithInput { edge, input })?;
     given::command(command, given, edge)

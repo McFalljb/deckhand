@@ -15,10 +15,11 @@ use deckhand_protocol::{
         agents::ImageData,
     },
     error::{ErrorCode, Then},
-    r#gen::catalogue::{check, definition, of_tools, problems},
+    r#gen::catalogue::{calls, check, definition, of_tools, problems},
     plugin::PluginCapability,
     settings::SettingName,
 };
+use serde_json::Value;
 
 #[test]
 fn the_catalogue_agrees_with_the_commands() {
@@ -181,25 +182,36 @@ fn a_command_that_can_start_a_program_is_marked() {
 #[test]
 fn a_next_step_is_one_its_reader_can_take() {
     let (mut named, mut asked) = (0, 0);
-    for (code, profile) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().map(move |profile| (*code, profile))) {
-        let (step, text) = (code.next_step(), profile.next_step(code));
+    // All that its harness can have, nothing at all, and all but one.
+    let lists = |profile: Profile| {
+        let all = profile.tools();
+        let but_one = all.iter().map(|without| all.iter().filter(|tool| *tool != without).copied().collect()).collect::<Vec<Vec<Tool>>>();
+        [all, vec![]].into_iter().chain(but_one)
+    };
+    for (code, profile, given) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
+        let (step, text) = (code.next_step(), profile.next_step(code, &given));
+        for tool in profile.tools() {
+            assert!(given.contains(&tool) || !text.contains(&profile.shows(tool)), "{code}, {profile:?}: it wasn't given `{}`: {text}", tool.name());
+        }
         assert!(!text.contains(['{', '}']), "{code}: {text}");
         for command in step.commands {
             // (as an agent takes it from there: the command after `deckhand`, or the tool)
             let line = format!("deckhand {}", command.words());
             let example = command.entry().map(|entry| format!("{line} {}", entry.example));
-            let can = |tool| tools::line(tool, example.as_ref().unwrap(), Some("a text"), &Nowhere).is_ok();
+            let can = |tool| given.contains(&tool) && tools::line(tool, example.as_ref().unwrap(), Some("a text"), &Nowhere).is_ok();
             if text.contains(&format!("{line}`")) {
                 let entry = command.entry().unwrap_or_else(|| panic!("{code}: agents don't have {command}: {text}"));
-                let tool = if entry.does == Does::Reads { Tool::Read } else { Tool::Run };
+                let tool = if entry.does == Does::Reads && given.contains(&Tool::Read) { Tool::Read } else { Tool::Run };
                 assert!(profile.shell || text.contains(&tool.name()) && can(tool), "{code}, {profile:?}: it can't do {command}: {text}");
                 named += 1;
             } else if text.contains(&format!("{}`", command.tool_name())) {
-                assert!(profile.tools().contains(&Tool::Command(*command)), "{code}, {profile:?}: it has no such tool: {text}");
+                assert!(given.contains(&Tool::Command(*command)), "{code}, {profile:?}: it has no such tool: {text}");
                 named += 1;
             } else {
                 assert!(text.contains("Ask the user to "), "{code}, {profile:?}: {command} is lost: {text}");
-                assert!(command.entry().is_none() || !profile.shell && !can(Tool::Run), "{code}, {profile:?}: it could do {command} itself: {text}");
+                let native = command.entry().is_some_and(|entry| entry.native);
+                let itself = if native { given.contains(&Tool::Command(*command)) } else { command.entry().is_some() && (profile.shell || can(Tool::Run) || can(Tool::Read)) };
+                assert!(!itself, "{code}, {profile:?}: it could do {command} itself: {text}");
                 asked += 1;
             }
             // (one that is the user's alone is no way on for an agent by itself)
@@ -208,6 +220,32 @@ fn a_next_step_is_one_its_reader_can_take() {
     }
     println!("{named} named, {asked} asked for");
     assert!(named > 300 && asked > 20);
+}
+
+/// What a harness has to let through (`tests/formal/smt/tool_calls.mjs` holds each of these against its schema), Deckhand
+/// takes, and under another name of an argument as the same.
+#[test]
+fn every_call_that_is_shown_is_taken() {
+    let shown: BTreeMap<String, Value> = serde_json::from_str(&calls()).unwrap();
+    let (mut names, mut aliased) = (BTreeSet::new(), 0);
+    for tool in Profile::all().flat_map(Profile::tools).filter(|tool| names.insert(tool.name())) {
+        let mut taken = vec![];
+        for call in shown[&tool.name()]["calls"].as_array().unwrap() {
+            let given = given::named(tool.args(), serde_json::from_str(&call.to_string()).unwrap()).unwrap();
+            let all = given.into_iter().map(|(name, value)| (name.to_string(), value.read::<Value>().unwrap()));
+            let all: BTreeMap<_, _> = all.collect();
+            let given = serde_json::from_value(serde_json::to_value(&all).unwrap());
+            match tool {
+                Tool::Command(command) => drop(given::command(command, given.unwrap(), &Nowhere).unwrap()),
+                Tool::Read | Tool::Run => drop(tools::line(tool, all["command"].as_str().unwrap(), all.get("input").and_then(Value::as_str), &Nowhere).unwrap()),
+                Tool::Local(_) => {}
+            }
+            aliased += usize::from(taken.contains(&all));
+            taken.push(all);
+        }
+    }
+    assert_eq!(names, shown.into_keys().collect());
+    assert!(aliased >= 9, "{aliased}");
 }
 
 struct Nowhere;
@@ -299,7 +337,10 @@ fn a_tool_that_isnt_allowed_isnt_offered() {
 
 #[test]
 fn a_command_is_named_as_the_harness_shows_it() {
-    let may_say = |harness, shell, command| Profile { harness, shell }.says(command);
+    let may_say = |harness, shell, command| {
+        let profile = Profile { harness, shell };
+        profile.says(command, &profile.tools())
+    };
     let says = |harness, shell, command| may_say(harness, shell, command).unwrap();
     assert_eq!(says(Harness::Pi, true, Wait), "`wait`");
     assert_eq!(says(Harness::Claude, true, Wait), "`mcp__plugin_deckhand_deckhand__wait`");

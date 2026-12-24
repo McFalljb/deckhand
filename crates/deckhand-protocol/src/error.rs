@@ -199,7 +199,7 @@ errors! {
     /// An agent opened as many as it may have in this session.
     TooManyTabs = "too_many_tabs" Change "Close tabs you opened and no longer need: {0}." [TabClose];
     /// The file on disk isn't the one the document came from any more.
-    Conflict = "conflict" Change "Compare with {0}, then keep yours with {1} or take the file's with {2}." [DocCompare, DocKeep, DocReload];
+    Conflict = "conflict" Change "Compare with {0}. Then keep yours with {1}, or take the file's with {2}." [DocCompare, DocKeep, DocReload];
     UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it." [];
     DiskFull = "disk_full" AskUser "Nothing was changed. Ask the user to make room on the disk." [];
     /// The document doesn't show that image, or not any more.
@@ -420,7 +420,7 @@ mod tests {
             let text = code.next_step().text(|command| Some(format!("`deckhand {command}`")));
             assert!(!text.contains(['{', '}']) && commands.iter().all(|command| text.contains(command.as_str())), "{code}: {text}");
         }
-        assert_eq!(ErrorCode::Conflict.next_step().text(|c| Some(c.to_string())), "Compare with doc.compare, then keep yours with doc.keep or take the file's with doc.reload.");
+        assert_eq!(ErrorCode::Conflict.next_step().text(|c| Some(c.to_string())), "Compare with doc.compare. Then keep yours with doc.keep, or take the file's with doc.reload.");
         // What this reader can't do is the user's to do, and the rest stays.
         let without_restart = ErrorCode::AppNotResponding.next_step().text(|c| (c != AppRestart).then(|| c.to_string()));
         assert_eq!(without_restart, "See what it said last with app.events. Ask the user to start an app tab's program again.");

@@ -10,7 +10,7 @@ use crate::{
     catalogue::{
         Arg, Entry, GROUPS, Many, NOT_GIVEN, Need, Takes,
         given::{self, ALIASES, Edge, Named},
-        tools::{DEFINITIONS_BYTES_MAX, Profile, TOOLS_MAX, Tool},
+        tools::{DEFINITIONS_BYTES_MAX, Local, Profile, TOOLS_MAX, Tool},
     },
     command::{CommandName, agents::ImageData},
 };
@@ -119,6 +119,13 @@ impl Types {
                 found.insert(path.into());
             }
         }
+    }
+    /// The object it is, or each item of it, if its fields are plain.
+    fn object(&self, at: &[At<'_>]) -> Option<Value> {
+        let forms = at.iter().flat_map(|at| self.forms(at.schema)).flat_map(|form| if form["items"].is_object() { self.forms(&form["items"]) } else { vec![form] });
+        let object = forms.into_iter().find(|form| form["properties"].is_object())?;
+        let fields: Map<_, _> = object["properties"].as_object()?.iter().map(|(name, field)| (name.clone(), json!({ "type": self.forms(field)[0]["type"] }))).collect();
+        Some(json!({ "type": "object", "properties": fields, "required": object["required"], "additionalProperties": false }))
     }
     /// The words it can be, if it is one of a few, but for those that agents don't say.
     fn words(&self, arg: &Arg, at: &[At<'_>]) -> Vec<String> {
@@ -392,11 +399,14 @@ pub fn definition(tool: Tool) -> Value {
     let mut needed = vec![];
     let mut aliased = false;
     for arg in tool.args() {
-        let words = match (tool, types) {
-            (Tool::Command(command), Some(types)) => types.words(arg, &types.at(types.command(command), arg.into)),
-            _ => vec![],
+        let (words, object) = match (tool, types) {
+            (Tool::Command(command), Some(types)) => {
+                let at = types.at(types.command(command), arg.into);
+                (types.words(arg, &at), types.object(&at))
+            }
+            _ => (vec![], None),
         };
-        fields.insert(arg.name.into(), of_arg(arg, words));
+        fields.insert(arg.name.into(), of_arg(arg, words, object));
         let has_alias = ALIASES.iter().any(|(_, name)| *name == arg.name);
         aliased |= has_alias;
         if arg.need == Need::Must && !has_alias {
@@ -411,6 +421,56 @@ pub fn definition(tool: Tool) -> Value {
         takes["additionalProperties"] = false.into();
     }
     json!({ "name": tool.name(), "description": tool.about(), "inputSchema": takes })
+}
+
+/// Each tool's schema, and calls that it has to let through, for a real validator (`tests/formal/smt/tool_calls.mjs`): what the
+/// tool's texts show, and the same under each alias of a name in it.
+pub fn calls() -> String {
+    let tools: BTreeMap<_, _> = Profile::all().flat_map(Profile::tools).map(|tool| (tool.name(), tool)).collect();
+    let lines = tools.iter().map(|(name, tool)| {
+        let mut calls = examples(*tool);
+        for (alias, of) in ALIASES {
+            let renamed =
+                calls.iter().filter(|call| call.contains_key(*of)).map(|call| call.iter().map(|(name, value)| (if name == of { alias } else { name.as_str() }.to_string(), value.clone())).collect());
+            let renamed: Vec<Map<_, _>> = renamed.collect();
+            calls.extend(renamed);
+        }
+        format!("{}: {}", json!(name), json!({ "inputSchema": definition(*tool)["inputSchema"], "calls": calls }))
+    });
+    format!("{{\n{}\n}}\n", lines.collect::<Vec<_>>().join(",\n"))
+}
+
+/// Calls as a model writes them.
+fn examples(tool: Tool) -> Vec<Map<String, Value>> {
+    let more = match tool {
+        Tool::Command(CommandName::AskUser) => vec![json!({ "question": "Where?", "options": ["Here", { "label": "There", "about": "as before" }] })],
+        Tool::Command(_) => vec![],
+        Tool::Read => vec![json!({ "command": "deckhand browser read tab_7" })],
+        Tool::Run => vec![json!({ "command": "deckhand comment edit com_2 -", "input": "It is too small." })],
+        Tool::Local(Local::BgShell) => {
+            vec![json!({ "command": "cargo test", "timeout_ms": 600_000 }), json!({ "id": "task_3", "watch": "error" }), json!({ "after_ms": 60_000, "prompt": "Look again." })]
+        }
+        Tool::Local(Local::BgControl) => vec![json!({ "action": "list" }), json!({ "action": "stop", "id": "task_3", "watch_only": true })],
+        Tool::Local(Local::Workflow) => vec![json!({ "steps": [{ "agent": "reviewer", "prompt": "Review it." }], "worktrees": true })],
+    };
+    let typed = if let Tool::Command(command) = tool {
+        let entry = command.entry().expect("a tool has one");
+        let given = given::split(entry.example).and_then(|typed| given::words(entry.args, &typed, &Nowhere)).expect("held by `problems`");
+        let of = |name: &str| entry.args.iter().find(|arg| arg.name == name).expect("held by `problems`");
+        let call = given.into_iter().map(|(name, value)| {
+            let value: Value = value.read().expect("it was written here");
+            let value = match (of(&name).many, of(&name).takes, value.as_str()) {
+                (Many::Commas, _, Some(several)) => several.split(',').collect(),
+                (_, Takes::Number, Some(number)) => serde_json::from_str(number).expect("a number"),
+                _ => value,
+            };
+            (name, value)
+        });
+        Some(call.collect())
+    } else {
+        None
+    };
+    typed.into_iter().chain(more.into_iter().map(|call| serde_json::from_value(call).expect("an object"))).collect()
 }
 
 fn cached() -> &'static Types {
@@ -434,9 +494,10 @@ fn capital(text: &str) -> String {
     rest.next().map_or(String::new(), |first| first.to_uppercase().chain(rest).collect())
 }
 
-fn of_arg(arg: &Arg, words: Vec<String>) -> Value {
+fn of_arg(arg: &Arg, words: Vec<String>, object: Option<Value>) -> Value {
     let one = match arg.takes {
-        Takes::Text | Takes::Long | Takes::Path | Takes::Time | Takes::Picture | Takes::Folder | Takes::Numbers(_) | Takes::TextOr(_) => json!({ "type": "string" }),
+        Takes::Text | Takes::Long | Takes::Path | Takes::Time | Takes::Picture | Takes::Folder | Takes::Numbers(_) => json!({ "type": "string" }),
+        Takes::TextOr(_) => json!({ "anyOf": [{ "type": "string" }, object.expect("the command has an object there")] }),
         Takes::Number => json!({ "type": "number" }),
         Takes::Truth | Takes::Mark(_) => json!({ "type": "boolean" }),
         Takes::Word(words) => json!({ "type": "string", "enum": words }),

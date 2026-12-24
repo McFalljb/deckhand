@@ -381,8 +381,9 @@ fn yaml<'t>(node: Node<'t>, text: &str, place: Place) -> Look<'t> {
 }
 
 /// The tables, and the keys before the first one.
-fn toml<'t>(node: Node<'t>, text: &str, _: Place) -> Look<'t> {
+fn toml<'t>(node: Node<'t>, text: &str, place: Place) -> Look<'t> {
     match node.kind() {
+        "pair" if place.depth > 1 => Past, // in a table that isn't finished
         "pair" | "table" | "table_array_element" => first(node, &["bare_key", "dotted_key", "quoted_key"]).map_or(Past, |name| Is(key(name, text), SymbolKind::Key)),
         _ => Into,
     }

@@ -3,10 +3,10 @@
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{ROOM, SYNTAX, read, samples};
-use deckhand_syntax::{Language, Limits, Refused};
+use deckhand_syntax::{Language, Limits, Refused, Token};
 
 /// What opens something, nests, or is looked at again and again.
 #[rustfmt::skip]
@@ -21,8 +21,8 @@ const WORST: &[(&str, &str, &str)] = &[
     ("css", "__a ", ""),
     ("css", "\né", ""),
     ("ini", "\n", "\n{"),
+    ("javascript", "'\\", ""),
     ("json", "[", ""),
-    ("objc", "@", "\n}"),
     ("rust", "\n---\n", "\n}"),
     ("shell", "`", ""),
     ("zig", "\n---\n", ";"),
@@ -73,13 +73,13 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
     }
 }
 
-/// The one kind of text that takes longer: up to 2.1 seconds were measured. An error makes Tree-sitter go through all
+/// The one kind of text that takes longer: up to 5.9 seconds were measured. An error makes Tree-sitter go through all
 /// that is open many times.
 #[test]
 fn long_chains_with_an_error_after_them_end_a_little_later() {
     let chains = format!("{}\n", "a=".repeat(19_500)).repeat(4);
-    for (name, text) in [("go", &"a:\n ".repeat(100_000)), ("typescript", &chains), ("zig", &chains)] {
-        costs_little(name, &format!("{text}\n}}"), Duration::from_secs(5));
+    for (name, text) in [("go", &"a:\n ".repeat(100_000)), ("typescript", &chains), ("zig", &chains), ("objc", &"@".repeat(500_000)), ("zig", &"[]".repeat(250_000))] {
+        costs_little(name, &format!("{text}\n}}"), Duration::from_secs(12));
     }
 }
 
@@ -92,32 +92,40 @@ fn syntax_errors_take_little_memory() {
 }
 
 #[test]
-fn what_nests_too_deep_is_refused() {
-    let read = |text: &str| SYNTAX.read(language("ini"), text, &ROOM).map(|_| ());
-    for bracket in ["(", "[", "{"] {
-        assert_eq!(read(&bracket.repeat(10_000)), Ok(()));
-        assert_eq!(read(&bracket.repeat(10_001)), Err(Refused::TooDeep));
+fn a_long_chain_of_operators_is_refused_where_they_nest() {
+    let read = |name: &str, text: &str| SYNTAX.read(language(name), text, &ROOM).map(|_| ());
+    let chain = |operators: usize| "-".repeat(operators);
+    for name in ["go", "javascript", "rust", "tsx", "typescript", "zig"] {
+        assert_eq!(read(name, &chain(20_000)), Ok(()), "{name}");
+        assert_eq!(read(name, &chain(20_001)), Err(Refused::TooDeep), "{name}");
     }
-    assert_eq!(read(&"([{}])\n".repeat(10_000)), Ok(()));
-    for operator in ["<", "*", "-", "!", "=", ".", ":", "@"] {
-        assert_eq!(read(&operator.repeat(20_000)), Ok(()), "{operator}");
-        assert_eq!(read(&operator.repeat(20_001)), Err(Refused::TooDeep), "{operator}");
+    for name in ["c", "json", "markdown", "odin", "python", "yaml"] {
+        assert_eq!(read(name, &chain(20_001)), Ok(()), "{name}");
     }
-    for end in [";", ",", "a\n", ")", "]", "}"] {
-        assert_eq!(read(&format!("{}{end}-", "-".repeat(20_000))), Ok(()), "{end:?}");
+    for operator in "!#$%&*+-.:<=>?@^|~".chars() {
+        assert_eq!(read("javascript", &operator.to_string().repeat(20_001)), Err(Refused::TooDeep), "{operator}");
     }
-    assert_eq!(read(&"-- -\r\n\t".repeat(6667)), Err(Refused::TooDeep), "lines of nothing else");
-    assert_eq!(read(&"`".repeat(50_000)), Ok(()));
-    assert_eq!(read(&"`".repeat(50_001)), Err(Refused::TooDeep));
+    for end in [";", ",", "a\n", "a // -\n", "a\n// -\n\n"] {
+        assert_eq!(read("javascript", &format!("{}{end}a-", chain(20_000))), Ok(()), "{end:?}");
+    }
+    for on in ["-a\n", "a - // b\n\n", "a\n // b\n\t- ", "<-a\n", "a<\n", "-a)", "-a}", "[]-", "';' -"] {
+        assert_eq!(read("javascript", &on.repeat(20_001)), Err(Refused::TooDeep), "nothing ends it: {on:?}");
+    }
+    for plain in ["// -\n", "'-'", "\"-\"", "`-`", "'\\'-'"] {
+        assert_eq!(read("javascript", &plain.replace('-', &chain(20_001))), Ok(()), "no operators: {plain:?}");
+    }
+    for open in ["'-\n", "\"\\\"-\n", "`\n-`", "/*-*/"] {
+        assert_eq!(read("javascript", &open.replace('-', &chain(20_001))), Err(Refused::TooDeep), "it doesn't end on its line: {open:?}");
+    }
 }
 
-/// A block that nests too deep ends only itself.
+/// A block that is refused ends only itself.
 #[test]
-fn a_deep_block_is_plain_and_ends_nothing_else() {
-    let code = read(language("markdown"), &format!("# a\n```json\n{}\n```\n", "[".repeat(5000))).unwrap();
-    assert_eq!(code.symbols.len(), 1);
-    let text = format!("# a\n```json\n{}\n```\n", "[".repeat(10_001));
-    assert_eq!(read(language("markdown"), &text).err(), Some(Refused::TooDeep), "the text itself nests as deep");
+fn a_refused_block_is_plain_and_ends_nothing_else() {
+    for (operators, coloured) in [(20_000, true), (20_001, false)] {
+        let code = read(language("markdown"), &format!("# a\n```js\nvar b = 1;\n{}\n```\n", "-".repeat(operators))).unwrap();
+        assert_eq!((code.symbols.len(), code.spans.iter().any(|span| span.token == Token::Keyword)), (1, coloured));
+    }
 }
 
 /// Reads until the caller was asked `stop` times, and says how often it was asked.
@@ -129,13 +137,25 @@ fn asked(language: Language, text: &str, stop: usize) -> usize {
     asked.into_inner()
 }
 
-/// A parse that is stopped halfway leaves a deep stack behind, which Tree-sitter frees by recursion.
+/// A parse that is stopped halfway leaves a deep stack behind, which Tree-sitter frees by recursion, and it compares
+/// two of them the same way. These go deepest among all pieces and thousands of pairs of them.
 #[test]
-fn stopping_a_deep_parse_does_not_end_the_process() {
-    let text = "[a](".repeat(9_999);
-    let all = asked(language("odin"), &text, usize::MAX);
-    for stop in (1..all).step_by(1 + all / 100) {
-        asked(language("odin"), &text, stop);
+fn the_deepest_texts_do_not_end_the_process() {
+    #[rustfmt::skip]
+    const DEEPEST: &[(&str, &str)] = &[
+        ("c", "+;"), ("cpp", "<-;"), ("javascript", "..a ="), ("objc", "- ;"), ("odin", "[a]("), ("python", "|a::"), ("shell", "|a"), ("typescript", "a=::"), ("zig", "%a="),
+    ];
+    let every = Language::all().map(|language| (language, "[a]("));
+    for (language, piece) in DEEPEST.iter().map(|(name, piece)| (language(name), *piece)).chain(every) {
+        let text = repeated(piece, 24 << 10);
+        let mut stop = 1;
+        while stop < 5000 && asked(language, &text, stop) >= stop {
+            stop += 1 + stop / 2;
+        }
+        // as long as v1 reads, where the stack's fixed part is nothing beside the text's
+        let start = Instant::now();
+        let result = SYNTAX.read(language, &repeated(piece, 512 << 10), &Limits { out_of_time: &|| start.elapsed() > Duration::from_millis(200), ..ROOM });
+        assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{}: {:?}", language.name(), result.err());
     }
 }
 

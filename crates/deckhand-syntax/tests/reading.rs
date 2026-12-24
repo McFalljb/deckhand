@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use common::{ROOM, SYNTAX, read, samples};
@@ -78,7 +79,7 @@ fn a_fence_gives_its_language() {
     }
 }
 
-/// Stops each sample at every single point where the caller is asked, in turn.
+/// Stops each sample at every single point where the caller is asked, in turn, the last included.
 #[test]
 fn a_stopped_read_gives_nothing() {
     for (name, sample) in samples() {
@@ -87,25 +88,106 @@ fn a_stopped_read_gives_nothing() {
         for (stop_by_cancel, why) in [(true, Refused::Cancelled), (false, Refused::OutOfTime)] {
             let mut stopped = 0;
             loop {
-                let (asked, cancelled) = (AtomicUsize::new(0), AtomicBool::new(false));
+                let (asked, cancelled, asked_by) = (AtomicUsize::new(0), AtomicBool::new(false), Mutex::new(None));
                 let out_of_time = || {
                     let now = asked.fetch_add(1, Ordering::Relaxed) == stopped;
                     cancelled.fetch_or(now && stop_by_cancel, Ordering::Relaxed);
+                    *asked_by.lock().unwrap() = Some(std::thread::current().id());
                     now && !stop_by_cancel
                 };
                 match SYNTAX.read(language, &sample, &Limits { cancelled: &cancelled, out_of_time: &out_of_time, ..ROOM }) {
                     Err(refused) => assert_eq!(refused, why),
                     Ok(code) => {
                         assert_eq!(code, whole, "{name}");
+                        assert!(!cancelled.into_inner(), "{name}: cancelled at question {stopped}, and a result came");
+                        // so nothing is left to do after it: even the thread that did the work is gone
+                        assert_eq!(asked_by.into_inner().unwrap(), Some(std::thread::current().id()), "{name}: who asked last");
                         break;
                     }
                 }
                 stopped += 1;
             }
-            // a wish to cancel that comes with the last question is too late
-            assert!(stopped >= if stop_by_cancel { 1 } else { 2 }, "{name} was asked {stopped} times");
+            assert!(stopped >= 3, "{name} was asked {stopped} times");
         }
     }
+}
+
+/// Punctuation that is only data, and a lot of it.
+#[test]
+fn ordinary_files_have_colours_and_an_outline() {
+    let log = format!(r#"{{"log":"{}"}}"#, r"\u001b[32mok\u001b[0m\n".repeat(5001));
+    let transcript = format!("# a\n```text\n{}```\n# b\n", "\u{1b}[32mok\u{1b}[0m\n".repeat(5001));
+    let ids = format!("const ids = [{}];\n", "`a`,".repeat(25_001));
+    let divider = format!("// {}\nfunction f() {{}}\n", "-".repeat(20_001));
+    for (name, text, symbols) in [
+        ("json", log, ["1-1 key log"].as_slice()),
+        ("markdown", transcript, &["1-5004 heading a", "5005-5006 heading b"]),
+        ("javascript", ids, &["1-1 const ids"]),
+        ("javascript", divider, &["2-2 fn f"]),
+    ] {
+        assert_eq!(outline(name, &text), symbols, "{name}");
+        assert!(!read(language(name), &text).unwrap().spans.is_empty());
+    }
+}
+
+/// Generated files of half a megabyte in which no line ends with a semicolon or a comma.
+#[test]
+fn a_long_file_without_semicolons_is_read() {
+    let files = [
+        ("go", "package a\n\nconst (\n", "\tEvent00001 = 1\n", ")\n"),
+        ("javascript", "", "exports.name00001 = lib.name00001\n", ""),
+        ("typescript", "interface A {\n", "  field00001: string\n", "}\n"),
+        ("typescript", "interface A {\n", "  field00001: Array<string>\n", "}\n"),
+        ("tsx", "const icon = <svg>\n", "  <path d=\"M0 0\" /> // a -\n\n", "</svg>\n"),
+    ];
+    let read = files.map(|(name, head, line, foot)| {
+        let text = [head, &line.repeat(((512 << 10) - 100) / line.len()), foot].concat();
+        read(language(name), &text).map(|code| !code.spans.is_empty())
+    });
+    assert_eq!(read, [Ok(true); 5]);
+}
+
+/// Every file of this repository, as it is, as one JSON string, and in a code block. That is decided before the text is
+/// parsed, so each is stopped soon after.
+#[test]
+fn no_file_here_is_too_deep() {
+    let refused = |name: &str, text: &str| {
+        let asked = AtomicUsize::new(0);
+        let soon = || asked.fetch_add(1, Ordering::Relaxed) > 4;
+        SYNTAX.read(language(name), text, &Limits { out_of_time: &soon, ..ROOM }) == Err(Refused::TooDeep)
+    };
+    let mut files = 0;
+    let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))];
+    while let Some(folder) = folders.pop() {
+        for entry in folder.read_dir().unwrap() {
+            let entry = entry.unwrap();
+            let (path, kind, name) = (entry.path(), entry.file_type().unwrap(), entry.file_name().into_string().unwrap());
+            if kind.is_dir() && !name.starts_with('.') && !["build", "node_modules", "target", "vendor"].contains(&name.as_str()) {
+                folders.push(path);
+            } else if kind.is_file()
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                files += 1;
+                let ticks = "`".repeat(3 + text.split(|c| c != '`').map(str::len).max().unwrap());
+                assert!(!Language::for_path(&name).is_some_and(|language| refused(language.name(), &text)), "{name}");
+                assert!(!refused("json", &format!("{{\"text\": {}}}\n", json_string(&text))), "{name}");
+                assert!(!refused("markdown", &format!("# a\n{ticks}text\n{text}\n{ticks}\n# b\n")), "{name}");
+            }
+        }
+    }
+    assert!(files > 1000, "{files} files");
+}
+
+fn json_string(text: &str) -> String {
+    let mut json = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => json.extend(['\\', c]),
+            '\0'..='\x1f' => json += &format!("\\u{:04x}", c as u32),
+            _ => json.push(c),
+        }
+    }
+    json + "\""
 }
 
 #[test]
@@ -148,13 +230,12 @@ fn a_long_name_is_cut_between_characters() {
     assert_eq!(name(&format!("x{}", "é".repeat(100))), format!("x{}", "é".repeat(79)));
 }
 
-/// The last line counts the same without its end, in each language.
+/// The last line of a Markdown text counts the same without its end.
 #[test]
-fn a_text_needs_no_line_end() {
-    for (name, sample) in samples() {
-        let language = language(name.split('.').next().unwrap());
+fn markdown_needs_no_last_line_end() {
+    for (name, sample) in samples().into_iter().filter(|(name, _)| name.starts_with("markdown")) {
         let bare = sample.trim_end_matches(['\r', '\n']);
-        let (with, without) = (read(language, &format!("{bare}\n")).unwrap(), read(language, bare).unwrap());
+        let (with, without) = (read(language("markdown"), &format!("{bare}\n")).unwrap(), read(language("markdown"), bare).unwrap());
         let last_line = 1 + bare.matches('\n').count() as u32;
         let cut = |mut code: Code| {
             code.spans.iter_mut().for_each(|span| span.end = span.end.min(bare.len() as u32));

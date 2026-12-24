@@ -270,8 +270,8 @@ fn bold(rest: &[u8]) -> Option<usize> {
 
 /// The outline: the headings that aren't in a list or a quote. What a heading is about ends before the next one
 /// that isn't below it.
-pub(crate) fn headings(tree: &Tree, text: &str, max: usize, watch: &Watch) -> Result<(Vec<Symbol>, bool), Refused> {
-    let (front_end, last_line) = (front_matter(text).map_or(0, |front| front.all.end), 1 + text.matches('\n').count() as u32);
+pub(crate) fn headings(tree: &Tree, text: &str, last_line: u32, max: usize, watch: &Watch) -> Result<(Vec<Symbol>, bool), Refused> {
+    let front_end = front_matter(text).map_or(0, |front| front.all.end);
     // one more than asked for: it ends those before it
     let mut outline = Outline::new(max.saturating_add(1));
     section(tree.root_node(), text, front_end, last_line, &mut outline, watch)?;

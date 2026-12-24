@@ -172,7 +172,7 @@ class Wire implements Socket {
     [this.core, this.clock, this.page] = [core, browser.clock, page];
     this.clock.after(LATENCY, () => {
       if (this.state !== "connecting") return;
-      if (core.isDown || !browser.hasCookie) return this.lose(1006);
+      if (core.isDown || !browser.hasCookie) return this.lose();
       this.state = "open";
       this.end = core.opened(this, browser);
       this.page.open();
@@ -222,19 +222,19 @@ class Wire implements Socket {
       this.tickPage();
     });
   }
-  /** Both ways, with all that is under way. `null`: the page isn't told, and what it sends goes nowhere. */
-  lose(code: number | null): void {
+  /** Both ways, with all that is under way. `silently`: the page isn't told, and what it sends goes nowhere. */
+  lose({ silently = false } = {}): void {
     this.toCore = [];
     this.messages = this.pieces = [];
     if (this.end) this.core.closed(this.end);
     this.end = null;
-    if (this.state === "closed" || code === null) return;
+    if (this.state === "closed" || silently) return;
     this.state = "closed";
-    this.clock.after(LATENCY, () => this.page.close(code));
+    this.clock.after(LATENCY, () => this.page.close());
   }
   /** The core closes it, after what it sent. */
-  finish(code: number): void {
-    const wait = () => (this.messages.length ? this.clock.after(LATENCY, wait) : this.lose(code));
+  finish(): void {
+    const wait = () => (this.messages.length ? this.clock.after(LATENCY, wait) : this.lose());
     wait();
   }
 }
@@ -293,7 +293,7 @@ export class Browser implements World {
   }
   /** Loses the link here, with all that is under way in both directions. `silently`: the page isn't told. */
   cut({ silently = false } = {}): void {
-    this.wire.lose(silently ? null : 1006);
+    this.wire.lose({ silently });
   }
   /** From now on what the page sends over this link takes so much longer. */
   stall(ms: number): void {
@@ -426,7 +426,7 @@ export class ScriptedCore {
 
   /** It ends and starts again. `store`: whether what it had written down is still there. */
   restart({ store = true, version = this.version }: { store?: boolean; version?: string } = {}): void {
-    for (const browser of this.browsers) if (browser.wires.length) browser.wire.lose(1006);
+    for (const browser of this.browsers) if (browser.wires.length) browser.wire.lose();
     this.epoch++;
     this.version = version;
     this.views = { ...this.views, ...(this.views.confirmations ? { confirmations: {} } : {}) };
@@ -472,7 +472,7 @@ export class ScriptedCore {
 
   heardFrom(end: End, bytes: Uint8Array): void {
     const frame = readFrame(bytes);
-    if (!frame || frame.kind === "unknown") return end.wire.lose(1002);
+    if (!frame || frame.kind === "unknown") return end.wire.lose();
     if (frame.kind !== "message") return void this.frames.push(frame);
     const message = JSON.parse(textOf(frame.bytes));
     if (!end.isIn) return this.hello(end, message);
@@ -483,17 +483,14 @@ export class ScriptedCore {
   private hello(end: End, hello: Hello & { type: string }): void {
     this.hellos.push(hello);
     const key = (hello.client as { key: string }).key;
-    if (!this.keys.has(key)) return end.wire.finish(4401);
-    if (this.refusesHello) {
-      this.send(end, { type: "refused", protocol: { speaks: 2, accepts: 2 }, refusal: this.refusesHello });
-      return end.wire.finish(1000);
-    }
+    if (!this.keys.has(key)) return this.endLink(end, refuse("not_accepting").refusal);
+    if (this.refusesHello) return this.endLink(end, this.refusesHello);
     end.isIn = true;
     const run = hello.resume!.run, client = this.clients.get(run);
     const back = client?.key === key ? client : undefined;
     let again: Kept[] = [], answers_from: number | undefined;
     if (back) {
-      if (back.end) back.end.wire.lose(1006); // whoever comes later is the one that lives
+      if (back.end) back.end.wire.lose(); // whoever comes later is the one that lives
       [end.client, back.end] = [run, end];
       this.acknowledged(back, hello.resume!.received);
       const first = back.kept.length ? back.kept[0].serial - 1 : back.serial;
@@ -504,6 +501,14 @@ export class ScriptedCore {
     const commands = BROWSERS_COMMANDS as CommandName[];
     this.send(end, { type: "welcome", protocol: 2, core, store_epoch: this.storeEpoch.toString(16).padStart(16, "0"), caller: { kind: "user_in_browser", device: "dev_1" }, commands, ...(answers_from === undefined ? {} : { answers_from }) });
     for (const it of again) this.sendKept(back!, it);
+  }
+  private endLink(end: End, refusal: Refusal): void {
+    this.send(end, { type: "refused", protocol: { speaks: 2, accepts: 2 }, refusal });
+    end.wire.finish();
+  }
+  /** It ends every link there is, and says why. */
+  endLinks(refusal: Refusal): void {
+    for (const end of this.ends) this.endLink(end, refusal);
   }
   private send(end: End, message: CoreMessage): void {
     end.wire.reply({ bytes: writeMessage(message), isView: message.type.startsWith("view.") }, false);

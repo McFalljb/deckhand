@@ -17,18 +17,18 @@ export const IDLE_MS = 22_000;
 export const IDLE_ANSWER_MS = 3000;
 /** The same, when it is looked at again or the network is back. */
 export const WAKE_ANSWER_MS = 2500;
-/** The core closes with this when the hello hasn't this browser's key. */
-export const CLOSED_FOR_KEY = 4401;
-
-/** Refusals of a hello that mean the pairing is gone. */
-const NOT_PAIRED: readonly ErrorCode[] = ["not_accepting", "unknown_token"];
-/** Those that mean this page is of another build than the core. */
+/** Why a core ends a link, as its last message there. The pairing is gone: */
+const NOT_LET_IN: readonly ErrorCode[] = ["not_accepting", "unknown_token"];
+/** This page is of another build than the core: */
 const OTHER_BUILD: readonly ErrorCode[] = ["client_outdated", "core_outdated"];
+/** Web access was turned off. The pairing holds, and only the user tries again: */
+const SWITCHED_OFF: ErrorCode = "switched_off";
+// Whatever else it says, the page comes back by itself.
 
 /**
  * `no`: which link it is; it goes up with each dial. `is`: only while it is `live` are the views those of now, and only
  * then does a command go out. `away`: it comes back by itself, `why` says what went wrong. `unpaired`: pair this browser,
- * then `start`. `stopped`: the core refuses this page, for `refusal`, and trying again is up to the user.
+ * then `start`. `stopped`: the core doesn't want this page now, for `refusal`. Nothing dials but `start`: offer it.
  */
 export interface LinkState {
   readonly no: number;
@@ -87,7 +87,8 @@ export class Link {
     this.say("connecting");
     this.dial();
   }
-  stop(refusal?: Refusal): void {
+  /** Until `start`. What isn't over stays open: the next link asks what became of it. */
+  stop(refusal: Refusal): void {
     this.held = true;
     this.drop();
     this.say("stopped", { refusal });
@@ -154,7 +155,7 @@ export class Link {
       this.socket = this.world.dial({
         open: () => mine() && this.hello(key),
         message: (data) => mine() && this.message(data),
-        close: (code) => mine() && this.closed(code),
+        close: () => mine() && this.closed(),
       });
     } catch {
       return this.retry("This browser can't connect to Deckhand.", false);
@@ -185,9 +186,8 @@ export class Link {
     if (!steady) this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS);
   }
 
-  private closed(code: number): void {
+  private closed(): void {
     const { welcomed, liveAt } = this;
-    if (code === CLOSED_FOR_KEY) return this.refusedKey();
     this.retry(welcomed ? "The connection dropped." : "Deckhand isn't answering.", liveAt !== null && this.world.now() - liveAt >= STEADY_MS);
     if (welcomed) return;
     // It didn't let us in: maybe this browser isn't paired any more.
@@ -198,7 +198,7 @@ export class Link {
   }
   /** Only the key that was refused is forgotten. Another tab may have paired this browser again meanwhile, or have
    *  forgotten the key already. */
-  private refusedKey(): void {
+  private notLetIn(): void {
     const key = this.world.key();
     if (key !== null && key !== this.key) return this.retry("This browser was paired again.", false);
     if (key !== null) this.world.forgetKey();
@@ -218,15 +218,16 @@ export class Link {
     } catch {
       return this.broken("Deckhand sent something that can't be read.");
     }
-    if (this.welcomed) return this.hooks.message(message);
     if (message.type === "refused") return this.refused(message.refusal);
+    if (this.welcomed) return this.hooks.message(message);
     if (message.type !== "welcome") return this.broken("Deckhand didn't say welcome.");
     this.welcomed = true;
     this.hooks.welcome(message);
   }
   private refused(refusal: Refusal): void {
-    if (NOT_PAIRED.includes(refusal.code)) this.refusedKey();
+    if (NOT_LET_IN.includes(refusal.code)) this.notLetIn();
     else if (OTHER_BUILD.includes(refusal.code)) this.hooks.otherBuild(refusal);
+    else if (refusal.code === SWITCHED_OFF) this.stop(refusal);
     else this.retry(refusal.message, false);
   }
 

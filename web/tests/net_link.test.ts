@@ -179,6 +179,38 @@ test("a refused key is forgotten, but not the one that another tab stored meanwh
   assert.equal(is(page), "live");
 });
 
+test("a key that another tab forgot already isn't said to be another one", async () => {
+  const { core, browser, page } = await connected();
+  core.keys = new Set();
+  browser.cut();
+  await core.clock.pass(1001);
+  browser.stored = null;
+  await core.clock.pass(20);
+  const { is: now, why } = page.shown.getState().link;
+  assert.deepEqual([now, why, browser.wires.length], ["unpaired", "Deckhand doesn't let this browser in any more.", 2]);
+});
+
+test("when web access is turned off the page stops, says so, and keeps its pairing until the user tries again", async () => {
+  const { core, browser, page } = await connected({ views: docs("one") });
+  const off = refuse("switched_off", "Web access was turned off in Deckhand.").refusal;
+  const { stored } = browser;
+  const run = page.run("tab.close", { tab: "tab_1" });
+  core.endLinks(off);
+  await core.clock.pass(20);
+  assert.deepEqual([is(page), page.shown.getState().link.refusal, browser.stored, views(page)], ["stopped", off, stored, docs("one")]);
+  browser.look(false);
+  browser.look(true);
+  await core.clock.pass(100_000);
+  assert.equal(browser.wires.length, 1, "nothing but the user dials");
+  page.start();
+  await core.clock.pass(20);
+  assert.deepEqual([is(page), (await run).end, core.did.length], ["live", "ok", 1], "and what was asked isn't lost");
+  core.endLinks(refuse("not_accepting").refusal);
+  await core.clock.pass(20);
+  assert.deepEqual([is(page), browser.stored], ["unpaired", null], "at any time, not only at the hello");
+  core.check();
+});
+
 test("a browser that lost its cookie is told so, and a core that doesn't answer unpairs nobody", async () => {
   const { core, browser, page } = await connected();
   core.isDown = true;
@@ -209,15 +241,14 @@ test("a late `whoami` of an old try changes nothing on the new link", async () =
 
 test("nothing that an old socket still says or does reaches the page", async () => {
   const { core, browser, page } = await connected({ views: docs("one") });
-  const old = browser.wire as unknown as { page: { message(data: unknown): void; close(code: number): void; open(): void } };
+  const old = browser.wire as unknown as { page: { message(data: unknown): void; close(): void; open(): void } };
   browser.cut();
   await core.clock.pass(1000 + 20);
   assert.equal(is(page), "live");
   const [hellos, link] = [core.hellos.length, page.shown.getState().link];
   old.page.message(new Uint8Array([1, 2, 3]).buffer);
   old.page.open();
-  old.page.close(1006);
-  old.page.close(4401);
+  old.page.close();
   await core.clock.pass(20);
   assert.deepEqual([core.hellos.length, page.shown.getState().link, browser.stored], [hellos, link, "1".repeat(64)]);
 });

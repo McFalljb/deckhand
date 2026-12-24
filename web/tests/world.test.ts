@@ -33,7 +33,7 @@ class FakeSocket {
   binaryType = "";
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: { code: number }) => void) | null = null;
+  onclose: (() => void) | null = null;
   readonly sent: { type: string }[] = [];
   readonly url: string;
   constructor(url: string) {
@@ -56,9 +56,9 @@ class FakeSocket {
   says(message: object) {
     this.onmessage?.({ data: writeMessage(message).buffer });
   }
-  goes(code = 1006) {
+  goes() {
     this.readyState = 3;
-    this.onclose?.({ code });
+    this.onclose?.();
   }
 }
 

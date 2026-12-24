@@ -15,7 +15,7 @@ export interface Socket {
 export interface OnSocket {
   open(): void;
   message(data: unknown): void;
-  close(code: number): void;
+  close(): void;
 }
 export interface World {
   /** A socket to the core this page came from. */
@@ -51,7 +51,7 @@ export const browserWorld: World = {
     ws.binaryType = "arraybuffer";
     ws.onopen = () => on.open();
     ws.onmessage = (event) => on.message(event.data);
-    ws.onclose = (event) => on.close(event.code);
+    ws.onclose = () => on.close();
     return {
       isOpen: () => ws.readyState === WebSocket.OPEN,
       waiting: () => ws.bufferedAmount,

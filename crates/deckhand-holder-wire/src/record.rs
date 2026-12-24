@@ -7,7 +7,9 @@ use crate::launch::{Kind, Size};
 use crate::limits::{LABEL_MAX, end_of};
 
 /// One child. Sent for each when a core attaches, and again when its process, its program or its input changed. What the
-/// core did itself (`CONFIRM`, `RESIZE`) is no news, and neither is where a terminal's last output begins.
+/// core did itself is no news: `CONFIRM`, `RESIZE`, and how much of its own `INPUT` was accepted, which is all that wasn't
+/// refused. Neither is where a terminal's last output begins. After a `Code::InputFull` some is `written` before there is
+/// room, and that is news.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildRecord {
     /// As the launch had it.

@@ -141,11 +141,36 @@ fn a_malformed_state_is_refused_whole() {
     }
 }
 
+/// The first child has ended, and so much of its last output is kept.
+fn ended_terminal(s: &mut State, output: usize) {
+    let c = &mut s.children[0];
+    (c.output, c.queued, c.queued_if_idle, c.input.state) = (vec![7; output], vec![], 0, InputState::Closed);
+    c.process = Process::Ended { code: None, signal: None, out_end: c.output_base + output as u64 };
+}
+
+/// What a terminal still held at its end is kept beyond the bound for all others.
+#[test]
+fn a_terminals_last_output_may_be_a_little_more() {
+    let (good, owners) = everything();
+    let fits = |output, runs: bool| {
+        let mut state = good.clone();
+        ended_terminal(&mut state, output);
+        if runs {
+            state.children[0].process = Process::Running;
+            state.children[0].input.state = InputState::Open;
+        }
+        state.write(&owners).is_ok_and(|bytes| State::read(&bytes, owners.len()) == Ok((state, owners.clone())))
+    };
+    let most = OUTPUT_HELD_MAX + TERMINAL_LAST_MAX;
+    assert_eq!([fits(most, false), fits(most + 1, false)], [true, false]);
+    assert_eq!([fits(OUTPUT_HELD_MAX, true), fits(OUTPUT_HELD_MAX + 1, true)], [true, false]);
+}
+
 /// What a state may not say, one thing at a time. Neither end lets it through.
 #[test]
 fn what_cannot_be_is_refused_by_both_ends() {
     type Spoil = fn(&mut State);
-    let rows: [(&str, Spoil); 27] = [
+    let rows: [(&str, Spoil); 29] = [
         ("a child still starting", |s| s.children[0].process = Process::Starting),
         ("running without a process", |s| s.children[0].program = None),
         ("failed, and yet with a process", |s| s.children[4].program = Some(Program { pid: 9, born: 1, file: None })),
@@ -168,6 +193,14 @@ fn what_cannot_be_is_refused_by_both_ends() {
         ("more text for an idle shell than waits", |s| s.children[0].queued_if_idle = 4),
         ("text for an idle shell, for an agent", |s| (s.children[2].queued_if_idle, s.children[2].input.accepted) = (1, 9)),
         ("too much output", |s| s.children[0].output = vec![0; OUTPUT_HELD_MAX + 1]),
+        ("a terminal that has ended and wasn't read to its end", |s| {
+            ended_terminal(s, 10);
+            s.children[0].process = Process::Ended { code: None, signal: None, out_end: s.children[0].output_base + 11 };
+        }),
+        ("an end that was to come and never did", |s| {
+            let child = s.children.iter_mut().find(|c| c.closing).unwrap();
+            (child.input.accepted, child.queued) = (child.input.written, vec![]);
+        }),
         ("too much error output", |s| s.children[2].errors = vec![0; ERRORS_HELD_MAX + 1]),
         ("a long mark", |s| s.mark = vec![0; MARK_MAX + 1]),
         ("a long label", |s| s.children[1].label = "x".repeat(LABEL_MAX + 1)),
@@ -244,13 +277,13 @@ fn any_child(n: u64) -> impl Strategy<Value = Child> {
                 return c;
             }
             1 => {
-                c.process = Process::Ended { code: Some(0), signal: None, out_end: base + output.len() as u64 + late };
+                c.process = Process::Ended { code: Some(0), signal: None, out_end: base + output.len() as u64 + if kind == Kind::Stdio { late } else { 0 } };
                 c.input.state = InputState::Broken;
             }
             2 => c.queued = queued,
             _ => {
                 c.queued = queued;
-                c.closing = kind == Kind::Stdio;
+                c.closing = kind == Kind::Stdio && !c.queued.is_empty();
             }
         }
         c.output = output;

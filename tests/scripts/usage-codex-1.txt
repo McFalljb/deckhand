@@ -56,7 +56,7 @@ assert_drawn 85% used
 assert_drawn Weekly
 assert_drawn 97% used
 assert_drawn Signed out
-scrollnode usage-accounts -20
+scroll -20 720 600
 eventually
 assert_drawn No plan limits (API key)
 shot usage-codex/details

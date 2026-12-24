@@ -2,20 +2,26 @@
 //! giver's last word, or when the giver is surely dead: else there could be two owners of one terminal.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::Instance;
 use deckhand_holder_wire::handoff::{GO, Give, TAKE, Taker, Took};
+use deckhand_holder_wire::limits::STATE_MAX;
 use deckhand_holder_wire::state::{Owner, State, Watch};
 use deckhand_os::{fd, sock};
+use rustix::process::{Resource, Rlimit, setrlimit};
 
 use crate::core::Core;
 use crate::rig::{Ends, SOON, folder, programs, readable};
 
-pub const TESTS: &[(&str, fn())] =
-    &[("the_new_one_serves_only_after_the_last_word", the_new_one_serves_only_after_the_last_word), ("what_isnt_a_holders_state_is_refused", what_isnt_a_holders_state_is_refused)];
+pub const TESTS: &[(&str, fn())] = &[
+    ("the_new_one_serves_only_after_the_last_word", the_new_one_serves_only_after_the_last_word),
+    ("what_isnt_a_holders_state_is_refused", what_isnt_a_holders_state_is_refused),
+    ("a_state_that_there_is_no_room_for_is_an_error", a_state_that_there_is_no_room_for_is_an_error),
+];
 
 struct Giver {
     folder: tempfile::TempDir,
@@ -28,6 +34,10 @@ struct Giver {
 impl Giver {
     /// The other one has begun, and said that it takes.
     fn new() -> Self {
+        Self::with_memory(None)
+    }
+    /// So many bytes, on Linux: macOS refuses a limit that is less than what its libraries take.
+    fn with_memory(most: Option<u64>) -> Self {
         let folder = folder();
         let text = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         std::fs::create_dir(folder.path().join("run/v2")).unwrap();
@@ -40,7 +50,10 @@ impl Giver {
         let taker = Taker::Real { socket: std::os::fd::AsRawFd::as_raw_fd(&its), keeper: std::process::id() as i32 };
         let mut command = Command::new(programs(folder.path()).holder);
         command.args(taker.arguments(&text("run"), &text("data"))).stdin(Stdio::null());
-        crate::rig::before(&mut command, || {
+        crate::rig::before(&mut command, move || {
+            if cfg!(target_os = "linux") && most.is_some() {
+                setrlimit(Resource::As, Rlimit { current: most, maximum: most })?;
+            }
             // SAFETY: a system call without conditions.
             unsafe { libc::alarm(crate::rig::ALARM) };
             Ok(())
@@ -149,4 +162,15 @@ fn what_isnt_a_holders_state_is_refused() {
     it.say(&Give { descriptors: 1, state: 1_000_000 }.to_bytes(), &[]);
     it.link = None;
     it.ends();
+}
+
+/// A length that isn't true, or no memory for one that is.
+fn a_state_that_there_is_no_room_for_is_an_error() {
+    let mut it = Giver::with_memory(Some(512 << 20));
+    it.say(&Give { descriptors: 0, state: STATE_MAX }.to_bytes(), &[]);
+    it.link = None;
+    it.ends();
+    assert_eq!(it.taker.0.wait().unwrap().signal(), None);
+    let why = if cfg!(target_os = "linux") { "memory" } else { "" };
+    assert!(it.log().contains("it can't go on for the older holder") && it.log().contains(why), "{}", it.log());
 }

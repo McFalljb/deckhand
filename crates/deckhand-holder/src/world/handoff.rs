@@ -137,9 +137,16 @@ impl Talk {
         if descriptors.len() != give.descriptors {
             return Err(io::Error::other("another number of descriptors than was said"));
         }
-        let mut state = Taken(vec![0; give.state]);
-        if !self.hear(&mut state.0, until)?.is_empty() {
-            return Err(io::Error::other("a descriptor that nobody spoke of"));
+        // If there is no room for that length, it is an error and not the end of this program. It is used only as the bytes
+        // come, and they are never moved: a secret would stay behind where they were
+        let mut state = Taken(vec![]);
+        state.0.try_reserve_exact(give.state)?;
+        while state.0.len() < give.state {
+            let had = state.0.len();
+            state.0.resize(had + (give.state - had).min(1 << 20), 0);
+            if !self.hear(&mut state.0[had..], until)?.is_empty() {
+                return Err(io::Error::other("a descriptor that nobody spoke of"));
+            }
         }
         Ok((state, descriptors))
     }

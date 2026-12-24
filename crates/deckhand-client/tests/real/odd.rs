@@ -1,0 +1,317 @@
+//! What no core does: a few lines of a server that says whatever a test wants.
+
+use std::{
+    io::{Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use deckhand_client::{Answer, Client, Fate, LongText, Place, Unanswered, Who, Why};
+use deckhand_protocol::{
+    frame::{Channel, Frame, Grid},
+    limits::{DOC_BYTES_MAX, FRAME_BYTES_MAX},
+    stream::Streamed,
+    text::Secret,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::rig::{SOON, close, compare, in_ms, soon};
+
+/// One link, from the core's side.
+struct Peer {
+    link: UnixStream,
+    came: Vec<u8>,
+    serial: u32,
+}
+impl Peer {
+    /// The next message. `None`: the client has closed the link.
+    fn hears(&mut self) -> Option<Value> {
+        loop {
+            if let Some((Frame::Message(message), length)) = Frame::split(&self.came, FRAME_BYTES_MAX).unwrap() {
+                let message = serde_json::from_slice(message).unwrap();
+                self.came.drain(..length);
+                return Some(message);
+            }
+            let mut piece = [0; 4096];
+            let bytes = self.link.read(&mut piece).unwrap_or(0);
+            if bytes == 0 {
+                return None;
+            }
+            self.came.extend_from_slice(&piece[..bytes]);
+        }
+    }
+    fn sends(&mut self, frame: &Frame<'_>) {
+        let mut bytes = vec![];
+        frame.write(&mut bytes);
+        let _ = self.link.write_all(&bytes);
+    }
+    fn says(&mut self, message: Value) {
+        self.sends(&Frame::Message(message.to_string().as_bytes()));
+    }
+    /// The client comes in as `caller`. Its hello.
+    fn welcomes(&mut self, caller: Value) -> Value {
+        let hello = self.hears().unwrap();
+        let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false });
+        self.says(json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": caller, "commands": ["tab.close"] }));
+        hello
+    }
+    fn answers(&mut self, to: &Value, result: Value) {
+        self.serial += 1;
+        self.says(json!({ "type": "result", "id": to["id"], "serial": self.serial, "needs": { "epoch": "1", "rev": 1 }, "result": result }));
+    }
+    fn is_done(&mut self, to: &Value, reply: Value) {
+        self.answers(to, json!({ "state": "final", "answer": { "end": "ok", "reply": reply } }));
+    }
+}
+
+/// A server that has links one after the other. It ends with the test's program at the latest.
+struct Server<T> {
+    folder: TempDir,
+    serves: JoinHandle<T>,
+}
+fn server<T: Send + 'static>(serves: impl FnOnce(&mut dyn FnMut() -> Peer) -> T + Send + 'static) -> Server<T> {
+    let folder = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+    let listener = UnixListener::bind(folder.path().join("core.sock")).unwrap();
+    let serves = thread::spawn(move || {
+        serves(&mut || {
+            let (link, _) = listener.accept().unwrap();
+            link.set_read_timeout(Some(SOON)).unwrap();
+            Peer { link, came: vec![], serial: 0 }
+        })
+    });
+    Server { folder, serves }
+}
+impl<T> Server<T> {
+    fn place(&self) -> Place {
+        Place { socket: self.folder.path().join("core.sock"), who: Who::Program { token: Secret::new("hunter2") }, version: None }
+    }
+    fn client(&self) -> Client {
+        Client::connect(self.place(), soon()).unwrap()
+    }
+}
+fn script() -> Value {
+    json!({ "kind": "script" })
+}
+
+type Says = fn(&mut Peer, &Value);
+
+/// The call ends at once, and says so. The core would tell the same run the same again, so the next call is of another.
+#[test]
+fn what_isnt_of_the_protocol_ends_the_call_at_once() {
+    let cases: [(&str, Says); 17] = [
+        ("not valid JSON", |peer, _| peer.sends(&Frame::Message(b"{\"type\":\"resu"))),
+        ("the key \"held\" twice", |peer, _| peer.sends(&Frame::Message(br#"{"type":"result","held":1,"held":2}"#))),
+        ("none of its messages", |peer, _| peer.says(json!({ "type": "result", "id": "hunter2" }))),
+        ("none of its messages", |peer, _| peer.says(json!(7))),
+        ("bytes that aren't a message", |peer, _| drop(peer.link.write_all(b"\x01\0\0\0\x07\0\0\0\0"))),
+        ("larger than any may be", |peer, _| drop(peer.link.write_all(b"\0\0\0\0\x07\xff\xff\xff\xff"))),
+        ("never asked", |peer, asked| peer.is_done(&json!({ "id": asked["id"].as_str().unwrap().replace("_1", "_9") }), json!({}))),
+        ("never asked", |peer, _| peer.is_done(&json!({ "id": "req_0000000000000001_00000000000000a1_1" }), json!({}))),
+        ("the one before it is missing", |peer, asked| {
+            peer.serial += 1;
+            peer.is_done(asked, json!({}));
+        }),
+        ("a second welcome", |peer, _| {
+            let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false });
+            peer.says(json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": { "kind": "script" }, "commands": [] }));
+        }),
+        ("a text that nobody asked for", |peer, _| peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"x" })),
+        ("a text that nobody asked for", |peer, _| peer.sends(&Frame::Close { channel: Channel::MIN })),
+        ("a terminal that nobody asked for", |peer, _| peer.sends(&Frame::Resize { channel: Channel::MIN, offset: 0, grid: Grid { cols: 1, rows: 1, cell_w: 1, cell_h: 1 } })),
+        ("larger than any may be", |peer, asked| {
+            let mut text = json!(Streamed::new(Channel::MIN, b""));
+            text["bytes"] = (DOC_BYTES_MAX + 1).into();
+            peer.is_done(asked, json!({ "with": "disk", "text": text }));
+        }),
+        ("a piece too many", |peer, asked| {
+            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abc" });
+            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 3, bytes: b"d" });
+        }),
+        ("isn't the one that was announced", |peer, asked| {
+            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abx" });
+            peer.sends(&Frame::Close { channel: Channel::MIN });
+        }),
+        ("a reply that isn't one to this command", |peer, asked| peer.is_done(asked, json!({ "with": "disk" }))),
+    ];
+    for (says, does) in cases {
+        let server = server(move |next| {
+            let mut peer = next();
+            let first = peer.welcomes(script());
+            let asked = peer.hears().unwrap();
+            does(&mut peer, &asked);
+            assert_eq!(peer.hears(), None, "the link is closed, and nothing more is said on it");
+            let mut peer = next();
+            let second = peer.welcomes(script());
+            assert_ne!(first["run"], second["run"]);
+            let asked = peer.hears().unwrap();
+            peer.is_done(&asked, json!({}));
+        });
+        let mut client = server.client();
+        let before = Instant::now();
+        let ended = client.call(compare(), soon()).unwrap_err();
+        assert!(matches!(&ended.why, Why::Nonsense(why) if why.contains(says)), "{says}: {ended}");
+        assert!(ended.fate == Fate::Unknown && !format!("{ended:?}").contains("hunter2") && before.elapsed() < SOON / 2, "{ended:?}");
+        assert!(matches!(client.call(close(1), soon()), Ok(Answer::Done(_))), "{says}");
+        server.serves.join().unwrap();
+    }
+}
+
+/// A reply that this program can't read is a mistake, but the command was done.
+#[test]
+fn a_reply_of_another_shape_was_an_answer_all_the_same() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let asked = peer.hears().unwrap();
+        peer.is_done(&asked, json!([]));
+        peer.hears()
+    });
+    let ended = server.client().call(close(1), soon()).unwrap_err();
+    assert!(ended.fate == Fate::Done && matches!(ended.why, Why::Nonsense(_)), "{ended:?}");
+}
+
+#[test]
+fn somebody_else_than_was_expected_is_asked_nothing() {
+    for caller in [json!({ "kind": "user_here" }), json!({ "kind": "plugin", "plugin": "notes" }), json!({ "kind": "core" })] {
+        let server = server(|next| {
+            let mut peer = next();
+            peer.welcomes(caller);
+            peer.hears()
+        });
+        assert!(matches!(Client::connect(server.place(), soon()).err(), Some(Why::Stranger(_))));
+        assert_eq!(server.serves.join().unwrap(), None);
+    }
+}
+
+/// Its own time is the client's, whatever it waits for.
+#[test]
+fn silence_ends_when_it_was_said_to() {
+    let connects = server(|next| {
+        let mut peer = next();
+        (peer.hears(), peer.hears())
+    });
+    let before = Instant::now();
+    assert_eq!(Client::connect(connects.place(), in_ms(100)).err(), Some(Why::Late));
+    assert!(before.elapsed() < Duration::from_secs(4), "it doesn't wait as long as a hello may take");
+
+    // Half an answer is none. That the rest never comes isn't known before the time is up, nor after the cancel.
+    let waits = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        peer.hears();
+        let _ = peer.link.write_all(b"\0\0\0\0\x07\x09\0\0\0{");
+        (peer.hears(), peer.hears())
+    });
+    let mut client = waits.client();
+    assert_eq!(client.call(close(1), in_ms(100)).unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Late });
+    drop(client);
+    let (cancel, end) = waits.serves.join().unwrap();
+    assert_eq!((cancel.unwrap()["command"]["type"].clone(), end), (json!("request.cancel"), None));
+}
+
+/// Nothing may follow half a command, so that link is closed. The core never had it whole.
+#[test]
+fn a_core_that_doesnt_read_has_not_been_asked() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        thread::sleep(Duration::from_millis(500));
+        let mut all = vec![];
+        let bytes = peer.link.read_to_end(&mut all).unwrap();
+        // (what it reads now is the beginning of one message)
+        (bytes, Frame::split(&all, FRAME_BYTES_MAX).unwrap().is_none())
+    });
+    let mut client = server.client();
+    let send = json!({ "type": "agent.send", "to": "agt_1", "text": "x", "images": [{ "mime": "image/png", "data": "A".repeat(8 << 20) }] });
+    let ended = client.call_any(serde_json::from_value(send).unwrap(), in_ms(200)).unwrap_err();
+    assert_eq!(ended, Unanswered { fate: Fate::NotRun, why: Why::Late });
+    let (bytes, is_half) = server.serves.join().unwrap();
+    assert!(bytes > 0 && is_half);
+}
+
+/// What it was asked with is nobody's business who can't agree.
+#[test]
+fn a_question_comes_without_its_token() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let asked = peer.hears().unwrap();
+        peer.answers(&asked, json!({ "state": "needs_confirmation", "ask": "ask_1", "summary": "Close it?", "may_cancel": true, "token": "accept-me" }));
+        peer.hears()
+    });
+    let Ok(Answer::Asks(question)) = server.client().call(close(1), soon()) else { panic!() };
+    assert!(question.summary.as_str() == "Close it?" && !format!("{question:?}").contains("accept-me"));
+}
+
+#[test]
+fn an_end_that_was_faster_than_the_cancel_counts() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let asked = peer.hears().unwrap();
+        peer.answers(&asked, json!({ "state": "pending" }));
+        let cancel = peer.hears().unwrap();
+        peer.is_done(&asked, json!({}));
+        peer.answers(&cancel, json!({ "state": "final", "answer": { "end": "refused", "refusal": { "code": "not_found", "message": "x" } } }));
+        peer.hears()
+    });
+    assert!(matches!(server.client().call(close(1), in_ms(50)), Ok(Answer::Done(_))));
+}
+
+/// Whoever listens late, or is asked for something, or hears what it knows already.
+#[test]
+fn what_isnt_for_this_program_does_no_harm() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let first = peer.hears().unwrap();
+        peer.is_done(&first, json!({}));
+        let _received = peer.hears().unwrap();
+        let second = peer.hears().unwrap();
+        // The answer before, once more; something of a later build; an unknown kind of frame; and a call.
+        peer.serial -= 1;
+        peer.is_done(&first, json!({}));
+        peer.says(json!({ "type": "from.the.future", "x": 1 }));
+        let _ = peer.link.write_all(b"\x09\0\0\0\xc8\x01\0\0\0x");
+        peer.says(json!({ "type": "toast", "text": "x", "tone": "info" }));
+        peer.says(json!({ "type": "call", "call": 5, "what": { "do": "set_title", "title": "x" } }));
+        let answer = peer.hears().unwrap();
+        peer.is_done(&second, json!({}));
+        answer
+    });
+    let mut client = server.client();
+    assert!([1, 2].map(|tab| client.call(close(tab), soon())).iter().all(|it| matches!(it, Ok(Answer::Done(_)))));
+    let answer = server.serves.join().unwrap();
+    assert_eq!((&answer["type"], &answer["call"], &answer["answer"]["refusal"]["code"]), (&json!("answer"), &json!(5), &json!("unsupported")));
+}
+
+/// Fifteen megabytes in pieces of a few kilobytes. A reader that looked at all of it again with each piece would take minutes.
+#[test]
+fn a_reply_of_many_megabytes_is_looked_at_once() {
+    let long = "x".repeat(15 << 20);
+    let its = long.clone();
+    let server = server(move |next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let asked = peer.hears().unwrap();
+        let message = json!({ "type": "result", "id": asked["id"], "serial": 1, "needs": { "epoch": "1", "rev": 1 }, "result": { "state": "final", "answer": { "end": "ok", "reply": { "x": its } } } }).to_string();
+        let mut bytes = vec![];
+        Frame::Message(message.as_bytes()).write(&mut bytes);
+        bytes.chunks(4 << 10).for_each(|piece| peer.link.write_all(piece).unwrap());
+        // And a text, whose pieces come between two halves of nothing.
+        let asked = [peer.hears().unwrap(), peer.hears().unwrap()].into_iter().find(|it| it["type"] == "command").unwrap();
+        peer.serial = 1;
+        peer.is_done(&asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, its.as_bytes()) }));
+        deckhand_protocol::stream::pieces(its.as_bytes()).for_each(|(offset, bytes)| peer.sends(&Frame::Data { channel: Channel::MIN, offset, bytes }));
+        peer.sends(&Frame::Close { channel: Channel::MIN });
+        peer.hears()
+    });
+    let mut client = server.client();
+    let Ok(Answer::Done(it)) = client.call_any(close(1).into(), soon()) else { panic!() };
+    assert!(it.reply.text().len() > long.len());
+    assert!(matches!(client.call(compare(), soon()), Ok(Answer::Done(it)) if it.text == LongText::Here(long)));
+}

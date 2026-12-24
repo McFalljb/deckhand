@@ -1,0 +1,167 @@
+//! What becomes of a call when its link is lost: it has one end, and nothing is done twice.
+
+use std::thread;
+
+use deckhand_client::{Answer, Client, Fate, LongText, Unanswered, Why};
+use serde_json::{Value, json};
+
+use crate::rig::{CLOSE, COMPARE, Core, close, compare, done, in_ms, later, soon, text};
+
+fn links(core: &mut Core) -> usize {
+    core.all().iter().filter(|it| it["is"] == "opened").count()
+}
+fn is_done<R>(answer: &Result<Answer<R>, Unanswered>) -> bool {
+    matches!(answer, Ok(Answer::Done(_)))
+}
+
+#[test]
+fn an_answer_that_was_lost_comes_again() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(CLOSE, done());
+    core.does(json!({ "do": "cuts", "to_client": 0 }));
+    assert!(is_done(&client.call(close(1), soon())));
+    assert_eq!((core.ran().len(), links(&mut core)), (1, 2));
+    // Half of it is as good as nothing.
+    core.does(json!({ "do": "cuts", "to_client": 30 }));
+    assert!(is_done(&client.call(close(2), soon())) && is_done(&client.call(close(3), soon())));
+    assert_eq!((core.ran().len(), links(&mut core)), (3, 3));
+}
+
+#[test]
+fn what_never_reached_the_core_is_left_to_whoever_asked() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(CLOSE, done());
+    core.does(json!({ "do": "cuts", "from_client": 40 }));
+    let not_run = client.call(close(1), soon()).unwrap_err();
+    assert_eq!((not_run.fate, &not_run.why, core.ran().len()), (Fate::NotRun, &Why::Lost, 0));
+    assert_eq!(not_run.to_string(), "Deckhand closed the connection: nothing was done");
+    assert!(is_done(&client.call(close(1), soon())));
+    assert_eq!(core.ran().len(), 1);
+}
+
+#[test]
+fn a_core_that_is_started_anew_says_what_it_knows() {
+    for (did, keeps_store, fate) in [(true, true, Fate::Unknown), (false, true, Fate::NotRun), (true, false, Fate::Unknown)] {
+        let mut core = Core::new();
+        let mut client = core.client();
+        core.plans(CLOSE, json!({ "how": "later", "did": did }));
+        thread::scope(|scope| {
+            let waits = scope.spawn(|| client.call(close(1), soon()));
+            core.next("runs");
+            core.does(json!({ "do": "restart", "keeps_store": keeps_store }));
+            assert_eq!(waits.join().unwrap().unwrap_err(), Unanswered { fate, why: Why::Lost }, "{did} {keeps_store}");
+        });
+        core.plans(CLOSE, done());
+        assert!(is_done(&client.call(close(2), soon())), "and the run goes on");
+        assert_eq!(core.ran().len(), 2);
+    }
+}
+
+/// Nobody who asks something now should pay for what happened to the link an hour ago.
+#[test]
+fn a_link_that_was_lost_long_ago_costs_nobody_an_answer() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(CLOSE, done());
+    for (tab, line) in [(1, json!({ "do": "restart", "keeps_store": true })), (2, json!({ "do": "cuts" })), (3, json!({ "do": "end_link", "link": 3, "why": { "code": "queue_full", "message": "x" } }))] {
+        core.does(line);
+        assert!(is_done(&client.call(close(tab), soon())), "{tab}");
+    }
+    assert_eq!((core.ran().len(), links(&mut core)), (3, 4));
+    assert!(!core.asked().iter().any(|(_, name)| name == "request.outcome"));
+}
+
+#[test]
+fn a_text_that_was_cut_off_is_said_to_be_lost() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(COMPARE, text(&"long ".repeat(100_000)));
+    core.does(json!({ "do": "cuts", "to_client": 200_000 }));
+    let Ok(Answer::Done(it)) = client.call_any(compare().into(), soon()) else { panic!() };
+    assert_eq!((&it.text, core.ran().len()), (&LongText::Lost, 1));
+    assert_eq!(it.whole(), None);
+    // Asked anew, it is another request.
+    assert!(matches!(client.call(compare(), soon()), Ok(Answer::Done(it)) if matches!(&it.text, LongText::Here(text) if text.len() == 500_000)));
+    assert_eq!(core.ran().len(), 2);
+}
+
+#[test]
+fn a_question_outlives_its_link() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(CLOSE, done());
+    core.does(json!({ "do": "ask_first", "command": CLOSE, "words": "x" }));
+    let Ok(Answer::Asks(question)) = client.call(close(1), soon()) else { panic!() };
+    core.does(json!({ "do": "cuts" }));
+    let Ok(Answer::Asks(question)) = client.wait_on(question, in_ms(100)) else { panic!() };
+    core.does(json!({ "do": "cuts" }));
+    core.does(json!({ "do": "decide", "ask": question.ask, "yes": true }));
+    assert!(is_done(&client.wait_on(question, soon())));
+    // With the core its questions are gone, and nothing was done.
+    let Ok(Answer::Asks(question)) = client.call(close(2), soon()) else { panic!() };
+    core.does(json!({ "do": "restart", "keeps_store": true }));
+    assert_eq!(client.wait_on(question, soon()).unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Lost });
+    assert_eq!(core.ran().len(), 1);
+}
+
+/// What each of its codes means for whoever is told (`message`, promise 6).
+#[test]
+fn a_core_that_ends_the_link_says_what_to_do_then() {
+    // `None`: come back. Else nobody comes back, and this is all that is said from now on.
+    let stops = |code: &'static str| (code, Some(Fate::Unknown));
+    let all = [stops("switched_off"), stops("unknown_token"), stops("not_accepting"), stops("client_outdated"), stops("core_outdated"), stops("not_deckhand"), stops("bad_message"), stops("hello_first"), stops("too_large")];
+    for (code, fate) in all.into_iter().chain([("queue_full", None), ("too_many_links", None), ("timeout", None), ("internal", None)]) {
+        let mut core = Core::new();
+        let mut client = core.client();
+        core.plans(CLOSE, later());
+        thread::scope(|scope| {
+            let waits = scope.spawn(|| client.call(close(1), soon()));
+            let request = core.next("runs")["request"].clone();
+            core.does(json!({ "do": "end_link", "link": 1, "why": { "code": code, "message": "It is so." } }));
+            core.does(json!({ "do": "finish", "request": request, "does": { "then": done() } }));
+            let answer = waits.join().unwrap();
+            match fate {
+                None => assert!(is_done(&answer), "{code}: {answer:?}"),
+                Some(fate) => assert!(matches!(&answer, Err(it) if it.fate == fate && it.why.to_string() == "It is so."), "{code}: {answer:?}"),
+            }
+        });
+        core.plans(CLOSE, done());
+        let next = client.call(close(2), soon());
+        assert_eq!((is_done(&next), links(&mut core)), if fate.is_none() { (true, 2) } else { (false, 1) }, "{code}");
+        assert!(is_done(&next) || matches!(&next, Err(it) if it.fate == Fate::NotRun && matches!(&it.why, Why::Refused(why) if why.message() == "It is so.")), "{code}: {next:?}");
+    }
+}
+
+/// The run is somebody else's now. Whoever asks next begins a new one, and nobody can tell what became of the last call.
+#[test]
+fn a_run_that_is_taken_is_given_up() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(CLOSE, later());
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| client.call(close(1), soon()));
+        core.next("runs");
+        core.does(json!({ "do": "end_link", "link": 1, "why": { "code": "already_exists", "message": "x" } }));
+        assert!(matches!(waits.join().unwrap(), Err(it) if it.fate == Fate::Unknown));
+    });
+    core.plans(CLOSE, done());
+    assert!(is_done(&client.call(close(2), soon())));
+    let run = |hello: &Value| serde_json::from_str::<Value>(hello["text"].as_str().unwrap()).unwrap()["run"]["id"].clone();
+    let hellos: Vec<_> = core.all().iter().filter(|it| it["is"] == "said" && it["text"].as_str().unwrap().contains("\"hello\"")).map(run).collect();
+    assert!(hellos.len() == 2 && hellos[0] != hellos[1], "{hellos:?}");
+}
+
+#[test]
+fn a_core_that_doesnt_come_back_isnt_waited_for_longer_than_was_said() {
+    let core = Core::new();
+    let place = core.place();
+    let mut client = Client::connect(place, soon()).unwrap();
+    drop(core);
+    let before = std::time::Instant::now();
+    let gone = client.call(close(1), in_ms(300)).unwrap_err();
+    assert!(gone.fate == Fate::NotRun && matches!(gone.why, Why::NotThere(_) | Why::Late), "{gone:?}");
+    assert!(before.elapsed().as_secs() < 5);
+    assert_eq!(client.next_event(in_ms(100)).ok().flatten(), None);
+}

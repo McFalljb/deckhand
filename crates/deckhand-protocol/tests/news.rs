@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use deckhand_protocol::{
     agent::{News, NewsItem, TaskRow, WaitFor},
     command::agents::WaitReply,
-    news::{LAST_MAX, Queue},
+    error::{ErrorCode, Refusal},
+    id::RequestId,
+    news::{Closed, LAST_MAX, NeverGiven, Queue},
     number::Count,
     text::Wall,
 };
@@ -24,6 +26,17 @@ fn mail(expects_reply: bool) -> NewsItem {
 fn runs() -> Vec<TaskRow> {
     vec![serde_json::from_value(json!({ "task": "task_1", "kind": "command", "title": "a build", "started": 0 })).unwrap()]
 }
+fn request(n: u8) -> RequestId {
+    format!("req_{:016x}_{:016x}_{n}", 1, 1).parse().unwrap()
+}
+/// Which `wait` was closed, by a refusal that says why.
+fn closed(closed: Option<Closed>, why: &str) -> Option<RequestId> {
+    closed.map(|closed| {
+        let refusal = Refusal::from(closed);
+        assert_eq!((refusal.code(), refusal.message()), (ErrorCode::Cancelled, why));
+        closed.0
+    })
+}
 fn numbers(news: &[News]) -> Vec<u64> {
     news.iter().map(|news| news.seq.get()).collect()
 }
@@ -35,10 +48,12 @@ enum Step {
     Asks,
     Turn(bool),
     Waits {
+        request: u8,
         may_come: bool,
     },
-    TimesOut,
-    Dropped,
+    TimesOut(u8),
+    /// The first or the second of its requests: the one that is open or not.
+    Dropped(u8),
     NoticeGoes,
     Hook,
     /// What was given last is shown, and that is said.
@@ -54,10 +69,13 @@ const STEPS: &[Step] = &[
     Step::Asks,
     Step::Turn(true),
     Step::Turn(false),
-    Step::Waits { may_come: true },
-    Step::Waits { may_come: false },
-    Step::TimesOut,
-    Step::Dropped,
+    Step::Waits { request: 1, may_come: true },
+    Step::Waits { request: 2, may_come: true },
+    Step::Waits { request: 1, may_come: false },
+    Step::TimesOut(1),
+    Step::TimesOut(2),
+    Step::Dropped(1),
+    Step::Dropped(2),
     Step::NoticeGoes,
     Step::Hook,
     Step::Shown,
@@ -74,8 +92,10 @@ struct Truth {
     said: u64,
     /// What is on its way, up to here.
     given: Option<u64>,
+    /// The highest number that ever was.
+    ever: u64,
     turn: bool,
-    waits: bool,
+    waits: Option<u8>,
 }
 
 impl Truth {
@@ -87,10 +107,11 @@ impl Truth {
             assert_eq!(news.last().map(|news| news.seq.get()), Some(given), "{path:?}: another batch than the one on its way");
         }
         self.given = news.last().map(|news| news.seq.get()).or(self.given);
+        self.ever = self.ever.max(self.given.unwrap_or_default());
     }
     fn answers(&mut self, reply: &WaitReply, path: &[Step]) {
         self.takes(&reply.news, path);
-        self.waits = false;
+        self.waits = None;
         assert_eq!(reply.news.is_empty(), self.happened == self.said, "{path:?}: it said nothing, and there was something");
         assert_eq!(reply.last.as_ref().map(|last| last.len() as u64), (reply.news.is_empty() && reply.running.is_empty()).then_some(self.said.min(LAST_MAX as u64)), "{path:?}");
     }
@@ -116,8 +137,8 @@ fn each_event_arrives_and_by_one_way() {
                             truth.happened += 1;
                             assert_eq!(queue.happened(Wall::at(0), news, ends).get(), truth.happened);
                             let reply = queue.wait_reply(&running);
-                            assert_eq!(reply.is_some(), truth.waits && *step != Step::Happens(false), "{path:?}");
-                            if let Some(reply) = reply {
+                            assert_eq!(reply.as_ref().map(|(id, _)| *id), truth.waits.filter(|_| *step != Step::Happens(false)).map(request), "{path:?}");
+                            if let Some((_, reply)) = reply {
                                 count("a wait ends");
                                 truth.answers(&reply, &path);
                             }
@@ -126,10 +147,14 @@ fn each_event_arrives_and_by_one_way() {
                             queue.turn(runs);
                             truth.turn = runs;
                         }
-                        Step::Waits { may_come } => {
+                        Step::Waits { request: id, may_come } => {
                             let there = truth.happened > truth.said;
-                            truth.waits = true;
-                            let reply = queue.open_wait(&running, may_come);
+                            let before = truth.waits.replace(id).filter(|before| *before != id);
+                            let (replaced, reply) = queue.open_wait(request(id), &running, may_come);
+                            assert_eq!(closed(replaced, "Another `wait` took its place."), before.map(request), "{path:?}: each is answered");
+                            if before.is_some() {
+                                count("a wait takes the place of another");
+                            }
                             assert_eq!(reply.is_some(), there || !may_come, "{path:?}");
                             if let Some(reply) = reply {
                                 count(if truth.given.is_some() { "a wait gets the batch that is on its way" } else { "a wait is answered at once" });
@@ -137,22 +162,22 @@ fn each_event_arrives_and_by_one_way() {
                                 truth.answers(&reply, &path);
                             }
                         }
-                        Step::TimesOut => {
-                            let reply = queue.wait_timed_out(&running);
-                            assert_eq!(reply.is_some(), truth.waits, "{path:?}");
+                        Step::TimesOut(id) => {
+                            let reply = queue.wait_timed_out(request(id), &running);
+                            assert_eq!(reply.is_some(), truth.waits == Some(id), "{path:?}");
                             if let Some(reply) = reply {
                                 count("a wait times out");
                                 assert_eq!(reply.timed_out, Some(true));
                                 truth.answers(&reply, &path);
                             }
                         }
-                        Step::Dropped => {
-                            queue.wait_dropped();
-                            truth.waits = false;
+                        Step::Dropped(id) => {
+                            assert_eq!(queue.wait_dropped(request(id)), truth.waits == Some(id), "{path:?}");
+                            truth.waits = truth.waits.filter(|open| *open != id);
                         }
                         Step::NoticeGoes => {
                             let notice = queue.notice();
-                            let may = !truth.turn && !truth.waits && truth.given.is_none() && truth.happened > truth.said;
+                            let may = !truth.turn && truth.waits.is_none() && truth.given.is_none() && truth.happened > truth.said;
                             assert_eq!(notice.is_some(), may, "{path:?}");
                             if let Some(news) = notice {
                                 count("a notice goes");
@@ -161,7 +186,11 @@ fn each_event_arrives_and_by_one_way() {
                             }
                         }
                         Step::Hook => {
-                            let news = queue.for_hook();
+                            let (over, news) = queue.for_hook();
+                            assert_eq!(closed(over, "Its turn is over."), truth.waits.take().map(request), "{path:?}: nobody listens to it any more");
+                            if over.is_some() {
+                                count("a hook ends a wait");
+                            }
                             assert_eq!(news.is_empty(), truth.happened == truth.said, "{path:?}");
                             truth.takes(&news, &path);
                         }
@@ -172,7 +201,7 @@ fn each_event_arrives_and_by_one_way() {
                                 truth.shown = given;
                             }
                             truth.said = truth.shown;
-                            queue.seen(Count::new(truth.said).unwrap());
+                            queue.seen(Count::new(truth.said).unwrap()).unwrap();
                         }
                         Step::Breaks { shown } => {
                             queue.way_broke();
@@ -183,10 +212,13 @@ fn each_event_arrives_and_by_one_way() {
                             }
                         }
                     }
-                    // Whatever has happened: once it is quiet, everything that wasn't shown comes.
+                    // Whatever has happened: a number that it was never given changes nothing, and once it is quiet,
+                    // everything that wasn't shown comes.
                     let mut quiet = queue.clone();
+                    assert_eq!(quiet.seen(Count::new(truth.ever + 1).unwrap()), Err(NeverGiven), "{path:?}");
+                    assert_eq!(quiet, queue, "{path:?}");
                     quiet.way_broke();
-                    quiet.wait_dropped();
+                    _ = quiet.wait_dropped(request(1)) || quiet.wait_dropped(request(2));
                     quiet.turn(false);
                     let left = quiet.notice().unwrap_or_default();
                     assert_eq!(numbers(&left), (truth.said + 1..=truth.happened).collect::<Vec<_>>(), "{path:?}: lost, or told again after it was seen");
@@ -201,16 +233,18 @@ fn each_event_arrives_and_by_one_way() {
         now = next;
     }
     println!("{counts:?}, {} states", seen.len());
-    let all = ["a notice goes", "a wait ends", "a wait gets the batch that is on its way", "a wait is answered at once", "a wait times out", "shown", "shown twice, by the same numbers"];
+    let all = [
+        "a hook ends a wait",
+        "a notice goes",
+        "a wait ends",
+        "a wait gets the batch that is on its way",
+        "a wait is answered at once",
+        "a wait takes the place of another",
+        "a wait times out",
+        "shown",
+        "shown twice, by the same numbers",
+    ];
     assert_eq!(counts.keys().copied().collect::<Vec<_>>(), all);
-}
-
-#[test]
-fn what_wasnt_given_cant_have_been_seen() {
-    let mut queue = Queue::default();
-    queue.happened(Wall::at(0), time(), false);
-    queue.seen(Count::MAX);
-    assert_eq!(numbers(&queue.notice().unwrap()), [1]);
 }
 
 /// 1,859 waits of v1 were answered with "Nothing to wait for".
@@ -221,13 +255,13 @@ fn a_wait_that_finds_nothing_says_how_it_ended() {
         queue.happened(Wall::at(0), time(), false);
     }
     queue.notice().unwrap();
-    queue.seen(Count::MAX);
-    let reply = queue.open_wait(&[], false).unwrap();
+    queue.seen(Count::new(LAST_MAX as u64 + 2).unwrap()).unwrap();
+    let reply = queue.open_wait(request(1), &[], false).1.unwrap();
     assert_eq!((reply.news, reply.timed_out), (vec![], None));
     assert_eq!(numbers(&reply.last.unwrap()), (3..=LAST_MAX as u64 + 2).collect::<Vec<_>>());
     // With something that runs, it says that instead.
-    assert_eq!(queue.open_wait(&runs(), true), None);
-    assert_eq!(queue.wait_timed_out(&runs()).unwrap(), WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true) });
+    assert_eq!(queue.open_wait(request(1), &runs(), true), (None, None));
+    assert_eq!(queue.wait_timed_out(request(1), &runs()).unwrap(), WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true) });
 }
 
 #[test]
@@ -237,7 +271,7 @@ fn after_a_restart_the_numbers_go_on() {
         queue.happened(Wall::at(0), time(), false);
     }
     let sent = queue.notice().unwrap();
-    queue.seen(Count::new(2).unwrap());
+    queue.seen(Count::new(2).unwrap()).unwrap();
     assert_eq!(queue.notice(), None, "the batch is still on its way");
 
     let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()]);
@@ -246,7 +280,7 @@ fn after_a_restart_the_numbers_go_on() {
 
     // What says that it was shown can come only now.
     let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()]);
-    queue.seen(sent[2].seq);
+    queue.seen(sent[2].seq).unwrap();
     assert_eq!(queue.notice(), None);
 }
 

@@ -7,14 +7,20 @@
 //!    the same numbers, instead of "nothing".
 //! 4. Whoever shows a batch to the agent says up to which number it did. Only then it leaves the queue.
 //!
-//! A batch whose way broke comes again, with the same numbers, and whoever shows it leaves out what it has shown. So a
-//! program that dies between showing and saying so repeats an event, and never loses one.
+//! A batch whose way broke comes again, each event with the number it had. **It can be longer by then:** what happened
+//! meanwhile comes along. So whoever shows it goes by the numbers, and leaves out those that it has shown. A program that
+//! dies between showing and saying so repeats an event, and never loses one.
+//!
+//! A `wait` belongs to the request that opened it. Another one takes its place, since a harness that broke off a tool call
+//! doesn't always say so. The answer to the first is [`Closed`].
 
 use std::collections::VecDeque;
 
 use crate::{
     agent::{News, NewsItem, TaskRow},
     command::agents::WaitReply,
+    error::{ErrorCode, Refusal},
+    id::RequestId,
     number::Count,
     text::Wall,
 };
@@ -33,14 +39,36 @@ pub struct Queue {
     /// The agent has been given everything up to here at least once. It can't have seen more.
     given: u64,
     turn: bool,
-    /// A `wait` is open. `Some(true)`: what it is for has happened.
-    wait: Option<bool>,
+    wait: Option<Wait>,
     shown: VecDeque<News>,
 }
 
+/// The `wait` that is open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Wait {
+    request: RequestId,
+    /// What it is for has happened.
+    over: bool,
+}
+
+/// A `wait` that nobody listens to any more. Its request gets this as its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "every request is answered"]
+pub struct Closed(pub RequestId, &'static str);
+impl From<Closed> for Refusal {
+    fn from(closed: Closed) -> Self {
+        Self::new(ErrorCode::Cancelled, closed.1)
+    }
+}
+
+/// A number that the agent was never given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeverGiven;
+
 impl Queue {
     /// One that goes on after a run before: `last` is the number of its last event, so that none is used twice, and
-    /// `waiting` what the agent never said it was shown.
+    /// `waiting` what the agent never said it was shown. All of it counts as given: the run before may have sent it, and
+    /// what an honest program says it has shown, it was given.
     pub fn again(last: Count, waiting: Vec<News>) -> Self {
         Self { last: last.get(), given: last.get(), waiting: waiting.into(), ..Self::default() }
     }
@@ -51,8 +79,8 @@ impl Queue {
     pub fn happened(&mut self, at: Wall, news: NewsItem, ends_wait: bool) -> Count {
         self.last += 1;
         let asked = matches!(&news, NewsItem::Mail(mail) if mail.expects_reply);
-        if let Some(over) = &mut self.wait {
-            *over |= ends_wait || asked;
+        if let Some(wait) = &mut self.wait {
+            wait.over |= ends_wait || asked;
         }
         let seq = Count::new(self.last).expect("nobody counts that far");
         self.waiting.push_back(News { seq, at, news });
@@ -66,21 +94,23 @@ impl Queue {
 
     /// The agent waits. The answer, if there is one at once: something it hasn't been told, or that nothing can come any
     /// more. `running`: its tasks. `may_come`: whether anything it waits for still can happen.
-    pub fn open_wait(&mut self, running: &[TaskRow], may_come: bool) -> Option<WaitReply> {
-        self.wait = Some(!self.waiting.is_empty() || !may_come);
-        self.wait_reply(running)
+    pub fn open_wait(&mut self, request: RequestId, running: &[TaskRow], may_come: bool) -> (Option<Closed>, Option<WaitReply>) {
+        let before = self.wait.replace(Wait { request, over: !self.waiting.is_empty() || !may_come });
+        let closed = before.filter(|before| before.request != request).map(|before| Closed(before.request, "Another `wait` took its place."));
+        (closed, self.wait_reply(running).map(|(_, reply)| reply))
     }
     /// The answer to the open `wait`, as soon as there is one. To look at after everything that `happened`.
-    pub fn wait_reply(&mut self, running: &[TaskRow]) -> Option<WaitReply> {
-        (self.wait? && self.wait.take().is_some()).then(|| self.reply(running, false))
+    pub fn wait_reply(&mut self, running: &[TaskRow]) -> Option<(RequestId, WaitReply)> {
+        let wait = self.wait.take_if(|wait| wait.over)?;
+        Some((wait.request, self.reply(running, false)))
     }
-    /// The open `wait` lasted as long as it was allowed to. It says what there is all the same.
-    pub fn wait_timed_out(&mut self, running: &[TaskRow]) -> Option<WaitReply> {
-        self.wait.take().map(|_| self.reply(running, true))
+    /// This `wait` lasted as long as it was allowed to. It says what there is all the same.
+    pub fn wait_timed_out(&mut self, request: RequestId, running: &[TaskRow]) -> Option<WaitReply> {
+        self.wait_dropped(request).then(|| self.reply(running, true))
     }
-    /// Nobody waits for the answer any more.
-    pub fn wait_dropped(&mut self) {
-        self.wait = None;
+    /// Nobody waits for the answer to this one any more. Whether it was still open.
+    pub fn wait_dropped(&mut self, request: RequestId) -> bool {
+        self.wait.take_if(|wait| wait.request == request).is_some()
     }
     fn reply(&mut self, running: &[TaskRow], timed_out: bool) -> WaitReply {
         let news = self.batch();
@@ -95,9 +125,11 @@ impl Queue {
         let free = !self.turn && self.wait.is_none() && self.under_way.is_none() && !self.waiting.is_empty();
         free.then(|| self.batch())
     }
-    /// What a hook takes along: at the next prompt, or when a turn ends. For a harness that can't be sent anything.
-    pub fn for_hook(&mut self) -> Vec<News> {
-        self.batch()
+    /// What a hook takes along: at the next prompt, or when a turn ends. For a harness that can't be sent anything. A `wait`
+    /// that is still open then has nobody listening.
+    pub fn for_hook(&mut self) -> (Option<Closed>, Vec<News>) {
+        let closed = self.wait.take().map(|wait| Closed(wait.request, "Its turn is over."));
+        (closed, self.batch())
     }
 
     /// The batch that is on its way, or a new one of all there is.
@@ -109,18 +141,20 @@ impl Queue {
         self.waiting.iter().take_while(|news| Some(news.seq.get()) <= self.under_way).cloned().collect()
     }
 
-    /// The agent was shown everything up to this one. More than it was given can't be meant.
-    pub fn seen(&mut self, seq: Count) {
-        let upto = seq.get().min(self.given);
+    /// The agent was shown everything up to this one. A number that it was never given changes nothing.
+    pub fn seen(&mut self, seq: Count) -> Result<(), NeverGiven> {
+        let upto = seq.get();
+        if upto > self.given {
+            return Err(NeverGiven);
+        }
         while self.waiting.front().is_some_and(|news| news.seq.get() <= upto) {
             self.shown.extend(self.waiting.pop_front());
         }
         while self.shown.len() > LAST_MAX {
             self.shown.pop_front();
         }
-        if self.under_way.is_some_and(|under_way| under_way <= upto) {
-            self.under_way = None;
-        }
+        self.under_way = self.under_way.filter(|under_way| *under_way > upto);
+        Ok(())
     }
 
     /// Nobody will say any more that the batch was shown: the link, or the program that asked for it, is gone.

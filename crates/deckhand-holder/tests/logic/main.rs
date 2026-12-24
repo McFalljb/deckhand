@@ -81,6 +81,7 @@
 //! **The watch over the core** (`watch`)
 //! - A core that went without a word is started again after 1, 2, 4, 8 and 16 seconds, and no more after the sixth failure in
 //!   a row; a minute attached starts the count over. One that said goodbye isn't started. An upgrade doesn't lose the count.
+//!   A start that failed is over when that is known: `the_pause_begins_when_the_start_has_failed`.
 //! - A successor or a started core that isn't there after 20 seconds has failed, and nobody needs its secret any more.
 //! - A window, and nobody else, may ask how it stands, and for the core before this one, which is then the one that is awaited.
 //!

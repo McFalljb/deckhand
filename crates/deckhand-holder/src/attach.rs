@@ -139,7 +139,7 @@ impl<Io: HolderIo> Holder<Io> {
             Ok(()) => io.log(format_args!("started the core again")),
             Err(why) => {
                 io.log(format_args!("the core couldn't be started: {why}"));
-                self.watch.could_not_start(now);
+                self.watch.could_not_start(io.now()); // it may have taken a while
             }
         }
     }

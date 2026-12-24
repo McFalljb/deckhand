@@ -5,6 +5,7 @@ use std::time::Duration;
 use deckhand_holder_wire::Moment;
 use deckhand_holder_wire::io::LinkId;
 use deckhand_holder_wire::launch::Kind;
+use deckhand_holder_wire::limits::CHECK_WAIT;
 use deckhand_holder_wire::message::{Leave, Supervise, ToHolder};
 use deckhand_holder_wire::record::Supervision;
 
@@ -81,6 +82,18 @@ fn one_that_couldnt_be_started_has_failed_at_once() {
     let gone = t.world.now;
     t.pass(s(3600));
     assert_eq!(starts(&t, gone), [1, 3, 7, 15, 31]);
+}
+
+/// Looking at the program can take a while, and the pause begins after that.
+#[test]
+fn the_pause_begins_when_the_start_has_failed() {
+    let (mut t, core) = watched();
+    (t.world.cores_start, t.world.pause) = (false, CHECK_WAIT);
+    t.hang_up(core);
+    let gone = t.world.now;
+    t.pass(s(3600));
+    let took = CHECK_WAIT.as_secs();
+    assert_eq!(starts(&t, gone), [1, 1 + took + 2, 3 + 2 * took + 4, 7 + 3 * took + 8, 15 + 4 * took + 16]);
 }
 
 #[test]

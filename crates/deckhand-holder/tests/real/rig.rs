@@ -26,19 +26,14 @@ pub struct Rig {
     known: Vec<(Pid, u64)>,
 }
 
-/// The program under test, and this one, as Deckhand's own: on macOS that takes a signature.
+/// The program under test, as Deckhand's own: on macOS that takes a signature.
 pub struct Programs {
     pub holder: PathBuf,
-    pub this: PathBuf,
 }
 
 fn programs(folder: &Path) -> Programs {
-    let (holder, this) = (PathBuf::from(env!("CARGO_BIN_EXE_deckhand-core")), std::env::current_exe().unwrap());
-    if !cfg!(target_os = "macos") {
-        return Programs { holder, this };
-    }
-    let signed = |from: &Path, name: &str| copy_signed(from, &folder.join(name), "dev.deckhand.core");
-    Programs { holder: signed(&holder, "deckhand-core"), this: signed(&this, "stand-in") }
+    let holder = Path::new(env!("CARGO_BIN_EXE_deckhand-core"));
+    Programs { holder: if cfg!(target_os = "macos") { copy_signed(holder, &folder.join("deckhand-core"), "dev.deckhand.core") } else { holder.into() } }
 }
 
 /// Signed by nobody, with that name. No keychain is asked. Never over a file that is there: macOS forgets who a running

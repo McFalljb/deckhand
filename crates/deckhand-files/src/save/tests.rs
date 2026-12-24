@@ -101,6 +101,26 @@ impl Shared {
         }
     }
 
+    /// Another program changes the file that is staged.
+    fn change_staged(&mut self, act: Act, n: usize) {
+        for file in temporaries(&self.path).into_iter().filter(|file| !file.is_dir()) {
+            let was = text_at(&file).unwrap_or_default();
+            self.forget(Some(&was));
+            let text = format!("{THEIR_TEMPORARY} {n}\n");
+            if act == Act::StagedInPlace && was.starts_with(THEIR_TEMPORARY) {
+                fs::write(&file, &text).unwrap();
+                self.alive.push(text);
+            } else if act == Act::Staged {
+                let new = file.with_extension("new");
+                fs::write(&new, &text).unwrap();
+                fs::rename(&new, &file).unwrap();
+                self.alive.push(text);
+            } else {
+                fs::write(&file, format!("rewritten {n}\n")).unwrap();
+            }
+        }
+    }
+
     fn act(&mut self, act: Act, n: usize) {
         let path = self.path.clone();
         let was = text_at(&path);
@@ -114,22 +134,7 @@ impl Shared {
                 return;
             }
             Act::Staged | Act::StagedInPlace => {
-                for file in temporaries(&path).into_iter().filter(|file| !file.is_dir()) {
-                    let was = text_at(&file).unwrap_or_default();
-                    self.forget(Some(&was));
-                    let text = format!("{THEIR_TEMPORARY} {n}\n");
-                    if act == Act::StagedInPlace && was.starts_with(THEIR_TEMPORARY) {
-                        fs::write(&file, &text).unwrap();
-                        self.alive.push(text);
-                    } else if act == Act::Staged {
-                        let new = file.with_extension("new");
-                        fs::write(&new, &text).unwrap();
-                        fs::rename(&new, &file).unwrap();
-                        self.alive.push(text);
-                    } else {
-                        fs::write(&file, format!("rewritten {n}\n")).unwrap();
-                    }
-                }
+                self.change_staged(act, n);
                 return;
             }
             Act::SameSize => {

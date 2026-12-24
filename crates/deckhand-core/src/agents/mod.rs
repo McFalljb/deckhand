@@ -1,6 +1,9 @@
 //! The adapters of Codex, Antigravity and Copilot.
 
-use crate::model::{Domain, rows::state};
+use crate::{
+    engine::command::stubs,
+    model::{Domain, rows::state},
+};
 
 state! {
     pub struct Agents {}
@@ -8,3 +11,5 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Agents {}
+
+stubs! {}

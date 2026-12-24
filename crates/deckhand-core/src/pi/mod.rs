@@ -1,6 +1,9 @@
 //! Pi's adapter, and the bridge.
 
-use crate::model::{Domain, rows::state};
+use crate::{
+    engine::command::stubs,
+    model::{Domain, rows::state},
+};
 
 state! {
     pub struct Pi {}
@@ -8,3 +11,5 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Pi {}
+
+stubs! {}

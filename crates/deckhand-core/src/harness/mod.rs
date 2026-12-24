@@ -1,6 +1,6 @@
 //! What every coding agent has in common: the adapter trait, detection, install, launch flags, accounts and fallbacks.
 
-pub mod manifest;
+mod manifest;
 
 use deckhand_protocol::view::{SettingsView, StartView, StatusView, ToolsView};
 

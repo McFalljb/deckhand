@@ -23,6 +23,7 @@ use super::{OpenError, Schema, beside, open_foreign, open_with, remove};
 use crate::write::{Lasts, rename};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
+    fs::File,
     io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -86,7 +87,8 @@ impl Rows {
             None if !has_log => make(path, start)?,
             // (it gets its name once it is whole. And SQLite would take it for a new one, and delete the log)
             None | Some(0) => return Err(OpenError::Damaged),
-            Some(_) => {}
+            // (SQLite would open one that can't be written to only to read it, and then say that the disk is broken)
+            Some(_) => drop(File::options().read(true).write(true).open(path)?),
         }
         // (before it is open, and only then: whoever closes the file gives up all locks that this program has on it)
         let in_file = if has_log { revision_without_log(path) } else { None };

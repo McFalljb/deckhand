@@ -94,6 +94,11 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
     matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
+/// Whether there is no room on the disk. Nothing is broken, and it goes on when there is.
+pub fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::DiskFull)
+}
+
 /// Opens a database of Deckhand's own, and makes it if there is none. `wait` is for another connection that writes.
 ///
 /// **What it refuses stays as it is:** after [`OpenError::Damaged`], [`Another`](OpenError::Another) or

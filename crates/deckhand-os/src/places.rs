@@ -196,6 +196,10 @@ pub(crate) fn own_folder(path: &Path) -> Result<Option<File>, String> {
 pub fn data_v2(data: &Path) -> PathBuf {
     data.join(V2)
 }
+/// Everything that the core has to know after a restart. Only the core that has the lock opens it.
+pub fn store(data: &Path) -> PathBuf {
+    data_v2(data).join("core.db")
+}
 
 // ---- the installed cores
 

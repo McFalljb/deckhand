@@ -2,7 +2,11 @@
 
 use std::{any::Any, cell::Cell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
 
-use deckhand_holder_wire::message::{Fault, ToHolder};
+use deckhand_holder_wire::{
+    ChildKey,
+    launch::Launch,
+    message::{Fault, ToHolder},
+};
 use deckhand_protocol::{
     caller::Caller,
     command::Wire,
@@ -27,7 +31,9 @@ use super::{
     requests::Asked,
 };
 use crate::{
+    launch,
     model::{Model, News, place::Place},
+    terminal,
     views::See,
 };
 
@@ -114,6 +120,7 @@ pub(super) enum Decided {
 
 /// A frame for the session holder. (It has no `Debug`: there can be a secret in it.)
 pub(super) struct ForHolder {
+    pub child: Option<ChildKey>,
     pub frame: Vec<u8>,
     pub effect: Effect,
 }
@@ -136,6 +143,8 @@ pub(super) struct Turn {
     pub dropped: Vec<LinkId>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
     pub why: Option<Refusal>,
+    /// See `Cx::has_happened`.
+    pub has_happened: bool,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -258,12 +267,49 @@ impl Cx<'_> {
     pub fn new_channel(&self) -> Channel {
         next_channel(self.last_channel)
     }
-    /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame.
-    pub fn tell_holder(&mut self, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
+    /// Whether this unit is about what the world did, so that nothing of it can be undone: nothing is to begin in it that must
+    /// be on the drive first.
+    pub fn has_happened(&self) -> bool {
+        self.turn.has_happened
+    }
+    /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
+    /// `terminal` can call this, and only for what neither starts a child nor lets it go.
+    pub fn tell_holder(&mut self, _: terminal::Sole, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
+        use ToHolder as T;
+        let child = match message {
+            T::Spawn { .. } | T::Release { .. } => panic!("that is `launch`'s to say"),
+            T::Confirm { key, .. } | T::Input { key, .. } | T::CloseInput { key, .. } | T::InputIfIdle { key, .. } | T::Resize { key, .. } | T::Signal { key, .. } | T::Front { key, .. } => Some(*key),
+            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock => None,
+        };
+        self.say_to_holder(child, message, effect)
+    }
+    /// Starts this child, once its key is on the drive. Only `launch` can call this.
+    pub fn start_child(&mut self, _: launch::Sole, child: ChildKey, launch: Launch) -> Result<(), Fault> {
+        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)
+    }
+    /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
+    pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {
+        self.say_to_holder(Some(child), &ToHolder::Release { key: child }, Effect::Writes).expect("a frame without anything in it");
+    }
+    fn say_to_holder(&mut self, child: Option<ChildKey>, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
         let mut frame = vec![];
         message.put(&mut frame)?;
-        self.turn.to_holder.push(ForHolder { frame, effect });
+        self.turn.to_holder.push(ForHolder { child, frame, effect });
         Ok(())
+    }
+    /// Where a program reaches this core.
+    pub fn socket(&self) -> String {
+        self.model.engine.setup().socket.path().to_str().expect("a place is text").into()
+    }
+    /// The folder that this core was installed in. Empty if it wasn't.
+    pub fn installed(&self) -> String {
+        self.model.engine.setup().installed.as_ref().map_or(String::new(), |folder| folder.as_str().into())
+    }
+    /// A name for a child that none has had: not even one that a later core started, before this store was put back.
+    pub fn new_child(&mut self) -> ChildKey {
+        let mut some = [0; 8];
+        some.copy_from_slice(&self.io.random()[..8]);
+        ChildKey::new(u64::from_le_bytes(some) | 1).expect("not 0")
     }
     /// Whether the holder may be told something large now. If not, `terminal` tells when.
     pub fn holder_has_room(&self) -> bool {

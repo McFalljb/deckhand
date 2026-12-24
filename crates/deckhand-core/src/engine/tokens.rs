@@ -62,7 +62,8 @@ impl Good {
     }
 }
 
-pub(super) fn hash(secret: &Secret) -> Sha256 {
+/// What names a token without telling it.
+pub fn hash(secret: &Secret) -> Sha256 {
     Sha256(sha2::Sha256::digest(secret.reveal()).into())
 }
 
@@ -72,16 +73,16 @@ pub fn give(cx: &mut Cx<'_>, token: Token) -> Secret {
     cx.model.engine.tokens.insert(hash(&secret), token);
     secret
 }
-/// This program runs for whom the token was made. An agent can have two.
-pub fn bind(cx: &mut Cx<'_>, caller: &Caller, program: ProcessId) {
-    cx.model.engine.tokens.change_each(|_, token| {
-        if token.caller == *caller
-            && let Some(programs) = token.good.programs()
-            && !programs.contains(&program)
-        {
-            programs.push(program);
-        }
-    });
+/// This program runs with the token that was made for it, and that is what it may now. An agent with two programs has a token
+/// for each: so no program gets what was made for another one.
+pub fn bind(cx: &mut Cx<'_>, token: &Sha256, program: ProcessId, gets: Gets) {
+    let Some(token) = cx.model.engine.tokens.change(token) else { return };
+    token.gets = gets;
+    if let Some(programs) = token.good.programs()
+        && !programs.contains(&program)
+    {
+        programs.push(program);
+    }
 }
 /// What an agent may do from now on.
 pub fn change_rights(cx: &mut Cx<'_>, agent: &AgentId, rights: &AgentRights) {
@@ -94,6 +95,16 @@ pub fn change_rights(cx: &mut Cx<'_>, agent: &AgentId, rights: &AgentRights) {
 /// They are over, and so are their links.
 pub fn revoke(cx: &mut Cx<'_>, whose: impl Fn(&Caller) -> bool) {
     let gone = cx.model.engine.tokens.remove_each(|_, token| whose(&token.caller));
+    end_links(cx, &gone);
+}
+/// The same for one token.
+pub fn take_back(cx: &mut Cx<'_>, token: &Sha256) {
+    if cx.model.engine.tokens.get(token).is_some() {
+        cx.model.engine.tokens.remove(token);
+        end_links(cx, &[*token]);
+    }
+}
+fn end_links(cx: &mut Cx<'_>, gone: &[Sha256]) {
     let links: Vec<_> = cx.model.engine.links.iter().filter(|(_, link)| link.token.is_some_and(|token| gone.contains(&token))).map(|(id, _)| *id).collect();
     links.into_iter().for_each(|link| cx.drop_link(link));
 }
@@ -102,6 +113,10 @@ pub fn revoke(cx: &mut Cx<'_>, whose: impl Fn(&Caller) -> bool) {
 pub(super) fn sort_out(cx: &mut Cx<'_>) {
     let io = &*cx.io;
     cx.model.engine.tokens.remove_each(|_, token| matches!(&token.good, Good::While(programs) | Good::Inside(programs) if !programs.is_empty() && !programs.iter().any(|it| io.runs(*it))));
+}
+
+pub fn get<'a>(model: &'a Model, token: &Sha256) -> Option<&'a Token> {
+    model.engine.tokens.get(token)
 }
 
 impl Own {

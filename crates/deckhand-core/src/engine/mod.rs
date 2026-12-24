@@ -69,7 +69,7 @@ use crate::{
     views::{See, Shown, To},
 };
 use command::{AnyCommand, Told};
-use cx::{AnyStep, Begun, Came, Decided, Turn};
+use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
 use events::{About, Events};
 use gate::Whose;
 use io::{Effect, Found, FromHolder, Lasts, Mark, Peer, Pool, Sent};
@@ -119,6 +119,11 @@ pub struct Setup {
     pub os: Line,
     pub arch: Line,
     pub version: Option<Line>,
+    /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
+    /// version isn't removed as long as one of them runs.
+    pub installed: Option<Line>,
+    /// Where its programs reach it: `core.sock`.
+    pub socket: Place,
     pub managed: bool,
     pub runs_without_login: bool,
     /// The hash of the token that this run's window was given.
@@ -165,6 +170,8 @@ pub struct Core {
     last_channel: Cell<u32>,
     /// The last one that was done.
     unit: UnitNo,
+    /// Said to the holder, and the store doesn't have what led to it. It goes with the commit that has.
+    held: Vec<ForHolder>,
     /// The drive doesn't have all commits yet.
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
@@ -201,6 +208,7 @@ impl Core {
             events: Events::of(0.into()),
             last_channel: Cell::new(0),
             unit: UnitNo::default(),
+            held: vec![],
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
@@ -274,6 +282,10 @@ impl Core {
     }
     /// What the holder says has happened, whatever the disk says.
     fn holder_said(&mut self, said: FromHolder) -> Ran {
+        if matches!(said, FromHolder::Attached(_) | FromHolder::Gone) {
+            // (it was for the link before)
+            self.held.clear();
+        }
         let frame = match said {
             FromHolder::Attached(it) => return self.news(None, |cx| terminal::attached(cx, it)),
             FromHolder::Room => return self.news(None, terminal::holder_has_room),
@@ -299,7 +311,7 @@ impl Core {
             return Some(now.mono);
         }
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
-        let owed = self.model.owes().then_some(self.not_before);
+        let owed = (self.model.owes() || !self.held.is_empty()).then_some(self.not_before);
         let clients = self.clients.0.values().filter_map(|client| client.until);
         self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(clients).min()
     }
@@ -314,7 +326,8 @@ impl Core {
         if now.mono < self.not_before {
             return Ok(());
         }
-        if self.model.owes() && self.pay(Lasts::Crash).is_err() {
+        let lasts = if self.held.iter().any(|word| word.effect == Effect::Acts) { Lasts::PowerCut } else { Lasts::Crash };
+        if (self.model.owes() || !self.held.is_empty()) && self.pay(lasts).is_err() {
             return Ok(());
         }
         // Each in a unit of its own: what goes wrong in one costs the others nothing.
@@ -576,7 +589,7 @@ impl Core {
     }
     /// Runs it and stores what it did. Nothing of it has left yet.
     fn attempt(&mut self, of: Option<RequestId>, by: Option<&By>, if_not: IfNotStored, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
-        let mut turn = Turn::default();
+        let mut turn = Turn { has_happened: if_not == IfNotStored::Owed, ..Turn::default() };
         self.unit.0 += 1;
         let ran = self.with(of, by, &mut turn, |cx| {
             let told = run(cx);
@@ -644,6 +657,7 @@ impl Core {
                 self.model.paid();
                 self.model.engine.not_saved.remove_each(|_, _| true);
                 self.io.stored(Mark { epoch: self.model.engine.epoch(), revision: *revision });
+                std::mem::take(&mut self.held).into_iter().for_each(|word| self.tell_holder(word, None));
             }
             Err(why) => {
                 self.not_before = self.io.now().mono.after(WRITE_AGAIN);
@@ -685,14 +699,24 @@ impl Core {
                 Ok(Told::Later) => self.not_yet(id),
             }
         }
-        for word in turn.to_holder {
-            if word.effect > Effect::Looks {
-                self.io.leaves(word.effect, of);
-            }
-            self.io.tell_holder(word.frame);
-        }
+        turn.to_holder.into_iter().for_each(|word| self.tell_holder(word, of));
         turn.streams.into_iter().for_each(|stream| self.stream(stream));
         turn.decided.into_iter().for_each(|it| self.decided(it));
+    }
+    /// What does more than look waits until the store has all that led to it. What comes later for the same child waits behind it.
+    fn tell_holder(&mut self, word: ForHolder, of: Option<RequestId>) {
+        let is_stored = match word.effect {
+            Effect::Looks => true,
+            Effect::Writes => !self.model.owes(),
+            Effect::Acts => !self.model.owes() && !self.unsynced,
+        };
+        if !is_stored || self.held.iter().any(|before| before.child == word.child) {
+            return self.held.push(word);
+        }
+        if word.effect > Effect::Looks {
+            self.io.leaves(word.effect, of);
+        }
+        self.io.tell_holder(word.frame);
     }
     /// What a unit decided about others counts now.
     fn decided(&mut self, it: Decided) {
@@ -894,6 +918,9 @@ impl Own {
         let next = self.ids.get(&kind.to_string()).copied().unwrap_or_default() + 1;
         self.ids.insert(kind.into(), next);
         next
+    }
+    fn setup(&self) -> &Setup {
+        self.setup.get(&()).expect("a core was set up")
     }
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)

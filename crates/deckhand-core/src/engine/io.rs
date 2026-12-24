@@ -12,7 +12,10 @@ use deckhand_protocol::{
     text::Wall,
 };
 
-use crate::model::{place::Place, rows::Change};
+use crate::{
+    launch::{Look, Looked},
+    model::{place::Place, rows::Change},
+};
 
 /// Which link. Never used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -247,6 +250,10 @@ pub trait Outside {
     fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal>;
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced.
     fn save(&mut self, save: &Save) -> Saved;
+    /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
+    /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
+    /// the rest is read and thrown away.
+    fn look(&mut self, look: &Look) -> Result<Looked, Refusal>;
     /// Whether it should end: ask often.
     fn cancelled(&self) -> bool;
 }

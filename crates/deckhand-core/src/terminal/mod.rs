@@ -48,6 +48,14 @@ pub enum Fate {
     Failed { step: Step, errno: i32 },
 }
 impl Domain for Terminals {}
+/// Says that it is `terminal` that speaks to the holder: nobody else can make one.
+pub struct Sole(());
+#[cfg(test)]
+impl Sole {
+    pub(crate) fn of_a_test() -> Self {
+        Self(())
+    }
+}
 
 // ---- the session holder. What a child prints, and how it stands with its input, is W2-E's to add.
 
@@ -111,6 +119,10 @@ pub struct Child {
 }
 
 impl Terminals {
+    /// The holder that there is a link to.
+    pub fn holder(&self) -> Option<Instance> {
+        self.holder.get(&()).copied()
+    }
     pub fn running(&self, child: ChildKey) -> Option<&str> {
         self.children.get(&child)?.program.as_deref()
     }

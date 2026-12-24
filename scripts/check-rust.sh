@@ -34,6 +34,9 @@ for step in "${@:-fmt clippy test deny cli links boundary}"; do
         cargo clippy --locked --workspace --all-targets --all-features -- -D warnings ;;
       test)
         tool cargo-nextest
+        # (some tests start another crate's program. Only `cargo build` writes down what one was built from,
+        # which tells them that it isn't an old one; `links` would build these anyway)
+        cargo build --locked --workspace --all-features --bins
         cargo nextest run --locked --workspace --all-features ;;
       deny)
         tool cargo-deny

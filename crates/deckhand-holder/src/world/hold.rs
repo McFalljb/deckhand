@@ -15,7 +15,7 @@ use deckhand_holder_wire::limits::{HANDOFF_WAIT, WIRE};
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::state::State;
 use deckhand_os::wake::{self, Waker, Wakes};
-use deckhand_os::{fd, lock, places, process, sock};
+use deckhand_os::{fd, lock, machine, places, process, sock};
 
 use super::given::Given;
 use super::kids::Kids;
@@ -51,8 +51,7 @@ pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
         }
     }
     let mut name = [0; 4];
-    // SAFETY: it is writable for its length.
-    unsafe { libc::getentropy(name.as_mut_ptr().cast(), name.len()) };
+    machine::random(&mut name);
     let socket = place.join(format!("holder-{:08x}.sock", u32::from_ne_bytes(name)));
     let world = sock::listen(&socket).and_then(|listener| World::new(run_dir, data_dir, &socket, [listener, own_lock.into()], log, given));
     let mut world = match world {

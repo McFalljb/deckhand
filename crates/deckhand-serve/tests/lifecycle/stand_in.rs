@@ -43,6 +43,17 @@ pub fn play(words: &[&str]) -> ! {
             deckhand_serve::versions::remove_unused(&after("--data").unwrap(), &Users { processes: &[], children: &[] }).unwrap();
             ExitCode::SUCCESS
         }
+        // `log --data DIR --run DIR`
+        ["log", ..] => {
+            crate::logs::play(&after("--data").unwrap(), &after("--run").unwrap());
+            ExitCode::SUCCESS
+        }
+        // `store --data DIR`: stores a few things, and writes down each that is done
+        #[cfg(target_os = "linux")]
+        ["store", ..] => {
+            crate::steps::store(&after("--data").unwrap());
+            ExitCode::SUCCESS
+        }
         // `copy --data DIR --from PROGRAM`: an install of somebody else's folder
         ["copy", ..] => {
             let (data, from) = (after("--data").unwrap(), after("--from").unwrap());

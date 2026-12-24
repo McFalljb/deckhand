@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use deckhand_os::places::{Cores, own_file};
 use deckhand_os::process::Exit;
 use deckhand_os::start::Start;
-use deckhand_os::{lock, places, process};
+use deckhand_os::{lock, machine, places, process};
 use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
@@ -226,7 +226,7 @@ impl Launch<'_> {
         let names = self.system.names;
         let refused = match &self.system.manager {
             Manager::Launchd { launchctl } => {
-                let label = format!("{}{}", launchd::family(part.pick(names.holder_jobs, names.core_jobs), self.run), random()?);
+                let label = format!("{}{}", launchd::family(part.pick(names.holder_jobs, names.core_jobs), self.run), random());
                 let started = launchd::property_list(&label, program, &arguments, log)
                     .map_err(launchd::Refused::Other)
                     .and_then(|list| launchd::start(self.system, launchctl, &label, &list, &self.place, self.until));
@@ -245,7 +245,7 @@ impl Launch<'_> {
                         Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
                     }
                 }
-                let name = format!("{}{}", part.pick(names.holder_scopes, names.core_scopes), random()?);
+                let name = format!("{}{}", part.pick(names.holder_scopes, names.core_scopes), random());
                 match self.in_scope(systemd_run, &name, program, &arguments, log) {
                     Ok(pid) => return Ok(Started::Child(pid)),
                     Err(why) => why + part.pick(". It and its sessions can end when you log out", ""),
@@ -303,9 +303,8 @@ fn last_words(log: &Path, since: u64) -> Option<String> {
 }
 
 /// Eight hex digits for the name of something that is new.
-fn random() -> Result<String, String> {
+fn random() -> String {
     let mut bytes = [0; 4];
-    // SAFETY: it is writable for its length.
-    let error = unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
-    if error == 0 { Ok(format!("{:08x}", u32::from_ne_bytes(bytes))) } else { Err(format!("no random numbers: {}", std::io::Error::last_os_error())) }
+    machine::random(&mut bytes);
+    format!("{:08x}", u32::from_ne_bytes(bytes))
 }

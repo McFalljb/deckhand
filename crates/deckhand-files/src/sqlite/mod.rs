@@ -4,11 +4,15 @@
 //! and a database's own views and triggers can't call a function that does something ([`guard`]). What SQLite
 //! itself can do is set where it is built, in `.cargo/config.toml`; a test reads that back.
 //!
-//! The tables are in [`memory`] and [`plugins`]. SQL that an agent wrote runs only in a [`query::Snapshot`].
+//! The tables are in [`memory`], [`plugins`] and [`rows`], which is the core's store. SQL that an agent wrote runs only in a
+//! [`query::Snapshot`].
 
+#[cfg(test)]
+pub(crate) mod drive;
 pub mod memory;
 pub mod plugins;
 pub mod query;
+pub mod rows;
 
 use crate::write::{Lasts, Sync, folder_of, sync_folder};
 use rusqlite::{
@@ -44,6 +48,8 @@ pub enum OpenError {
     Another,
     /// A newer Deckhand has written it.
     Newer,
+    /// The file is an older or a newer one than the log beside it. Together they would be neither.
+    NotItsLog,
     Io(io::Error),
     Sql(rusqlite::Error),
 }
@@ -54,6 +60,7 @@ impl fmt::Display for OpenError {
             Self::Damaged => f.write_str("the database is damaged"),
             Self::Another => f.write_str("this is another database"),
             Self::Newer => f.write_str("a newer version of Deckhand has written this database"),
+            Self::NotItsLog => f.write_str("the database and its log (the file with -wal at its end) don't belong together"),
             Self::Io(error) => error.fmt(f),
             Self::Sql(error) => error.fmt(f),
         }
@@ -87,6 +94,11 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
     matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
+/// Whether there is no room on the disk. Nothing is broken, and it goes on when there is.
+pub fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::DiskFull)
+}
+
 /// Opens a database of Deckhand's own, and makes it if there is none. `wait` is for another connection that writes.
 ///
 /// **What it refuses stays as it is:** after [`OpenError::Damaged`], [`Another`](OpenError::Another) or
@@ -96,11 +108,12 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
 ///
 /// A store that has to survive a power cut isn't opened on a disk that can't promise that.
 pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Result<Connection, OpenError> {
-    open_with(path, schema, lasts, wait, || {})
+    open_with(path, schema, lasts, wait, false, || {})
 }
 
-/// `looked` runs after the look, for the tests.
-fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, looked: impl FnOnce()) -> Result<Connection, OpenError> {
+/// `alone`: nobody else can open it meanwhile, not even to read. Then the log's index is in memory instead of in a file beside
+/// it, and a database that is there can be opened on a full disk. `looked` runs after the look, for the tests.
+fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, alone: bool, looked: impl FnOnce()) -> Result<Connection, OpenError> {
     let path = without_links(path)?;
     match File::options().write(true).create_new(true).mode(0o600).open(&path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
@@ -111,6 +124,9 @@ fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, looked:
     let mut connection = Connection::open_with_flags(&path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
     set_wait(&connection, wait)?;
+    if alone {
+        be_alone(&connection)?;
+    }
     // (while it may still be refused: whoever had it open may be gone by now, and the last one to close moves the log)
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     check(&connection, schema)?;
@@ -144,12 +160,16 @@ fn look(path: &Path, schema: &Schema) -> Result<Option<usize>, OpenError> {
     // (a log that this connection makes goes with it)
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, beside(path, "-wal").exists())?;
     set_wait(&connection, Duration::ZERO)?;
-    // whoever is alone with a log has its index in memory
-    connection.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))?;
+    be_alone(&connection)?;
     match check(&connection, schema) {
         Err(OpenError::Sql(error)) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
         version => version.map(Some),
     }
+}
+
+/// From its first read on nobody else can open it. Whoever is alone with a log has its index in memory.
+fn be_alone(connection: &Connection) -> rusqlite::Result<()> {
+    connection.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))
 }
 
 /// Whether there is a journal that SQLite would write back into the file. Deckhand's own databases have a log
@@ -319,7 +339,7 @@ mod tests {
         let files = || ["", "-wal", "-journal"].map(|end| std::fs::read(beside(&path, end)).ok());
         let before = files();
         assert!(before[1].as_ref().is_some_and(|log| !log.is_empty()) && look(&path, &OLD).unwrap().is_none());
-        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, || drop(other)), Err(OpenError::Newer)));
+        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, false, || drop(other)), Err(OpenError::Newer)));
         assert!(files() == before);
     }
 }

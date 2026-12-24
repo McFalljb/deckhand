@@ -1,1 +1,104 @@
-//! The real clock, storage, message bus and processes behind the core's traits.
+//! The world behind the core's traits (`deckhand_core::engine::io`): the store on the drive, workers, files, clock, chance and
+//! logs. What goes to clients is `link`'s, and is put in here.
+
+pub mod files;
+pub mod logs;
+pub mod store;
+pub mod workers;
+
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use deckhand_core::{
+    engine::io::{Chance, Clock, Found, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage},
+    model::rows::Change,
+};
+use deckhand_holder_wire::Moment;
+use deckhand_os::{
+    machine,
+    process::{Life, life},
+};
+use deckhand_protocol::{error::Refusal, frame::Channel, text::Wall};
+use rustix::process::Pid;
+
+use self::{logs::Logs, store::Store, workers::Workers};
+
+/// Everything that a core has. `bus` is the links, and `mark` tells the session holder of each commit, without waiting.
+pub struct World<B> {
+    pub store: Store,
+    /// The loop has a copy, for what comes of the jobs.
+    pub workers: Workers,
+    pub logs: Logs,
+    pub bus: B,
+    pub mark: Box<dyn FnMut(Mark)>,
+}
+
+impl<B> Clock for World<B> {
+    /// `mono` stands still while the machine sleeps, as `poll::wait` does: so nothing has taken too long only because the lid
+    /// was closed. The holder and an agent's hooks go by the same one. What is due at an hour of the day goes by `wall`, which
+    /// the user can set.
+    fn now(&self) -> Now {
+        let wall = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
+        Now { mono: Moment(machine::awake()), wall: Wall::at(wall) }
+    }
+}
+impl<B> Chance for World<B> {
+    fn random(&mut self) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        machine::random(&mut bytes);
+        bytes
+    }
+}
+impl<B> Storage for World<B> {
+    fn load(&mut self) -> Result<Found, String> {
+        self.store.load()
+    }
+    fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
+        self.store.commit(changes, lasts)
+    }
+}
+impl<B> Process for World<B> {
+    fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
+        self.workers.start(slot, job);
+    }
+    fn cancel(&mut self, slot: Slot) {
+        self.workers.cancel(slot);
+    }
+    fn runs(&self, process: ProcessId) -> bool {
+        // (one whose beginning isn't known could be any later one)
+        process.started != 0 && i32::try_from(process.pid).ok().and_then(Pid::from_raw).is_some_and(|pid| life(pid, process.started) == Life::Runs)
+    }
+    fn stored(&mut self, mark: Mark) {
+        (self.mark)(mark);
+    }
+}
+impl<B> Log for World<B> {
+    fn note(&mut self, line: &str) {
+        self.logs.note(line);
+    }
+    fn happened(&mut self, line: &[u8]) {
+        self.logs.happened(line);
+    }
+}
+impl<B: MessageBus> MessageBus for World<B> {
+    fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        self.bus.send(to, message)
+    }
+    fn call(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        self.bus.call(to, message)
+    }
+    fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
+        self.bus.view(to, message, beside)
+    }
+    fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
+        self.bus.stream(to, channel, bytes)
+    }
+    fn drop_link(&mut self, link: LinkId) {
+        self.bus.drop_link(link);
+    }
+}
+
+#[cfg(test)]
+mod tests;

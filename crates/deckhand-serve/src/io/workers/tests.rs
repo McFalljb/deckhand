@@ -1,0 +1,260 @@
+use std::{fs, os::fd::AsFd, os::unix::fs::symlink, path::Path, sync::mpsc, time::Instant};
+
+use deckhand_os::{
+    poll::{self, Want},
+    wake::{self, Wakes},
+};
+use deckhand_protocol::command::files::{DiskHas, DiskHasNothing, OnDisk};
+use deckhand_protocol::text::Sha256;
+use sha2::{Digest, Sha256 as Hash};
+
+use super::*;
+
+/// Longer than anything here takes.
+const LONG: Duration = Duration::from_secs(30);
+
+type Does = Box<dyn FnOnce(&mut dyn Outside) -> Made + Send>;
+struct This(Does);
+impl std::fmt::Debug for This {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This")
+    }
+}
+impl Job for This {
+    fn run(self: Box<Self>, outside: &mut dyn Outside) -> Made {
+        (self.0)(outside)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is(&self, _: &dyn Job) -> bool {
+        false
+    }
+}
+fn job(does: impl FnOnce(&mut dyn Outside) -> Made + Send + 'static) -> Box<dyn Job> {
+    Box::new(This(Box::new(does)))
+}
+fn says<T: Send + 'static>(what: T) -> Made {
+    Ok(Box::new(what))
+}
+fn slot(pool: Pool, at: usize, generation: u64) -> Slot {
+    Slot { pool, at, generation }
+}
+
+fn workers(home: &Path) -> (Workers, Wakes) {
+    let (waker, wakes) = wake::pair().unwrap();
+    (Workers::new(Places { home: Some(home.into()), data: home.join("data"), ..Places::default() }, waker), wakes)
+}
+/// As the core's loop does it: it sleeps until it is woken, and takes all that there is.
+fn ends(workers: &Workers, wakes: &Wakes, wanted: usize) -> Vec<(Slot, Made)> {
+    let (mut all, until) = (vec![], Instant::now() + LONG);
+    while all.len() < wanted {
+        assert!(Instant::now() < until, "only {} of {wanted} ended", all.len());
+        let woken = poll::wait(&[Want { name: (), fd: wakes.as_fd(), read: true, write: false }], Some(LONG)).unwrap();
+        assert!(!woken.is_empty(), "a job has ended, or none ever does, and nobody woke the loop");
+        wakes.clear();
+        while let Some(event) = workers.take() {
+            let Event::Done { slot, made } = event else { panic!("{event:?}") };
+            all.push((slot, made));
+        }
+    }
+    all
+}
+fn code(made: &Made) -> Option<ErrorCode> {
+    made.as_ref().err().map(Refusal::code)
+}
+
+/// As many as there are places, all at once, and none on the thread that starts them.
+#[test]
+fn every_place_has_a_thread_of_its_own() {
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let slots: Vec<_> = Pool::ALL.iter().flat_map(|pool| (0..limits::workers(*pool).0).map(|at| slot(*pool, at, 1))).collect();
+    let (all, core) = (Arc::new(std::sync::Barrier::new(slots.len())), thread::current().id());
+    for slot in &slots {
+        let all = all.clone();
+        workers.start(
+            *slot,
+            job(move |_| {
+                all.wait(); // (it would never end if one had to wait for another's place)
+                says(thread::current().id() != core)
+            }),
+        );
+    }
+    let mut ended = ends(&workers, &wakes, slots.len());
+    ended.sort_by_key(|(slot, _)| *slot);
+    assert_eq!(ended.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), slots);
+    assert!(ended.into_iter().all(|(_, made)| *made.unwrap().downcast::<bool>().unwrap()));
+}
+
+/// In whatever way: done, refused, panicked, ended early, or never begun.
+#[test]
+fn every_job_ends_once_and_says_how() {
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let places = limits::workers(Pool::Programs).0;
+    for round in 0..200_u64 {
+        let of = |at: usize| (round + at as u64) % 5;
+        for at in 0..places {
+            let slot = slot(Pool::Programs, at, round);
+            let until_cancelled = |outside: &mut dyn Outside| {
+                while !outside.cancelled() {
+                    thread::yield_now();
+                }
+                says("cancelled")
+            };
+            match of(at) {
+                0 => workers.start(slot, job(|_| says("done"))),
+                1 => workers.start(slot, job(|_| Err(Refusal::new(ErrorCode::NotFound, "It isn't there.")))),
+                2 => workers.start(slot, job(|_| panic!("a mistake"))),
+                3 => {
+                    workers.start(slot, job(until_cancelled));
+                    workers.cancel(Slot { generation: round + 1, ..slot }); // (another one)
+                    workers.cancel(slot);
+                }
+                // (no system has room for this one's stack)
+                _ => workers.start_on(thread::Builder::new().stack_size(1 << 60), slot, job(|_| unreachable!("it has no thread"))),
+            }
+        }
+        let mut ended = ends(&workers, &wakes, places);
+        ended.sort_by_key(|(slot, _)| *slot);
+        for (at, (slot, made)) in ended.into_iter().enumerate() {
+            assert_eq!((slot.at, slot.generation), (at, round));
+            let wanted = [None, Some(ErrorCode::NotFound), Some(ErrorCode::Interrupted), None, Some(ErrorCode::Busy)][of(at) as usize];
+            assert_eq!(code(&made), wanted);
+            if let Ok(made) = made {
+                assert_eq!(*made.downcast::<&str>().unwrap(), if of(at) == 0 { "done" } else { "cancelled" });
+            }
+        }
+        workers.cancel(slot(Pool::Programs, 0, round)); // (it has ended: nothing comes of that)
+    }
+    assert!(workers.take().is_none() && workers.0.state().running.is_empty());
+}
+
+// ---- files
+
+fn on_disk(text: Option<&[u8]>) -> OnDisk {
+    text.map_or(OnDisk::Nothing(DiskHasNothing {}), |text| OnDisk::File(DiskHas { hash: Sha256(Hash::digest(text).into()) }))
+}
+fn a_save(to: &Path, instead_of: Option<&[u8]>) -> Save {
+    Save { to: Place::new(to.to_str().unwrap()).unwrap(), text: (*b"ours").into(), instead_of: on_disk(instead_of) }
+}
+fn does<T: Send + 'static>(workers: &Workers, wakes: &Wakes, work: impl FnOnce(&mut dyn Outside) -> T + Send + 'static) -> T {
+    workers.start(slot(Pool::Files, 0, 0), job(move |outside| says(work(outside))));
+    let (_, made) = ends(workers, wakes, 1).remove(0);
+    *made.unwrap().downcast().unwrap()
+}
+
+#[test]
+fn a_file_is_read_up_to_a_limit_and_a_sign_in_never() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (workers, wakes) = workers(&home);
+    let at = |name: &str| home.join(name);
+    fs::create_dir(at(".codex")).unwrap();
+    for (name, text) in [("a.md", "four"), (".codex/auth.json", "secret"), (".env", "in a project")] {
+        fs::write(at(name), text).unwrap();
+    }
+    symlink(at("a.md"), at("link.md")).unwrap();
+    symlink(at(".codex/auth.json"), at("notes.md")).unwrap();
+    symlink(at("round"), at("round")).unwrap();
+    fs::hard_link(at(".codex/auth.json"), at("other.md")).unwrap();
+    let read = |name: &str, most| {
+        let from = Place::new(at(name).to_str().unwrap()).unwrap();
+        does(&workers, &wakes, move |outside| outside.read(&from, most)).map_err(|why| (why.code(), why.message().to_owned()))
+    };
+    assert_eq!(read("a.md", 4).unwrap(), b"four");
+    assert_eq!(read("link.md", 4).unwrap(), b"four");
+    for (name, most, code, why) in [
+        ("a.md", 3, ErrorCode::TooLarge, "it is too large"),
+        ("b.md", 9, ErrorCode::NotFound, "there is no such file"),
+        ("", 9, ErrorCode::NotReadable, "it is not a file"),
+        ("round", 9, ErrorCode::NotReadable, "it is a symbolic link"),
+        (".codex/auth.json", 9, ErrorCode::CredentialsFile, "it is a credentials file, which Deckhand never opens"),
+        ("notes.md", 9, ErrorCode::CredentialsFile, "it is a credentials file, which Deckhand never opens"),
+        ("other.md", 9, ErrorCode::CredentialsFile, "it is a credentials file, which Deckhand never opens"),
+    ] {
+        let named = at(name).file_name().unwrap().to_str().unwrap().to_owned();
+        assert_eq!(read(name, most).unwrap_err(), (code, format!("{named} can't be read: {why}.")));
+    }
+}
+
+/// It replaces what it names, and says what became of it.
+#[test]
+fn a_save_replaces_only_what_it_was_made_from() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (workers, wakes) = workers(&home);
+    let file = home.join("a.md");
+    let too_large = vec![0; limits::client::DOC_BYTES_MAX as usize + 1];
+    fs::create_dir(home.join(".codex")).unwrap();
+    // what is there, what it was made from, and whether it is written
+    for (there, from, wanted) in [
+        (None, None, "saved"),
+        (Some(&b"theirs"[..]), Some(&b"theirs"[..]), "saved"),
+        (Some(b"theirs"), None, "changed"),
+        (None, Some(b"theirs"), "changed"),
+        (Some(b"newer"), Some(b"theirs"), "changed"),
+        (Some(&too_large), Some(&too_large), "too large"),
+    ] {
+        let _ = fs::remove_file(&file);
+        there.inspect(|text| fs::write(&file, text).unwrap());
+        let save = a_save(&file, from);
+        let said = match does(&workers, &wakes, move |outside| outside.save(&save)) {
+            Saved::Saved(_) => "saved",
+            Saved::Untouched(Why::Changed) => "changed",
+            Saved::Untouched(Why::TooLarge) => "too large",
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said, wanted);
+        assert_eq!(fs::read(&file).ok().as_deref(), if wanted == "saved" { Some(&b"ours"[..]) } else { there });
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 1 + usize::from(file.exists()), "nothing is left beside it");
+    }
+    let sign_in = a_save(&home.join(".codex/auth.json"), None);
+    assert!(matches!(does(&workers, &wakes, move |outside| outside.save(&sign_in)), Saved::Untouched(Why::Failed(_))) && !home.join(".codex/auth.json").exists());
+}
+
+/// Another core has the files then.
+#[test]
+fn nothing_is_written_once_the_core_has_ended() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (workers, wakes) = workers(&home);
+    let ((tell, told), (go_on, may_go_on)) = (mpsc::channel(), mpsc::channel());
+    // one that is in the middle of it
+    let shared = workers.0.clone();
+    let writes = tell.clone();
+    workers.start(
+        slot(Pool::Files, 0, 1),
+        job(move |_| {
+            let _writes = Writes::begin(&shared).unwrap();
+            writes.send(()).unwrap();
+            may_go_on.recv().unwrap();
+            says(())
+        }),
+    );
+    // and one that comes to it later
+    let save = a_save(&home.join("a.md"), None);
+    workers.start(
+        slot(Pool::Files, 1, 2),
+        job(move |outside| {
+            tell.send(()).unwrap();
+            while !outside.cancelled() {
+                thread::yield_now();
+            }
+            says(outside.save(&save))
+        }),
+    );
+    (0..2).for_each(|_| told.recv().unwrap());
+    let begun = Instant::now();
+    assert!(!workers.end(Duration::from_millis(50)), "one of them still writes");
+    assert!(begun.elapsed() >= Duration::from_millis(50));
+    let (slot_of_it, made) = ends(&workers, &wakes, 1).remove(0);
+    let Saved::Untouched(Why::Failed(why)) = *made.unwrap().downcast::<Saved>().unwrap() else { panic!("it was written") };
+    assert_eq!((slot_of_it.at, &*why.to_string(), home.join("a.md").exists()), (1, "This core of Deckhand is ending.", false));
+    workers.start(slot(Pool::Files, 1, 3), job(|_| unreachable!("nothing is begun either")));
+    assert_eq!(code(&ends(&workers, &wakes, 1)[0].1), Some(ErrorCode::Cancelled));
+    go_on.send(()).unwrap();
+    assert!(workers.end(LONG), "and now all are through");
+    assert!(ends(&workers, &wakes, 1)[0].1.is_ok(), "what was done is told");
+}

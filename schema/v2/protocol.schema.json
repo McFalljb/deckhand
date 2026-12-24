@@ -2778,6 +2778,38 @@
         }
       ]
     },
+    "AppDoor": {
+      "additionalProperties": false,
+      "description": "What an app's program needs to draw in its tab: the port its pictures go to and the key for this tab\n(`docs/ENGINE-BRIDGE.md`), the graphics device to make them on, and how often and how finely the screen shows them.",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/Count"
+        },
+        "fps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "$ref": "#/$defs/Secret"
+        },
+        "scale": {
+          "format": "double",
+          "type": "number"
+        },
+        "service": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "service",
+        "key",
+        "device",
+        "fps",
+        "scale"
+      ],
+      "type": "object"
+    },
     "AppErrorDetail": {
       "description": "The `data` of an app's error, as the app wrote it: its own code, a traceback.",
       "properties": {
@@ -33438,6 +33470,7 @@
       "type": "object"
     },
     "ProfileRow": {
+      "description": "`text`: of the whole file, so with the lines of its head that aren't among `fields`.",
       "properties": {
         "archived": {
           "anyOf": [
@@ -44009,7 +44042,7 @@
       "type": "object"
     },
     "StateGetReply": {
-      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project`: the one that is chosen. `panes`: only if one session is asked for.",
+      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for.",
       "properties": {
         "after": {
           "anyOf": [
@@ -44064,6 +44097,16 @@
             "$ref": "#/$defs/ProjectRow"
           },
           "type": "array"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sessions": {
           "items": {
@@ -44585,7 +44628,18 @@
         },
         {
           "additionalProperties": false,
+          "description": "`door`: when it is ready, and when it moved to another screen.",
           "properties": {
+            "door": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AppDoor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "kind": {
               "const": "app",
               "type": "string"
@@ -48132,7 +48186,7 @@
       "type": "object"
     },
     "Welcome": {
-      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a\nresumed link gets again what came after that serial.",
+      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a\nresumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has\nsaid it.",
       "properties": {
         "answers_from": {
           "anyOf": [
@@ -48155,6 +48209,16 @@
         },
         "core": {
           "$ref": "#/$defs/CoreInfo"
+        },
+        "door": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppDoor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "protocol": {
           "format": "uint16",

@@ -309,10 +309,11 @@ union! {
 }
 wire! {
     /// The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
-    /// `machines`: the other ones. `project`: the one that is chosen. `panes`: only if one session is asked for.
+    /// `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
+    /// asked for.
     pub struct StateGetReply {
         projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow>, asks: Vec<AskRow>, machines: Vec<MachineRow>
-        ; project: ProjectId, panes: SessionPanes, after: Line
+        ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line
     }
     pub struct HelpReply { commands: Vec<HelpRow> }
     /// A command this caller may use. One command alone comes with the schemas of its arguments and its reply,

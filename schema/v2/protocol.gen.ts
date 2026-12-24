@@ -937,6 +937,11 @@ export type AppCall = { tab: TabId, method: string, params?: Json, timeout_ms?: 
 export type AppCallReply = { result: Json, };
 export type AppChoice = { "kind": "listed" } & ListedApp | { "kind": "one_off" } & OneOffApp;
 /**
+ * What an app's program needs to draw in its tab: the port its pictures go to and the key for this tab
+ * (`docs/ENGINE-BRIDGE.md`), the graphics device to make them on, and how often and how finely the screen shows them.
+ */
+export type AppDoor = { service: Line, key: Secret, device: Count, fps: number, scale: number, };
+/**
  * The `data` of an app's error, as the app wrote it: its own code, a traceback.
  */
 export type AppErrorDetail = { data: Json, };
@@ -954,7 +959,10 @@ export type AppInput = { tab: TabId, events: Array<Json>, };
 export type AppInspect = { tab: TabId, on: boolean, };
 export type AppList = { session?: SessionId, };
 export type AppListReply = { session: SessionId, apps: Array<AppRow>, };
-export type AppNews = { tab: TabId, state: AppState, message?: Line, };
+/**
+ * `door`: when it is ready, and when it moved to another screen.
+ */
+export type AppNews = { tab: TabId, state: AppState, message?: Line, door?: AppDoor, };
 /**
  * One of the project's apps by `name`, or a program by `argv` that nobody saves.
  */
@@ -2367,6 +2375,9 @@ export type ProfileEverywhere = Record<symbol, never>;
 export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: Array<Line>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: Array<HarnessId>, projects?: Array<ProjectId>, background?: boolean, timeout_ms?: Count, };
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
+/**
+ * `text`: of the whole file, so with the lines of its head that aren't among `fields`.
+ */
 export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, path: HostPath, tokens: Count, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Shadow>, };
 export type ProfileScope = { "kind": "everywhere" } & ProfileEverywhere | { "kind": "project" } & ProfileInProject;
 export type ProfileTemplate = { template: Line, title: Line, fields: ProfileFields, };
@@ -2750,9 +2761,10 @@ export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectSt
 export type StateGet = { select?: StateSelect, after?: Line, };
 /**
  * The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
- * `machines`: the other ones. `project`: the one that is chosen. `panes`: only if one session is asked for.
+ * `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
+ * asked for.
  */
-export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, panes?: SessionPanes, after?: Line, };
+export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, session?: SessionId, panes?: SessionPanes, after?: Line, };
 /**
  * What of the desk is asked for. There is no "everything".
  */
@@ -3330,9 +3342,10 @@ export type WebSetListen = { at: ListenAt, };
 export type WebView = { on: boolean, listening: boolean, address: Line, browsers: Array<BrowserRow>, pairing?: Wall, problem?: Line, };
 /**
  * The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
- * resumed link gets again what came after that serial.
+ * resumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has
+ * said it.
  */
-export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, answers_from?: Count, };
+export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, answers_from?: Count, door?: AppDoor, };
 /**
  * Deckhand's window on this machine.
  */

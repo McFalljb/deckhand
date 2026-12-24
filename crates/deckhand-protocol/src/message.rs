@@ -333,7 +333,11 @@ args! {
     /// what is shown of that tab, and nothing else.
     pub struct TabReportMessage { what: TabNews }
     pub struct PageNews { tab: TabId, title: String, page: BrowserTab }
-    pub struct AppNews { tab: TabId, state: AppState ; message: Line }
+    /// `door`: when it is ready, and when it moved to another screen.
+    pub struct AppNews { tab: TabId, state: AppState ; message: Line, door: AppDoor }
+    /// What an app's program needs to draw in its tab: the port its pictures go to and the key for this tab
+    /// (`docs/ENGINE-BRIDGE.md`), the graphics device to make them on, and how often and how finely the screen shows them.
+    pub struct AppDoor { service: Line, key: Secret, device: Count, fps: u32, scale: f64 }
     /// `background`: it was asked to open behind, with ⌘. `pane`: where the link was dropped.
     pub struct PopupNews { opener: TabId, url: String ; background: bool, pane: PaneId }
     /// The window's watcher saw these change.

@@ -16,6 +16,7 @@ use crate::{
     json::{self, BadJson},
     limits::{HELLO_BYTES_MAX, HELLO_JSON},
     macros::{args, union, wire},
+    message::AppDoor,
     number::{Count, Serial},
     text::{Line, Secret, Sha256},
     version::{OrNew, PROTOCOL, Protocol, Skew},
@@ -66,8 +67,9 @@ union! {
 
 wire! {
     /// The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
-    /// resumed link gets again what came after that serial.
-    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; answers_from: Count }
+    /// resumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has
+    /// said it.
+    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; answers_from: Count, door: AppDoor }
     /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.
     pub struct CoreInfo { machine: MachineId, name: Line, epoch: Serial, os: Line, arch: Line, managed: bool ; version: Line, runs_without_login: bool }
     /// Why not. The link closes after it.

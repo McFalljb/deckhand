@@ -184,6 +184,7 @@ union! {
 wire! {
     pub struct AgentProfileListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> }
     pub struct ProfileTemplate { template: Line, title: Line, fields: ProfileFields }
+    /// `text`: of the whole file, so with the lines of its head that aren't among `fields`.
     pub struct ProfileRow {
         role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, path: HostPath, tokens: Count
         ; title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Shadow>

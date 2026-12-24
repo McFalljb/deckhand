@@ -1,0 +1,429 @@
+//! A core for the tests of its clients (`deckhand-sim stand-in`): all of the engine, and domains that do what a test says. A
+//! command is asked about when it is done, and the views are what the test shows.
+//!
+//! What it makes up is of the protocol's own types. So no test can be about something that a core never says.
+
+use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc, time::Duration};
+
+use deckhand_protocol::{
+    authority::Target,
+    caller::Caller,
+    command::{Command, CommandName, Replied},
+    error::{ErrorCode, Refusal},
+    frame::Channel,
+    id::{AskId, RequestId},
+    json::Typed,
+    limits::FRAME_BYTES_MAX,
+    message::{CoreMessage, FromCore, read_core, write},
+    stream::Streamed,
+    text::{Line, Secret},
+    view::{ViewName, Views},
+};
+use serde_json::{Map, Value};
+
+use super::{
+    Cx, Event, LinkId, Outcome, Setup, Step, Warning,
+    command::{AnyCommand, Told, told},
+    cx::Decided,
+    io::Peer,
+    on,
+    outbox::{Next, Sending},
+    testing::{Desk, Ends, setup},
+    tokens,
+};
+use crate::{model::Model, tables, views::See};
+
+/// Why something that a test made up can't be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wrong(pub String);
+type Made<T> = Result<T, Wrong>;
+fn wrong<T>(why: impl fmt::Display) -> Made<T> {
+    Err(Wrong(why.to_string()))
+}
+
+/// Views by their name, each whole. `None`: it isn't there any more.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shows(BTreeMap<ViewName, Option<Views>>);
+/// What a command does, or the rest of one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Does {
+    pub shows: Shows,
+    pub then: Then,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Then {
+    Done(Done),
+    Refused(Refusal),
+    /// `did`: the store knows from now on that something of it was done.
+    Later {
+        did: bool,
+    },
+}
+/// A reply to this command, with what comes beside it by its place in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Done {
+    of: CommandName,
+    reply: Value,
+    large: BTreeMap<String, Arc<[u8]>>,
+}
+
+impl Shows {
+    pub fn read(views: &Map<String, Value>) -> Made<Self> {
+        let each = |(name, view): (&String, &Value)| {
+            let Some(which) = ViewName::from_name(name) else { return wrong(format_args!("there is no view {name:?}")) };
+            if which == ViewName::Client {
+                return wrong("the view `client` is the engine's own");
+            }
+            let view = if view.is_null() { None } else { Some(read::<Views>(&Value::Object(Map::from_iter([(name.clone(), view.clone())])))?) };
+            Ok((which, view))
+        };
+        views.iter().map(each).collect::<Made<_>>().map(Self)
+    }
+    /// What is there now, for the next core.
+    pub fn of(model: &Model) -> Self {
+        Self(model.probe.shows().iter().map(|(view, it)| (*view, Some(it.clone()))).collect())
+    }
+    fn show(self, model: &mut Model) {
+        self.0.into_iter().for_each(|(view, it)| model.probe.show(view, it));
+    }
+}
+impl Done {
+    pub fn read(of: CommandName, reply: Value, large: BTreeMap<String, Arc<[u8]>>) -> Made<Self> {
+        let it = Self { of, reply, large };
+        // (with streams that nobody gets)
+        it.whole(|bytes| Streamed::new(Channel::MIN, bytes))?;
+        Ok(it)
+    }
+    fn whole(&self, mut stream: impl FnMut(&Arc<[u8]>) -> Streamed) -> Made<Typed> {
+        let mut reply = self.reply.clone();
+        for (place, bytes) in &self.large {
+            let Some((parent, field)) = place.rsplit_once('/') else { return wrong(format_args!("{place:?} is no place in a reply: it begins with a /")) };
+            let streamed = json(&stream(bytes));
+            match reply.pointer_mut(parent) {
+                Some(Value::Object(fields)) => drop(fields.insert(field.into(), streamed)),
+                Some(Value::Array(items)) if field.parse() == Ok(items.len()) => items.push(streamed),
+                _ => return wrong(format_args!("the reply has no place {place}")),
+            }
+        }
+        let read = Replied::new(self.of, &Typed::of(&reply)).or_else(|why| wrong(format_args!("a reply to {}: {}", self.of, why.0)))?;
+        let read = json(&read)["reply"].take();
+        nothing_else(&reply, &read, "").or_else(|Wrong(why)| wrong(format_args!("a reply to {}: {why}", self.of)))?;
+        Ok(Typed::of(&read))
+    }
+}
+
+fn json(value: &impl serde::Serialize) -> Value {
+    serde_json::to_value(value).expect("it is JSON")
+}
+fn read<T: serde::Serialize + serde::de::DeserializeOwned>(given: &Value) -> Made<T> {
+    let it: T = serde_json::from_value(given.clone()).or_else(wrong)?;
+    nothing_else(given, &json(&it), "")?;
+    Ok(it)
+}
+/// The protocol passes over a field that it doesn't know. In a test that is a mistake.
+fn nothing_else(given: &Value, read: &Value, at: &str) -> Made<()> {
+    match (given, read) {
+        (Value::Object(given), Value::Object(read)) => given.iter().filter(|(_, it)| !it.is_null()).try_for_each(|(name, it)| match read.get(name) {
+            Some(read) => nothing_else(it, read, &format!("{at}/{name}")),
+            None => wrong(format_args!("there is no field {at}/{name}")),
+        }),
+        (Value::Array(given), Value::Array(read)) => given.iter().zip(read).enumerate().try_for_each(|(n, (given, read))| nothing_else(given, read, &format!("{at}/{n}"))),
+        _ => Ok(()),
+    }
+}
+
+// ---- commands
+/// Who says what a command does: the test. It is asked in the middle of a turn, and nothing else happens until it has said it.
+pub type Asks = Box<dyn FnMut(RequestId, &Caller, &Command) -> Does>;
+thread_local! {
+    // (a handler has nothing but the core)
+    static ASKS: RefCell<Option<Asks>> = const { RefCell::new(None) };
+}
+
+/// The engine's own stay as they are.
+fn handlers(command: &Command) -> &dyn AnyCommand {
+    match command.name() {
+        CommandName::ConfirmAccept | CommandName::ConfirmCancel | CommandName::RequestCancel | CommandName::RequestOutcome => tables::handlers(command),
+        _ => &MadeUp,
+    }
+}
+struct MadeUp;
+fn asked(cx: &Cx<'_>) -> CommandName {
+    cx.asked.expect("a request").command.name()
+}
+fn asks_first(command: CommandName) -> String {
+    format!("asks first {command}")
+}
+impl AnyCommand for MadeUp {
+    /// Something that they may do it with. So all that the welcome offers can be done.
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(Target::easiest(asked(cx)))
+    }
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        let words = cx.model.probe.row(&asks_first(asked(cx)))?;
+        Some(Warning::new(&words, words))
+    }
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        asked(cx).about().into()
+    }
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        does(cx, None).map(told)
+    }
+}
+/// `known`: what the test has said already.
+pub(crate) fn does(cx: &mut Cx<'_>, known: Option<Does>) -> Outcome<Typed> {
+    let request = cx.asked.expect("a request");
+    let ask = || ASKS.with_borrow_mut(|asks| asks.as_mut().expect("somebody says what a command does")(request.id, &request.caller, &request.command));
+    let Does { shows, then } = known.unwrap_or_else(ask);
+    shows.show(cx.model);
+    match then {
+        Then::Done(done) => {
+            let link = cx.link();
+            let reply = done.whole(|bytes| match link {
+                Some(link) => cx.stream(link, bytes.clone()),
+                // (its client is away, and hears of it without them)
+                None => Streamed::new(cx.new_channel(), bytes),
+            });
+            Ok(reply.expect("it was read").into())
+        }
+        Then::Refused(refusal) => Err(refusal),
+        Then::Later { did } => {
+            if did {
+                cx.model.probe.set(&format!("did {}", request.id), "");
+            }
+            cx.wait(on::word(FOR_EVER), Rest(request.id))
+        }
+    }
+}
+const FOR_EVER: Duration = Duration::from_secs(1 << 32);
+/// The rest of a command, once the test has said it.
+#[derive(Debug, Clone, PartialEq)]
+struct Rest(RequestId);
+impl Step for Rest {
+    type Came = Does;
+    type Reply = Typed;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Does, Refusal>) -> Outcome<Typed> {
+        came.and_then(|it| does(cx, Some(it)))
+    }
+}
+
+// ---- views
+pub(crate) fn is_one(model: &Model) -> bool {
+    model.probe.live(IS_ONE).is_some()
+}
+const IS_ONE: &str = "stand-in";
+/// What the test shows, in place of what the domains would. The questions before a command are the engine's, and so is
+/// `client`.
+pub(crate) fn shows(view: ViewName, see: &See<'_>, into: &mut Views) {
+    if !is_one(see.model) || view == ViewName::Client {
+        return;
+    }
+    let mut its = see.model.probe.shows().get(&view).cloned().unwrap_or_default();
+    if let (Some(all), Some(its)) = (&mut into.confirmations, its.confirmations.take()) {
+        all.0.extend(its.0);
+        return;
+    }
+    if view != ViewName::Confirmations {
+        tables::take(view, into, &mut Views::default());
+        tables::take(view, &mut its, into);
+    }
+}
+
+// ---- the program
+/// What leaves the core.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    Message(LinkId, Vec<u8>),
+    Stream(LinkId, Channel, Arc<[u8]>),
+    Ended(LinkId),
+}
+pub struct StandIn {
+    desk: Desk,
+    /// Those that haven't ended, and whether each reads.
+    links: BTreeMap<LinkId, bool>,
+    last: LinkId,
+    out: Vec<Out>,
+}
+impl StandIn {
+    /// `large_view`: views of more bytes come as a stream.
+    pub fn new(version: Option<Line>, large_view: Option<u64>, asks: Asks) -> Made<Self> {
+        ASKS.set(Some(asks));
+        let large_view = match large_view.map(usize::try_from) {
+            None => FRAME_BYTES_MAX as usize,
+            Some(Ok(bytes)) if bytes <= FRAME_BYTES_MAX as usize => bytes,
+            Some(_) => return wrong(format_args!("a message has at most {FRAME_BYTES_MAX} bytes, so `large_view` isn't more")),
+        };
+        let desk = Desk::of(Setup { version, large_view, window: tokens::hash(&Secret::new("window")), ..setup() }, handlers);
+        let mut it = Self { desk, links: BTreeMap::new(), last: LinkId(0), out: vec![] };
+        it.begins(Shows::default());
+        Ok(it)
+    }
+    fn begins(&mut self, shows: Shows) {
+        self.desk.does(|cx| {
+            cx.model.probe.set_live(IS_ONE, "");
+            shows.show(cx.model);
+        });
+    }
+    /// All that has left since the last time, in its order for each link.
+    pub fn out(&mut self) -> Vec<Out> {
+        self.flush();
+        std::mem::take(&mut self.out)
+    }
+    fn flush(&mut self) {
+        let mut reading: Vec<_> = self.links.iter().filter(|(_, reads)| **reads).map(|(link, _)| *link).collect();
+        while let Some(link) = reading.last().copied() {
+            let mut world = self.desk.there.0.borrow_mut();
+            let (next, ends) = (world.links.entry(link).or_default().take(), world.dropped.contains(&link));
+            drop(world);
+            match next {
+                Next::Send(Sending::Message(message)) => self.out.push(Out::Message(link, message)),
+                Next::Send(Sending::Stream(channel, bytes)) => self.out.push(Out::Stream(link, channel, bytes)),
+                Next::AskForView => self.desk.turn(Event::Room { link }),
+                Next::Nothing => {
+                    reading.pop();
+                    if ends {
+                        self.out.push(Out::Ended(link));
+                        self.closes(link, false);
+                    }
+                }
+            }
+        }
+    }
+    fn closes(&mut self, link: LinkId, by_them: bool) {
+        self.links.remove(&link);
+        self.desk.there.0.borrow_mut().links.remove(&link);
+        self.desk.turn(Event::Closed { link, by_them });
+    }
+
+    /// When the next thing is due, in milliseconds.
+    pub fn due(&self) -> Option<u64> {
+        self.desk.core.next_deadline().map(|at| at.0.div_ceil(1_000_000)).filter(|at| *at < FOR_EVER.as_millis() as u64 / 2)
+    }
+    pub fn time(&mut self, now: u64) -> Made<()> {
+        if now < self.desk.there.0.borrow().now {
+            return wrong("the time doesn't go back");
+        }
+        while let Some(due) = self.due().filter(|due| *due <= now) {
+            {
+                let mut world = self.desk.there.0.borrow_mut();
+                world.now = world.now.max(due);
+            }
+            self.desk.turn(Event::Deadline);
+            self.flush();
+        }
+        self.desk.there.0.borrow_mut().now = now;
+        Ok(())
+    }
+    /// Its links are lost without a word, and the views stay. `keeps_store`: otherwise the next core finds none.
+    pub fn restart(&mut self, keeps_store: bool, version: Option<Line>) {
+        let (shows, run) = (Shows::of(self.desk.model()), self.desk.core.run().get());
+        if !keeps_store {
+            let mut world = self.desk.there.0.borrow_mut();
+            world.store.clear();
+            // (what every core counts its runs by: the time, if the store knows of none)
+            world.ahead = run + 1;
+        }
+        self.desk.setup.version = version.or(self.desk.setup.version.take());
+        self.desk.restart(Ends::Killed);
+        self.out.extend(std::mem::take(&mut self.links).into_keys().map(Out::Ended));
+        self.begins(shows);
+    }
+
+    // ---- links
+    pub fn open(&mut self, link: LinkId, peer: Peer, key: Option<&str>) -> Made<()> {
+        if link <= self.last {
+            return wrong(format_args!("link {} comes after link {}", link.0, self.last.0));
+        }
+        if let Peer::Browser { device } = &peer {
+            self.desk.does(|cx| cx.model.probe.pair(device, key));
+        }
+        self.links.insert(link, true);
+        self.last = link;
+        self.desk.turn(Event::Opened { link, peer });
+        Ok(())
+    }
+    /// Whether it is still open. (What is said on one that has just ended is lost, as it is in life.)
+    fn is_open(&self, link: LinkId) -> Made<bool> {
+        if link > self.last { wrong(format_args!("there was no link {}", link.0)) } else { Ok(self.links.contains_key(&link)) }
+    }
+    pub fn say(&mut self, link: LinkId, bytes: Vec<u8>) -> Made<()> {
+        if self.is_open(link)? {
+            self.desk.turn(Event::Said { link, bytes });
+        }
+        Ok(())
+    }
+    pub fn close(&mut self, link: LinkId, by_them: bool) -> Made<()> {
+        if self.is_open(link)? {
+            self.closes(link, by_them);
+        }
+        Ok(())
+    }
+    pub fn read(&mut self, link: LinkId, on: bool) -> Made<()> {
+        if self.is_open(link)? {
+            self.links.insert(link, on);
+        }
+        Ok(())
+    }
+
+    // ---- domains
+    pub fn show(&mut self, shows: Shows) {
+        self.desk.does(|cx| shows.show(cx.model));
+    }
+    /// `words`: what would be lost. `None`: the user isn't asked any more.
+    pub fn ask_first(&mut self, command: CommandName, words: Option<&str>) {
+        self.desk.does(|cx| match words {
+            Some(words) => cx.model.probe.set(&asks_first(command), words),
+            None => cx.model.probe.unset(&asks_first(command)),
+        });
+    }
+    /// The command of a request that was told `Later`, and isn't over.
+    pub fn waits(&self, request: RequestId) -> Made<CommandName> {
+        let life = &self.desk.core.life;
+        let waits = life.with::<Rest>().any(|(_, step)| step.0 == request);
+        life.get(request).filter(|_| waits).map(|it| it.whole.asked.command.name()).ok_or_else(|| Wrong(format!("nobody waits for {request}")))
+    }
+    pub fn finish(&mut self, request: RequestId, does: &Does) -> Made<()> {
+        self.waits(request)?;
+        self.desk.does(|cx| cx.end(does, |step: &Rest| step.0 == request));
+        Ok(())
+    }
+    /// The user answers a question of the engine's.
+    pub fn decide(&mut self, ask: AskId, yes: bool) -> Made<()> {
+        let asks = &self.desk.model().engine.asks;
+        let Some(question) = asks.get(&ask).cloned() else { return wrong(format_args!("the engine doesn't ask {ask}")) };
+        self.desk.does(|cx| {
+            if yes {
+                cx.model.engine.asks.remove(&ask);
+                cx.turn.decided.push(Decided::Agreed(question.asked.id, question.seen));
+            } else {
+                cx.turn_down(ask, Refusal::new(ErrorCode::Declined, "The user doesn't want this."));
+            }
+        });
+        Ok(())
+    }
+    /// Something that a domain says by itself.
+    pub fn send(&mut self, link: LinkId, message: &Value) -> Made<()> {
+        use CoreMessage as M;
+        let made = match read_core(&write(message)) {
+            Ok(FromCore::Message(made)) => made,
+            Ok(_) => return wrong("the core has no such message"),
+            Err(why) => return wrong(why.0),
+        };
+        nothing_else(message, &json(&made), "")?;
+        if !matches!(made, M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) | M::TerminalAttached(_) | M::TerminalGone(_) | M::News(_) | M::PluginBundles(_) | M::Toast(_)) {
+            return wrong(format_args!("only the engine says {}", message["type"]));
+        }
+        self.let_in(link)?;
+        self.desk.does(|cx| cx.send(link, made));
+        Ok(())
+    }
+    pub fn end_link(&mut self, link: LinkId, why: Refusal) -> Made<()> {
+        self.let_in(link)?;
+        self.desk.does(|cx| cx.end_link(link, why));
+        Ok(())
+    }
+    fn let_in(&self, link: LinkId) -> Made<()> {
+        let is_in = self.desk.model().engine.links().any(|(id, _)| *id == link);
+        if is_in { Ok(()) } else { wrong(format_args!("nobody was let in on link {}", link.0)) }
+    }
+}

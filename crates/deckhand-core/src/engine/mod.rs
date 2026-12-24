@@ -12,6 +12,8 @@ pub mod links;
 pub mod on;
 pub mod outbox;
 mod requests;
+#[cfg(any(test, feature = "sim"))]
+pub mod stand_in;
 pub mod tokens;
 
 #[cfg(test)]
@@ -35,6 +37,7 @@ use deckhand_protocol::{
     frame::Channel,
     hello::Refused,
     id::{AskId, MachineId, RequestId, StoreEpoch},
+    limits::FRAME_BYTES_MAX,
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick, Waits,
         read_client, read_passed_on, write,
@@ -121,6 +124,8 @@ pub struct Setup {
     pub runs_without_login: bool,
     /// The hash of the token that this run's window was given.
     pub window: Sha256,
+    /// Views of more bytes come beside their message. `FRAME_BYTES_MAX`: only a test has less, to get there with little.
+    pub large_view: usize,
 }
 
 /// The core can't go on: something that did a part of what it should broke off. The next one starts from the last commit.
@@ -190,6 +195,7 @@ impl Core {
         if model.engine.store.unread().next().is_some() {
             return Err("a newer Deckhand has used this store".into());
         }
+        assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
         model.engine.setup.insert((), setup);
         model.settle();
         let mut core = Self {
@@ -816,21 +822,24 @@ impl Core {
         self.last_rev = self.last_rev.max(shown.rev());
         shown.waits()
     }
+    fn large_view(&self) -> usize {
+        self.model.engine.setup.get(&()).expect("a core was set up").large_view
+    }
     fn run(&self) -> Serial {
         self.model.engine.store.get(&()).expect("a core has a store").run
     }
     fn show(&mut self) {
-        let run = self.run();
+        let (run, large) = (self.run(), self.large_view());
         for (link, shown) in &mut self.shown {
             let Some(who) = self.model.engine.links.get(link).and_then(|link| link.caller.as_ref()) else { continue };
-            shown.moved(&See { model: &self.model, who }, &mut To { link: *link, run, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.moved(&See { model: &self.model, who }, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
     fn show_all(&mut self, link: LinkId) {
-        let run = self.run();
+        let (run, large) = (self.run(), self.large_view());
         let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
         if let Some(shown) = self.shown.get_mut(&link) {
-            shown.all(&See { model: &self.model, who }, &mut To { link, run, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.all(&See { model: &self.model, who }, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
 

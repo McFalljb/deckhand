@@ -51,6 +51,8 @@ type Table = BTreeMap<(String, String), String>;
 pub struct World {
     /// In milliseconds.
     pub now: u64,
+    /// How much further the clock on the wall is.
+    pub ahead: u64,
     pub store: Table,
     /// What of it survives a power cut.
     pub on_drive: Table,
@@ -81,7 +83,7 @@ pub struct World {
     pub said: Vec<u8>,
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
-    random: u8,
+    random: u32,
 }
 impl World {
     /// Whether the store has something of this request, or says that it was let go.
@@ -96,15 +98,15 @@ pub struct There(pub Rc<RefCell<World>>);
 
 impl Clock for There {
     fn now(&self) -> Now {
-        let ms = self.0.borrow().now;
-        Now { mono: Moment(ms * 1_000_000), wall: Wall::at(ms as i64) }
+        let World { now, ahead, .. } = *self.0.borrow();
+        Now { mono: Moment(now * 1_000_000), wall: Wall::at((now + ahead) as i64) }
     }
 }
 impl Chance for There {
     fn random(&mut self) -> [u8; 32] {
         let mut world = self.0.borrow_mut();
         world.random += 1;
-        sha2::Sha256::digest([world.random]).into()
+        sha2::Sha256::digest(world.random.to_be_bytes()).into()
     }
 }
 impl Storage for There {
@@ -259,6 +261,7 @@ pub struct Desk {
     pub core: Core,
     pub there: There,
     links: u64,
+    pub(super) setup: Setup,
 }
 
 /// Whoever is at one end of a link, and what they were told.
@@ -281,8 +284,11 @@ pub struct Someone {
 }
 
 pub fn start(there: &There) -> Result<Core, String> {
+    start_as(there, setup(), probe::handlers)
+}
+pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
-    let setup = Setup {
+    Setup {
         home: Place::new(HOME).unwrap(),
         name: text("desk"),
         os: text("linux"),
@@ -291,9 +297,12 @@ pub fn start(there: &There) -> Result<Core, String> {
         managed: false,
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
-    };
+        large_view: FRAME_BYTES_MAX as usize,
+    }
+}
+fn start_as(there: &There, setup: Setup, handlers: Handlers) -> Result<Core, String> {
     let mut core = Core::start(Box::new(there.clone()), setup)?;
-    core.handlers = probe::handlers;
+    core.handlers = handlers;
     core.check();
     Ok(core)
 }
@@ -316,8 +325,11 @@ impl Default for Desk {
 }
 impl Desk {
     pub fn new() -> Self {
+        Self::of(setup(), probe::handlers)
+    }
+    pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
-        Self { core: start(&there).unwrap(), there, links: 0 }
+        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, links: 0, setup }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -331,7 +343,7 @@ impl Desk {
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
         }
-        self.core = start(&self.there).unwrap();
+        self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
     }
     /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
@@ -427,8 +439,8 @@ impl Desk {
     /// A browser or a machine that is let in from now on. (Pairing isn't the engine's.)
     pub fn pairs(&mut self, (peer, kind): (Peer, Kind)) -> Result<Someone, Refusal> {
         match &peer {
-            Peer::Browser { device } => self.does(|cx| cx.model.probe.pair(device, true)),
-            Peer::Machine { machine } => self.does(|cx| cx.model.probe.pair(machine, true)),
+            Peer::Browser { device } => self.does(|cx| cx.model.probe.pair(device, Some("k"))),
+            Peer::Machine { machine } => self.does(|cx| cx.model.probe.pair(machine, Some(""))),
             Peer::Program { .. } => {}
         }
         self.opens(peer, kind)

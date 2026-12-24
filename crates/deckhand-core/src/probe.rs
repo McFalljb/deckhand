@@ -28,12 +28,16 @@ use deckhand_protocol::{
 use crate::{
     activity,
     engine::{
-        Cx, On, Outcome, Step, Unasked, Warning,
+        self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
         io::{Effect, LinkId, Outside, Pool, Save, Work},
         on,
     },
-    model::{Domain, News as AnyNews, place::Place, rows::state},
+    model::{
+        Domain, News as AnyNews,
+        place::Place,
+        rows::{Rows, state},
+    },
     tables,
     views::See,
 };
@@ -43,6 +47,8 @@ state! {
         rows: Kept<String, String> = "probe",
         live: Live<String, String>,
         loose: Loose<String, String>,
+        /// What `engine::stand_in` was told to show.
+        shows: Live<ViewName, Views>,
     }
 }
 #[derive(Debug)]
@@ -58,16 +64,31 @@ impl Probe {
     pub fn set(&mut self, key: &str, row: &str) {
         self.rows.insert(key.into(), row.into());
     }
+    pub fn set_live(&mut self, key: &str, row: &str) {
+        self.live.insert(key.into(), row.into());
+    }
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
     }
-    /// A browser or another machine, which the domains that pair them don't know yet.
-    pub fn pair(&mut self, who: &impl Display, is_paired: bool) {
-        let key = format!("paired {who}");
-        if is_paired { self.set(&key, "") } else { self.unset(&key) }
+    /// A browser or another machine, which the domains that pair them don't know yet. `None`: not any more.
+    pub fn pair(&mut self, who: &impl Display, key: Option<&str>) {
+        let who = format!("paired {who}");
+        match key {
+            Some(key) => self.set(&who, key),
+            None => self.unset(&who),
+        }
     }
-    pub fn is_paired(&self, who: &impl Display) -> bool {
-        self.row(&format!("paired {who}")).is_some()
+    pub fn key_of(&self, who: &impl Display) -> Option<&str> {
+        self.row(&format!("paired {who}"))
+    }
+    pub(crate) fn shows(&self) -> &Rows<ViewName, Views> {
+        &self.shows
+    }
+    pub(crate) fn show(&mut self, view: ViewName, it: Option<Views>) {
+        match it {
+            Some(it) => drop(self.shows.insert(view, it)),
+            None => drop(self.shows.remove(&view)),
+        }
     }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
@@ -113,6 +134,7 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
 
 /// One view is there or isn't, as `recoverable` says, whoever makes it.
 pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {
+    engine::stand_in::shows(view, see, into);
     if view == ViewName::Recoverable
         && let Some(is_there) = see.model.probe.row("recoverable")
     {

@@ -21,9 +21,9 @@ pub enum News {}
 impl Domain for Web {}
 
 /// Whether this browser is paired, and this is its key.
-pub fn lets_in(_model: &Model, _device: &DeviceId, _: &Secret) -> Result<(), Refusal> {
+pub fn lets_in(_model: &Model, _device: &DeviceId, _key: &Secret) -> Result<(), Refusal> {
     #[cfg(any(test, feature = "sim"))]
-    if _model.probe.is_paired(_device) {
+    if _model.probe.key_of(_device) == Some(_key.reveal()) {
         return Ok(());
     }
     Err(Refusal::new(ErrorCode::NotAccepting, "This browser isn't paired with this Deckhand."))

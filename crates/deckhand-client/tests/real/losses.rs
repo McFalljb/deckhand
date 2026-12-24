@@ -59,6 +59,24 @@ fn a_core_that_is_started_anew_says_what_it_knows() {
     }
 }
 
+/// The welcome that says it counts from 1 again can be lost, too. The next one says only that it has given no answer yet.
+#[test]
+fn a_core_that_counts_anew_is_noticed_also_without_its_first_welcome() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    core.plans(CLOSE, json!({ "how": "later", "did": true }));
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| client.call(close(1), soon()));
+        core.next("runs");
+        core.does(json!({ "do": "cuts", "to_client": 100 }));
+        core.does(json!({ "do": "restart", "keeps_store": true }));
+        assert_eq!(waits.join().unwrap().unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Lost });
+    });
+    core.plans(CLOSE, done());
+    assert!(is_done(&client.call(close(2), soon())));
+    assert_eq!(links(&mut core), 3);
+}
+
 /// Nobody who asks something now should pay for what happened to the link an hour ago.
 #[test]
 fn a_link_that_was_lost_long_ago_costs_nobody_an_answer() {

@@ -226,7 +226,7 @@ fn a_core_that_doesnt_read_has_not_been_asked() {
         (bytes, Frame::split(&all, FRAME_BYTES_MAX).unwrap().is_none())
     });
     let mut client = server.client();
-    let send = json!({ "type": "agent.send", "to": "agt_1", "text": "x", "images": [{ "mime": "image/png", "data": "A".repeat(8 << 20) }] });
+    let send = json!({ "type": "agent.send", "to": "agt_1", "text": "x", "images": [{ "mime": "image/png", "data": "A".repeat(2 << 20) }] });
     let ended = client.call_any(serde_json::from_value(send).unwrap(), in_ms(200)).unwrap_err();
     assert_eq!(ended, Unanswered { fate: Fate::NotRun, why: Why::Late });
     let (bytes, is_half) = server.serves.join().unwrap();

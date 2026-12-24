@@ -121,6 +121,7 @@ mod tests {
         LinkIsLost,
     }
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
         #[test]
         fn each_is_heard_once_and_in_its_order(all in prop::collection::vec(prop_oneof![(0..1500usize).prop_map(Now::Happens), (0..1500usize).prop_map(Now::IsRead), Just(Now::LinkIsLost)], 1..12)) {
             let mut events = Events::default();

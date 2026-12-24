@@ -30,8 +30,10 @@
 //! 4. **What is large comes whole or not at all** ([`LongText`]), and nobody has to know of channels.
 //! 5. **Events come in their order** ([`Client::next_event`]), also those that arrive in the middle of a call. So many wait here;
 //!    the others are asked for again once there is room. If the core hasn't got them any more, that is said ([`Heard::Missed`]).
-//! 6. **Whatever isn't of the protocol ends the wait at once** and the link with it, with a sentence that says so.
-//! 7. A token is in no error, and in nothing that is printed with `{:?}`.
+//! 6. **A core that lets this program in no more says why, once and for every later call.** Whoever lives long and is let in
+//!    again, like a plugin that was switched on again, makes a new [`Client`].
+//! 7. **Whatever isn't of the protocol ends the wait at once** and the link with it, with a sentence that says so.
+//! 8. A token is in no error, and in nothing that is printed with `{:?}`.
 //!
 //! It blocks and has no threads. Whoever wants to wait for two things at a time has a thread for each, with a [`Client`] of
 //! its own.

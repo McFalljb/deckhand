@@ -169,7 +169,7 @@ impl Client {
         self.step(until)
     }
 
-    /// The agent was shown all news up to this one (`wait`), and the core has heard that.
+    /// The agent was shown all news up to this one (`wait`). When this returns, the core has heard that. It can be said again.
     pub fn news_seen(&mut self, seq: Count, until: Instant) -> Result<(), Why> {
         self.ready(until)?;
         self.pings.0 += 1;

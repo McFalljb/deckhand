@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readFrame, textOf } from "../src/net/frames.ts";
-import type { ClientMessage, Command, CommandName, CoreMessage, DeviceId, Hello, Protocol, RequestId } from "../src/net/protocol.ts";
+import type { ClientMessage, Command, CommandName, CoreMessage, DeviceId, Hello, Protocol, RequestId, ViewRev } from "../src/net/protocol.ts";
 import type { OnSocket, Socket, World } from "../src/net/world.ts";
 
 /** What the core takes from a browser: the same table that the core decides by. */
@@ -60,21 +60,30 @@ export class Clock {
     await turn();
     await this.settles();
   }
-  /** What waits for its time. */
-  get waiting(): number {
-    return this.due.length;
-  }
 }
 export const turn = () => new Promise<void>((done) => setImmediate(done));
 
 // ---- the judge
 
-/** Whether a page keeps to the protocol. It knows only what goes by on the wires and what the core did, and no state of
- *  either end. So it says the same whatever core is at the other end. */
+interface OnWire {
+  readonly run: string;
+  isIn: boolean;
+  readonly terminals: Set<number>;
+  /** Commands that went over this link, and have no first answer yet. */
+  readonly asked: Set<RequestId>;
+  /** Of each ping that has no pong yet: what had no first answer when it went. */
+  readonly pings: RequestId[][];
+  /** The serial of the core's next answer. */
+  next: number;
+}
+/** Whether a page and the core keep to the protocol (the numbers are those of its promises, in the protocol crate's
+ *  message.rs). It knows only what goes by on the wires and what the core did, and no state of either end. */
 export class Judge {
-  /** What a page did that it may not. */
+  /** What one of them did that it may not. */
   readonly wrong: string[] = [];
-  private readonly links = new Map<Wire, { run: string; isIn: boolean; terminals: Set<number> }>();
+  private readonly links = new Map<Wire, OnWire>();
+  /** The last views that each run of a page was sent. */
+  private readonly shown = new Map<string, ViewRev>();
   /** Of each run of a page: the serials of the answers that arrived. */
   private readonly answers = new Map<string, Set<number>>();
   private readonly commands = new Map<RequestId, { said: string; outcomeOf: RequestId | null; mayRepeat: boolean; times: number }>();
@@ -94,25 +103,40 @@ export class Judge {
     if (message.type === "hello") {
       this.expect(!link && message.client.kind === "browser", "a second hello, or not a browser's");
       const { id: run, received } = message.run!;
-      this.links.set(wire, { run, isIn: false, terminals: new Set() });
+      this.links.set(wire, { run, isIn: false, terminals: new Set(), asked: new Set(), pings: [], next: 1 });
       return this.acknowledged(run, received, "a hello");
     }
     if (!link?.isIn) return this.expect(false, `${message.type} before the welcome`);
     if (message.type === "received") this.acknowledged(link.run, message.serial, "received");
-    if (message.type === "command") this.command(link.run, message.id, message.command);
+    if (message.type === "command") this.command(link, message.id, message.command);
+    if (message.type === "ping") link.pings.push([...link.asked]);
     this.expect(!["agent_command", "tab.report", "news.seen"].includes(message.type), `${message.type} isn't for a browser to say`);
   }
   private acknowledged(run: string, serial: number, by: string): void {
     const arrived = this.answers.get(run);
     for (let each = 1; each <= serial; each++) this.expect(arrived?.has(each) ?? false, `${by} says that answer ${serial} is here, and ${each} never came`);
   }
-  private command(run: string, id: RequestId, command: Command): void {
+  private command({ run, asked }: OnWire, id: RequestId, command: Command): void {
+    asked.add(id);
     const said = JSON.stringify(command), before = this.commands.get(id);
     this.expect(inBrowser(command.type) !== "refuse", `${command.type} isn't for a browser`);
     this.expect(id.split("_")[2] === run, `${id} on a link of ${run}`);
     this.expect(!before || before.said === said, `${id} was another command before`);
     this.expect(!before || before.mayRepeat, `${id} came again, and nobody had said that it didn't run`);
     this.commands.set(id, { said, outcomeOf: command.type === "request.outcome" ? command.request : null, mayRepeat: false, times: before?.times ?? 0 });
+  }
+  /** The core says something over this link, whether it gets there or not. */
+  said(wire: Wire, message: CoreMessage): void {
+    const link = this.links.get(wire);
+    if (!link) return;
+    if (message.type === "welcome") link.next = (message.again?.after ?? 0) + 1;
+    if (message.type === "result") link.asked.delete(message.id);
+    if (message.type === "result" || message.type === "finished") this.expect(message.serial === link.next++, `4: answer ${message.serial} comes where ${link.next - 1} should`);
+    if (message.type === "pong") for (const id of link.pings.shift() ?? []) this.expect(!link.asked.has(id), `3: a pong before the first answer to ${id}, which went before its ping`);
+    if (message.type !== "view.full" && message.type !== "view.large" && message.type !== "view.delta") return;
+    const { epoch, rev } = message.at, last = this.shown.get(link.run);
+    this.expect(!last || (epoch === last.epoch ? rev > last.rev : BigInt(epoch) > BigInt(last.epoch)), `9: views of ${epoch}:${rev} after those of ${last?.epoch}:${last?.rev}`);
+    this.shown.set(link.run, message.at);
   }
   /** Something reaches the page. */
   arrived(wire: Wire, bytes: Uint8Array): void {
@@ -329,6 +353,10 @@ export class Browser implements World {
    *  another one than was sent. */
   loses(type: CoreMessage["type"] | "piece"): void {
     this.losing.add(type);
+  }
+  /** All that comes gets there again. */
+  losesNothing(): void {
+    this.losing.clear();
   }
   isLost({ bytes, type }: Sent): boolean {
     if (type === undefined && bytes.length > 20 && this.losing.delete("piece")) bytes[20] ^= 1;

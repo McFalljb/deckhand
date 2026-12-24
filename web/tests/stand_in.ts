@@ -47,12 +47,13 @@ export type Said = Extract<ToTest, { is: "message" | "stream" | "ended" }>;
 const root = join(import.meta.dirname, "../..");
 const MISSING = "The tests of the web client talk to Deckhand's real core, which is written in Rust: install the Rust release that rust-toolchain.toml names (https://rustup.rs), or devbox.";
 
-/** How cargo is called here, in the release that the repository pins. */
+/** How cargo is called here, in the release that the repository pins. (Not with `devbox run`: two at once in one folder take
+ *  each other's files away.) */
 function cargo(): readonly string[] {
   const pinned = /^channel = "(.*)"$/m.exec(readFileSync(join(root, "rust-toolchain.toml"), "utf8"))![1];
   const said = (...[program, ...args]: [string, ...string[]]) => spawnSync(program, args, { cwd: root, encoding: "utf8" });
   if (/^rustc (\S+)/.exec(said("rustc", "--version").stdout ?? "")?.[1] === pinned) return ["cargo"];
-  if (said("devbox", "version").status === 0) return ["devbox", "run", "-q", "--", "cargo"];
+  if (said("devbox", "version").status === 0) return ["bash", "-c", 'eval "$(devbox shellenv -q)" && exec cargo "$@"', "cargo"];
   throw new Error(MISSING);
 }
 

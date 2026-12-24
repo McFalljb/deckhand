@@ -1,34 +1,35 @@
-// The page's link (src/net/link.ts, src/net/core.ts) against a scripted core that speaks real frames: when it dials,
-// when it gives a link up, what an old one may still do, and what comes in pieces.
+// The page's link (src/net/link.ts, src/net/core.ts) against the core's real engine: when it dials, when it gives a link up,
+// what an old one may still do, and what comes in pieces.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Core } from "../src/net/core.ts";
-import type { CoreMessage, DocOpen, TerminalAttached, Views } from "../src/net/protocol.ts";
-import type { Channel } from "../src/net/streams.ts";
-import type { Payload } from "../src/net/streams.ts";
-import { connected, large, LATER, refuse, ScriptedCore } from "./core.ts";
+import type { DocOpen, TerminalAttached } from "../src/net/protocol.ts";
+import type { Channel, Payload } from "../src/net/streams.ts";
+import { BROWSERS_COMMANDS } from "./browser.ts";
+import { connected, docs, large, LATER, many, refuse, type StandInCore } from "./core.ts";
 
-const docs = (...titles: string[]) => ({ docs: Object.fromEntries(titles.map((title, n) => [`doc_${n + 1}`, { doc: `doc_${n + 1}`, title }])) }) as unknown as Views;
-const OPEN = { target: { path: "/a" } } as unknown as DocOpen;
+const OPEN: DocOpen = { target: { kind: "path", path: "/a" } };
 const DOC = { doc: "doc_1", rev: 1, line_end: "lf", readonly: false, serial: "0", oldest_base: 0 } as const;
 const is = (page: Core) => page.shown.getState().link.is;
-const views = (page: Core) => page.shown.getState().views;
-const subscribes = (core: ScriptedCore) => core.heard.filter((it) => it.type === "view.subscribe").length;
+/** What the test showed. (Beside it are the views that the engine makes itself: `client` and `confirmations`.) */
+const seen = ({ shown }: Core) => ({ docs: shown.getState().views.docs });
+const subscribes = (core: StandInCore) => core.heard.filter((it) => it.type === "view.subscribe").length;
 const text = (payload: Payload) => (payload.end === "whole" ? new TextDecoder().decode(payload.bytes) : payload.why);
 
 test("the page says hello as this browser, shows the views, and follows what moves", async () => {
   const { core, page } = await connected({ views: docs("one") });
   const [hello] = core.hellos;
   assert.deepEqual([hello.client, hello.run!.received], [{ kind: "browser", key: "1".repeat(64) }, 0]);
-  assert.equal(page.shown.getState().welcome!.core.name, "Studio");
-  assert.deepEqual(views(page), docs("one"));
+  const { welcome } = page.shown.getState();
+  assert.deepEqual([welcome!.core.version, welcome!.caller], ["2.0.0", { kind: "user_in_browser", device: "dev_1" }]);
+  assert.deepEqual(seen(page), docs("one"));
   core.show(docs("one", "two"));
   await core.clock.pass(5);
-  assert.deepEqual(views(page), docs("one", "two"));
+  assert.deepEqual(seen(page), docs("one", "two"));
   core.show(docs("one"));
   await core.clock.pass(5);
-  assert.deepEqual(views(page), docs("one"));
+  assert.deepEqual(seen(page), docs("one"));
   assert.equal(subscribes(core), 1, "it was all said as changes");
   core.check();
 });
@@ -38,7 +39,17 @@ test("a page asks only for the views it shows, and for one at least", async () =
   const none = () => new Core(undefined, []);
   assert.equal(typeof none, "function");
   const { page } = await connected({ views: { ...docs("one"), actions: { can: [] } }, names: ["docs"] });
-  assert.deepEqual(Object.keys(views(page)), ["docs"]);
+  assert.deepEqual(Object.keys(page.shown.getState().views), ["docs"]);
+});
+
+test("a page can what the core takes from a browser, and nothing else", async () => {
+  const { core, page } = await connected();
+  assert.deepEqual([...page.shown.getState().welcome!.commands].sort(), [...BROWSERS_COMMANDS].sort());
+  assert.deepEqual([page.can("tab.close"), page.can("worktree.remove"), page.can("web.set_access")], [true, true, false], "at once, after a yes at the machine, and never");
+  assert.deepEqual(await page.run("web.set_access", {} as never), { end: "not_run", why: "not_allowed" });
+  await core.clock.pass(5);
+  assert.equal(core.heard.filter((it) => it.type === "command").length, 0);
+  core.check();
 });
 
 // ---- when it dials
@@ -49,7 +60,7 @@ test("a link that was up for a while is dialled again at once, and one that neve
   browser.cut();
   await core.clock.pass(1);
   assert.equal(is(page), "away");
-  assert.deepEqual(views(page), docs("one"), "the last views stay to be read");
+  assert.deepEqual(seen(page), docs("one"), "the last views stay to be read");
   await core.clock.pass(100 - 1);
   assert.equal(browser.wires.length, 1);
   await core.clock.pass(1);
@@ -154,7 +165,7 @@ test("a page that waits for its next try dials as soon as it is looked at", asyn
 
 test("a refused key is forgotten, but not the one that another tab stored meanwhile", async () => {
   const { core, browser, page } = await connected({ views: docs("one") });
-  core.keys = new Set(["2".repeat(64)]);
+  browser.paired = "2".repeat(64);
   browser.cut();
   await core.clock.pass(1000 + 1); // dialled with the old key
   browser.stored = "2".repeat(64);
@@ -164,16 +175,16 @@ test("a refused key is forgotten, but not the one that another tab stored meanwh
   await core.clock.pass(15_000);
   assert.equal(is(page), "live");
 
-  core.keys = new Set();
+  browser.paired = null;
   browser.cut();
   await core.clock.pass(15_000);
-  assert.deepEqual([is(page), browser.stored, views(page)], ["unpaired", null, {}], "and nothing of the core's is shown");
+  assert.deepEqual([is(page), browser.stored, page.shown.getState().views], ["unpaired", null, {}], "and nothing of the core's is shown");
   assert.equal(page.shown.getState().link.why, "Deckhand doesn't let this browser in any more.");
   const dials = browser.wires.length;
   browser.look(true);
   await core.clock.pass(60_000);
   assert.equal(browser.wires.length, dials, "it waits for the user");
-  [browser.stored, core.keys] = ["3".repeat(64), new Set(["3".repeat(64)])];
+  browser.stored = browser.paired = "3".repeat(64);
   page.start();
   await core.clock.pass(20);
   assert.equal(is(page), "live");
@@ -181,7 +192,7 @@ test("a refused key is forgotten, but not the one that another tab stored meanwh
 
 test("a key that another tab forgot already isn't said to be another one", async () => {
   const { core, browser, page } = await connected();
-  core.keys = new Set();
+  browser.paired = null;
   browser.cut();
   await core.clock.pass(1001);
   browser.stored = null;
@@ -197,7 +208,7 @@ test("when web access is turned off the page stops, says so, and keeps its pairi
   const run = page.run("tab.close", { tab: "tab_1" });
   core.endLinks(off);
   await core.clock.pass(20);
-  assert.deepEqual([is(page), page.shown.getState().link.refusal, browser.stored, views(page)], ["stopped", off, stored, docs("one")]);
+  assert.deepEqual([is(page), page.shown.getState().link.refusal, browser.stored, seen(page)], ["stopped", off, stored, docs("one")]);
   browser.look(false);
   browser.look(true);
   await core.clock.pass(100_000);
@@ -226,12 +237,12 @@ test("a browser that lost its cookie is told so, and a core that doesn't answer 
 
 test("each word that a core ends a link with is followed", async () => {
   for (const [code, state, dials] of [
-    ["switched_off", "stopped", false], ["not_deckhand", "stopped", false], ["bad_message", "stopped", false], ["hello_first", "stopped", false],
+    ["switched_off", "stopped", false], ["not_deckhand", "stopped", false], ["bad_message", "stopped", false], ["hello_first", "stopped", false], ["too_large", "stopped", false],
     ["unknown_token", "unpaired", false], ["not_accepting", "unpaired", false],
-    ["already_exists", "live", true], ["queue_full", "live", true], ["too_many_links", "live", true], ["timeout", "live", true], ["of_a_later_build", "live", true],
+    ["already_exists", "live", true], ["queue_full", "live", true], ["too_many_links", "live", true], ["timeout", "live", true], ["internal", "live", true],
   ] as const) {
     const { core, browser, page } = await connected();
-    core.endLinks(refuse(code as never).refusal);
+    core.endLinks(refuse(code).refusal);
     await core.clock.pass(20_000);
     assert.deepEqual([is(page), browser.wires.length > 1], [state, dials], code);
     const [first, second] = core.hellos.map((hello) => hello.run!.id);
@@ -294,7 +305,7 @@ test("the page is of the build that it was loaded with, also when it is paired a
   const { core, browser, page } = await connected();
   page.unpaired();
   assert.equal(is(page), "unpaired");
-  core.version = "2.1.0";
+  core.restart({ version: "2.1.0" });
   let typed = true;
   page.holdsUnsent(() => typed);
   page.start();
@@ -309,7 +320,7 @@ test("the page is of the build that it was loaded with, also when it is paired a
 
 test("a page of an old build loads anew once, and says so when that didn't help", async () => {
   const { core, browser, page } = await connected();
-  core.refusesHello = refuse("client_outdated", "Load the page anew.").refusal;
+  browser.protocol = { speaks: 1, accepts: 1 };
   browser.cut();
   await core.clock.pass(1000 + 20);
   assert.equal(browser.reloads, 1);
@@ -317,8 +328,8 @@ test("a page of an old build loads anew once, and says so when that didn't help"
   again.start();
   await core.clock.pass(20);
   const { link } = again.shown.getState();
-  assert.deepEqual([browser.reloads, link.is, link.refusal?.message], [1, "stopped", "Load the page anew."]);
-  core.refusesHello = null;
+  assert.deepEqual([browser.reloads, link.is, link.refusal?.message], [1, "stopped", "This client is older than Deckhand."]);
+  browser.protocol = null;
   again.start();
   await core.clock.pass(20);
   assert.equal(is(again), "live");
@@ -329,65 +340,60 @@ test("a page of an old build loads anew once, and says so when that didn't help"
 // ---- the views
 
 test("a change after a gap is never shown: everything is asked for once, and nobody acts on the old views until it is here", async () => {
-  const { core, page } = await connected({ views: docs("one") });
-  const { at } = JSON.parse(JSON.stringify({ at: { epoch: "7", rev: 50 } }));
-  core.say({ type: "view.delta", after: 49, at, moved: docs("wrong") } as unknown as CoreMessage);
-  core.say({ type: "view.delta", after: 50, at: { ...at, rev: 51 }, moved: docs("wrong too") } as unknown as CoreMessage);
-  await core.clock.pass(1);
-  assert.deepEqual([is(page), views(page)], ["away", docs("one")]);
+  const { core, browser, page } = await connected({ views: docs("one") });
+  browser.loses("view.delta");
+  for (const path of ["lost", "after the gap", "last"]) core.show(docs(path));
+  await core.clock.pass(2);
+  assert.deepEqual([is(page), seen(page)], ["away", docs("one")]);
   assert.deepEqual(await page.run("tab.close", { tab: "tab_1" }), { end: "not_run", why: "offline" });
   await core.clock.pass(20);
-  assert.deepEqual([is(page), views(page), subscribes(core)], ["live", docs("one"), 2]);
+  assert.deepEqual([is(page), seen(page), subscribes(core)], ["live", docs("last"), 2]);
   core.check();
 });
 
 test("a view of everything can come in pieces, and one that is damaged is asked for again", async () => {
-  const { core, page } = await connected({ views: docs("one") });
-  const long = docs("x".repeat(200_000));
-  core.show(long, "large");
+  const { core, browser, page } = await connected({ views: docs("one"), largeView: 1000 });
+  core.show(many("two"));
   await core.clock.pass(3);
-  assert.deepEqual(views(page), docs("one"), "not before all of it is here");
+  assert.deepEqual(seen(page), docs("one"), "not before all of it is here");
   await core.clock.pass(20);
-  assert.deepEqual(views(page), long);
-
-  const bytes = new TextEncoder().encode(JSON.stringify(docs("wrong")));
-  const of = { channel: 900, bytes: bytes.length, hash: "0".repeat(64) };
-  core.say({ type: "view.large", at: { epoch: "7", rev: 90 }, views: of } as CoreMessage);
-  core.frame({ kind: "data", channel: 900, offset: 0, bytes });
-  core.frame({ kind: "close", channel: 900 });
-  await core.clock.pass(20);
-  assert.deepEqual([is(page), views(page), subscribes(core)], ["live", long, 2]);
+  assert.deepEqual([seen(page), subscribes(core)], [many("two"), 1]);
+  browser.loses("piece");
+  core.show(many("three"));
+  await core.clock.pass(3);
+  assert.deepEqual(seen(page), many("two"));
+  await core.clock.pass(30);
+  assert.deepEqual([is(page), seen(page), subscribes(core)], ["live", many("three"), 2]);
   core.check();
 });
 
 test("a link that goes in the middle of a large view leaves nothing of it", async () => {
-  const { core, browser, page } = await connected({ views: docs("one") });
-  core.show(docs("x".repeat(200_000)), "large");
+  const { core, browser, page } = await connected({ views: docs("one"), largeView: 1000 });
+  core.show(many("two"));
   await core.clock.pass(3);
   browser.cut();
   core.show(docs("three"));
   await core.clock.pass(1000 + 20);
-  assert.deepEqual([is(page), views(page)], ["live", docs("three")]);
+  assert.deepEqual([is(page), seen(page)], ["live", docs("three")]);
   core.check();
 });
 
 // ---- what a reply announces
 
 test("a document's text is taken in at once, though its answer still waits for its view", async () => {
-  const { core, page } = await connected({ views: docs("one") });
+  const { core, browser, page } = await connected({ views: docs("one"), largeView: 1000 });
   const long = "ä\r\n".repeat(60_000);
-  core.on("doc.open", () => ({ ...DOC, text: large(long) }));
-  core.roomForViews(false);
+  core.on("doc.open", () => (core.show(many("two")), { ...DOC, text: large(long) }));
+  browser.loses("piece"); // of the view: it has to come again, after the text
   let got: Payload | undefined, over = false;
   const run = page.run("doc.open", OPEN).then(async (ended) => {
     over = true;
     assert.ok(ended.end === "ok");
     got = await page.payload(ended.reply.text);
   });
-  await core.clock.pass(50);
+  while (subscribes(core) < 2) await core.clock.pass(1);
   assert.equal(over, false);
-  core.roomForViews(true);
-  await core.clock.pass(5);
+  await core.clock.pass(50);
   await run;
   assert.equal(text(got!), long);
   core.check();
@@ -429,29 +435,29 @@ test("what the core says by itself is heard until nobody listens, and what a lat
   const { core, page } = await connected();
   const heard: string[] = [];
   const stop = page.hear("toast", (toast) => heard.push(toast.text));
-  core.say({ type: "toast", text: "one", tone: "info" } as CoreMessage);
-  core.say({ type: "something.new", text: "?" } as unknown as CoreMessage);
+  core.say({ type: "toast", text: "one", tone: "info" });
+  core.sayRaw({ type: "something.new", text: "?" });
   await core.clock.pass(5);
   stop();
-  core.say({ type: "toast", text: "two", tone: "info" } as CoreMessage);
+  core.say({ type: "toast", text: "two", tone: "info" });
   await core.clock.pass(5);
   assert.deepEqual([heard, is(page)], [["one"], "live"]);
 });
 
-const attached = (channel: number) => ({ type: "terminal.attached", tab: "tab_1", channel, run: "0", output: 0, input: 0, grid: { cols: 80, rows: 24, cell_w: 9, cell_h: 18 } }) as CoreMessage;
+const ATTACHED = { type: "terminal.attached", tab: "tab_1", channel: 1077, run: "0", output: 0, input: 0, grid: { cols: 80, rows: 24, cell_w: 9, cell_h: 18 } } as const;
 
 test("each link says once that it is live, and a terminal's channel is dead with its link", async () => {
   const { core, browser, page } = await connected();
   let lives = 0;
-  const seen: string[] = [], channels: Channel[] = [], told: TerminalAttached[] = [];
+  const frames: string[] = [], channels: Channel[] = [], told: TerminalAttached[] = [];
   page.onLive(() => lives++);
   page.hear("terminal.attached", (on) => {
     told.push(on);
-    channels.push(page.channel(on, { frame: (frame) => seen.push(frame.kind), lost: () => seen.push("lost") }));
+    channels.push(page.channel(on, { frame: (frame) => frames.push(frame.kind), lost: () => frames.push("lost") }));
   });
   const credit = { kind: "credit", bytes: 3 } as const;
-  core.say(attached(77));
-  core.frame({ kind: "data", channel: 77, offset: 0, bytes: new Uint8Array(3) });
+  core.say(ATTACHED);
+  core.frame({ kind: "data", channel: 1077, offset: 0, bytes: new Uint8Array(3) });
   await core.clock.pass(5);
   assert.equal(channels[0].send(credit), true);
   await core.clock.pass(5);
@@ -459,9 +465,9 @@ test("each link says once that it is live, and a terminal's channel is dead with
   await core.clock.pass(5);
   assert.deepEqual([channels[0].send(credit), page.tell({ type: "terminal.detach", tab: "tab_1" })], [false, false]);
   await core.clock.pass(1000 + 20);
-  assert.equal(page.channel(told[0], { frame: () => seen.push("wrong") }).send(credit), false, "it was another link's terminal");
-  core.say(attached(77)); // the same number is another stream's now
-  core.show(docs("one"), "full");
+  assert.equal(page.channel(told[0], { frame: () => frames.push("wrong") }).send(credit), false, "it was another link's terminal");
+  core.say(ATTACHED); // the same number is another stream's now
+  core.show(docs("one")); // (it comes whole, for there were no documents)
   await core.clock.pass(5);
   assert.deepEqual([channels[0].send(credit), channels[1].send(credit)], [false, true]);
   channels[0].stop();
@@ -470,7 +476,7 @@ test("each link says once that it is live, and a terminal's channel is dead with
   const picture = () => channels[1].send({ kind: "snapshot", offset: 0, bytes: new Uint8Array(0) });
   assert.equal(typeof picture, "function");
   await core.clock.pass(5);
-  assert.deepEqual([lives, seen, core.frames.length], [1, ["data", "lost"], 3]);
+  assert.deepEqual([lives, frames, core.frames.length], [1, ["data", "lost"], 3]);
   core.check();
 });
 

@@ -7,7 +7,7 @@
 //   core.asksFirst("file.trash", "3 files.");                                       the user is asked before
 //   core.on("agent.start", () => LATER);   core.finish(core.running("agent.start"), reply);
 //   browser.cut();   core.restart();   await core.clock.pass(100);
-//   core.check();                                                                   the page kept to the protocol
+//   core.check();                                                                   both kept to the protocol
 //
 // Whatever a test says to the core is done before time goes on, so at the next `pass`. A view or a reply that can't exist
 // fails the test there, with the field's name. Not a test file itself.
@@ -141,8 +141,10 @@ export class StandInCore implements Edge {
     const it = this.later.get(id);
     assert.ok(it, `${id} isn't running`);
     this.later.delete(id);
+    const views = (this.changes = {});
     if (!it.did && !(said instanceof No)) this.done(id, it.command);
-    this.tell({ do: "finish", request: id, does: { views: {}, then: then(said) } });
+    this.changes = null;
+    this.tell({ do: "finish", request: id, does: { views, then: then(said) } });
   }
   /** Says something by itself, to every page: what a domain says, like `toast` or `terminal.attached`. (Use channels from
    *  1000 up. The engine has the first ones.) */
@@ -179,7 +181,8 @@ export class StandInCore implements Edge {
   /** It is killed, and starts again. `store`: whether what it had written down is still there. */
   restart({ store = true, version = this.version }: { store?: boolean; version?: string } = {}): void {
     const wires = [...this.links.keys()];
-    this.forgetLinks();
+    this.wires.clear();
+    this.links.clear();
     wires.forEach((wire) => wire.lose());
     this.version = version;
     this.later.clear();
@@ -195,7 +198,7 @@ export class StandInCore implements Edge {
     this.isDown = false;
   }
 
-  /** The page kept to the protocol, in all that it said. */
+  /** The page kept to the protocol in all that it said, and the core to its promises. */
   check(): void {
     assert.deepEqual(this.judge.wrong, []);
   }
@@ -226,10 +229,6 @@ export class StandInCore implements Edge {
     this.wires.delete(link);
     this.links.delete(wire);
     this.tell({ do: "close", link, by_them: byThem });
-  }
-  private forgetLinks(): void {
-    this.wires.clear();
-    this.links.clear();
   }
 
   // ---- the program
@@ -270,14 +269,17 @@ export class StandInCore implements Edge {
       const said = this.does.get(type)?.(args as never) ?? {};
       if (said === LATER || said === NOT_YET) this.later.set(request, { command, did: said === LATER });
       if (!(said instanceof No) && said !== NOT_YET) this.done(request, command);
-      return { views, then: then(said as Reply) };
+      return { views, then: then(said) };
     } finally {
       this.changes = null;
     }
   }
+  /** Each leaves a mark in what there is to see. One that changes nothing has never run, for the engine: it is done anew if
+   *  it comes again, and no test could tell that from a mistake. */
   private done(id: RequestId, command: Command): void {
     this.judge.does(id);
     this.did.push({ id, command });
+    this.show({ notifications: { unread: this.did.length, rows: [] } });
   }
   private hear(said: Said): void {
     if (said.link === this.window?.link) return this.inWindow(said);
@@ -290,6 +292,7 @@ export class StandInCore implements Edge {
     if (said.is === "message") {
       const message: CoreMessage = JSON.parse(said.text), isView = message.type.startsWith("view.");
       if (message.type === "view.large") this.views.add(message.views.channel);
+      if (wire) this.judge.said(wire, message);
       return wire?.reply({ bytes: framed(said.text), type: message.type, isView }, false);
     }
     const { channel } = said, bytes = Buffer.from(said.bytes, "base64"), isView = this.views.has(channel);
@@ -320,6 +323,11 @@ export class StandInCore implements Edge {
   }
 }
 const framed = (text: string) => writeFrame({ kind: "message", bytes: new TextEncoder().encode(text) });
+
+/** Something to see: a document for each of these paths. */
+export const docs = (...paths: string[]) => ({ docs: Object.fromEntries(paths.map((path, n) => [`doc_${n + 1}`, { doc: `doc_${n + 1}`, path, rev: 1, disk: "same", line_end: "lf", readonly: false, tabs: [], recovery: "kept" }])) }) as Views;
+/** 4 KB of it for each row. */
+export const many = (path: string, rows = 50) => docs(...Array.from({ length: rows }, (_, n) => `${path}${n}/${"x".repeat(4000)}`));
 
 /** A page that is connected, with these views on it. `names`: those that it asks for. */
 export async function connected({ names, ...begins }: Begins & { readonly names?: readonly [ViewName, ...ViewName[]] } = {}): Promise<{ core: StandInCore; browser: Browser; page: Core }> {

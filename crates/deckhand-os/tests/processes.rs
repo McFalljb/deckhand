@@ -193,8 +193,8 @@ fn a_program_that_goes_on_by_itself_has_only_what_it_is_given() {
     hold_back(libc::SIGTERM);
     // SAFETY: ignoring a signal needs no code of ours. The program must not inherit it.
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
-    let _open = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 70).unwrap();
-    rustix::io::fcntl_setfd(&_open, rustix::io::FdFlags::empty()).unwrap();
+    let leaked = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 70).unwrap();
+    rustix::io::fcntl_setfd(&leaked, rustix::io::FdFlags::empty()).unwrap();
     if cfg!(target_os = "linux") {
         deckhand_os::fd::keep_inherited().unwrap(); // macOS sees to it by itself
     }
@@ -222,7 +222,7 @@ fn a_program_that_goes_on_by_itself_has_only_what_it_is_given() {
     // three streams, and what `ls` reads the folder with
     assert!(lines[5..].iter().all(|n| n.parse::<i32>().unwrap() < 70), "{lines:?}");
     assert_eq!(end, Exit { code: None, signal: Some(libc::SIGINT) }, "it isn't ignored there");
-    assert_eq!(run("kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (String::new(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
+    assert_eq!(run("read x; kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (String::new(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
     let_through(libc::SIGTERM);
     assert_eq!(run("", "/nonexistent").unwrap_err().kind(), std::io::ErrorKind::NotFound);
     assert_eq!(run("", "/etc/hosts").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);

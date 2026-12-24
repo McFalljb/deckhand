@@ -16,7 +16,8 @@ const PIECES: &[&str] = &[
 ];
 
 /// What is repeated, and how the text ends.
-const WORST: &[(&str, &str, &str)] = &[("cpp", "\r\n/*", ""), ("css", "__a ", ""), ("css", "\né", ""), ("ini", "\n", "\n{"), ("javascript", "'\\", ""), ("json", "[", ""), ("shell", "`", "")];
+const WORST: &[(&str, &str, &str)] =
+    &[("cpp", "\r\n/*", ""), ("css", "__a ", ""), ("css", "\né", ""), ("ini", "\n", "\n{"), ("javascript", "'\\", ""), ("json", "[", ""), ("shell", "`", ""), ("zig", "/*", "\n}")];
 
 fn repeated(piece: &str, bytes: usize) -> String {
     piece.repeat(bytes / piece.len())

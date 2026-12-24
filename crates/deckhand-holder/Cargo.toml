@@ -14,6 +14,12 @@ workspace = true
 name = "deckhand-core"
 path = "src/main.rs"
 
+# It is its own children's program too, and forks: so it has a `main` of its own
+[[test]]
+name = "real"
+path = "tests/real/main.rs"
+harness = false
+
 [dependencies]
 deckhand-holder-wire.workspace = true
 deckhand-os.workspace = true

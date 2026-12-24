@@ -62,6 +62,10 @@ pub const ERRORS_HELD_MAX: usize = 64 << 10;
 /// Input that was accepted and isn't written yet. More is refused; the core sends it again later.
 pub const INPUT_HELD_MAX: usize = 8 << 20;
 
+/// How much is still read of a terminal whose program has ended. No system holds so much in one (Linux 12 KiB), so more is
+/// somebody else's. Of the last output, this much may be kept beyond [`OUTPUT_HELD_MAX`].
+pub const TERMINAL_LAST_MAX: usize = 64 << 10;
+
 // ---- the handoff state. Larger: the upgrade is refused, and the old holder goes on
 
 pub const STATE_HEAD_MAX: usize = 16 << 20;
@@ -76,16 +80,20 @@ pub const HELLO_WAIT: Duration = Duration::from_secs(5);
 pub const DRAIN_BYTES_MAX: usize = 4 << 20;
 pub const DRAIN_WAIT: Duration = Duration::from_secs(1);
 /// How long a core waits for `WELCOME`, and after it for the end of the list. Then the holder counts as away.
-pub const WELCOME_WAIT: Duration = Duration::from_secs(10);
+pub const WELCOME_WAIT: Duration = Duration::from_secs(12);
 pub const LIST_WAIT: Duration = Duration::from_secs(10);
-/// The holder's limit for trying the new program before it replaces itself.
+/// The holder's limit for checking the new program's file and trying it, both together, before it replaces itself.
 pub const DRY_RUN_WAIT: Duration = Duration::from_secs(5);
-/// Before that, how long it goes on sending what is queued for the core.
+/// The same for checking who a window is, or a core before it is started. The holder hears and answers nobody meanwhile, in
+/// a dry run neither, so the waits of a core are longer than these together.
+pub const CHECK_WAIT: Duration = Duration::from_secs(2);
+/// Before that, how long it goes on sending what is queued for the core. If some of it still waits then, the upgrade is
+/// refused.
 pub const FLUSH_WAIT: Duration = Duration::from_secs(3);
 /// How long a core that asked for an upgrade waits, before it attaches again.
-pub const UPGRADE_WAIT: Duration = Duration::from_secs(10);
-const _: () = assert!(UPGRADE_WAIT.as_secs() > FLUSH_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
-const _: () = assert!(WELCOME_WAIT.as_secs() > DRAIN_WAIT.as_secs() + FLUSH_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
+pub const UPGRADE_WAIT: Duration = Duration::from_secs(12);
+const _: () = assert!(UPGRADE_WAIT.as_secs() > CHECK_WAIT.as_secs() + FLUSH_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
+const _: () = assert!(WELCOME_WAIT.as_secs() > CHECK_WAIT.as_secs() + DRAIN_WAIT.as_secs() + FLUSH_WAIT.as_secs() + DRY_RUN_WAIT.as_secs());
 /// The core says `PING` this often. A core that is silent for `SILENCE_MAX` is dropped, as if it had died.
 pub const PING_EVERY: Duration = Duration::from_secs(5);
 pub const SILENCE_MAX: Duration = Duration::from_secs(30);

@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use deckhand_os::process::{Ends, Exit, fork, reap, reset_signals};
+use deckhand_os::process::{Ends, Exit, fork, reap, reset_signals, unreaped};
 use deckhand_os::{fd, poll, pty, sock};
 use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
 use started::Guard;
@@ -23,7 +23,11 @@ const TESTS: &[(&str, fn())] = &[
     ("a_program_started_meanwhile_gets_nothing", a_program_started_meanwhile_gets_nothing),
     ("a_fork_beside_another_thread_is_refused", a_fork_beside_another_thread_is_refused),
     ("a_child_that_panics_ends_there", a_child_that_panics_ends_there),
+    ("one_that_nobody_asks_about_is_found_and_left_to_be_reaped", one_that_nobody_asks_about_is_found_and_left_to_be_reaped),
     ("a_program_on_a_terminal", a_program_on_a_terminal),
+    ("a_copy_lets_go_of_all_but_what_is_kept", a_copy_lets_go_of_all_but_what_is_kept),
+    #[cfg(target_os = "linux")]
+    ("a_signal_reaches_a_watched_process_or_its_group", a_signal_reaches_a_watched_process_or_its_group),
 ];
 
 fn main() {
@@ -86,6 +90,32 @@ fn a_child_that_panics_ends_there() {
 }
 
 /// The whole way of a shell: a terminal, a fork, the terminal taken, and `/bin/sh` in place of the child.
+fn one_that_nobody_asks_about_is_found_and_left_to_be_reaped() {
+    assert_eq!(unreaped(), None, "there is no child at all");
+    let (reader, writer) = fd::pipe().unwrap();
+    let child = fork(reader.as_raw_fd(), |reader| {
+        // SAFETY: it only waits, for the parent's end of the pipe or for the alarm.
+        unsafe {
+            libc::alarm(20);
+            libc::fcntl(reader, libc::F_SETFL, 0);
+            libc::read(reader, [0_u8].as_mut_ptr().cast(), 1);
+            libc::_exit(7)
+        }
+    })
+    .unwrap();
+    let _guard = Guard(child);
+    assert_eq!(unreaped(), None, "it runs");
+    rustix::io::write(&writer, b"x").unwrap();
+    let start = Instant::now();
+    while unreaped().is_none() {
+        assert!(start.elapsed() < SOON.unwrap());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((unreaped(), unreaped()), (Some(child), Some(child)), "it is only looked at");
+    assert_eq!(reap(child).unwrap(), Some(Exit { code: Some(7), signal: None }));
+    assert_eq!(unreaped(), None);
+}
+
 fn a_program_on_a_terminal() {
     // SAFETY: ignoring a signal needs no code of ours. The shell must not inherit it.
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
@@ -211,4 +241,53 @@ fn a_program_started_meanwhile_gets_nothing() {
         });
         assert_eq!(leaks, 0, "{what} in {leaks} of 500 copies");
     }
+}
+
+/// The kept ones are the lowest, a middle one and one above a lowered limit, each with neighbours that aren't kept.
+fn a_copy_lets_go_of_all_but_what_is_kept() {
+    let ends: Vec<_> = (0..20).flat_map(|_| <[_; 2]>::from(fd::pipe().unwrap())).collect();
+    let numbers: Vec<_> = ends.iter().map(|end| end.as_raw_fd()).collect();
+    let kept = [numbers[0], numbers[21], *numbers.last().unwrap()];
+    let child = fork((numbers, kept), |(numbers, kept)| {
+        // SAFETY: what owned them is in the parent's stack frames, and this process never returns there.
+        unsafe { fd::close_all_but(&[kept[2], kept[0], kept[1]]) };
+        // SAFETY: it asks for a number's flags, and says so if nothing is open there.
+        let is_open = |n: &i32| unsafe { libc::fcntl(*n, libc::F_GETFD) } != -1;
+        let right = numbers.iter().all(|n| is_open(n) == kept.contains(n)) && [0, 1, 2].iter().all(is_open);
+        std::process::exit(if right { 0 } else { 1 })
+    })
+    .unwrap();
+    let _guard = Guard(child);
+    assert_eq!(ended(child), Exit { code: Some(0), signal: None });
+    assert!(ends.iter().all(|end| rustix::io::fcntl_getfd(end).is_ok()), "ours stay");
+}
+
+#[cfg(target_os = "linux")]
+fn a_signal_reaches_a_watched_process_or_its_group() {
+    for group in [false, true] {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let mut ends = Ends::new().unwrap();
+        let child = fork(writer, |writer| {
+            rustix::process::setsid().unwrap();
+            let mut shell = Command::new("/bin/sh");
+            // the second one ends by itself, too
+            panic!("{}", shell.args(["-c", "sleep 3 & echo ready; wait"]).stdout(writer).exec());
+        })
+        .unwrap();
+        let _guard = Guard(child);
+        assert!(ends.signal(child, libc::SIGTERM, group).is_none(), "it isn't watched yet");
+        ends.watch(child).unwrap();
+        std::io::Read::read_exact(&mut reader, &mut [0; 6]).unwrap();
+        ends.signal(child, libc::SIGTERM, group).unwrap().unwrap();
+        assert_eq!(ended(child), Exit { code: None, signal: Some(libc::SIGTERM) });
+        // whoever is left has the pipe still
+        let left = poll::wait(&[poll::Want { name: (), fd: reader.as_fd(), read: true, write: false }], Some(Duration::from_millis(if group { 2000 } else { 200 }))).unwrap();
+        assert_eq!(left.is_empty(), !group);
+        if !group {
+            deckhand_os::process::signal_group(child, libc::SIGKILL).unwrap(); // as long as somebody is in it, the number is its own
+        }
+        assert_eq!(ends.read().unwrap(), [(child, None)]);
+        assert!(ends.signal(child, libc::SIGTERM, group).is_none(), "its end was read");
+    }
+    assert!(deckhand_os::process::signal_group(Pid::INIT, 0).is_err(), "that would be everybody");
 }

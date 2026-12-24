@@ -770,7 +770,12 @@ fn bars_ask_and_their_answers_reach_the_page() {
     d.say(9, Report::Permission(1, "https://a.b".into()));
     assert_eq!(d.call(USER, 0, json!({ "browser_permission": { "tab_id": 9, "allow": false } }))["ok"], true);
     d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "x" } }));
-    d.say(9, Report::Find { count: 3, active: 1, last: true });
+    // (a match is selected once all are marked: a request on the heels of the first one is lost, or goes one too far)
+    d.say(9, Report::Find { count: 3, active: 0, last: false });
+    assert_eq!(d.facts(9)["browser"]["find"], json!({ "text": "x", "matches": 3, "active": 0 }));
+    for active in [0, 1] {
+        d.say(9, Report::Find { count: 3, active, last: true });
+    }
     assert_eq!(d.facts(9)["browser"]["find"], json!({ "text": "x", "matches": 3, "active": 1 }));
     d.call(USER, 0, json!({ "browser_find_close": { "tab_id": 9 } }));
     let log = d.log();
@@ -1180,6 +1185,20 @@ mod window {
         s.draw();
         s.keys("h i");
         assert_eq!(s.commands().pop().unwrap(), command("hi"), "the bar has the keyboard");
+        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "hi" } }));
+        s.draw();
+        // (letters so fast that the field tells of the first when all are in it)
+        s.d.cx
+            .update_window(s.window, |_, window, cx| {
+                for key in ["t", "s"] {
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap().with_simulated_ime(), cx);
+                }
+            })
+            .unwrap();
+        s.draw();
+        let asked = s.commands().iter().filter(|c| **c == command("hits")).count();
+        assert_eq!(asked, 1, "once: asking again goes on to the next match");
+        s.keys("backspace backspace");
         s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "hi" } }));
         s.draw();
         assert_eq!(find(&mut s, true), json!({ "type": "browser_find", "tab_id": 9, "text": "hi", "back": true }));

@@ -63,6 +63,8 @@ pub struct BrowserView {
     address_error: String,
     /// what the find, prompt and comment fields were last set for
     find_shown: bool,
+    /// what the page was last asked to find
+    find_asked: String,
     prompt_shown: Option<String>,
     comment_shown: Option<String>,
     menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
@@ -89,6 +91,7 @@ impl BrowserView {
             window_subscriptions: Vec::new(),
             address_error: String::new(),
             find_shown: false,
+            find_asked: String::new(),
             prompt_shown: None,
             comment_shown: None,
             menu: None,
@@ -213,7 +216,10 @@ impl BrowserView {
         if self.find_shown != find_text.is_some() {
             self.find_shown = find_text.is_some();
             match find_text {
-                Some(text) => set(&find, text, keys_here, window, cx),
+                Some(text) => {
+                    self.find_asked.clone_from(&text);
+                    set(&find, text, keys_here, window, cx);
+                }
                 None if find.focus_handle(cx).is_focused(window) => window.focus(&self.focus, cx),
                 None => {}
             }
@@ -286,8 +292,10 @@ impl BrowserView {
     }
 
     fn find_typed(&mut self, cx: &mut Context<Self>) {
+        // (the field tells of each letter once several are in it, and asking again goes on to the next match)
         let text = self.find_text(cx);
-        if self.find_shown && self.tabs.read(cx).page(self.tab_id).and_then(|p| p.bars.find.as_ref()).is_some_and(|f| f.text != text) {
+        if self.find_shown && self.find_asked != text {
+            self.find_asked.clone_from(&text);
             self.command("browser_find", json!({ "text": text }), cx);
         }
     }

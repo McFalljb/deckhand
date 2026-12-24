@@ -15,6 +15,9 @@ use crate::{
     view::{EachView, ViewName, each_view},
 };
 
+/// The one rule that both sides work out for themselves: `command::files::unsaved`.
+const UNSAVED: &str = "/** Whether a document has text that is only in Deckhand: its file has another one, or none of its revisions. */\nexport const unsaved = (doc: { rev: Count, saved?: Count }): boolean => doc.saved !== doc.rev;\n";
+
 const MADE: &str = "// Made by deckhand-gen from crates/deckhand-protocol. Don't edit:\n// cargo run -p deckhand-protocol --features export --bin deckhand-gen\n\n";
 
 /// The types that were asked for, and all they are made of, by name.
@@ -92,7 +95,7 @@ pub fn protocol() -> String {
     ];
     let numbers: String = numbers.iter().map(|(name, value)| format!("export const {name} = {value};\n")).collect();
     format!(
-        "{MADE}export const PROTOCOL = {{ speaks: {}, accepts: {} }} as const;\n{numbers}\n/** Every command, with what it takes and what it answers. */\nexport interface Commands {{\n{replies}}}\n\n{}",
+        "{MADE}export const PROTOCOL = {{ speaks: {}, accepts: {} }} as const;\n{numbers}\n{UNSAVED}\n/** Every command, with what it takes and what it answers. */\nexport interface Commands {{\n{replies}}}\n\n{}",
         PROTOCOL.speaks,
         PROTOCOL.accepts,
         types.write("")

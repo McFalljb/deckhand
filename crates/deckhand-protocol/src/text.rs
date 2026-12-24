@@ -150,10 +150,10 @@ impl Text {
 }
 
 impl Line {
-    /// What another program or machine calls something, made to fit: unseen characters go, white space is
-    /// one space, and a long one is cut with an ellipsis.
+    /// What another program or machine calls something, made to fit: unseen characters go, white space and
+    /// control characters are one space, and a long one is cut with an ellipsis.
     pub fn cleaned(text: &str) -> Self {
-        let spaced: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
+        let spaced: String = text.chars().map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
         let mut words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some((cut, _)) = words.char_indices().nth(LINE_CHARS_MAX) {
             let (before, _) = words[..cut].char_indices().next_back().expect("the limit isn't 0");
@@ -287,6 +287,7 @@ mod tests {
             assert!(Line::new(bad).is_err(), "{bad:?}");
         }
         assert_eq!(Line::cleaned("  Fix\n\tthe\u{202e}  build \u{1b}[0m").as_str(), "Fix the build [0m");
+        assert_eq!(Line::cleaned("a\u{7}b\u{200b}c").as_str(), "a bc");
     }
 
     #[test]

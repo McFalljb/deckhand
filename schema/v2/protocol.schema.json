@@ -19689,8 +19689,15 @@
         "rev": {
           "$ref": "#/$defs/Count"
         },
-        "saved_rev": {
-          "$ref": "#/$defs/Count"
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "serial": {
           "$ref": "#/$defs/Serial"
@@ -19702,7 +19709,6 @@
       "required": [
         "doc",
         "rev",
-        "saved_rev",
         "line_end",
         "readonly",
         "text",
@@ -19712,7 +19718,7 @@
       "type": "object"
     },
     "DocPatch": {
-      "description": "A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of\nthe text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own\nunsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their\nown `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.",
+      "description": "A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of\nthe text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own\nunsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their\nown `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.\n`saved`: `command::files::unsaved`.",
       "properties": {
         "by": {
           "$ref": "#/$defs/Serial"
@@ -19729,14 +19735,20 @@
         "rev": {
           "$ref": "#/$defs/Count"
         },
-        "saved_rev": {
-          "$ref": "#/$defs/Count"
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "doc",
         "rev",
-        "saved_rev",
         "by",
         "changes"
       ],
@@ -19873,7 +19885,7 @@
       "type": "object"
     },
     "DocRow": {
-      "description": "It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.\n`checkout`: where its file is, if not in the project's own.",
+      "description": "`saved`: `command::files::unsaved` says whether it has unsaved text. `recovery`: whether that would survive a crash.\n`checkout`: where its file is, if not in the project's own.",
       "properties": {
         "checkout": {
           "anyOf": [
@@ -19916,8 +19928,15 @@
         "rev": {
           "$ref": "#/$defs/Count"
         },
-        "saved_rev": {
-          "$ref": "#/$defs/Count"
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tabs": {
           "items": {
@@ -19930,7 +19949,6 @@
         "doc",
         "path",
         "rev",
-        "saved_rev",
         "disk",
         "line_end",
         "readonly",
@@ -19972,12 +19990,12 @@
         "disk": {
           "$ref": "#/$defs/Sha256"
         },
-        "saved_rev": {
+        "saved": {
           "$ref": "#/$defs/Count"
         }
       },
       "required": [
-        "saved_rev",
+        "saved",
         "disk"
       ],
       "type": "object"
@@ -20121,8 +20139,15 @@
         "rev": {
           "$ref": "#/$defs/Count"
         },
-        "saved_rev": {
-          "$ref": "#/$defs/Count"
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "selection": {
           "anyOf": [
@@ -20175,7 +20200,6 @@
         "doc",
         "path",
         "rev",
-        "saved_rev",
         "line_end",
         "readonly",
         "disk",
@@ -24222,6 +24246,7 @@
       "type": "object"
     },
     "InstructionReply": {
+      "description": "What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and\n`mode` of a harness's own, also when only the other one was changed.",
       "properties": {
         "backup": {
           "anyOf": [
@@ -24232,6 +24257,9 @@
               "type": "null"
             }
           ]
+        },
+        "bytes": {
+          "$ref": "#/$defs/Count"
         },
         "change": {
           "anyOf": [
@@ -24244,7 +24272,24 @@
           ]
         },
         "hash": {
-          "$ref": "#/$defs/Sha256"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstructionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "$ref": "#/$defs/HostPath"
@@ -24262,7 +24307,7 @@
       },
       "required": [
         "path",
-        "hash"
+        "bytes"
       ],
       "type": "object"
     },
@@ -39359,6 +39404,7 @@
     },
     "ServiceList": {
       "additionalProperties": false,
+      "description": "With `service`: only that one, looked at anew, and with its text.",
       "properties": {
         "service": {
           "anyOf": [
@@ -39380,6 +39426,16 @@
             "$ref": "#/$defs/ServiceRow"
           },
           "type": "array"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceText"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -39509,16 +39565,10 @@
       "type": "object"
     },
     "ServiceRow": {
+      "description": "`changed`: the file isn't what was approved. What runs is what was, `spec`.",
       "properties": {
         "changed": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ServiceSpec"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "boolean"
         },
         "every_interface": {
           "type": [
@@ -39645,6 +39695,7 @@
         "health",
         "restarts",
         "stopped_by_user",
+        "changed",
         "spec",
         "hash",
         "placement"
@@ -39686,7 +39737,7 @@
     },
     "ServiceSpec": {
       "additionalProperties": false,
-      "description": "`service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the\nlogin shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is\n`deckhand`. `health` is `tcp:` and one of `ports`.",
+      "description": "`service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the\nlogin shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is\n`deckhand`. `health` is `tcp:` and one of `ports`. All of it as the file has it: `label` is what is shown of\na name or a description.",
       "properties": {
         "argv": {
           "items": {
@@ -39722,7 +39773,7 @@
           ]
         },
         "name": {
-          "$ref": "#/$defs/Line"
+          "type": "string"
         },
         "open": {
           "type": [
@@ -39836,6 +39887,28 @@
       },
       "required": [
         "service"
+      ],
+      "type": "object"
+    },
+    "ServiceText": {
+      "description": "Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are\nwritten, comments included, and the file's also when no spec can be read from it.",
+      "properties": {
+        "approved": {
+          "$ref": "#/$defs/Text"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "approved"
       ],
       "type": "object"
     },

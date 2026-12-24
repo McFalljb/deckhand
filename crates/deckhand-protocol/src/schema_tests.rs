@@ -46,8 +46,9 @@ const GROWING: Wanted = &[
     ("CallWhat", Some("do")),
 ];
 
-/// Stands for what the schema calls an object of anything: its keys aren't fields.
-const MAP: &str = "a map";
+/// Stands for every record, but for those of a refusal: its code and its sentence count also when the rest is of a
+/// later build.
+const RECORD: &str = "a record";
 
 fn at<'v>(value: &'v mut Value, place: &[String]) -> &'v mut Value {
     place.iter().fold(value, |at, step| if at.is_array() { &mut at[step.parse::<usize>().unwrap()] } else { &mut at[step] })
@@ -112,9 +113,6 @@ impl Schema {
             self.inside(&at.to_string(), &of["items"], item)?;
         }
         if let Some(fields) = value.as_object() {
-            if of["additionalProperties"].is_object() && self.wanted.contains(&(MAP, None)) {
-                self.places.insert(self.at.clone(), MAP.into());
-            }
             if let Some(missing) = of["required"].as_array().into_iter().flatten().find(|name| !fields.contains_key(name.as_str().unwrap())) {
                 return Err(format!("{value} is without {missing}"));
             }
@@ -125,6 +123,12 @@ impl Schema {
                     (None, every) if every.is_object() => self.inside(name, every, value)?,
                     _ => {}
                 }
+            }
+            let record = of["type"] == "object" && !of["additionalProperties"].is_object() && !self.within.iter().any(|within| within == "Refusal");
+            if record && self.wanted.contains(&(RECORD, None)) {
+                let kind = of["properties"].as_object().into_iter().flatten().filter_map(|(_, field)| field["const"].as_str());
+                let named = self.within.last().map(String::as_str).into_iter().chain(kind).collect::<Vec<_>>().join(" ");
+                self.places.entry(self.at.clone()).or_insert(named);
             }
         }
         Ok(())
@@ -366,35 +370,18 @@ fn whatever_is_taken_can_be_passed_on() {
     });
 }
 
-/// Every record is written as an object and read from nothing else, and a client can't send a field that nobody
-/// knows, however deep in: it would be left out without a word. Two things are read by rules of their own: somebody
-/// else's JSON, and a refusal, whose code and sentence count also when the rest is of a later build.
+/// Nobody reads a record from an array, which would need its fields in order; and a client can't send a field nobody
+/// knows, however deep in: it would be left out without a word. (Each type once, wherever it came first.)
 #[test]
 fn a_record_is_strict_all_the_way_down() {
-    fn records(value: &Value, at: Vec<String>, apart: &BTreeMap<Vec<String>, String>, found: &mut Vec<Vec<String>>) {
-        let map = apart.get(&at).map(|what| what == MAP);
-        if map == Some(false) {
-            return;
-        }
-        let inside = |step: String| at.iter().cloned().chain([step]).collect();
-        match value {
-            Value::Array(items) => items.iter().enumerate().for_each(|(step, item)| records(item, inside(step.to_string()), apart, found)),
-            Value::Object(fields) => {
-                fields.iter().for_each(|(step, field)| records(field, inside(step.clone()), apart, found));
-                found.extend(map.is_none().then_some(at));
-            }
-            _ => {}
-        }
-    }
-    let mut schema = schema(&[("Json", None), ("StoredValue", None), ("Typed", None), ("Refusal", None), (MAP, None)]);
+    let mut schema = schema(&[(RECORD, None)]);
     let [client, core, hello] = ["client", "core", "hello"].map(|name| schema.whole[name].clone());
+    let mut checked = BTreeSet::new();
     let mut check = |of: &Value, sent: Vec<u8>, strict: bool, read: &dyn Fn(&[u8]) -> bool| {
         let value: Value = serde_json::from_slice(&sent).unwrap();
         schema.places.clear();
         schema.fits(of, &value).unwrap();
-        let mut found = vec![];
-        records(&value, vec![], &schema.places, &mut found);
-        for place in found {
+        for (place, _) in std::mem::take(&mut schema.places).into_iter().filter(|(_, named)| checked.insert(named.clone())) {
             let changed = |change: &dyn Fn(&mut Value)| {
                 let mut new = value.clone();
                 change(at(&mut new, &place));
@@ -412,6 +399,7 @@ fn a_record_is_strict_all_the_way_down() {
     made::<CoreMessage>(4000).for_each(|message| check(&core, write(&message), false, &|sent| matches!(read_core(sent), Ok(FromCore::Message(_)))));
     let replied = json!({ "$ref": "#/$defs/Replied" });
     each().1.iter().for_each(|reply| check(&replied, write(reply), false, &|sent| json::parse::<Replied>(sent).is_ok()));
+    assert!(checked.len() > 900, "{}", checked.len());
 }
 
 /// `JSON.parse` keeps every number we send. What somebody else wrote is a number of JavaScript's afterwards, whatever

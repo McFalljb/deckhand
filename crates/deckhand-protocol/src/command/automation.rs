@@ -6,7 +6,8 @@ use crate::{
     activity::Outcome,
     caller::Placement,
     id::{ChangeId, ConversationId, ExecId, GrantId, JobId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
-    macros::{args, choice, union, wire},
+    limits::SERVICE_TOML_BYTES_MAX,
+    macros::{args, checked, choice, union, wire},
     message::StreamPlace,
     number::Count,
     plugin::{LogStream, ManifestAction, PluginCall, PluginCapability, PluginStyle, StoredValue, StyledRow},
@@ -102,6 +103,7 @@ wire! {
 
 // ---- services
 args! {
+    /// With `service`: only that one, looked at anew, and with its text.
     pub struct ServiceList { ; service: ServiceId }
     /// Whole lines, from where the last answer ended (`after`: its `next`), or the newest of `log`. A log that got
     /// too long is put aside and another begun, so a place names its log, and the rest of the old one comes first.
@@ -109,9 +111,16 @@ args! {
     pub struct ServiceStart { service: ServiceId }
     pub struct ServiceStop { service: ServiceId }
     pub struct ServiceRestart { service: ServiceId }
+    pub struct ServiceDelete { service: ServiceId }
+}
+checked! {
     /// Saving is approving. Without `service`: a new one.
     pub struct ServiceSave { toml: Text ; service: ServiceId, hash: Sha256 }
-    pub struct ServiceDelete { service: ServiceId }
+}
+impl ServiceSave {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.toml.as_str().len() > SERVICE_TOML_BYTES_MAX { Err("a service.toml has at most 64 KiB") } else { Ok(()) }
+    }
 }
 choice! {
     pub enum ServiceStatus {
@@ -129,10 +138,14 @@ choice! {
     }
 }
 wire! {
-    pub struct ServiceListReply { services: Vec<ServiceRow> }
+    pub struct ServiceListReply { services: Vec<ServiceRow> ; text: ServiceText }
+    /// Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are
+    /// written, comments included, and the file's also when no spec can be read from it.
+    pub struct ServiceText { approved: Text ; file: Text }
+    /// `changed`: the file isn't what was approved. What runs is what was, `spec`.
     pub struct ServiceRow {
-        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, spec: crate::plugin::ServiceSpec, hash: Sha256, placement: Placement
-        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit_code: i32, signal: i32, note: Line, open: Line, plugin: PluginId, changed: crate::plugin::ServiceSpec, every_interface: bool
+        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, changed: bool, spec: crate::plugin::ServiceSpec, hash: Sha256, placement: Placement
+        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit_code: i32, signal: i32, note: Line, open: Line, plugin: PluginId, every_interface: bool
     }
     pub struct ServiceStateReply { service: ServiceId, status: ServiceStatus }
     /// `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.

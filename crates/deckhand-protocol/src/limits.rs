@@ -66,6 +66,9 @@ pub const IMAGE_SOURCE_BYTES_MAX: usize = 4096;
 /// All views together, as JSON. `Replica::large`.
 pub const VIEWS_BYTES_MAX: u64 = 256 << 20;
 
+/// A `service.toml`. `ServiceSave::check`, and the core when it reads one.
+pub const SERVICE_TOML_BYTES_MAX: usize = 64 << 10;
+
 /// What `app.call` hands to an app. `AppCall::check`.
 pub const APP_PARAMS_BYTES_MAX: usize = 256 << 10;
 

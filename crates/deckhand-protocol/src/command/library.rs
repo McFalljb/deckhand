@@ -227,7 +227,9 @@ union! {
 wire! {
     pub struct InstructionsReply { files: Vec<InstructionRow>, native: Vec<NativeRow> }
     pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: bool ; note: Line }
-    pub struct InstructionReply { path: HostPath, hash: Sha256 ; change: ChangeId, proposal: ProposalId, backup: AdoptionId }
+    /// What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and
+    /// `mode` of a harness's own, also when only the other one was changed.
+    pub struct InstructionReply { path: HostPath, bytes: Count ; hash: Sha256, mode: InstructionMode, change: ChangeId, proposal: ProposalId, backup: AdoptionId }
     pub struct InstructionPlanReply { plans: Vec<InstructionPlanRow> }
     /// `to`: where it was written, and `written`, `change`: when and by which change. `stale`: why that isn't what it
     /// would be now.

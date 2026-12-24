@@ -130,15 +130,22 @@ union! {
         Nothing(DiskHasNothing) = "nothing",
     }
 }
+/// Whether a document has text that is only in Deckhand. `saved`, wherever a document is spoken of, is the revision
+/// that its file has. It is left out when the file has none of them: after *Keep mine*, when somebody else's text is
+/// there. (A file that is gone is `DiskState::Missing`. It doesn't make a saved text unsaved, as in v1.)
+pub fn unsaved(rev: Count, saved: Option<Count>) -> bool {
+    saved != Some(rev)
+}
+
 wire! {
     /// The whole text at `rev`. `serial` is this client's own, for the order of edits at one place;
     /// `mine` the last revision made of an edit of this client, and `oldest_base` how far back that is known, so
     /// it can tell whether one whose answer never came was taken.
-    pub struct DocOpenReply { doc: DocId, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: bool, text: Streamed, serial: Serial, oldest_base: Count ; mine: Count }
+    pub struct DocOpenReply { doc: DocId, rev: Count, line_end: LineEnd, readonly: bool, text: Streamed, serial: Serial, oldest_base: Count ; saved: Count, mine: Count }
     pub struct DocEditReply { rev: Count, rebased: bool }
     pub struct DocRevReply { rev: Count }
     /// `disk`: what is in the file now.
-    pub struct DocSaveReply { saved_rev: Count, disk: Sha256 }
+    pub struct DocSaveReply { saved: Count, disk: Sha256 }
     pub struct DocCompareReply { with: CompareWith, text: Streamed }
     pub struct DocCloseReply { closed: bool }
     /// `text`: the copy's, `disk`: the file's. `diverged`: that isn't what the copy was made from.
@@ -146,8 +153,8 @@ wire! {
     pub struct DocImageReply { kind: ImageKind, image: Streamed }
     /// From `tab` on: of the editor that was asked about, or that the user looked at last.
     pub struct DocStateReply {
-        doc: DocId, path: HostPath, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
-        ; language: Line, indent: Line, git: DocGit, tab: TabId, shown_as: crate::view::DocView, line: u32, column: u32, selection: DocSelection, visible: LineRange, wrap: bool
+        doc: DocId, path: HostPath, rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
+        ; saved: Count, language: Line, indent: Line, git: DocGit, tab: TabId, shown_as: crate::view::DocView, line: u32, column: u32, selection: DocSelection, visible: LineRange, wrap: bool
     }
     /// Lines that differ from the last commit.
     pub struct DocGit { tracked: bool, added: Count, modified: Count, removed: Count }

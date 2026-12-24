@@ -169,10 +169,10 @@ declare module "deckhand" {
   export type DiskState = "same" | "changed" | "missing";
   export type DocId = `doc_${number}` | `doc_${number}@${string}`;
   /**
-   * It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.
+   * `saved`: `command::files::unsaved` says whether it has unsaved text. `recovery`: whether that would survive a crash.
    * `checkout`: where its file is, if not in the project's own.
    */
-  export type DocRow = { doc: DocId, path: FileArg, rev: Count, saved_rev: Count, disk: DiskState, line_end: LineEnd, readonly: boolean, tabs: Array<TabId>, recovery: Recovery, language?: Line, checkout?: FileArg, };
+  export type DocRow = { doc: DocId, path: FileArg, rev: Count, disk: DiskState, line_end: LineEnd, readonly: boolean, tabs: Array<TabId>, recovery: Recovery, saved?: Count, language?: Line, checkout?: FileArg, };
   export type DocTab = { view: DocView, path: FileArg, doc?: DocId, };
   export type DocView = "editor" | "page" | "image" | "diff";
   export type DockId = `dock_${string}` | `dock_${string}@${string}`;
@@ -454,13 +454,17 @@ declare module "deckhand" {
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
   export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
   export type ServiceId = string;
-  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
+  /**
+   * `changed`: the file isn't what was approved. What runs is what was, `spec`.
+   */
+  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
   /**
    * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
    * login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
-   * `deckhand`. `health` is `tcp:` and one of `ports`.
+   * `deckhand`. `health` is `tcp:` and one of `ports`. All of it as the file has it: `label` is what is shown of
+   * a name or a description.
    */
-  export type ServiceSpec = { name: Line, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
+  export type ServiceSpec = { name: string, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
   export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "unhealthy" | "stopping" | "backoff" | "away" | "failed" | "waiting_for_review";
   export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
   export type SessionFocused = { session: SessionId, title: Line, };

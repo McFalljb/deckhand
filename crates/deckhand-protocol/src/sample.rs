@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     command::{
+        automation::ServiceSave,
         files::{DocEdit, DocImage},
         pages::AppCall,
     },
@@ -48,6 +49,11 @@ impl AppCall {
     pub fn mended(self) -> Self {
         let method = if self.check().is_ok() { self.method } else { "game.move:up/2".into() };
         Self { method, ..self }
+    }
+}
+impl ServiceSave {
+    pub fn mended(self) -> Self {
+        self
     }
 }
 impl ServiceSpec {

@@ -444,9 +444,9 @@ impl PaneLayout {
 }
 
 wire! {
-    /// It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.
+    /// `saved`: `command::files::unsaved` says whether it has unsaved text. `recovery`: whether that would survive a crash.
     /// `checkout`: where its file is, if not in the project's own.
-    pub struct DocRow { doc: DocId, path: FileArg, rev: Count, saved_rev: Count, disk: DiskState, line_end: LineEnd, readonly: bool, tabs: Vec<TabId>, recovery: Recovery ; language: Line, checkout: FileArg }
+    pub struct DocRow { doc: DocId, path: FileArg, rev: Count, disk: DiskState, line_end: LineEnd, readonly: bool, tabs: Vec<TabId>, recovery: Recovery ; saved: Count, language: Line, checkout: FileArg }
     /// `diverged`: the file isn't what the text was made from any more. `drawn`: it is one of the window's own
     /// panels, which isn't used before it is saved.
     pub struct RecoverableRow { path: FileArg, rev: Count, at: Wall, bytes: Count, diverged: bool, missing: bool, drawn: bool }

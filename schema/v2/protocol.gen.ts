@@ -10,6 +10,9 @@ export const CHUNK_BYTES_MAX = 65536;
 export const DOC_EDIT_BYTES_MAX = 1048576;
 export const DOC_OPS_MAX = 1000;
 
+/** Whether a document has text that is only in Deckhand: its file has another one, or none of its revisions. */
+export const unsaved = (doc: { rev: Count, saved?: Count }): boolean => doc.saved !== doc.rev;
+
 /** Every command, with what it takes and what it answers. */
 export interface Commands {
   /** Show what is on the desk: a summary, or one project, session or agent in detail. */
@@ -1299,14 +1302,15 @@ export type DocOpenMarkdown = { path?: FileArg, session?: SessionId, anchor?: Li
  * `mine` the last revision made of an edit of this client, and `oldest_base` how far back that is known, so
  * it can tell whether one whose answer never came was taken.
  */
-export type DocOpenReply = { doc: DocId, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: boolean, text: Streamed, serial: Serial, oldest_base: Count, mine?: Count, };
+export type DocOpenReply = { doc: DocId, rev: Count, line_end: LineEnd, readonly: boolean, text: Streamed, serial: Serial, oldest_base: Count, saved?: Count, mine?: Count, };
 /**
  * A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
  * the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
  * unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
  * own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
+ * `saved`: `command::files::unsaved`.
  */
-export type DocPatch = { doc: DocId, rev: Count, saved_rev: Count, by: Serial, changes: Array<DocChange>, };
+export type DocPatch = { doc: DocId, rev: Count, by: Serial, changes: Array<DocChange>, saved?: Count, };
 export type DocPlace = { line: number, column: number, };
 /**
  * `copy`: a key of the view `recoverable`.
@@ -1323,10 +1327,10 @@ export type DocRedo = { doc: DocId, };
 export type DocReload = { doc: DocId, losing?: Count, };
 export type DocRevReply = { rev: Count, };
 /**
- * It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.
+ * `saved`: `command::files::unsaved` says whether it has unsaved text. `recovery`: whether that would survive a crash.
  * `checkout`: where its file is, if not in the project's own.
  */
-export type DocRow = { doc: DocId, path: FileArg, rev: Count, saved_rev: Count, disk: DiskState, line_end: LineEnd, readonly: boolean, tabs: Array<TabId>, recovery: Recovery, language?: Line, checkout?: FileArg, };
+export type DocRow = { doc: DocId, path: FileArg, rev: Count, disk: DiskState, line_end: LineEnd, readonly: boolean, tabs: Array<TabId>, recovery: Recovery, saved?: Count, language?: Line, checkout?: FileArg, };
 /**
  * `replacing`: what is on disk, as the user saw it when they chose to write over it.
  */
@@ -1334,7 +1338,7 @@ export type DocSave = { doc: DocId, rev: Count, replacing?: OnDisk, };
 /**
  * `disk`: what is in the file now.
  */
-export type DocSaveReply = { saved_rev: Count, disk: Sha256, };
+export type DocSaveReply = { saved: Count, disk: Sha256, };
 export type DocScroll = { tab: TabId, anchor?: Line, line?: number, };
 /**
  * `text` is cut when it is long.
@@ -1344,7 +1348,7 @@ export type DocState = { target: DocTarget, };
 /**
  * From `tab` on: of the editor that was asked about, or that the user looked at last.
  */
-export type DocStateReply = { doc: DocId, path: HostPath, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: boolean, disk: DiskState, lines: Count, bytes: Count, language?: Line, indent?: Line, git?: DocGit, tab?: TabId, shown_as?: DocView, line?: number, column?: number, selection?: DocSelection, visible?: LineRange, wrap?: boolean, };
+export type DocStateReply = { doc: DocId, path: HostPath, rev: Count, line_end: LineEnd, readonly: boolean, disk: DiskState, lines: Count, bytes: Count, saved?: Count, language?: Line, indent?: Line, git?: DocGit, tab?: TabId, shown_as?: DocView, line?: number, column?: number, selection?: DocSelection, visible?: LineRange, wrap?: boolean, };
 /**
  * The colours of the text at `rev`, for a browser that types in it. Each run is 16 times its length plus its
  * token, in UTF-16 units with a line end as one. With `splice` they replace a part; without `runs` the
@@ -1590,7 +1594,11 @@ export type InstructionPlanReply = { plans: Array<InstructionPlanRow>, };
  * would be now.
  */
 export type InstructionPlanRow = { harness: HarnessId, layers: Array<InstructionLayer>, conflicts: Array<Line>, applies: Applies, text: Text, digest: Sha256, up_to_date: boolean, to?: HostPath, written?: Wall, change?: ChangeId, stale?: Line, failed?: Line, };
-export type InstructionReply = { path: HostPath, hash: Sha256, change?: ChangeId, proposal?: ProposalId, backup?: AdoptionId, };
+/**
+ * What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and
+ * `mode` of a harness's own, also when only the other one was changed.
+ */
+export type InstructionReply = { path: HostPath, bytes: Count, hash?: Sha256, mode?: InstructionMode, change?: ChangeId, proposal?: ProposalId, backup?: AdoptionId, };
 export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: boolean, note?: Line, };
 export type InstructionTarget = { "kind": "everyone" } & ForEveryHarness | { "kind": "harness" } & ForOneHarness;
 export type InstructionsReply = { files: Array<InstructionRow>, native: Array<NativeRow>, };
@@ -2348,8 +2356,11 @@ export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restar
 export type ServiceDelete = { service: ServiceId, };
 export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
 export type ServiceId = string;
+/**
+ * With `service`: only that one, looked at anew, and with its text.
+ */
 export type ServiceList = { service?: ServiceId, };
-export type ServiceListReply = { services: Array<ServiceRow>, };
+export type ServiceListReply = { services: Array<ServiceRow>, text?: ServiceText, };
 /**
  * Whole lines, from where the last answer ended (`after`: its `next`), or the newest of `log`. A log that got
  * too long is put aside and another begun, so a place names its log, and the rest of the old one comes first.
@@ -2365,7 +2376,10 @@ export type ServiceLogsReply = { text: string, from: StreamPlace, next: StreamPl
  */
 export type ServiceReply = { service: ServiceId, hash: Sha256, program?: HostPath, note?: Line, };
 export type ServiceRestart = { service: ServiceId, };
-export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, changed?: ServiceSpec, every_interface?: boolean, };
+/**
+ * `changed`: the file isn't what was approved. What runs is what was, `spec`.
+ */
+export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
 /**
  * Saving is approving. Without `service`: a new one.
  */
@@ -2373,13 +2387,19 @@ export type ServiceSave = { toml: Text, service?: ServiceId, hash?: Sha256, };
 /**
  * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
  * login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
- * `deckhand`. `health` is `tcp:` and one of `ports`.
+ * `deckhand`. `health` is `tcp:` and one of `ports`. All of it as the file has it: `label` is what is shown of
+ * a name or a description.
  */
-export type ServiceSpec = { name: Line, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
+export type ServiceSpec = { name: string, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
 export type ServiceStart = { service: ServiceId, };
 export type ServiceStateReply = { service: ServiceId, status: ServiceStatus, };
 export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "unhealthy" | "stopping" | "backoff" | "away" | "failed" | "waiting_for_review";
 export type ServiceStop = { service: ServiceId, };
+/**
+ * Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are
+ * written, comments included, and the file's also when no spec can be read from it.
+ */
+export type ServiceText = { approved: Text, file?: Text, };
 export type SessionClose = { session: SessionId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };
 export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
 export type SessionFocus = { session: SessionId, };

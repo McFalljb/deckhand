@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use deckhand_files::read::read_own;
-use deckhand_os::places::{self, Cores, Which};
+use deckhand_os::places::{self, Cores};
 
 use super::Now;
 use super::system::{System, V2};
@@ -57,7 +57,7 @@ fn unit_path(system: &System, home: &Path) -> PathBuf {
 }
 
 fn text_for(run: &Path, data: &Path) -> Result<String, String> {
-    unit_text(&Cores::of(data).program(Which::Current.name(), places::CORE), run, data)
+    unit_text(&Cores::of(data).program(places::CURRENT, places::CORE), run, data)
 }
 
 /// Writes the unit and tells systemd. What a person should know of it, if anything: without a unit a core is started all the

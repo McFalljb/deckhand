@@ -1,19 +1,24 @@
-//! A file whose lock says that there is one of something. The lock is the open file's: it is gone when the last copy of its
-//! descriptor is closed, also with a process that is killed. So nothing here unlocks, and who has a copy has the lock too.
+//! A folder whose lock says that there is one of something. The lock is on the folder itself, so there is no file for it that
+//! somebody could take away, exchange or write into. It is the open folder's: it is gone when the last copy of its descriptor is
+//! closed, also with a process that is killed. So nothing here unlocks, and who has a copy has the lock too.
 //!
 //! **Whoever runs for long sees to it that there is one of it.** Whoever starts it can't, since nobody knows whether a start that
-//! was asked for earlier still comes. The session holder and the core each have a lock of their own ([`crate::places`]) and
-//! get it by [`be_the_one`], first of all and before anything slow. If they don't, they end with [`THERE_IS_ONE`]. So each
-//! may be started twice, and two never live.
+//! was asked for earlier still comes. The session holder has the lock of [`places::run_v2`], the core that of
+//! [`places::data_v2`], each for its whole life. They get it by [`be_the_one`], first of all and before anything slow. If they
+//! don't, they end with [`THERE_IS_ONE`]. So each may be started twice, and two never live. An install has the lock of
+//! [`places::Cores::folder`] while it is at work.
+//!
+//! Nobody is told which process has a lock: a file with its number would go on saying so when it is wrong.
 
-use std::fs::{File, Permissions};
+use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rustix::fs::{FileType, FlockOperation, flock};
+use rustix::fs::{FlockOperation, flock};
+
+use crate::places;
 
 /// How a holder or a core ends that finds another one: that is no failure, and whoever started it waits for the other one.
 pub const THERE_IS_ONE: u8 = 3;
@@ -21,49 +26,46 @@ pub const THERE_IS_ONE: u8 = 3;
 /// The other one may just be ending, which takes a holder two seconds.
 const OTHER_ENDS: Duration = Duration::from_secs(3);
 
-/// Waits until then for the lock of this file, which is made if there is none. `None`: somebody else has it. An error: there is
-/// something else than a file, a link for one.
-pub fn take(path: &Path, until: Instant) -> io::Result<Option<File>> {
-    let file = File::options().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("it isn't a file"));
+/// Waits until then for the lock of a folder of this user's. `None`: somebody else has it. An error: nobody could get it, and
+/// why.
+pub fn take(folder: &Path, until: Instant) -> Result<Option<File>, String> {
+    let open = places::own_folder(folder)?.ok_or_else(|| format!("{} isn't there any more. Try again", folder.display()))?;
+    if !wait_for(&open, until).map_err(|e| format!("{} can't be locked: {e}. It has to be on a disk that can do that", folder.display()))? {
+        return Ok(None);
     }
-    let _ = file.set_permissions(Permissions::from_mode(0o600)); // whatever this process was told to take away from new files
+    // whatever was looked at on the way there may have been put elsewhere while this one waited
+    if !is_at(&open, folder) {
+        return Err(format!("{} was exchanged for another folder just now. Try again", folder.display()));
+    }
+    Ok(Some(open))
+}
+
+/// For a program that runs for long: its lock, for as long as it lives. `None`: there is one already, and this one ends with
+/// [`THERE_IS_ONE`].
+pub fn be_the_one(folder: &Path) -> Result<Option<File>, String> {
+    take(folder, Instant::now() + OTHER_ENDS)
+}
+
+/// Waits until then for the lock of what is open. `false`: somebody else has it.
+pub fn wait_for(open: &File, until: Instant) -> io::Result<bool> {
     loop {
-        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(Some(file)),
+        match flock(open, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(true),
             Err(rustix::io::Errno::WOULDBLOCK) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
+            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
             Err(rustix::io::Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
     }
 }
 
-/// For a program that runs for long: its lock, for as long as it lives. `None`: there is one already, and this one ends with
-/// [`THERE_IS_ONE`].
-pub fn be_the_one(path: &Path) -> io::Result<Option<File>> {
-    let lock = take(path, Instant::now() + OTHER_ENDS)?;
-    lock.iter().for_each(sign);
-    Ok(lock)
+/// Whether nobody else has the lock of what came from another process. It is this one's then.
+pub fn is_ours(open: impl AsFd) -> bool {
+    flock(open, FlockOperation::NonBlockingLockExclusive).is_ok()
 }
 
-/// Writes down that this process has it now. That is for a person ([`signed_by`]): only the lock itself says that there is one.
-pub fn sign(lock: impl AsFd) {
-    let Ok(file) = lock.as_fd().try_clone_to_owned().map(File::from) else { return };
-    let _ = file.write_all_at(format!("{:<10}\n", std::process::id()).as_bytes(), 0); // always as long, so it never has to be cut
-}
-
-/// The process that had the lock last, by its own words.
-pub fn signed_by(path: &Path) -> Option<i32> {
-    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
-    let mut text = [0; 11];
-    file.metadata().ok()?.is_file().then(|| file.read_exact_at(&mut text, 0))?.ok()?;
-    str::from_utf8(&text).ok()?.trim_end().parse().ok()
-}
-
-/// Whether nobody else has the lock of a file that came from another process. It is this one's then.
-pub fn is_ours(lock: impl AsFd) -> bool {
-    let is_file = rustix::fs::fstat(&lock).is_ok_and(|about| FileType::from_raw_mode(about.st_mode) == FileType::RegularFile);
-    is_file && flock(lock, FlockOperation::NonBlockingLockExclusive).is_ok()
+/// Whether that is what is at this path now.
+pub fn is_at(open: impl AsFd, path: &Path) -> bool {
+    let [open, there] = [rustix::fs::fstat(open), rustix::fs::lstat(path)].map(|about| about.ok().map(|about| (about.st_dev, about.st_ino)));
+    open.is_some() && open == there
 }

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::launch::Role;
 use deckhand_holder_wire::message::{Leave, Supervise, ToHolder};
-use deckhand_os::places::{self, Cores, Which};
+use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
 use deckhand_os::sock;
 use rustix::process::Pid;
@@ -169,11 +169,15 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
         install(&rig, version, "dev.deckhand.core");
     }
     let cores = Cores::of(&rig.path("data"));
-    let link = |which: Which, to: &str| {
-        let _ = std::fs::remove_file(cores.folder().join(which.name()));
-        std::os::unix::fs::symlink(to, cores.folder().join(which.name())).unwrap();
+    let choose = |choice: &str, links: &[(&str, &str)]| {
+        std::fs::create_dir(cores.folder().join(choice)).unwrap();
+        for (name, version) in links {
+            std::os::unix::fs::symlink(format!("../{version}"), cores.folder().join(choice).join(name)).unwrap();
+        }
+        let _ = std::fs::remove_file(cores.folder().join("chosen"));
+        std::os::unix::fs::symlink(choice, cores.folder().join("chosen")).unwrap();
     };
-    link(Which::Current, TWO);
+    choose("choice-0000000000000001", &[("current", TWO)]);
     assert!(!watch(&mut core, "/no/longer/there/deckhand-core-serve").previous);
     let launched = |rig: &mut Rig, times: usize| {
         rig.wait_until("a core is started", |rig| std::fs::read_to_string(rig.path("data/launched")).unwrap_or_default().lines().count() >= times);
@@ -192,12 +196,10 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     assert_eq!(rig.read("run/v2/core.log"), "a core's own words\n");
 
     // the user goes back to the one before, while the holder runs
-    link(Which::Previous, ONE);
+    choose("choice-0000000000000002", &[("current", TWO), ("previous", ONE)]);
     core.attach(&mut rig);
     assert!(watch(&mut core, "/no/longer/there/deckhand-core-serve").previous);
-    link(Which::TurnedAway, TWO);
-    link(Which::Current, ONE);
-    link(Which::Previous, TWO);
+    choose("choice-0000000000000003", &[("current", ONE), ("previous", TWO), ("turned-away", TWO)]);
     core.leave();
     let line = launched(&mut rig, 2);
     assert!(line.starts_with(&cores.program(ONE, places::CORE).display().to_string()), "{line}");
@@ -217,19 +219,18 @@ fn a_second_holder_ends_and_says_so() {
     }
     assert_eq!(second.0.wait().unwrap().code(), Some(3));
     assert!(start.elapsed() > Duration::from_secs(2), "one that is ending would have had this time: {:?}", start.elapsed());
-    assert!(rig.log().contains(&format!("a session holder runs here already (process {}), so this one ends", rig.pid())), "{}", rig.log());
-    assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (Some(rig.pid()), 1));
+    assert!(rig.log().contains("a session holder runs here already, so this one ends"), "{}", rig.log());
+    assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (true, 1));
     core.ping();
 
-    // where a lock can't be, there is no holder either
+    // where nobody can say that it is the only one, there is no holder either
     let folder = crate::rig::folder();
-    std::fs::create_dir(folder.path().join("run/v2")).unwrap();
-    std::fs::set_permissions(folder.path().join("run/v2"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink("elsewhere", folder.path().join("run/v2/holder.lock")).unwrap();
+    std::fs::create_dir(folder.path().join("run/elsewhere")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", folder.path().join("run/v2")).unwrap();
     let mut without = std::process::Command::new(&rig.programs.holder);
     without.args(["hold", "--run"]).arg(folder.path().join("run")).arg("--data").arg(folder.path().join("data"));
     assert_eq!(without.output().unwrap().status.code(), Some(1));
-    assert!(!folder.path().join("run/v2/elsewhere").exists() && places::holder_sockets(&folder.path().join("run")).unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(folder.path().join("run/elsewhere")).unwrap().count(), 0);
 }
 
 /// It was told to end by the system, and one of its programs takes its time. The next one listens only when it is gone, and
@@ -243,14 +244,13 @@ fn the_next_holder_waits_for_one_that_is_ending() {
     let first = rig.socket().unwrap();
     process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
     let mut second = rig.another();
-    let pid = second.0.id() as i32;
     rig.wait_until("the second one listens", |rig| {
         let is_there = rig.socket().is_some_and(|socket| socket != first);
         assert!(!is_there || rig.has_ended(), "both of them are there");
         is_there
     });
     assert!(second.0.try_wait().unwrap().is_none());
-    assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (Some(pid), 1));
+    assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (true, 1));
 }
 
 /// Its start hangs, and is over as soon as it is told to end.

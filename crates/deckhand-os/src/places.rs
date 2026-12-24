@@ -8,7 +8,7 @@ use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sock;
@@ -96,13 +96,11 @@ pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
 const V2: &str = "v2";
 /// In [`run_v2`].
 pub const CORE_SOCKET: &str = "core.sock";
-/// In [`run_v2`]. The holder has it for its whole life, through every upgrade ([`crate::lock`]).
-pub const HOLDER_LOCK: &str = "holder.lock";
 
 /// The longest path that a socket can have, without the zero at its end.
 const SOCKET_PATH_MOST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 
-/// `<run>/v2`, where v2's sockets and logs are.
+/// `<run>/v2`, where v2's sockets and logs are. The holder has its lock ([`crate::lock`]), through every upgrade.
 pub fn run_v2(run: &Path) -> PathBuf {
     run.join(V2)
 }
@@ -152,6 +150,13 @@ pub fn prepare_run(run: &Path) -> Result<PathBuf, String> {
     Ok(place)
 }
 
+/// Opens a file in a folder of ours that several processes use at once, such as a log: to read, and to write at its end. It is
+/// made if there is none. Through no link, and nothing but a file, which can't hold anybody up.
+pub fn own_file(path: &Path) -> io::Result<File> {
+    let file = File::options().read(true).append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("it isn't a file")) }
+}
+
 /// What others may not do with a folder of ours. Below the data folder that is as the user has it.
 const CHANGE: (u32, &str) = (0o022, " that nobody else can change");
 const ENTER: (u32, &str) = (0o077, " that nobody else can enter");
@@ -166,23 +171,30 @@ fn make_ours(path: &Path, others: (u32, &str)) -> Result<bool, String> {
         Err(e) => Err(e),
     };
     let made = made.map_err(|e| format!("{} can't be made: {e}", path.display()))?;
-    is_ours(path, others).map(|()| made)
+    open_ours(path, others).map(|_| made)
 }
 
-/// Whether it is a real folder of this user's. Never through a link: somebody else could have put it there, and one of the
-/// user's own can lead into v1's folders, which have the same names in them.
-fn is_ours(path: &Path, (others, what): (u32, &str)) -> Result<(), String> {
-    let about = path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?;
-    if !about.is_dir() || about.uid() != rustix::process::geteuid().as_raw() || about.mode() & others != 0 {
-        return Err(format!("{} has to be a folder of yours{what}, and no link", path.display()));
-    }
-    Ok(())
+/// A real folder of this user's, opened. `None`: there is nothing. Never through a link: somebody else could have put it there,
+/// and one of the user's own can lead into v1's folders, which have the same names in them.
+fn open_ours(path: &Path, (others, what): (u32, &str)) -> Result<Option<File>, String> {
+    let none_of_ours = || format!("{} has to be a folder of yours{what}, and no link", path.display());
+    let folder = match File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path) {
+        Ok(folder) => folder,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => return Err(none_of_ours()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let about = folder.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if about.uid() == rustix::process::geteuid().as_raw() && about.mode() & others == 0 { Ok(Some(folder)) } else { Err(none_of_ours()) }
+}
+pub(crate) fn own_folder(path: &Path) -> Result<Option<File>, String> {
+    open_ours(path, ANYTHING)
 }
 
-/// The core of a data folder has this for its whole life ([`crate::lock`]). Getting it is the first thing that a core does,
-/// before its store and everything else that can take long, in [a folder of ours](Cores::make).
-pub fn core_lock(data: &Path) -> PathBuf {
-    data.join(V2).join("core.lock")
+/// `<data>/v2`. The core has its lock ([`crate::lock`]): getting it is the first thing that a core does, before its store and
+/// everything else that can take long. [`Cores::make`] makes it.
+pub fn data_v2(data: &Path) -> PathBuf {
+    data.join(V2)
 }
 
 // ---- the installed cores
@@ -195,36 +207,58 @@ pub const BUNDLE: &str = "Deckhand Core.app";
 pub const PROGRAMS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/MacOS" } else { "" };
 pub const INTEGRATIONS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/Resources/integrations" } else { "" };
 
-/// A link to a version's folder, beside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Which {
-    /// **The one that is started, always.** Nobody who starts a core looks at anything else.
-    Current,
-    /// The other one that is kept.
-    Previous,
-    /// The one that the user turned away from: an install of it leaves the current one alone.
-    TurnedAway,
+/// In [`Cores::folder`]: the link to the folder with the links that say what is chosen. **That one link is all that is ever
+/// changed,** so there is nothing between an old choice and a new one.
+pub const CHOSEN: &str = "chosen";
+/// The core that is started, as a path from there. systemd's unit has it in its command.
+pub const CURRENT: &str = "chosen/current";
+/// What the folder is called that [`CHOSEN`] leads to, and then 16 hex digits. Each choice has a new one.
+pub const CHOICE: &str = "choice-";
+
+pub fn is_choice(name: &OsStr) -> bool {
+    name.to_str().and_then(|name| name.strip_prefix(CHOICE)).is_some_and(|digits| is_hex(digits, 16))
 }
 
-impl Which {
-    pub const ALL: [Self; 3] = [Self::Current, Self::Previous, Self::TurnedAway];
+/// Which of the installed versions are meant. The folder of one can be gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// **The one that is started, always.** Nobody who starts a core looks at anything else.
+    pub current: String,
+    /// The other one that is kept.
+    pub previous: Option<String>,
+    /// The one that the user turned away from: an install of it leaves the current one alone.
+    pub turned_away: Option<String>,
+}
 
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Current => "current",
-            Self::Previous => "previous",
-            Self::TurnedAway => "turned-away",
-        }
+impl Choice {
+    /// Its links by their names, and the version that each leads to.
+    pub fn links(&self) -> [(&'static str, Option<&str>); 3] {
+        let [current, previous, turned_away] = LINKS;
+        [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref())]
     }
 }
+const LINKS: [&str; 3] = ["current", "previous", "turned-away"];
 
 /// `<version>-<12 hex digits>`: how the folder of an installed version is called.
 pub fn is_version(name: &str) -> bool {
     name.rsplit_once('-').is_some_and(|(version, hash)| !version.is_empty() && !version.starts_with('.') && !version.contains('/') && is_hex(hash, 12))
 }
 
-/// `<data>/v2/core`: a folder for each installed version, and the links. `deckhand-core-serve` changes them, by `install` and
-/// `use-previous`; everybody else reads them here.
+/// Where a link leads. `None`: there is nothing. For every link that somebody can exchange meanwhile.
+pub fn read_link(path: &Path) -> io::Result<Option<String>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read_link(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // macOS says that of a link that is exchanged for another one at this very moment
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && tries < 100 => tries += 1,
+            to => return to?.into_os_string().into_string().map(Some).map_err(|_| io::ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+/// `<data>/v2/core`: a folder for each installed version, and what is chosen of them. `deckhand-core-serve` changes that, by
+/// `install` and `use-previous`; everybody else reads it here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cores {
     folder: PathBuf,
@@ -232,8 +266,9 @@ pub struct Cores {
 
 impl Cores {
     pub fn of(data: &Path) -> Self {
-        Self { folder: data.join(V2).join("core") }
+        Self { folder: data_v2(data).join("core") }
     }
+    /// Whoever changes something in it has its lock ([`crate::lock`]).
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -261,38 +296,47 @@ impl Cores {
     /// Whether the folder is there. An error: something else is, and nothing of ours may be done there.
     pub fn is_there(&self) -> Result<bool, String> {
         let [_, v2, folder] = self.way();
-        for path in [v2, folder] {
-            if path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-                return Ok(false);
-            }
-            is_ours(path, ANYTHING)?;
-        }
-        Ok(true)
+        Ok(own_folder(v2)?.is_some() && own_folder(folder)?.is_some())
     }
 
-    /// The version that a link leads to, whose folder may be gone. `None`: there is no such link. An error: it leads to no
-    /// version beside it, or [the folder](Self::is_there) isn't ours, so nobody can tell what is meant.
-    pub fn version(&self, which: Which) -> Result<Option<String>, String> {
+    /// The folder that [`CHOSEN`] leads to, by its name. `None`: nothing was ever installed.
+    pub fn followed(&self) -> Result<Option<String>, String> {
+        let link = self.folder.join(CHOSEN);
+        let to = read_link(&link).ok().filter(|to| to.as_ref().is_none_or(|to| is_choice(to.as_ref())));
+        to.ok_or_else(|| format!("{} isn't a link to what is chosen. Install Deckhand again", link.display()))
+    }
+
+    /// What is chosen, all of it as it was at one moment. `None`: nothing is installed. An error: nobody can tell what is meant,
+    /// or [the folder](Self::is_there) isn't ours.
+    pub fn choice(&self) -> Result<Option<Choice>, String> {
         if !self.is_there()? {
             return Ok(None);
         }
-        let link = self.folder.join(which.name());
-        let to = match std::fs::read_link(&link) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            to => to.ok().and_then(|to| to.into_os_string().into_string().ok()),
+        let version = |link: PathBuf| match read_link(&link) {
+            Ok(None) => Ok(None),
+            Ok(Some(to)) if to.strip_prefix("../").is_some_and(is_version) => Ok(Some(to[3..].to_owned())),
+            _ => Err(format!("{} isn't a link to a version. Install Deckhand again", link.display())),
         };
-        to.filter(|to| is_version(to)).map(Some).ok_or_else(|| format!("{} isn't a link to a version beside it", link.display()))
+        loop {
+            let Some(followed) = self.followed()? else { return Ok(None) };
+            let [current, previous, turned_away] = LINKS.map(|name| version(self.folder.join(&followed).join(name)));
+            if self.followed()?.as_ref() != Some(&followed) {
+                continue; // something else is chosen by now, and what was read may have been about to go
+            }
+            let current = current?.ok_or_else(|| format!("{} leads to no version. Install Deckhand again", self.folder.join(CURRENT).display()))?;
+            return Ok(Some(Choice { current, previous: previous?, turned_away: turned_away? }));
+        }
     }
 
-    /// Where a program of a version is. `version` can be a link's name.
+    /// Where a program of a version is. [`CURRENT`] is one, too.
     pub fn program(&self, version: impl AsRef<OsStr>, name: &str) -> PathBuf {
         self.folder.join(version.as_ref()).join(PROGRAMS).join(name)
     }
 
     /// Whether there is another core that the user can go back to.
     pub fn has_previous(&self) -> bool {
-        let [Ok(Some(current)), Ok(Some(previous))] = [Which::Current, Which::Previous].map(|which| self.version(which)) else { return false };
-        previous != current && self.program(previous, CORE).is_file()
+        let previous = self.choice().ok().flatten().and_then(|choice| choice.previous);
+        previous.is_some_and(|previous| self.program(previous, CORE).is_file())
     }
 }
 

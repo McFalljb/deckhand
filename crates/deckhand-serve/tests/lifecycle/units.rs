@@ -26,6 +26,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_unit_says_what_the_first_versions_did", the_unit_says_what_the_first_versions_did),
     ("the_core_is_the_unit_if_that_is_ours", the_core_is_the_unit_if_that_is_ours),
     ("what_systemd_refuses_is_started_in_another_way", what_systemd_refuses_is_started_in_another_way),
+    ("each_is_started_as_it_is_chosen_at_that_moment", each_is_started_as_it_is_chosen_at_that_moment),
     ("a_unit_that_cannot_be_read_holds_nobody_up", a_unit_that_cannot_be_read_holds_nobody_up),
     ("a_start_that_comes_late_is_no_second_one", a_start_that_comes_late_is_no_second_one),
     ("twenty_launches_at_once_start_one_of_each_however_slow_systemd_is", twenty_launches_at_once_start_one_of_each_however_slow_systemd_is),
@@ -115,7 +116,7 @@ fn start_the_unit(data: &Path) {
     let run = places::run_folder(data, &system.account.unwrap().home);
     let nothing = fs::File::options().read(true).write(true).open("/dev/null").unwrap();
     let unit = Start {
-        program: &Cores::of(data).program("current", places::CORE),
+        program: &Cores::of(data).program(places::CURRENT, places::CORE),
         arguments: &["serve".as_ref(), "--run".as_ref(), run.as_ref(), "--data".as_ref(), data.as_ref()],
         environment: &[("BY", "the unit".as_ref())],
         input: nothing.as_fd(),
@@ -151,7 +152,7 @@ fn unit(rig: &Rig) -> std::path::PathBuf {
     rig.home.join(".config/systemd/user").join(format!("{}.unit.service", rig.family()))
 }
 fn text(rig: &Rig) -> String {
-    unit_text(&rig.cores().program("current", places::CORE), &rig.run, &rig.data).unwrap()
+    unit_text(&rig.cores().program(places::CURRENT, places::CORE), &rig.run, &rig.data).unwrap()
 }
 
 const LINGER: &str = "loginctl show-user UID --property=Linger";
@@ -243,6 +244,28 @@ fn what_systemd_refuses_is_started_in_another_way() {
     }
 }
 
+/// The user goes back to the core before while the holder is being started. By the unit or in a scope, it is that one that runs
+/// then, and that is told.
+fn each_is_started_as_it_is_chosen_at_that_moment() {
+    for has_unit in [true, false] {
+        let rig = with_tools(if has_unit { Rig::at_home() } else { Rig::new() });
+        let [one, two] = ["one", "two"].map(|mark| rig.install(&rig.package(mark)));
+        rig.play(json!({ "scope": "is slow" }));
+        calls(&rig);
+        let said = std::thread::scope(|scope| {
+            let launch = scope.spawn(|| rig.launch().unwrap());
+            rig.wait_until("the holder is being started", || !calls(&rig).is_empty());
+            assert_eq!(rig.use_previous().unwrap(), one);
+            launch.join().unwrap()
+        });
+        rig.check_one_of_each();
+        let [start] = &rig.starts()[..] else { panic!("one core was started") };
+        assert!(start["program"].as_str().unwrap().contains(&one) && (start["environment"].get("BY").is_some() == has_unit), "{start}");
+        assert!(said.contains(&format!("started the session holder of version {two} (process {}", rig.holder())), "{said}");
+        assert!(said.contains(&format!("started the core of version {one} (process {}", rig.core())), "{said}");
+    }
+}
+
 fn a_unit_that_cannot_be_read_holds_nobody_up() {
     let rig = with_tools(Rig::at_home());
     rig.install(&rig.package("one"));
@@ -292,7 +315,7 @@ fn a_program_is_in_a_scope_of_its_own_or_started_directly() {
 /// What the first version's unit had to say, and why (`src/core/systemd_unit_test.odin`). Written down here, and not taken from the
 /// program.
 fn the_unit_says_what_the_first_versions_did() {
-    let core = Path::new("/home/u/.local/share/deckhand/v2/core/current/deckhand-core-serve");
+    let core = Path::new("/home/u/.local/share/deckhand/v2/core/chosen/current/deckhand-core-serve");
     let text = unit_text(core, Path::new("/home/u/.local/state/deckhand/run"), Path::new("/home/u/.local/share/deckhand")).unwrap();
     let mut section = "";
     let lines: Vec<_> = text
@@ -310,7 +333,7 @@ fn the_unit_says_what_the_first_versions_did() {
         ("[Unit]", "StartLimitBurst=5"),
         // a program that can't be run is a start that fails, and then it is started in another way
         ("[Service]", "Type=exec"),
-        ("[Service]", r#"ExecStart="/home/u/.local/share/deckhand/v2/core/current/deckhand-core-serve" serve --run "/home/u/.local/state/deckhand/run" --data "/home/u/.local/share/deckhand""#),
+        ("[Service]", r#"ExecStart="/home/u/.local/share/deckhand/v2/core/chosen/current/deckhand-core-serve" serve --run "/home/u/.local/state/deckhand/run" --data "/home/u/.local/share/deckhand""#),
         ("[Service]", "Restart=on-failure"),
         ("[Service]", "RestartSec=2"),
         // wrong arguments, and another core that runs
@@ -392,7 +415,7 @@ fn a_start_that_comes_late_is_no_second_one() {
     rig.install(&rig.package("one"));
     rig.play(json!({ "scope": "is slow" }));
     calls(&rig);
-    let mut launcher = rig.command(&rig.cores().program("current", places::CORE), &["launch"]).spawn().unwrap();
+    let mut launcher = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]).spawn().unwrap();
     rig.wait_until("systemd-run is at it", || !calls(&rig).is_empty());
     launcher.kill().unwrap();
     launcher.wait().unwrap();
@@ -410,7 +433,7 @@ fn twenty_launches_at_once_start_one_of_each_however_slow_systemd_is() {
     let rig = with_tools(Rig::new());
     rig.install(&rig.package("one"));
     rig.play(json!({ "scope": "is slow" }));
-    let program = rig.cores().program("current", places::CORE);
+    let program = rig.cores().program(places::CURRENT, places::CORE);
     let done: Vec<_> = rig.never_two(|| {
         let all: Vec<_> = (0..20).map(|_| rig.command(&program, &["launch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
         let done = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();

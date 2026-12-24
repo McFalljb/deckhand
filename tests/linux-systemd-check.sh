@@ -47,7 +47,7 @@ installed() { # DATA PROGRAM: what an install has to leave
 	diff -r "$package" "$folder" || fail "$folder isn't what was installed"
 	[ -x "$folder/deckhand-plugin-host" ] || fail "no deckhand-plugin-host that can be run"
 	[ -d "$folder/copilot" ] || fail "no copilot/"
-	[ "$(readlink "$1/v2/core/current")" = "$(basename "$folder")" ] || fail "current doesn't lead to $folder"
+	[ "$(readlink -f "$1/v2/core/chosen/current")" = "$(readlink -f "$folder")" ] || fail "current doesn't lead to $folder"
 }
 
 # ---- part 1
@@ -58,7 +58,7 @@ installed() { # DATA PROGRAM: what an install has to leave
 	serve=$("$package/deckhand-core-serve" install --data "$data")
 	installed "$data" "$serve"
 	[ "$("$serve" install --data "$data")" = "$serve" ] || fail "the same one again is another version"
-	[ "$(find "$data/v2/core" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 1 ] || fail "the same one again left a second copy"
+	[ "$(find "$data/v2/core" -mindepth 1 -maxdepth 1 -type d -not -name 'choice-*' | wc -l)" = 1 ] || fail "the same one again left a second copy"
 	[ "$(ls -la --time-style=full-iso "$units" 2>/dev/null || true)" = "$before" ] || fail "$units has changed"
 	"$serve" check | grep -q '"holder_wire"' || fail "check says $("$serve" check)"
 	ok "part 1"
@@ -177,7 +177,7 @@ ends_with() { # CODE RESTARTS: how the unit's program ends that is started now, 
 		until_is NRestarts '[1-9]*'
 	fi
 }
-flock -F "$data/v2/core.lock" sleep 60 &
+flock -F "$data/v2" sleep 60 &
 other=$!
 ends_with 3 none
 kill $other

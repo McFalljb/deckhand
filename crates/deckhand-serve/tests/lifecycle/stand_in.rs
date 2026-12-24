@@ -20,6 +20,7 @@ use deckhand_os::process::{self, Life};
 use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
 use deckhand_serve::launch::system::{Manager, Names, System};
+use deckhand_serve::versions::Users;
 use deckhand_trust::AuditToken;
 use rustix::process::Pid;
 use serde_json::{Value, json};
@@ -37,6 +38,11 @@ pub fn play(words: &[&str]) -> ! {
             _ => exit(2), // as for every wrong use
         },
         ["tool", tool, data, rest @ ..] => crate::stand_in::tool(tool, Path::new(data), rest),
+        // `remove --data DIR`: the versions that aren't chosen, as if nothing ran
+        ["remove", ..] => {
+            deckhand_serve::versions::remove_unused(&after("--data").unwrap(), &Users { processes: &[], children: &[] }).unwrap();
+            ExitCode::SUCCESS
+        }
         // `copy --data DIR --from PROGRAM`: an install of somebody else's folder
         ["copy", ..] => {
             let (data, from) = (after("--data").unwrap(), after("--from").unwrap());
@@ -124,7 +130,7 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     note_down(run, data);
     // as every core does, before anything that takes long
     Cores::of(data).make().unwrap();
-    let Some(_lock) = lock::be_the_one(&places::core_lock(data)).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
+    let Some(_lock) = lock::be_the_one(&places::data_v2(data)).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
     let how = if data.join("stand-in.json").is_file() && !is_alone() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
     match how.as_str() {
         "runs" => {}

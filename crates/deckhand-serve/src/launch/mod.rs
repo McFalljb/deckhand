@@ -3,7 +3,7 @@
 //!
 //! **Never two of one kind,** and that isn't the launcher's doing: a holder or a core that finds another one ends by itself
 //! ([`deckhand_os::lock`]). So a launcher starts what doesn't answer, needs no proof that nothing of an earlier start still comes,
-//! and says at the end who answers.
+//! and says at the end who answers. Which process that is and what it runs is the system's word, never a file's.
 //!
 //! It always comes to its end within a limit. Whoever is started belongs to the system and not to the launcher: a job of
 //! launchd's ([`launchd`]), or the user's own unit or a scope ([`systemd`]). If the system refuses, it is started directly.
@@ -18,24 +18,22 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deckhand_os::process::{self, Exit};
+use deckhand_os::places::{Cores, own_file};
+use deckhand_os::process::Exit;
 use deckhand_os::start::Start;
-use deckhand_os::{lock, places};
+use deckhand_os::{lock, places, process};
 use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
-use crate::versions::{self, Chosen};
+use crate::versions;
 use answers::Found;
 use system::{Manager, System};
 
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
-/// How a holder or a core ends that finds another one.
-const THERE_IS_ONE: i32 = lock::THERE_IS_ONE as i32;
 /// How long `systemd-run` may take to become the program that it is to start.
 const SCOPE_WAIT: Duration = Duration::from_secs(3);
 
@@ -87,7 +85,10 @@ struct Launch<'a> {
 pub fn launch(system: &System, run: &Path, data: &Path, until: Instant, say: &mut dyn FnMut(String)) -> Result<(), String> {
     let place = places::prepare_run(run)?;
     let proof = NotForked::proof().ok_or("this process is a copy of another one, and can't tell who is Deckhand's")?;
-    let _one = only_one(&place.join("launch.lock"), until).map_err(|why| format!("Deckhand is being started already, and that takes long: {why}"))?;
+    // (whoever gets by this starts something that then finds the other one)
+    let path = place.join("launch.lock");
+    let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
+    let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
     Launch { system, run, data, place, proof, until, say }.everything()
 }
 
@@ -103,12 +104,11 @@ impl Launch<'_> {
             (self.say)(format!("the core runs already (process {})", core.pid));
             return Ok(());
         }
-        let chosen = versions::chosen(self.data)?;
         if holder.is_none() {
-            self.start(Part::Holder, &chosen)?;
+            self.start(Part::Holder)?;
         }
         if core.is_none() {
-            self.start(Part::Core, &chosen)?;
+            self.start(Part::Core)?;
         }
         Ok(())
     }
@@ -133,19 +133,15 @@ impl Launch<'_> {
     }
 
     /// Starts one and waits until one answers, which can be another one that was there already.
-    fn start(&mut self, part: Part, chosen: &Chosen) -> Result<(), String> {
+    fn start(&mut self, part: Part) -> Result<(), String> {
         let (name, mut log) = (part.name(), self.place.join(part.pick("holder.log", "core.log")));
-        if let Err(e) = open_log(&log) {
+        if let Err(e) = own_file(&log) {
             (self.say)(format!("{} can't be written, so what {name} says is lost: {e}", log.display()));
             log = "/dev/null".into();
         }
         let begins = log.metadata().map_or(0, |about| about.len());
-        let started = self.begin(part, chosen, &log)?;
-        let by = match &started {
-            Started::Child(pid) => format!("process {pid}"),
-            Started::Job(label) => format!("launchd's job {label}"),
-            Started::Unit => format!("systemd's unit {}", self.system.names.unit),
-        };
+        let locked = part.pick(self.place.clone(), places::data_v2(self.data));
+        let mut started = self.begin(part, &log)?;
         let mut there_is_one = false;
         let mut ask_at = Instant::now() + Duration::from_millis(300);
         loop {
@@ -157,26 +153,41 @@ impl Launch<'_> {
                 ask_at = now + Duration::from_millis(500);
                 match (self.now(&started), &found) {
                     (Now::Runs(pid), Some(found)) => there_is_one = found.pid.as_raw_nonzero().get() != pid,
-                    (Now::Ended { .. }, Some(_)) | (Now::Ended { code: Some(THERE_IS_ONE), .. }, _) => there_is_one = true,
-                    (Now::Ended { how, .. }, None) => return Err(format!("{name} of {} was started ({by}), but it ended at once ({how}). {}", chosen.name, self.said(&started, &log, begins))),
+                    (Now::Ended { .. }, Some(_)) => there_is_one = true,
+                    (Now::Ended { code, .. }, None) if code == Some(lock::THERE_IS_ONE.into()) => there_is_one = true,
+                    (Now::Ended { how, .. }, None) => return Err(format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins))),
                     _ => {}
                 }
             }
-            if let Some(found) = found {
-                let who = if matches!(started, Started::Child(_)) { by } else { format!("process {}, {by}", found.pid) };
-                (self.say)(if there_is_one { format!("{name} runs already (process {})", found.pid) } else { format!("started {name} of {} ({who})", chosen.name) });
+            if let Some(Found { pid, .. }) = found {
+                let version = versions::that_runs(&Cores::of(self.data), pid).map(|version| format!(" of version {version}")).unwrap_or_default();
+                let by = if matches!(started, Started::Child(_)) { String::new() } else { format!(", {}", self.by(&started)) };
+                (self.say)(if there_is_one { format!("{name} runs already (process {pid})") } else { format!("started {name}{version} (process {pid}{by})") });
                 return Ok(());
             }
+            if there_is_one {
+                // the other one may have ended since
+                there_is_one = lock::take(&locked, now)?.is_none();
+                if !there_is_one && !is_over {
+                    started = self.begin(part, &log)?;
+                }
+            }
             if is_over && there_is_one {
-                let lock = part.pick(self.place.join(places::HOLDER_LOCK), places::core_lock(self.data));
-                let who = lock::signed_by(&lock).map(|pid| format!(" (process {pid})")).unwrap_or_default();
-                let with_it = part.pick(", and its sessions with it", "");
-                return Err(format!("{name} runs already{who}, but doesn't answer. Try again; if it stays so, end that process{with_it}"));
+                let help = "nobody can say which process it is. Try again; if it stays so, log out and in again, or restart";
+                return Err(format!("{name} is there already, by its lock on {}, but it doesn't answer, and {help}", locked.display()));
             }
             if is_over {
-                return Err(format!("{name} of {} was started ({by}), but doesn't answer yet. It goes on, and may only need more time. {}", chosen.name, self.said(&started, &log, begins)));
+                return Err(format!("{name} was started ({}), but doesn't answer yet. It goes on, and may only need more time. {}", self.by(&started), self.said(&started, &log, begins)));
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn by(&self, started: &Started) -> String {
+        match started {
+            Started::Child(pid) => format!("process {pid}"),
+            Started::Job(label) => format!("launchd's job {label}"),
+            Started::Unit => format!("systemd's unit {}", self.system.names.unit),
         }
     }
 
@@ -209,8 +220,8 @@ impl Launch<'_> {
 
     /// Starts it in the best way that there is. What the system refused is told, since it matters to whoever looks for the
     /// reason of something later.
-    fn begin(&mut self, part: Part, chosen: &Chosen, log: &Path) -> Result<Started, String> {
-        let program = part.pick(&chosen.holder, &chosen.core);
+    fn begin(&mut self, part: Part, log: &Path) -> Result<Started, String> {
+        let program = &versions::to_start(self.data, part.pick(places::HOLDER, places::CORE))?;
         let arguments: [&OsStr; 5] = [part.pick("hold", "serve").as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
         let names = self.system.names;
         let refused = match &self.system.manager {
@@ -247,7 +258,7 @@ impl Launch<'_> {
 
     fn directly(&self, program: &Path, arguments: &[&OsStr], log: &Path) -> std::io::Result<Pid> {
         let nothing = File::options().read(true).write(true).open("/dev/null")?;
-        let log = open_log(log);
+        let log = own_file(log);
         let output = log.as_ref().unwrap_or(&nothing);
         let environment = self.system.environment();
         let environment: Vec<_> = environment.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
@@ -276,25 +287,10 @@ impl Launch<'_> {
     }
 }
 
-/// Waits until then to be the only one who has this lock.
-pub(crate) fn only_one(path: &Path, until: Instant) -> Result<File, String> {
-    match lock::take(path, until) {
-        Ok(Some(file)) => Ok(file),
-        Ok(None) => Err(format!("another process has {}", path.display())),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-/// Opens a log, to write at its end or to read. Through no link, and nothing but a file, which can't hold anybody up.
-fn open_log(path: &Path) -> std::io::Result<File> {
-    let file = File::options().read(true).append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::other("it isn't a file")) }
-}
-
 /// The last line that was written to a log since it was so long, but for what every panic says at its end.
 fn last_words(log: &Path, since: u64) -> Option<String> {
     const MOST: u64 = 4096;
-    let mut file = open_log(log).ok()?;
+    let mut file = own_file(log).ok()?;
     let length = file.metadata().ok()?.len();
     // (a log that is shorter by now was begun anew)
     let from = if length < since { 0 } else { since }.max(length.saturating_sub(MOST));

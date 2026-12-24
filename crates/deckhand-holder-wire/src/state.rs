@@ -83,9 +83,10 @@ pub struct Child {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Owner {
     Listener,
-    /// The holder's own, which says that there is one of it. It is in every state.
+    /// The folder with the holder's sockets, locked: that there is one of it. It is in every state. A holder that is only tried
+    /// gets it without the lock.
     HolderLock,
-    /// The one that a core gave it.
+    /// The one that a core gave it. A holder that is only tried gets some file instead.
     Lock,
     /// A terminal: its input and output.
     Terminal(ChildKey),

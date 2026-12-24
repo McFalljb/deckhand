@@ -26,7 +26,7 @@ mod upgrade;
 
 pub(crate) use check::answer as check_for_a_holder;
 #[cfg(target_os = "macos")]
-pub(crate) use hold::{prepare, settle};
+pub(crate) use hold::settle;
 #[cfg(target_os = "macos")]
 pub(crate) use log::Log;
 #[cfg(target_os = "macos")]
@@ -46,7 +46,7 @@ use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::record::{Front, Process, Program};
 use deckhand_holder_wire::state::{Owner, State};
 use deckhand_holder_wire::{ChildKey, Moment, Versions};
-use deckhand_os::{lock, poll, wake};
+use deckhand_os::{lock, places, poll, wake};
 use rustix::fs::FileType;
 
 use given::Given;
@@ -55,9 +55,8 @@ use links::{Links, Sent};
 #[cfg(not(target_os = "macos"))]
 use log::Log;
 
-/// Everything of v2's is below the folder that v1 has its own in.
 fn folder(run_dir: &str) -> PathBuf {
-    Path::new(run_dir).join("v2")
+    places::run_v2(Path::new(run_dir))
 }
 
 pub(crate) struct World {
@@ -165,15 +164,16 @@ fn everything<'a>(links: &'a Links, kids: &'a Kids) -> impl Iterator<Item = (Own
     first.into_iter().filter_map(|(owner, fd)| Some((owner, fd?))).chain(kids.streams())
 }
 
-/// Whether a descriptor that came with a state can be what the state says.
-fn is_what_it_is_said_to_be(owner: Owner, fd: &OwnedFd, socket: &str) -> Result<(), &'static str> {
+/// Whether a descriptor that came with a state can be what the state says. `ours`: it is to be this program's for good, and
+/// isn't only shown to it.
+fn is_what_it_is_said_to_be(owner: Owner, fd: &OwnedFd, state: &State, ours: bool) -> Result<(), &'static str> {
     let kind = rustix::fs::fstat(fd).map(|about| FileType::from_raw_mode(about.st_mode));
     let right = match owner {
         Owner::Listener => {
             let address = rustix::net::getsockname(fd).ok().and_then(|a| rustix::net::SocketAddrUnix::try_from(a).ok());
-            address.is_some_and(|a| a.path_bytes() == Some(socket.as_bytes()))
+            address.is_some_and(|a| a.path_bytes() == Some(state.socket.as_bytes()))
         }
-        Owner::HolderLock => lock::is_ours(fd),
+        Owner::HolderLock => lock::is_at(fd, &folder(&state.run_dir)) && (!ours || lock::is_ours(fd)),
         Owner::Lock => kind == Ok(FileType::RegularFile),
         Owner::Terminal(_) => rustix::pty::ptsname(fd, vec![]).is_ok(),
         Owner::Input(_) | Owner::Output(_) | Owner::Errors(_) => kind == Ok(FileType::Fifo),

@@ -8,8 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use deckhand_os::places;
-use deckhand_os::process;
+use deckhand_os::{lock, places, process};
 use serde_json::json;
 
 use crate::installs::said;
@@ -24,6 +23,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_dead_holders_socket_is_in_nobodys_way", a_dead_holders_socket_is_in_nobodys_way),
     ("a_version_that_was_changed_is_not_started", a_version_that_was_changed_is_not_started),
     ("a_core_that_ends_or_hangs_is_told_in_a_sentence", a_core_that_ends_or_hangs_is_told_in_a_sentence),
+    ("whoever_had_the_lock_can_be_gone_by_now", whoever_had_the_lock_can_be_gone_by_now),
+    ("what_keeps_a_launcher_from_its_lock_is_told_as_it_is", what_keeps_a_launcher_from_its_lock_is_told_as_it_is),
     ("a_log_that_cannot_be_written_is_told", a_log_that_cannot_be_written_is_told),
     ("without_an_account_nothing_is_guessed", without_an_account_nothing_is_guessed),
     ("who_is_from_a_login_that_has_ended_is_replaced", who_is_from_a_login_that_has_ended_is_replaced),
@@ -34,7 +35,7 @@ fn from_nothing_a_holder_and_a_core_run() {
     let rig = Rig::new();
     let version = rig.install(&rig.package("one"));
     // however whoever asks for it was started itself: an agent in one of Deckhand's own terminals
-    let mut command = rig.command(&rig.cores().program("current", places::CORE), &["launch"]);
+    let mut command = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]);
     command.env("DECKHAND_TOKEN", "secret").env("HOME", "/tmp").env("CLAUDE_CONFIG_DIR", "/x").stdout(Stdio::piped());
     let leaked = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 70).unwrap();
     rustix::io::fcntl_setfd(&leaked, rustix::io::FdFlags::empty()).unwrap();
@@ -110,7 +111,7 @@ fn launches_at_once_start_one_of_each() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
     for round in 1..=3 {
-        let program = rig.cores().program("current", places::CORE);
+        let program = rig.cores().program(places::CURRENT, places::CORE);
         let all: Vec<_> = (0..6).map(|_| rig.command(&program, &["launch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
         let done: Vec<_> = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();
         rig.check_one_of_each();
@@ -210,12 +211,12 @@ fn a_version_that_was_changed_is_not_started() {
 
 fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     let rig = Rig::new();
-    let version = rig.install(&rig.package("one"));
+    rig.install(&rig.package("one"));
     rig.play(json!({ "core": "ends" }));
     let begin = Instant::now();
     let why = rig.launch().unwrap_err();
     assert!(begin.elapsed() < SOON / 2, "nobody waits for one that has ended: {:?}", begin.elapsed());
-    assert!(why.contains(&format!("the core of version {version} was started")) && why.contains("ended at once (exit") && why.contains("core.log: the core's store is broken"), "{why}");
+    assert!(why.contains("the core was started (process ") && why.contains("ended at once (exit") && why.contains("core.log: the core's store is broken"), "{why}");
     assert_eq!((rig.starts().len(), rig.running("serve")), (1, vec![]), "it isn't tried in another way");
     let holder = rig.holder();
 
@@ -224,14 +225,61 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     assert!(why.contains("doesn't answer yet") && why.contains("core.log"), "{why}");
     let core = rig.core(); // it may be busy with what is the user's
     assert_eq!(rig.holder(), holder);
-    // another one is started, and finds it
+    // another one is started, and finds it. Nobody can say which one that is
     let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
-    assert!(why.contains(&format!("the core runs already (process {core}), but doesn't answer")), "{why}");
+    assert!(why.contains(&format!("the core is there already, by its lock on {}, but it doesn't answer", rig.data.join("v2").display())), "{why}");
+    assert!(why.contains("log out and in again, or restart") && !why.contains(&core.to_string()), "{why}");
     assert_eq!((rig.starts().len(), rig.core(), rig.holder()), (3, core, holder));
     rig.kill(rig.core());
     rig.play(json!({ "core": "runs" }));
     rig.launch().unwrap();
     rig.check_one_of_each();
+}
+
+/// Somebody has the lock and doesn't listen, and ends when the one that was started has given up already.
+fn whoever_had_the_lock_can_be_gone_by_now() {
+    let rig = Rig::new();
+    rig.install(&rig.package("one"));
+    let place = places::prepare_run(&rig.run).unwrap();
+    for (folder, log) in [(place.clone(), "holder.log"), (rig.data.join("v2"), "core.log")] {
+        let held = lock::be_the_one(&folder).unwrap().unwrap();
+        // (a core says nothing of it. But by then it was there and is gone)
+        let has_given_up = || if log == "holder.log" { rig.log(log).contains("runs here already") } else { !rig.starts().is_empty() && rig.running("serve").is_empty() };
+        let done = std::thread::scope(|scope| {
+            let launch = scope.spawn(|| rig.launch());
+            rig.wait_until("the one that was started has given up", has_given_up);
+            drop(held);
+            launch.join().unwrap()
+        });
+        let said = done.unwrap_or_else(|why| panic!("{log}: {why}"));
+        assert!(said.contains(&format!("started the core of version {} (process {})", rig.links()[0].as_ref().unwrap(), rig.core())), "{said}");
+        rig.check_one_of_each();
+        rig.kill(rig.holder());
+        rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
+        fs::remove_file(rig.data.join("started")).unwrap();
+    }
+    // it stays: then nobody is named, since nobody can know who that is
+    let _held = lock::be_the_one(&place).unwrap().unwrap();
+    let why = rig.launch_within(Duration::from_secs(5)).unwrap_err();
+    assert!(why.contains(&format!("the session holder is there already, by its lock on {}, but it doesn't answer", place.display())), "{why}");
+    assert!(why.contains("log out and in again, or restart") && !why.contains(&std::process::id().to_string()), "{why}");
+}
+
+/// Two things that a person does something else about.
+fn what_keeps_a_launcher_from_its_lock_is_told_as_it_is() {
+    let rig = Rig::new();
+    rig.install(&rig.package("one"));
+    let path = places::prepare_run(&rig.run).unwrap().join("launch.lock");
+    symlink("elsewhere", &path).unwrap();
+    let why = rig.launch().unwrap_err();
+    assert!(why.contains(&format!("{} can't be locked: ", path.display())) && why.contains("Remove it") && !why.contains("being started"), "{why}");
+    assert!(!path.with_file_name("elsewhere").exists());
+    fs::remove_file(&path).unwrap();
+    let held = places::own_file(&path).unwrap();
+    assert!(lock::wait_for(&held, Instant::now()).unwrap());
+    let why = rig.launch_within(Duration::from_secs(1)).unwrap_err();
+    assert!(why.contains("Deckhand is being started already") && !why.contains("can't be locked"), "{why}");
+    assert_eq!(rig.processes(), []);
 }
 
 /// Also where whoever writes would wait for somebody who reads, or would write in another file.

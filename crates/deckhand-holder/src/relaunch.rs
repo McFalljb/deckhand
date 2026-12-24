@@ -24,14 +24,14 @@ use std::time::{Duration, Instant};
 use deckhand_holder_wire::limits::SUCCESSOR_WAIT;
 use deckhand_holder_wire::secret::{Secret, wipe};
 use deckhand_os::process::{self, Ends, Life};
-use deckhand_os::{poll, sock};
+use deckhand_os::{places, poll, sock};
 use deckhand_trust::kernel::{peer_is, peer_read, peer_read_token, peer_still};
 use deckhand_trust::secframework::{NotForked, check_peer};
 use deckhand_trust::{Decision, WINDOW_IDS, own_uid};
 use rustix::process::Pid;
 
 use crate::args::Relaunch;
-use crate::world::{Log, prepare, settle};
+use crate::world::{Log, settle};
 
 /// One that connects and then says nothing keeps the next one waiting for so long.
 const PEER_WAIT: Duration = Duration::from_secs(2);
@@ -40,7 +40,7 @@ pub(crate) fn relaunch(it: &Relaunch<'_>) -> ExitCode {
     settle();
     process::let_through(libc::SIGTERM); // it ends this helper, as any program
     let old = Pid::from_raw(it.pid).map(|pid| (pid, process::born(pid).unwrap_or(0)));
-    let door = prepare(it.run_dir).and_then(|place| Door::open(place.join("successor.sock")));
+    let door = places::prepare_run(Path::new(it.run_dir)).and_then(|place| Door::open(place.join("successor.sock")));
     let _ = io::stdout().write_all(b"ready\n");
     let mut log = Log::new(&Path::new(it.run_dir).join("v2")); // the output is over by that
     let gives = match (door, read_secret(&mut io::stdin().lock())) {

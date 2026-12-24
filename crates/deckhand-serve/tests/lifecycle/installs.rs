@@ -5,7 +5,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use deckhand_os::places::{self, Cores, Which};
+use deckhand_os::lock;
+use deckhand_os::places::{self, Cores};
 use deckhand_serve::versions::{Users, VERSION, check, remove_unused};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
@@ -28,6 +29,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_disk_that_takes_no_more_leaves_what_was_there", a_disk_that_takes_no_more_leaves_what_was_there),
     ("an_old_version_goes_only_when_nobody_uses_it", an_old_version_goes_only_when_nobody_uses_it),
     ("no_link_leads_into_the_first_versions_folder", no_link_leads_into_the_first_versions_folder),
+    #[cfg(target_os = "linux")]
+    ("whoever_waited_looks_again_where_they_are", whoever_waited_looks_again_where_they_are),
 ];
 
 /// A package whose programs do nothing: enough for whoever only installs.
@@ -82,7 +85,8 @@ fn an_install_is_whole_and_the_current_one() {
     let version = rig.install(&from);
     assert!(version.starts_with(&format!("{VERSION}-")), "{version}");
     assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version.clone()]));
-    assert_eq!(names(rig.cores().folder()), [".install.lock", &version, "current"]);
+    let all = names(rig.cores().folder());
+    assert!(all.len() == 3 && all.contains(&version) && all.contains(&"chosen".to_owned()) && all.iter().any(|name| places::is_choice(name.as_ref())), "{all:?}");
     check(&rig.cores(), &version).unwrap();
 
     // every file of the package, and only its owner can use it
@@ -114,6 +118,7 @@ fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     assert!(rig.use_previous().unwrap_err().contains(&format!("no other core than {one}")));
     let two = &put(&rig, &packages[1]).unwrap();
     assert_eq!(rig.links(), some([two, one, ""]));
+    assert_eq!(&put(&rig, &packages[1]).unwrap(), two); // (it takes away the links that nobody follows any more)
     let before = picture(rig.cores().folder());
     assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
     assert_eq!(picture(rig.cores().folder()), before, "the same one again changes nothing at all");
@@ -121,6 +126,7 @@ fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     assert_eq!(&rig.use_previous().unwrap(), one);
     assert_eq!(rig.links(), some([one, two, two]));
     // Deckhand installs its own core at every start
+    put(&rig, &packages[1]).unwrap();
     let before = picture(rig.cores().folder());
     let (version, note) = put_and_notes(&rig, &packages[1]);
     assert!(&version == two && note.contains(&format!("{one} stays the current one")), "{note}");
@@ -141,6 +147,7 @@ fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
 
     // one that isn't whole is nothing to go back to, and stays nobody's previous one
     damage(&rig, three);
+    rig.use_previous().unwrap_err();
     let before = picture(rig.cores().folder());
     let why = rig.use_previous().unwrap_err();
     assert!(why.contains(three.as_str()) && why.contains("was changed") && why.contains(&format!("{two} stays")), "{why}");
@@ -164,7 +171,7 @@ fn a_choice_that_was_damaged_is_over() {
         }
         let (version, note) = put_and_notes(&rig, &packages[1]);
         assert!(version == two && note.contains(&format!("{two} is the current one again, since {one} was damaged")), "{note}");
-        assert_eq!(rig.links(), [Some(two.clone()), Some(two.clone()), None]);
+        assert_eq!(rig.links(), [Some(two.clone()), None, None]);
         assert!(!rig.cores().has_previous() && rig.use_previous().unwrap_err().contains(&format!("no other core than {two}")));
         // (and all is as it was)
         put(&rig, &packages[0]).unwrap();
@@ -417,8 +424,7 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     rig.wait_until("it is that program", || deckhand_os::process::program(process).is_some() && !names(&run.join("v2")).is_empty());
 
     assert_eq!(removed(&[process], &[None]), <[String; 0]>::default(), "nobody knows which version that child has");
-    let lock = fs::File::open(rig.cores().folder().join(".install.lock")).unwrap();
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let lock = lock::be_the_one(rig.cores().folder()).unwrap().unwrap();
     assert_eq!(removed(&[process], &[]), <[String; 0]>::default(), "an install is at work");
     drop(lock);
     let this_test = rustix::process::getpid();
@@ -437,25 +443,29 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     assert_eq!(rig.versions(), left);
     assert!(elsewhere.is_dir());
 
-    // Each of the three keeps what it leads to. If one can't be read, or there is no current one, nobody knows what is meant
-    let link = |which: Which, to: &Path| {
-        let _ = fs::remove_file(rig.cores().folder().join(which.name()));
-        symlink(to, rig.cores().folder().join(which.name())).unwrap();
+    // Each of the three keeps what it leads to. If one can't be read, or nothing is chosen, nobody knows what is meant
+    let folder = rig.cores().folder().to_owned();
+    let [three, four] = [2, 3].map(|n| format!("../{}", versions[n]));
+    let choose = |links: [&str; 3]| {
+        fs::remove_dir_all(folder.join("choice-0123456789abcdef")).unwrap_or_default();
+        fs::create_dir(folder.join("choice-0123456789abcdef")).unwrap();
+        for (name, to) in ["current", "previous", "turned-away"].into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
+            symlink(to, folder.join("choice-0123456789abcdef").join(name)).unwrap();
+        }
+        fs::remove_file(folder.join("chosen")).unwrap_or_default();
+        symlink("choice-0123456789abcdef", folder.join("chosen")).unwrap();
     };
-    link(Which::TurnedAway, versions[2].as_ref());
-    link(Which::Previous, versions[3].as_ref());
-    assert_eq!(removed(&[], &[]), <[String; 0]>::default());
-    for which in Which::ALL {
-        let links = rig.links();
-        link(which, &rig.cores().folder().join(&versions[2]));
+    for n in 0..3 {
+        let links = |to| std::array::from_fn(|at| if at == n { to } else { four.as_str() });
+        choose(links(&three));
+        assert_eq!(removed(&[], &[]), <[String; 0]>::default());
+        choose(links("/etc"));
         let why = remove_unused(&rig.data, &Users { processes: &[], children: &[] }).unwrap_err();
-        assert!(why.contains(which.name()), "{why}");
-        link(which, links.into_iter().zip(Which::ALL).find(|(_, there)| *there == which).unwrap().0.unwrap().as_ref());
+        assert!(why.contains("isn't a link to a version"), "{why}");
     }
-    fs::remove_file(rig.cores().folder().join("turned-away")).unwrap();
-    fs::remove_file(rig.cores().folder().join("current")).unwrap();
+    fs::remove_file(folder.join("chosen")).unwrap();
     assert_eq!(removed(&[], &[]), <[String; 0]>::default());
-    link(Which::Current, versions[3].as_ref());
+    choose([&four, "", ""]);
     assert_eq!(removed(&[], &[]), versions[2..3]);
 }
 
@@ -505,6 +515,33 @@ fn no_link_leads_into_the_first_versions_folder() {
         refused("remove", remove_unused(&rig.data, &Users { processes: &[], children: &[] }).map(|removed| removed.join(" ")));
         if !works {
             assert_eq!((rig.processes(), picture(rig.root.path().join(link).parent().unwrap()).contains_key(&rig.root.path().join(link))), (vec![], true));
+        }
+    }
+}
+
+/// While one waits for its turn, the folder goes elsewhere, and a link into the first version's folder comes in its place.
+#[cfg(target_os = "linux")]
+fn whoever_waited_looks_again_where_they_are() {
+    for (moved, link) in [("v2", "."), ("v2/core", "../core")] {
+        for words in ["install", "use-previous"] {
+            let rig = Rig::new();
+            let packages = ["one", "two", "three"].map(|mark| small(&rig, mark));
+            packages[..2].iter().for_each(|package| drop(put(&rig, package).unwrap()));
+            // these pass for ours, too
+            assert!(Command::new("cp").arg("-a").args([rig.data.join("v2/core"), rig.data.join("core")]).status().unwrap().success());
+            let before = picture(&rig.data.join("core"));
+
+            let held = lock::be_the_one(rig.cores().folder()).unwrap().unwrap();
+            let mut waits = if words == "install" { copy(&rig, &packages[2]) } else { rig.command(&std::env::current_exe().unwrap(), &[words]) };
+            let waits = waits.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            let has_open = || fs::read_dir(format!("/proc/{}/fd", waits.id())).unwrap().flatten().any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == rig.cores().folder()));
+            rig.wait_until("it waits", has_open);
+            fs::rename(rig.data.join(moved), rig.root.path().join("moved")).unwrap();
+            symlink(link, rig.data.join(moved)).unwrap();
+            drop(held);
+            let why = said(waits.wait_with_output().unwrap()).unwrap_err();
+            assert!(why.contains("was exchanged for another folder just now. Try again"), "{moved}, {words}: {why}");
+            assert_eq!(picture(&rig.data.join("core")), before, "{moved}, {words}");
         }
     }
 }

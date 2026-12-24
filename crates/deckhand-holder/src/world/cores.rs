@@ -2,14 +2,15 @@
 //! holder's, which outlives it.
 
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use deckhand_os::places::{self, Cores, Which};
+use deckhand_os::places::{self, Cores};
 use deckhand_os::{fd, poll, process};
-use rustix::fs::{FileType, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 use rustix::process::{WaitOptions, waitpid};
 
 use super::check;
@@ -22,7 +23,7 @@ pub(super) fn has_previous(data_dir: &str) -> bool {
 /// The current one, and if none is installed (a program under development), the one that the core said it is.
 fn chosen(data_dir: &str, named: &str) -> Result<PathBuf, String> {
     let cores = Cores::of(Path::new(data_dir));
-    Ok(cores.version(Which::Current)?.map_or_else(|| named.into(), |version| cores.program(version, places::CORE)))
+    Ok(cores.choice()?.map_or_else(|| named.into(), |choice| cores.program(choice.current, places::CORE)))
 }
 
 /// `<program> launch --run DIR --data DIR`: that starts the core by the system's own means, and ends.
@@ -35,14 +36,14 @@ pub(super) fn start(run_dir: &str, data_dir: &str, named: &str, given: Given, un
     let text = |t: &str| CString::new(t).map_err(|e| e.to_string());
     let program_text = text(&program.to_string_lossy())?;
     let argv = [program_text.to_owned(), text("launch")?, text("--run")?, text(run_dir)?, text("--data")?, text(data_dir)?];
-    let log = text(&format!("{run_dir}/v2/core.log"))?;
+    let log = places::own_file(&super::folder(run_dir).join("core.log")).ok(); // without it, it starts all the same
     detached(Plan { argv, log, given }, until).map_err(|e| format!("{}: {e}", program.display()))?;
     Ok(program)
 }
 
 struct Plan {
     argv: [CString; 6],
-    log: CString,
+    log: Option<File>,
     given: Given,
 }
 
@@ -84,21 +85,11 @@ fn become_it(plan: &Plan, says: &OwnedFd) -> io::Error {
     process::reset_signals();
     let connect = || -> rustix::io::Result<()> {
         rustix::process::setsid()?;
-        let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let null = std::mem::ManuallyDrop::new(rustix::fs::open(c"/dev/null", OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())?);
         rustix::stdio::dup2_stdin(&*null)?;
-        let is_file = |log: &OwnedFd| rustix::fs::fstat(log).is_ok_and(|about| FileType::from_raw_mode(about.st_mode) == FileType::RegularFile);
-        // without its log it starts all the same. A pipe there would hold it up
-        match rustix::fs::open(plan.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, Mode::RUSR | Mode::WUSR).ok().filter(is_file).map(std::mem::ManuallyDrop::new) {
-            Some(log) => {
-                rustix::stdio::dup2_stdout(&*log)?;
-                rustix::stdio::dup2_stderr(&*log)
-            }
-            None => {
-                rustix::stdio::dup2_stdout(&*null)?;
-                rustix::stdio::dup2_stderr(&*null)
-            }
-        }
+        let output = plan.log.as_ref().map_or(null.as_fd(), File::as_fd);
+        rustix::stdio::dup2_stdout(output)?;
+        rustix::stdio::dup2_stderr(output)
     };
     if let Err(e) = connect() {
         return e.into();
@@ -131,10 +122,13 @@ mod tests {
             std::fs::create_dir_all(cores.program(version, places::CORE).parent().unwrap()).unwrap();
             std::fs::write(cores.program(version, places::CORE), "").unwrap();
         }
-        symlink(one, cores.folder().join("previous")).unwrap();
-        assert_eq!(chosen(folder, named), Ok(named.into()), "the one before is never started by itself");
-        symlink(two, cores.folder().join("current")).unwrap();
-        symlink(two, cores.folder().join("turned-away")).unwrap();
+        let choice = cores.folder().join("choice-0123456789abcdef");
+        std::fs::create_dir(&choice).unwrap();
+        symlink("choice-0123456789abcdef", cores.folder().join(places::CHOSEN)).unwrap();
+        symlink(format!("../{one}"), choice.join("previous")).unwrap();
+        assert!(chosen(folder, named).unwrap_err().contains("leads to no version"), "the one before is never started by itself");
+        symlink(format!("../{two}"), choice.join("current")).unwrap();
+        symlink(format!("../{two}"), choice.join("turned-away")).unwrap();
         assert_eq!((chosen(folder, named), has_previous(folder)), (Ok(cores.program(two, places::CORE)), true));
 
         // the first version's cores are never ours, wherever a link leads

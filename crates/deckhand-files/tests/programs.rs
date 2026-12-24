@@ -2,10 +2,11 @@
 
 use deckhand_files::{
     package::FileList,
-    programs::{Part, copy, keep, list, remove, switch},
+    programs::{Part, copy, keep, links, list, remove, switch},
     read::Of,
     tree::{TreeError, TreeLimits, Why, is_unfinished, remove_within},
 };
+use deckhand_os::places::read_link;
 use std::{
     ffi::OsStr,
     fs,
@@ -150,7 +151,7 @@ fn a_link_leads_to_the_old_one_or_the_new_one() {
         let looks = scope.spawn(|| {
             let mut seen = [0; 2];
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                seen[usize::from(fs::read_link(&link).unwrap() == Path::new("1.0"))] += 1;
+                seen[usize::from(read_link(&link).unwrap().expect("there is always one") == "1.0")] += 1;
             }
             seen
         });
@@ -161,6 +162,21 @@ fn a_link_leads_to_the_old_one_or_the_new_one() {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(looks.join().unwrap().iter().all(|count| *count > 0));
     });
+}
+
+#[test]
+fn links_are_in_a_folder_that_is_new_each_time() {
+    let place = place();
+    let new = || links(&place.to, "choice-", &[("a", "../1.0".into()), ("b", "x".into())]).unwrap();
+    let mut both = vec![new(), new()];
+    both.sort();
+    assert_eq!(names(&place.to), both);
+    for name in both {
+        assert_eq!(name.strip_prefix("choice-").map(str::len), Some(16), "{name}");
+        let folder = place.to.join(name);
+        assert_eq!((names(&folder), folder.metadata().unwrap().mode() & 0o777), (vec!["a".to_owned(), "b".to_owned()], 0o700));
+        assert_eq!(["a", "b"].map(|name| fs::read_link(folder.join(name)).unwrap()), ["../1.0", "x"].map(PathBuf::from));
+    }
 }
 
 #[test]

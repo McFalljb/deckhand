@@ -48,7 +48,7 @@ impl Giver {
         std::fs::set_permissions(folder.path().join("run/v2"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let socket = text("run/v2/holder-00000001.sock");
         let listener = sock::listen(Path::new(&socket)).unwrap();
-        let lock = lock::be_the_one(&folder.path().join("run/v2/holder.lock")).unwrap().unwrap();
+        let lock = lock::be_the_one(&folder.path().join("run/v2")).unwrap().unwrap();
         let (link, its) = sock::pair().unwrap();
         fd::pass_on(&its).unwrap();
         // nobody's number that it could let go
@@ -157,8 +157,10 @@ fn what_isnt_a_holders_state_is_refused() {
     no(&|it| it.give(&good(it), &[some_file.as_fd(), it.lock.as_fd()]));
     no(&|it| it.give(&good(it), &[it.listener.as_fd(), it.lock.as_fd(), it.lock.as_fd()]));
     no(&|it| it.give(&good(it), &[it.listener.as_fd(), some_file.as_fd()]));
-    // the right file, and yet the lock is another's
-    no(&|it| it.give(&good(it), &[it.listener.as_fd(), std::fs::File::open(it.folder.path().join("run/v2/holder.lock")).unwrap().as_fd()]));
+    // the right folder, and yet the lock is another's; and one that has a lock, and is another folder or a file
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), std::fs::File::open(it.folder.path().join("run/v2")).unwrap().as_fd()]));
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), lock::be_the_one(&it.folder.path().join("run")).unwrap().unwrap().as_fd()]));
+    no(&|it| it.give(&good(it), &[it.listener.as_fd(), std::fs::File::create(it.folder.path().join("run/v2/holder.lock")).unwrap().as_fd()]));
     let with_lock = |it: &Giver, lock: &std::fs::File| it.give(&it.state.write(&[OWN[0], OWN[1], Owner::Lock]).unwrap(), &[it.listener.as_fd(), it.lock.as_fd(), lock.as_fd()]);
     no(&|it| with_lock(it, &some_file));
     no(&|it| with_lock(it, &std::fs::File::open(it.folder.path()).unwrap()));

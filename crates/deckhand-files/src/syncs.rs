@@ -72,6 +72,8 @@ fn a_file_is_put_in_order_before_its_name_and_kept_once_after_it() {
     assert_eq!(did(|| drop(Lock::take(&folder.path().join("lock"), SystemTime::now()).unwrap())), []);
     assert_eq!(did(|| programs::switch(&folder.path().join("link"), "x".as_ref()).unwrap()), [Named]);
     assert_eq!(did(|| programs::settle(folder.path()).unwrap()), [Sync(InOrder)]);
+    // what is in it, and then its name: before the link to it, which has the one that is kept after it
+    assert_eq!(did(|| drop(programs::links(folder.path(), "links-", &[("a", "b".into())]).unwrap())), [Sync(InOrder); 2]);
     assert_eq!(did(|| programs::keep(folder.path()).unwrap()), [Sync(Kept)]);
 }
 

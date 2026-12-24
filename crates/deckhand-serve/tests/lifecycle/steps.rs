@@ -1,25 +1,23 @@
 //! Linux: a program that is killed before each of its steps, one after the other. A step is a system call that changes
 //! something that others see. So what a crash leaves is tried at every point where it can be another thing.
 
-use std::collections::BTreeMap;
-use std::io;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::{fs, io};
 
 use deckhand_os::places;
-use deckhand_serve::versions::check;
+use deckhand_serve::versions::{Users, check, install, remove_unused, use_previous};
 use rustix::process::Pid;
 
 use crate::installs::{copy, damage, put, small};
-use crate::rig::Rig;
+use crate::rig::{Rig, names};
+use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
-    // killed at any step, each leaves the old core current or the new one
-    ("the_first_install_is_killed_at_any_step", || Killed { before: (0, false, false), then: Some(0), ends_with: [Some(0), None, None] }.is_tried()),
-    ("an_install_is_killed_at_any_step", || Killed { before: (2, false, false), then: Some(2), ends_with: [Some(2), Some(1), None] }.is_tried()),
-    ("an_install_after_a_choice_is_killed_at_any_step", || Killed { before: (2, true, false), then: Some(2), ends_with: [Some(2), Some(0), None] }.is_tried()),
-    ("a_choice_is_killed_at_any_step", || Killed { before: (2, false, false), then: None, ends_with: [Some(0), Some(1), Some(1)] }.is_tried()),
-    ("an_install_instead_of_a_damaged_choice_is_killed_at_any_step", || Killed { before: (2, true, true), then: Some(1), ends_with: [Some(1), Some(1), None] }.is_tried()),
+    ("whatever_is_killed_the_next_one_does_the_right_thing", whatever_is_killed_the_next_one_does_the_right_thing),
     ("a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way", a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way),
 ];
 
@@ -96,112 +94,232 @@ fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
     }
 }
 
-/// What is killed before each of its steps, after what, and which versions can be current then. The versions are numbered in the
-/// order of their installation.
-struct Killed {
-    /// Installs these, turns away from the last one, and damages the one that is current then.
-    before: (usize, bool, bool),
-    /// Installs this one, or asks for the core before.
-    then: Option<usize>,
-    /// If it wasn't killed.
-    ends_with: [Option<usize>; 3],
+// ---- every order of installs, choices, damage and removals, and a kill at any step of the last one
+
+/// What became of a version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Now {
+    Gone,
+    Whole,
+    Damaged,
 }
 
-impl Killed {
-    fn is_tried(&self) {
-        let Self { before: (installed, turns_away, damages), then, ends_with } = *self;
-        let rig = Rig::new();
-        let packages = ["one", "two", "three"].map(|name| small(&rig, name));
-        // every state is prepared once, and copied to where it is needed
-        let v2 = rig.data.join("v2");
-        let set = |from: &str| {
-            let _ = std::fs::remove_dir_all(&v2);
-            let from = rig.root.path().join(from);
-            assert!(!from.exists() || Command::new("cp").arg("-a").args([&from, &v2]).status().unwrap().success());
-        };
-        let keep = |name: &str| {
-            let _ = std::fs::remove_dir_all(rig.root.path().join(name));
-            let _ = std::fs::rename(&v2, rig.root.path().join(name)); // (nothing is there before the first install)
-        };
-        let versions = [0, 1, 2].map(|n| put(&rig, &packages[n]).unwrap());
-        let links = |links: [Option<usize>; 3]| links.map(|link| link.map(|n| versions[n].clone()));
-        set("nothing");
-        packages[..installed].iter().for_each(|package| drop(put(&rig, package).unwrap()));
-        if turns_away {
-            rig.use_previous().unwrap();
-        }
-        let old = rig.links()[0].clone();
-        if damages {
-            damage(&rig, old.as_ref().unwrap());
-        }
-        keep("before");
-        // the damaged one is the only one that may be current and not whole
-        let is_damaged = |version: &Option<String>| damages && *version == old;
-        let is_whole = |when: &str| {
-            for version in rig.links().iter().filter(|version| !is_damaged(version)).flatten() {
-                check(&rig.cores(), version).unwrap_or_else(|why| panic!("{when}: {why}"));
+/// What can be seen of the installed cores. The versions are numbered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct State {
+    /// `current`, `previous` and `turned-away`.
+    links: [Option<usize>; 3],
+    versions: [Now; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Install(usize),
+    UsePrevious,
+    /// Of the current version, by somebody else.
+    Damage,
+    Remove,
+}
+
+impl State {
+    /// What this makes of it, written down from what is promised and not from the program. `None`: it is refused.
+    fn after(mut self, act: Act) -> Option<Self> {
+        let [current, previous, turned_away] = self.links;
+        let is_whole = |n: Option<usize>| n.is_some_and(|n| self.versions[n] == Now::Whole);
+        match act {
+            Act::Install(n) => {
+                self.links = match current {
+                    Some(current) if current == n => [Some(n), previous, None],
+                    Some(_) if is_whole(current) && turned_away == Some(n) => self.links,
+                    Some(_) if is_whole(current) => [Some(n), current, None],
+                    _ => [Some(n), previous.filter(|previous| *previous != n), None],
+                };
+                self.versions[n] = Now::Whole;
             }
-        };
-        let ask = || match then {
-            Some(n) => copy(&rig, &packages[n]),
-            None => rig.command(&std::env::current_exe().unwrap(), &["use-previous"]),
-        };
-
-        let mut outcomes = BTreeMap::<_, usize>::new();
-        for step in 0.. {
-            assert!(step < 200, "it never comes to its end");
-            set("before");
-            let steps = kill_before(&mut ask(), step);
-            let [current, previous, turned_away] = rig.links();
-            assert!(current == old || current == links(ends_with)[0], "{step}: {old:?} {current:?}");
-            is_whole(&format!("{step}"));
-            *outcomes.entry(rig.links()).or_default() += 1;
-            let is_done = rig.links() == links(ends_with);
-            keep("killed");
-
-            // the same again
-            set("killed");
-            if let Some(n) = then {
-                let again = kill_before(&mut ask(), usize::MAX).unwrap();
-                // the one before may have been killed before it asked the disk for the folder's name
-                let first_link = again.iter().position(is_rename);
-                assert!(first_link.is_none_or(|at| again[..at].iter().any(is_sync)), "{step}: {again:?}");
-                assert_eq!((rig.links(), rig.versions().len()), (links(ends_with), installed.max(n + 1)), "{step}: {:?}", rig.versions());
-            } else {
-                // (what was done is changed back)
-                let [now, before] = [usize::from(is_done), usize::from(!is_done)];
-                assert_eq!(rig.use_previous().unwrap(), versions[now], "{step}");
-                assert_eq!(rig.links(), links([Some(now), Some(before), Some(before)]), "{step}");
-            }
-            is_whole(&format!("{step}, again"));
-
-            // or another version
-            set("killed");
-            put(&rig, &packages[2]).unwrap();
-            let before = if current.as_ref() == Some(&versions[2]) || is_damaged(&current) { &previous } else { &current };
-            assert_eq!(rig.links(), [Some(versions[2].clone()), before.clone(), None], "{step}");
-            is_whole(&format!("{step}, another"));
-
-            // or the core before, if there is one
-            set("killed");
-            let is_cut_off = previous == current && turned_away.is_some() && turned_away != current;
-            let could = rig.cores().has_previous() || is_cut_off;
-            let done = rig.use_previous();
-            assert_eq!(done.is_ok(), could, "{step}: {done:?}");
-            assert_eq!(rig.links()[0], if could && !is_cut_off { previous } else { current }, "{step}");
-            is_whole(&format!("{step}, a choice"));
-
-            if let Some(steps) = steps {
-                assert!(is_done);
-                if then == Some(2) {
-                    check_the_order(&steps);
+            Act::UsePrevious if is_whole(previous) => self.links = [previous, current, current],
+            Act::UsePrevious => return None,
+            Act::Damage => self.versions[current?] = Now::Damaged,
+            Act::Remove => {
+                current?;
+                for n in (0..3).filter(|n| !self.links.contains(&Some(*n))) {
+                    self.versions[n] = Now::Gone;
                 }
-                println!("{step} steps, {:?}", outcomes.values());
-                assert!(outcomes.len() > 1);
-                return;
+            }
+        }
+        Some(self)
+    }
+}
+
+/// The folder that is tried on, and three packages.
+struct Orders {
+    rig: Rig,
+    packages: [PathBuf; 3],
+    names: [String; 3],
+}
+
+impl Orders {
+    /// In memory, where there is such a place: what the disk is asked for is seen in the calls.
+    fn new() -> Self {
+        let memory = Some(PathBuf::from("/dev/shm")).filter(|memory| memory.is_dir());
+        let rig = Rig::within(memory.unwrap_or_else(std::env::temp_dir), |root| (root.join("data"), root.join("data/run")));
+        let packages = ["one", "two", "three"].map(|name| small(&rig, name));
+        let names = packages.each_ref().map(|package| put(&rig, package).unwrap());
+        Self { rig, packages, names }
+    }
+    fn kept(&self, name: &str) -> PathBuf {
+        self.rig.root.path().join("kept").join(name)
+    }
+    /// Has a copy of that folder in the place of ours. The files are the same ones: nobody writes in one that is installed.
+    fn set(&self, name: &str) {
+        let v2 = self.rig.data.join("v2");
+        let _ = fs::remove_dir_all(&v2);
+        copy_of(&self.kept(name), &v2);
+    }
+    fn keep(&self, name: &str) {
+        let _ = fs::remove_dir_all(self.kept(name));
+        copy_of(&self.rig.data.join("v2"), &self.kept(name));
+    }
+
+    /// What is there. Whatever is chosen can be read, always.
+    fn state(&self) -> State {
+        let cores = self.rig.cores();
+        let versions = self.names.each_ref().map(|name| match check(&cores, name) {
+            _ if !cores.folder().join(name).exists() => Now::Gone,
+            Ok(()) => Now::Whole,
+            Err(_) => Now::Damaged,
+        });
+        State { links: self.rig.links().map(|link| link.map(|link| self.names.iter().position(|name| *name == link).unwrap())), versions }
+    }
+    /// How many choices are there, and how many things that are half done.
+    fn leftovers(&self) -> [usize; 2] {
+        let all = names(self.rig.cores().folder());
+        let count = |is: &dyn Fn(&str) -> bool| all.iter().filter(|name| is(name)).count();
+        [count(&|name| places::is_choice(name.as_ref())), count(&|name| name.starts_with(".tmp-"))]
+    }
+
+    fn command(&self, act: Act) -> Command {
+        match act {
+            Act::Install(n) => copy(&self.rig, &self.packages[n]),
+            Act::UsePrevious => self.rig.command(&std::env::current_exe().unwrap(), &["use-previous"]),
+            Act::Remove => self.rig.command(&std::env::current_exe().unwrap(), &["remove"]),
+            Act::Damage => unreachable!("nobody of ours does that"),
+        }
+    }
+    /// In this process, for what is done thousands of times. Whether it was done.
+    fn act(&self, act: Act) -> bool {
+        match act {
+            Act::Install(n) => install(&system(&self.rig.data), &self.rig.data, &self.packages[n]).is_ok(),
+            Act::UsePrevious => use_previous(&self.rig.data).is_ok(),
+            Act::Damage => self.rig.links()[0].as_ref().map(|current| damage(&self.rig, current)).is_some(),
+            Act::Remove => remove_unused(&self.rig.data, &Users { processes: &[], children: &[] }).is_ok(),
+        }
+    }
+    /// What can follow there. A version that was never there is as good as any other such one.
+    fn acts(&self, state: State) -> Vec<Act> {
+        let installs = (0..3).filter(|n| *n == 0 || state.versions[..*n].iter().all(|before| *before != Now::Gone) || state.versions[*n] != Now::Gone);
+        installs.map(Act::Install).chain([Act::UsePrevious, Act::Damage, Act::Remove]).collect()
+    }
+
+    /// Kills it before each of its steps. Everybody sees what was there or what it makes of it, nothing else, and whatever is
+    /// done next does with that what it always does.
+    fn is_killed_at_any_step(&self, before: State, act: Act, seen: &mut Seen) {
+        let after = before.after(act).unwrap_or(before);
+        let copies = matches!(act, Act::Install(_)) && before.versions != after.versions;
+        self.set("before");
+        let steps = kill_before(&mut self.command(act), usize::MAX).unwrap();
+        assert_eq!(self.state(), after, "{before:?}, {act:?}");
+        if act != Act::Remove && before != after {
+            check_the_order(&steps, copies, before.links != after.links);
+        }
+        // the disk may still have the last choice but one, which is removed first of all
+        let removed = steps.iter().position(|step| [libc::SYS_unlinkat, 87, 84].contains(&step.0));
+        assert!(removed.is_none_or(|at| steps[..at].iter().any(is_sync)), "{before:?}, {act:?}: {steps:?}");
+        seen.removed += usize::from(removed.is_some());
+        // while it copies nothing depends on what is there, so that is tried once
+        let first = if copies && std::mem::replace(&mut seen.copied, true) { steps.iter().position(is_rename).unwrap() } else { 0 };
+        let mut followed = BTreeSet::new();
+        for step in first..steps.len() {
+            self.set("before");
+            kill_before(&mut self.command(act), step);
+            let state = self.state();
+            seen.kills += 1;
+            let at = format!("{before:?}, {act:?}, killed before step {step} of {}", steps.len());
+            assert!([before.links, after.links].contains(&state.links), "{at}: {state:?}");
+            for (n, now) in state.versions.iter().enumerate() {
+                assert!([before.versions[n], after.versions[n]].contains(now), "{at}: {state:?}");
+            }
+            if !followed.insert((state, self.leftovers())) {
+                continue;
+            }
+            self.keep("killed");
+            for next in self.acts(state) {
+                self.set("killed");
+                let wanted = state.after(next);
+                assert_eq!((self.act(next), self.state()), (wanted.is_some() || next == Act::Remove, wanted.unwrap_or(state)), "{at}, then {next:?}");
+                if next != Act::Damage && wanted.is_some() {
+                    let [choices, half_done] = self.leftovers();
+                    assert!(choices <= 2 && half_done == 0, "{at}, then {next:?}: {:?}", names(self.rig.cores().folder()));
+                }
+                seen.next += 1;
+            }
+        }
+        seen.both += usize::from(before != after && followed.len() > 1);
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    copied: bool,
+    removed: usize,
+    kills: usize,
+    next: usize,
+    /// Acts that were seen not done and done.
+    both: usize,
+}
+
+/// As `cp -al`.
+fn copy_of(from: &Path, to: &Path) {
+    let Ok(entries) = fs::read_dir(from) else { return };
+    fs::create_dir_all(to).unwrap();
+    fs::set_permissions(to, from.metadata().unwrap().permissions()).unwrap();
+    for entry in entries.map(Result::unwrap) {
+        let (path, to) = (entry.path(), to.join(entry.file_name()));
+        match entry.file_type().unwrap() {
+            kind if kind.is_symlink() => symlink(fs::read_link(path).unwrap(), to).unwrap(),
+            kind if kind.is_dir() => copy_of(&path, &to),
+            _ => fs::hard_link(path, to).unwrap(),
+        }
+    }
+}
+
+/// Three deep, and then the one that is killed, and the one after it.
+fn whatever_is_killed_the_next_one_does_the_right_thing() {
+    let all = Orders::new();
+    let nothing = State { links: [None; 3], versions: [Now::Gone; 3] };
+    all.set("nothing");
+    all.keep(&format!("{nothing:?}"));
+    let (mut known, mut last, mut seen) = (BTreeSet::from([nothing]), vec![nothing], Seen::default());
+    for depth in 0..=3 {
+        for before in std::mem::take(&mut last) {
+            let name = format!("{before:?}");
+            all.set(&name);
+            all.keep("before");
+            for act in all.acts(before) {
+                if act != Act::Damage {
+                    all.is_killed_at_any_step(before, act, &mut seen);
+                }
+                if let Some(after) = before.after(act).filter(|after| depth < 3 && known.insert(*after)) {
+                    all.set(&name);
+                    all.act(act);
+                    assert_eq!(all.state(), after, "{before:?}, {act:?}");
+                    all.keep(&format!("{after:?}"));
+                    last.push(after);
+                }
             }
         }
     }
+    println!("{} states, {} kills, {} times something followed, {} acts seen not done and done", known.len(), seen.kills, seen.next, seen.both);
+    assert!(known.len() >= 9 && seen.both > 10 && seen.removed > 10);
 }
 
 fn is_rename(step: &Step) -> bool {
@@ -213,37 +331,52 @@ fn is_sync(step: &Step) -> bool {
 
 /// For a power cut, which no test can make: what the disk is asked for, and between which steps. Here each is an `fsync`, and
 /// on macOS all but the last are cheaper (`deckhand-files`, `syncs.rs`).
-fn check_the_order(steps: &[Step]) {
-    let named = steps.iter().position(is_rename).unwrap();
-    // every file, after its last piece and before the next file gets its descriptor
-    let mut unsynced = BTreeMap::new();
-    let mut files = 0;
-    for (n, (call, descriptor)) in steps[..named].iter().enumerate() {
-        match *call {
-            libc::SYS_write => drop(unsynced.insert(descriptor, n)),
-            libc::SYS_fsync => files += usize::from(unsynced.remove(descriptor).is_some()),
-            libc::SYS_openat => assert!(unsynced.is_empty(), "{unsynced:?} {steps:?}"),
-            _ => {}
+fn check_the_order(steps: &[Step], copies: bool, chooses: bool) {
+    let mut rest = steps;
+    if copies {
+        let named = steps.iter().position(is_rename).unwrap();
+        // every file, after its last piece and before the next file gets its descriptor
+        let mut unsynced = BTreeMap::new();
+        let mut files = 0;
+        for (n, (call, descriptor)) in steps[..named].iter().enumerate() {
+            match *call {
+                libc::SYS_write => drop(unsynced.insert(descriptor, n)),
+                libc::SYS_fsync => files += usize::from(unsynced.remove(descriptor).is_some()),
+                libc::SYS_openat => assert!(unsynced.is_empty(), "{unsynced:?} {steps:?}"),
+                _ => {}
+            }
         }
+        assert!(unsynced.is_empty() && files == 7, "{files} files, {unsynced:?} {steps:?}");
+        // then the folders: the four for the agents, and the new one itself as the last
+        let last_file = steps[..named].iter().rposition(|step| step.0 == libc::SYS_write).unwrap();
+        assert_eq!(steps[last_file..named].iter().filter(|step| is_sync(step)).count(), 1 + 5, "{steps:?}");
+        assert!(is_sync(&steps[named - 1]), "{steps:?}");
+        rest = &steps[named + 1..];
     }
-    assert!(unsynced.is_empty() && files == 7, "{files} files, {unsynced:?} {steps:?}");
-    // then the folders: the four for the agents, and the new one itself as the last
-    let last_file = steps[..named].iter().rposition(|step| step.0 == libc::SYS_write).unwrap();
-    assert_eq!(steps[last_file..named].iter().filter(|step| is_sync(step)).count(), 1 + 5, "{steps:?}");
-    assert!(is_sync(&steps[named - 1]), "{steps:?}");
-    // then its name, then the links, and all of it at the end
-    let links = named + 1 + steps[named + 1..].iter().position(is_rename).unwrap();
-    assert!(steps[named..links].iter().any(is_sync), "{steps:?}");
-    assert_eq!(steps[links..].iter().filter(|step| is_rename(step)).count(), 2, "{steps:?}");
-    let last_change = steps.iter().rposition(|step| is_rename(step) || [libc::SYS_unlinkat, 87].contains(&step.0)).unwrap();
-    assert!(steps[last_change..].iter().any(is_sync), "{steps:?}");
+    if chooses {
+        // then the links in their folder, that folder, all the names beside it, and only then the one link. Then all is kept
+        let links = rest.iter().rposition(|step| [libc::SYS_mkdirat, 83].contains(&step.0)).unwrap();
+        let order: String = rest[links + 1..]
+            .iter()
+            .filter_map(|step| match step.0 {
+                libc::SYS_symlinkat | 88 => Some('l'),
+                _ if is_sync(step) => Some('s'),
+                _ if is_rename(step) => Some('r'),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order.trim_start_matches('l'), "sslrs", "{steps:?}");
+        assert_eq!(rest.iter().filter(|step| is_rename(step)).count(), 1, "{steps:?}");
+    } else {
+        assert!(rest.iter().any(is_sync), "the name is kept: {steps:?}");
+    }
 }
 
 /// With the real holder. What was started before the launcher was killed goes on, and the next launch finds it.
 fn a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
-    let program = rig.cores().program("current", places::CORE);
+    let program = rig.cores().program(places::CURRENT, places::CORE);
     let mut cores = 0;
     for step in 0.. {
         assert!(step < 200, "it never comes to its end");

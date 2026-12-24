@@ -1,11 +1,14 @@
 //! The installed cores: `<data>/v2/core/<version>-<hash>/`, one folder for each, with everything that belongs to it, and the
-//! links that say which one is started ([`Which`]).
+//! link to the choice of the one that is started ([`Choice`]).
 //!
 //! The hash is of every file in the folder. So a folder's name tells whether it is still what was installed, and the same core
 //! is never installed twice.
 
 mod unused;
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,12 +17,14 @@ use deckhand_files::package::FileList;
 use deckhand_files::programs::{self, Part};
 use deckhand_files::read::Of;
 use deckhand_files::tree::{TreeLimits, is_unfinished, remove_within};
-use deckhand_os::places::{self, Cores, Which};
+use deckhand_os::places::{self, Choice, Cores};
+use deckhand_os::{lock, process};
 use deckhand_trust::secframework::{NotForked, check_file};
 use deckhand_trust::{CORE_IDS, Decision};
+use rustix::process::Pid;
 
 use crate::launch::system::{Manager, System};
-use crate::launch::{only_one, systemd};
+use crate::launch::systemd;
 
 pub use unused::{Users, remove_unused};
 
@@ -32,7 +37,6 @@ const INTEGRATIONS: [&str; 3] = ["pi", "claude-code", "copilot"];
 /// Several times what a core has.
 const LIMITS: TreeLimits = TreeLimits { entries: 20_000, depth: 32, file_bytes: 1 << 30, bytes: 2 << 30 };
 
-const LOCK: &str = ".install.lock";
 /// How long an install waits for another one.
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 
@@ -45,25 +49,23 @@ pub struct Installed {
     pub notes: Vec<String>,
 }
 
-/// Installs the core that `program` belongs to, and makes it the current one ([`make_current`]). Nothing is started, stopped or
+/// Installs the core that `program` belongs to, and makes it the current one ([`after_install`]). Nothing is started, stopped or
 /// removed.
 ///
-/// **Ended at any point, or run twice at once, it leaves the old core current or the new one, and whole:** a folder has no name
-/// until it is whole, and each link is exchanged in one step. What it leaves half done has a name of its own, and the next
-/// install removes it.
+/// **Ended at any point, or run twice at once, it leaves everything as it was or as it is to be:** a folder has no name until it
+/// is whole, and what is chosen changes in one step ([`choose`]). What it leaves half done has a name of its own, and the next
+/// one who changes something here removes it ([`alone`]).
 ///
-/// **A power cut** can leave the old one current even after the next install said that it is done, if this one was killed: the
-/// disk has the files before the folder's name, and that name before a link that leads to it, but only the last step waits until
-/// the disk has all of it, and an install that changes nothing asks nothing of the disk. Deckhand installs its core again when
-/// it is opened.
+/// **A power cut** can take back the last change also after the next install said that it is done, if this one was killed: only
+/// the last step waits until the disk has all of it, and an install that changes nothing doesn't. What was there before is whole
+/// then. Deckhand installs its core again when it is opened.
 pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed, String> {
     let parts = parts_of(program)?;
     let cores = Cores::of(data);
     let folder = cores.folder();
     let in_folder = |e: std::io::Error| format!("{}: {e}", folder.display());
     cores.make()?;
-    let _one = only_one(&folder.join(LOCK), Instant::now() + LOCK_WAIT).map_err(|why| format!("another install is still at it: {why}"))?;
-    remove_within(folder, is_unfinished).map_err(in_folder)?;
+    let _alone = alone(&cores, Instant::now() + LOCK_WAIT)?.ok_or(STILL_AT_IT)?;
 
     let from = program.parent().unwrap_or(program).display();
     let files = programs::list(&parts, LIMITS, Of::Deckhand).map_err(|why| format!("{from} can't be installed: {why}"))?;
@@ -80,8 +82,12 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
         copy.put(version.as_ref()).map_err(in_folder)?;
     }
     let mut notes = vec![];
-    let has_moved = make_current(&cores, &version, &mut notes).map_err(in_folder)?;
-    if !is_there || has_moved {
+    cores.is_there()?; // (all that took its time)
+    let before = cores.choice().unwrap_or(None); // one that nobody can read is made anew
+    let after = after_install(&cores, before.as_ref(), &version, &mut notes);
+    if before.as_ref() != Some(&after) {
+        choose(&cores, &after).map_err(in_folder)?;
+    } else if !is_there {
         programs::keep(folder).map_err(in_folder)?;
     }
 
@@ -124,66 +130,65 @@ fn name_of(files: &FileList) -> String {
     format!("{VERSION}-{}", &files.hash().to_string()[..12])
 }
 
-/// Has `current` lead to this version, and `previous` to what was current before, if that is still whole. Says whether a link was
-/// moved. The user's own choice stays: a version that they turned away from isn't made current, for as long as the one that they
-/// chose can be started.
-///
-/// `previous` comes first. An install that is ended between the two is done over by the next one, and nothing is lost that another
-/// order would keep. A link that is none of ours leads nowhere, and is made anew.
-fn make_current(cores: &Cores, version: &str, notes: &mut Vec<String>) -> std::io::Result<bool> {
-    let link = |which: Which| cores.folder().join(which.name());
-    let [before, _, turned_away] = Which::ALL.map(|which| cores.version(which).ok().flatten());
-    let moves = before.as_deref() != Some(version);
-    let whole = before.as_ref().filter(|before| moves && check(cores, before).is_ok());
-    if moves && turned_away.as_deref() == Some(version) {
-        let chosen = before.as_deref().unwrap_or("the one that you chose");
-        if whole.is_some() {
-            notes.push(format!("version {chosen} stays the current one, since you turned away from {version}: `use-previous` changes back"));
-            return Ok(false);
+const STILL_AT_IT: &str = "another install is still at it. Try again when it is done";
+
+/// For whoever changes something in the folder: its lock. What others left half done is removed first, with the choices that
+/// nobody follows any more. `None`: somebody else is at it.
+fn alone(cores: &Cores, until: Instant) -> Result<Option<File>, String> {
+    let folder = cores.folder();
+    let Some(alone) = lock::take(folder, until)? else { return Ok(None) };
+    let followed = cores.followed(); // (if nobody can tell which one it is, they all stay)
+    let is_over = |name: &OsStr| followed.as_ref().is_ok_and(|followed| followed.as_deref().is_none_or(|followed| name != followed));
+    let is_left = |name: &OsStr| is_unfinished(name) || places::is_choice(name) && is_over(name);
+    // (the disk may not have the last change yet, and until then it needs what that one left)
+    programs::settle(folder).and_then(|()| remove_within(folder, is_left)).map_err(|e| format!("{}: {e}", folder.display()))?;
+    Ok(Some(alone))
+}
+
+/// Makes this the choice, in one step: before it, and after a crash or a power cut, all of the old one counts. When this comes
+/// back, the disk has the new one.
+fn choose(cores: &Cores, choice: &Choice) -> std::io::Result<()> {
+    debug_assert!(choice.previous.as_ref() != Some(&choice.current), "nobody can go back to the same one");
+    let links: Vec<_> = choice.links().into_iter().filter_map(|(name, version)| Some((name, format!("../{}", version?)))).collect();
+    let new = programs::links(cores.folder(), places::CHOICE, &links)?;
+    programs::switch(&cores.folder().join(places::CHOSEN), new.as_ref())?;
+    programs::keep(cores.folder())
+}
+
+/// What is chosen once this version was installed: it is the current one, and what was current is the one before, if that is
+/// still whole. But the user's own choice stays: a version that they turned away from isn't made current, for as long as the one
+/// that they chose can be started.
+fn after_install(cores: &Cores, before: Option<&Choice>, version: &str, notes: &mut Vec<String>) -> Choice {
+    let new = |previous| Choice { current: version.into(), previous, turned_away: None };
+    let Some(before) = before else { return new(None) };
+    let (current, previous) = (&before.current, &before.previous);
+    if current == version {
+        return new(previous.clone());
+    }
+    let is_whole = check(cores, current).is_ok();
+    if before.turned_away.as_deref() == Some(version) {
+        if is_whole {
+            notes.push(format!("version {current} stays the current one, since you turned away from {version}: `use-previous` changes back"));
+            return before.clone();
         }
-        notes.push(format!("version {version} is the current one again, since {chosen} was damaged"));
+        notes.push(format!("version {version} is the current one again, since {current} was damaged"));
     }
-    if moves {
-        programs::settle(cores.folder())?;
-        if let Some(before) = whole {
-            programs::switch(&link(Which::Previous), before.as_ref())?;
-        }
-        programs::switch(&link(Which::Current), version.as_ref())?;
-    }
-    let forgets = link(Which::TurnedAway).symlink_metadata().is_ok();
-    if forgets {
-        std::fs::remove_file(link(Which::TurnedAway))?;
-    }
-    Ok(moves || forgets)
+    new(if is_whole { Some(current.clone()) } else { previous.clone().filter(|previous| previous != version) })
 }
 
 /// Changes the current core and the one before it around: from the next start on the other one runs, and an install of the one
 /// that was current leaves it so. Done again, it changes back. Nothing is started or stopped.
-///
-/// Ended at any point it leaves one of the two current. If `current` was changed already, `previous` leads to the same one until
-/// this is asked for again, which then ends that change.
 pub fn use_previous(data: &Path) -> Result<Installed, String> {
     let cores = Cores::of(data);
     if !cores.is_there()? {
         return Err("no core is installed".into());
     }
-    let _one = only_one(&cores.folder().join(LOCK), Instant::now() + LOCK_WAIT).map_err(|why| format!("an install is still at work: {why}"))?;
-    let current = cores.version(Which::Current)?.ok_or("no core is installed")?;
-    let other = cores.version(Which::Previous)?.filter(|previous| *previous != current);
-    let turned_away = cores.version(Which::TurnedAway).ok().flatten().filter(|away| *away != current);
-    let switch = |which: Which, to: &str| programs::switch(&cores.folder().join(which.name()), to.as_ref()).map_err(|e| format!("{}: {e}", which.name()));
-    let (current, before) = match (other, turned_away) {
-        (Some(other), _) => {
-            check(&cores, &other).map_err(|why| format!("version {other} can't be used: {why}. Version {current} stays the current one"))?;
-            switch(Which::TurnedAway, &current)?;
-            switch(Which::Current, &other)?;
-            (other, current)
-        }
-        (None, Some(turned_away)) => (current, turned_away),
-        (None, None) => return Err(format!("there is no other core than {current} to go back to")),
-    };
-    switch(Which::Previous, &before)?;
-    programs::keep(cores.folder()).map_err(|e| format!("{}: {e}", cores.folder().display()))?;
+    let _alone = alone(&cores, Instant::now() + LOCK_WAIT)?.ok_or(STILL_AT_IT)?;
+    let Choice { current: before, previous, .. } = cores.choice()?.ok_or("no core is installed")?;
+    let current = previous.ok_or_else(|| format!("there is no other core than {before} to go back to"))?;
+    check(&cores, &current).map_err(|why| format!("version {current} can't be used: {why}. Version {before} stays the current one"))?;
+    let choice = Choice { current: current.clone(), previous: Some(before.clone()), turned_away: Some(before.clone()) };
+    choose(&cores, &choice).map_err(|e| format!("{}: {e}", cores.folder().display()))?;
     let notes = vec![format!("version {current} is the current one now, and runs from the next start on. Version {before} is kept")];
     Ok(Installed { core: cores.program(&current, places::CORE), version: current, notes })
 }
@@ -211,26 +216,29 @@ fn check_folder(folder: &Path, version: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The programs that are to be started.
-#[derive(Clone, Debug)]
-pub(crate) struct Chosen {
-    /// For a person.
-    pub name: String,
-    pub holder: PathBuf,
-    pub core: PathBuf,
+/// Where the program with this name is that is to be started now: the current version's, as it was installed. It is in the
+/// version's own folder, since another one can be chosen while it starts. If nothing is installed, this program's own neighbour is
+/// taken, as while Deckhand is being developed.
+pub(crate) fn to_start(data: &Path, name: &str) -> Result<PathBuf, String> {
+    let cores = Cores::of(data);
+    let Some(Choice { current, .. }) = cores.choice()? else {
+        return std::env::current_exe().map(|own| own.with_file_name(name)).map_err(|e| format!("this program can't be found: {e}"));
+    };
+    check(&cores, &current).map_err(|why| format!("version {current} can't be started: {why}. Install Deckhand again"))?;
+    Ok(cores.program(&current, name))
 }
 
-/// The current version, as it was installed. The programs are in the version's own folder: what `current` leads to can change
-/// while one starts. If nothing is installed, this program's own neighbours are taken, as while Deckhand is being developed.
-pub(crate) fn chosen(data: &Path) -> Result<Chosen, String> {
-    let cores = Cores::of(data);
-    let Some(version) = cores.version(Which::Current)? else {
-        let core = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
-        return Ok(Chosen { name: format!("{VERSION}, which isn't installed"), holder: core.with_file_name(places::HOLDER), core });
-    };
-    check(&cores, &version).map_err(|why| format!("version {version} can't be started: {why}. Install Deckhand again"))?;
-    let program = |name| cores.program(&version, name);
-    Ok(Chosen { holder: program(places::HOLDER), core: program(places::CORE), name: format!("version {version}") })
+/// The versions that are installed. What isn't named as one isn't ours.
+fn installed(cores: &Cores) -> std::io::Result<BTreeSet<String>> {
+    let folders = std::fs::read_dir(cores.folder())?.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    Ok(folders.filter_map(|entry| entry.file_name().into_string().ok().filter(|name| places::is_version(name))).collect())
+}
+
+/// The version that a process runs, by the kernel's word. `None`: it is from elsewhere, or its file was replaced since.
+pub(crate) fn that_runs(cores: &Cores, process: Pid) -> Option<String> {
+    let runs = process::program(process)?;
+    let has_it = |version: &String| [places::CORE, places::HOLDER].iter().any(|name| file_number(&cores.program(version, name)) == Some(runs));
+    installed(cores).ok()?.into_iter().find(has_it)
 }
 
 /// The device and the number of a file, as `deckhand_os::process::program` says them of a process.

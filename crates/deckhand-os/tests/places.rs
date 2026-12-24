@@ -194,63 +194,92 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
 const ONE: &str = "1.0-00000000000a";
 const TWO: &str = "2.0-beta-00000000000b";
 
+/// Has these three chosen: links in a folder of their own, and one that leads there.
+fn choose(cores: &Cores, choice: &str, links: [&str; 3]) {
+    let folder = cores.folder().join(choice);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir(&folder).unwrap();
+    for (name, to) in ["current", "previous", "turned-away"].into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
+        symlink(to, folder.join(name)).unwrap();
+    }
+    let _ = fs::remove_file(cores.folder().join("chosen"));
+    symlink(choice, cores.folder().join("chosen")).unwrap();
+}
+const FIRST: &str = "choice-0123456789abcdef";
+
 #[test]
-fn a_link_leads_to_a_version_beside_it_or_nobody_knows_where() {
+fn a_link_leads_to_a_version_or_nobody_knows_where() {
     let (_guard, data) = home();
     let cores = Cores::of(&data);
-    assert_eq!(cores.folder(), data.join("v2/core"));
-    assert_eq!(Which::ALL.map(Which::name), ["current", "previous", "turned-away"]);
-    for which in Which::ALL {
-        assert_eq!(cores.version(which), Ok(None), "nothing was ever installed");
-    }
+    assert_eq!((cores.folder(), data_v2(&data)), (&*data.join("v2/core"), data.join("v2")));
+    assert_eq!(cores.choice(), Ok(None), "nothing was ever installed");
     cores.make().unwrap();
-    let link = |which: Which, to: &str| {
-        let _ = fs::remove_file(cores.folder().join(which.name()));
-        symlink(to, cores.folder().join(which.name())).unwrap();
-    };
-    for which in Which::ALL {
-        let path = cores.folder().join(which.name());
-        assert_eq!(cores.version(which), Ok(None));
-        link(which, ONE);
-        assert_eq!(cores.version(which), Ok(Some(ONE.into())), "its folder can be gone");
-        let absolute = cores.folder().join(ONE);
-        let odd = [
-            absolute.to_str().unwrap(),
-            "/etc",
-            "../core/1.0-00000000000a",
-            "1.0-00000000000a/",
-            "..",
-            "current",
-            "notes",
-            ".x-00000000000a",
-            "1.0-00000000000A",
-            "-00000000000a",
-            "1.0-00000000000",
-            "1.0",
-        ];
+    assert_eq!((cores.choice(), cores.has_previous()), (Ok(None), false));
+    let to = |version: &str| format!("../{version}");
+    let some = |version: &str| Some(version.to_owned());
+    choose(&cores, FIRST, [&to(ONE), "", ""]);
+    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: None, turned_away: None })), "its folder can be gone");
+    choose(&cores, FIRST, [&to(ONE), &to(TWO), &to(TWO)]);
+    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: some(TWO), turned_away: some(TWO) })));
+    // systemd's unit goes the same way, through the links
+    fs::create_dir_all(cores.program(ONE, "x").parent().unwrap()).unwrap();
+    fs::write(cores.program(ONE, "x"), "one").unwrap();
+    assert_eq!(fs::read_to_string(cores.program(CURRENT, "x")).unwrap(), "one");
+
+    let absolute = cores.folder().join(ONE);
+    let odd = [
+        absolute.to_str().unwrap(),
+        "/etc",
+        ONE,
+        "../../core/1.0-00000000000a",
+        "../1.0-00000000000a/",
+        "..",
+        "../current",
+        "../.x-00000000000a",
+        "../1.0-00000000000A",
+        "../-00000000000a",
+        "../1.0-00000000000",
+        "../1.0",
+    ];
+    for n in 0..3 {
         for elsewhere in odd {
-            link(which, elsewhere);
-            assert!(cores.version(which).unwrap_err().contains(path.to_str().unwrap()), "{elsewhere}");
+            let mut links = [to(ONE), to(TWO), to(TWO)];
+            links[n] = elsewhere.into();
+            choose(&cores, FIRST, links.each_ref().map(String::as_str));
+            let path = cores.folder().join(FIRST).join(["current", "previous", "turned-away"][n]);
+            assert!(cores.choice().unwrap_err().contains(path.to_str().unwrap()) && !cores.has_previous(), "{elsewhere}");
         }
-        fs::remove_file(&path).unwrap();
-        fs::write(&path, ONE).unwrap();
-        assert!(cores.version(which).is_err(), "a file");
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        assert!(cores.version(which).is_err(), "a folder");
-        fs::remove_dir(&path).unwrap();
     }
+    choose(&cores, FIRST, ["", &to(TWO), ""]);
+    assert!(cores.choice().unwrap_err().contains("chosen/current leads to no version"));
+
+    // the link to the choice, and what else can be there
+    let chosen = cores.folder().join("chosen");
+    let refused = |what: &str| assert!(cores.choice().unwrap_err().contains(chosen.to_str().unwrap()) && !cores.has_previous(), "{what}");
+    for elsewhere in ["../core", ONE, "choice-0123456789abcde", "choice-0123456789abcdef/", ".", absolute.to_str().unwrap()] {
+        fs::remove_file(&chosen).unwrap();
+        symlink(elsewhere, &chosen).unwrap();
+        refused(elsewhere);
+    }
+    fs::remove_file(&chosen).unwrap();
+    symlink("choice-0123456789abcdee", &chosen).unwrap();
+    refused("a choice that isn't there");
+    fs::remove_file(&chosen).unwrap();
+    fs::write(&chosen, ONE).unwrap();
+    refused("a file");
+    fs::remove_file(&chosen).unwrap();
+    fs::create_dir(&chosen).unwrap();
+    refused("a folder");
+    fs::remove_dir(&chosen).unwrap();
 
     // whether there is one to go back to
-    assert!(!cores.has_previous());
     for version in [ONE, TWO] {
         let program = cores.program(version, CORE);
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(program, "").unwrap();
     }
-    for (current, previous, has) in [(TWO, ONE, true), (ONE, ONE, false), (TWO, "3.0-00000000000c", false), (TWO, "/etc", false), ("/etc", ONE, false)] {
-        link(Which::Current, current);
-        link(Which::Previous, previous);
+    for (current, previous, has) in [(TWO, ONE, true), (TWO, "3.0-00000000000c", false)] {
+        choose(&cores, FIRST, [&to(current), &to(previous), ""]);
         assert_eq!(cores.has_previous(), has, "{current} {previous}");
     }
 
@@ -258,5 +287,47 @@ fn a_link_leads_to_a_version_beside_it_or_nobody_knows_where() {
     let elsewhere = data.join("elsewhere");
     fs::rename(cores.folder(), &elsewhere).unwrap();
     symlink(&elsewhere, cores.folder()).unwrap();
-    assert!(Which::ALL.iter().all(|which| cores.version(*which).unwrap_err().contains("no link")) && !cores.has_previous());
+    assert!(cores.choice().unwrap_err().contains("no link") && !cores.has_previous());
+}
+
+/// Whoever reads the three while they change gets the ones that belong together, and always gets some.
+#[test]
+fn a_choice_is_read_as_it_was_at_one_moment() {
+    let (_guard, data) = home();
+    let cores = Cores::of(&data);
+    cores.make().unwrap();
+    let all = [[ONE, TWO], [TWO, ONE]];
+    let choice = |n: usize| cores.folder().join(format!("choice-{n:016x}"));
+    for (n, versions) in all.iter().enumerate() {
+        fs::create_dir(choice(n)).unwrap();
+        for (name, version) in ["current", "previous"].into_iter().zip(versions) {
+            symlink(format!("../{version}"), choice(n).join(name)).unwrap();
+        }
+    }
+    // the next one, and at once nothing has the name any more that was followed until then. (It is the next but one then)
+    let switch = |n: usize| {
+        let next = cores.folder().join("next");
+        symlink(choice(n).file_name().unwrap(), &next).unwrap();
+        fs::rename(&next, cores.folder().join("chosen")).unwrap();
+        if n > 0 {
+            fs::rename(choice(n - 1), choice(n + 1)).unwrap();
+        }
+    };
+    switch(0);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let looks = scope.spawn(|| {
+            let mut seen = [0; 2];
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let choice = cores.choice().unwrap().expect("there is always one");
+                let which = all.iter().position(|[current, previous]| choice.current == *current && choice.previous.as_deref() == Some(previous));
+                seen[which.unwrap_or_else(|| panic!("never together: {choice:?}"))] += 1;
+            }
+            seen
+        });
+        (1..10_000).for_each(switch);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let seen = looks.join().unwrap();
+        assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
+    });
 }

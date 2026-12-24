@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use deckhand_os::places::{self, Cores, Which};
+use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
 use deckhand_os::sock;
 use rustix::process::Pid;
@@ -49,7 +49,9 @@ impl Rig {
     }
     pub fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
         // a socket's path has to be short, and on macOS the usual folder's isn't
-        let short = Some(std::env::temp_dir()).filter(|path| path.as_os_str().len() < 25).unwrap_or_else(|| "/tmp".into());
+        Self::within(Some(std::env::temp_dir()).filter(|path| path.as_os_str().len() < 25).unwrap_or_else(|| "/tmp".into()), place)
+    }
+    pub fn within(short: PathBuf, place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
         let root = tempfile::Builder::new().prefix("dh").tempdir_in(short.canonicalize().unwrap()).unwrap();
         let (data, run) = place(root.path());
         let home = root.path().join("home");
@@ -122,7 +124,7 @@ impl Rig {
     }
     /// Launches with the program that is current. `Ok`: what it did. An error: what is wrong.
     pub fn launch(&self) -> Result<String, String> {
-        let done = self.ask(&self.cores().program(Which::Current.name(), places::CORE), &["launch"]);
+        let done = self.ask(&self.cores().program(places::CURRENT, places::CORE), &["launch"]);
         let text = |bytes| String::from_utf8(bytes).unwrap();
         if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
     }
@@ -134,7 +136,7 @@ impl Rig {
     }
     /// `current`, `previous` and `turned-away`.
     pub fn links(&self) -> [Option<String>; 3] {
-        Which::ALL.map(|which| self.cores().version(which).unwrap())
+        self.cores().choice().unwrap().map_or([None, None, None], |choice| choice.links().map(|(_, version)| version.map(str::to_owned)))
     }
     /// Asks for the core before the current one, and gets the version that is current now.
     pub fn use_previous(&self) -> Result<String, String> {
@@ -143,9 +145,9 @@ impl Rig {
         assert_eq!(Path::new(&path), self.cores().program(&version, places::CORE));
         Ok(version)
     }
-    /// What is in the folder of the versions, but for the links and the lock.
+    /// What is in the folder of the versions, but for what says which are chosen.
     pub fn versions(&self) -> Vec<String> {
-        names(self.cores().folder()).into_iter().filter(|name| name != ".install.lock" && !Which::ALL.iter().any(|which| which.name() == name)).collect()
+        names(self.cores().folder()).into_iter().filter(|name| name != places::CHOSEN && !places::is_choice(name.as_ref())).collect()
     }
     /// [`Self::launch`] with this limit, which it may only pass by what a slow machine needs to end.
     pub fn launch_within(&self, limit: Duration) -> Result<String, String> {

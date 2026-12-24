@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
     io::{self, Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -129,10 +130,25 @@ impl NewCopy {
     }
 }
 
-/// Has the disk write the names in a folder before whatever is written later. For a link to a folder that was there already:
-/// whoever made that may have been killed before it did this ([`NewCopy::put`]).
+/// Has the disk write the names in a folder before whatever is written later. Also what somebody changed there who was killed
+/// before it did this.
 pub fn settle(folder: &Path) -> io::Result<()> {
     if_it_can(sync_folder(folder, Sync::InOrder))
+}
+
+/// Makes a folder in `parent` with links in it, by their names and where each one leads. Its own name is new: it begins as
+/// that says, and is returned. Nothing that is written later is on the disk before it.
+pub fn links(parent: &Path, begins: &str, links: &[(&str, String)]) -> io::Result<String> {
+    let name = format!("{begins}{}", nonce());
+    let folder = parent.join(&name);
+    std::fs::create_dir(&folder)?;
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700))?; // whatever this process was told to take away
+    for (name, to) in links {
+        std::os::unix::fs::symlink(to, folder.join(name))?;
+    }
+    settle(&folder)?;
+    settle(parent)?;
+    Ok(name)
 }
 
 /// Makes the link at `path` lead to `to`, in one step: before it the old one is there, or none, and then the new one.

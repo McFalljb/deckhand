@@ -22,6 +22,7 @@ use crate::upgrades::{is_adopted, is_over, stand_in, three};
 
 pub const TESTS: &[(&str, fn())] = &[
     ("the_holder_is_killed_while_the_new_one_is_tried", the_holder_is_killed_while_the_new_one_is_tried),
+    ("one_that_is_tried_and_hangs_has_no_lock", one_that_is_tried_and_hangs_has_no_lock),
     ("the_new_one_is_killed_while_it_is_tried", the_new_one_is_killed_while_it_is_tried),
     ("the_new_one_is_killed_before_it_takes_anything", the_new_one_is_killed_before_it_takes_anything),
     ("the_new_one_is_killed_when_it_has_everything", the_new_one_is_killed_when_it_has_everything),
@@ -88,7 +89,7 @@ impl Scene {
         self.core.attach(&mut self.rig);
         let about = self.core.attached.as_ref().unwrap().holder.clone();
         assert_eq!((about.pid, about.after, about.upgrade_failed), (self.rig.pid(), After::Upgrade, None));
-        assert_eq!(self.rig.has_lock(), Some(self.rig.pid()));
+        assert!(self.rig.has_lock());
         for (n, pid) in &self.pids {
             assert_eq!((self.core.kids[n].process(), self.core.kids[n].pid()), (Process::Running, *pid));
         }
@@ -172,6 +173,19 @@ fn the_holder_is_killed_while_the_new_one_is_tried() {
         let listed = std::process::Command::new("/bin/ps").args(["-A", "-ww", "-o", "command="]).output().unwrap().stdout;
         !String::from_utf8_lossy(&listed).contains(&format!("--data {data} --dry-run-resume"))
     });
+}
+
+/// It has everything else by then. The holder is killed, and the next one doesn't have to wait for it.
+fn one_that_is_tried_and_hangs_has_no_lock() {
+    let mut it = Scene::new("dry waits when it took");
+    it.at("took");
+    assert!(it.rig.has_lock());
+    kill(it.rig.pid(), libc::SIGKILL);
+    it.rig.wait_until("nobody has the lock", |rig| !rig.has_lock());
+    let mut next = it.rig.another();
+    it.rig.wait_until("the next one listens", |rig| rig.log().matches("listens on").count() == 2);
+    assert!(next.0.try_wait().unwrap().is_none() && it.rig.has_lock());
+    ["took", "done"].iter().for_each(|place| it.go(place));
 }
 
 fn the_new_one_is_killed_while_it_is_tried() {

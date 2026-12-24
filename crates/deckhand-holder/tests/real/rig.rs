@@ -94,10 +94,9 @@ impl Rig {
         });
         Ends(command.spawn().unwrap())
     }
-    /// Who has the holder's lock, by the lock itself and by what is written in it.
-    pub fn has_lock(&self) -> Option<i32> {
-        let path = self.path("run/v2/holder.lock");
-        lock::take(&path, Instant::now()).unwrap().is_none().then(|| lock::signed_by(&path).unwrap())
+    /// Whether anybody has the holder's lock.
+    pub fn has_lock(&self) -> bool {
+        lock::take(&self.path("run/v2"), Instant::now()).unwrap().is_none()
     }
 
     pub fn path(&self, name: &str) -> PathBuf {

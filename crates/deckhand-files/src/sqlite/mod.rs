@@ -74,6 +74,14 @@ impl From<rusqlite::Error> for OpenError {
     }
 }
 
+/// What this SQLite is, and what it was built with, as it says itself.
+pub fn build() -> rusqlite::Result<(&'static str, Vec<String>)> {
+    let connection = Connection::open_in_memory()?;
+    let mut statement = connection.prepare("PRAGMA compile_options")?;
+    let options = statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    Ok((rusqlite::version(), options))
+}
+
 /// Whether an error says that the file itself is broken. For a cache: [`remove`] it and build it again.
 pub fn is_damage(error: &rusqlite::Error) -> bool {
     matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))

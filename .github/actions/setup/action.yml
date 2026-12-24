@@ -24,6 +24,16 @@ outputs:
 runs:
   using: composite
   steps:
+    # rustup is on every GitHub runner and reads the pinned release from window/ itself. In the background,
+    # while the caches come (a Mac: 8 s); the step "Rust" waits for it. Not on Windows, where what a step
+    # leaves running may end with it
+    - name: Rust (window/rust-toolchain.toml), begun
+      if: inputs.rust == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        cd window
+        { said=failed; if rustup toolchain install; then said=ok; fi; echo $said > "$RUNNER_TEMP/rustup.end"; } > "$RUNNER_TEMP/rustup.log" 2>&1 < /dev/null &
+
     # The release tarball is cached by version and checksum (GitHub's release downloads sometimes
     # answer 504) and checked against ODIN_SHA256 on every run, cached or not
     - name: Cache Odin
@@ -111,7 +121,6 @@ runs:
         # downloaded crate by its version), but not with other vendored sources: they all look old (below).
         # main itself starts afresh, or what is no longer used would pile up in its cache.
         restore-keys: ${{ github.ref != 'refs/heads/main' && format('window-v4-{0}-{1}-{2}{3}-{4}-', runner.os, runner.arch, env.DECKHAND_NO_CEF, env.WINDOW_PART, hashFiles('window/rust-toolchain.toml', 'window/vendor/**', 'window/crates/deckhand-shell/vendor/**', 'window/crates/*/build.rs', 'vendor/tree-sitter/grammars/**')) || '' }}
-    # rustup is on every GitHub runner and reads the pinned release from window/ itself
     - name: Rust (window/rust-toolchain.toml)
       if: inputs.rust == 'true'
       shell: bash
@@ -122,7 +131,11 @@ runs:
         # meanwhile the runner's own cargo unpacks the cached downloads, which takes a Mac 9 s (if it cannot,
         # the pinned one does)
         { cargo +stable fetch --locked --target "$(rustc +stable -vV | sed -n 's/^host: //p')" || true; } &
-        rustup toolchain install
+        if [ -e "$RUNNER_TEMP/rustup.log" ]; then
+          for _ in $(seq 600); do if [ -s "$RUNNER_TEMP/rustup.end" ]; then break; fi; sleep 0.2; done
+          cat "$RUNNER_TEMP/rustup.log"
+        fi
+        if ! grep -qs '^ok$' "$RUNNER_TEMP/rustup.end"; then rustup toolchain install; fi
         rustc --version
         wait
         printf 'CARGO_PROFILE_DEV_DEBUG=0\nCARGO_INCREMENTAL=0\n' >> "$GITHUB_ENV"

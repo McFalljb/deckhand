@@ -250,7 +250,7 @@ build_core() {
   if [ ! -f build/dh_coremain.a ] || [ src/coremain/core_macos.m -nt build/dh_coremain.a ]; then
     clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=$MACOS_MIN src/coremain/core_macos.m -o build/dh_coremain.o
     rm -f build/dh_coremain.a
-    ar rcs build/dh_coremain.a build/dh_coremain.o
+    ZERO_AR_DATE=1 ar rcs build/dh_coremain.a build/dh_coremain.o # (the same bytes each time: scripts/odin_build.py)
   fi
   odin_new deckhand-core-serve src/coremain $OPT -minimum-os-version:$MACOS_MIN $DEFINES -show-system-calls > build/.core-link.txt 2>&1 ||
     { cat build/.core-link.txt; return 1; }

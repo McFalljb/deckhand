@@ -900,7 +900,6 @@ pi_handoff
   arg run!
   arg folder!
   field created_id
-  refusal folder
 pi_handoff_part
   arg project_id!
   arg offset!
@@ -1579,7 +1578,6 @@ job_create
   arg for_project
   arg project_id
   field path
-  refusal folder
 job_mark_read
   arg job
   arg run
@@ -1613,7 +1611,6 @@ set_job_limits
   arg loop_calls
   arg stall
   arg fail_pause
-  refusal timeout
 jobs_sync (v1's own)
 jobs_tick (v1's own)
 job_run_done (v1's own)
@@ -3757,7 +3754,6 @@ mod_list
   field mods.actions.action_id
   field mods.actions.title
   field mods.actions.subtitle
-  refusal disabled
 mod_check
   field ok
   field checked
@@ -3772,7 +3768,6 @@ mod_reload
   field id
   field status
   field count
-  refusal disabled
 mod_propose
   arg id!
   arg manifest_toml!
@@ -3792,14 +3787,12 @@ mod_propose
   field host_mode
   field grant
   field group
-  refusal disabled
 mod_approve
   arg id!
   arg hash
   field id
   field status
   field host_mode
-  refusal disabled
 mod_disable
   arg id
   arg all
@@ -3807,13 +3800,11 @@ mod_disable
   field warning
   field id
   field status
-  refusal disabled
 mod_revert
   arg id!
   field id
   field status
   field reverted
-  refusal disabled
 mod_register_action
   arg action_id!
   arg title!

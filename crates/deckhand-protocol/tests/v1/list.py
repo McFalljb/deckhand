@@ -331,9 +331,14 @@ def rows(source):
 
 
 def codes(source):
+    """With what the core refuses, and with what the window does, which only has the commands about pages and apps."""
+    core = [p for p in (source / "src/core").glob("*.odin") if not p.stem.endswith("_test")]
+    window = [p for crate in ("deckhand-browser", "deckhand-app-tab") for p in (source / f"window/crates/{crate}/src").glob("*.rs") if p.stem != "tests"]
+    return codes_in(core), codes_in(window)
+
+
+def codes_in(files):
     found = set()
-    files = [p for p in (source / "src/core").glob("*.odin") if not p.stem.endswith("_test")]
-    files += [p for crate in ("deckhand-browser", "deckhand-app-tab") for p in (source / f"window/crates/{crate}/src").glob("*.rs") if p.stem != "tests"]
     for path in files:
         text = path.read_text()
         text = text.split("#[cfg(test)]")[0]
@@ -1665,7 +1670,7 @@ def text(source):
     schemas = (source / "src/core/command_schema.odin").read_text()
     metas = re.findall(r'\{type = "([^"]+)"(?:, created_id = (true))?(?:, data_schema = `(.*?)`)?\},', schemas)
     metas = {name: (bool(created), json.loads(schema) if schema else {}) for name, created, schema in metas}
-    docs, known, told, (written, sent, fixed) = rows(source), codes(source), set(), answers(source)
+    docs, (by_core, by_window), told, (written, sent, fixed) = rows(source), codes(source), set(), answers(source)
     out = ["# Made by list.py from v1's source, which says how. Don't edit: `answers.toml` says what became of each line.", ""]
     for name, args, who in commands(source):
         taken = [(a["name"], a["required"]) for a in released[name]] if name in released else words(args)
@@ -1679,14 +1684,15 @@ def text(source):
             fields += answers_of_row(row)
         fields += written[name]
         fields = most_exact(fields)
-        refusals = sorted({c for row in docs.get(name, []) for c in re.findall(r"`([a-z_]+)`", row)} & known)
+        known = by_core | by_window if name.startswith(("browser_", "app_")) else by_core
+        refusals = sorted({c for row in docs.get(name, []) for c in re.findall(r"`([a-z_]+)`", row)} & known - set(dict(taken)))
         told |= set(refusals)
         out.append(name + (" (v1's own)" if who == "Internal" else ""))
         out += [f"  arg {a}{'!' if needed else ''}" for a, needed in dict(taken).items() if a not in inside]
         out += [f"  field {f}" for f in fields]
         out += [f"  refusal {c}" for c in refusals]
     around = [f for f in written["*"] if f not in ("needs_confirmation", "created_id", "data")]
-    out += ["*"] + [f"  field {f}" for f in around] + [f"  refusal {c}" for c in sorted(known - told)]
+    out += ["*"] + [f"  field {f}" for f in around] + [f"  refusal {c}" for c in sorted((by_core | by_window) - told)]
     out += ["hello"] + [f"  field {f}" for f in most_exact(written["hello"])]
     for name, keys in sent.items():
         out += [name] + [f"  field {f} @{file}:{line}" for f, (file, line) in keys.items()]

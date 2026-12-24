@@ -132,7 +132,7 @@ fn is_sent(name: &str) -> bool {
 const WORDS: &str = "values:";
 
 /// Of `list.txt`, so that nothing goes from it without anybody noticing.
-const LIST_SHA256: &str = "c871e80eb526b336d057d75e59c715d29a8cfcefa652d549265767e67292afa3";
+const LIST_SHA256: &str = "e50603825394f9d82991cda0d033bff358af788879b906e5f22655e4d7ea9a2c";
 
 #[test]
 fn the_list_is_the_one_that_was_answered() {

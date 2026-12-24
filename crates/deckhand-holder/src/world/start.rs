@@ -104,9 +104,19 @@ struct Files {
     null: OwnedFd,
     log: CString,
     lock: CString,
-    /// What is said in the log, around a number. There is room for the number.
-    started: [Vec<u8>; 2],
+    /// What may be said in the log, each with room for a number and what follows it: no memory is asked for after the fork.
+    started: Vec<u8>,
+    spec: String,
     failed: Vec<u8>,
+}
+
+impl Files {
+    /// Its first line. Asked for once.
+    fn start_line(&mut self, pid: u32) -> &[u8] {
+        push_number(&mut self.started, pid);
+        self.started.extend_from_slice(self.spec.as_bytes());
+        &self.started
+    }
 }
 
 fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
@@ -126,13 +136,14 @@ fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
         }
         Role::Service(Service { log, run_lock, spec }) => {
             let null = rustix::fs::open(c"/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
+            let spec = format!(", spec {spec}…\n");
             let line = |text: &str| {
-                let mut line = Vec::with_capacity(text.len() + 32);
+                let mut line = Vec::with_capacity(text.len() + DIGITS_MOST + spec.len());
                 line.extend_from_slice(text.as_bytes());
                 line
             };
-            let started = [line("— started pid "), line(&format!(", spec {spec}…\n"))];
-            (Streams::default(), Connection::Service(Files { null, log: text(log)?, lock: text(run_lock)?, started, failed: line("— could not start its program: error ") }))
+            let (started, failed) = (line("— started pid "), line("— could not start its program: error "));
+            (Streams::default(), Connection::Service(Files { null, log: text(log)?, lock: text(run_lock)?, started, spec, failed }))
         }
     })
 }
@@ -249,10 +260,7 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
         rustix::process::chdir(folder.as_c_str()).map_err(at(Step::Folder))?;
     }
     if let Connection::Service(files) = &mut plan.connection {
-        let [line, rest] = &mut files.started;
-        push_number(line, std::process::id());
-        line.extend_from_slice(rest); // there was room for it
-        let _ = rustix::io::write(rustix::stdio::stdout(), line);
+        let _ = rustix::io::write(rustix::stdio::stdout(), files.start_line(std::process::id()));
     }
     // SAFETY: the plan's own string, which is there as long as the plan is.
     say_about(words, unsafe { CStr::from_ptr(plan.argv.pointers[0]) });
@@ -293,8 +301,10 @@ fn raise_files() {
     let _ = rustix::process::setrlimit(Resource::Nofile, Rlimit { current: most, ..its });
 }
 
+const DIGITS_MOST: usize = 10;
+
 fn push_number(line: &mut Vec<u8>, mut number: u32) {
-    let mut digits = [0; 10];
+    let mut digits = [0; DIGITS_MOST];
     let mut first = digits.len();
     loop {
         first -= 1;
@@ -322,6 +332,19 @@ mod tests {
         assert_eq!(came(&about(1, 5, 6)), Came::Ran(Some(File { device: 5, inode: 6 })), "or it was ended just then");
         assert_eq!(came(&about(0, 0, 0)), Came::Ran(None), "a script");
         assert_eq!(came(&[]), Came::Failed(Step::Prepare, 0), "it was ended before");
+    }
+
+    /// The holder's memory is only a copy there, and nobody knows what state it was copied in.
+    #[test]
+    fn a_service_has_room_for_all_that_it_says() {
+        for spec in [String::new(), "a".repeat(64), "a".repeat(1000)] {
+            let (_, connection) = connect(&Role::Service(Service { log: "/l".into(), run_lock: "/r".into(), spec: spec.clone() })).unwrap();
+            let Connection::Service(mut files) = connection else { unreachable!() };
+            let before = files.started.as_ptr();
+            let line = files.start_line(u32::MAX);
+            assert_eq!((str::from_utf8(line).unwrap(), line.as_ptr()), (&*format!("— started pid {}, spec {spec}…\n", u32::MAX), before));
+            assert!(files.failed.capacity() - files.failed.len() > DIGITS_MOST);
+        }
     }
 
     #[test]

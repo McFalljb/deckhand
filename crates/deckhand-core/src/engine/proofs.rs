@@ -9,7 +9,7 @@ use deckhand_protocol::{
     view::ViewName,
 };
 
-use crate::probe;
+use crate::probe::{self, a_script};
 
 use super::{
     testing::{Heard::*, *},
@@ -455,6 +455,89 @@ fn a_command_whose_sender_went_is_done_once_and_nobody_else_hears_of_it() {
     assert_eq!(outcome(&mut desk, &mut agent, id), "unknown");
 }
 
+/// Nobody asks what became of them any more: they end, and take no room for ever.
+#[test]
+fn nothing_is_kept_of_a_client_that_doesnt_come_back() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.does(|cx| cx.model.probe.set("lost", "x"));
+    desk.runs(&mut agent, "set a 1");
+    desk.does(|cx| cx.model.probe.unset("lost"));
+    desk.runs(&mut agent, "act x; set b 1");
+    desk.leaves(&agent);
+    desk.later(crate::limits::CLIENT_WAIT);
+    assert_eq!((desk.core.model.engine.asks.len(), row(&desk, "a")), (0, None));
+    // (it ran for longer than an hour after all)
+    desk.does(|cx| cx.model.engine.requests.change_each(|_, _| {}));
+    assert!(desk.core.model.engine.requests.is_empty() && desk.core.waits.of_requests().next().is_none());
+
+    let mut agent = desk.agent(1, Level::Free);
+    desk.runs(&mut agent, "set a 1");
+    desk.restart(Ends::Killed);
+    assert_eq!(desk.core.model.engine.requests.len(), 1);
+    desk.later(crate::limits::CLIENT_WAIT);
+    assert!(desk.core.model.engine.requests.is_empty() && desk.core.clients.0.is_empty());
+}
+
+/// Nobody gets somebody else's answers by saying to be them.
+#[test]
+fn a_client_is_taken_up_again_only_by_itself() {
+    let mut desk = Desk::new();
+    let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    let id = desk.runs(&mut agent, "look x; set a 1");
+    desk.leaves(&agent);
+    let run = std::mem::replace(&mut other.run, agent.run);
+    desk.comes_back(&mut other);
+    assert_eq!(other.welcome.answers_from, None);
+    desk.works("x");
+    assert_eq!(desk.hears(&mut other), []);
+    desk.says(&other, &ClientMessage::Command(Request { id: RequestId { seq: 9.into(), ..id }, command: a_script("set b 1") }));
+    assert_eq!((desk.hears(&mut other), row(&desk, "b")), (vec![], None));
+    other.run = run;
+    desk.comes_back(&mut agent);
+    assert_eq!(all(&mut desk, &mut agent), [Pending, finished(Done)]);
+}
+
+// ---- a command that was stored
+#[test]
+fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    let id = desk.runs(&mut window, "set a 1; do (look x; set b 1); set c 1");
+    assert_eq!((all(&mut desk, &mut window), row(&desk, "a").as_deref(), row(&desk, "c")), (vec![Pending], Some("1"), None));
+    assert_eq!(outcome(&mut desk, &mut window, id), "running");
+    desk.works("x");
+    assert_eq!((all(&mut desk, &mut window), row(&desk, "b").as_deref(), row(&desk, "c").as_deref()), (vec![finished(Done)], Some("1"), Some("1")));
+
+    // What would be lost is asked about before it, and a no ends the whole.
+    for (yes, end) in [(true, Done), (false, Refused(ErrorCode::Declined))] {
+        let id = desk.runs(&mut window, "set lost npm; do (unset lost; set d 1); set e 1");
+        assert_eq!((desk.answer(&mut window), row(&desk, "d")), (Pending, None));
+        let (ask, question) = desk.core.model.engine.asks.iter().next().map(|(ask, it)| (*ask, it.clone())).unwrap();
+        let token = question.told(&See { model: &desk.core.model, who: &window.welcome.caller }).1.unwrap();
+        if yes {
+            desk.asks(&mut window, ConfirmAccept { ask, token })
+        } else {
+            desk.asks(&mut window, ConfirmCancel { ask })
+        };
+        assert_eq!(all(&mut desk, &mut window), [Done, finished(end)]);
+        assert_eq!((row(&desk, "d").is_some(), row(&desk, "e").is_some(), outcome(&mut desk, &mut window, id)), (yes, yes, if yes { "done" } else { "refused" }));
+        desk.does(|cx| ["d", "e", "lost"].iter().for_each(|it| cx.model.probe.unset(it)));
+    }
+    for (script, cancelled) in [("do (act y; set f 1); set g 1", false), ("do (act y; set f 1); set g 1", true)] {
+        let id = desk.runs(&mut agent, script);
+        if cancelled {
+            desk.asks(&mut agent, RequestCancel { request: id });
+        }
+        desk.works("y");
+        let end = if cancelled { finished(Refused(ErrorCode::Interrupted)) } else { finished(Done) };
+        assert_eq!(all(&mut desk, &mut agent).pop(), Some(end));
+        assert_eq!((row(&desk, "f").is_some(), row(&desk, "g").is_some()), (!cancelled, !cancelled));
+        desk.does(|cx| ["f", "g"].iter().for_each(|it| cx.model.probe.unset(it)));
+    }
+}
+
 // ---- who is there
 #[test]
 fn only_who_proves_it_gets_in() {
@@ -804,7 +887,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.
-    let asked = |id| Asked { id, caller: agent.welcome.caller.clone(), command: Rc::new(a_script("x")), agreed: None, cancelled: false };
+    let asked = |id| Asked::new(id, agent.welcome.caller.clone(), a_script("x"));
     let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {

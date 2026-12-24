@@ -7,9 +7,10 @@ use deckhand_protocol::{
     authority::{Is, Target},
     command::{
         Command,
-        desk::{Done, NoticeKind},
+        desk::{Done, NoticeKind, TerminalSendText},
     },
     error::{ErrorCode, Refusal},
+    id::TabId,
     message::{CallWhat, CopyText, OpenOutside},
     policy::Reach,
     text::{Line, Text},
@@ -80,6 +81,9 @@ fn script_of_nobody(cx: &mut Cx<'_>, script: &str) {
     }
 }
 
+pub fn a_script(script: &str) -> Command {
+    TerminalSendText { tab: TabId::here(1), text: Text::new(script).unwrap(), submit: None, generated: None }.into()
+}
 /// Every command as it is, but for the one that is a script.
 pub fn handlers(command: &Command) -> &dyn AnyCommand {
     match command {
@@ -140,7 +144,10 @@ impl<C: Debug + 'static> Step for Rest<C> {
 fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
     let mut rest = script;
     while !rest.is_empty() {
-        let (this, after) = rest.split_once(';').unwrap_or((rest, ""));
+        // (`do (…)`: what is in the brackets is another command's)
+        let end = if rest.starts_with("do (") { rest.find(')').map(|at| at + 1) } else { rest.find(';') };
+        let (this, after) = rest.split_at(end.unwrap_or(rest.len()));
+        let after = after.trim_start_matches(';');
         rest = after.trim_start();
         let (what, with) = this.trim().split_once(' ').unwrap_or((this.trim(), ""));
         let two = || with.split_once(' ').unwrap_or((with, ""));
@@ -158,6 +165,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
             "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(with).unwrap() })), rest),
+            "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
             "save" => return go_on(cx, on::save(&Place::new(two().0).unwrap(), two().1.to_string()), rest),

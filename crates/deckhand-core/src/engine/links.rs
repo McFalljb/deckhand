@@ -115,6 +115,8 @@ pub(super) struct Client {
     pub caller: Caller,
     /// Of the store when it came: its ids have it, also if the store began a new one meanwhile.
     pub epoch: StoreEpoch,
+    /// It asked something of an earlier run of the core, and hasn't come back. All that is known of it is in the store.
+    pub is_from_before: bool,
     /// Without a link: how long it can still come back.
     pub until: Option<Moment>,
     /// The last view revision that one of its links was sent.
@@ -134,7 +136,10 @@ fn after(count: Count) -> Count {
 
 impl Client {
     pub fn new(caller: Caller, epoch: StoreEpoch, rev: Count) -> Self {
-        Self { caller, epoch, until: None, rev, serial: Count::default(), kept: VecDeque::new(), bytes: 0, told: BTreeSet::new() }
+        Self { caller, epoch, is_from_before: false, until: None, rev, serial: Count::default(), kept: VecDeque::new(), bytes: 0, told: BTreeSet::new() }
+    }
+    pub fn from_before(caller: Caller, epoch: StoreEpoch, until: Moment) -> Self {
+        Self { is_from_before: true, until: Some(until), ..Self::new(caller, epoch, Count::default()) }
     }
     /// The next answer's number.
     pub fn next(&mut self) -> Count {

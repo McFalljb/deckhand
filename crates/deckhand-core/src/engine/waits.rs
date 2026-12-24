@@ -9,6 +9,7 @@ use std::{
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
+    command::Command,
     error::Refusal,
     message::{CallWhat, Final},
     number::Count,
@@ -34,9 +35,23 @@ pub(super) struct Wait {
 }
 #[derive(Debug)]
 enum Held {
-    Call { call: Count, link: LinkId, read: Read, effect: Effect },
-    Queued { pool: Pool, effect: Effect, at_most: Duration },
-    Running { slot: Slot, effect: Effect },
+    Call {
+        call: Count,
+        link: LinkId,
+        read: Read,
+        effect: Effect,
+    },
+    Queued {
+        pool: Pool,
+        effect: Effect,
+        at_most: Duration,
+    },
+    Running {
+        slot: Slot,
+        effect: Effect,
+    },
+    /// Another command, with whatever that waits for. It always ends.
+    Command,
     Word,
 }
 
@@ -62,6 +77,10 @@ impl Waits {
     }
     pub fn of_requests(&self) -> impl Iterator<Item = (u64, &Asked)> {
         self.all.iter().filter_map(|(id, wait)| Some((*id, wait.asked.as_ref()?)))
+    }
+    /// Without those that only wait for a part of themselves.
+    pub fn at_work(&self) -> impl Iterator<Item = &Asked> {
+        self.all.values().filter(|wait| !matches!(wait.on, Held::Command)).filter_map(|wait| wait.asked.as_ref())
     }
     pub fn with<S: Step>(&self) -> impl Iterator<Item = (u64, &S)> {
         self.all.iter().filter_map(|(id, wait)| Some((*id, wait.step.as_any().downcast_ref()?)))
@@ -93,6 +112,7 @@ impl Waits {
                 (Held::Queued { pool, effect, at_most: begun.at_most }, None, Leaves::Job(pool))
             }
             What::Save { to, text } => (Held::Word, None, Leaves::Save { to, text }),
+            What::Command(command) => (Held::Command, None, Leaves::Command(command)),
             What::Word => (Held::Word, until, Leaves::Nothing),
         };
         self.all.insert(id, Wait { asked, step: begun.step, on, until, why: None });
@@ -139,6 +159,7 @@ impl Waits {
     pub fn stop(&mut self, id: u64, why: Refusal, now: Moment, io: &mut dyn Io) -> Option<Ready> {
         let wait = self.all.get_mut(&id)?;
         let why = match wait.on {
+            Held::Command => return None,
             Held::Running { slot, .. } if wait.why.is_none() => {
                 io.cancel(slot);
                 wait.until = Some(now.after(CANCEL_WAIT));
@@ -176,6 +197,8 @@ impl Waits {
                 Held::Queued { pool, .. } => wait.until.is_none() && self.workers[&pool].queue.iter().any(|(other, _)| other == id),
                 Held::Running { slot, .. } => wait.until.is_some() && self.workers[&slot.pool].places[slot.at] == Some(slot.generation),
                 Held::Call { .. } | Held::Word => wait.until.is_some(),
+                // (its part has the same id, or is about to begin)
+                Held::Command => wait.asked.is_some(),
             };
             assert!(fits, "{id} waits for something that never ends: {wait:?}");
         }
@@ -193,5 +216,6 @@ pub(super) enum Leaves {
     Call { link: LinkId, call: Count, what: CallWhat },
     Job(Pool),
     Save { to: crate::model::place::Place, text: Box<dyn AsRef<[u8]>> },
+    Command(Command),
     Nothing,
 }

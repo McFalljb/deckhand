@@ -29,7 +29,10 @@ use super::{
     tokens::*,
     *,
 };
-use crate::{model::rows::Change, probe};
+use crate::{
+    model::rows::Change,
+    probe::{self, a_script},
+};
 
 /// A folder that nobody elsewhere may be told of.
 pub const HOME: &str = "/home/ada";
@@ -486,9 +489,6 @@ pub fn finished(how: Heard) -> Heard {
     Heard::Finished(Box::new(how))
 }
 
-pub fn a_script(script: &str) -> Command {
-    deckhand_protocol::command::desk::TerminalSendText { tab: deckhand_protocol::id::TabId::here(1), text: Text::new(script).unwrap(), submit: None, generated: None }.into()
-}
 pub fn done() -> Final {
     Final::ok::<deckhand_protocol::command::desk::ConfirmCancel>(&deckhand_protocol::command::desk::Done {})
 }

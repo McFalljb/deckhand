@@ -246,6 +246,7 @@ impl Cx<'_> {
                     return Err(Refusal::new(ErrorCode::QueueFull, "Too much of this is being done already."));
                 }
             }
+            What::Command(_) => assert!(self.asked.is_some(), "only a request does another command"),
             What::Save { .. } | What::Word => {}
         }
         Ok(Begun { what, at_most, step: Box::new(step) })

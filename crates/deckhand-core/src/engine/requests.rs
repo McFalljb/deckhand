@@ -35,6 +35,13 @@ pub(super) struct Asked {
     pub agreed: Option<Option<String>>,
     /// Its sender doesn't want it any more. What was begun goes to its end, and nothing new is waited for.
     pub cancelled: bool,
+    /// It is a part of another request of the same id, which waits for its end: `on::command`.
+    pub part_of: Option<u64>,
+}
+impl Asked {
+    pub fn new(id: RequestId, caller: Caller, command: Command) -> Self {
+        Self { id, caller, command: Rc::new(command), agreed: None, cancelled: false, part_of: None }
+    }
 }
 
 /// Something the user is asked before a command is done.
@@ -222,8 +229,11 @@ impl Handle for RequestCancel {
             cx.turn.ready.push(Ready::Refuse(asked, Refusal::new(ErrorCode::Cancelled, "It was cancelled.")));
             return Ok(Done {}.into());
         }
-        let (wait, _) = cx.waits.of_requests().find(|(_, asked)| asked.id == self.request && asked.caller == *cx.caller).ok_or_else(none)?;
-        cx.turn.ready.push(Ready::Cancel(wait));
+        let waits: Vec<_> = cx.waits.of_requests().filter(|(_, asked)| asked.id == self.request && asked.caller == *cx.caller).map(|(wait, _)| Ready::Cancel(wait)).collect();
+        if waits.is_empty() {
+            return Err(none());
+        }
+        cx.turn.ready.extend(waits);
         Ok(Done {}.into())
     }
 }

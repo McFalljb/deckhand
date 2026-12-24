@@ -178,6 +178,11 @@ impl Core {
             not_before: Moment(0),
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
+        // Whoever asked before can come back to hear what became of it.
+        let until = core.io.now().mono.after(CLIENT_WAIT);
+        for (id, record) in core.model.engine.requests.iter() {
+            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until));
+        }
         Ok(core)
     }
 
@@ -319,7 +324,7 @@ impl Core {
                     self.io.note(&format!("a request of {caller:?} has the id of another client"));
                     return Ok(());
                 }
-                self.command(Asked { id, caller, command: Rc::new(command), agreed: None, cancelled: false })
+                self.command(Asked::new(id, caller, command))
             }
             M::AgentCommand(it) => {
                 if !self.knows_client(link, &caller, it.id) {
@@ -331,7 +336,7 @@ impl Core {
                     Ok(Told::Later)
                 })?;
                 match agent {
-                    Ok(agent) => self.command(Asked { id: it.id, caller: agent, command: Rc::new(it.command), agreed: None, cancelled: false }),
+                    Ok(agent) => self.command(Asked::new(it.id, agent, it.command)),
                     Err(refusal) => {
                         self.say(it.id, &caller, |_| Said::Final(Finally { answer: refusal.into() }));
                         Ok(())
@@ -405,9 +410,9 @@ impl Core {
             }
         };
         let mut refused = None;
-        let back = self.back(link, &hello);
+        let back = self.back(&hello);
         self.unit(None, None, |cx| {
-            match accept(cx, link, &hello, back.as_ref().map(|(client, epoch)| (*client, *epoch))) {
+            match accept(cx, link, &hello, back.as_ref()) {
                 Ok(()) => cx.tell(links::News::Came(link)),
                 Err(refusal) => refused = Some(refusal),
             }
@@ -418,10 +423,10 @@ impl Core {
             return Ok(());
         }
         let caller = self.model.engine.links.get(&link).and_then(|link| link.caller.clone()).expect("just accepted");
-        let resumed = back.filter(|(client, _)| self.clients.0.get(client).is_some_and(|client| client.caller == caller));
+        let resumed = back.filter(|back| back.caller == caller).map(|back| back.client);
         let received = hello.resume.as_ref().map(|resume| resume.received).unwrap_or_default();
         let mut again = vec![];
-        let answers_from = resumed.map(|(client, _)| {
+        let answers_from = resumed.map(|client| {
             let client = self.clients.0.get_mut(&client).expect("just seen");
             client.until = None;
             let (from, messages) = client.again(received);
@@ -431,17 +436,17 @@ impl Core {
         let welcome = self.welcome(protocol, caller, answers_from);
         self.send(link, &CoreMessage::Welcome(welcome));
         again.iter().for_each(|message| self.send_bytes(link, message.to_vec()));
-        if let Some((client, _)) = resumed {
+        if let Some(client) = resumed {
             let gone = self.clients.0.get_mut(&client).expect("just seen").drop_until(received);
             self.let_go(&gone)?;
         }
         Ok(())
     }
     /// The run of a client that this hello wants to go on with.
-    fn back(&self, _: LinkId, hello: &Hello) -> Option<(u64, StoreEpoch)> {
+    fn back(&self, hello: &Hello) -> Option<Back> {
         let run = &hello.resume.as_ref()?.run;
         let client = u64::from_str_radix(run, 16).ok().filter(|_| run.len() == 16)?;
-        self.clients.0.get(&client).map(|it| (client, it.epoch))
+        self.clients.0.get(&client).filter(|it| !it.is_from_before).map(|it| Back { client, caller: it.caller.clone(), epoch: it.epoch })
     }
     fn welcome(&self, protocol: u16, caller: Caller, answers_from: Option<Count>) -> Welcome {
         let own = &self.model.engine;
@@ -477,7 +482,7 @@ impl Core {
             return client == id.client;
         }
         let epoch = it.epoch;
-        if self.clients.0.contains_key(&id.client) {
+        if self.clients.0.get(&id.client).is_some_and(|it| !it.is_from_before || it.caller != *caller) {
             return false;
         }
         self.clients.0.insert(id.client, Client::new(caller.clone(), epoch, rev));
@@ -516,7 +521,11 @@ impl Core {
         }
         self.unit(None, None, |cx| {
             let own = &mut cx.model.engine;
-            own.asks.remove_each(|_, question| question.asked.id.client == client);
+            let asks: Vec<_> = own.asks.iter().filter(|(_, question)| question.asked.id.client == client).map(|(ask, question)| (*ask, question.asked.clone())).collect();
+            for (ask, asked) in asks {
+                own.asks.remove(&ask);
+                cx.turn.ready.push(Ready::Refuse(asked, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
+            }
             let over: Vec<_> = own.requests.iter().filter(|(id, _)| id.client == client).map(|(id, _)| *id).collect();
             own.let_go(&over);
             if own.let_go.len() > CLIENTS_KEPT_MAX {
@@ -562,6 +571,7 @@ impl Core {
     fn command(&mut self, asked: Asked) -> Ran {
         // (one that waited for the user's yes is on nobody's list for the moment)
         if asked.agreed.is_none()
+            && asked.part_of.is_none()
             && let Some(known) = self.known(&asked)
         {
             self.say(asked.id, &asked.caller, |_| known);
@@ -600,10 +610,13 @@ impl Core {
         let (asked, step, handlers) = (waiting.asked, waiting.step, self.handlers);
         let go_on = |core: &mut Self, came: Came| {
             core.attempt(asked.as_ref(), None, |cx| {
-                if let Some(asked) = &asked
-                    && let Some(question) = Self::may(cx, asked, Whose::of(&asked.command, handlers)?.it())?
-                {
-                    return Err(Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {}", question.words)));
+                if let Some(asked) = &asked {
+                    // (if it didn't come, that is the better reason)
+                    match Whose::of(&asked.command, handlers).and_then(|whose| Self::may(cx, asked, whose.it())) {
+                        Ok(None) => {}
+                        Ok(Some(question)) => return Err(came.err().unwrap_or_else(|| Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {}", question.words)))),
+                        Err(refusal) => return Err(came.err().unwrap_or(refusal)),
+                    }
                 }
                 step.go_on(cx, came)
             })
@@ -658,6 +671,9 @@ impl Core {
 
     /// What is to be known of the request after a crash: nothing, if it has done nothing.
     fn record(&self, asked: &Asked, told: &Result<Told, Refusal>, turn: &Turn, did: bool) -> Option<(RequestId, Record)> {
+        if asked.part_of.is_some() {
+            return None;
+        }
         let had = self.model.engine.requests.get(&asked.id);
         let record = match told {
             Ok(Told::Asks) => return None,
@@ -675,7 +691,12 @@ impl Core {
     /// The commit. If it fails, everything is as it was before.
     fn store(&mut self, record: Option<(RequestId, Record)>, acts: bool) -> Result<(), Refusal> {
         if let Some((id, record)) = record {
-            self.model.engine.requests.insert(id, record);
+            let own = &mut self.model.engine;
+            own.requests.insert(id, record);
+            if !self.clients.0.contains_key(&id.client) {
+                // (nobody comes for the answer any more)
+                own.let_go(&[id]);
+            }
         }
         let mut changes = vec![];
         let mut stored = self.model.tables().iter().try_for_each(|table| table.changes(&mut changes));
@@ -715,6 +736,7 @@ impl Core {
     fn leave(&mut self, unit: Unit, asked: Option<Asked>) {
         let Unit { turn, did, told, not_stored } = unit;
         if let (Some(asked), Some(why)) = (&asked, &not_stored)
+            && asked.part_of.is_none()
             && self.model.engine.requests.get(&asked.id).is_some()
         {
             self.owe(asked, why);
@@ -746,6 +768,14 @@ impl Core {
 
         if let Some(asked) = asked {
             match answer {
+                Some(answer) if let Some(whole) = asked.part_of => {
+                    let came = match answer {
+                        Final::Ok(it) => Ok(Box::new(it.reply) as Box<dyn Any>),
+                        Final::Refused(it) => Err(it.refusal),
+                    };
+                    self.ready.push_back(Ready::Step(whole, came));
+                }
+                None if asked.part_of.is_some() => {}
                 Some(answer) => self.answer(&asked, answer),
                 None => self.not_yet(&asked),
             }
@@ -770,14 +800,18 @@ impl Core {
     /// Registers everything before anything is sent, so that no answer finds nobody waiting.
     fn begin(&mut self, all: Vec<(Begun, Option<Asked>)>) {
         let now = self.io.now().mono;
-        let all: Vec<_> = all.into_iter().map(|(begun, asked)| self.waits.register(begun, asked, now)).collect();
-        for (wait, leaves) in all {
+        let all: Vec<_> = all.into_iter().map(|(begun, asked)| (asked.clone(), self.waits.register(begun, asked, now))).collect();
+        for (asked, (wait, leaves)) in all {
             match leaves {
                 Leaves::Call { link, call, what } => self.send(link, &CoreMessage::Call(Call { call, what })),
                 Leaves::Job(pool) => self.waits.start(pool, now, &mut *self.io),
                 Leaves::Save { to, text } => {
                     let saved = self.io.save(&to, (*text).as_ref());
                     self.ready.push_back(Ready::Step(wait, saved.map(|()| Box::new(()) as Box<dyn Any>)));
+                }
+                Leaves::Command(command) => {
+                    let asked = asked.expect("only a request does another command");
+                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, command) }));
                 }
                 Leaves::Nothing => {}
             }
@@ -880,7 +914,7 @@ impl Core {
         self.model.check();
         self.waits.check();
         let own = &self.model.engine;
-        let waiting: Vec<_> = self.waits.of_requests().map(|(_, asked)| asked.id).chain(own.asks.iter().map(|(_, question)| question.asked.id)).collect();
+        let waiting: Vec<_> = self.waits.at_work().map(|asked| asked.id).chain(own.asks.iter().map(|(_, question)| question.asked.id)).collect();
         for (i, id) in waiting.iter().enumerate() {
             assert!(!waiting[..i].contains(id), "{id} waits for two things");
         }
@@ -952,21 +986,28 @@ fn new_epoch(cx: &mut Cx<'_>, stays: impl Fn(u64) -> bool) {
     own.let_go.remove_each(|client, _| !stays(*client));
 }
 
+/// A run of a client that somebody says to be, and whose it is.
+struct Back {
+    client: u64,
+    caller: Caller,
+    epoch: StoreEpoch,
+}
 /// Lets somebody in, if they are who they say.
-fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<(u64, StoreEpoch)>) -> Result<(), Refusal> {
+fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> Result<(), Refusal> {
     let peer = cx.model.engine.links.get(&link).expect("it said this").peer.clone();
     let (caller, token) = links::who(cx, &peer, hello)?;
     let own = &mut cx.model.engine;
+    let back = back.filter(|back| back.caller == caller);
     // One window, and one link for each run of a client: whoever comes later is the one that still lives.
-    let same_client = |it: &Link| back.is_some_and(|(client, _)| it.client == Some(client)) && it.caller.as_ref() == Some(&caller);
-    let older: Vec<_> = own.links.iter().filter(|(_, it)| same_client(it) || caller == (Caller::UserHere {}) && it.caller.as_ref() == Some(&caller)).map(|(id, _)| *id).collect();
+    let is_older = |it: &Link| it.caller.as_ref() == Some(&caller) && (caller == (Caller::UserHere {}) || back.is_some_and(|back| it.client == Some(back.client)));
+    let older: Vec<_> = own.links.iter().filter(|(_, it)| is_older(it)).map(|(id, _)| *id).collect();
     let it = own.links.change(&link).expect("just seen");
     (it.caller, it.token, it.until) = (Some(caller), token, None);
     if let Kind::Integration(of) = &hello.client {
         it.integration = Some(of.integration.clone());
     }
-    if let Some((client, epoch)) = back {
-        (it.client, it.epoch) = (Some(client), epoch);
+    if let Some(back) = back {
+        (it.client, it.epoch) = (Some(back.client), back.epoch);
     }
     older.into_iter().for_each(|link| cx.drop_link(link));
     Ok(())

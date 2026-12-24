@@ -6,12 +6,13 @@ use deckhand_protocol::{
     authority::row,
     caller::Caller,
     command::{
-        CommandArgs,
+        Command, CommandArgs,
         CommandName::{self, *},
         desk::Done,
     },
     error::Refusal,
     id::TabId,
+    json::Typed,
     message::{CallWhat, Final, TabCall},
 };
 
@@ -34,6 +35,8 @@ pub(super) enum What {
     Job { job: Box<dyn Job>, pool: Pool, effect: Effect },
     /// The end of a save, which is there in the same turn.
     Save { to: Place, text: Box<dyn AsRef<[u8]>> },
+    /// The end of another command.
+    Command(Command),
     /// `Cx::end`.
     Word,
 }
@@ -47,6 +50,7 @@ impl fmt::Debug for What {
             Self::Call { what, .. } => write!(f, "{what:?}"),
             Self::Job { job, .. } => job.fmt(f),
             Self::Save { to, .. } => write!(f, "save {to:?}"),
+            Self::Command(command) => write!(f, "{}", command.name()),
             Self::Word => f.write_str("word"),
         }
     }
@@ -82,6 +86,12 @@ pub fn work<W: Work>(work: W) -> On<W::Made> {
 /// A file of the user's is written, right after what was done so far is stored. How it went comes at once, in the same turn.
 pub fn save(to: &Place, text: impl AsRef<[u8]> + 'static) -> On<()> {
     on(What::Save { to: to.clone(), text: Box::new(text) }, Duration::ZERO)
+}
+/// A command that was stored, like a proposal that the user approves. It is done as the caller's own, just as if they had
+/// sent it now: by their rights, for what it is about now, and after a question if something would be lost. Its reply comes.
+/// Only a request waits for one.
+pub fn command(command: Command) -> On<Typed> {
+    on(What::Command(command), Duration::ZERO)
 }
 /// Whatever a domain says with `Cx::end`.
 pub fn word<C>(at_most: Duration) -> On<C> {

@@ -217,6 +217,57 @@ impl Policy {
         crate::authority::v1::Settings::level(level).policy()
     }
 
+    /// What holds where nobody can read what the user chose: everybody asks before everything, handles only their own work
+    /// and gets no further than their own session. A job has nobody to ask, so for one it is a no.
+    pub fn unread() -> Self {
+        let capabilities: BTreeMap<_, _> = Capability::ALL.iter().map(|it| (*it, Decision::Ask)).collect();
+        let acts: BTreeMap<_, _> = Act::ALL.iter().map(|it| (*it, Decision::Ask)).collect();
+        let role = RolePolicy { control: Control::OwnWork, reach: Reach::OwnSession, capabilities, acts: acts.clone() };
+        Self { level: Level::Strict, roles: AgentRole::ALL.iter().map(|it| (*it, role.clone())).collect(), scripts: ScriptPolicy { acts } }
+    }
+    /// What both allow.
+    pub fn both(&self, other: &Self) -> Self {
+        let acts = |one: &BTreeMap<Act, Decision>, other: &BTreeMap<Act, Decision>| Act::ALL.iter().map(|it| (*it, decided(one, *it).min(decided(other, *it)))).collect();
+        let role = |one: &RolePolicy, other: &RolePolicy| RolePolicy {
+            control: one.control.min(other.control),
+            reach: one.reach.min(other.reach),
+            capabilities: Capability::ALL.iter().map(|it| (*it, decided(&one.capabilities, *it).min(decided(&other.capabilities, *it)))).collect(),
+            acts: acts(&one.acts, &other.acts),
+        };
+        Self {
+            level: self.level.min(other.level),
+            roles: self.roles.iter().filter_map(|(it, own)| Some((*it, role(own, other.roles.get(it)?)))).collect(),
+            scripts: ScriptPolicy { acts: acts(&self.scripts.acts, &other.scripts.acts) },
+        }
+    }
+    /// The choices that come to it, whatever was chosen before: its level's preset, and what is otherwise.
+    pub fn choices(&self) -> Vec<PolicyChange> {
+        let mut all = vec![PolicyChange::Preset(PolicyPreset { preset: self.level, role: None })];
+        all.extend(self.unlike(&Self::preset(self.level)));
+        all
+    }
+    /// What has to be chosen besides, where `other` holds, until all but the level is as it is here.
+    pub fn unlike(&self, other: &Self) -> Vec<PolicyChange> {
+        let mut all = vec![];
+        let acts = |one: &BTreeMap<Act, Decision>, other: &BTreeMap<Act, Decision>| {
+            let each = Act::ALL.iter().map(|act| (*act, decided(one, *act), decided(other, *act)));
+            each.filter(|(_, one, other)| one != other).map(|(act, decision, _)| (act, decision)).collect::<Vec<_>>()
+        };
+        for (role, one, other) in self.roles.iter().filter_map(|(role, one)| Some((*role, one, other.roles.get(role)?))) {
+            all.extend((one.control != other.control).then_some(PolicyChange::Control(PolicyControl { role, control: one.control })));
+            all.extend((one.reach != other.reach).then_some(PolicyChange::Reach(PolicyReach { role, reach: one.reach })));
+            for capability in Capability::ALL {
+                let decision = decided(&one.capabilities, *capability);
+                if decision != decided(&other.capabilities, *capability) {
+                    all.push(PolicyChange::Capability(PolicyCapability { role, capability: *capability, decision }));
+                }
+            }
+            all.extend(acts(&one.acts, &other.acts).into_iter().map(|(act, decision)| PolicyChange::Act(PolicyAct { role, act, decision })));
+        }
+        all.extend(acts(&self.scripts.acts, &other.scripts.acts).into_iter().map(|(act, decision)| PolicyChange::Script(PolicyScript { act, decision })));
+        all
+    }
+
     /// What to call what agents of this role have. The level holds beside it, and can be another.
     pub fn name(&self, role: AgentRole) -> Preset {
         match Level::ALL.iter().find(|level| Self::preset(**level).roles.get(&role) == self.roles.get(&role)) {
@@ -258,18 +309,18 @@ impl PolicyChange {
     fn is_about(&self, role: AgentRole) -> bool {
         self.role() == Some(role) || matches!(self, Self::Preset(PolicyPreset { role: None, .. }))
     }
-}
-
-/// Whether `other` sets all that `one` does, so that it replaces it if it comes later.
-fn same_setting(one: &PolicyChange, other: &PolicyChange) -> bool {
-    use PolicyChange::*;
-    match (one, other) {
-        (Capability(a), Capability(b)) => (a.role, a.capability) == (b.role, b.capability),
-        (Act(a), Act(b)) => (a.role, a.act) == (b.role, b.act),
-        (Control(a), Control(b)) => a.role == b.role,
-        (Reach(a), Reach(b)) => a.role == b.role,
-        (_, Preset(all)) => all.role.is_none() || all.role == one.role(),
-        _ => false,
+    /// Whether a later one sets all that this one does, so that nothing is left of it.
+    pub fn is_replaced_by(&self, later: &Self) -> bool {
+        use PolicyChange::*;
+        match (self, later) {
+            (Capability(a), Capability(b)) => (a.role, a.capability) == (b.role, b.capability),
+            (Act(a), Act(b)) => (a.role, a.act) == (b.role, b.act),
+            (Control(a), Control(b)) => a.role == b.role,
+            (Reach(a), Reach(b)) => a.role == b.role,
+            (Script(a), Script(b)) => a.act == b.act,
+            (_, Preset(all)) => all.role.is_none() || all.role == self.role(),
+            _ => false,
+        }
     }
 }
 
@@ -314,7 +365,7 @@ impl Policies {
                     self.projects.len() - 1
                 });
                 let changes = &mut self.projects[at].changes;
-                changes.retain(|there| !same_setting(there, &change));
+                changes.retain(|there| !there.is_replaced_by(&change));
                 changes.push(change);
             }
         }
@@ -366,7 +417,7 @@ impl Policies {
                 if matches!(change, PolicyChange::Script(_) | PolicyChange::Follow(_)) {
                     return Err("a project holds a change that isn't its own");
                 }
-                if own.changes[j + 1..].iter().any(|later| same_setting(change, later)) {
+                if own.changes[j + 1..].iter().any(|later| change.is_replaced_by(later)) {
                     return Err("a project sets one thing twice");
                 }
             }
@@ -440,7 +491,7 @@ impl RoleRights {
     }
     /// Where a change has to be made so that it counts here: in the project, if it set the same thing itself.
     fn place_of(&self, change: &PolicyChange) -> Place {
-        let own = self.own.as_ref().filter(|own| own.changes.iter().any(|there| same_setting(change, there)));
+        let own = self.own.as_ref().filter(|own| own.changes.iter().any(|there| change.is_replaced_by(there)));
         own.map_or(Place::Default(Yes), |own| Place::Project(own.project))
     }
     /// The same, once this preset is chosen where the level comes from. What a project set besides stays as it is.

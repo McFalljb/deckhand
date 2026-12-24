@@ -2594,13 +2594,15 @@ export type PolicyReach = { role: AgentRole, reach: Reach, };
 export type PolicyScript = { act: Act, decision: Decision, };
 export type PolicySet = { change: PolicyChange, place: Place, };
 /**
- * `names`: what to call what each role has in `set.everywhere`. Its level holds beside that, and can be another.
+ * What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,
+ * and can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until
+ * they choose anew there, every agent asks before everything. `set`: each single choice.
  */
-export type PolicyView = { names: { [key in AgentRole]?: Preset }, set: Policies, within: Array<PolicyWithin>, };
+export type PolicyView = { level: Level, names: { [key in AgentRole]?: Preset }, within: Array<PolicyWithin>, unread: Array<Place>, set?: OnlyHere<Policies>, };
 /**
  * What it comes to in a project that chose otherwise.
  */
-export type PolicyWithin = { project: ProjectId, names: { [key in AgentRole]?: Preset }, policy: Policy, };
+export type PolicyWithin = { project: ProjectId, level: Level, names: { [key in AgentRole]?: Preset }, policy?: OnlyHere<Policy>, };
 export type Pong = { n: Count, };
 /**
  * `background`: it was asked to open behind, with ⌘. `pane`: where the link was dropped.

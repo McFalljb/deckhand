@@ -31032,6 +31032,14 @@
       "$ref": "#/$defs/Line",
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
     },
+    "OnlyHere_Policies": {
+      "$ref": "#/$defs/Policies",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
+    "OnlyHere_Policy": {
+      "$ref": "#/$defs/Policy",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
     "OpenOutside": {
       "properties": {
         "url": {
@@ -34568,8 +34576,11 @@
       "type": "object"
     },
     "PolicyView": {
-      "description": "`names`: what to call what each role has in `set.everywhere`. Its level holds beside that, and can be another.",
+      "description": "What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,\nand can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until\nthey choose anew there, every agent asks before everything. `set`: each single choice.",
       "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
         "names": {
           "additionalProperties": {
             "$ref": "#/$defs/Preset"
@@ -34577,7 +34588,20 @@
           "type": "object"
         },
         "set": {
-          "$ref": "#/$defs/Policies"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_Policies"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unread": {
+          "items": {
+            "$ref": "#/$defs/Place"
+          },
+          "type": "array"
         },
         "within": {
           "items": {
@@ -34587,15 +34611,19 @@
         }
       },
       "required": [
+        "level",
         "names",
-        "set",
-        "within"
+        "within",
+        "unread"
       ],
       "type": "object"
     },
     "PolicyWithin": {
       "description": "What it comes to in a project that chose otherwise.",
       "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
         "names": {
           "additionalProperties": {
             "$ref": "#/$defs/Preset"
@@ -34603,7 +34631,14 @@
           "type": "object"
         },
         "policy": {
-          "$ref": "#/$defs/Policy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_Policy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project": {
           "$ref": "#/$defs/ProjectId"
@@ -34611,8 +34646,8 @@
       },
       "required": [
         "project",
-        "names",
-        "policy"
+        "level",
+        "names"
       ],
       "type": "object"
     },

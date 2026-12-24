@@ -311,6 +311,39 @@ fn mixed(many: usize) -> Vec<Policies> {
     });
     made.collect()
 }
+/// A core stores choices, and works out from them what holds.
+#[test]
+fn the_choices_of_a_policy_come_to_it() {
+    let unread = Policy::unread();
+    for (n, mut policies) in mixed(300).into_iter().enumerate() {
+        policies.change(None, PolicyChange::Script(PolicyScript { act: Act::ALL[n % Act::ALL.len()], decision: Decision::ALL[n % 3] })).unwrap();
+        for place in [None, Some(project(1)), Some(project(2))] {
+            let policy = policies.within(place.as_ref());
+            let mut again = Policies::new(unread.clone());
+            policy.choices().into_iter().for_each(|choice| again.change(None, choice).unwrap());
+            assert_eq!(again.everywhere, policy);
+
+            let both = policy.both(&unread);
+            assert_eq!((policy.both(&policy), both.both(&policy), unread.both(&policy)), (policy.clone(), both.clone(), both.clone()));
+            for role in AgentRole::ALL {
+                assert!(started(&both, *role).is_within(&started(&policy, *role)) && started(&both, *role).is_within(&started(&unread, *role)));
+            }
+            assert!(Act::ALL.iter().all(|act| both.scripts.act(*act) == policy.scripts.act(*act).min(Decision::Ask)));
+            // Nothing is asked that was denied, and so on: it isn't less than both allow either.
+            let denied = both.unlike(&unread);
+            assert!(
+                denied.iter().all(|it| matches!(
+                    it,
+                    PolicyChange::Capability(PolicyCapability { decision: Decision::Deny, .. })
+                        | PolicyChange::Act(PolicyAct { decision: Decision::Deny, .. })
+                        | PolicyChange::Script(PolicyScript { decision: Decision::Deny, .. })
+                )),
+                "{denied:?}"
+            );
+            assert!(denied.iter().all(|it| policy.unlike(&unread).contains(it)), "{denied:?}");
+        }
+    }
+}
 /// What a refusal says to set, done as the user would.
 fn set(policies: &mut Policies, setting: &SettingRef) {
     let SettingRef::Policy(PolicySet { change, place }) = setting else { panic!("{setting:?}") };

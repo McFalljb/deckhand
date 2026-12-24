@@ -16,9 +16,10 @@ wait 100
 web_js document.title = 'rel ups=' + ups + ' keyup=' + keyups.includes('KeyA')
 web_title rel ups=2 keyup=true
 key escape
-web_js window.l0 = leaves
+# (told again and again: the page may hear of the pointer after code sent behind it)
+web_js const l0 = leaves; setInterval(() => document.title = 'leave +' + (leaves - l0), 50)
+web_title leave +0 5000
 web_mouse leave 300 300
-web_js document.title = 'leave +' + (leaves - l0)
 web_title leave +1 5000
 # the last browser closes: no more pumping (a 1 s pulse would give 3+)
 command {"type":"close_tab","tab_id":$tab}

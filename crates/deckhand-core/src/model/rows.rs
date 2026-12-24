@@ -181,6 +181,11 @@ impl<K: DeserializeOwned, V> Kept<K, V> {
         self.rows.seen.set(true);
         self.unread.iter().filter_map(|key| serde_json::from_str(key).ok())
     }
+    /// Whether there is any row that this core can't read.
+    pub fn has_unread(&self) -> bool {
+        self.rows.seen.set(true);
+        !self.unread.is_empty()
+    }
     /// Whether there is a row whose very key this core can't read, so nobody can say what it is about.
     pub fn has_unread_key(&self) -> bool {
         self.rows.seen.set(true);

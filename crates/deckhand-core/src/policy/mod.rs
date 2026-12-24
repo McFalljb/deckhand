@@ -13,6 +13,9 @@
 //! | a choice that this core doesn't know, like one about an area of a newer one | the strictest for what it is about. The rest counts |
 //! | a row that can't be read | `Policy::unread` for everybody there, and no choice for another place widens it. Only the user's next choice there replaces it |
 //! | an agent without a row, or with one that can't be read | it may nothing, and neither may those that it started |
+//!
+//! **An agent has what it was given for as long as it can come back,** and not only while its program runs. So nothing is said here
+//! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
 
 mod choice;
 mod origin;
@@ -113,7 +116,7 @@ impl Policy {
     fn all_rights(&self, set: &Policies) -> BTreeMap<AgentId, AgentRights> {
         let mut found = BTreeMap::new();
         self.origins.iter().for_each(|(agent, _)| drop(self.rights_from(agent, set, &mut found)));
-        let is_there = |agent: &AgentId| self.origins.get(agent).is_some_and(|origin| !origin.ended);
+        let is_there = |agent: &AgentId| self.origins.get(agent).is_some_and(|origin| !origin.forgotten);
         found.into_iter().filter_map(|(agent, rights)| rights.filter(|_| is_there(&agent)).map(|rights| (agent, rights))).collect()
     }
     fn rights_from(&self, agent: &AgentId, set: &Policies, found: &mut BTreeMap<AgentId, Option<AgentRights>>) -> Option<AgentRights> {
@@ -135,10 +138,10 @@ impl Policy {
 
     /// Everything that follows from what is stored. Whoever changes a stored table here calls this.
     fn work_out(&mut self) {
-        // Whoever ended is remembered as long as somebody that it started is.
-        loop {
+        // Whoever is forgotten has a row as long as somebody that it started has one. (One that can't be read can be anybody's.)
+        while !self.origins.has_unread() {
             let parents: BTreeSet<_> = self.origins.iter().filter_map(|(_, origin)| origin.parent().copied()).collect();
-            if self.origins.remove_each(|agent, origin| origin.ended && !parents.contains(agent)).is_empty() {
+            if self.origins.remove_each(|agent, origin| origin.forgotten && !parents.contains(agent)).is_empty() {
                 break;
             }
         }
@@ -189,22 +192,28 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
     model.policy.rights.get(agent)
 }
 /// **This comes first, whoever starts an agent:** it writes down where its rights come from, in the unit that makes the agent and
-/// before `launch::start`. Without it the agent may nothing. The same again for one that is there already, if somebody else has
-/// it go on. Refused if whoever starts it may not start one there.
+/// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there.
+///
+/// One that goes on needs no word, unless it does so in another project or confined otherwise. Then this is called for it again,
+/// and it stays whose it was, whatever `origin.by` says. (Who may have it go on, `authority` has decided before: the row of
+/// `agent.resume` lets whoever started it, and those who may handle all that is the user's.)
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let policy = &mut cx.model.policy;
-    // (one that has ended starts nobody, also if it is remembered)
-    let is_there = origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
+    let (may_start, origin) = match policy.origins.get(&agent) {
+        Some(before) => (true, before.goes_on(origin)),
+        None => (origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some()), origin),
+    };
     policy.origins.insert(agent, origin);
     policy.work_out();
-    let may = is_there && policy.rights.get(&agent).is_some();
+    let may = may_start && policy.rights.get(&agent).is_some();
     if may { Ok(()) } else { Err(Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.")) }
 }
-/// It is over, and may nothing any more. (`tokens::revoke` ends its links.)
-pub fn ends(cx: &mut Cx<'_>, agent: &AgentId) {
+/// It can never go on. **Whoever keeps its record calls this,** in the unit in which that goes, and nobody when only its program
+/// ends.
+pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
     let policy = &mut cx.model.policy;
     if let Some(origin) = policy.origins.change(agent) {
-        origin.ended = true;
+        origin.forgotten = true;
         policy.work_out();
     }
 }
@@ -232,8 +241,8 @@ impl Domain for Policy {
         assert_eq!(policy.set(), &set, "what holds isn't what was chosen");
         let rights = policy.all_rights(&set);
         assert!(policy.rights.iter().eq(rights.iter()), "an agent has other rights than those that follow");
-        for (agent, origin) in policy.origins.iter() {
-            assert!(!origin.ended || policy.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} is remembered for nobody");
+        for (agent, origin) in policy.origins.iter().filter(|_| !policy.origins.has_unread()) {
+            assert!(!origin.forgotten || policy.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} has a row for nobody");
         }
     }
 }

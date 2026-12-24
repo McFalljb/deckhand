@@ -3,8 +3,9 @@
 //! (`view.delta`).
 //!
 //! A view is for the client it is sent to: what that one may not see isn't there, and no field says
-//! otherwise. Harness flags are in none of them. Two things have a type that asks who it is for, so that nobody
-//! else can be sent them: the token of a question (`AcceptToken`), and the folder of an account (`AccountFolder`).
+//! otherwise. Two types ask who they are for, so that nobody else can be sent what they hold: `AcceptToken`, the token of a
+//! question, and `OnlyHere`, what only this machine's own window is told: the folder of an account, the flags of a harness,
+//! which can hold a password, and what that window watches.
 //!
 //! **Paths**, here and in every answer. One that a client sends back is a `FileArg`: at this machine the path, for a browser
 //! and another machine a handle, to be sent back as it is. A `HostPath` is only for whoever is at this machine, and is left
@@ -18,20 +19,20 @@ use std::collections::BTreeMap;
 
 use crate::{
     activity::Exit,
-    agent::{AgentRow, ContextUse, Todo},
+    agent::{AgentRow, ContextUse, Todo, WaitsFor},
     authority::AcceptToken,
     caller::{Caller, Placement},
     command::{
         Command, CommandName, Wire,
-        agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
-        automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
+        agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
+        automation::{BrokenNote, JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
         files::{ChangeRow, CompareWith, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, AskId, ChangeId, ConversationId, DeviceId, DocId, DockId, DownloadId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, ServiceId, SessionId, SplitId, TabId},
+    id::{AgentId, AskId, ChangeId, ConversationId, DeviceId, DocId, DockId, DownloadId, HasIds, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, SeeId, ServiceId, SessionId, SplitId, TabId},
     json::{self, BadJson},
     limits::{CORE_JSON, VIEWS_BYTES_MAX},
     macros::{args, choice, delta, names, union, wire},
@@ -43,6 +44,7 @@ use crate::{
     table::{OutOfStep, Part, Table, whole},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
     version::OrNew,
+    which::ToolPlace,
 };
 
 wire! {
@@ -172,7 +174,7 @@ views! {
     usage Usage "usage": UsageView;
     #[doc = "The settings."]
     settings Settings "settings": SettingsView;
-    #[doc = "How Deckhand itself is."]
+    #[doc = "How Deckhand itself is, and what changed for the harnesses since their agents started."]
     status Status "status": StatusView;
 
     // This client's own
@@ -287,21 +289,31 @@ whole! {
 choice! {
     /// What a name in a file's outline is.
     pub enum SymbolKind { Function, Method, Struct, Type, Class, Interface, Enum, Constant, Module, Heading, Key }
-    /// The dot of a tab, session or project: the strongest of what is inside. In order, strongest first. (One tab that
-    /// asked something is at `question`, whether the user looked or not.)
+    /// How a tab is, and for a session or a project the strongest of what is inside. In order, strongest first.
+    ///
+    /// Whether the user has seen it is a fact of its own, `unseen`, beside each mark: an error stays one once it was looked
+    /// at, and a tab that does nothing can be marked as unread. **The dot** is drawn from both. Of a tab it is that of its
+    /// mark, but for one that is unseen and `done` or `quiet`: *finished, not seen yet*. Of a session or a project it is the
+    /// strongest dot of its tabs, and there *not seen yet* comes after `error` and before `question`. (For what needs the
+    /// user first, `view.attention` has the order.)
     pub enum Mark {
         /// Waits for the user's yes, or at a question of its own.
         Waiting,
+        /// It stopped with an error.
         Error,
-        /// It finished, and the user hasn't looked.
-        Unseen,
         /// It ended its turn with a question, or has an action item open.
         Question,
         Working,
-        /// It said that it is done, and the user has seen it.
-        Done,
         Exited,
+        /// It said that it is done.
+        Done,
         Quiet,
+    }
+    /// What a program in a tab says it is at.
+    pub enum ReportedState {
+        Idle, Working, Waiting, Done,
+        /// It stopped with an error.
+        Error,
     }
     /// What a shell is at. One function in the core decides it.
     pub enum ShellState {
@@ -335,7 +347,7 @@ wire! {
     /// that are online, for a new session or a copy of a conversation. `launch_revision`: of one on another machine, for
     /// `agent.start`: which run of its core and which folder it was shown for.
     pub struct ProjectRow {
-        project: ProjectId, name: Line, folder: FileArg, repository: bool, mark: Mark, missing: bool, temporary: bool, hidden: bool
+        project: ProjectId, name: Line, folder: FileArg, repository: bool, mark: Mark, unseen: bool, missing: bool, temporary: bool, hidden: bool
         ; pinned: u32, parent: ProjectId, group: Line, branch: Line, used: Wall, created: Wall, dock: DockId, linked: Vec<ProjectId>, elsewhere: Vec<ProjectId>, launch_revision: Line
     }
     /// Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be
@@ -343,19 +355,21 @@ wire! {
     /// can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too. `main`: the
     /// tab that stays first and closes only with the session; there is none where only files are.
     pub struct SessionRow {
-        session: SessionId, title: Line, mark: Mark, placement: Placement, missing: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
+        session: SessionId, title: Line, mark: Mark, unseen: bool, placement: Placement, missing: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
         ; pinned: u32, project: ProjectId, main: TabId, active: TabId, conversation: ConversationId, on_disk: bool, folder: FileArg, used: Wall
     }
     /// `gone`: its file isn't there any more. `pinned`: as in `SessionRow`.
     pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, hidden: bool, gone: bool ; pinned: u32, created: Wall, project: ProjectId, folder: FileArg, account: AccountName, model: Line }
     /// `pinned`: one of Atlas's own, which can't be closed.
-    pub struct TabRow { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: bool, pinned: bool, shows: TabShows ; opened_by: AgentId, opened_by_plugin: PluginId, report: TabReport }
-    /// What the program in a tab said of itself, by OSC 7501.
-    pub struct TabReport { by: Line, at: Wall ; message: Line, per_cent: u8 }
+    pub struct TabRow { tab: TabId, session: SessionId, title: Line, mark: Mark, unseen: bool, placement: Placement, preview: bool, pinned: bool, shows: TabShows ; opened_by: AgentId, opened_by_plugin: PluginId, report: TabReport }
+    /// What the program in a tab said of itself, by OSC 7501. It is gone with the program. `waits_for`: if it is `waiting`
+    /// and said for what.
+    pub struct TabReport { state: ReportedState, by: Line, at: Wall ; waits_for: WaitsFor, message: Line, per_cent: u8 }
 
     pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
-    /// `held_why`: what the texts in `held` wait for, and one that came now would.
-    pub struct AgentTab { agent: AgentId ; held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
+    /// `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
+    /// (`HarnessOffer`) it is about.
+    pub struct AgentTab { agent: AgentId ; needs: Vec<AgentNeed>, held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     /// `compared_with`: what a `diff` compares the text with.
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId, compared_with: CompareWith }
     pub struct ChangesTab { root: FileArg }
@@ -363,13 +377,13 @@ wire! {
     pub struct AppTab { state: AppState, argv: Vec<String> ; folder: FileArg, message: Line, inspected: bool, exit: Exit }
     /// One of Atlas's own pages. Each has a tab in Atlas's session that stays.
     pub struct AtlasTab { page: AtlasPage }
-    pub struct HeldText { text: Text, at: Wall ; from: AgentId }
+    pub struct HeldText { text: Text, at: Wall, from: Caller }
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
-    /// A bar over an agent's tab, one at a time: what keeps it from working comes before what is only new.
-    /// `files`: those whose change it is about. `asked`: the user chose it already, and it comes when the agent is idle.
-    pub struct Banner { kind: BannerKind, text: Line ; until: Wall, files: ChangedFiles, asked: bool }
-    /// `more`: how many there are besides.
-    pub struct ChangedFiles { names: Vec<Line>, more: u32 }
+    /// What is wrong with this agent alone, one at a time: what keeps it from working comes first.
+    pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
+    /// `asked`: the user chose it already, and it comes when the agent is idle, if it isn't at it now. `by_hand`: Deckhand
+    /// can't do it, since this agent never told it of itself, so the user does. `runs`: the version of the harness it is.
+    pub struct AgentNeed { offer: OfferKind, asked: bool, by_hand: bool ; runs: Line }
 }
 args! {
     /// The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
@@ -417,12 +431,8 @@ choice! {
         FailedToStart,
     }
     pub enum BannerKind {
-        /// What it read at its start changed, and `agent.reload` is enough.
-        Reload,
-        /// The same, but only `agent.restart` helps; or a newer version is there than the one it runs.
-        Restart,
         /// Its version is too old for Deckhand. `view.start` has what installs a newer one.
-        Update,
+        TooOld,
         /// Its account is at its limit, `until` then.
         Quota,
         SignedOut,
@@ -605,7 +615,7 @@ wire! {
     /// `proposals`: everything that waits in Atlas's inbox: proposals, skills that are drafts or whose files aren't trusted
     /// yet, changes to a harness's own files, and plugins to look through.
     pub struct AttentionView { rows: Vec<AttentionRow>, proposals: u32, mail: u32 }
-    pub struct AttentionRow { mark: Mark, title: Line, at: Wall ; ask: AskId, session: SessionId, tab: TabId, job: JobId, service: ServiceId }
+    pub struct AttentionRow { mark: Mark, unseen: bool, title: Line, at: Wall ; ask: AskId, session: SessionId, tab: TabId, job: JobId, service: ServiceId }
     pub struct NotificationsView { unread: Count, rows: Vec<NoticeRow> }
     /// `ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it
     /// was, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so
@@ -642,7 +652,7 @@ wire! {
     }
     /// `selected`, `diff`, `search`: not for a plugin. `root` is one of `checkouts`, or a folder in one, which can't be
     /// changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
-    /// git doesn't say what changed. `outline`: of the file in the active tab, if it is one of this machine's.
+    /// git doesn't say what changed, and `loading`: it is being asked. `outline`: of the file in the active tab, if it is one of this machine's.
     pub struct FileTreeView {
         root: FileArg, checkouts: Vec<WorktreeRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool, outline: Vec<Symbol>
         ; default_branch: Line, problem: Line, selected: SelectedChange, diff: DiffView, search: SearchView
@@ -654,21 +664,21 @@ wire! {
     pub struct SearchView { text: Line, loading: bool, hits: Vec<SearchHit>, more: Count }
     pub struct SearchHit { path: String, line: u32, text: String }
 
-    pub struct JobsView { jobs: Vec<JobRow>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
+    pub struct JobsView { jobs: Vec<JobRow>, broken: Vec<BrokenNote>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
     /// `unread`: turns of its chat that ended while nobody looked. `last_change`: the newest in the ledger, also one of a
-    /// note or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `warning`:
-    /// what is wrong with its notes, or why the proposals can't be read.
+    /// note or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `notes_problem`:
+    /// what is wrong with its notes, and `proposals_problem`: why the proposals can't be read.
     pub struct AtlasView {
         name: Line, open: bool, mark: Mark, unread: Count, proposals: Vec<ProposalRow>, memory_indexing: bool
-        ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, last_change: ChangeId, warning: Line
+        ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, last_change: ChangeId, notes_problem: Line, proposals_problem: Line
     }
     pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
-    /// `tools`, `managed_only`, `instruction_files`: as they are in `project`, that of the session this client looks at, or
-    /// without one the default. How a tool is in every project, `library.tools` says. `problem`: why the tools can't be read,
+    /// `tools`, `managed_only`, `instruction_files`: as they are in `place`, that of the session this client looks at, or
+    /// the default without one. How a tool is in every place, `library.tools` says. `problem`: why the tools can't be read,
     /// and `templates_problem` the same of the templates.
     pub struct ToolsView {
-        harnesses: Vec<HarnessRow>, tools: Vec<ToolRow>, managed_only: ManagedOnly, instruction_files: Vec<InstructionFile>, templates: Vec<TemplateRow>, links: Vec<TemplateLink>
-        ; project: ProjectId, problem: Line, templates_problem: Line
+        place: ToolPlace, harnesses: Vec<HarnessRow>, tools: Vec<ToolRow>, managed_only: ManagedOnly, instruction_files: Vec<InstructionFile>, templates: Vec<TemplateRow>, links: Vec<TemplateLink>
+        ; problem: Line, templates_problem: Line
     }
     /// The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this
     /// client can't open or make it.
@@ -705,9 +715,9 @@ wire! {
     }
     /// What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
     /// there: then the choice for everywhere holds, and without one the harness's own. (What a session would start with
-    /// now, the account that was used last included, `view.start` says.) `flag_count`: how many flags. Which ones, nobody
-    /// is shown, since they can hold a password.
-    pub struct HarnessChoice { harness: HarnessId ; project: ProjectId, account: AccountName, model: Line, thinking: Line, fallback: Line, skips_permissions: bool, used_here: bool, flag_count: u32 }
+    /// now, the account that was used last included, `view.start` says.) `flag_count`: how many flags, and
+    /// `flags`: which, in one line as in a shell, to change them.
+    pub struct HarnessChoice { harness: HarnessId ; project: ProjectId, account: AccountName, model: Line, thinking: Line, fallback: Line, skips_permissions: bool, used_here: bool, flag_count: u32, flags: OnlyHere<Line> }
     /// Agents of each see the chats and notes of the other. One row for the two, in either order.
     pub struct MemoryLink { project: ProjectId, other: ProjectId }
     /// Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)
@@ -720,9 +730,8 @@ wire! {
     pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
     pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
-    /// `can_remove`: it isn't the one the user's own shell has, which stays. `folder`: only for the user at this machine.
-    /// `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
-    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool, can_remove: bool ; signed_in: bool, method: Line, models: u32, folder: AccountFolder, problem: Line }
+    /// `can_remove`: it isn't the one the user's own shell has, which stays. `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
+    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool, can_remove: bool ; signed_in: bool, method: Line, models: u32, folder: OnlyHere<HostPath>, problem: Line }
     /// `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until
     /// when a code is good. Never the code.
     pub struct WebView { on: bool, listening: bool, browsers: Vec<BrowserRow> ; listen: ListenAt, address: Line, pairing: Wall, problem: Line }
@@ -730,15 +739,34 @@ wire! {
 
     /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
     /// sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
-    /// folders outside of what is open, like the harnesses' own settings, whose changes this machine's window tells
-    /// (`tab.report` with `files`). Nobody else is given that list.
-    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView ; holder_sessions: Count, not_saved: Line, shell_env_problem: Line, watch: Vec<HostPath> }
+    /// folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
+    /// `files`).
+    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView, offers: Vec<HarnessOffer> ; holder_sessions: Count, not_saved: Line, shell_env_problem: Line, watch: OnlyHere<Vec<HostPath>> }
+    /// Something of a harness changed since its agents started. There can be several of one harness, and it is there also
+    /// when none of its agents runs, since new ones have it. Which agents need it, each `AgentTab` says. `later`: the user put
+    /// it off (`agent.reload_later`), until the next change.
+    pub struct HarnessOffer { harness: HarnessId, offer: OfferKind, cause: OfferCause, later: bool }
+    /// `names`: files that it reads at its start, as a person writes them: `~/.pi/agent/settings.json`. `more`: how many there
+    /// are besides.
+    pub struct ChangedFiles { names: Vec<Line>, more: u32 }
+    pub struct NewerVersion { version: Line }
     /// `checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.
-    /// `signed`: that release is, else it can't be installed. `problem`: why it didn't work, or why this copy can't be
-    /// replaced. `effects`: what the restart stops, once it is ready.
-    pub struct UpdateView { state: UpdateState, checks: bool, later: bool, signed: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, effects: Text, checked: Wall }
+    /// `signed`: that release is, else it can't be installed. `problem`: why the last try didn't work, and `cannot`: why
+    /// this copy can't be replaced at all. `effects`: what the restart stops, once it is ready.
+    pub struct UpdateView { state: UpdateState, checks: bool, later: bool, signed: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, cannot: Line, effects: Text, checked: Wall }
 }
 union! {
+    "kind"
+    pub enum OfferCause {
+        Files(ChangedFiles) = "files",
+        Version(NewerVersion) = "version",
+        /// Deckhand's own part in it, with an update of Deckhand.
+        Integration(NothingMore) = "integration",
+        /// Which of Deckhand's extensions it has.
+        Extensions(NothingMore) = "extensions",
+        /// Which tools it has.
+        Tools(NothingMore) = "tools",
+    }
     "kind"
     /// How an account is, as it was last read.
     pub enum UsageState {
@@ -780,25 +808,29 @@ delta! {
     pub struct PluginViewDelta { about: PluginRow, shown: PluginShown, data: <Table<String, StoredValue> as Part>::Delta }
 }
 
-/// The folder an account of a harness is in. A browser, another machine and an agent are never told it.
+/// Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), schemars(rename = "OnlyHere_{T}"))]
 #[serde(transparent)]
-pub struct AccountFolder(HostPath);
+pub struct OnlyHere<T>(T);
 
-impl AccountFolder {
-    pub fn told_to(reader: &Caller, folder: HostPath) -> Option<Self> {
-        matches!(reader, Caller::UserHere {}).then_some(Self(folder))
+impl<T> OnlyHere<T> {
+    pub fn told_to(reader: &Caller, what: T) -> Option<Self> {
+        matches!(reader, Caller::UserHere {}).then_some(Self(what))
     }
-    pub fn path(&self) -> &HostPath {
+    pub fn get(&self) -> &T {
         &self.0
     }
 }
-crate::id::no_ids!(AccountFolder);
+impl<T: HasIds> HasIds for OnlyHere<T> {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        self.0.each_id(see);
+    }
+}
 #[cfg(test)]
-impl crate::sample::Sample for AccountFolder {
+impl<T: crate::sample::Sample> crate::sample::Sample for OnlyHere<T> {
     fn sample(from: &mut crate::sample::Source) -> Self {
-        Self(crate::sample::Sample::sample(from))
+        Self(T::sample(from))
     }
 }
 
@@ -960,12 +992,14 @@ mod tests {
         assert!(SessionPanes { main, files: Some(one(PaneNode::Pane(tab(leaf)))) }.check().is_err(), "the same tab");
     }
 
-    /// Who is told where an account is: nobody but the user at this machine's own window.
+    /// What only this machine's own window is told, nobody else can be sent.
     #[test]
-    fn an_account_s_folder_stays_here() {
-        let told = |reader: &Caller| AccountFolder::told_to(reader, HostPath::new("/home/ada/.claude-work").unwrap()).is_some();
+    fn what_is_for_this_window_stays_here() {
+        let told = |reader: &Caller| OnlyHere::told_to(reader, ()).is_some();
         assert!(told(&Caller::UserHere {}));
-        let _the_row_has_that_type: fn(AccountRow) -> Option<AccountFolder> = |row| row.folder;
+        let _the_folder_has_that_type: fn(AccountRow) -> Option<OnlyHere<HostPath>> = |row| row.folder;
+        let _so_have_the_flags: fn(HarnessChoice) -> Option<OnlyHere<Line>> = |row| row.flags;
+        let _and_the_list_to_watch: fn(StatusView) -> Option<OnlyHere<Vec<HostPath>>> = |view| view.watch;
         let mut others = BTreeMap::new();
         for byte in 0..=255u8 {
             for next in 0..=9 {

@@ -38,15 +38,26 @@ args! {
     pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
     /// Reads its changed settings and extensions, once it is idle.
     pub struct AgentReload { which: AgentSet }
-    /// Hides the bar until the next change. What waits for an agent of this harness to be idle is dropped with it.
-    pub struct AgentReloadLater { harness: HarnessId ; update: bool }
+    /// Puts one offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
+    /// of it is dropped, and the other offers stay.
+    pub struct AgentReloadLater { harness: HarnessId, offer: OfferKind }
     pub struct AgentDismissBanner { agent: AgentRef }
 
     pub struct OneAgent { agent: AgentRef }
-    /// Those that a file they read at their start changed for since then. With `update`: those that run an older version
-    /// of the harness, instead.
-    pub struct ChangedAgents { harness: HarnessId ; update: bool }
+    /// Those that need what is offered (`AgentTab`).
+    pub struct ChangedAgents { harness: HarnessId, offer: OfferKind }
     pub struct AllAgents { harness: HarnessId }
+}
+choice! {
+    /// What its agents are offered when something of a harness changed. Each is an offer of its own.
+    pub enum OfferKind {
+        /// `agent.reload` is enough.
+        Reload,
+        /// Only `agent.restart` helps.
+        Restart,
+        /// There is a newer version than the one they run: `agent.restart`, too.
+        NewVersion,
+    }
 }
 union! {
     "kind"

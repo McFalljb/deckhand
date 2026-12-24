@@ -97,21 +97,26 @@ union! {
 }
 wire! {
     pub struct JobReply { job: JobId ; path: HostPath, run: RunId }
-    pub struct JobListReply { jobs: Vec<JobRow>, paused: bool, unread: Count ; folder: HostPath }
+    pub struct JobListReply { jobs: Vec<JobRow>, broken: Vec<BrokenNote>, paused: bool, unread: Count ; folder: HostPath }
+    /// A note whose job no command can name, since it has no id, none that is one, or that of another note. So it doesn't
+    /// run either, until the note is mended. `name`: that of the job, or of the file. `why`: what is wrong with it.
+    pub struct BrokenNote { note: FileArg, name: Line, why: Line }
     /// Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that
     /// isn't listed. `folder`: where it runs, as its note says it.
-    /// `schedule_words`: `schedule` as one reads it, *Weekdays at 9:00*. `progress`: the step it is at. `output`: the end of
-    /// what the run that goes on said, or of its error; at most 600 bytes, without secrets. `recent`: its last runs, a line
-    /// each.
+    /// `schedule_words`: `schedule` as one reads it, *Weekdays at 9:00*. `last`: the last run that ended, and `current`: the
+    /// one that goes on. `recent`: its last runs, a line each. `broken`: what is wrong with its note, though it has an id.
     pub struct JobRow {
-        job: JobId, name: Line, schedule: Line, schedule_words: Line, enabled: bool, paused: bool, running: bool, queued: bool, unread: Count, placement: Placement
-        ; owner: JobOwner, owner_name: Line, owner_folder: HostPath, owner_unknown: bool, next: Wall, last: RunRow, recent: Vec<Line>, progress: Line, output: Text, paused_why: Line, broken: Line, warnings: Vec<Line>,
+        job: JobId, name: Line, schedule: Line, schedule_words: Line, enabled: bool, paused: bool, queued: bool, unread: Count, placement: Placement
+        ; owner: JobOwner, owner_name: Line, owner_folder: HostPath, owner_unknown: bool, next: Wall, last: RunRow, current: CurrentRun, recent: Vec<Line>, paused_why: Line, broken: Line, warnings: Vec<Line>,
           path: HostPath, folder: Line, project: ProjectId, note: JobNote
     }
     /// What its note says of a run, if it can be read. `run_seconds` and `run_turns`: the most it may take, if that isn't
     /// what `job.set_limits` says. `prompt`: of its first step that has one, on one line, at most 240 bytes and without
     /// secrets. The steps themselves are in the note.
     pub struct JobNote { access: JobAccess, notify: JobNotify, steps: u32 ; model: Line, run_seconds: u32, run_turns: u32, prompt: Line }
+    /// `progress`: the step it is at. `output`: the end of what it said, or of its error; at most 600 bytes, without
+    /// secrets. `agent`: as in `RunRow`.
+    pub struct CurrentRun { run: RunId, started: Wall, turns: u32 ; scheduled: Wall, progress: Line, output: Text, agent: AgentId }
     /// `scheduled`: when it was due. `agent`: its agent, by which a question or an event names who is behind it.
     pub struct RunRow {
         run: RunId, status: RunStatus, started: Wall, read: bool

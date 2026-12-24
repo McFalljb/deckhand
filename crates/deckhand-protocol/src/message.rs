@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::{
     activity::{ActivityState, Exit, Outcome},
-    agent::{News, TurnEnd},
+    agent::{News, TurnEnd, WaitsFor},
     authority::AcceptToken,
     caller::Caller,
     command::{
@@ -36,7 +36,7 @@ use crate::{
     settings::NoticeSound,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     version::OrNew,
-    view::{AppState, BrowserTab, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
+    view::{AppState, BrowserTab, ReportedState, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
 
 // ---- asking the core
@@ -217,6 +217,9 @@ events! {
     SessionFocused(SessionFocused) = "session.focused";
     /// A tab's program ended.
     TabExited(TabExited) = "tab.exited";
+    /// The program in a tab without an agent says that it is at something else (`TabReport`). Of an agent `agent.changed`
+    /// says it.
+    TabReported(TabReported) = "tab.reported";
     AgentChanged(AgentChanged) = "agent.changed";
     TurnFinished(TurnFinished) = "turn.finished";
     /// The user, or somebody for them, gave an agent something to do.
@@ -228,7 +231,7 @@ events! {
     PluginAction(PluginActionEvent) = "plugin.action";
     /// For the plugin that ran it.
     PluginExecDone(PluginExecDone) = "plugin.exec_done";
-    /// Once a minute, for plugins that look at the time.
+    /// Every 30 seconds, for plugins that look at the time.
     Tick(Tick) = "core.tick";
 }
 wire! {
@@ -236,9 +239,12 @@ wire! {
     /// whose ids they are. A private reply isn't in it either.
     pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Typed, code: ErrorCode }
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
-    pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
+    /// `emptied`: its last tab was closed, and it went with that.
+    pub struct SessionClosed { session: SessionId, by: Caller, emptied: bool ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionFocused { session: SessionId, title: Line }
     pub struct TabExited { tab: TabId, session: SessionId, outcome: Outcome ; exit: Exit }
+    /// A program that said nothing yet, or nothing more, is `idle`. `waits_for`: if `to` is `waiting` and it said for what.
+    pub struct TabReported { tab: TabId, session: SessionId, from: ReportedState, to: ReportedState ; waits_for: WaitsFor }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }

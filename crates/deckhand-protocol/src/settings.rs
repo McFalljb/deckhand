@@ -6,8 +6,8 @@ use serde::de::Error as _;
 use crate::{
     id::{HasIds, SeeId},
     json::{self, Fields, Object, Typed},
-    macros::{args, by_fields, choice, names},
-    text::Line,
+    macros::{args, by_fields, checked, choice, names},
+    text::{HarnessId, Line},
 };
 
 macro_rules! settings {
@@ -125,7 +125,16 @@ args! {
     /// How one kind of notice reaches the user. `sound`: while Deckhand isn't in front, and with `system` as `always`
     /// also when it is. (Of a job that finished only the bell tells: the rest is up to the job's own `notify`.)
     pub struct NotifyBy { bell: bool, system: NotifyWhen, sound: NoticeSound }
-    pub struct CloseConfirm { kind: TabKind, rule: CloseRule }
+}
+checked! {
+    /// `harness`: only for its agents, and then this goes before the rule for all of them. (v1 had two for agents. Its
+    /// `claude` was the one for every harness but pi, so it is the one for all here, and its `pi` the one for `pi`.)
+    pub struct CloseConfirm { kind: TabKind, rule: CloseRule ; harness: HarnessId }
+}
+impl CloseConfirm {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.harness.is_some() && self.kind != TabKind::Agent { Err("only the tab of an agent has a `harness`") } else { Ok(()) }
+    }
 }
 
 impl NotificationSettings {

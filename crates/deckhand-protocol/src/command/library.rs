@@ -11,7 +11,7 @@ use crate::{
     memory::{MemoryRef, NoteRef},
     number::Count,
     text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
-    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TheseHarnesses, TheseProjects, TheseTools},
+    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TemplatePlace, TheseHarnesses, TheseProjects, TheseTools, ToolPlace},
 };
 
 // ---- memory
@@ -69,8 +69,9 @@ wire! {
     pub struct NoteReply { note: NoteRef, owner: NoteOwner ; change: ChangeId }
     /// The chat where it was said stays, and this says which.
     pub struct ForgetReply { note: NoteId, change: ChangeId ; still_in: Vec<ConversationId> }
-    /// `truncated`: there are more rows than these, or more chats than one query looks at, so a count can be too low.
-    pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool ; tables: BTreeMap<String, Vec<String>> }
+    /// `truncated`: there are more rows than these. `chats_left_out`: there are more chats than one query looks at, so a count
+    /// can be too low.
+    pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool, chats_left_out: bool ; tables: BTreeMap<String, Vec<String>> }
     pub struct ChangeReply { change: ChangeId }
 }
 
@@ -240,24 +241,25 @@ args! {
     /// Without `harness`: each one's. Without `project`: what is told where there is none.
     pub struct LibraryInstructionPlan { ; project: ProjectId, harness: HarnessId }
     pub struct LibraryInstructionApply { which: OrAll<ForOneHarness>, place: Place }
-    pub struct LibraryTools { ; project: ProjectId, harness: HarnessId, model: Line, kind: Line, trace: Line, compare: bool }
+    /// Without `place`: the default.
+    pub struct LibraryTools { ; place: ToolPlace, harness: HarnessId, model: Line, kind: Line, trace: Line, compare: bool }
     /// One change with one undo: if one of the choices can't be made, none is. The defaults are made first, whatever
-    /// their place in the list, so that a project's choice is measured by the new one.
+    /// their place in the list, so that another place's choice is measured by the new one.
     pub struct LibraryToolActivate { choices: NonEmpty<PlacedChoice> }
     pub struct LibraryToolPolicy { managed_only: Inherited, place: Place }
     pub struct LibraryPromptCreate { harness: HarnessId, name: Line, scope: ProfileScope ; from: Line }
     pub struct LibraryTemplateSave { name: Line, harness: HarnessId ; template: TemplateId, model: Line, choices: Vec<ToolChoice>, created_from: ProjectId, sync: bool }
-    /// `pinned`: the project keeps what the template is now. If not, it follows every later edit of it.
-    pub struct LibraryTemplateApply { template: TemplateId, project: ProjectId, pinned: bool ; preview: bool }
+    /// `pinned`: the place keeps what the template is now. If not, it follows every later edit of it.
+    pub struct LibraryTemplateApply { template: TemplateId, place: TemplatePlace, pinned: bool ; preview: bool }
     pub struct LibraryTemplateSync { template: TemplateId ; preview: bool }
-    pub struct LibraryTemplateUnlink { project: ProjectId }
+    pub struct LibraryTemplateUnlink { place: TemplatePlace }
     pub struct LibraryAdoptions {}
     pub struct LibraryAdoptionRestore { backup: AdoptionId ; remove_copy: bool, overwrite: bool }
     pub struct LibraryAdoptionPurge { backup: AdoptionId }
 
     /// Of a template or a recipe, which says elsewhere what it is used in.
     pub struct ToolChoice { tool: Line, set: Inherited }
-    pub struct PlacedChoice { tool: Line, set: Inherited, place: Place }
+    pub struct PlacedChoice { tool: Line, set: Inherited, place: ToolPlace }
     pub struct ForEveryHarness {}
 }
 choice! {
@@ -301,17 +303,17 @@ wire! {
         ; owner: Line, origin: Line, version: Line, harnesses: Vec<HarnessId>, why: ToolRule, reason: Line, next_step: Line, project: ProjectId, steps: Vec<ToolStep>
     }
     pub struct ToolStep { step: Line, outcome: Line }
-    /// How a tool is in one project, or everywhere without one.
-    pub struct ToolElsewhere { tool: Line, on: bool, why: ToolRule ; project: ProjectId, reason: Line }
+    /// How a tool is in one place.
+    pub struct ToolElsewhere { tool: Line, place: ToolPlace, on: bool, why: ToolRule ; reason: Line }
     pub struct PromptReply { path: HostPath, change: ChangeId }
-    /// `projects`: those that follow it, or the one it is used in.
-    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, projects: Vec<TemplateLink> }
+    /// `links`: the places that follow it, or the one it is used in.
+    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, links: Vec<TemplateLink> }
     /// `rev` counts up with every edit. `model`: the harness's own without one.
     pub struct TemplateRow { template: TemplateId, rev: u32, name: Line, harness: HarnessId, choices: Vec<ToolChoice> ; model: Line }
-    /// A project that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.
-    /// `applied_rev`: the one its tools were set to last. `overridden`: tools for which the project chose by itself.
+    /// A place that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.
+    /// `applied_rev`: the one its tools were set to last. `overridden`: tools that were set otherwise there.
     /// `changes`: what isn't there as the template has it, or wasn't before this was done.
-    pub struct TemplateLink { project: ProjectId, template: TemplateId, applied_rev: u32, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line>, changes: Vec<TemplateChange> ; pinned_rev: u32 }
+    pub struct TemplateLink { place: TemplatePlace, template: TemplateId, applied_rev: u32, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line>, changes: Vec<TemplateChange> ; pinned_rev: u32 }
     /// `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
     pub struct TemplateChange { tool: Line, set: Inherited ; why_not: Line }
     pub struct AdoptionsReply { backups: Vec<AdoptionRow> }
@@ -379,6 +381,7 @@ wire! {
     pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> ; conflict: UndoConflict, suspended: GrantId }
     pub struct UndoConflict { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256 }
     pub struct ProposalsReply { proposals: Vec<ProposalRow> }
+    /// `target`: what it changes, a file by its name, or the command that approving it runs.
     pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope> ; why: Line, preview: Text, target: Line, sessions: u32, similar_to: ProposalId, conflict: Line, room: Line, locked: bool, conversation: ConversationId, agent: AgentId, plugin: PluginId }
     pub struct ProposalReply { proposal: ProposalId ; change: ChangeId, rejection: RejectionId, warning: Line }
     pub struct RejectedReply { rejected: Vec<RejectedRow> }

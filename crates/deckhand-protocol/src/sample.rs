@@ -17,6 +17,7 @@ use crate::{
     limits::GRID_MAX,
     number::{Count, Serial},
     plugin::{ServiceSpec, StyledKind},
+    settings::{CloseConfirm, TabKind},
     text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, SocketAddress, Text, Wall},
     which::OrAll,
 };
@@ -78,6 +79,12 @@ impl ToolScope {
         let named = self.check().is_ok();
         let harnesses = if named { self.harnesses } else { NonEmpty::new(vec![HarnessId::new("pi").unwrap()]) };
         Self { harnesses, ..self }
+    }
+}
+impl CloseConfirm {
+    pub fn mended(self) -> Self {
+        let harness = self.harness.filter(|_| self.kind == TabKind::Agent);
+        Self { harness, ..self }
     }
 }
 impl ServiceSave {

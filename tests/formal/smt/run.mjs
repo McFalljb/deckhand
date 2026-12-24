@@ -24,12 +24,6 @@ const SUITES = [
 const text = (value) => value.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
 const cases = [];
 let failed = false;
-// Seen once in some hundred runs: Z3's threads wait for each other, and its own time limit never ends the check.
-const DEADLINE_MS = Number(process.env.SMT_DEADLINE_MS ?? 5 * 60_000);
-setTimeout(() => {
-  console.error(`[smt] FAILED: no answer from Z3 after ${DEADLINE_MS} ms. Run it again`);
-  process.exit(1);
-}, DEADLINE_MS);
 for (const [suite, run, held] of SUITES) {
   const start = performance.now();
   try {

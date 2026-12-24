@@ -46,16 +46,16 @@ export async function prover(suite) {
     async agrees(name, pairs) {
       if (pairs.length === 0) throw new Error(`${suite}: no examples for "${name}"`);
       const differ = pairs.map(([model, program]) => z3.Not(z3.isBool(model) ? model.eq(z3.Bool.val(program)) : model.eq(program)));
-      const check = async (assertion) => {
-        const solver = new z3.Solver();
-        solver.set('timeout', TIMEOUT_MS);
-        solver.add(assertion);
-        return (await solver.check()) === 'unsat';
-      };
-      if (!(await check(z3.Or(...differ)))) {
-        const wrong = [];
-        for (const [i, it] of differ.entries()) if (!(await check(it))) wrong.push(i);
-        throw new Error(`${suite}: agrees "${name}": the program says otherwise in ${wrong.length} of ${pairs.length}, first number ${wrong[0]}`);
+      const solver = new z3.Solver();
+      solver.set('timeout', TIMEOUT_MS);
+      solver.add(z3.Or(...differ));
+      const found = await solver.check();
+      if (found !== 'unsat') {
+        // One model tells of them all, since nothing in an example is open. (A solver for each, some thousands,
+        // and Z3's threads end up waiting for each other for good.)
+        const model = found === 'sat' ? solver.model() : null;
+        const wrong = model ? [...differ.keys()].filter((i) => z3.isTrue(model.eval(differ[i]))) : [];
+        throw new Error(`${suite}: agrees "${name}": it is ${found}, and the program says otherwise in ${wrong.length} of ${pairs.length}, first number ${wrong[0]}`);
       }
       done.push({ kind: 'agrees', name, examples: pairs.length });
     },

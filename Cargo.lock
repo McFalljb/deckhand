@@ -595,6 +595,7 @@ dependencies = [
  "deckhand-os",
  "deckhand-protocol",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

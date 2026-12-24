@@ -24,11 +24,12 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Baseline
 - **v1 is the tag `v0.32.0`** (`f01ccf0c2`), the first stable release with the GPUI window. The v1 source is a detached worktree of it.
-- **The baseline is now called `v0.32.2`** (`6ba421f89`, in this branch), the last v1 that users have. Compared on 2026-12-23: since `v0.32.0` it ships a newer
+- **It was then called `v0.32.2`** (`6ba421f89`, in this branch), the last v1 that users have. Compared on 2026-12-23: since `v0.32.0` it ships a newer
   Chromium and a right link to macOS's libiconv, and no other change in what a user or an agent can do, so the inventory, the v1 worktree and the kept builds
   made at `v0.32.0` stand. The published files of all three are kept; W6-C's test from the last v1 release uses the last ones.
-- **`v0.32.3`** (2026-12-24, `ba332e3e3`, in this branch) changed what users notice: browser tabs, the sidebar, *Add project*, the explorer, notices. So the baseline moves to it (`rust/w0-b-0.32.3`): the inventory, the
-  new and changed rows, the kept builds and the v1 passes it touches. Until W1-A's workers are done, v1's source stays in two worktrees: `rust-v1-src` (`v0.32.0`) and `rust-v1-src-0.32.3`.
+- **The baseline is `v0.32.3`** (`ba332e3e3`, in this branch) since 2026-12-23. It changed what users notice: browser tabs, the sidebar, *Add project*, the explorer, notices. 104 items were new, 73 changed, 4 gone; all are settled, and all 24 parity
+  scenarios are recorded again on it. The kept programs are in `v0.32.3/` beside the older ones; the updater is `v0.32.0`'s, whose code is the same. Line numbers in the parity file still cite `v0.32.0`.
+  v1's source stands in two worktrees until W1-A's round is over: `rust-v1-src` (`v0.32.0`) and `rust-v1-src-0.32.3`. Then only the newer one stays.
 - W2-F keeps #718's fix (the window hears what the core said last, though its own write failed first) when it moves the window to the new protocol.
 - Kept outside the repository, because nothing can make them after W6-D: the v1 programs with test hooks (`-o:none` for the parity
   runner and `-o:speed` for speed comparisons), the last-v1 updater for tests, and the published release files, all with SHA-256.
@@ -38,7 +39,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 ## Now
 **Wave 1 is being built.** Wave 0 is complete. The plan is corrected against the tag and reviewed; its 25 findings are answered in it (§3.2, §3.16, §4, §7).
 Merged: W1-E, W1-B, W1-F, W1-C, W1-D (`6b1279eac`), and `main` up to `v0.32.3` (`9a7113ae8`). Last green in CI: `8010a8d03` (run 51460155905); the run after these merges is under way.
-In work: W1-A's round of changes (two workers) and the baseline's move to `v0.32.3` (`rust/w0-b-0.32.3`). Left in Wave 1 after them: W1-A's last review, merge and part 3, then W1-G.
+In work: W1-A's round of changes (`rust/w1-a`). Its second worker is done (`rust/w1-a-answers`: 1364 fields of v1's answers had no answer yet; the orchestrator judged each, and the brief for building them is written). The baseline's move to `v0.32.3` is merged. Left in Wave 1 after them: W1-A's last review, merge and part 3, then W1-G.
 For W1-A, in this order:
 1. Done: part 2's fixes, with part 1 merged in; part 1's second review.
 2. **The design review of all commands** (asked for by the user on 2026-12-23), begun at `d8c81a38b` with 349 commands: one fresh reviewer, first without v1's names, then with them (the same run, continued). **Both halves are through and judged.** 26 proposals, all taken in whole or in part. The reviewer took parts of three back after seeing v1 (setup, Atlas's model picker, *propose* for a rule, one path for Pi). The rule behind most of them: leaving something out never makes a command do more. Three abilities were missing and are added: being told once when another session finishes, approving the panel of another machine's plugin, and putting a conversation's info into Atlas's prompt. Its result is judged by the

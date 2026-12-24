@@ -331,6 +331,14 @@ test("another version of the core loads the page anew, unless something would be
   assert.equal(two.page.hasUnsent(), false);
   two.page.reload();
   assert.equal(two.browser.reloads, 1);
+
+  const three = await connected();
+  three.core.on("agent.start", () => LATER);
+  const run = three.page.run("agent.start", { harness: "pi", place: { kind: "session" } });
+  await three.core.clock.pass(5);
+  three.core.restart({ version: "2.1.0" });
+  await three.core.clock.pass(1000 + 20);
+  assert.deepEqual([three.browser.reloads, three.page.shown.getState().otherVersion, (await run).end], [0, true, "unknown"], "a command that hasn't ended would be lost, too");
 });
 
 test("the page is of the build that it was loaded with, also when it is paired again", async () => {
@@ -437,6 +445,18 @@ test("a document's text is taken in at once, though its answer still waits for i
   await core.clock.pass(50);
   await run;
   assert.equal(text(got!), long);
+  core.check();
+});
+
+test("an image comes in as many pieces as it needs", async () => {
+  const { core, page } = await connected();
+  const image = Uint8Array.from({ length: 200_000 }, (_, n) => n % 251);
+  core.on("doc.image", () => ({ kind: "png", image: large(image) }));
+  const run = page.run("doc.image", { doc: "doc_1", source: "a.png" });
+  await core.clock.pass(50);
+  const ended = await run;
+  assert.ok(ended.end === "ok");
+  assert.deepEqual(await page.payload(ended.reply.image), { end: "whole", bytes: image });
   core.check();
 });
 

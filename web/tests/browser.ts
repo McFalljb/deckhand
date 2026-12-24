@@ -105,6 +105,7 @@ export class Judge {
     if (message.type === "hello") {
       this.expect(!link && message.client.kind === "browser", "a second hello, or not a browser's");
       const { id: run, received } = message.run!;
+      for (const [other, it] of this.links) this.expect(it.run !== run || !other.isOpen(), `1: two pages use the run ${run} at the same time`);
       this.links.set(wire, { run, isIn: false, terminals: new Set(), asked: new Set(), pings: [], next: 1, shown: null, received });
       return this.acknowledged(run, received, "a hello");
     }

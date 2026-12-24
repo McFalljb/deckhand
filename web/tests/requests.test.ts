@@ -532,8 +532,10 @@ test("a yes or a no can't be sent but for a row, and a question that isn't a yes
   // @ts-expect-error: only a row that waits for a yes or a no
   const wrong = () => page.decide(all[0], true);
   // @ts-expect-error: only by `decide`
-  const past = page.run("confirm.accept", { ask: "ask_1000", token: "a" });
-  assert.deepEqual([typeof wrong, await atOnce(past)], ["function", "not_allowed"]);
+  const yes = page.run("confirm.accept", { ask: "ask_1000", token: "a" });
+  // @ts-expect-error: the same
+  const no = page.run("confirm.cancel", { ask: "ask_1000" });
+  assert.deepEqual([typeof wrong, await atOnce(yes), await atOnce(no)], ["function", "not_allowed", "not_allowed"]);
   await core.clock.pass(5);
   assert.equal(count(core.heard, "command"), 0);
   core.check();
@@ -597,6 +599,15 @@ test("somebody else can answer first, also while the page is away", async () => 
   await core.clock.pass(BACK);
   assert.deepEqual([next, confirms(page)], [{ is: "ok", times: 1 }, []]);
   core.check();
+});
+
+test("the judge of these tests finds two pages that use one run at the same time", async () => {
+  const { core } = await connected();
+  const copy = core.browser();
+  copy.random = () => core.hellos[0].run!.id;
+  new Core(copy).start();
+  await core.clock.pass(20);
+  assert.match(core.judge.wrong[0] ?? "", /^1: two pages/);
 });
 
 // ---- whatever happens

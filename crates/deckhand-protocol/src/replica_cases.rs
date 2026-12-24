@@ -236,7 +236,30 @@ fn cases() -> Vec<String> {
         }
         cases.push(case.done());
     }
+    cases.push(a_part_of_a_chat(Case::begin(&mut dice, tables, vec![ViewName::Chat], 0)));
     cases
+}
+
+/// Of a chat only the messages that moved are sent, and the others stay.
+fn a_part_of_a_chat(mut case: Case<'_>) -> String {
+    let (mut all, mut fewer) = (Value::Null, Value::Null);
+    while all == fewer {
+        all = json(&case.made_up(&[ViewName::Chat]));
+        fewer = all.clone();
+        let chats = fewer["chat"].as_object_mut().unwrap().values_mut().map(|chat| chat.as_object_mut().unwrap());
+        for chat in chats.filter(|chat| chat.len() > 1) {
+            let first = chat.keys().next().unwrap().clone();
+            chat.remove(&first);
+        }
+    }
+    let [all, fewer]: [Views; 2] = [all, fewer].map(|views| serde_json::from_value(views).unwrap());
+    case.whole(Full, case.at, fewer.clone());
+    for (old, new) in [(&fewer, &all), (&all, &fewer)] {
+        let delta = ViewDelta { after: case.at.rev, at: rev(case.at.epoch.get(), case.at.rev.get() + 1), moved: old.diff(new).unwrap() };
+        assert!(case.change(Change, delta));
+        assert_eq!(case.client.views(), new, "one message more, or one less");
+    }
+    case.done()
 }
 
 /// Of a plugin only the parts that moved are sent. One that isn't there yet needs all of them.

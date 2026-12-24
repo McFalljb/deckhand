@@ -124,6 +124,14 @@ impl Rig {
         names.filter(|p| p.extension().is_some_and(|e| e == "sock")).find(|p| sock::connect(p).is_ok())
     }
 
+    pub fn socket_name(&self) -> String {
+        let mut names = std::fs::read_dir(self.path("run/v2")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.find(|name| name.ends_with(".sock")).unwrap()
+    }
+    pub fn guard_children(&mut self) {
+        self.children().into_iter().for_each(|child| self.guard(child));
+    }
+
     /// Something that isn't seen but by looking.
     pub fn wait_until(&mut self, what: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
@@ -144,6 +152,15 @@ impl Rig {
         {
             self.known.push((pid, born));
         }
+    }
+}
+
+/// Another program that a test starts, killed at the end.
+pub struct Ends(pub Child);
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

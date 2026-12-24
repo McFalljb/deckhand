@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::attach::{Attached, Attaching};
@@ -68,6 +68,8 @@ pub enum News {
 }
 
 pub struct Core {
+    place: PathBuf,
+    pub holder: i32,
     socket: Option<OwnedFd>,
     incoming: Incoming,
     out: Vec<u8>,
@@ -90,10 +92,17 @@ pub struct Gone;
 
 impl Core {
     pub fn new(rig: &mut Rig) -> Self {
-        let mut core =
-            Self { socket: None, incoming: Incoming::new(HEADER_BYTES, HEADER_BYTES + DATA_MAX), out: vec![], lock: None, attached: None, kids: BTreeMap::new(), news: vec![], silent: false, asks: 0 };
+        let mut core = Self::unattached(PathBuf::new(), 0);
         core.attach(rig);
         core
+    }
+    /// One that will attach there, to the holder with that number.
+    pub fn unattached(place: PathBuf, holder: i32) -> Self {
+        let incoming = Incoming::new(HEADER_BYTES, HEADER_BYTES + DATA_MAX);
+        Self { place, holder, socket: None, incoming, out: vec![], lock: None, attached: None, kids: BTreeMap::new(), news: vec![], silent: false, asks: 0 }
+    }
+    pub fn attach_there(&mut self) -> Result<(), String> {
+        self.attach_to(&self.place.clone(), None)
     }
 
     /// Attaches, as often as it takes until some holder is there.
@@ -159,9 +168,6 @@ impl Core {
     pub fn leave(&mut self) {
         (self.socket, self.attached, self.out) = (None, None, vec![]);
         self.incoming = Incoming::new(HEADER_BYTES, HEADER_BYTES + DATA_MAX);
-    }
-    pub fn is_attached(&self) -> bool {
-        self.socket.is_some()
     }
 
     /// Goes out at once, as far as there is room. That the link has ended is heard at the next turn.

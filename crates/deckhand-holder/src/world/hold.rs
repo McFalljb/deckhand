@@ -160,14 +160,19 @@ pub(super) fn told_to_stop() -> io::Result<Wakes> {
 
 impl World {
     /// The system wants this process to end, so its children have to end too. A terminal's programs are hung up; the others,
-    /// a service for one, would never hear of it, and are told.
+    /// a service for one, would never hear of it, and are told. Their pipes stay open, or one that says something while it
+    /// cleans up would end right there.
     fn end_everything(&mut self) {
         let all = self.kids.running();
         self.log(format_args!("the system tells it to end: so do its {} children", all.len()));
         self.stop_listening();
-        for (key, on_a_terminal) in &all {
-            self.signal(*key, if *on_a_terminal { libc::SIGHUP } else { libc::SIGTERM } as u8, if *on_a_terminal { Whom::Process } else { Whom::Group });
-            self.close(*key);
+        for (key, on_a_terminal) in all {
+            if on_a_terminal {
+                self.close(key);
+                self.signal(key, libc::SIGHUP as u8, Whom::Process);
+            } else {
+                self.signal(key, libc::SIGTERM as u8, Whom::Group);
+            }
         }
         let until = self.now().after(END_WAIT / 2);
         while self.now() < until && !self.kids.running().is_empty() {

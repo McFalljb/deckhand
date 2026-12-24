@@ -8,16 +8,24 @@
 mod agent;
 mod children;
 mod core;
+mod life;
+mod links;
 mod rig;
+mod services;
+mod stand_in;
 
 /// Each is a test, as `cargo nextest` runs it: in a process of its own.
-const TESTS: &[&[(&str, fn())]] = &[children::TESTS];
+const TESTS: &[&[(&str, fn())]] = &[children::TESTS, services::TESTS, links::TESTS, life::TESTS];
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
-    if let ["agent", words @ ..] = &words[..] {
-        agent::main(words);
+    match &words[..] {
+        ["agent", words @ ..] => agent::main(words),
+        ["window", socket, wish] => stand_in::window(socket, wish),
+        ["launch", ..] => stand_in::core(&words),
+        ["hold", ..] => stand_in::holder(&words),
+        _ => {}
     }
     let (has, all) = (|word: &str| words.contains(&word), || TESTS.iter().copied().flatten());
     for &(name, test) in all() {

@@ -1,0 +1,178 @@
+//! How a holder's life goes and ends, its log, and the core that it starts again.
+
+use std::time::{Duration, Instant};
+
+use deckhand_holder_wire::launch::Role;
+use deckhand_holder_wire::message::{Leave, Supervise, ToHolder};
+use deckhand_os::process::{self, Life};
+use rustix::process::Pid;
+
+use crate::core::{Core, News};
+use crate::rig::{Rig, SIZE, copy_signed, service, shell};
+
+pub const TESTS: &[(&str, fn())] = &[
+    ("everything_ends_when_a_core_says_so", everything_ends_when_a_core_says_so),
+    ("everything_ends_when_the_system_says_so", everything_ends_when_the_system_says_so),
+    ("it_ends_by_itself_when_nobody_needs_it", it_ends_by_itself_when_nobody_needs_it),
+    ("its_log_is_bounded_and_lives_with_a_broken_line", its_log_is_bounded_and_lives_with_a_broken_line),
+    ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
+    ("a_program_that_is_no_core_is_never_started", a_program_that_is_no_core_is_never_started),
+];
+
+/// One that doesn't care, one that cleans up, and a service.
+fn three(rig: &mut Rig, core: &mut Core) -> Vec<(Pid, u64)> {
+    let role = service(rig, "a");
+    // a shell says it when a program of its own is ended, and nobody may read that any more
+    let cleans = |what: &str| format!("exec 2>/dev/null; trap 'echo {what} >> {}; exit 0' TERM; echo on; while :; do sleep 0.05; done", rig.text("data/said"));
+    let (one, two) = (cleans("stdio"), cleans("service"));
+    let pids = [core.start(rig, 1, shell(Role::Terminal(SIZE), "trap '' HUP TERM; echo on; while :; do sleep 0.05; done")), core.start(rig, 2, shell(Role::Stdio, &one)), core.start(rig, 3, shell(role, &two))];
+    core.until("they are ready", |core| [1, 2].iter().all(|n| core.kids[n].text().contains("on")));
+    rig.wait_until("the service too", |rig| rig.read("data/services/a/current.log").ends_with("on\n"));
+    pids.map(|pid| Pid::from_raw(pid).map(|pid| (pid, process::born(pid).unwrap())).unwrap()).into()
+}
+
+fn have_ended(rig: &Rig, pids: &[(Pid, u64)]) {
+    assert!(pids.iter().all(|(pid, born)| process::life(*pid, *born) == Life::Ended));
+    assert_eq!(rig.socket(), None);
+    assert_eq!(std::fs::read_dir(rig.path("run/v2")).unwrap().filter(|e| e.as_ref().unwrap().path().extension().unwrap() == "sock").count(), 0, "its socket is gone");
+    let mut said: Vec<_> = rig.read("data/said").lines().map(String::from).collect();
+    said.sort_unstable();
+    assert_eq!(said, ["service", "stdio"], "they could clean up");
+}
+
+fn everything_ends_when_a_core_says_so() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    let pids = three(&mut rig, &mut core);
+    let start = Instant::now();
+    core.goodbye(Leave::EndAll);
+    rig.wait_until("it ends", Rig::has_ended);
+    assert!((1000..2500).contains(&start.elapsed().as_millis()), "one didn't want to, and has a second: {:?}", start.elapsed());
+    have_ended(&rig, &pids);
+    assert!(rig.holder.wait().unwrap().success());
+}
+
+/// At a logout, or by `launchctl bootout` and `systemctl stop`. An upgrade before it changes nothing.
+fn everything_ends_when_the_system_says_so() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    let pids = three(&mut rig, &mut core);
+    assert_eq!(core.upgrade(&rig.programs.holder), None);
+    core.attach(&mut rig);
+    process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
+    let start = Instant::now();
+    rig.wait_until("it ends", Rig::has_ended);
+    assert!(start.elapsed() < Duration::from_millis(2500), "{:?}", start.elapsed());
+    have_ended(&rig, &pids);
+    assert!(rig.holder.wait().unwrap().success());
+}
+
+fn it_ends_by_itself_when_nobody_needs_it() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    core.start(&mut rig, 1, shell(Role::Terminal(SIZE), "read x"));
+    core.goodbye(Leave::Stay);
+    std::thread::sleep(Duration::from_millis(11_500));
+    assert!(!rig.has_ended(), "a child runs");
+    core.attach(&mut rig);
+    core.input(1, b"\n");
+    core.until_exit(1);
+    core.release(1);
+    core.goodbye(Leave::Stay);
+    let start = Instant::now();
+    rig.wait_until("it ends", Rig::has_ended);
+    assert!((9_500..13_000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+    assert_eq!(rig.socket(), None);
+    assert!(rig.holder.wait().unwrap().success());
+}
+
+fn its_log_is_bounded_and_lives_with_a_broken_line() {
+    let mut rig = Rig::with(|_| {});
+    let place = rig.path("run/v2");
+    let mut core = Core::new(&mut rig);
+    // another holder left a full file whose last line is broken off; this one goes on in it
+    std::fs::write(place.join("holder.log"), vec![b'x'; (1 << 20) + 5]).unwrap();
+    core.leave();
+    core.attach(&mut rig);
+    rig.wait_until("it wrote something", |rig| rig.log().contains("a core attached"));
+    assert!(rig.log().len() < 10_000 && rig.log().lines().all(|line| line.contains("deckhand-core[")), "{}", rig.log());
+    assert_eq!(std::fs::metadata(place.join("holder.log.1")).unwrap().len(), (1 << 20) + 5);
+    // a holder that begins finds one that was killed while it wrote
+    std::fs::write(place.join("holder.log"), "whole\nbroken o").unwrap();
+    assert_eq!(core.upgrade(&rig.programs.holder), None);
+    core.attach(&mut rig);
+    let log = rig.log();
+    assert!(log.starts_with("whole\nbroken o\n") || log.contains("deckhand-core["), "{log}");
+    // somebody took it away
+    std::fs::remove_file(place.join("holder.log")).unwrap();
+    core.leave();
+    core.attach(&mut rig);
+    rig.wait_until("there is a new one", |rig| rig.log().contains("a core attached"));
+}
+
+/// Below `<data>/v2/core`, as an installer leaves it.
+const PLACE: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/MacOS/deckhand-core-serve" } else { "deckhand-core-serve" };
+
+fn install(rig: &Rig, version: &str, name: &str) -> std::path::PathBuf {
+    let program = rig.path("data/v2/core").join(version).join(PLACE);
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    copy_signed(&std::env::current_exe().unwrap(), &program, name)
+}
+fn watch(core: &mut Core, program: &str) -> deckhand_holder_wire::record::Supervision {
+    core.say(&ToHolder::Supervise(Supervise::Watch { program }));
+    core.answer("how the watch stands", |news| if let News::Supervision(it) = news { Some(*it) } else { None })
+}
+
+fn a_crashed_core_is_started_again_and_is_nobodys_child() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    for version in ["1.0", "2.0"] {
+        install(&rig, version, "dev.deckhand.core");
+    }
+    let cores = rig.path("data/v2/core");
+    std::os::unix::fs::symlink("2.0", cores.join("current")).unwrap();
+    assert!(!watch(&mut core, "/no/longer/there/deckhand-core-serve").previous);
+    let launched = |rig: &mut Rig, times: usize| {
+        rig.wait_until("a core is started", |rig| std::fs::read_to_string(rig.path("data/launched")).unwrap_or_default().lines().count() >= times);
+        rig.read("data/launched").lines().last().unwrap().to_owned()
+    };
+    let start = Instant::now();
+    core.leave();
+    let line = launched(&mut rig, 1);
+    assert!((1000..2500).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+    let program = cores.join("current").join(PLACE);
+    let rest = line.strip_prefix(&format!("{} parent=", program.display())).unwrap_or_else(|| panic!("{line}"));
+    let (parent, rest) = rest.split_once(' ').unwrap();
+    assert_ne!(parent.parse::<i32>().unwrap(), rig.pid(), "it isn't the holder's child");
+    assert_eq!(rest, format!("leads=true open=[0, 1, 2] run={}", rig.text("run")));
+    assert_eq!(rig.children(), Vec::<i32>::new());
+    assert_eq!(rig.read("run/v2/core.log"), "a core's own words\n");
+
+    // the user wants the one before, for as long as this one is installed
+    std::os::unix::fs::symlink("1.0", cores.join("previous")).unwrap();
+    std::fs::write(cores.join("use-previous"), "2.0\n").unwrap();
+    core.attach(&mut rig);
+    assert!(watch(&mut core, "/no/longer/there/deckhand-core-serve").previous);
+    core.leave();
+    let line = launched(&mut rig, 2);
+    assert!(line.starts_with(&cores.join("previous").join(PLACE).display().to_string()), "{line}");
+}
+
+fn a_program_that_is_no_core_is_never_started() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    // right by its name, and wrong by what it is
+    let program = install(&rig, "1.0", "dev.deckhand.other");
+    if cfg!(target_os = "linux") {
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap(); // anybody could have written it
+    }
+    watch(&mut core, program.to_str().unwrap());
+    core.leave();
+    rig.wait_until("it is refused", |rig| rig.log().contains("it isn't one of ours"));
+    assert!(!rig.path("data/launched").exists());
+    // and one with another name isn't even looked at
+    core.attach(&mut rig);
+    watch(&mut core, "/bin/sh");
+    core.leave();
+    rig.wait_until("it is refused", |rig| rig.log().contains("/bin/sh isn't a deckhand-core-serve"));
+}

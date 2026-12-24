@@ -165,11 +165,15 @@ struct Plan {
 fn child(plan: Plan) -> ! {
     // Its descriptors are closed below by their numbers, so nothing of it may be dropped
     let mut plan = ManuallyDrop::new(plan);
-    // above the place of a service's lock
-    match rustix::io::fcntl_dupfd_cloexec(&plan.words, LOCK_AT + 1).map(ManuallyDrop::new) {
-        Ok(words) => {
-            let Err((step, error)) = become_it(&mut plan, words.as_fd());
-            say(words.as_fd(), STEPS.iter().position(|s| *s == step).unwrap_or(0) as u32, error.raw_os_error());
+    // A service has its lock where these could be
+    let moved = if matches!(plan.connection, Connection::Service(_)) { rustix::io::fcntl_dupfd_cloexec(&plan.words, LOCK_AT + 1).map(Some) } else { Ok(None) };
+    match moved.map(ManuallyDrop::new) {
+        Ok(moved) => {
+            let words = moved.as_ref().unwrap_or(&plan.words).as_raw_fd();
+            // SAFETY: it is never closed here, and stays where it is.
+            let words = unsafe { BorrowedFd::borrow_raw(words) };
+            let Err((step, error)) = become_it(&mut plan, words);
+            say(words, STEPS.iter().position(|s| *s == step).unwrap_or(0) as u32, error.raw_os_error());
         }
         Err(error) => say(plan.words.as_fd(), 0, error.raw_os_error()),
     }

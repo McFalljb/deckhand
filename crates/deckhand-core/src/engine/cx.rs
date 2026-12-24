@@ -2,6 +2,7 @@
 
 use std::{any::Any, cell::Cell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
 
+use deckhand_holder_wire::message::{Fault, ToHolder};
 use deckhand_protocol::{
     caller::Caller,
     command::Wire,
@@ -111,6 +112,12 @@ pub(super) enum Decided {
     Came(u64, Came),
 }
 
+/// A frame for the session holder. (It has no `Debug`: there can be a secret in it.)
+pub(super) struct ForHolder {
+    pub frame: Vec<u8>,
+    pub effect: Effect,
+}
+
 /// What was done besides changing the model. It leaves once that is stored.
 #[derive(Default)]
 pub(super) struct Turn {
@@ -122,6 +129,8 @@ pub(super) struct Turn {
     pub decided: Vec<Decided>,
     pub events: Vec<(About, Happened)>,
     pub messages: Vec<(LinkId, CoreMessage)>,
+    /// After everything that this unit waits for is registered.
+    pub to_holder: Vec<ForHolder>,
     /// After the answer.
     pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
     pub dropped: Vec<LinkId>,
@@ -133,11 +142,12 @@ impl Turn {
         self.waiting.iter().chain(&self.begun)
     }
     pub fn did(&self) -> bool {
-        self.all_begun().next().is_some() || !(self.decided.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
+        self.all_begun().next().is_some()
+            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
     }
     /// The most that anything does which leaves.
     pub fn effect(&self) -> Effect {
-        self.all_begun().map(|begun| begun.what.effect()).max().unwrap_or(Effect::Looks)
+        self.all_begun().map(|begun| begun.what.effect()).chain(self.to_holder.iter().map(|word| word.effect)).max().unwrap_or(Effect::Looks)
     }
 }
 
@@ -247,6 +257,17 @@ impl Cx<'_> {
     /// One that no link has used.
     pub fn new_channel(&self) -> Channel {
         next_channel(self.last_channel)
+    }
+    /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame.
+    pub fn tell_holder(&mut self, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
+        let mut frame = vec![];
+        message.put(&mut frame)?;
+        self.turn.to_holder.push(ForHolder { frame, effect });
+        Ok(())
+    }
+    /// Whether the holder may be told something large now. If not, `terminal` tells when.
+    pub fn holder_has_room(&self) -> bool {
+        self.io.has_room()
     }
     /// Ends a link: whoever is there may nothing any more, whatever they have sent already.
     pub(super) fn drop_link(&mut self, link: LinkId) {

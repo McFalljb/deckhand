@@ -1,6 +1,8 @@
 //! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
 //! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
 
+pub mod holder;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -81,6 +83,7 @@ pub struct World {
     pub said: Vec<u8>,
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
+    pub holder: holder::Scripted,
     random: u8,
 }
 impl World {
@@ -189,6 +192,17 @@ impl Process for There {
     }
     fn stored(&mut self, mark: Mark) {
         self.0.borrow_mut().marked = mark.revision;
+    }
+}
+impl Holder for There {
+    fn tell_holder(&mut self, frame: Vec<u8>) {
+        let mut world = self.0.borrow_mut();
+        assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything that follows from it");
+        world.trail.push("holder".into());
+        world.holder.told(frame);
+    }
+    fn has_room(&self) -> bool {
+        self.0.borrow().holder.has_room()
     }
 }
 impl Log for There {
@@ -314,6 +328,11 @@ impl Desk {
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
+            // (what it hasn't read is lost. A test that wants it to arrive cuts the link itself.)
+            world.holder.cut(0);
+            if how == Ends::PowerCut {
+                world.holder.dies();
+            }
         }
         self.core = start(&self.there).unwrap();
         self.check();
@@ -378,6 +397,23 @@ impl Desk {
         };
         let made = job.run(&mut Worker { there: self.there.clone(), cancelled });
         self.turn(Event::Done { slot, made });
+    }
+
+    // ---- the session holder
+    /// The core gets a link to it, and hears what it has.
+    pub fn attaches(&mut self) {
+        let attached = self.there.0.borrow_mut().holder.attaches();
+        self.turn(Event::Holder(FromHolder::Attached(attached)));
+    }
+    /// The link goes, and so many of the frames on it still arrive.
+    pub fn cuts(&mut self, arrive: usize) {
+        self.there.0.borrow_mut().holder.cut(arrive);
+        self.turn(Event::Holder(FromHolder::Gone));
+    }
+    /// The holder does something, and the core hears each of its frames.
+    pub fn holder(&mut self, does: impl FnOnce(&mut holder::Scripted) -> Vec<Vec<u8>>) {
+        let said = does(&mut self.there.0.borrow_mut().holder);
+        said.into_iter().for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));
     }
 
     // ---- clients

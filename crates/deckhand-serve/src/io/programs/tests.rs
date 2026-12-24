@@ -87,6 +87,7 @@ fn a_program_that_isnt_there_any_more_harms_nobody() {
         end(ProcessId { started, ..other.it }).unwrap();
     }
     assert!(end(ProcessId { started: 0, ..other.it }).is_err(), "nobody can tell which one is meant");
+    assert!(end_it(&It { group: None, ..other.itself() }, [SOON, SOON]).is_err(), "nor whose group it is in");
     assert!(other.child.try_wait().unwrap().is_none() && end(ProcessId { pid: 0, started: 1 }).is_err());
     // it has ended, and somebody of its group lives
     let folder = tempfile::tempdir().unwrap();

@@ -670,6 +670,20 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
             "say": "Another `wait` takes the place of the one before."
           }
         ]
+      ],
+      [
+        [
+          {
+            "needs": {},
+            "say": "It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again."
+          }
+        ],
+        [
+          {
+            "needs": {},
+            "say": "The same id again is the same news."
+          }
+        ]
       ]
     ]
   },

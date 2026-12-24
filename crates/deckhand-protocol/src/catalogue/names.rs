@@ -56,7 +56,8 @@ pub enum Reader<'a> {
 }
 
 impl<'a> Names<'a> {
-    fn read(reference: &'a str) -> Option<Self> {
+    /// What stands between the braces of a reference.
+    pub fn read(reference: &'a str) -> Option<Self> {
         if let Some(arg) = reference.strip_prefix("--") {
             return Some(Self::Arg(arg));
         }
@@ -70,6 +71,15 @@ impl<'a> Names<'a> {
             return given.starts_with('{').then_some(Self::Call(tool, given));
         }
         named(reference).map(Self::Named).or_else(|| own_tool(reference).map(Self::Tool))
+    }
+    /// The same thing, however it is shown: without its line or its arguments.
+    pub fn bare(self) -> Self {
+        match self {
+            Self::Line(named, _) => Self::Named(named),
+            Self::Call(Tool::Command(command), _) => Self::Named(Named::Command(command)),
+            Self::Call(tool, _) => Self::Tool(tool),
+            bare => bare,
+        }
     }
 }
 
@@ -212,23 +222,28 @@ pub fn parts(page: &str) -> Vec<(Kind, &str, String)> {
     parts
 }
 
-/// A page for one reader: each paragraph a line, and each reference as `spelled` has it. What it has no word for is left out:
-/// that sentence, all of a paragraph whose first sentence it is, since the rest speaks of the same, that line of an example
-/// or of a table, and a heading with nothing left below it.
+/// A page for one reader: each paragraph a line, and each reference as `spelled` has it. What it has no word for is left out,
+/// **with all that is about it:**
+/// - that sentence, and all of a paragraph whose first sentence it is;
+/// - that line of an example or of a table;
+/// - a whole section, from its heading to the next, if it is the first thing that the section names. One that names nothing
+///   goes with the section before it. So who writes a page names first what a section is about. What stands before the first
+///   heading is about all sections, and goes if none is left;
+/// - a heading with nothing left below it.
 pub fn page(page: &str, spelled: impl Fn(Names<'_>) -> Option<String>) -> String {
-    // (what is typed has no marks around it)
-    let typed = |names: Names<'_>| spelled(names).map(|said| said.strip_prefix('`').and_then(|said| said.strip_suffix('`')).unwrap_or(&said).to_string());
     let mut told: Vec<(Kind, String)> = vec![];
-    for (kind, before, text) in parts(page) {
-        let said = match kind {
-            Kind::Text => {
-                let mut sentences = each_sentence(&text).map(|sentence| spell(sentence, &spelled).ok());
-                sentences.next().flatten().map(|first| [first].into_iter().chain(sentences.flatten()).collect::<Vec<_>>().join(" "))
-            }
-            Kind::Code => spell(&text, typed).ok(),
-            Kind::Empty | Kind::Heading(_) | Kind::Fence | Kind::Row => spell(&text, &spelled).ok(),
-        };
-        told.extend(said.map(|said| (kind, format!("{before}{said}"))));
+    let parts = parts(page);
+    let mut for_them = true;
+    for section in parts.chunk_by(|_, (next, ..)| !matches!(next, Kind::Heading(_))) {
+        let mut named = section.iter().flat_map(|(_, _, text)| pieces(text)).filter_map(|piece| if let Piece::Names(names) = piece { Some(names) } else { None });
+        if let (Kind::Heading(_), Some(about)) = (section[0].0, named.next()) {
+            for_them = spelled(about).is_some();
+        }
+        told.extend(if for_them { section_for(section, &spelled) } else { vec![] });
+    }
+    let heading = |kind: Kind| matches!(kind, Kind::Heading(_));
+    if parts.iter().any(|(kind, ..)| heading(*kind)) && !told.iter().any(|(kind, _)| heading(*kind)) {
+        told.clear();
     }
     // From below: what a heading is for is known by then.
     let (mut lines, mut below, mut empty) = (vec![], Kind::Heading(0), true);
@@ -243,6 +258,25 @@ pub fn page(page: &str, spelled: impl Fn(Names<'_>) -> Option<String>) -> String
     }
     lines.reverse();
     lines.join("\n").trim_start_matches('\n').to_string() + "\n"
+}
+
+/// What this reader can be told of these parts.
+fn section_for(parts: &[(Kind, &str, String)], spelled: impl Fn(Names<'_>) -> Option<String>) -> Vec<(Kind, String)> {
+    // (what is typed has no marks around it)
+    let typed = |names: Names<'_>| spelled(names).map(|said| said.strip_prefix('`').and_then(|said| said.strip_suffix('`')).unwrap_or(&said).to_string());
+    let mut told = vec![];
+    for (kind, before, text) in parts {
+        let said = match kind {
+            Kind::Text => {
+                let mut sentences = each_sentence(text).map(|sentence| spell(sentence, &spelled).ok());
+                sentences.next().flatten().map(|first| [first].into_iter().chain(sentences.flatten()).collect::<Vec<_>>().join(" "))
+            }
+            Kind::Code => spell(text, typed).ok(),
+            Kind::Empty | Kind::Heading(_) | Kind::Fence | Kind::Row => spell(text, &spelled).ok(),
+        };
+        told.extend(said.map(|said| (*kind, format!("{before}{said}"))));
+    }
+    told
 }
 
 /// A line as it is typed.
@@ -345,6 +379,9 @@ mod tests {
         assert_eq!(says(Harness::Pi, &given[..]).unwrap(), r#"`agent_stop({"agent": "agt_5"})`"#);
         assert_eq!(says(Harness::Claude, &given[..]).unwrap(), r#"`mcp__plugin_deckhand_deckhand__agent_stop({"agent": "agt_5"})`"#);
         assert_eq!((says(Harness::Pi, &[]), says(Harness::Other, &given[..])), (None, None));
+        let bare = |reference| Names::read(reference).unwrap().bare();
+        assert_eq!([r#"agent.stop {"agent": "agt_5"}"#, "deckhand agent.stop agt_5"].map(bare), [bare("agent.stop"); 2]);
+        assert_eq!(bare(r#"bg_control {"action": "list"}"#), bare("bg_control"));
         assert_eq!(Reader::Line.says(Names::Call(stop, "{}"), &[]), None);
     }
 
@@ -363,9 +400,19 @@ mod tests {
             told(&[CommandName::Wait]),
             "# One\n\n- Both. And without.\n\n    deckhand browser read tab_7  # `a`\n\n# Three\n\n```sh\n# no heading\n  deckhand browser read tab_7\n```\n\n| a |\n"
         );
-        // (a heading of its own part goes, and the one above both only when nothing is left of either)
-        assert_eq!(page("# A\n\n## B\n\n{wait}\n\n## C\n\nc\n", |_| None), "# A\n\n## C\n\nc\n");
-        assert_eq!(page("# A\n\n## B\n\n{wait}\n", |_| None), "\n");
+    }
+
+    /// A section goes with the first thing it names, whatever else is in it, and one that names nothing with the one before.
+    #[test]
+    fn a_section_goes_as_a_whole() {
+        let without = |not: CommandName, text| page(text, move |names| Reader::Line.says(names, &[]).filter(|_| names != Names::Named(Named::Command(not))));
+        let text = "Begin with {wait}. It goes on.\n\nAbout all.\n\n## One\n\nHow. By {wait}, then {help}.\n\n- So.\n- And {help}.\n\n## More of one\n\nMore.\n\n## Two\n\nWith {help}. Not {wait}. End.\n\n## More of two\n\n- b\n";
+        assert_eq!(without(CommandName::Wait, text), "About all.\n\n## Two\n\nWith `deckhand help`. End.\n\n## More of two\n\n- b\n");
+        assert_eq!(without(CommandName::Help, text), "Begin with `deckhand wait`. It goes on.\n\nAbout all.\n\n## One\n\nHow.\n\n- So.\n\n## More of one\n\nMore.\n");
+        // The one above both stays as long as something of either does.
+        assert_eq!(without(CommandName::Wait, "# A\n\n## B\n\n{wait}\n\n## C\n\n{help}\n"), "# A\n\n## C\n\n`deckhand help`\n");
+        assert_eq!(without(CommandName::Wait, "# A\n\n## B\n\n{wait}\n"), "\n");
+        assert_eq!(without(CommandName::Wait, "Of all.\n\n## B\n\n{wait}\n"), "\n");
     }
 
     #[test]

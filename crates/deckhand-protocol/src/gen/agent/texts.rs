@@ -8,14 +8,14 @@ use crate::{
     catalogue::{
         Arg, GROUPS, Need, Own, Takes,
         given::{self, Named},
-        help::{GUIDES, help},
+        help::{GUIDES, guide, help},
         names::{self, Names, Piece, pieces},
         tools::{self, INSTRUCTIONS, TOGETHER, Tool},
     },
     command::CommandName,
     error::ErrorCode,
     r#gen::{
-        agent::{calls, pages},
+        agent::{calls, pages, readers},
         catalogue::{TYPED, cached},
     },
 };
@@ -64,8 +64,8 @@ pub fn problems() -> Vec<String> {
             [arg.about].into_iter().chain(without).for_each(|text| hold(&of, text, about, args, Kind::Arg));
         }
     }
-    for (group, about) in GROUPS.iter().flat_map(|(_, groups)| *groups) {
-        hold(group, about, About::Nothing, &[], Kind::Is);
+    for group in GROUPS.iter().flat_map(|(_, groups)| *groups) {
+        hold(group.name, &group.about(|_| true), About::Nothing, &[], Kind::Is);
     }
     for (group, text) in GUIDES {
         for (_, _, part) in names::parts(text) {
@@ -76,7 +76,36 @@ pub fn problems() -> Vec<String> {
     for code in ErrorCode::ALL {
         hold(code.as_str(), code.next_step().say, About::Nothing, &[], Kind::NextStep);
     }
+    for one in readers::all() {
+        for (group, text) in GUIDES {
+            let left = guide(group, |named| one.may(named)).map_or(vec![], |told| left_over(text, &told, |named| one.may(named)));
+            found.extend(left.into_iter().map(|left| format!("the guide of {group}, for {}: {left}", one.who)));
+        }
+    }
     found.extend(pages::problems());
+    found
+}
+
+/// What a guide still says to somebody for whom it isn't: a section of it whose first name they may not use, or one without
+/// a name behind such a one, and a list whose numbers have a gap. Read from the two texts, and not from how one is made.
+pub fn left_over(text: &str, told: &str, may: impl Fn(Named) -> bool) -> Vec<String> {
+    let mut found = vec![];
+    let mut subject = None;
+    for section in text.split("\n## ").skip(usize::from(!text.starts_with("## "))) {
+        let heading = section.lines().next().unwrap_or_default().trim_start_matches("## ");
+        let first = pieces(section).into_iter().find_map(|piece| if let Piece::Names(Names::Named(named) | Names::Line(named, _)) = piece { Some(named) } else { None });
+        subject = first.or(subject);
+        if let Some(named) = subject.filter(|named| !may(*named) && told.lines().any(|line| line.strip_prefix("## ") == Some(heading))) {
+            found.push(format!("“{heading}” is left, and it is about `{}`", named.words()));
+        }
+    }
+    let mut before = 0;
+    for (number, line) in told.lines().filter_map(|line| Some((line.split_once(". ")?.0.parse::<u32>().ok()?, line))) {
+        if number != 1 && number != before + 1 {
+            found.push(format!("the step before is left out: {line}"));
+        }
+        before = number;
+    }
     found
 }
 

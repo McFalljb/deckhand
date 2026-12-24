@@ -9,11 +9,9 @@ use std::{
 };
 
 use deckhand_protocol::{
-    agent::Confinement,
     authority::{Agents, Asker, Effect, offers, row},
-    caller::AgentRole,
     catalogue::{
-        self, Does, Entry, GROUPS, Own, Takes,
+        self, Does, Entry, GROUPS, Many, Own, Takes,
         given::{self, Edge, Given, Named},
         help::{GUIDES, commands, guide, help, in_group, list},
         mcp,
@@ -29,13 +27,13 @@ use deckhand_protocol::{
     r#gen::{
         FOLDER, Files,
         agent::{
-            calls,
+            calls, readers,
             texts::{About, Kind, of_text},
         },
         make,
     },
     json::Json,
-    policy::{AgentRights, Capability, Control, Decision, Level, Policies, Policy, PolicyCapability, PolicyChange},
+    policy::{AgentRights, Control},
     text::Line,
 };
 use serde_json::{Map, Value, json};
@@ -212,20 +210,9 @@ fn only_what_reads_says_so() {
     }
 }
 
-/// Agents of each role and level, with a shell and without one, by what the authority table lets them do. And one in an
-/// ordinary tab whom the user keeps from the desk and from other agents.
+/// Agents of every kind, by what the authority table lets them do.
 fn each_agent() -> Vec<(String, bool, AgentRights)> {
-    let mut all = vec![];
-    for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(|level| (*role, *level))) {
-        let mut denied = Policies::new(Policy::preset(level));
-        for capability in [Capability::Workspace, Capability::Agents] {
-            denied.change(None, PolicyChange::Capability(PolicyCapability { role, capability, decision: Decision::Deny })).unwrap();
-        }
-        for (what, policies) in [("", Policies::new(Policy::preset(level))), (", kept from the desk", denied)] {
-            all.extend([true, false].iter().filter_map(|shell| Some((format!("{role:?} on {level:?}{what}"), *shell, policies.rights(None, role, Confinement::None, *shell)?))));
-        }
-    }
-    all
+    readers::all().into_iter().map(|one| (one.who, one.shell, one.rights)).collect()
 }
 
 /// Every name in what an agent is told is one of a tool that it has or of a command that it may use, spelled as its
@@ -466,15 +453,64 @@ fn the_help_has_everything() {
     assert_eq!((unknown.code(), unknown.message()), (ErrorCode::UnknownCommand, "There is no command “agent begin”."));
 }
 
-/// What an agent has to know before it plays with an app. Which facts, and not in which words.
+/// What an agent has to know before it does something, where it looks for it. Which facts, and not in which words.
 #[test]
-fn the_page_of_app_input_has_what_it_takes() {
+fn a_page_of_the_help_has_what_it_takes() {
     let page = |words: &str| help(&given::split(words).unwrap(), |_| true).unwrap();
-    let input = page("app input");
-    for fact in ["logical pixels", "top left", "`move` (`x`, `y`)", "`scroll` (`dx`, `dy`, `x`, `y`)", "`enter`", "`left_shift`", "`down` or `up`", "release"] {
-        assert!(input.contains(fact), "{fact} isn't in:\n{input}");
+    for (words, facts) in [
+        ("app input", &["logical pixels", "top left", "`move` (`x`, `y`)", "`scroll` (`dx`, `dy`, `x`, `y`)", "`enter`", "`left_shift`", "`down` or `up`", "release"][..]),
+        ("app screenshot", &["ended", "last frame"]),
+        // A program that isn't on the list isn't for a sandbox.
+        ("app", &["sandbox"]),
+        // The page is there, and what is searched for isn't yet. Who says that the tab was handed back. What is new.
+        ("browser", &["deckhand browser wait tab_7 --text ", "deckhand ask-user '", "deckhand browser console tab_7 --after ", "deckhand browser network tab_7 --after ", "`next`"]),
+        // Other news can come first, and the same twice.
+        ("wait", &["a question to you", "wait again", "The same id"]),
+        ("agent", &["a question to you", "wait again"]),
+        // What is so when the watch begins is in its answer.
+        ("agent watch", &["`already`"]),
+    ] {
+        for fact in facts {
+            assert!(page(words).contains(fact), "{words}: {fact} isn't in:\n{}", page(words));
+        }
     }
-    assert!(page("app screenshot").contains("ended") && page("app screenshot").contains("last frame"));
+    assert!(!page("agent").contains("doesn't come a second time") && !page("file").contains("Nothing comes back"));
+}
+
+/// The one line that says what a group is for promises nobody what they may not do. And whoever sees a group in the list is
+/// told something of it.
+#[test]
+fn a_groups_line_is_narrowed_too() {
+    let (mut lines, mut promised) = (0, vec![]);
+    for (who, _, rights) in each_agent() {
+        let may = |named: Named| if let Named::Command(command) = named { offers(Asker::Agent(&rights), command) } else { true };
+        for line in list(may).lines().filter(|line| line.starts_with("  ") && !line.starts_with("  deckhand ")) {
+            let (group, about) = line.trim().split_once("  ").unwrap_or_else(|| panic!("{who}: nothing is said of {line}"));
+            let own = |word: &str| in_group(group).find(|named| named.words().split(' ').nth(1) == Some(word));
+            for word in about.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                promised.extend(own(word).filter(|named| !may(*named)).map(|named| format!("{who}: {} in: {}", named.words(), line.trim())));
+            }
+            lines += 1;
+        }
+    }
+    assert!(promised.is_empty(), "{} promises, the first: {}", promised.len(), promised[0]);
+    assert!(lines > 1000, "{lines}");
+}
+
+/// What takes several words by its place says so, in the first line of its page and in the list of its group.
+#[test]
+fn what_takes_several_says_so() {
+    let mut several = 0;
+    for named in Named::all() {
+        for arg in named.args().iter().filter(|arg| arg.by_place) {
+            let page = help(&[named.words()], |_| true).unwrap();
+            let shown = format!("<{}>…", arg.name);
+            let is = page.lines().next().unwrap().contains(&shown) && commands(&[named]).contains(&shown);
+            assert_eq!(is, matches!(arg.many, Many::Again | Many::Rest), "{page}");
+            several += usize::from(is);
+        }
+    }
+    assert!(several >= 6, "{several}");
 }
 
 /// Of the list everything can be seen at a glance.
@@ -483,7 +519,7 @@ fn the_list_fits_on_a_screen() {
     let list = list(|_| true);
     assert!(list.lines().count() <= 60, "{} lines", list.lines().count());
     assert!(list.lines().all(|line| line.chars().count() <= 80), "{list}");
-    let groups: BTreeSet<_> = GROUPS.iter().flat_map(|(_, groups)| *groups).map(|(group, _)| *group).collect();
+    let groups: BTreeSet<_> = GROUPS.iter().flat_map(|(_, groups)| *groups).map(|group| group.name).collect();
     assert!(groups.iter().all(|group| list.contains(&format!("\n  {group} "))), "{list}");
     // And of a group: each of its commands is one line.
     for group in groups {
@@ -574,8 +610,15 @@ fn a_guide_tells_each_reader_what_they_may_use() {
             let named = |line: &String| if let Named::Command(command) = given::find(&given::split(line).unwrap()).unwrap().0 { command } else { panic!("{line}") };
             let lines: Vec<_> = shown(guide).0.iter().map(named).collect();
             assert!(lines.iter().all(|command| may.contains(command)), "{who} is told of {lines:?}:\n{guide}");
-            // (the first words of a paragraph that names no command are there for whoever is shown any of it)
-            let theirs = in_group(group).any(|own| matches!(own, Named::Command(command) if may.contains(&command) && whole.contains(&format!("{command}"))));
+            // (a section is for whoever may use the first command in it, and one without any goes with the one before)
+            let mut for_them = true;
+            let theirs = format!("\n{whole}").split("\n## ").enumerate().any(|(at, section)| {
+                let first = names::pieces(section).into_iter().find_map(|piece| {
+                    if let names::Piece::Names(names::Names::Named(Named::Command(command)) | names::Names::Line(Named::Command(command), _)) = piece { Some(command) } else { None }
+                });
+                for_them = first.filter(|_| at > 0).map_or(for_them, |command| may.contains(&command));
+                for_them && in_group(group).any(|own| matches!(own, Named::Command(command) if may.contains(&command) && section.contains(&format!("{command}"))))
+            });
             let not_yours = guide.contains("You may not use this now.");
             assert_eq!(!guide.trim().is_empty() && !not_yours, theirs, "{who}: {group}:\n{page}");
             *(if theirs { &mut shown_to } else { &mut hidden_from }) += 1;

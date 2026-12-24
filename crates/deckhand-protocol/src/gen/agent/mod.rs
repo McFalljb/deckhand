@@ -5,6 +5,7 @@
 pub mod calls;
 pub mod pages;
 pub mod pi;
+pub mod readers;
 pub mod texts;
 pub mod tools;
 
@@ -37,8 +38,9 @@ fn reference() -> String {
          What an agent, a script or you can do with Deckhand from a shell. This is what `deckhand help` prints. There it has only what the one who asks may use.\n\n```text\n{}```\n",
         help::list(|_| true)
     );
-    for (group, about) in GROUPS.iter().flat_map(|(_, groups)| *groups) {
-        writeln!(out, "\n## {group}\n\n{}.", capital(about)).unwrap();
+    for one in GROUPS.iter().flat_map(|(_, groups)| *groups) {
+        let group = one.name;
+        writeln!(out, "\n## {group}\n\n{}.", capital(&one.about(|_| true))).unwrap();
         if let Some(guide) = help::guide(group, |_| true) {
             writeln!(out, "\n```text\n{guide}```").unwrap();
         }

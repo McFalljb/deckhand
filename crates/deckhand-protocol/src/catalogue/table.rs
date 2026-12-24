@@ -409,7 +409,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("all three"),
         ] "tab_12 --for finished").know(&[
             "Only if the user wants to be told of it. You are told of what you started without this.",
-            "What is so already isn't told. Look first with {agent.status}.",
+            "What is so already isn't watched. The answer has it under `already`, so tell the user at once.",
         ]),
         AgentUnwatch => gets!(Changes [
             AGENT.about(WATCHED).into("which.agent").one_of("{--agent}, or {--all}").placed(),
@@ -425,6 +425,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             TIMEOUT.may("as long as your harness lets a call take"),
         ] "--task task_3 --timeout-ms 600000").native().know(&[
             "Use {wait} once nothing is left to do but to wait. Never sleep or look again and again instead. Another {wait} takes the place of the one before.",
+            "It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again. The same id again is the same news.",
         ]),
         AskUser => gets!(Changes [
             must("question", Long, "one question, with what the user has to know to answer it"),

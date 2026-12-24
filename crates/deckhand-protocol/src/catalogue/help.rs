@@ -8,7 +8,7 @@
 //! thing is used is told by the program that runs, when somebody asks, and never costs a session anything before.
 
 use super::{
-    Arg, GROUPS, Many, Need, Takes,
+    Arg, GROUPS, Group, Many, Need, Takes,
     given::Named,
     names::{self, Names, Piece, Reader, pieces, sentences},
 };
@@ -29,11 +29,11 @@ pub const GUIDES: &[(&str, &str)] = &[
 ];
 
 /// The guide of a group, as far as it is about what the reader may use. `None` if it names none of the group's commands that
-/// they may: then it isn't for them.
+/// they may, or if nothing is left of it: then it isn't for them.
 pub fn guide(group: &str, may: impl Fn(Named) -> bool) -> Option<String> {
     let (_, text) = GUIDES.iter().find(|(of, _)| *of == group)?;
     let theirs = |piece| matches!(piece, Piece::Names(Names::Named(named) | Names::Line(named, _)) if in_group(group).any(|own| own == named) && may(named));
-    pieces(text).into_iter().any(theirs).then(|| names::page(text, |names| told(names, &[], &may)))
+    pieces(text).into_iter().any(theirs).then(|| names::page(text, |names| told(names, &[], &may))).filter(|guide| !guide.trim().is_empty())
 }
 
 /// How a line names something, for whoever may use it.
@@ -78,8 +78,7 @@ pub fn list(may: impl Fn(Named) -> bool) -> String {
     ];
     let mut out = columns(&ways.map(|(line, about)| (line, about.to_string())));
     for (heading, groups) in GROUPS {
-        let there = groups.iter().filter(|(group, _)| in_group(group).any(&may)).map(|(group, about)| (group.to_string(), about.to_string()));
-        let there: Vec<_> = there.collect();
+        let there: Vec<_> = groups.iter().filter(|group| in_group(group.name).any(&may)).map(|group| (group.name.to_string(), group.about(&may))).collect();
         if !there.is_empty() {
             out += &format!("\n{heading}\n{}", columns(&there));
         }
@@ -143,7 +142,7 @@ fn places(named: Named) -> String {
 /// `<tab>`, `--timeout-ms NUMBER`, `--submit[=false]`
 fn label(arg: &Arg) -> String {
     if arg.by_place {
-        return format!("<{}>{}", arg.name, if arg.many == Many::Again { "…" } else { "" });
+        return format!("<{}>{}", arg.name, if matches!(arg.many, Many::Again | Many::Rest) { "…" } else { "" });
     }
     let flag = format!("--{}", arg.name.replace('_', "-"));
     let value = match arg.takes {
@@ -172,6 +171,14 @@ fn way(arg: &Arg) -> Option<&'static str> {
 fn columns(rows: &[(String, String)]) -> String {
     let wide = rows.iter().map(|(first, _)| first.chars().count()).max().unwrap_or(0);
     rows.iter().map(|(first, second)| format!("  {first:wide$}  {second}\n")).collect()
+}
+
+impl Group {
+    /// The group in one line, with as much of what it does as this reader may.
+    pub fn about(&self, may: impl Fn(Named) -> bool) -> String {
+        let does: Vec<_> = self.does.iter().filter(|(_, by)| may(Named::Command(*by))).map(|(does, _)| *does).collect();
+        if does.is_empty() { self.is.into() } else { format!("{}: {}", self.is, does.join(", ")) }
+    }
 }
 
 impl Named {

@@ -506,29 +506,92 @@ fn what_a_dead_holder_left_running_is_ended() {
         desk.later(Duration::from_secs(10));
         if core_dies {
             desk.restart(Ends::Killed);
-            desk.later(Duration::ZERO);
+            desk.later(Duration::from_secs(10));
         }
-        if way != EndedItself && way != Service {
+        if way != Service {
             desk.works(&format!("End({ran:?})"));
         }
         assert_eq!(is_ended(&desk), way != Service, "{way:?}");
         desk.later(Duration::from_secs(60));
         let world = desk.there.0.borrow();
         assert_eq!((world.jobs.len(), world.store.keys().filter(|(table, _)| table == "to_end").count()), (0, 0), "nothing is left to do: {way:?}");
-        assert!(!world.trail.iter().any(|it| it.contains("End(")) || !matches!(way, EndedItself | Service), "it is never a guess");
+        assert!(way != Service || !world.trail.iter().any(|it| it.contains("End(")), "that finds itself again");
     }
 }
-/// And if the holder does what it is told, nobody else does anything.
-#[test]
-fn what_the_holder_ends_is_left_to_it() {
-    let mut desk = desk();
-    let child = running(&mut desk, 1, Speaker::Script);
-    closes(&mut desk, 1, child);
-    desk.holder(|holder| holder.reads_all());
-    desk.later(Duration::from_secs(60));
+/// How many jobs that end a program have begun, how many of them aren't over, and how many programs are still to be ended.
+fn ending(desk: &Desk) -> (usize, usize, usize) {
     let world = desk.there.0.borrow();
-    assert!(!world.holder.is_there(world.holder.ran[0].id()) && !world.trail.iter().any(|it| it.contains("End(")));
-    assert_eq!(world.store.keys().filter(|(table, _)| table == "to_end").count(), 0);
+    let jobs = world.jobs.values().filter(|job| format!("{job:?}").starts_with("End("));
+    (world.trail.iter().filter(|it| it.starts_with("start End(")).count(), jobs.count(), world.store.keys().filter(|(table, _)| table == "to_end").count())
+}
+/// It hangs a terminal up, and kills what is there 5 s later. Whoever looks before that would be in its way. The next core
+/// can't know since when the holder is at it, and gives it all of its time.
+#[test]
+fn the_holder_has_its_time_to_end_a_program() {
+    for (core_dies, hears_it) in [(true, false), (false, false), (false, true)] {
+        let mut desk = desk();
+        let child = running(&mut desk, 1, Speaker::Script);
+        closes(&mut desk, 1, child);
+        if hears_it {
+            desk.holder(|holder| holder.reads_all());
+        }
+        if core_dies {
+            desk.later(Duration::from_secs(9));
+            desk.restart(Ends::Killed);
+        }
+        desk.later(Duration::from_millis(9_999));
+        assert_eq!(ending(&desk), (0, 0, 1), "the core died: {core_dies}");
+        desk.later(Duration::from_millis(1));
+        assert_eq!(ending(&desk), (1, 1, 1), "the core died: {core_dies}");
+        desk.works("End(");
+        assert_eq!((ending(&desk), desk.there.0.borrow().holder.ran[0].runs), ((1, 0, 0), false), "whoever ended it");
+    }
+}
+/// However long it has to wait for a place.
+#[test]
+fn a_program_is_ended_by_one_worker_at_a_time() {
+    let mut desk = desk();
+    running(&mut desk, 1, Speaker::Script);
+    let mut window = desk.window();
+    (0..crate::limits::workers(Pool::Programs).0).for_each(|n| _ = desk.runs(&mut window, &format!("act other {n}")));
+    desk.holder_dies();
+    desk.attaches();
+    desk.later(Duration::from_secs(29));
+    assert_eq!(ending(&desk), (0, 0, 1), "every place is taken");
+    (0..2).for_each(|n| desk.works(&format!("Acts(\"other {n}\")")));
+    desk.later(Duration::from_secs(2));
+    assert_eq!(ending(&desk), (1, 1, 1));
+}
+/// The system doesn't say whether it is there, or nobody has a place for the work. So it is still to be ended.
+#[test]
+fn a_program_is_to_be_ended_until_it_is_surely_gone() {
+    for has_room in [true, false] {
+        let mut desk = desk();
+        running(&mut desk, 1, Speaker::Script);
+        if has_room {
+            desk.there.0.borrow_mut().cant_tell = true;
+        } else {
+            let (places, queue) = crate::limits::workers(Pool::Programs);
+            desk.does(|cx| (0..places + queue).for_each(|n| crate::probe::begin(cx, &format!("other {n}"), "").unwrap()));
+        }
+        desk.holder_dies();
+        desk.attaches();
+        desk.later(Duration::ZERO);
+        if has_room {
+            desk.works("End(");
+        }
+        let begun = usize::from(has_room);
+        assert_eq!(ending(&desk), (begun, 0, 1));
+        desk.there.0.borrow_mut().cant_tell = false;
+        while desk.there.0.borrow().jobs.len() > 0 {
+            desk.works("Acts(");
+        }
+        desk.later(Duration::from_millis(29_999));
+        assert_eq!(ending(&desk), (begun, 0, 1), "not again and again");
+        desk.later(Duration::from_millis(1));
+        desk.works("End(");
+        assert_eq!((ending(&desk), desk.there.0.borrow().holder.ran[0].runs), ((begun + 1, 0, 0), false));
+    }
 }
 
 /// The store is older than what the holder has: nobody owns what was started since, and nothing new gets its name.

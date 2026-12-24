@@ -51,8 +51,8 @@ state! {
         starts: Kept<ChildKey, Start> = "starts",
         /// What ran when nobody wanted it any more, or when its holder was gone: `to_end`.
         to_end: Kept<ChildKey, ProcessId> = "to_end",
-        /// When each of those is looked at next, if not at once.
-        looked_at: Live<ChildKey, Moment>,
+        /// How it stands with each of those.
+        endings: Live<ChildKey, to_end::Ending>,
         /// The user's environment: `users_environment`.
         users: Live<(), Arc<UsersOwn>>,
     }
@@ -214,8 +214,11 @@ fn forget(cx: &mut Cx<'_>, child: ChildKey) -> Option<Start> {
 }
 
 impl Domain for Launches {
-    fn next(&self, now: Now) -> Option<Moment> {
-        to_end::next(self, now)
+    fn start(cx: &mut Cx<'_>) {
+        to_end::start(cx);
+    }
+    fn next(&self, _: Now) -> Option<Moment> {
+        to_end::next(self)
     }
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);
@@ -233,6 +236,7 @@ impl Domain for Launches {
         }
     }
     fn check(model: &Model) {
+        to_end::check(model);
         for (child, start) in model.launch.starts.iter() {
             let program = if let How::Runs(program) = start.how { Some(program) } else { None };
             let good = start.token.as_ref().and_then(|token| tokens::get(model, token)).map(|token| &token.good);

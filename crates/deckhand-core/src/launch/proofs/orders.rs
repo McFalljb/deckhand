@@ -21,7 +21,7 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::engine::testing::holder::Ran;
+use crate::{engine::testing::holder::Ran, launch::to_end::Ending};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -338,7 +338,7 @@ impl Seen {
             format!("{:?} {:?}", [self.of_tab(1), self.of_tab(2)], policy::rights_of(model, &AgentId::here(AGENT)).is_some()),
             format!("{:?} {:?} {:?} {:?}", self.waits.values(), self.told, self.never_ran, self.unknown),
             format!("{:?}", model.launch.starts.iter().collect::<Vec<_>>()),
-            format!("{:?}", model.launch.looked_at.iter().map(|(child, at)| (child, at.0 <= now)).collect::<Vec<_>>()),
+            format!("{:?}", model.launch.endings.iter().map(|(child, it)| (child, if let Ending::Waits(until) = it { Some(until.0.saturating_sub(now)) } else { None })).collect::<Vec<_>>()),
             format!("{:?} {} {:?} {:?}", holder.instance(), holder.linked, holder.on_its_way(), holder.unsaid()),
             format!("{:?} {:?} {:?}", holder.starting(), holder.running(), holder.over()),
             format!("{:?}", holder.ran.iter().map(|it| (it.key, it.id(), it.runs, it.code)).collect::<Vec<_>>()),
@@ -463,6 +463,6 @@ fn a_tab_that_is_started_again_has_its_old_program_until_the_new_one_runs() {
 /// The disk is full, the holder has no room, and the agent may nothing any more.
 #[test]
 fn whatever_is_refused_meanwhile_every_start_has_its_end() {
-    let steps = &[Starts(1), Closes(1), Reads, TurnsAway, Begins(0), Fails(0), IsOver(0), IsSeen(0), LinkGoes(0), LinkComes, CoreDies(true), DiskFull, TimeGoes, Rights];
+    let steps = &[Starts(1), Closes(1), Reads, TurnsAway, Begins(0), Fails(0), IsOver(0), IsSeen(0), LinkGoes(0), LinkComes, CoreDies(true), DiskFull, TimeGoes, Works, Rights];
     Search { keeps: false, first: &[], steps, deep: 6, never: &["nobody knows how it went"] }.runs();
 }

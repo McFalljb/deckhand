@@ -24,8 +24,12 @@ impl Sending {
 
 enum Waits {
     Other(Sending),
-    /// With what is too large to be in it.
-    View(Vec<u8>, Option<Sending>),
+    /// `beside`: what is too large to be in it. `is_fixed`: a call came after it, so no whole view takes its place.
+    View {
+        message: Vec<u8>,
+        beside: Option<Sending>,
+        is_fixed: bool,
+    },
     /// The next view goes here.
     Place,
     Call(Vec<u8>),
@@ -43,7 +47,7 @@ pub enum Next {
 #[derive(Default)]
 pub struct Outbox {
     waits: VecDeque<Waits>,
-    /// Of the views, and of all else.
+    /// Of the views that one whole view can take the place of, and of all else.
     bytes: (usize, usize),
     asked: bool,
     ended: bool,
@@ -60,15 +64,14 @@ impl Outbox {
         Sent::Yes
     }
     /// The same for what the core asks of a client: that is about what the views before it show, and nothing of the views
-    /// after it. So they stay as they are, and count like all else.
+    /// after it. So they stay as they are, and count like all else. They are still views.
     pub fn call(&mut self, message: Vec<u8>) -> Sent {
         assert!(!self.waits.iter().any(|waits| matches!(waits, Waits::Place)), "the view comes first that it is about");
-        let before = std::mem::take(&mut self.waits);
-        self.waits = before
-            .into_iter()
-            .flat_map(|waits| if let Waits::View(message, beside) = waits { [Some(Sending::Message(message)), beside].map(|it| it.map(Waits::Other)) } else { [Some(waits), None] })
-            .flatten()
-            .collect();
+        for waits in &mut self.waits {
+            if let Waits::View { is_fixed, .. } = waits {
+                *is_fixed = true;
+            }
+        }
         self.bytes = (0, self.bytes.0 + self.bytes.1);
         if self.ended || self.bytes.1 >= OUTBOX_BYTES_MAX {
             return Sent::No;
@@ -85,19 +88,23 @@ impl Outbox {
         if let Some(place) = self.waits.iter().position(|waits| matches!(waits, Waits::Place)) {
             self.asked = false;
             self.bytes.0 = bytes;
-            self.waits[place] = Waits::View(message, beside);
+            self.waits[place] = Waits::View { message, beside, is_fixed: false };
             return Sent::Yes;
         }
         if self.bytes.0 > 0 && self.bytes.0 + bytes > OUTBOX_VIEW_BYTES_MAX {
-            let first = self.waits.iter().position(|waits| matches!(waits, Waits::View(..))).expect("their bytes are counted");
+            let gives_way = |waits: &Waits| matches!(waits, Waits::View { is_fixed: false, .. });
+            let first = self.waits.iter().position(gives_way).expect("their bytes are counted");
             self.waits[first] = Waits::Place;
-            self.waits.retain(|waits| !matches!(waits, Waits::View(..)));
+            self.waits.retain(|waits| !gives_way(waits));
             self.bytes.0 = 0;
             return Sent::No;
         }
         self.bytes.0 += bytes;
-        self.waits.push_back(Waits::View(message, beside));
+        self.waits.push_back(Waits::View { message, beside, is_fixed: false });
         Sent::Yes
+    }
+    pub fn is_empty(&self) -> bool {
+        self.waits.is_empty()
     }
     /// No view comes any more, so nothing waits for one.
     pub fn no_views(&mut self) {
@@ -131,8 +138,9 @@ impl Outbox {
                 self.bytes.1 -= what.bytes();
                 Next::Send(what)
             }
-            Some(Waits::View(message, beside)) => {
-                self.bytes.0 -= view_bytes(&message, &beside);
+            Some(Waits::View { message, beside, is_fixed }) => {
+                let bytes = view_bytes(&message, &beside);
+                *(if is_fixed { &mut self.bytes.1 } else { &mut self.bytes.0 }) -= bytes;
                 if let Some(beside) = beside {
                     self.bytes.1 += beside.bytes();
                     self.waits.push_front(Waits::Other(beside));
@@ -206,6 +214,120 @@ pub(super) mod tests {
         assert_eq!(outbox.take(), Next::Send(message(b"call")));
         assert_eq!((outbox.take_between(), outbox.take()), (None, Next::Send(stream(b"beside"))));
         assert_eq!((outbox.take_between(), outbox.take_between(), outbox.bytes), (Some(b"last".into()), None, (0, 0)));
+    }
+
+    // ---- in every order
+
+    #[derive(Debug, Clone, Copy)]
+    enum Act {
+        Answer,
+        Call,
+        Change,
+        /// With what is too large to be in it: two of them don't fit.
+        Large,
+        /// The writer does one thing.
+        Write,
+    }
+
+    /// The core, the writer and whoever reads, around one outbox.
+    struct Desk {
+        outbox: Outbox,
+        large: Arc<[u8]>,
+        /// Of the views, as the core has them. `lacks`: it was told that there is no room, so whole ones come next.
+        revision: usize,
+        lacks: bool,
+        /// How many answers and calls were sent.
+        sent: usize,
+        /// Of a stream so many pieces are still to go.
+        pieces: usize,
+        /// What the reader has seen of the views, and of all else.
+        seen: usize,
+        read: usize,
+    }
+    impl Desk {
+        /// A message says what it is, and which revision it is about: a change comes after the one before it.
+        fn view(&mut self, kind: u8, beside: bool) {
+            self.revision += 1;
+            if self.lacks {
+                return;
+            }
+            let beside = beside.then(|| Sending::Stream(Channel::MIN, self.large.clone()));
+            self.lacks = self.outbox.view(vec![kind, self.revision as u8], beside) == Sent::No;
+        }
+        fn whole(&mut self) {
+            assert_eq!(self.outbox.view(vec![b'w', self.revision as u8], None), Sent::Yes, "there is a place for it");
+            self.lacks = false;
+        }
+        fn does(&mut self, act: Act) {
+            match act {
+                Act::Answer => assert_eq!(self.outbox.send(Sending::Message(vec![b'a', self.revision as u8])), Sent::Yes),
+                Act::Call => {
+                    if self.lacks {
+                        self.whole();
+                    }
+                    assert_eq!(self.outbox.call(vec![b'k', self.revision as u8]), Sent::Yes);
+                }
+                Act::Change => return self.view(b'c', false),
+                Act::Large => return self.view(b'l', true),
+                Act::Write => {
+                    self.writes();
+                    return;
+                }
+            }
+            self.sent += 1;
+        }
+        /// As a link's writer does it: messages go between the pieces of a stream. Whether there was something.
+        fn writes(&mut self) -> bool {
+            if self.pieces > 0 {
+                match self.outbox.take_between() {
+                    Some(message) => self.reads(&message),
+                    None => self.pieces -= 1,
+                }
+                return true;
+            }
+            match self.outbox.take() {
+                Next::Send(Sending::Message(message)) => self.reads(&message),
+                Next::Send(Sending::Stream(..)) => self.pieces = 2,
+                Next::AskForView => self.whole(),
+                Next::Nothing => return false,
+            }
+            true
+        }
+        fn reads(&mut self, message: &[u8]) {
+            let (kind, of) = (message[0], usize::from(message[1]));
+            assert!(self.pieces == 0 || kind == b'a', "{:?} goes between the parts of a view", kind as char);
+            match kind {
+                b'w' => self.seen = of,
+                b'c' | b'l' => assert_eq!(std::mem::replace(&mut self.seen, of) + 1, of, "a change comes after the one before it"),
+                b'k' => assert_eq!(self.seen, of, "a call is about what they see"),
+                _ => assert!(self.seen >= of, "the view that it needs comes first"),
+            }
+            self.read += usize::from(matches!(kind, b'a' | b'k'));
+        }
+    }
+
+    #[test]
+    fn whatever_comes_in_whichever_order_each_view_is_whole_before_the_next() {
+        const LONG: u32 = 7;
+        let all = [Act::Answer, Act::Call, Act::Change, Act::Large, Act::Write];
+        let large: Arc<[u8]> = vec![0; OUTBOX_VIEW_BYTES_MAX * 2 / 3].into();
+        let mut had_no_room = 0;
+        for n in 0..all.len().pow(LONG) {
+            let acts: Vec<_> = (0..LONG).map(|at| all[n / all.len().pow(at) % all.len()]).collect();
+            let ends = std::panic::catch_unwind(|| {
+                let mut desk = Desk { outbox: Outbox::default(), large: large.clone(), revision: 0, lacks: false, sent: 0, pieces: 0, seen: 0, read: 0 };
+                let mut lacked = false;
+                for act in &acts {
+                    desk.does(*act);
+                    lacked |= desk.lacks;
+                }
+                while desk.writes() {}
+                assert_eq!((desk.seen, desk.read, desk.outbox.bytes), (desk.revision, desk.sent, (0, 0)), "nothing is left");
+                lacked
+            });
+            had_no_room += usize::from(ends.unwrap_or_else(|_| panic!("{acts:?}")));
+        }
+        assert!(had_no_room > 1000);
     }
 
     #[test]

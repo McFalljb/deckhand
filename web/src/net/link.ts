@@ -25,7 +25,7 @@ export const WAKE_ANSWER_MS = 2500;
 const AFTER: { readonly [C in ErrorCode]?: "forget" | "reload" | "stop" | "new_run" } = {
   not_accepting: "forget", unknown_token: "forget",
   client_outdated: "reload", core_outdated: "reload",
-  switched_off: "stop", not_deckhand: "stop", bad_message: "stop", hello_first: "stop",
+  switched_off: "stop", not_deckhand: "stop", bad_message: "stop", hello_first: "stop", too_large: "stop",
   already_exists: "new_run",
 };
 

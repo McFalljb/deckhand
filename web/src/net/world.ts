@@ -1,5 +1,5 @@
 // Everything around the link that isn't the protocol: the socket, the clock, whether the page is looked at, and what
-// this browser keeps. The tests have a world of their own (tests/core.ts), and nothing else in net/ knows a browser.
+// this browser keeps. The tests have a world of their own (tests/browser.ts), and nothing else in net/ knows a browser.
 
 import { forgetKey, pairKey, whoami } from "../api.ts";
 

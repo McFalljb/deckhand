@@ -574,8 +574,8 @@ run side by side. What they share, and how the runner keeps them apart (tags in 
 - **`idle`**: `browser-rlz` and `browser-netpolicy` sit idle on purpose; they take no `-j` slot (at
   most two at a time), but still a Chromium slot.
 - **`alone`**: benchmarks run with nothing beside them.
-- **The clipboard**: a script's copies and pastes use the app's own pasteboard. Only a page in
-  Chromium writes the system one.
+- **The clipboard**: a scene's window has one of its own, whatever copies: AppKit itself gives it that
+  in place of the user's (`leave_the_clipboard`, `window/src/os.rs`).
 
 Concurrency: `-j 8` on a Mac with 10+ CPUs, 4 with 8+, 2 otherwise (`SCENE_JOBS`, `SCENE_CEF_JOBS`).
 A memory budget (`--mem-gb`, `SCENE_MEM_GB`, default 3.5 GB of total RSS) holds a scene back while
@@ -608,6 +608,10 @@ A scene script waits in three ways (commands: `window/src/autotest.rs`):
 - **`wait MS`**, a fixed sleep, only where time itself is tested: something must *stay* as it was,
   a script's first line, CPU and frame windows, idle periods, and the input guards that refuse a
   click too soon (`BAR_GUARD` 300 ms, `BARS_GUARD` 500 ms, `TIP_DELAY` 500 ms).
+
+A scene's window never has the user's keyboard, so nothing in it hears that it has the focus: no field
+tells the core `focus.id`, and a page and an app take no keys. **`window key`** has it as if the window had
+the keyboard, until `window back`.
 
 To turn fixed waits into `eventually` in a new script: run its scene with `DECKHAND_WAIT_AUDIT=1`,
 then `tests/wait_audit.py --apply build/<scene>/*.log` and review the diff. It converts a wait only

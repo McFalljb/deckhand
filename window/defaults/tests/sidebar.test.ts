@@ -1012,12 +1012,15 @@ describe("other machines", () => {
 
   test("are a tree: this Mac first, and in each machine its sessions, chats and Dry Docks", () => {
     expect(tree()).toEqual([
-      "studio", "Sessions", "deckhand", "Session 1", "website", "Fix login", "Fresh", "Dry Docks", "Payments",
+      "studio", "Sessions", "Session 1", "Fix login", "Fresh", "Dry Docks", "Payments",
       "box", "mini", "Chats", "Far away",
     ]);
     expect(headings().filter((label) => /^(studio|box|mini)/.test(label))).toEqual(["studio, This Mac, 4", "box, Offline, 0", "mini, Online, 1"]);
     expect(texts()).toEqual(expect.arrayContaining(["This Mac", "Offline", "The connection timed out", "Online"]));
     expect(button("machine-add")).toBeUndefined();
+    // the sessions are the plain list they are without another machine: a row says its project, and has no heading for it
+    expect(headings().some((label) => /^(deckhand|website), /.test(label))).toBe(false);
+    expect(texts().filter((text) => /^(deckhand|website)\b/.test(text)).length).toBeGreaterThan(1);
   });
 
   test("without one, or while they are off, this Mac is no level of its own", () => {
@@ -1050,7 +1053,7 @@ describe("other machines", () => {
     expect([tree().includes("Far away"), tree().includes("A chat here"), texts().includes("No chats fit this filter")]).toEqual([false, true, true]);
     pick("filter-m8-chats", "all");
     change((v) => (v.sessions.only_running = true));
-    expect(tree()).toEqual(["studio", "Sessions", "deckhand", "Session 1", "Chats", "A chat here", "Dry Docks", "Payments", "mini", "Chats", "Far away"]);
+    expect(tree()).toEqual(["studio", "Sessions", "Session 1", "Chats", "A chat here", "Dry Docks", "Payments", "mini", "Chats", "Far away"]);
   });
 
   test("a filter that is on has its button in sight, or one that clears it, whatever is folded or left out", () => {

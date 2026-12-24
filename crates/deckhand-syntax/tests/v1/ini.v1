@@ -1,0 +1,21 @@
+0..11 Comment ; settings\n
+11..15 Property root
+16..17 Operator =
+23..30 Comment # more\n
+30..31 Punctuation [
+31..40 Type *.{js,ts}
+40..41 Punctuation ]
+42..54 Property indent_style
+55..56 Operator =
+63..74 Property indent_size
+74..75 Operator =
+78..79 Punctuation [
+79..94 Type remote "origin"
+94..95 Punctuation ]
+97..100 Property url
+101..102 Operator =
+128..133 Property empty
+134..135 Operator =
+outline
+4-6 0 key [*.{js,ts}]
+8-10 0 key [remote "origin"]

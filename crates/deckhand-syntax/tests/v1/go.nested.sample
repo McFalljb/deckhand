@@ -1,0 +1,12 @@
+package a
+
+const A = 1
+
+const (
+	B = 2
+	C = 3
+)
+
+var f = func() {
+	const D = 4
+}

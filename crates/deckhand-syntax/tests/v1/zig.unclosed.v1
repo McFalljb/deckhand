@@ -1,0 +1,9 @@
+0..8 Keyword comptime
+9..10 Punctuation {
+15..20 Keyword const
+21..22 Constant a
+23..24 Operator =
+25..26 Number 1
+26..27 Punctuation ;
+outline
+2-2 0 const a

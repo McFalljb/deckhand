@@ -1,0 +1,15 @@
+import { useState } from "react";
+type Props = { title: string; onOpen?: (id: number) => void };
+export function Tab({ title, onOpen }: Props) {
+  const [open, setOpen] = useState<boolean>(false);
+  return (
+    <section className="tab" hidden={!open} data-x='1'>
+      <Icon.Close size={12} onClick={() => onOpen?.(1)} />
+      {title} &amp; more
+      <>{open ? <b>yes</b> : null}</>
+    </section>
+  );
+}
+export const List = (): JSX.Element => <ul>{[1, 2].map((n) => <li key={n}>{n}</li>)}</ul>;
+interface State { open: boolean }
+class Old extends Component<Props, State> { render() { return <Tab title="x" />; } }

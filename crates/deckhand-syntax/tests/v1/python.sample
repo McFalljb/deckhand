@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""A desk."""
+from __future__ import annotations
+import os.path as path, sys
+from typing import TypeVar
+
+LIMIT: int = 0x40
+type Pair[T] = tuple[T, T]
+
+@dataclass(frozen=True)
+class Pane(Base, metaclass=Meta):
+    """One pane."""
+    name: str = "a\tb"
+
+    def __init__(self, *args, side: str | None = None, **kwargs) -> None:
+        super().__init__()
+        self.side = f"{side!r:>10} of {LIMIT + 1}"
+
+    @property
+    async def width(self): return await self.measure(1.5, 2j)
+
+    class Inner:
+        def deep(self): pass
+
+def open_tab(names, /, *, force=False):
+    def local(): return lambda x: x ** 2
+    for i, name in enumerate(names):
+        if name is not None and i in (1, 2) or not force:
+            print(name, end="", file=sys.stderr)
+        elif isinstance(name, Pane):
+            continue
+    try:
+        with open(path.join("a", r"b\d")) as f, f: yield f
+    except (OSError, ValueError) as e:
+        raise RuntimeError("no") from e
+    finally:
+        del names[0]; global LIMIT
+    match names:
+        case [Pane(name=n), *_] if n: return True
+        case _: assert n == NotImplemented, b"x"

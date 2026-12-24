@@ -3,9 +3,10 @@
 //! (`git show 3968ede7:src/autotest.odin`).
 
 use deckhand_terminal::{LinkTarget, TerminalView};
-use gpui_kit::{Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point, px, size};
+use gpui_kit::{ExternalPaths, FileDropEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point, px, size};
 
 use super::*;
+use crate::autotest::split_path;
 
 impl Desk<'_> {
     pub(super) fn pane_step(&mut self, verb: &str, rest: &str) -> HostStep {
@@ -26,6 +27,15 @@ impl Desk<'_> {
                 _ => HostStep::Failed(format!("resize: no size {w} {h}")),
             },
             ("clickmd", _) => self.click_text(rest),
+            ("dragnode", _) => {
+                let (from, to) = split_path(rest);
+                let (to, how) = split_path(to);
+                self.drag_node(from, to, how == "esc")
+            }
+            ("dropnode", _) => {
+                let (to, paths) = split_path(rest);
+                self.drop_files(to, paths)
+            }
             _ => HostStep::Unknown,
         }
     }
@@ -163,15 +173,50 @@ impl Desk<'_> {
         HostStep::Done
     }
 
-    fn press_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
+    /// Pulls the one node onto the other and lets go there; `escape`: that is pressed first.
+    fn drag_node(&mut self, from: &str, to: &str, escape: bool) -> HostStep {
+        let (from, to) = match (self.node_point(from, 0), self.node_point(to, 0)) {
+            (Ok(from), Ok(to)) => (from.at, to.at),
+            (Err(why), _) | (_, Err(why)) => return HostStep::Missing(why),
+        };
+        let none = Modifiers::default();
+        self.move_to(from, None, none);
+        self.press_at(from, MouseButton::Left, none, 1);
+        for step in 1..=8 {
+            self.request_frame();
+            self.move_to(from + (to - from) * (step as f32 / 8.0), Some(MouseButton::Left), none);
+        }
+        self.request_frame();
+        if escape {
+            self.key(Keystroke::parse("escape").expect("a key"));
+        }
+        self.release_at(to, MouseButton::Left, none, 1);
+        HostStep::Done
+    }
+
+    /// Files from the Finder, let go on the node. (Their paths have no spaces.)
+    fn drop_files(&mut self, to: &str, paths: &str) -> HostStep {
+        let position = match self.node_point(to, 0) {
+            Ok(to) => to.at,
+            Err(why) => return HostStep::Missing(why),
+        };
+        let paths = ExternalPaths(paths.split_whitespace().map(Into::into).collect());
+        for event in [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }] {
+            self.request_frame();
+            self.event(PlatformInput::FileDrop(event));
+        }
+        HostStep::Done
+    }
+
+    pub(super) fn press_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
         self.event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }));
     }
 
-    fn release_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
+    pub(super) fn release_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
         self.event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }));
     }
 
-    fn move_to(&mut self, position: Point<Pixels>, pressed_button: Option<MouseButton>, modifiers: Modifiers) {
+    pub(super) fn move_to(&mut self, position: Point<Pixels>, pressed_button: Option<MouseButton>, modifiers: Modifiers) {
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers }));
     }
 }

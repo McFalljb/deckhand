@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- a page -->
+<head>
+  <title>Desk &amp; tabs</title>
+  <style>a { color: red; }</style>
+  <script type="module">const a = 1;</script>
+</head>
+<body class=main hidden>
+  <p id='one'>Text<br/>more</p>
+  <my-element data-x="1"></my-element>
+  <img src="a.png">
+</bod>
+</html>

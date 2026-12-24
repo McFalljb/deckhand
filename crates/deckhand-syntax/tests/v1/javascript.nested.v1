@@ -1,0 +1,50 @@
+0..5 Keyword const
+8..9 Operator =
+10..11 Number 1
+11..12 Punctuation ;
+13..19 Keyword export
+20..25 Keyword const
+28..29 Operator =
+30..31 Number 2
+31..32 Punctuation ;
+33..35 Keyword if
+36..37 Punctuation (
+38..39 Punctuation )
+40..41 Punctuation {
+44..49 Keyword const
+52..53 Operator =
+54..55 Number 3
+55..56 Punctuation ;
+59..61 Keyword if
+62..63 Punctuation (
+64..65 Punctuation )
+66..67 Punctuation {
+72..77 Keyword const
+80..81 Operator =
+82..83 Number 4
+83..84 Punctuation ;
+87..88 Punctuation }
+89..90 Punctuation }
+94..96 Keyword if
+97..98 Punctuation (
+99..100 Punctuation )
+101..102 Punctuation {
+105..108 Keyword var
+111..112 Operator =
+113..114 Number 5
+114..115 Punctuation ;
+116..117 Punctuation }
+118..119 Punctuation {
+122..125 Keyword let
+126..127 Function f
+128..129 Operator =
+130..132 Punctuation ()
+133..135 Operator =>
+136..137 Number 6
+137..138 Punctuation ;
+139..140 Punctuation }
+outline
+1-1 0 const a
+2-2 0 const b
+4-4 0 const c
+13-13 0 fn f

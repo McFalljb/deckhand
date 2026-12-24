@@ -1,13 +1,13 @@
 #!/bin/sh
-# The Files tab end to end in test mode: a fake HOME with a git project
+# The Explorer end to end in test mode: a fake HOME with a git project
 # (modified, untracked and ignored files, a 10k-file folder), a fake pi that
 # prints its arguments, a temp data dir (never the user's). Deleting goes to
 # build/test-trash in test mode, never the user's Trash.
-#   1. switch to Files, expand, open (preview, then kept), new file, rename
+#   1. open the IDE, expand, open (preview, then kept), new file, rename
 #      inline, delete with the confirmation bar, reveal the active file,
 #      a change made outside shows up, drag a file onto a terminal, filter,
 #      menus, the 10k-file folder while scrolling, idle CPU
-#   2. relaunch: the Files tab and its open folders come back
+#   2. relaunch: the IDE and its open files come back
 # Screenshots go to build/shots/files/. Usage: tests/scripts/files.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
@@ -50,6 +50,6 @@ run() { # script log
 }
 echo "== run 1: the tree, files, git, drag, 10k folder"
 run tests/scripts/files-1.txt "$W/run1.log"
-echo "== run 2: relaunch: tab and open folders restored"
+echo "== run 2: relaunch: the IDE and its files restored"
 run tests/scripts/files-2.txt "$W/run2.log"
 echo "test trash:"; ls build/test-trash

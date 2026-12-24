@@ -9,7 +9,7 @@ on a navy squircle.
 | `Deckhand.icns` | what the app bundle carries (`CFBundleIconFile`, copied by `scripts/bundle-app.sh`) |
 | `Deckhand.png` | the 1024 px master: the native in-app tile is resampled from it (`logos.odin`), and every `.icns` size is made from it |
 | `Mark.svg` | Skipper on a navy squircle badge (`#0f2847` / `#34506e` border), 32 × 32, crisp in dark and light modes, for `ui.icon{name="skipper"}`, mobile web header, and the browser tab icon |
-| `../../window/crates/deckhand-kit/assets/skipper.png` | the master at 128 px, for the window's 48 and 64 px marks: `sips -s format png --resampleWidth 128 Deckhand.png --out ../../window/crates/deckhand-kit/assets/skipper.png` (its 18 and 24 px ones are `Mark.svg`) |
+| `../../window/crates/deckhand-kit/assets/skipper/N.png` | the master without its margin, N pixels wide, for the window's 18, 24, 48 and 64 px marks on 1x and 2x screens: `sips -s format png -c 824 824 Deckhand.png --out tile.png`, then for each N `sips -s format png --resampleWidth N tile.png --out N.png` |
 | `dp_gen.py` | the former icon's generator (the letter D as a porthole), kept for reference |
 
 To rebuild the `.icns` after changing the SVG: render it at 1024 px (any SVG renderer that keeps

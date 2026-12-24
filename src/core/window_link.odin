@@ -137,6 +137,7 @@ Window_Link :: struct {
 	next_ask:   u64,
 	asking:     [dynamic]Link_Ask, // requests waiting for their reply (nested: one inside another's answer)
 	following:  map[u64]bool, // over core.sock: its commands answered pending, true: send finished; false: toast an intent failure
+	early:      map[u64]Result, // ends that came while their call ran (heap): sent after its pending result, if it was this link's
 	hub:        bool, // another machine's core, not a window (window_sock.odin's hub door; §10.4 M6-A)
 	hub_from:   string, // heap: that machine's name
 	web:        bool, // a paired browser over web access (web.odin): the user's window with a hub's caps
@@ -255,6 +256,8 @@ core_detach_window :: proc(keep_transport := false) {
 	gone_following := make([dynamic]u64, 0, len(link.following), context.temp_allocator)
 	for req_id in link.following do append(&gone_following, req_id)
 	delete(link.following)
+	link_early_drop()
+	delete(link.early)
 	state_sent_free(&link.sent)
 	if link.sock != nil {
 		cw.sock_flush(link.sock) // what is queued (a last toast) goes if the socket takes it now
@@ -986,8 +989,7 @@ link_free_replies :: proc(all := false) {
 link_deliver :: proc(r: ^Reply, request_id: u64) {
 	lr := (^Link_Reply)(r)
 	window_link_flush(sweep = true)
-	link_follow(r.result, request_id)
-	link_send(reply_json(lr.id, r.result, request_id))
+	link_reply(lr.id, r.result, request_id)
 	lr.delivered = true
 }
 
@@ -995,8 +997,23 @@ link_deliver :: proc(r: ^Reply, request_id: u64) {
 link_reply_now :: proc(id: string, r: Result, request_id: u64) {
 	window_link_flush(sweep = true)
 	if id == "" do return
+	link_reply(id, r, request_id)
+}
+
+@(private = "file")
+link_reply :: proc(id: string, r: Result, request_id: u64) {
 	link_follow(r, request_id)
 	link_send(reply_json(id, r, request_id))
+	if key, end := delete_key(&link.early, request_id); key != 0 {
+		window_link_finished(Finished_Event{request_id = request_id, result = end})
+		result_free(end)
+	}
+}
+
+@(private = "file")
+link_early_drop :: proc() {
+	for _, r in link.early do result_free(r)
+	clear(&link.early)
 }
 
 // A separate window's command answered pending (a tab host's call, a rescan): its finished goes
@@ -1015,7 +1032,16 @@ window_link_finished :: proc(ev: Event) {
 	f, ok := ev.(Finished_Event)
 	if !ok do return
 	if link == nil || link.sock == nil do return
-	if _, had := delete_key(&link.following, f.request_id); !had do return
+	if _, had := delete_key(&link.following, f.request_id); !had {
+		// its call still runs (tabhost_route.odin): whose it is shows once that has answered. What the
+		// calls before it left was somebody else's.
+		calls := tab_host_calls_running()
+		if calls == 0 do return
+		if calls == 1 do link_early_drop()
+		if link.early == nil do link.early = make(map[u64]Result, runtime.heap_allocator())
+		link.early[f.request_id] = result_clone(f.result, runtime.heap_allocator())
+		return
+	}
 	window_link_flush(sweep = true) // what it changed first (Q9)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"finished","request_id":%d,"result":`, PROTOCOL_VERSION, f.request_id)

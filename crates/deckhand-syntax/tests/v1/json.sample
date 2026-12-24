@@ -1,0 +1,8 @@
+{
+  // a comment, as in tsconfig.json
+  "name": "desk",
+  "size": [1, -2.5e3, true, false, null],
+  "nested": { "inner": { "deep": "a\n\u0041" } },
+  "": "empty key",
+  "last": {}
+}

@@ -1,0 +1,11 @@
+0..1 Constant f
+2..4 Punctuation ::
+5..9 Keyword proc
+9..11 Punctuation ()
+12..13 Punctuation {
+14..15 Constant a
+16..18 Operator :=
+19..20 Constant x
+20..21 Punctuation [
+outline
+1-2 0 fn f

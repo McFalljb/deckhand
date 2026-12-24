@@ -188,7 +188,7 @@ pub fn list(value: &str) -> Vec<String> {
     let mut rest = inner;
     loop {
         rest = rest.trim_start_matches([' ', '\t', ',']);
-        if rest.trim().is_empty() {
+        if rest.trim_start().is_empty() {
             return items;
         }
         let item;

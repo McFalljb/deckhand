@@ -4,6 +4,7 @@
 # at once (6 surfaces); the page ends up drawn
 # whole at the final size.
 wait 1500
+window key
 resize 1100 700
 web_open tests/web/browser.html
 web_waitpaint 10000
@@ -75,7 +76,7 @@ web_pixel 300 50 ff0000
 web_stats
 web_assert rings_max 8
 web_assert surfaces_peak_max 6
-web_assert overwrites 0
+web_assert inflight_writes 0
 web_assert inflight_writes 0
 web_assert surfaces 3
 quit

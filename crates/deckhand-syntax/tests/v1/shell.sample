@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Opens tabs.
+set -euo pipefail
+export LIMIT=10 NAME="desk ${USER:-nobody}"
+readonly DIR=$(cd "$(dirname "$0")" && pwd)
+
+open_tab() {
+  local name=$1; shift
+  if [[ -z "$name" || $name == *.txt ]]; then echo 'none' >&2; return 1; fi
+  for file in "$@"; do cat "$file" | grep -v "a\$b" > /dev/null; done
+}
+function close {
+  case "$1" in
+    all|every) kill -9 $$ ;;
+    *) printf '%s\n' "${names[@]}" ;;
+  esac
+}
+while read -r line; do (( count += 1 )); done < <(ls -la)
+cat <<EOF
+text $LIMIT and $(date)
+EOF
+open_tab "a b" $'c\n' && close all || true
+unset NAME

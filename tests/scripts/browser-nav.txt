@@ -2,6 +2,7 @@
 # back and forward by command and by the toolbar's buttons, the URL field, reload; State per tab
 # (url, title, loading, can_back, can_forward). Fixtures from tests/web via deckhand-test://web/.
 wait 1500
+window key
 assert_state open_sessions.# 1
 command {"type":"browser_open","url":"deckhand-test://web/nav-a.html"}
 assert_result ok true
@@ -34,23 +35,24 @@ web_title Nav B 5000
 waitstate 5000 open_sessions.0.tabs.1.url deckhand-test://web/nav-b.html
 waitstate 5000 open_sessions.0.tabs.1.can_forward false
 # the toolbar's buttons
-clickid br_back
+clicknode browser-back
 web_title Nav A 5000
 waitstate 5000 open_sessions.0.tabs.1.can_forward true
-clickid br_forward
+clicknode browser-forward
 web_title Nav B 5000
 # reload: the page's own change goes away
 web_js document.title = 'changed'
 web_title changed 3000
-clickid br_reload
+clicknode browser-reload
 web_title Nav B 5000
 command {"type":"browser_reload","tab_id":$last}
 assert_result ok true
 web_title Nav B 5000
 # the URL field: a click takes the keyboard (the page loses it); Enter goes; the page has it back
-clickid br_url_box
+clicknode "Web address"
+eventually
 assert_state focus.id browser_url
-wait 100
+eventually
 web_assert focused no
 key a cmd
 type deckhand-test://web/nav-a.html
@@ -58,24 +60,28 @@ key enter
 web_title Nav A 5000
 waitstate 5000 open_sessions.0.tabs.1.url deckhand-test://web/nav-a.html
 assert_state focus.id <missing>
-wait 100
+eventually
 web_assert focused yes
 # a text that is not an address stays in the field with its reason
-clickid br_url_box
+clicknode "Web address"
 key a cmd
 type two words
 key enter
+eventually
 assert_state focus.id browser_url
 wait 300
 assert_state open_sessions.0.tabs.1.url deckhand-test://web/nav-a.html
 shot browser-nav/url-error
 key escape
+eventually
 assert_state focus.id <missing>
 # ⌘L focuses the field too
 key l cmd
+eventually
 assert_state focus.id browser_url
 type deckhand-test://web/nav-b.html?cancel
 key escape
+eventually
 assert_state focus.id <missing>
 assert_state open_sessions.0.tabs.1.url deckhand-test://web/nav-a.html
 # browser_navigate normalises; refuses what is not an address
@@ -89,6 +95,7 @@ menu new_browser_tab
 waitstate 3000 open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.url about:blank
 assert_state open_sessions.0.tabs.2.title New tab
+eventually
 assert_state focus.id browser_url
 type deckhand-test://web/nav-a.html
 key enter
@@ -96,7 +103,8 @@ web_title Nav A 5000
 waitstate 5000 open_sessions.0.tabs.2.url deckhand-test://web/nav-a.html
 # round 1: the address field belongs to the tab it was opened on: another tab on screen
 # drops it (Enter must never load the text into the wrong tab)
-clickid br_url_box
+clicknode "Web address"
+eventually
 assert_state focus.id browser_url
 key a cmd
 type deckhand-test://web/nav-b.html?wrong-tab
@@ -111,27 +119,34 @@ shot browser-nav/toolbar
 # comment mode (browser-annotate) shares the toolbar: Annotate is its last button, and while on
 # its hint takes the address field's place, so the field lets go of the keyboard and ⌘L waits
 waitstate 5000 open_sessions.0.tabs.1.annot_ready true
-clickid br_url_box
+clicknode "Web address"
+eventually
 assert_state focus.id browser_url
-clickid annot_toggle
+clicknode browser-annotate
+eventually
 assert_state open_sessions.0.tabs.1.mode comment
 wait 100
+eventually
 assert_state focus.id <missing>
 key l cmd
 wait 100
+eventually
 assert_state focus.id <missing>
 shot browser-nav/toolbar-annotate
-clickid annot_toggle
+clicknode browser-annotate
+eventually
 assert_state open_sessions.0.tabs.1.mode browse
 # round 2: ⇧⌘. while the address field has the keyboard reaches Annotate (the field lets go)
 wait 100
-clickid br_url_box
+clicknode "Web address"
+eventually
 assert_state focus.id browser_url
 key period cmd shift
 eventually
 assert_state open_sessions.0.tabs.1.mode comment
 assert_state focus.id <missing>
 key period cmd shift
+eventually
 assert_state open_sessions.0.tabs.1.mode browse
-web_assert overwrites 0
+web_assert inflight_writes 0
 quit

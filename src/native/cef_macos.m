@@ -353,6 +353,10 @@ static void CEF_CALLBACK on_before_cmdline(cef_app_t* self, const cef_string_t* 
     add_switch(cl, "disable-breakpad");
     add_switch(cl, "metrics-recording-only"); // UMA: recorded locally, never uploaded
     add_switch(cl, "no-pings");                // <a ping> hyperlink auditing
+    // A page nobody looks at (an agent's, behind the user's tab) would have macOS's background priority: on a
+    // busy Mac it got 0.2 s of CPU in 15, and did not load in that time. It still knows that it is hidden, and its
+    // timers are slowed down. (--disable-renderer-backgrounding does nothing here: PMProcessPriorityPolicy overrides it.)
+    add_switch_value(cl, "enable-features", "ForceForegroundPriorityForAllTabs");
     // Web notifications stay (the user allows the prompt); web push is off
     // (PushMessaging below), since it needs GCM.
     // no warm spare renderer kept for the next navigation (~70-85 MB RSS);
@@ -553,6 +557,7 @@ static int CEF_CALLBACK on_key_event(cef_keyboard_handler_t* self, cef_browser_t
 }
 
 static void devtools_forget(int i); // the DevTools section below
+static int devtools_windows; // DevTools' own, open now (cef_polish.inc)
 static void polish_install(void); // step 3 (cef_polish.inc, the end of this file)
 
 static void CEF_CALLBACK on_before_close(cef_life_span_handler_t* self, cef_browser_t* b) {
@@ -1271,6 +1276,7 @@ int dh_cef_test_scheme(const char* root) {
     return ok;
 }
 
+#ifndef DH_RELEASE // a scene script's web_js
 void dh_cef_exec_js(int i, const char* js) {
     if (i < 1 || i > MAX_BROWSERS || !slots[i].browser || slots[i].closing) return;
     cef_frame_t* f = slots[i].browser->get_main_frame(slots[i].browser);
@@ -1282,6 +1288,7 @@ void dh_cef_exec_js(int i, const char* js) {
     RELEASE(f);
     arm(0);
 }
+#endif
 
 // Counters for the spike's report: paints by path, first paint after create
 // (ms), pumps, paints dropped (no ring slot free).
@@ -1330,13 +1337,14 @@ void dh_cef_shutdown(void) {
         cef_browser_host_t* hst = slots[i].browser ? slots[i].browser->get_host(slots[i].browser) : NULL;
         if (!hst) continue;
         slots[i].closing = 1;
+        hst->close_dev_tools(hst);
         hst->close_browser(hst, 1);
         RELEASE(hst);
     }
     shutting_down = 1;
     dispatch_source_cancel(pump_timer);
     for (;;) {
-        int open = 0;
+        int open = devtools_windows; // (a browser too: cef_shutdown crashes while one is left)
         for (int i = 1; i <= MAX_BROWSERS; i++) open += slots[i].browser != NULL;
         if (!open || now_s() - t0 > 2) break;
         p_cef_do_message_loop_work();

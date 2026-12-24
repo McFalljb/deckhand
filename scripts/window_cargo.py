@@ -37,7 +37,7 @@ MACOS_MIN = "14.0"  # build.sh's
 KEPT = 3
 OLD = 1577836800  # 2020-01-01
 # the sources in the repository that the kept dependencies are made of: folders, then files
-FOLDERS = ["window/vendor", "window/crates/deckhand-shell/vendor"] + [f"vendor/tree-sitter/grammars/{name}/src" for name in ("dockerfile", "ini", "objc", "odin")]
+FOLDERS = ["window/vendor", "window/crates/deckhand-shell/vendor", "vendor/tree-sitter/rust"] + [f"vendor/tree-sitter/grammars/{name}/src" for name in ("dockerfile", "ini", "objc", "odin")]
 FILES = ["window/Cargo.lock", "window/Cargo.toml", "window/rust-toolchain.toml", "window/crates/deckhand-editor/build.rs", "window/crates/deckhand-find/build.rs"]
 # of these crates of ours the build script is kept, which compiles the grammars and names no folder of the checkout
 GRAMMARS = ("deckhand-editor", "deckhand-find")

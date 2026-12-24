@@ -92,6 +92,10 @@ unsafe extern "C" {
     fn dh_cef_devtools_show(id: c_int, x: c_int, y: c_int) -> c_int;
     fn dh_cef_devtools_open(id: c_int) -> c_int;
     fn dh_cef_devtools_close(id: c_int);
+    #[cfg(feature = "test-hooks")]
+    fn dh_cef_exec_js(id: c_int, code: *const c_char);
+    #[cfg(feature = "test-hooks")]
+    fn dh_cef_stats(id: c_int, gpu: *mut u64, cpu: *mut u64, first_paint_ms: *mut f64, pumps: *mut u64, dropped: *mut u64);
 }
 
 struct Ring {
@@ -512,6 +516,19 @@ impl Engine for Cef {
             let board: *mut objc2::runtime::AnyObject = objc2::msg_send![objc2::class!(NSPasteboard), generalPasteboard];
             (!board.is_null()).then(|| objc2::msg_send![board, changeCount])
         }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn test_js(&self, id: BrowserId, code: &str) {
+        live(id).inspect(|id| unsafe { dh_cef_exec_js(*id, c_text(code).as_ptr()) });
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn test_stats(&self, id: Option<BrowserId>) -> crate::script::PaintStats {
+        let mut s = crate::script::PaintStats::default();
+        // SAFETY: five numbers, written before it returns
+        unsafe { dh_cef_stats(id.and_then(live).unwrap_or(0), &mut s.gpu, &mut s.cpu, &mut s.first_ms, &mut s.pumps, &mut s.dropped) };
+        s
     }
 
     fn shutdown(&self) {

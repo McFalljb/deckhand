@@ -1,0 +1,14 @@
+const a = 1;
+export const b = 2;
+if (x) {
+  const c = 3;
+  if (y) {
+    const d = 4;
+  }
+}
+q: if (x) {
+  var e = 5;
+}
+{
+  let f = () => 6;
+}

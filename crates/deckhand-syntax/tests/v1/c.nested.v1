@@ -1,0 +1,53 @@
+0..7 Keyword #define
+8..9 Constant A
+12..19 Keyword #define
+20..21 Function B
+27..30 Keyword #if
+31..32 Constant X
+33..40 Keyword #define
+41..42 Constant C
+45..52 Keyword #define
+53..54 Function D
+60..63 Keyword #if
+64..65 Constant Y
+66..73 Keyword #define
+74..75 Constant E
+78..85 Keyword #define
+86..87 Function F
+93..99 Keyword #endif
+100..106 Keyword #endif
+107..110 Type int
+111..121 Operator **********
+121..124 Function f10
+125..129 Type void
+133..139 Keyword return
+140..141 Number 0
+141..142 Punctuation ;
+145..148 Type int
+149..160 Operator ***********
+160..163 Function f11
+164..168 Type void
+172..178 Keyword return
+179..180 Number 0
+180..181 Punctuation ;
+184..187 Type int
+188..200 Operator ************
+200..203 Function f12
+204..208 Type void
+212..218 Keyword return
+219..220 Number 0
+220..221 Punctuation ;
+224..227 Type int
+228..241 Operator *************
+241..244 Function f13
+245..249 Type void
+253..259 Keyword return
+260..261 Number 0
+261..262 Punctuation ;
+outline
+1-1 0 const A
+2-2 0 fn B
+4-4 0 const C
+5-5 0 fn D
+11-11 0 fn f10
+12-12 0 fn f11

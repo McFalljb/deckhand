@@ -528,6 +528,7 @@ HEADER = """\
 # v1-inventory.json and v1-logic.json, one line for each row, grouped by kind. scripts/check-parity.py
 # checks it and says what each field means; `check-parity.py sync` adds rows for new items and writes this
 # file's layout. `v2` names what does it in v2, where that is known. A row without `progress` is open.
+# v1 is the tag v0.32.3. The line numbers in a behaviour's `where` are v0.32.0's.
 """
 KNOWN = """\
 # What a row can be merged into: v2's commands, native tools and view fields, as this plan has them so far.

@@ -341,7 +341,7 @@ impl Core {
                 self.io.note(&format!("a message of {caller:?} can't be read: {}", bad.refusal.code()));
                 match bad.waits {
                     Waits::Request(id) if self.client_of(link) == Some(id.client) => {
-                        self.say(id, &caller, |_| Said::Final(Finally { answer: bad.refusal.into() }));
+                        self.ends_at_once(id, &caller, bad.refusal.into());
                         Ok(())
                     }
                     Waits::Request(_) | Waits::Somebody => self.end_link(link, Refusal::new(ErrorCode::BadMessage, bad.refusal.message())),
@@ -370,7 +370,7 @@ impl Core {
                 match agent {
                     Ok(agent) => self.command(Asked::new(&self.model, it.id, agent, None, it.command, self.unit)),
                     Err(refusal) => {
-                        self.say(it.id, &caller, |_| Said::Final(Finally { answer: refusal.into() }));
+                        self.ends_at_once(it.id, &caller, refusal.into());
                         Ok(())
                     }
                 }
@@ -435,10 +435,18 @@ impl Core {
             }
             Known::Waits => Ok(()),
             Known::Over(answer) => {
-                self.say(id, &asked.caller, |_| Said::Final(Finally { answer }));
+                self.ends_at_once(id, &asked.caller, answer);
                 Ok(())
             }
         }
+    }
+    /// The answer to a message of which nothing is done. If it names a request that still runs, there is none: whoever waits
+    /// for that would take it for its own.
+    fn ends_at_once(&mut self, id: RequestId, caller: &Caller, answer: Final) {
+        if self.life.get(id).is_some() {
+            return self.io.note(&format!("{caller:?} sent something else as {id}, which still runs"));
+        }
+        self.say(id, caller, |_| Said::Final(Finally { answer }));
     }
     /// The command of a request, or of its part, from its beginning.
     fn does(&mut self, id: RequestId) -> Ran {

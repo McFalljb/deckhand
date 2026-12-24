@@ -222,6 +222,10 @@ fn a_message_that_cant_be_read_costs_only_itself() {
             command("", r#"{"type":"tab.close","tab":"tab_1"}"#),
             command(&another, r#"{"type":"tab.close","tab":"tab_1"}"#),
             command(&another, "7"),
+            // It is somebody already.
+            String::from_utf8(write_hello(&Hello { protocol: PROTOCOL, client: client.end().1, version: None, run: Some(ClientRun { id: ClientId(client.run), received: Count::default() }) }))
+                .unwrap(),
+            r#"{"type":"hello"}"#.into(),
             // Said as it should be, by whoever it isn't for.
             if client.welcome.caller.is_user() { "7".into() } else { r#"{"type":"terminal.attach","tab":"tab_1","formats":["vt"]}"#.into() },
         ];
@@ -249,6 +253,38 @@ fn a_message_that_cant_be_read_costs_only_itself() {
         }
         let said = desk.reads(link);
         assert!(matches!(&said[..], [CoreMessage::Welcome(_), CoreMessage::Pong(_), CoreMessage::Refused(it)] if it.refusal.code() == ErrorCode::BadMessage), "{said:?}");
+    }
+}
+
+/// Its first `result` is the one of the request. Another, about a message that only names it, would be taken for that.
+#[test]
+fn what_cant_be_read_says_nothing_of_a_request_that_runs() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let mut machine = desk.pairs(a_machine()).unwrap();
+    for client in [&mut agent, &mut machine] {
+        let id = desk.runs(client, "look x; set a 1");
+        assert_eq!(desk.answer(client), Pending);
+        let notes = desk.there.0.borrow().notes.len();
+        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+        let bad = [r#"{"type":"tab.close"}"#.into(), r#"{"type":"set_pi_inline","on":false}"#.into(), "7".into(), format!(r#"{{"type":"tab.close","tab":{deep}}}"#)];
+        for command in &bad {
+            desk.turn(Event::Said { link: client.link, bytes: format!(r#"{{"type":"command","id":"{id}","command":{command}}}"#).into() });
+        }
+        // So is one that is another command, or somebody else's.
+        desk.says(client, &ClientMessage::Command(Request { id, command: RequestOutcome { request: id }.into() }));
+        if matches!(client.welcome.caller, Caller::UserElsewhere { .. }) {
+            let its = deckhand_protocol::message::AgentRequest { id, agent: AgentId::here(1), rights: rights(Level::Free, None), command: a_script("x") };
+            desk.says(client, &ClientMessage::AgentCommand(its));
+        }
+        assert_eq!(desk.hears(client), []);
+        assert!(desk.there.0.borrow().notes.len() > notes + bad.len());
+        assert_eq!(outcome(&mut desk, client, id), "running");
+        desk.works("x");
+        assert_eq!(desk.answer(client), finished(Done));
+        // Once it is over, whoever waits for this one hears what is wrong with it.
+        desk.turn(Event::Said { link: client.link, bytes: format!(r#"{{"type":"command","id":"{id}","command":7}}"#).into() });
+        assert_eq!(desk.answer(client), Refused(ErrorCode::BadMessage));
     }
 }
 

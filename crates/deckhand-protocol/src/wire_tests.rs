@@ -222,7 +222,7 @@ fn a_bad_message_says_who_waits() {
     for kind in ["command", "agent_command", "view.subscribe", "events.subscribe", "terminal.attach", "ping"] {
         assert_eq!(waits(&format!(r#"{{"type":"{kind}","n":{deep}}}"#)), Waits::Somebody, "{kind}");
     }
-    assert_eq!([waits("no JSON"), waits(""), waits("{}"), waits(r#"{"type":7}"#)], [Waits::Somebody; 4]);
+    assert_eq!([waits("no JSON"), waits(""), waits("{}"), waits(r#"{"type":7}"#), waits(r#"{"type":"hello"}"#)], [Waits::Somebody; 5]);
     for kind in ["panes", "facts", "received", "news.seen", "tab.report", "answer", "terminal.detach", "of.a.later.build"] {
         assert_eq!(waits(&format!(r#"{{"type":"{kind}","x":1}}"#)), Waits::Nobody, "{kind}");
     }

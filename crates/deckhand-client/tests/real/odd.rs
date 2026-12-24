@@ -9,6 +9,7 @@ use std::{
 
 use deckhand_client::{Answer, Client, Fate, LongText, Place, Unanswered, Who, Why};
 use deckhand_protocol::{
+    command::files::DocCompareReply,
     frame::{Channel, Frame, Grid},
     limits::{DOC_BYTES_MAX, FRAME_BYTES_MAX},
     stream::Streamed,
@@ -185,6 +186,66 @@ fn somebody_else_than_was_expected_is_asked_nothing() {
         assert!(matches!(Client::connect(server.place(), soon()).err(), Some(Why::Stranger(_))));
         assert_eq!(server.serves.join().unwrap(), None);
     }
+}
+
+/// A core that knows nothing of the run any more is asked what became of it. (What `not_run`, `running` and `unknown` come to,
+/// the real one shows: `losses`.)
+#[test]
+fn what_was_done_is_said_to_be_done_as_far_as_the_core_can_say() {
+    type Is = fn(&Result<Answer<DocCompareReply>, Unanswered>) -> bool;
+    let text = json!(Streamed::new(Channel::MIN, b"abc"));
+    let cases: [(Value, Is); 4] = [
+        (json!({ "state": "done", "answer": { "command": "doc.compare" } }), |it| matches!(it, Err(Unanswered { fate: Fate::Done, why: Why::Lost }))),
+        (json!({ "state": "done", "answer": { "command": "doc.compare", "reply": { "with": "disk", "text": text } } }), |it| matches!(it, Ok(Answer::Done(it)) if it.text == LongText::Lost)),
+        (json!({ "state": "refused", "command": "doc.compare", "refusal": { "code": "busy", "message": "No." } }), |it| matches!(it, Ok(Answer::Refused(why)) if why.message() == "No.")),
+        (json!({ "state": "of a later build" }), |it| matches!(it, Err(Unanswered { fate: Fate::Unknown, why: Why::Nonsense(_) }))),
+    ];
+    for (says, is) in cases {
+        let its = says.clone();
+        let server = server(move |next| {
+            let mut peer = next();
+            peer.welcomes(script());
+            let asked = peer.hears().unwrap();
+            drop(peer);
+            let mut peer = next();
+            peer.welcomes(script());
+            let asks = peer.hears().unwrap();
+            assert_eq!((&asks["command"]["type"], &asks["command"]["request"]), (&json!("request.outcome"), &asked["id"]));
+            peer.is_done(&asks, its);
+            peer.hears()
+        });
+        let ended = server.client().call(compare(), soon());
+        assert!(is(&ended), "{says}: {ended:?}");
+    }
+}
+
+/// The core was stopped while it did it, or can't tell for another reason: that is no refusal, which would mean that nothing
+/// was done.
+#[test]
+fn what_nobody_can_tell_is_not_taken_for_a_refusal() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let asked = peer.hears().unwrap();
+        peer.answers(&asked, json!({ "state": "final", "answer": { "end": "refused", "refusal": { "code": "interrupted", "message": "Half of it." } } }));
+        peer.hears()
+    });
+    let ended = server.client().call(close(1), soon()).unwrap_err();
+    assert!(ended.fate == Fate::Unknown && ended.to_string().starts_with("Half of it: "), "{ended}");
+}
+
+#[test]
+fn whoever_is_somebody_else_on_the_next_link_asks_nothing_there() {
+    let server = server(|next| {
+        next().welcomes(script());
+        let mut peer = next();
+        peer.welcomes(json!({ "kind": "agent", "agent": "agt_1", "role": "tab_agent" }));
+        peer.hears()
+    });
+    let mut client = server.client();
+    let ended = client.call(close(1), soon()).unwrap_err();
+    assert!(ended.fate == Fate::NotRun && matches!(ended.why, Why::Stranger(_)), "{ended:?}");
+    assert_eq!(server.serves.join().unwrap(), None);
 }
 
 /// Its own time is the client's, whatever it waits for.

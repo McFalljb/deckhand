@@ -704,6 +704,7 @@ fn no_text_has_a_name_of_v1() {
     let now: BTreeSet<_> = Tool::all().into_iter().map(Tool::name).collect();
     let mut gone: BTreeSet<_> = names.filter(|name| name.contains('_') && !now.contains(*name)).collect();
     assert!(gone.len() > 60, "{gone:?}");
+    // (v1's own name is refused by scripts/check-rust-boundary.sh, in the templates too)
     gone.extend([
         "bg_wait",
         "subagent(",
@@ -712,7 +713,6 @@ fn no_text_has_a_name_of_v1() {
         "/subagent",
         "contact_supervisor",
         "intercom",
-        "pi-desk",
         "pi_desk",
         "desk_",
         "pi_tab_",

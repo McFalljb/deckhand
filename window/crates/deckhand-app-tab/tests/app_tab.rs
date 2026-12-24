@@ -1010,6 +1010,7 @@ fn a_hidden_app_draws_only_when_asked() {
     let mut desk = Desk::open();
     desk.start_hidden(&[]);
     desk.until("its first frame, and rest", |desk| desk.log().contains("visible: false"));
+    desk.until("a second in which it didn't even ask for a surface", |desk| desk.log().contains("last second: 0 frames, no slot 0 of 0"));
     assert_eq!(desk.read(|v| v.surface().unwrap().ring().size()), Some((320, 240, 1.0)), "the size it was given for want of a pane");
     let before = desk.read(|v| v.surface().unwrap().ring().newest()).unwrap();
     let shot = desk.result(json!({"app_screenshot":{"tab_id":TAB,"has_rect":false}}));

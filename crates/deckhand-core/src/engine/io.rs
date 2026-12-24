@@ -166,8 +166,9 @@ pub trait Log {
     fn note(&mut self, line: &str);
     /// One line for `commands.log`: an event, as whoever is here hears of it.
     fn happened(&mut self, line: &[u8]);
-    /// Something that does more than look is about to leave, for this request or for nobody's. The store knows of it already:
-    /// whoever makes up a world for the core can look.
+    /// Something that does more than look is about to leave: from a unit of this request, or of nobody's. The store knows of
+    /// the request by then, though it can be over: what began beside it is nobody's. Whoever makes up a world for the core can
+    /// look.
     fn leaves(&mut self, _: Effect, _: Option<RequestId>) {}
 }
 pub trait Io: Clock + Chance + Storage + MessageBus + Process + Log {}

@@ -60,6 +60,10 @@ impl Cx<'_> {
     /// What the user has to agree to before this request is done, and how it is put to them. `None`: it may be done.
     pub(super) fn may(&mut self) -> Result<Option<(Seen, String)>, Refusal> {
         let asked = self.asked.expect("a request");
+        // (whoever only hung up has theirs still)
+        if asked.token.is_some_and(|token| self.model.engine.tokens.get(&token).is_none()) {
+            return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
+        }
         if let Some(whole) = self.waits.whole_of(asked) {
             // What it is a part of has to be right still, too.
             self.asked = Some(whole);
@@ -79,6 +83,7 @@ impl Cx<'_> {
         };
         let warning = command.warns(self);
         let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
+        // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
         if warning.is_none() && !asks || asked.has_agreed_to(&seen) {
             return Ok(None);
         }

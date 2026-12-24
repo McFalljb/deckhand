@@ -80,6 +80,14 @@ pub struct World {
     pub did: BTreeSet<RequestId>,
     random: u8,
 }
+impl World {
+    /// Whether the store has something of this request, or says that it was let go.
+    fn knows(&self, id: RequestId) -> bool {
+        let row = |table: &str, key: String| self.store.get(&(table.into(), key));
+        let up_to = |row: &String| serde_json::from_str::<serde_json::Value>(row).unwrap()["up_to"].as_u64().unwrap();
+        row("requests", format!("\"{id}\"")).is_some() || row("let_go", id.client.to_string()).is_some_and(|row| up_to(row) >= id.seq.get())
+    }
+}
 #[derive(Clone, Default)]
 pub struct There(pub Rc<RefCell<World>>);
 
@@ -187,8 +195,7 @@ impl Log for There {
         let mut world = self.0.borrow_mut();
         assert!(effect < Effect::Acts || world.on_drive == world.store, "something acts, and the drive doesn't have what it came from");
         if let Some(id) = of {
-            let record = world.store.get(&("requests".into(), format!("\"{id}\"")));
-            assert!(record.is_some_and(|record| record.contains("Running")), "{id} does something, and the store doesn't know of it");
+            assert!(world.knows(id), "{id} does something, and the store doesn't know of it");
             world.did.insert(id);
         }
     }

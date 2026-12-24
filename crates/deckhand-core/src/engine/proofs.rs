@@ -815,6 +815,55 @@ fn a_question_stays_when_the_program_that_asked_has_ended() {
     assert_eq!((outcome(&mut desk, &mut next, id), row(&desk, "a").as_deref(), unread(&window)), ("done", Some("1"), 1));
 }
 
+/// It hung up, and its work and its question stay. Once its token is taken back, neither does anything any more.
+#[test]
+fn what_a_program_left_behind_goes_with_its_token() {
+    let places = crate::limits::workers(io::Pool::Programs).0;
+    for (caller, revoked) in [(Caller::Script {}, false), (Caller::Script {}, true), (an_agent(), false), (an_agent(), true)] {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let mut program = if caller == (Caller::Script {}) {
+            desk.program(Token { caller: caller.clone(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere })
+        } else {
+            desk.agent(1, Level::Free)
+        };
+        desk.does(|cx| (0..places).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
+        desk.does(|cx| cx.model.probe.set("lost.r", "npm"));
+        desk.runs(&mut program, "act q");
+        desk.runs(&mut program, "of r; act r");
+        desk.hangs_up(&program);
+        let (ask, _, token) = desk.question(&mut window).unwrap();
+        if revoked {
+            desk.does(|cx| tokens::revoke(cx, |of| *of == caller));
+        }
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!(desk.answer(&mut window), if revoked { Refused(ErrorCode::AlreadyAnswered) } else { Done });
+        ["n0.", "n1."].iter().for_each(|job| desk.works(job));
+        let starts = |job: &str| desk.there.0.borrow().trail.contains(&format!("start Acts(\"{job}\")"));
+        assert_eq!([starts("q"), starts("r")], [!revoked; 2], "{caller:?}, taken back: {revoked}");
+    }
+}
+fn an_agent() -> Caller {
+    Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent }
+}
+
+/// What nobody waits for is no part of the request beside which it began, and can start when that is over.
+#[test]
+fn work_that_began_beside_a_request_is_nobodys() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let id = desk.runs(&mut window, "set a 1; begin work");
+    assert_eq!((desk.answer(&mut window), outcome(&mut desk, &mut window, id)), (Done, "done"));
+    desk.works("work");
+    // Also of whoever isn't known any more.
+    let mut agent = desk.agent(1, Level::Free);
+    desk.runs(&mut agent, "look x; set b 1 or set b 2; begin more");
+    desk.leaves(&agent);
+    desk.later(crate::limits::CLIENT_WAIT);
+    desk.works("Looks");
+    assert_eq!((row(&desk, "b").as_deref(), desk.there.0.borrow().jobs.len()), (Some("2"), 1));
+}
+
 /// That is nearly every command of the CLI: it has its answer, and ends.
 #[test]
 fn a_client_with_nothing_to_come_back_for_is_forgotten_at_once() {

@@ -188,3 +188,21 @@ fn a_change_of_rights_counts_at_once() {
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
 }
+
+/// A client answers a call however late. The core that asked can have been killed since, and the next one has asked something
+/// else: that isn't answered by it.
+#[test]
+fn an_answer_to_the_core_before_answers_nothing() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "open https://a.example; set a 1");
+    let [Called(old), Pending] = desk.heard(&mut window)[..] else { panic!() };
+    desk.restart(Ends::Killed);
+    desk.comes_back(&mut window);
+    desk.runs(&mut window, "open https://b.example; set b 1");
+    let [Called(new), Pending] = desk.heard(&mut window)[..] else { panic!() };
+    desk.answers(&window, old, done());
+    assert_eq!((desk.heard(&mut window), row(&desk, "b")), (vec![], None));
+    desk.answers(&window, new, done());
+    assert_eq!((desk.heard(&mut window), row(&desk, "b").as_deref()), (vec![finished(Done)], Some("1")));
+}

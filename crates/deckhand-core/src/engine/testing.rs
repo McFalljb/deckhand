@@ -461,6 +461,8 @@ impl Desk {
                 world.holder.dies();
             }
         }
+        // (the next one needs a moment to start)
+        self.there.0.borrow_mut().now += 1;
         self.inbox = Inbox::default();
         self.core = start(&self.there).unwrap();
         self.check();

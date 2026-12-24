@@ -318,11 +318,10 @@ fn after_a_restart_no_more_answers_are_kept_than_before() {
 fn a_thousand_clients_that_go_together_cost_one_commit() {
     let mut d = Desk::new();
     let clients = limits::UNITS_PER_TURN_MAX as u64 + 1;
-    let until = Moment((limits::CLIENT_WAIT.as_millis() as u64) * 1_000_000);
     had_answers(&mut d, (1..=clients).map(|client| (client, 1)));
     assert_eq!(d.core.clients.0.len(), clients as usize);
     d.there.0.borrow_mut().trail.clear();
-    d.there.0.borrow_mut().now = until.0 / 1_000_000;
+    d.there.0.borrow_mut().now += limits::CLIENT_WAIT.as_millis() as u64;
     d.turn(Event::Deadline);
     let commits = |d: &Desk| d.there.0.borrow().trail.iter().filter(|it| it.starts_with("commit")).count();
     assert_eq!(commits(&d), 1);

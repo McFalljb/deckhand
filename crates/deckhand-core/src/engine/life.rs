@@ -19,7 +19,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AskId, RequestId},
     message::{CallWhat, Final},
-    number::Count,
+    number::{Count, Serial},
 };
 
 use super::{
@@ -156,12 +156,17 @@ pub(super) struct Life {
     waits: BTreeMap<u64, Wait>,
     workers: BTreeMap<Pool, Workers>,
     line: VecDeque<Next>,
-    /// Counts waits and jobs of this run of the core.
+    /// Counts waits and jobs of this run of the core. A call has the number of its wait.
     last: u64,
 }
 
 // ---- requests
 impl Life {
+    /// No two runs of the core give a call the same number, so an answer to the run before isn't taken for one to this run. (A run
+    /// has at least the milliseconds of its start for its number, and begins fewer than a thousand things in each.)
+    pub fn of(run: Serial) -> Self {
+        Self { last: (run.get() << 10) & (Count::MAX.get() >> 1), ..Self::default() }
+    }
     /// It is done at once, before what stands in the line.
     pub fn let_in(&mut self, asked: Asked) {
         let id = asked.id;

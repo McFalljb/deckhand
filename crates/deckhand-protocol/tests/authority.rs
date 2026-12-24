@@ -722,7 +722,7 @@ fn what_is_about_the_caller_names_nothing_of_others() {
 fn paths_that_have_to_be_there(name: &str, of: &Value) -> Vec<String> {
     let names_a_path = |field: &Value| {
         let text = field.to_string();
-        text.contains("#/$defs/HostPath\"") || text.contains("#/$defs/AccountFolder\"")
+        text.contains("#/$defs/HostPath\"") || text.contains("#/$defs/OnlyHere_")
     };
     let mut found = vec![];
     let mut inside = vec![of];

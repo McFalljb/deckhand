@@ -1215,6 +1215,9 @@ fn whoever_isnt_here_is_told_no_folders() {
     assert_eq!(see(&here).file(&file).as_str(), "/home/ada/work/src/b.md");
     let outside = Place::new("/home/ada/private.md").unwrap();
     assert_eq!((see(&there).file(&outside).as_str(), see(&there).host(&outside)), ("private.md", None));
+    let agent = Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent };
+    let told = |who| (see(who).here(1), see(who).only_here(1).map(|it| *it.get()));
+    assert_eq!([&here, &agent, &there].map(told), [(Some(1), Some(1)), (Some(1), None), (None, None)]);
     let root = handle.as_str().strip_suffix("/src/b.md").unwrap();
     for no in ["/home/ada/work/src/b.md".into(), "~/work/src/b.md".into(), format!("{root}/../private.md"), format!("@{}/a", "0".repeat(32)), "src/b.md".into()] {
         assert_eq!(see(&there).place(&no.parse().unwrap(), None).map_err(|refusal| refusal.code()), Err(ErrorCode::NotFound), "{no}");
@@ -1336,8 +1339,9 @@ fn nobody_hears_of_themselves() {
     use deckhand_protocol::{
         activity::{Exit, Outcome as Ended},
         id::{SessionId, TabId},
-        message::{SessionFocused, TabExited},
+        message::{SessionClosed, SessionFocused, TabChanged, TabExited},
         policy::{Control, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
+        view::Mark,
     };
     let mut desk = Desk::new();
     let script =
@@ -1375,13 +1379,28 @@ fn nobody_hears_of_themselves() {
         desk.says(&all[0], &ClientMessage::EventsSubscribe(asks));
         assert_eq!(events(desk.hears(&mut all[0])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want);
     }
+    // A tab whose dot moves is about that tab, too, and it and the end of a session are of a harness.
+    let [pi, claude] = ["pi", "claude"].map(|id| Some(id.parse().unwrap()));
+    desk.says(&all[0], &ClientMessage::EventsSubscribe(listens()));
+    desk.does(|cx| {
+        cx.happened(Happened::TabChanged(TabChanged { tab: TabId::here(1), session: SessionId::here(1), from: Mark::Quiet, to: Mark::Working, agent: None, harness: pi.clone(), waits_for: None }));
+        let (session, by) = (SessionId::here(2), Caller::UserHere {});
+        cx.happened(Happened::SessionClosed(SessionClosed { session, by, emptied: true, project: None, harness: claude.clone(), conversation: None }));
+    });
+    for (n, want) in [vec![7, 8], vec![8], vec![8], vec![8], vec![7]].into_iter().enumerate() {
+        assert_eq!(events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want, "{n}");
+    }
+    for (harness, want) in [(pi, vec![7]), (claude, vec![8])] {
+        desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { harness, since: Count::new(start), ..listens() }));
+        assert_eq!(events(desk.hears(&mut all[0])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want);
+    }
     // After a restart whoever asks hears that they missed some, though nothing has happened since.
     desk.later(Duration::from_secs(1));
     desk.restart(Ends::Killed);
     desk.comes_back(&mut all[0]);
-    desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { since: Some(Count::new(start + 6).unwrap()), ..listens() }));
+    desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { since: Some(Count::new(start + 8).unwrap()), ..listens() }));
     let said = desk.hears(&mut all[0]);
-    assert!(matches!(&said[..], [CoreMessage::Missed(missed)] if missed.from.get() == start + 7), "{said:?}");
+    assert!(matches!(&said[..], [CoreMessage::Missed(missed)] if missed.from.get() == start + 9), "{said:?}");
 }
 /// The numbers of the events after `since`, and the last one that there is.
 fn events_after(desk: &mut Desk, client: &mut Someone, since: Option<u64>) -> (Vec<u64>, u64) {

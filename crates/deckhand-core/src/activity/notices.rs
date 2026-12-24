@@ -42,8 +42,8 @@ fn newest_first(see: See<'_>) -> impl Iterator<Item = NoticeRow> {
     see.model.activity.notices.iter().rev().map(move |(id, notice)| row(&see, *id, notice))
 }
 fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
-    let (summary, conversation, tab, job, ended, service, plugin) = Default::default();
-    NoticeRow { notice: id, kind: it.kind, title: see.line(&it.title), at: it.at, read: it.read, session: it.session, summary, conversation, tab, job, ended, service, plugin }
+    let (summary, conversation, tab, job, ended, service, plugin, project, harness) = Default::default();
+    NoticeRow { notice: id, kind: it.kind, title: see.line(&it.title), at: it.at, read: it.read, session: it.session, summary, conversation, tab, job, ended, service, plugin, project, harness }
 }
 
 pub fn bell(see: &See<'_>) -> NotificationsView {

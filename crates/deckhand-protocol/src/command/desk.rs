@@ -157,8 +157,8 @@ args! {
     pub struct ConversationReceiveCopy { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: String ; last: bool }
 }
 wire! {
-    /// `file`: the harness's own, only at this machine.
-    pub struct ConversationInfoReply { conversation: ConversationId, harness: HarnessId, title: Line, folder: FileArg, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
+    /// `file`: the harness's own, only at this machine. `changed`: that file, and `used`: when it was opened here last.
+    pub struct ConversationInfoReply { conversation: ConversationId, harness: HarnessId, title: Line, folder: FileArg, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, used: Wall, model: Line }
     pub struct ConversationSearchReply { serial: Count, hits: Vec<ConversationId> }
     pub struct ConversationReceiveCopyReply { ; session: SessionId }
 }

@@ -140,7 +140,7 @@ Until then `status` says why, and nothing that does more than look begins by its
 - **A row that can't be read** stays, and its key stays taken. `unread` names it, and whoever finds no row where one is `unread` allows less, never more.
 
 ## 5. What each reader sees
-A view is built for one reader. Tables note who looks at them, so the engine knows what a view was built from, and builds only that again. `See` knows whether its reader is at this machine: `file` gives a path here and a handle elsewhere, `host` gives nobody elsewhere anything, `words` and `line` leave folders out of a sentence.
+A view is built for one reader. Tables note who looks at them, so the engine knows what a view was built from, and builds only that again. `See` knows whether its reader is at this machine: `file` gives a path here and a handle elsewhere, `host` and `here` give nobody elsewhere anything, `only_here` nobody but this machine's own window (`OnlyHere`), `words` and `line` leave folders out of a sentence.
 
 - **Everything that is said goes through `See`** by itself: answers, also one that is said again, questions, outcomes, events. In a view, a sentence that may hold a path is `Words`, and only `See` turns that into text. In every test, whatever is sent to somebody elsewhere is searched for several folders.
 - **An answer names the view that shows what it speaks of** (`needs`). While its client is away, that is the one its next link brings.

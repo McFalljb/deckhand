@@ -6,6 +6,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     message::{CoreMessage, Final, Finally, Finished, Happened, ResultMessage, Said, WithRefusal},
     text::{FileArg, FileKind, HostPath, Line},
+    view::OnlyHere,
 };
 use serde_json::Value;
 
@@ -44,7 +45,15 @@ impl See<'_> {
     }
     /// A path to look at. Whoever isn't here gets none.
     pub fn host(&self, place: &Place) -> Option<HostPath> {
-        (!self.is_elsewhere()).then(|| place.told())
+        self.here(place.told())
+    }
+    /// What a view's field has only for whoever is at this machine, like the address of another one.
+    pub fn here<T>(&self, what: T) -> Option<T> {
+        (!self.is_elsewhere()).then_some(what)
+    }
+    /// What only this machine's own window is told, and no agent or plugin either.
+    pub fn only_here<T>(&self, what: T) -> Option<OnlyHere<T>> {
+        OnlyHere::told_to(self.who, what)
     }
     /// For a sentence: the whole path, or its name for whoever isn't here.
     pub fn named(&self, place: &Place) -> String {

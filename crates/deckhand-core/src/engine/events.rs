@@ -77,9 +77,10 @@ impl Kept {
     fn of(model: &Model, asked: Option<&Asked>, event: Event, bytes: usize) -> Self {
         let (tab, session, project, harness) = match &event.what {
             Happened::SessionOpened(it) => (None, Some(it.session), it.project, it.harness.clone()),
-            Happened::SessionClosed(it) => (None, Some(it.session), it.project, None),
+            Happened::SessionClosed(it) => (None, Some(it.session), it.project, it.harness.clone()),
             Happened::SessionFocused(it) => (None, Some(it.session), None, None),
             Happened::TabExited(it) => (Some(it.tab), Some(it.session), None, None),
+            Happened::TabChanged(it) => (Some(it.tab), Some(it.session), None, it.harness.clone()),
             Happened::AgentChanged(it) => (it.tab, it.session, None, Some(it.harness.clone())),
             Happened::TurnFinished(it) => (it.tab, it.session, None, Some(it.harness.clone())),
             Happened::PromptSubmitted(it) => (it.tab, it.session, None, Some(it.harness.clone())),

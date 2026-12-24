@@ -88,6 +88,7 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
             session: tab.session,
             title: tab.title.clone(),
             mark: Mark::Quiet,
+            unseen: false,
             placement: Placement::Host,
             preview: false,
             pinned: false,

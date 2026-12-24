@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Writes `list.txt`: every command of v1 with each argument, each field of its answer and each refusal it names.
+"""Writes `list.txt`: every command of v1 with each argument, each field of its answer and each refusal it names; and what
+v1's core sends without being asked: every field of its views, its events and its state stream, with the line of v1's
+source that writes it.
 
     python3 list.py V1_SOURCE           (a checkout of the release tag v0.32.3)
     python3 list.py V1_SOURCE --check   (only says whether list.txt is what it writes)
@@ -16,6 +18,19 @@ Where it reads them:
   refusals   the codes that v1's source gives in `data.code`, put at the commands whose rows name them. Those
              that no row names are at `*`, as is what every answer has around its data
   hello      what a link's first message is answered: the same, from the procedures in HELLO
+  view:      the same, from the procedure of each view in UI_VIEW_SELECTOR_DECLS (src/core/ui_view.odin), and the answers
+             that wait, which come beside the views. Three things say that no key is missing: a view begins with exactly
+             the keys that v1 declares there; every line of ui_view*.odin, ui_library.odin and ui_palette.odin that has a key
+             in its text was come to; and whatever can't be followed ends the program
+  event:     the same, from event_json and what else is sent as an event
+  state:     by section, each field of the types that the state stream writes as they are (src/core/state_wire.odin), at
+             the line that declares it. `web` is what a browser gets beside them
+  values:    the fixed words that a field of a view or an event has, and the fields. An enum's and a table's names are found
+             from the line that writes the field. For words that v1 has as texts WORDS says where they are, and it was made
+             by looking at what fields had in v1 itself, so one that no test of v1 came to could be missing there
+Views, events and the state were held against v1 itself: 298 tests of its core ran with every view, event and section of theirs
+written down (28,604 of them), and no field was in one that isn't in the list, nor in the 157 of the 176 fields with fixed words
+that had any a word that isn't.
 
 What can't be followed was read by eye. It stands in the tables below beside the line of v1 it was read from, or, for
 what v1's window answers, beside a digest of the function. A line that isn't there any more, a function that changed,
@@ -102,7 +117,8 @@ WINDOW_READ_FROM = [
 #   [...]          the keys at that place; one that starts with a comma is beside the key before, not in it. []: nothing,
 #                  or the keys are data (a map by some name)
 #   "Type"         a struct that is written as it is, or an enum whose names are the keys
-#   "procedure"    what that one returns; "procedure:builder": what it writes to that builder
+#   "procedure"    what that one returns; "procedure:builder": what it writes to that builder; ",procedure": what it
+#                  returns begins beside the key before
 #   {command: …}   each its own
 READ_BY_EYE = {
     ("commands.odin", 'if private_data != "" do r.data = private_data // launch retry: only in the caller\'s reply'): {
@@ -141,12 +157,39 @@ READ_BY_EYE = {
     ("json_write.odin", "for g in Bell_Group do kv_str(&mo, enum_wire_name(g), OS_WHEN_NAMES[bell_os_when(s.settings, g)])"): "Bell_Group",
     ("json_write.odin", "for g in Bell_Group do kv_str(&so, enum_wire_name(g), BELL_SOUND_NAMES[bell_sound_of(s.settings, g)])"): "Bell_Group",
     ("json_write.odin", "key(&fo, enum_wire_name(f))"): "Folder_Kind",
+    # the views; whether a command may be sent is by the command's name
+    ("ui_palette.odin", "json_quote(out, id)"): [],
+    ("ui_view_desk.odin", 'fmt.sbprintf(b, `"%s":%v`, command_type(cmd), caller_may(caller, cmd))'): [],
+    ("ui_view_desk.odin", 'fmt.sbprintf(b, `,"%s":%v`, id, web_may_run(id, command_spec(id).who))'): [],
+    ("ui_view_desk.odin", 'fmt.sbprintf(b, `,"%s":%v`, command_type(cmd), caller_may(caller, cmd))'): [],
+    ("ui_view_desk.odin", 'fmt.sbprintf(b, `,"%s":%v`, id, allowed)'): [],
+    ("ui_view_desk.odin", "strings.write_string(b, e.text)"): [],  # what uv_history wrote, which is followed where nothing is kept
+    ("ui_view_desk.odin", "strings.write_string(b, cp.applied)"): ",uv_applied_evidence",
+    ("ui_view_desk.odin", 'if to := pane_neighbour(&os, p.id, dir); to != 0 do fmt.sbprintf(b, `,"%s":%d`, enum_wire_name(dir), to)'): "Pane_Dir",
+    ("ui_view_desk.odin", 'fmt.sbprintf(b, `"%d":{{`, to.id)'): [],  # by a pane
+    ("ui_view_desk.odin", 'fmt.sbprintf(b, `"%d":"`, from.id)'): [],
+    ("ui_view_control_plane.odin", 'fmt.sbprintf(b, `,"%s":{{"skills":%d,"subagents":%d,"extensions":%d,"mcp":%d,"prompts":%d}}`, name, counts[.Skills], counts[.Subagents], counts[.Extensions], counts[.MCP], counts[.Prompts])'): ["global_tools", "project_tools"],
+    ("ui_view_control_plane.odin", 'fmt.sbprintf(b, `,"%s_accounts":[`, id)'): ["claude_accounts", "codex_accounts", "agy_accounts"],
+    ("ui_view_automation.odin", 'json_quote(b, fmt.tprintf("%d:%s:%d", tab.id, q.id, q.rev))'): [],  # by a tab and its question
+    ("ui_library.odin", "if repos == nil && len(hidden) + len(pins) == 0 do return x.json, x.hash"): "library_sessions:b",
+    ("ui_library.odin", 'if cache.view != "" && cache.view_stamp == stamp do return cache.view, cache.view_hash'): [],  # what is below
+    ("ui_library.odin", "return cache.view, cache.view_hash"): ["repositories", "history.hidden", "history.pinned", "history.pin_index", "history.pin_count"],
+    ("ui_library.odin", 'fmt.sbprintf(b, `"%d":`, id)'): [],  # by a project
+    ("ui_library.odin", "json_quote(b, id)"): [],  # by a conversation
+    # the events, and what only a browser gets
+    ("jobs.odin", "json_quote(&b, p[0])"): "title status headline run run_dir summary_path".split(),
+    ("web_view.odin", "rows(&r, &p, choices)"): "rows:b",
+    ("web_view.odin", 'fmt.sbprintf(&b, `%s"%d":["%s","%s",%d,`, i > 0 ? "," : "", t.id, ROW_STATUS_NAMES[v.dot], enum_wire_name(status_mark(v)), pct)'): [],  # by a tab: its dot, its mark, its progress, what it waits for
 }
 
 # Lines that the keys in READ_BY_EYE were read from, where that isn't the line it has them at.
 READ_THERE = [
     ("session_info.odin", 'for kv in ([?][2]string{{"id", f.id}, {"file", f.file}, {"project", f.project}, {"cwd", f.cwd}, {"title", redact_secrets(f.title)}, {"created", f.created}, {"modified", f.modified}, {"model", f.model}, {"agent", f.agent}, {"used", f.used}}) {'),
     ("harness_project.odin", 'private_data^ = fmt.tprintf(`%s,"retry":{{"type":%q,%s,"harness":%q,"use_default_for_now":true,"command":%s}}}}`, data[:len(data)-1], command_type(cmd), target, enum_wire_name(h), command_wire_json(retry))'),
+    ("ui_library.odin", 'uv_b(&b, `,"hidden":`, mark.hide)'),
+    ("ui_library.odin", 'if mark.pin > 0 do fmt.sbprintf(&b, `,"pinned":true,"pin_index":%d,"pin_count":%d`, mark.pin - 1, len(pins))'),
+    ("ui_library.odin", 'strings.write_string(&b, `,"repositories":[`)'),
+    ("jobs.odin", 'pairs := [?][2]string{{"title", e.title}, {"status", e.status}, {"headline", e.headline}, {"run", e.run}, {"run_dir", e.run_dir}, {"summary_path", e.summary_path}}'),
     ("harness_project.odin", 'target := session == 0 ? fmt.tprintf(`"project_id":%d`, pid) : fmt.tprintf(`"session":%d`, session)'),
 ]
 
@@ -154,6 +197,12 @@ READ_THERE = [
 BRACKETS_ARE_RIGHT = {
     ("browser_facts.odin", 'if len(f.downloads) > 0 do strings.write_byte(b, \']\')'),
     ("editor_commands_core.odin", "if n > 0 do strings.write_byte(&b, ']')"),
+    # `ide` is opened by the second round of a loop, and closed after it: AGAIN_INSIDE has what that round writes
+    ("ui_view_desk.odin", 'strings.write_string(b, "}}")'),
+}
+# By view: what a loop's first round writes at one place, and the second inside of another key: (there, here, the line).
+AGAIN_INSIDE = {
+    "panes": ("sessions.ide", "sessions", ("ui_view_desk.odin", 'uv_u(b, i == 0 ? `,"active":` : `,"ide":{"active":`, active)')),
 }
 
 # The procedures that end a request that was answered `pending`, and the commands that wait for it. Empty: what they
@@ -282,9 +331,14 @@ def rows(source):
 
 
 def codes(source):
+    """With what the core refuses, and with what the window does, which only has the commands about pages and apps."""
+    core = [p for p in (source / "src/core").glob("*.odin") if not p.stem.endswith("_test")]
+    window = [p for crate in ("deckhand-browser", "deckhand-app-tab") for p in (source / f"window/crates/{crate}/src").glob("*.rs") if p.stem != "tests"]
+    return codes_in(core), codes_in(window)
+
+
+def codes_in(files):
     found = set()
-    files = [p for p in (source / "src/core").glob("*.odin") if not p.stem.endswith("_test")]
-    files += [p for crate in ("deckhand-browser", "deckhand-app-tab") for p in (source / f"window/crates/{crate}/src").glob("*.rs") if p.stem != "tests"]
     for path in files:
         text = path.read_text()
         text = text.split("#[cfg(test)]")[0]
@@ -535,11 +589,12 @@ AS_IT_IS = {"strings.clone", "string", "strings.trim_space", "strings.trim_suffi
 # Where the JSON is that was written so far: the open brackets, each with the key it is at; the string being written,
 # if one is; and the last string, which is a key if a colon follows.
 NOTHING = ((), None, "")
+IN_AN_OBJECT = ((("{", ("",)),), None, "")
 
 
 class Unknown(str):
     """A string that isn't known here: where it comes from, or what it can be."""
-    place, options = None, None
+    place, options, stands = None, None, None
 
 
 class Frame:
@@ -579,6 +634,9 @@ class Reader:
         self.commands = {name: renamed.get(name, name.lower()) for name in names}
         self.dispatch = self.procedures["run_command"][0]
         self.unread, self.used, self.crooked, self.busy, self.running = {}, set(), set(), set(), []
+        self.places = {}  # of a key: where it was first written
+        self.passed = set()  # every line that a key was read from
+        self.view = None  # which one is read
 
     # Procedures and names
 
@@ -659,9 +717,12 @@ class Reader:
             return found
         if found[0].isupper():
             return self.members(found)
-        name, _, builder = found.partition(":")
+        beside, name = found.startswith(","), found.lstrip(",")
+        name, _, builder = name.partition(":")
         procedure = self.procedures[name][0]
         inside = Frame(procedure, None, {}, frame)
+        if beside:
+            return ["," + key for key in dict.fromkeys(self.returned(procedure, inside, 0, IN_AN_OBJECT)[1])]
         if builder:
             return list(dict.fromkeys(self.written(procedure.tree(), inside, {builder}, NOTHING, None)[1]))
         return list(dict.fromkeys(self.returned(procedure, inside, 0, NOTHING)[1]))
@@ -698,9 +759,9 @@ class Reader:
             elif stack and stack[-1][0] == "{" and c == ":":
                 keys = [last]
                 if isinstance(last, Unknown):
-                    keys = last.options or self.by_eye(*last.place, "a key") or [""]
+                    keys = last.options or self.by_eye(*(last.place or (frame, at)), "a key") or [""]
                 stack = stack[:-1] + (("{", tuple(keys)),)
-                found += self.paths(stack) if any(keys) else []
+                found += self.placed(self.paths(stack), *(isinstance(last, Unknown) and last.stands or (frame, at))) if any(keys) else []
         return (stack, inside, last), found
 
     @staticmethod
@@ -708,12 +769,19 @@ class Reader:
         """Where this is. One line can write the same under several keys: `"%s_accounts"` for each harness."""
         return [".".join(key for key in way if key) for way in itertools.product(*(keys for _, keys in stack))]
 
-    def at_this_place(self, state, keys):
+    def placed(self, paths, frame, at):
+        place = (frame.file.name, frame.file.line(at))
+        self.passed.add(place)
+        for path in paths:
+            self.places.setdefault(path, place)
+        return paths
+
+    def at_this_place(self, state, keys, frame, at):
         found = []
         for key in keys:
             bases = self.paths(state[0][:-1] if key.startswith(",") else state[0])
             found += [f"{base}.{key.lstrip(',')}".strip(".") for base in bases]
-        return state, [path for path in found if path]
+        return state, self.placed([path for path in found if path], frame, at)
 
     @staticmethod
     def a_value(state):
@@ -736,7 +804,7 @@ class Reader:
             return (stack, None, unknown), []
         if inside is not None:
             return (stack, unknown, last), []
-        return self.at_this_place(state, self.by_eye(frame, at, "a value") or [])
+        return self.at_this_place(state, self.by_eye(frame, at, "a value") or [], frame, at)
 
     # Expressions
 
@@ -768,6 +836,13 @@ class Reader:
     def string_of(self, frame, place):
         found = self.strings_of(frame, place)
         return found[0] if found and len(found) == 1 else None
+
+    def where_it_stands(self, frame, a, b):
+        """Where the expression is that a name was given for."""
+        while (name := frame.file.text[a:b]) in frame.given:
+            frame, place = frame.given[name]
+            a, b = trimmed(frame.file.code, *place)
+        return frame, a
 
     @staticmethod
     def either(frame, a, b):
@@ -804,17 +879,19 @@ class Reader:
             return self.returned(procedure, self.enter(procedure, call[1], frame), nth, state) if procedure else self.not_known(frame, a, state)
         known = self.string_of(frame, (a, b))
         if known is not None:
-            return self.json(known, state, frame, a)
+            return self.json(known, state, *self.where_it_stands(frame, a, b))
         chosen = self.either(frame, a, b)
         if chosen:
-            (one, found), (_, more) = (self.emitted(frame, part, state) for part in chosen)
-            return one, found + more
+            return self.any_of([self.emitted(frame, part, state) for part in chosen])
         otherwise = find(code, a, b, r"\bor_else\b")
         if otherwise:
             return self.emitted(frame, (a, otherwise), state)
         if call:
             return self.emitted_call(frame, a, *call, state)
         text = code[a:b]
+        one_of = re.fullmatch(r"(\w+)\[\w+\]", text)
+        if one_of and (listed := self.listed(frame, one_of[1], a)):
+            return self.any_of([self.emitted(frame, part, state) for part in listed])
         if NAME.match(text):
             this = (id(frame), text, a)
             if text in frame.given and (this in self.busy or not self.scope(frame, text, a)):
@@ -827,6 +904,24 @@ class Reader:
             if each:
                 return each[0][0], [path for _, found in each for path in found]
         return self.a_value(state) if re.match(r"[-\d]", text) else self.not_known(frame, a, state)
+
+    def listed(self, frame, name, at):
+        """The strings of a local list that has nothing else in it."""
+        code = frame.file.code
+        for value, _ in self.assigned(frame, name, at) or []:
+            made = re.compile(r"\[[^\]]*\]string\{").match(code, value[0])
+            if made and matching(code, made.end() - 1) == value[1] - 1:
+                return split(code, made.end(), value[1] - 1)
+        return None
+
+    @staticmethod
+    def any_of(each):
+        """After one of several: what follows is in each of them, if they left the same brackets open. Else in the first."""
+        states, found = [state for state, _ in each], [path for _, found in each for path in found]
+        if len({"".join(kind for kind, _ in stack) for stack, _, _ in states}) > 1:
+            return states[0], found
+        levels = zip(*(stack for stack, _, _ in states))
+        return (tuple((level[0][0], tuple(dict.fromkeys(key for _, keys in level for key in keys))) for level in levels), *states[0][1:]), found
 
     def emitted_call(self, frame, at, name, args, state):
         code = frame.file.code
@@ -846,7 +941,7 @@ class Reader:
         if name in NOT_FOLLOWED:
             return state, []
         if name in PAIRS:
-            return self.at_this_place(state, [self.string_of(frame, key) for key in args[::2]])
+            return self.at_this_place(state, [self.string_of(frame, key) for key in args[::2]], frame, at)
         if A_VALUE.match(name):
             return self.a_value(state)
         procedure = None if name in BY_ITS_CALLER else self.called(name, frame)
@@ -888,15 +983,17 @@ class Reader:
         known = self.strings_of(frame, place)
         if not known:
             return self.not_known(frame, place[0], state, quoted=True)
-        unknown = Unknown()
-        unknown.options = known
-        return (state[0], None, known[0] if len(known) == 1 else unknown), []
+        key = Unknown(known[0]) if len(known) == 1 else Unknown()
+        key.options, key.stands = known, self.where_it_stands(frame, *trimmed(frame.file.code, *place))
+        return (state[0], None, key), []
 
     # Statements
 
     def cases(self, frame, switch):
         """The cases of a switch that this command can come to."""
         labels = [[frame.text(label) for label in split(frame.file.code, *case[0])] for case in switch[3][1]]
+        if self.view and any(self.view in one for one in labels):
+            return [body for (_, body), one in zip(switch[3][1], labels) if self.view in one]
         cases = [body for _, body in switch[3][1]]
         if not frame.command or not any(label in self.commands for one in labels for label in one):
             return cases
@@ -913,6 +1010,9 @@ class Reader:
             cases = self.cases(frame, node)
             return cases, len(cases) < len(parts[1]) or any(a == b for (a, b), _ in parts[1]) or not frame.file.code.startswith("#partial", node[1])
         head = frame.text(parts[0])
+        this = re.fullmatch(r"selector == (\.\w+)", head)
+        if this and self.view:
+            return [parts[1] if this[1] == self.view else parts[2]], True
         other = re.search(r"\.\((\w+)\); (?:is\w*|ok)\b", head)
         never = re.search(r"\bTEST_HOOKS\b|ODIN_TEST", head) if kind == "when" else other and frame.command and other[1] in self.commands and other[1] != frame.command
         return ([] if never else [parts[1]]) + ([parts[2]] if parts[2] else []), bool(parts[2])
@@ -1089,7 +1189,12 @@ class Reader:
             return state, []
         inside = self.enter(procedure, args, frame)
         own = {name for name, (_, place) in inside.given.items() if self.is_one(frame, place, builders)}
-        return self.written(procedure.tree(), inside, own, state, None)[:2]
+        state, found, _ = self.written(procedure.tree(), inside, own, state, None)
+        for _, a, b, _ in reversed([node for node in procedure.tree() if node[0] == "defer"]):
+            last = statements(procedure.file, a + len("defer"), b)
+            state, more, _ = self.written(last, inside, own, state, None)
+            found += more
+        return state, found
 
     # Results
 
@@ -1202,6 +1307,180 @@ class Reader:
         return found
 
 
+# ---- What v1's core sends without being asked
+
+KEY = re.compile(r'"(\w+)"\s*:')
+
+
+def views(reader):
+    """By view: each key, and where it is written."""
+    declared = next(file for file in reader.files if file.name == "ui_view.odin")
+    start = declared.text.index("UI_VIEW_SELECTOR_DECLS :=")
+    rows = re.findall(r'\.(\w+) = \{"(\w+)", \w+, \{(.*?)\}\}', declared.text[start:declared.text.index("\n}\n", start)], re.S)
+    assert len(rows) > 20
+    found, wrong = {}, []
+    for kind, name, keys in rows:
+        procedure = reader.procedures["uv_view_" + {"desk": "status"}.get(name, name)][0]
+        frame, reader.places, reader.view = Frame(procedure, None, {}, None), {}, "." + kind
+        if name == "library":
+            written = reader.returned(procedure, frame, 0, NOTHING)[1]
+        else:
+            written = reader.written(procedure.tree(), frame, {"b"}, NOTHING, None)[1]
+        if name in AGAIN_INSIDE:
+            there, here, (file, line) = AGAIN_INSIDE[name]
+            again = [(there + path.removeprefix(here), path) for path in written if path.startswith(here + ".")]
+            again = [(new, path) for new, path in again if path != there and not path.startswith(there + ".") and path != here + ".session"]
+            reader.places.update({new: reader.places[path] for new, path in again})
+            written += [new for new, _ in again]
+            if line not in map(str.strip, next(f for f in reader.files if f.name == file).text.split("\n")):
+                wrong.append(f"{file}: `{line}` isn't there any more")
+        found[name] = {path: reader.places[path] for path in most_exact(written)}
+        # v1 says itself which keys a view begins with
+        first, said = {path.split(".")[0] for path in written}, set(re.findall(r'"(\w+)"', keys))
+        wrong += [f"view {name}: {key} is only in {there}" for some, others, there in ((first, said, "what is written"), (said, first, "UI_VIEW_SELECTOR_DECLS")) for key in sorted(some - others)]
+    answers = reader.procedures["ui_queued_answers"][0]
+    reader.places = {}
+    written = reader.written(answers.tree(), Frame(answers, None, {}, None), {"b"}, NOTHING, None)[1]
+    found["queued_answers"] = {path: reader.places[path] for path in most_exact(written)}
+    # every key that the files of the views write anywhere was come to
+    for file in reader.files:
+        if not re.match(r"ui_(view(_\w+)?|library|palette)\.odin$", file.name):
+            continue
+        for k, (line, code) in enumerate(zip(file.text.split("\n"), file.code.split("\n")), 1):
+            has = any(KEY.search(line, *place) for place in (m.span() for m in re.finditer(r"`[^`]*`", code)))
+            if has and (file.name, k) not in reader.passed and (file.name, line.strip()) not in READ_THERE:
+                wrong.append(f"{file.name}:{k}: `{line.strip()}` has a key that no view was found to have")
+    reader.view = None
+    return found, wrong
+
+
+def events(reader):
+    """By event: each key, and where it is written."""
+    found, writes = {}, reader.procedures["event_json"][0]
+    union = next(file for file in reader.files if file.name == "events.odin").code
+    start = union.index("Event :: union {")
+    for kind in re.findall(r"(?m)^\t(\w+),", union[start:matching(union, union.index("{", start))]):
+        reader.places, reader.view = {}, kind
+        written = most_exact(reader.returned(writes, Frame(writes, None, {}, None), 0, NOTHING)[1])
+        switch = next(node for node in writes.tree() if node[0] == "switch")
+        case = next(body for label, body in switch[3][1] if writes.file.text[slice(*label)] == kind)
+        said = writes.file.text[case[0][1]:case[-1][2]]
+        if by := re.search(r"return (\w+)\(", said):
+            its = reader.procedures[by[1]][0]
+            said = its.file.text[slice(*its.body)]
+        found[re.search(r'"event"(?:, |:)"([\w.]+)"', said)[1]] = {path: reader.places[path] for path in written}
+    reader.view = None
+    missed = reader.procedures["missed_event_json"][0]
+    reader.places = {}
+    written = reader.returned(missed, Frame(missed, None, {}, None), 0, NOTHING)[1]
+    found["missed"] = {path: reader.places[path] for path in written}
+    # one that is written as a whole where it is sent
+    for file in reader.files:
+        for m in re.finditer(r'`(\{"v":1,"type":"event",.*?\})`', file.text):
+            event = json.loads(m[1])
+            found.setdefault(event["event"], {key: (file.name, file.line(m.start())) for key in event})
+    return found
+
+
+# How the state stream writes a type that has another name there, from wire_type_name, STATE_WIRE_CODEX_BOOLS and
+# state_sections in src/core/state_wire.odin.
+STREAM_NAMES = {"Agent_Tab": "Claude_Tab", "Agent_Record": "Claude_Record"}
+STREAM_CODEX = {("Claude_Tab", "harness"): ["codex"], ("Claude_Record", "harness"): ["codex", "harness"]}
+STREAM_VARIANTS = {"Agent_Tab": ["claude_tab", "agy_tab", "copilot_tab"]}
+# What state_sections writes beside the types: a key of its own, its section, and the field whose rows it holds.
+STREAM_BESIDE = {"copilot_history": ("claude", "claude_history")}
+
+
+class Types:
+    """What the state stream writes of v1's types: each field by its name, as wire_write in src/core/state_wire.odin does."""
+
+    def __init__(self, reader):
+        self.reader, self.named, self.places, self.unknown = reader, {}, {}, set()
+        for file in reader.files:
+            for m in re.finditer(r"(?m)^(\w+)\s*::\s*(?:distinct\s+)?(?=struct\b|union\b|enum\b|bit_set\b|\[|[A-Z]\w*[ \t]*$|[ui]\d+\b|string\b)", file.code):
+                self.named.setdefault(m[1], (file, m.end()))
+        wire = next(file for file in reader.files if file.name == "state_wire.odin")
+        start = wire.text.index("STATE_WIRE_SKIPS :=")
+        self.skipped = set(re.findall(r'\{"(\w+)", "(\w+)", \.\w+, ', wire.text[start:wire.text.index("\n}\n", start)]))
+
+    def fields(self, file, at, name, path, around):
+        """What is under a path that has the type that is written there."""
+        code = file.code
+        at = trimmed(code, at, len(code))[0]
+        if m := re.compile(r"\[(\w*)\]|\[dynamic\]|\^").match(code, at):
+            keys = self.enum(m[1]) if m[1] and m[1] in self.named else [""]
+            return [f for key in keys for f in self.fields(file, m.end(), "", f"{path}.{key}".rstrip("."), around)]
+        if m := re.compile(r"Maybe\(").match(code, at):
+            return self.fields(file, m.end(), "", path, around)
+        if m := re.compile(r"(struct|union|enum|bit_set)\b[^{\[;]*[{\[]").match(code, at):
+            if m[1] in ("enum", "bit_set"):
+                return [path]
+            parts = split(code, m.end(), matching(code, m.end() - 1))
+            if m[1] == "union":
+                kinds = [file.text[a:b].strip() for a, b in parts]
+                return [f for kind in kinds for key in STREAM_VARIANTS.get(kind, [kind.lower()]) for f in self.type(kind, f"{path}.{key}", around)] or [path]
+            found, waiting = [], []
+            for a, b in parts:
+                colon = find(code, a, b, ":")
+                waiting.append((file.text[a:colon or b].strip().removeprefix("using ").strip(), a))
+                if colon is None:
+                    continue
+                for field, where in waiting:
+                    wire = STREAM_NAMES.get(name, name)
+                    if (wire, field) in self.skipped:
+                        continue
+                    renamed = re.search(r'json:"(\w+)', file.text[colon:b])
+                    for key in STREAM_CODEX.get((wire, field), [renamed[1] if renamed else field]):
+                        inner = f"{path}.{key}".lstrip(".")
+                        self.places[inner] = (file.name, file.line(trimmed(code, where, b)[0]))
+                        found += self.fields(file, colon + 1, "", inner, around) if key == (renamed[1] if renamed else field) else [inner]
+                waiting = []
+            return found
+        kind = re.compile(r"[\w.]+").match(code, at)
+        return self.type(kind[0], path, around) if kind else [path]
+
+    def type(self, name, path, around=()):
+        if name in ("Command", "time.Time", "time.Tick", "string", "bool", "int", "f32", "f64") or re.fullmatch(r"[uif]\d+|rune|cstring", name):
+            return [path]
+        if name not in self.named or name in around:
+            self.unknown.add((name, path))
+            return [path]
+        found = self.fields(*self.named[name], name, path, (*around, name)) or [path]
+        for one in found:
+            self.places.setdefault(one, self.places.get(path, (self.named[name][0].name, self.named[name][0].line(self.named[name][1]))))
+        return found
+
+    def enum(self, name):
+        return self.reader.members(name, "enum")
+
+
+def stream(reader):
+    """The state stream: by section, each field of what it carries, and where it is declared."""
+    types, found = Types(reader), {}
+    wire = next(file for file in reader.files if file.name == "state_wire.odin").text
+    start = wire.index("STATE_SECTIONS :=")
+    everything = most_exact(types.type("State", ""))
+    for name, keys in re.findall(r'\{"(\w+)", \{(.*?)\}\}', wire[start:wire.index("\n}\n", start)]):
+        keys = re.findall(r'"(\w+)"', keys)
+        found[name] = {path: types.places[path] for path in everything if path.split(".")[0] in keys}
+    # an open session's and a tab's own sections have the paths that get_state has them at
+    for name, kind, path in (("tabs", "Tab", "open_sessions.tabs"), ("panes", "Pane_Tree", "open_sessions"), ("panels", "Panel", "open_sessions.tabs.panels"), ("action_items", "Action_Item", "open_sessions.tabs.action_items"), ("control_plane", "Ui_Control_Plane", "")):
+        found[name] = {one: types.places[one] for one in most_exact(types.type(kind, path))}
+    # what it writes by hand
+    start = wire.index("\nstate_sections :: proc")
+    for key in re.findall(r'"(\w+)":', wire[start:wire.index("\n}\n", start)]):
+        section, field = STREAM_BESIDE.get(key, ("", ""))
+        if not section:
+            types.unknown.add((key, "state_sections"))
+        found.get(section, {}).update({key + one.removeprefix(field): types.places[one] for one in everything if one.startswith(field + ".")})
+    # what only a browser gets
+    build = reader.procedures["web_view_build"][0]
+    reader.places = {}
+    written = reader.written(build.tree(), Frame(build, None, {}, None), {"b"}, NOTHING, None)[1]
+    found["web"] = {path: reader.places[path] for path in most_exact(written)}
+    return found, sorted(types.unknown)
+
+
 def digest(source, path, start):
     """Of a function: from the line that starts so to the one that closes it."""
     lines = (source / path).read_text().split("\n")
@@ -1213,8 +1492,148 @@ def digest(source, path, start):
     return hashlib.sha256("\n".join(lines[first:last + 1]).encode()).hexdigest()[:12]
 
 
+# ---- The words of a choice
+
+# Which enum a line writes, where a field of that name has one of several: by enum, the fields (in the view or event).
+WHICH_ENUM = {
+    "Machine_Status": "view:workspaces machines.status, view:settings machines.items.status",
+    "Sidebar_View": "view:sessions view",
+    "Session_Agent": "view:sessions open.agent",
+    "Agent_State": "view:agents items.state, view:tabs items.agent",
+    "Tab_Status": "view:agents items.status, view:tabs items.status",
+    "Action_Item_Mode": "view:agents items.action_items.mode",
+    "Action_Item_Status": "view:agents items.action_items.status",
+    "Pane_Dir": ", ".join(f"view:panes sessions.{where}panes.{way}" for where in ("", "ide.") for way in ("left", "right", "up", "down")),
+    "Split_Dir": "view:panes sessions.layout.dir, view:panes sessions.ide.layout.dir",
+    "Job_Owner_Kind": "view:jobs items.owner_kind, view:jobs remote.owner_kind",
+    "Setting_Group": "view:settings groups.id, view:settings sections.group",
+    "Setting_Section": "view:settings sections.id, view:settings items.section",
+    "Setting_Kind": "view:settings items.kind",
+    "Update_Phase": "view:settings updates.phase",
+    "Bell_Group": "view:settings notifications.kind",
+    "Tab_Kind_Id": "view:settings close_confirm.tab_kind",
+    "Usage_Source": "view:usage items.source",
+    "Usage_Status": "view:usage items.status",
+    "Notice_Kind": "view:notifications items.kind",
+    "Service_Status": "view:services items.status, event:service.changed status",
+}
+# The words that v1 has as texts: by a name for them, where they are, and the fields that hold them. Where they are is a
+# procedure that returns them, a table of names or an enum; or a file, and then the words that were read from it by eye.
+WORDS = {
+    "tab kind": ("tab_kind_name", "view:tabs items.kind, view:panes sessions.panes.kind, view:panes sessions.ide.panes.kind, view:docs items.kind, view:agents items.kind, event:tab.exited kind"),
+    "project kind": ("ui_view_desk.odin", "project chat dry_dock", "view:workspaces items.kind"),
+    "tools' place": ("ui_view_desk.odin", "chats", "view:workspaces items.group"),
+    "attention": ("ui_view_desk.odin", "needs_you working done", "view:sessions open.attention_tier"),
+    "tab set": ("ui_view_desk.odin", "ide session", "view:tabs items.set"),
+    "tab needs": ("ui_view_desk.odin", "update changed", "view:tabs items.reload"),
+    "dock method": ("dry_dock.odin", "copy symlink worktree", "view:workspaces docks.resources.method, view:workspaces dock_recipes.resources.method"),
+    "symbol": ("SYMBOL_KIND_LABELS", "view:files outline_symbols.kind"),
+    "change": ("change_status_wire", "view:files changes.files.status"),
+    "worktree cleanup": ("worktrees.odin", "checking removing", "view:files worktrees.cleanup"),
+    "run status": ("jobs.odin", "ok needs_you quiet unchanged failed check_failed folder_missing looping stalled over_limit timeout stopped|(paused) stopped|(quit) stopped|(update)", "view:jobs items.last_status, view:jobs remote.last_status, event:job.finished status"),
+    "run going on": ("ui_view_automation.odin", "running", "view:jobs runs.status"),
+    "grant": ("GRANT_STATE_NAMES", "view:agents access.grants.state"),
+    "grant ended": ("delegation.odin", "expired", "view:agents access.grants.state"),
+    "grant action": ("GRANT_ACTION_NAMES", "view:agents access.grants.actions"),
+    "area": ("SAFETY_AREA_NAMES", "view:agents access.propose_only, view:settings safety.propose_only"),
+    "ledger kind": ("LEDGER_KIND_NAMES", "view:atlas log.items.kind"),
+    "ledger action": ("LEDGER_ACTION_NAMES", "view:atlas log.items.action"),
+    "memory tier": ("memory_snapshot.odin", "loaded recall", "view:atlas memory.recent.tier"),
+    "plugin status": ("Mod_Status", "view:atlas mods.items.status"),
+    "plugin hold": ("Mod_Hold", "view:atlas mods.items.hold"),
+    "plugin may": ("Mod_Cap", "view:atlas mods.items.caps, view:atlas mods.items.pending_caps"),
+    "made by": ("mod_host.odin", "user agent", "view:atlas mods.items.created_by"),
+    "harness state": ("Harness_Item_State", "view:settings harnesses.state"),
+    "instructions": ("INSTRUCTION_OVERRIDE_MODE_NAMES", "view:settings harnesses.instruction_mode, view:tools instructions.plans.mode"),
+    "instructions written": ("ui_control_plane.odin", "fresh stale none", "view:tools instructions.plans.evidence"),
+    "codex sign-in": ("Codex_Login", "view:settings codex_accounts.sign_in"),
+    "chosen by": ("ui_control_plane.odin", "global project harness", "view:settings harnesses.projects.model_source, view:settings harnesses.projects.thinking_source, view:settings harnesses.projects.flags_source, view:settings harnesses.projects.account_source"),
+    "account chosen by": ("claude_accounts.odin", "last_used", "view:settings harnesses.projects.account_source"),
+    "skill status": ("skills.odin", "draft active stale archived", "view:settings skills.status"),
+    "skill scope": ("ui_view_control_plane.odin", "global project native", "view:settings skills.scope"),
+    "file scope": ("subagent_profiles.odin", "global project", "view:settings subagent_native.scope, view:settings subagent_profiles.scope"),
+    "profile mode": ("subagent_profiles.odin", "writer read-only", "view:settings subagent_profiles.mode"),
+    "rule owner": ("harness_overlay.odin", "user mod", "view:settings harness_overlays.scope"),
+    "rule status": ("HARNESS_OVERLAY_STATUS_NAMES", "view:settings harness_overlays.status"),
+    "paid by": ("ui_view_control_plane.odin", "Bedrock Vertex Foundry a|gateway other", "view:usage items.no_limits_why"),
+    "tool kind": ("CAP_KIND_NAMES", "view:tools kinds, view:tools catalog.items.kind"),
+    "tool operation": ("CAP_OP_NAMES", "view:tools caps.ops"),
+    "instruction order": ("INSTRUCTION_LAYER_KIND_NAMES", "view:tools adapters.order"),
+    "tool set": ("ACTIVATION_MODE_NAMES", "view:tools templates.items.selections.mode, view:tools templates.links.overrides.mode, view:tools templates.links.preview.items.mode"),
+    "template link": ("setup_templates.odin", "live pinned", "view:tools templates.links.mode"),
+    "detail page": ("mod_open.odin", "mods services", "view:navigation page_detail.page"),
+    "launch problem": ("harness_project.odin", "project_harness_unreadable project_account_unavailable", "view:notifications items.code"),
+    "health": ("service_health_name", "view:services items.health, event:service.changed health"),
+    "tab was": ("semantic_tab_status", "event:tab.status_changed from, event:tab.status_changed to"),
+    "tab because": ("events.odin", "bridge osc7501 hooks exited", "event:tab.status_changed reason"),
+    "tab waits for": ("PROG_KIND_NAMES", "event:tab.status_changed reason"),
+    "turn": ("agent_status.odin", "idle waiting error", "event:turn.finished status"),
+    "session closed": ("commands.odin", "user closed empty", "event:session.closed reason"),
+    "caller": ("Caller_Kind", "event:command caller, event:mod.action caller"),
+}
+
+
+def names_in(source, reader, where):
+    """The words of a procedure that returns them, a table of names or an enum."""
+    if words := reader.members(where, "enum"):
+        return words
+    if where in reader.procedures:
+        its = reader.procedures[where][0]
+        # (the first of two results; not what a procedure inside it returns)
+        inner = [p for p in its.file.procedures if p is not its and its.holds(p)]
+        returned = [m for m in re.compile(r"\breturn\b").finditer(its.file.code, *its.body) if not any(p.body[0] <= m.start() < p.body[1] for p in inner)]
+        return list(dict.fromkeys(m[1] for r in returned if (m := re.compile(r'\s*"([^"]+)"').match(its.file.text, r.end()))))
+    for file in [*reader.files, File(source / "src/syntax/symbols.odin")]:
+        if start := re.search(rf"(?m)^{where}\s*:[:=][^{{\n]*\{{", file.code):
+            return [w for w in re.findall(r'"([^"]*)"', file.text[start.end():matching(file.code, start.end() - 1)]) if w]
+    return []
+
+
+def values(source, reader, sent):
+    """The fixed words that v1's views and events have in a field: by their enum or table, or by their name in WORDS, the words and
+    the fields. `enum_wire_name` writes an enum's names in small letters; other names stand in a table."""
+    everything = "\n".join(re.sub(r"//.*", "", file.text) for file in reader.files)
+    fields = [(name, path, at) for name, keys in sent.items() if not name.startswith("state:") for path, at in keys.items()]
+    text = {file.name: file.text.split("\n") for file in reader.files}
+    chosen = {place.strip(): enum for enum, places in WHICH_ENUM.items() for place in places.split(",")}
+    known, wrong, found = {f"{name} {path}" for name, path, _ in fields}, [], {}
+
+    # by the name of a field, a table or a procedure: the enums that something of that name is
+    kinds_of, enums = {}, set(re.findall(r"(?m)^(\w+)\s*::\s*enum\b", everything))
+    for declared in (r"\b(\w+(?:[ \t]*,[ \t]*\w+)*)[ \t]*:[ \t]*(?:\[[^\]\n]*\])*(\w+)", r"(?m)^(\w+)\s*::\s*proc\([^\n]*->\s*(\w+)", r"(?m)^(\w+)\s*:?=\s*\[\w+\](\w+)", r"\bfor (?:\w+, )?(\w+) in (\w+) "):
+        for these, kind in re.findall(declared, everything):
+            for one in re.split(r"[ \t]*,[ \t]*", these) if kind in enums else []:
+                kinds_of.setdefault(one, set()).add(kind)
+
+    for name, path, (file, line) in fields:
+        said, place = text[file][line - 1], f"{name} {path}"
+        key = re.search(rf'"(?:{path.rpartition(".")[2]}|%s)\\?"', said)  # (`%s` is a direction's name)
+        written = said[key.end():] if key else said
+        if table := re.search(r"\b([A-Z][A-Z_]+_NAMES)\[", written):
+            found.setdefault(table[1], (names_in(source, reader, table[1]), []))[1].append(place)
+        elif m := re.search(r"\benum_wire_name\((.*)", written):
+            one = m[1]
+            while (less := re.sub(r"\[[^\[\]]*\]|\([^()]*\)", "", one)) != one:
+                one = less
+            kinds = sorted(kinds_of.get(re.match(r"[\w.]+", one)[0].split(".")[-1], []))
+            kind = chosen.pop(place, kinds[0] if len(kinds) == 1 else None)
+            if kind not in kinds:
+                wrong.append(f"{file}:{line}: {place} is {kind or 'one of ' + ', '.join(kinds)}: say in WHICH_ENUM which")
+            else:
+                found.setdefault(kind, (reader.members(kind, "enum"), []))[1].append(place)
+    wrong += [f"WHICH_ENUM has {place}, which needs no enum" for place in chosen]
+    for name, (where, *words, places) in WORDS.items():
+        there = "\n".join(text.get(where, []))
+        words = [w.replace("|", " ") for w in words[0].split()] if words else names_in(source, reader, where)
+        wrong += [f'{where} has no "{word}"' for word in words if there and f'"{word}"' not in there] + ([] if words else [f"{where} has no words"])
+        places = [place.strip() for place in places.split(",")]
+        wrong += [f"WORDS has {place}, which is no field" for place in places if place not in known]
+        found[name] = (words, places)
+    return found, wrong
+
+
 def answers(source):
-    """By command: every key that v1's code writes into its answers."""
+    """By command: every key that v1's code writes into its answers. And what it sends by itself, by view, event and section."""
     reader = Reader(source)
     later = reader.later()
     found = {wire: list(dict.fromkeys(reader.answer(name) + later.get(name, []))) for name, wire in reader.commands.items()}
@@ -1222,15 +1641,20 @@ def answers(source):
     found["*"] = list(dict.fromkeys(reader.written(around.procedure.tree(), around, {around.procedure.params[0][0]}, NOTHING, None)[1]))
     said = [reader.returned(procedure, Frame(procedure, None, {}, None), 0, NOTHING)[1] for name in HELLO for procedure in reader.procedures[name]]
     found["hello"] = list(dict.fromkeys(sum(said, [])))
-    wrong = [f"{file}: `{line}` can't be followed: {why}" for (file, line), why in reader.unread.items()]
+    (seen, wrong), said, (state, unknown) = views(reader), events(reader), stream(reader)
+    sent = {f"{kind}:{name}": keys for kind, by in (("view", seen), ("event", said), ("state", state)) for name, keys in by.items()}
+    wrong += [f"{path}: {name} isn't a type that can be read" for name, path in unknown]
+    wrong += [f"{file}: `{line}` can't be followed: {why}" for (file, line), why in reader.unread.items()]
     wrong += [f"{file}: `{line}` leaves different brackets open" for file, line in reader.crooked]
     wrong += [f"{file}: `{line}` isn't there any more, or nothing comes to it" for file, line in set(READ_BY_EYE) - reader.used]
     lines = {file.name: {line.strip() for line in file.text.split("\n")} for file in reader.files}
     wrong += [f"{file}: `{line}` isn't there any more" for file, line in READ_THERE if line not in lines[file]]
+    words, more = values(source, reader, sent)
+    wrong += more
     wrong += [f"{path}: `{start.strip()}` isn't what WINDOW was read from ({now})" for path, start, then in WINDOW_READ_FROM if (now := digest(source, path, start)) != then]
     if wrong:
         sys.exit("Read these by eye, and put them into the tables of list.py:\n  " + "\n  ".join(sorted(wrong)))
-    return found
+    return found, sent, words
 
 
 # ---- The list
@@ -1246,7 +1670,7 @@ def text(source):
     schemas = (source / "src/core/command_schema.odin").read_text()
     metas = re.findall(r'\{type = "([^"]+)"(?:, created_id = (true))?(?:, data_schema = `(.*?)`)?\},', schemas)
     metas = {name: (bool(created), json.loads(schema) if schema else {}) for name, created, schema in metas}
-    docs, known, told, written = rows(source), codes(source), set(), answers(source)
+    docs, (by_core, by_window), told, (written, sent, fixed) = rows(source), codes(source), set(), answers(source)
     out = ["# Made by list.py from v1's source, which says how. Don't edit: `answers.toml` says what became of each line.", ""]
     for name, args, who in commands(source):
         taken = [(a["name"], a["required"]) for a in released[name]] if name in released else words(args)
@@ -1260,15 +1684,20 @@ def text(source):
             fields += answers_of_row(row)
         fields += written[name]
         fields = most_exact(fields)
-        refusals = sorted({c for row in docs.get(name, []) for c in re.findall(r"`([a-z_]+)`", row)} & known)
+        known = by_core | by_window if name.startswith(("browser_", "app_")) else by_core
+        refusals = sorted({c for row in docs.get(name, []) for c in re.findall(r"`([a-z_]+)`", row)} & known - set(dict(taken)))
         told |= set(refusals)
         out.append(name + (" (v1's own)" if who == "Internal" else ""))
         out += [f"  arg {a}{'!' if needed else ''}" for a, needed in dict(taken).items() if a not in inside]
         out += [f"  field {f}" for f in fields]
         out += [f"  refusal {c}" for c in refusals]
     around = [f for f in written["*"] if f not in ("needs_confirmation", "created_id", "data")]
-    out += ["*"] + [f"  field {f}" for f in around] + [f"  refusal {c}" for c in sorted(known - told)]
+    out += ["*"] + [f"  field {f}" for f in around] + [f"  refusal {c}" for c in sorted((by_core | by_window) - told)]
     out += ["hello"] + [f"  field {f}" for f in most_exact(written["hello"])]
+    for name, keys in sent.items():
+        out += [name] + [f"  field {f} @{file}:{line}" for f, (file, line) in keys.items()]
+    for name, (choices, places) in fixed.items():
+        out += [f"values:{name}"] + [f"  value {word}" for word in choices] + [f"  at {place}" for place in places]
     return "\n".join(out) + "\n"
 
 

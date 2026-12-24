@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use deckhand_os::places::{self, Cores, Which};
 use deckhand_os::{fd, poll, process};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{FileType, Mode, OFlags};
 use rustix::process::{WaitOptions, waitpid};
 
 use super::check;
@@ -84,16 +84,17 @@ fn become_it(plan: &Plan, says: &OwnedFd) -> io::Error {
     process::reset_signals();
     let connect = || -> rustix::io::Result<()> {
         rustix::process::setsid()?;
-        let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
+        let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let null = std::mem::ManuallyDrop::new(rustix::fs::open(c"/dev/null", OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())?);
         rustix::stdio::dup2_stdin(&*null)?;
-        // without its log it starts all the same
-        match rustix::fs::open(plan.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, Mode::RUSR | Mode::WUSR).map(std::mem::ManuallyDrop::new) {
-            Ok(log) => {
+        let is_file = |log: &OwnedFd| rustix::fs::fstat(log).is_ok_and(|about| FileType::from_raw_mode(about.st_mode) == FileType::RegularFile);
+        // without its log it starts all the same. A pipe there would hold it up
+        match rustix::fs::open(plan.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, Mode::RUSR | Mode::WUSR).ok().filter(is_file).map(std::mem::ManuallyDrop::new) {
+            Some(log) => {
                 rustix::stdio::dup2_stdout(&*log)?;
                 rustix::stdio::dup2_stderr(&*log)
             }
-            Err(_) => {
+            None => {
                 rustix::stdio::dup2_stdout(&*null)?;
                 rustix::stdio::dup2_stderr(&*null)
             }

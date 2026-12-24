@@ -3,6 +3,11 @@
 
 use std::{fmt::Debug, marker::PhantomData, time::Duration};
 
+use deckhand_holder_wire::{
+    ChildKey,
+    launch::{Confinement, Launch, Role, Size},
+    message::ToHolder,
+};
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
@@ -31,6 +36,7 @@ use crate::{
     },
     model::{Domain, News as AnyNews, place::Place, rows::state},
     tables,
+    terminal::{self, Fate},
     views::See,
 };
 
@@ -80,6 +86,7 @@ impl Domain for Probe {
             AnyNews::Terminals(news) => {
                 let before = cx.model.probe.live("holder").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
+                a_start_is_over(cx, news);
             }
             _ => {}
         }
@@ -146,7 +153,7 @@ impl AnyCommand for Script {
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         // `lost` is what would be lost, and `title` what it is called just now
         let lost = found(cx, "lost")?;
-        Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or("It"))))
+        Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or(lost))))
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         "Do it?".into()
@@ -266,12 +273,55 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
+            // (a program with this number for its key)
+            "start" => return start(cx, with, rest),
             // (a new file)
             "save" => return go_on(cx, on::work(a_new_file(two().0, two().1)), rest),
             other => panic!("a script can't {other}"),
         }
     }
     Ok(Done {}.into())
+}
+/// The holder starts a program. The rest is done once it is known to run.
+fn start(cx: &mut Cx<'_>, key: &str, rest: &str) -> Outcome<Done> {
+    let child = key.parse().ok().and_then(ChildKey::new).expect("a number");
+    if !cx.holder_has_room() {
+        return Err(Refusal::new(ErrorCode::NotNow, "Nobody can start it now."));
+    }
+    let size = Size { columns: 80, rows: 24, width: 0, height: 0 };
+    let launch = Launch { argv: vec!["/bin/sh".into()], env: vec![], cwd: String::new(), label: "1.0-ab".into(), role: Role::Terminal(size), confinement: Confinement };
+    cx.tell_holder(&ToHolder::Spawn { key: child, launch }, Effect::Acts).expect("it fits");
+    cx.wait(on::word(Duration::from_secs(30)), Started { child, rest: rest.into() })
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Started {
+    child: ChildKey,
+    rest: String,
+}
+impl Step for Started {
+    type Came = Result<(), Refusal>;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Result<(), Refusal>, Refusal>) -> Outcome<Done> {
+        came??;
+        run(cx, &self.rest)
+    }
+}
+fn a_start_is_over(cx: &mut Cx<'_>, news: &terminal::News) {
+    let never = || Err(Refusal::new(ErrorCode::NotNow, "It never ran."));
+    match news {
+        terminal::News::Started { child, fate: Fate::Ran(_) } => cx.end(&Ok(()), |step: &Started| step.child == *child),
+        terminal::News::Started { child, fate: Fate::Failed { .. } } | terminal::News::Refused { child, .. } => cx.end(&never(), |step: &Started| step.child == *child),
+        terminal::News::Attached { holder, children } => {
+            // What the list doesn't have never came there. Unless it was told another holder: then nobody knows.
+            let same = cx.model.probe.live.insert("instance".into(), format!("{holder:?}")).is_some_and(|before| before == format!("{holder:?}"));
+            let gone = if same { never() } else { Err(Refusal::new(ErrorCode::Interrupted, "Whoever was to start it is gone.")) };
+            cx.end(&gone, |step: &Started| !children.iter().any(|(key, _)| *key == step.child));
+            for (child, fate) in children {
+                a_start_is_over(cx, &terminal::News::Started { child: *child, fate: *fate });
+            }
+        }
+        _ => {}
+    }
 }
 fn go_on<C: Debug + 'static>(cx: &mut Cx<'_>, on: On<C>, rest: &str) -> Outcome<Done> {
     cx.wait(on, Rest::<C>(rest.into(), PhantomData))

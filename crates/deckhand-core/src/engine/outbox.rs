@@ -39,18 +39,28 @@ pub enum Next {
     Nothing,
 }
 
-#[derive(Default)]
 pub struct Outbox {
     waits: VecDeque<Waits>,
     /// Of the views, and of all else.
     bytes: (usize, usize),
+    /// How many there may be of each.
+    most: (usize, usize),
     asked: bool,
+}
+impl Default for Outbox {
+    fn default() -> Self {
+        Self::of(OUTBOX_VIEW_BYTES_MAX, OUTBOX_BYTES_MAX)
+    }
 }
 
 impl Outbox {
+    /// With limits of its own, for a test that fills it with little.
+    pub fn of(views: usize, others: usize) -> Self {
+        Self { waits: VecDeque::new(), bytes: (0, 0), most: (views, others), asked: false }
+    }
     pub fn send(&mut self, what: Sending) -> Sent {
         // (one more than fills it still goes, or a large picture or view would never fit)
-        if self.bytes.1 >= OUTBOX_BYTES_MAX {
+        if self.bytes.1 >= self.most.1 {
             return Sent::No;
         }
         self.bytes.1 += what.bytes();
@@ -78,7 +88,7 @@ impl Outbox {
             self.waits[place] = Waits::View(message, beside);
             return Sent::Yes;
         }
-        if self.bytes.0 > 0 && self.bytes.0 + bytes > OUTBOX_VIEW_BYTES_MAX {
+        if self.bytes.0 > 0 && self.bytes.0 + bytes > self.most.0 {
             let first = self.waits.iter().position(|waits| matches!(waits, Waits::View(..))).expect("their bytes are counted");
             self.waits[first] = Waits::Place;
             self.waits.retain(|waits| !matches!(waits, Waits::View(..)));

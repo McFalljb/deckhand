@@ -409,12 +409,9 @@ impl StandIn {
     }
     /// Its links are lost without a word, and the views stay. `keeps_store`: otherwise the next core finds none.
     pub fn restart(&mut self, keeps_store: bool, version: Option<Line>) {
-        let (shows, run) = (Shows::of(self.desk.model()), self.desk.core.run().get());
+        let shows = Shows::of(self.desk.model());
         if !keeps_store {
-            let mut world = self.desk.there.0.borrow_mut();
-            world.store.clear();
-            // (what every core counts its runs by: the time, if the store knows of none)
-            world.ahead = run + 1;
+            self.desk.there.0.borrow_mut().store.clear();
         }
         self.desk.setup.version = version.or(self.desk.setup.version.take());
         self.desk.restart(Ends::Killed);

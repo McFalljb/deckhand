@@ -1040,6 +1040,8 @@ enum Moves {
     /// So long that a client that is away is forgotten.
     TimePasses,
     Saves,
+    /// The user sets it back, by more than has gone by.
+    ClockGoesBack,
     Restarts(Finds),
 }
 const SETS: [&[ViewName]; 4] = [&[], &[ViewName::Notifications], &[ViewName::Recoverable, ViewName::Client], &[ViewName::Confirmations, ViewName::Notifications, ViewName::Recoverable]];
@@ -1055,7 +1057,8 @@ fn moves() -> impl Strategy<Value = Vec<Moves>> {
         3 => Just(Moves::ComesBack),
         1 => Just(Moves::TimePasses),
         1 => Just(Moves::Saves),
-        1 => finds.prop_map(Moves::Restarts),
+        1 => Just(Moves::ClockGoesBack),
+        2 => finds.prop_map(Moves::Restarts),
     ];
     proptest::collection::vec(one, 1..40)
 }
@@ -1068,6 +1071,9 @@ struct Watcher {
     /// The highest revision that it was ever shown, and the highest that an answer needed.
     shown: Option<ViewRev>,
     needs: Option<ViewRev>,
+    /// The clock was set back once. From then on a core that doesn't find the store of the one before can have a lower epoch.
+    was_set_back: bool,
+    went_down: bool,
     saved: BTreeMap<(String, String), String>,
 }
 impl Watcher {
@@ -1075,9 +1081,10 @@ impl Watcher {
         let mut desk = Desk::new();
         // (a core that finds no store counts its runs by the time that it is)
         desk.there.0.borrow_mut().ahead = 1 << 40;
+        desk.restart(Ends::Killed);
         let client = desk.browser();
         let saved = desk.there.0.borrow().store.clone();
-        Self { desk, client, is_here: true, watches: &[], views: Replica::default(), shown: None, needs: None, saved }
+        Self { desk, client, is_here: true, watches: &[], views: Replica::default(), shown: None, needs: None, was_set_back: false, went_down: false, saved }
     }
     /// How many times all came whole.
     fn reads(&mut self) -> usize {
@@ -1109,6 +1116,13 @@ impl Watcher {
         }
         wholes
     }
+    /// It is as it is now, whatever its number: so it shows what every answer spoke of that was held back on an earlier link.
+    fn has_what_is_there_now(&mut self) {
+        let mut another = self.desk.browser();
+        self.desk.watch(&mut another, self.watches);
+        assert_eq!(self.views.views(), another.views.views());
+        self.desk.leaves(&another);
+    }
     /// All of it comes whole, once. An empty one brings nothing.
     fn watches(&mut self, views: &'static [ViewName]) {
         self.watches = views;
@@ -1120,6 +1134,7 @@ impl Watcher {
         self.desk.comes_back(&mut self.client);
         self.reads();
         self.watches(SETS[3]);
+        self.has_what_is_there_now();
     }
     fn step(&mut self, step: Moves) {
         match step {
@@ -1138,7 +1153,12 @@ impl Watcher {
             Moves::ComesBack => self.comes(),
             Moves::TimePasses => self.desk.later(crate::limits::CLIENT_WAIT),
             Moves::Saves => self.saved = self.desk.there.0.borrow().store.clone(),
+            Moves::ClockGoesBack => {
+                self.desk.there.0.borrow_mut().ahead -= 1 << 34;
+                self.was_set_back = true;
+            }
             Moves::Restarts(finds) => {
+                let before = self.desk.core.run();
                 // (no core has ended and the next one begun in the same millisecond)
                 self.desk.later(Duration::from_millis(1));
                 match finds {
@@ -1150,6 +1170,11 @@ impl Watcher {
                 let Peer::Browser { device } = a_browser().0 else { panic!() };
                 self.desk.does(|cx| cx.model.probe.pair(&device, Some("k")));
                 self.is_here = false;
+                if self.desk.core.run() <= before {
+                    assert!(self.was_set_back && !matches!(finds, Finds::ItsStore), "{before:?} was higher");
+                    // (what it was shown and told till now says nothing of the revisions that come)
+                    (self.shown, self.needs, self.went_down) = (None, None, true);
+                }
             }
             _ => {}
         }
@@ -1164,15 +1189,31 @@ proptest! {
     /// The epoch is the run of the core, and a later one is always higher: a core counts on from the run that its store names,
     /// and never begins below the milliseconds that the clock on the wall shows (`requests::begin_run`). So it goes up with an
     /// older core that finds the store of a newer one (*Use previous core*), and by the clock alone if the store is gone or an
-    /// older one was put back. Only with a store that was put back *and* a clock that was set back can it be lower.
+    /// older one was put back. Only if the store isn't the one before *and* the clock was set back can it be lower. Then the
+    /// first whole of a link has a lower number than what was shown before it, and still shows all that there is.
     #[test]
     fn views_come_whole_and_never_go_back(steps in moves()) {
-        let mut watcher = Watcher::new();
-        steps.into_iter().for_each(|step| watcher.step(step));
-        watcher.comes();
-        // It has what somebody has who comes just now.
-        let mut another = watcher.desk.browser();
-        watcher.desk.watch(&mut another, SETS[3]);
-        prop_assert_eq!(watcher.views.views(), another.views.views());
+        watches(steps);
+    }
+}
+fn watches(steps: impl IntoIterator<Item = Moves>) -> Watcher {
+    let mut watcher = Watcher::new();
+    steps.into_iter().for_each(|step| watcher.step(step));
+    watcher.comes();
+    watcher
+}
+#[test]
+fn an_epoch_goes_down_only_with_another_store_and_a_clock_that_was_set_back() {
+    for finds in [Finds::ItsStore, Finds::Nothing, Finds::AnOlderStore] {
+        for is_set_back in [false, true] {
+            let clock = is_set_back.then_some(Moves::ClockGoesBack);
+            let steps = [Moves::Saves, Moves::Restarts(Finds::ItsStore), Moves::ComesBack, Moves::Bell, Moves::Asks].into_iter().chain(clock).chain([
+                Moves::Restarts(finds),
+                Moves::Bell,
+                Moves::ComesBack,
+                Moves::Asks,
+            ]);
+            assert_eq!(watches(steps).went_down, is_set_back && !matches!(finds, Finds::ItsStore), "{finds:?}, {is_set_back}");
+        }
     }
 }

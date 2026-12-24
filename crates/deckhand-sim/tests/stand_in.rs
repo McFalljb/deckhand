@@ -247,9 +247,9 @@ fn a_restart_ends_every_link_and_keeps_what_was_stored() {
         (outcome(2, 6, 3), &[r#"…{\"state\":\"not_run\"}…"#, DONE]),
         (json!({ "do": "restart", "keeps_store": false }), &[r#"{"is":"ended","link":2}"#, DONE]),
         (open(3), &[DONE]),
-        // A new store, and still a later run of the core. The version stays.
-        (hello(3, 0), &[r#"…\"epoch\":\"3\"…\"version\":\"2.0\"…"#, DONE]),
-        (subscribe(3, &["tabs"]), &[r#"…{\"epoch\":\"3\",\"rev\":1},\"views\":{\"tabs\":{}}…"#, DONE]),
+        // A new store, and a clock that stood still: its runs begin anew. The version stays.
+        (hello(3, 0), &[r#"…\"epoch\":\"1\"…\"version\":\"2.0\"…"#, DONE]),
+        (subscribe(3, &["tabs"]), &[r#"…{\"epoch\":\"1\",\"rev\":1},\"views\":{\"tabs\":{}}…"#, DONE]),
     ]);
     holds(&talk);
 }

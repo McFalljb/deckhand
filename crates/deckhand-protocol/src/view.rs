@@ -253,7 +253,9 @@ impl Replica {
     pub fn views(&self) -> &Views {
         &self.views
     }
-    /// Whether a result that needs `needed` may be shown now.
+    /// Whether a result that needs `needed` may be shown now. This compares, and so it is about results of the same link. One
+    /// that was held back on an earlier link is shown with the first whole view of the next, whatever this says
+    /// (`message`, 9).
     pub fn covers(&self, needed: ViewRev) -> bool {
         self.at.is_some_and(|at| at.covers(needed))
     }

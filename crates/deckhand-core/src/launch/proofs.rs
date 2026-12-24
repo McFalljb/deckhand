@@ -8,7 +8,7 @@ use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Client, ProgramHello},
-    id::{AgentId, SandboxId, ServiceId, SessionId, TabId},
+    id::{AgentId, SandboxId, SessionId, TabId},
     policy::Level,
     text::Secret,
 };
@@ -22,7 +22,7 @@ use crate::{
         testing::{self, Desk, Ends, Heard, Someone, finished, holder::Asked, program},
     },
     model::place::Place,
-    policy,
+    policy, probe,
 };
 
 const AGENT: u64 = 7;
@@ -52,10 +52,9 @@ fn plan(speaker: Speaker) -> LaunchPlan {
     let speaks = Speaks { speaker, tab: Some(TabId::here(1)), session: Some(SessionId::here(1)) };
     LaunchPlan { spec: spec(), role: Role::Stdio, placement: Placement::Host, speaks: Some(speaks) }
 }
-/// `child.2`: tab 2 has a program from now on. `next.2`: it has another as soon as that runs.
+/// `child.2`: tab 2 has a program from now on. `next.2`: it has another as soon as that runs. `child.u/web`: a service has it.
 pub(crate) fn begin(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
-    let (_, tab) = row.split_once('.').unwrap();
-    let child = start(cx, Owner::Tab(TabId::here(tab.parse::<u64>().unwrap())), plan)?;
+    let child = start(cx, probe::owner(row), plan)?;
     cx.model.probe.set(row, &child.get().to_string());
     Ok(child)
 }
@@ -465,10 +464,7 @@ fn what_a_dead_holder_left_running_is_ended() {
         let mut desk = desk();
         let child = if way == Service {
             let mut child = None;
-            desk.does(|cx| {
-                child = Some(start(cx, Owner::Service(ServiceId::named("u/web").unwrap()), plan(Speaker::Script)).unwrap());
-                cx.model.probe.set("child.1", &child.unwrap().get().to_string());
-            });
+            desk.does(|cx| child = Some(begin(cx, "child.u/web", plan(Speaker::Script)).unwrap()));
             desk.holder(|holder| holder.reads_all());
             desk.holder(|holder| vec![holder.starts(child.unwrap())]);
             child.unwrap()

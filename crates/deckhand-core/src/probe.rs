@@ -14,7 +14,7 @@ use deckhand_protocol::{
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::{AskId, TabId},
+    id::{AskId, ServiceId, TabId},
     message::{CallWhat, CopySecret, CopyText, OpenOutside},
     policy::Reach,
     table::Table,
@@ -88,13 +88,18 @@ impl Domain for Probe {
         }
     }
 }
+/// Whose program the row `child.2` or `child.u/web` names: that of tab 2, or of a service.
+pub fn owner(row: &str) -> launch::Owner {
+    let (_, whose) = row.split_once('.').expect("a kind and an owner");
+    whose.parse::<u64>().map_or_else(|_| launch::Owner::Service(ServiceId::named(whose).unwrap()), |tab| launch::Owner::Tab(TabId::here(tab)))
+}
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs.
 /// With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is all that was
 /// heard.
 fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     use launch::News as L;
     let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
-    let (child, owner, how, came) = match news {
+    let (child, whose, how, came) = match news {
         L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
         L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
         L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
@@ -109,14 +114,12 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         // (what the news before this one said had it let go of)
         return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
     };
-    let (which, tab) = name.split_once('.').expect("a kind and a number");
-    let tabs = launch::Owner::Tab(TabId::here(tab.parse::<u64>().unwrap()));
-    assert!(*owner == tabs || matches!(owner, launch::Owner::Service(_)), "news for somebody else: {owner:?} instead of {name}");
+    assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
     let is_over = matches!(news, L::Over { .. }) && rows.get(&"keeps".into()).is_none();
     let mut goes = is_over.then_some(child);
     if is_over || matches!(news, L::Failed { .. }) {
         rows.remove(&name);
-    } else if which == "next" {
+    } else if let Some(tab) = name.strip_prefix("next.") {
         rows.remove(&name);
         goes = rows.insert(format!("child.{tab}"), child.get().to_string()).map(|old| ChildKey::new(old.parse().unwrap()).unwrap());
     }

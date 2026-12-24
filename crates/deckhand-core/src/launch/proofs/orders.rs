@@ -267,7 +267,7 @@ impl Seen {
             assert!(world.on_drive.contains_key(&("starts".into(), child.get().to_string())), "the holder was told, and the drive doesn't know of it");
         }
     }
-    /// (That it was the right owner is `probe`'s to judge.)
+    /// (That it was the very owner that has it, `probe` judges.)
     fn owner_hears(&mut self, child: ChildKey, how: &str) {
         let ran = self.ran(child);
         let holder = &self.desk.there.0.borrow().holder;

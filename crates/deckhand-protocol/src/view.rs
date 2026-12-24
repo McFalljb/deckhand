@@ -115,8 +115,12 @@ macro_rules! views {
         #[cfg(test)]
         impl Views {
             /// Other values for the views these have.
-            fn another(&self, from: &mut crate::sample::Source) -> Self {
+            pub(crate) fn another(&self, from: &mut crate::sample::Source) -> Self {
                 Self { $( $field: self.$field.as_ref().map(|_| crate::sample::Sample::sample(from)), )* }
+            }
+            /// Made-up ones of these views.
+            pub(crate) fn of(views: &[ViewName], from: &mut crate::sample::Source) -> Self {
+                Self { $( $field: views.contains(&ViewName::$v).then(|| crate::sample::Sample::sample(from)), )* }
             }
         }
     };

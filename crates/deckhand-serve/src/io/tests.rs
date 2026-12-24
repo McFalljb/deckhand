@@ -8,7 +8,10 @@ use deckhand_core::{
 };
 use deckhand_files::credentials::Places;
 use deckhand_os::{places, process, wake};
-use deckhand_protocol::text::{Line, Sha256};
+use deckhand_protocol::{
+    limits::FRAME_BYTES_MAX,
+    text::{Line, Sha256},
+};
 
 use super::*;
 
@@ -27,7 +30,8 @@ impl MessageBus for Nobody {
     fn stream(&mut self, _: LinkId, _: Channel, _: Arc<[u8]>) -> Sent {
         Sent::Yes
     }
-    fn drop_link(&mut self, _: LinkId) {}
+    fn no_views(&mut self, _: LinkId) {}
+    fn end_link(&mut self, _: LinkId, _: Vec<u8>) {}
 }
 
 fn world(data: &std::path::Path, marks: &Rc<RefCell<Vec<Mark>>>) -> World<Nobody> {
@@ -58,6 +62,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             managed: false,
             runs_without_login: true,
             window: Sha256([7; 32]),
+            large_view: FRAME_BYTES_MAX as usize,
         };
         let mut core = Core::start(Box::new(world(data.path(), &marks)), setup).unwrap();
         core.turn(Event::Deadline).unwrap();

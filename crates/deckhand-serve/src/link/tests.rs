@@ -17,6 +17,8 @@ use proptest::prelude::*;
 
 use super::*;
 
+/// Why the core ends a link here.
+const LAST: &[u8] = b"why";
 const NOBODY: Peer = Peer::Program { line: vec![], ours: None };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -321,8 +323,11 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
                 }
             }
             Act::Drop(who) => {
-                bus.drop_link(clients[who].link);
-                models[who].was_dropped |= !desk.of(clients[who].link).iter().any(|what| matches!(what, What::Closed { .. }));
+                bus.end_link(clients[who].link, LAST.into());
+                if !models[who].was_dropped && !desk.of(clients[who].link).iter().any(|what| matches!(what, What::Closed { .. })) {
+                    models[who].was_dropped = true;
+                    models[who].messages.push(LAST.into());
+                }
             }
             Act::Round => desk.round(),
             Act::Say(..) | Act::Break(_) => {}
@@ -394,7 +399,7 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         desk.until("it says hello", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
         let mut bus = desk.links.clone();
         while bus.send(silent.link, vec![b'x'; 1 << 20]) == Sent::Yes {}
-        bus.drop_link(silent.link);
+        bus.end_link(silent.link, LAST.into());
         assert_eq!(bus.send(silent.link, b"more".into()), Sent::No);
         let begin = Instant::now();
         desk.until("the core hears of it", &mut [&mut other], |desk, _| desk.of(LinkId(1)).last() == Some(&What::Closed { by_them: false }));
@@ -448,7 +453,7 @@ fn whom_the_core_ended_did_not_end_it() {
         client.say_no_more();
         desk.until("it says one", &mut [], |desk, _| desk.said(LinkId(1)).len() == 2);
         assert_eq!(desk.links.0.borrow().links[&client.link].comes, Comes::HungUp);
-        desk.links.clone().drop_link(client.link);
+        desk.links.clone().end_link(client.link, LAST.into());
         desk.round();
         assert_eq!(desk.of(client.link)[2..], [What::Said(b"one".into()), What::Closed { by_them: false }]);
     }
@@ -470,8 +475,8 @@ fn nobody_keeps_the_core_awake() {
         }
         clients[2].say_no_more();
         clients[3].hang_up();
-        bus.drop_link(clients[4].link);
-        bus.drop_link(clients[5].link);
+        bus.end_link(clients[4].link, LAST.into());
+        bus.end_link(clients[5].link, LAST.into());
         (0..20).for_each(|_| desk.waits(Duration::from_millis(1)));
         let (begin, mut rounds) = (Instant::now(), 0);
         while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) {
@@ -598,7 +603,7 @@ fn nobody_but_the_window_speaks_on_its_link() {
     let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
     let listening = Listening::new(place.path()).unwrap();
     let mut desk = Desk::new();
-    let mut opens = |desk: &mut Desk| {
+    let opens = |desk: &mut Desk| {
         let socket = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
         let here = sock::accept(&listening).unwrap();
         let window = Some(Opener::of(&here).unwrap());

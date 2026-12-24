@@ -74,7 +74,7 @@ fn an_older_window_that_doesnt_read_is_told_to_close_too() {
     let mut newer = opens_a_window(&mut desk, 50, 6).unwrap();
     desk.watch(&mut newer, &[ViewName::Notifications]);
     let said = desk.hears(&mut older);
-    assert!(matches!(said[..], [CoreMessage::Call(Call { what: deckhand_protocol::message::CallWhat::CloseWindow(_), .. })]), "{said:?}");
+    assert!(matches!(said[..], [CoreMessage::Call(Call { what: deckhand_protocol::message::CallWhat::CloseWindow(_), .. }), CoreMessage::Refused(_)]), "{said:?}");
     assert!(unread(&newer) > 0 && !desk.there.0.borrow().dropped.contains(&newer.link));
 }
 
@@ -86,7 +86,7 @@ fn there_is_one_window_and_it_is_the_newer_one() {
     let mut older = opens(&mut desk, 50, 5).unwrap();
     let mut newer = opens(&mut desk, 40, 6).unwrap();
     let said = desk.hears(&mut older);
-    let [CoreMessage::Call(Call { what: deckhand_protocol::message::CallWhat::CloseWindow(_), .. })] = said[..] else { panic!("{said:?}") };
+    let [CoreMessage::Call(Call { what: deckhand_protocol::message::CallWhat::CloseWindow(_), .. }), CoreMessage::Refused(_)] = said[..] else { panic!("{said:?}") };
     let dropped = |desk: &Desk, client: &Someone| desk.there.0.borrow().dropped.contains(&client.link);
     assert_eq!((dropped(&desk, &older), opens(&mut desk, 50, 5).err()), (true, Some(ErrorCode::AlreadyExists)));
     desk.leaves(&older);
@@ -95,12 +95,12 @@ fn there_is_one_window_and_it_is_the_newer_one() {
     let mut lost = newer.clone();
     desk.runs(&mut newer, "set a 1");
     desk.comes_back(&mut newer);
-    assert_eq!((desk.heard(&mut newer), desk.heard(&mut lost), dropped(&desk, &lost), dropped(&desk, &newer)), (vec![Done], vec![Done], true, false));
+    assert_eq!((desk.heard(&mut newer), desk.heard(&mut lost), dropped(&desk, &lost), dropped(&desk, &newer)), (vec![Done], vec![Done, Ended(ErrorCode::AlreadyExists)], true, false));
     // (the older one is the first at the next core)
     desk.restart(Ends::Killed);
     let mut older = opens(&mut desk, 50, 5).unwrap();
     desk.comes_back(&mut newer);
-    assert!(matches!(desk.heard(&mut older)[..], [Called(_)]) && !dropped(&desk, &newer));
+    assert!(matches!(desk.heard(&mut older)[..], [Called(_), Ended(ErrorCode::AlreadyExists)]) && !dropped(&desk, &newer));
     // Once the newer one has ended, the one that is left is the window.
     desk.there.0.borrow_mut().runs.remove(&io::ProcessId { pid: 40, started: 6 });
     assert!(opens(&mut desk, 50, 5).is_ok());
@@ -129,25 +129,6 @@ fn a_window_that_is_older_than_the_last_one_is_refused() {
     assert_eq!(desk.there.0.borrow().revision, commits, "it is only written when it changes");
     desk.restart(Ends::Killed);
     assert_eq!(says(&mut desk, ["2.2.9", "2.10.0", "2.3.0"]), [Some(WindowTooOld), None, Some(WindowTooOld)]);
-}
-
-/// A client that is older or newer than this core, for example. It hears which command it was, and goes on.
-#[test]
-fn a_message_that_cant_be_read_costs_only_itself() {
-    let mut desk = Desk::new();
-    let mut window = desk.window();
-    let id = desk.runs(&mut window, "set a 1");
-    assert_eq!(desk.answer(&mut window), Done);
-    let store = desk.there.0.borrow().store.clone();
-    let next = RequestId { seq: (id.seq.get() + 1).into(), ..id };
-    let old = format!(r#"{{"type":"command","id":"{next}","command":{{"type":"set_pi_inline","on":false}}}}"#);
-    for (bytes, said) in [(old.as_str(), vec![Refused(ErrorCode::UnknownCommand)]), ("no JSON", vec![]), (r#"{"type":"term.prompts"}"#, vec![])] {
-        desk.turn(Event::Said { link: window.link, bytes: bytes.into() });
-        assert_eq!(desk.heard(&mut window), said, "{bytes}");
-    }
-    assert!(desk.there.0.borrow().store == store);
-    desk.runs(&mut window, "set b 1");
-    assert_eq!((desk.answer(&mut window), row(&desk, "b").as_deref()), (Done, Some("1")));
 }
 
 #[test]

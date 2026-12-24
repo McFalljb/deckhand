@@ -1,20 +1,25 @@
 //! A domain for the engine's own tests, so that they don't change with a real one. What it does is written in the text of
 //! a `terminal.send_text`: `set a 1; act build; set a 2`. After whatever waits, the rest is done in the next step.
 
-use std::{fmt::Debug, marker::PhantomData, time::Duration};
+use std::{
+    fmt::{Debug, Display},
+    marker::PhantomData,
+    time::Duration,
+};
 
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
     command::{
         Command,
+        agents::Tone,
         desk::{Done, NoticeKind, TerminalSendText},
         files::{DiskHasNothing, OnDisk},
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
     id::{AskId, TabId},
-    message::{CallWhat, CopySecret, CopyText, OpenOutside},
+    message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
     policy::Reach,
     table::Table,
     text::{Line, Secret, Text, Wall},
@@ -24,12 +29,17 @@ use deckhand_protocol::{
 use crate::{
     activity,
     engine::{
-        Cx, On, Outcome, Step, Unasked, Warning,
+        self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
         io::{Effect, LinkId, Outside, Pool, Save, Work},
+        links::News::Came,
         on,
     },
-    model::{Domain, News as AnyNews, place::Place, rows::state},
+    model::{
+        Domain, News as AnyNews,
+        place::Place,
+        rows::{Rows, state},
+    },
     tables,
     views::See,
 };
@@ -39,6 +49,8 @@ state! {
         rows: Kept<String, String> = "probe",
         live: Live<String, String>,
         loose: Loose<String, String>,
+        /// What `engine::stand_in` was told to show.
+        shows: Live<ViewName, Views>,
     }
 }
 #[derive(Debug)]
@@ -54,8 +66,31 @@ impl Probe {
     pub fn set(&mut self, key: &str, row: &str) {
         self.rows.insert(key.into(), row.into());
     }
+    pub fn set_live(&mut self, key: &str, row: &str) {
+        self.live.insert(key.into(), row.into());
+    }
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
+    }
+    /// A browser or another machine, which the domains that pair them don't know yet. `None`: not any more.
+    pub fn pair(&mut self, who: &impl Display, key: Option<&str>) {
+        let who = format!("paired {who}");
+        match key {
+            Some(key) => self.set(&who, key),
+            None => self.unset(&who),
+        }
+    }
+    pub fn key_of(&self, who: &impl Display) -> Option<&str> {
+        self.row(&format!("paired {who}"))
+    }
+    pub(crate) fn shows(&self) -> &Rows<ViewName, Views> {
+        &self.shows
+    }
+    pub(crate) fn show(&mut self, view: ViewName, it: Option<Views>) {
+        match it {
+            Some(it) => drop(self.shows.insert(view, it)),
+            None => drop(self.shows.remove(&view)),
+        }
     }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
@@ -72,6 +107,11 @@ impl Domain for Probe {
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
+        if let AnyNews::Links(Came(link)) = news
+            && cx.model.probe.row("greets").is_some()
+        {
+            cx.send(*link, CoreMessage::Toast(Toast { text: Line::new("Hello").unwrap(), tone: Tone::Info }));
+        }
         if let AnyNews::Links(news) = news {
             cx.model.probe.live.insert("links".into(), format!("{news:?}"));
         }
@@ -101,6 +141,7 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
 
 /// One view is there or isn't, as `recoverable` says, whoever makes it.
 pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {
+    engine::stand_in::shows(view, see, into);
     if view == ViewName::Recoverable
         && let Some(is_there) = see.model.probe.row("recoverable")
     {
@@ -112,7 +153,7 @@ pub fn a_script(script: &str) -> Command {
     TerminalSendText { tab: TabId::here(1), text: Text::new(script).unwrap(), submit: None, generated: None }.into()
 }
 /// Every command as it is, but for the one that is a script.
-pub fn handlers(command: &Command) -> &dyn AnyCommand {
+pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
     match command {
         Command::TerminalSendText(_) => &Script,
         Command::SkillScope(_) => &Granted,

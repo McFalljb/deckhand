@@ -1,12 +1,81 @@
 //! What goes over a link after the hello, both ways. A message is one JSON object with its `type`: in a
 //! frame of channel 0, or on a line of its own.
 //!
-//! **Asking.** A client sends `command` with a request id of its own. It gets one `result`: the final answer,
-//! `pending`, or a question for the user that comes first. After one of the last two, one `finished` follows
-//! with the final answer. If the link is lost in between, the client says in its next hello which answers it
-//! has, and is sent the others. If even that fails, `request.outcome` says what became of the request.
+//! # What a client and the core promise each other
+//! Whoever writes a client reads this first. The core's engine holds each of these, and proves it by its number
+//! (`deckhand-core`, `engine/proofs/promises.rs`). `deckhand-sim stand-in` is that same engine, for the tests of a client.
 //!
-//! **The core asks, too.** It sends `call` to the client that can do it, and gets one `answer`.
+//! 1. **A link is of one run of a client, and its hello says which** (`hello::ClientRun`), on the first link too. A run is one
+//!    start of a program, or one loading of a page. Whoever starts makes an id of its own, and never copies one to another page
+//!    or program, nor how far its request ids have come. A run has one link at a time: the one that was opened last. Every other
+//!    ends, and so does one whose hello comes late, also if the newer one is gone by then.
+//!    - The core knows the run: it goes on, with the answers that it missed (4).
+//!    - It doesn't: the run is this client's from now on.
+//!    - The run asked something of the core before that was started anew: its answers aren't there any more, and
+//!      `request.outcome` says what became of each request.
+//!    - The run is somebody else's: the hello is refused with `already_exists`. That is every other caller, and the same one
+//!      with another token. So whoever comes as somebody else than before, like a page whose browser was paired again, begins a
+//!      new run. (Only after a start of the core may the token be another one.)
+//!
+//!    A link that named no run can send no commands, and everything else.
+//! 2. **Nothing is passed over in silence.** Whoever waits for an answer gets one, or loses the link and hears why:
+//!    - a command that can't be read or is too large, too deep or has too many keys: that request is refused, if the message
+//!      says its id. The link goes on;
+//!    - one that doesn't, or whose id isn't of this link's run, and a second hello: the link ends;
+//!    - a hint that nobody waits for (`panes`, `facts`), or a kind of message of a later build: the core notes it in its log.
+//! 3. **Each command has its `result` before anything is answered that came after it:** `final`, `pending` or
+//!    `needs_confirmation`. After `pending` and `needs_confirmation` one `finished` follows, in any order with others.
+//!    - So a `pong` says that all commands before its `ping` have their `result`, and a client can tell when one was lost. It
+//!      waits for nothing else, and not for the user either. One that doesn't come in the time that a client gives it means a
+//!      dead link. A question that stays open never does.
+//!    - **An id that is sent again while its request still runs gets no second `result`,** whatever is sent with it.
+//!    - One that is over gets its answer once more, and if it changed nothing, it is done anew for that. If its answer isn't
+//!      kept, it is refused: `already_done` says that it was done, and `interrupted` that nobody can tell.
+//! 4. **The welcome comes first, and says which answers come again** (`hello::Again`): after which serial, and up to which.
+//!    Every answer after that is new. Without `again` the core has nothing of this run, and counts from 1.
+//!    - A client keeps the serial up to which it has every answer, and says it in `received` and in its next hello. It isn't the
+//!      highest one that it has seen: what is missing before that would never come.
+//!    - **It sends nothing else before it has read the welcome:** only that says from where the core counts now.
+//!    - What comes again can begin with a `finished` whose `pending` was read on an earlier link.
+//!    - A new answer brings its streams, right behind it. What comes again brings none, also if they were cut off with their
+//!      link: whoever still needs one reads it anew, with a new id.
+//!    - It is what was said, also if its reader couldn't ask for it any more. But whoever asks for it once more, with
+//!      `request.outcome` or with the same id, has to be somebody who may send such a command now. Everybody else hears only
+//!      that it was done.
+//!    - The core keeps the answers for an hour without a link at the longest, and fewer if they are too many.
+//!    - A second welcome, or an answer to an id that this client never sent, is a mistake of the core's: end the link.
+//! 5. **`Welcome.commands` are those that this caller can do something with,** at once or after the user's yes, as of the
+//!    hello. Whether one can be done to a certain thing, its answer says.
+//! 6. **A link that the core ends says why, in its last message:** `refused`, in place of a welcome or at any time later. A
+//!    link that ends without it was lost, or the core has stopped: come back. **It ends the link, and not what was asked.** What
+//!    was sent before `refused` was read can be done or go on, whatever the code: its answer comes again on the next link, or
+//!    `request.outcome` says what became of it. What to do after it hangs on its code:
+//!    - `switched_off`: the user turned this way in off, web access for example. Stop, keep the pairing, and let the user try
+//!      again;
+//!    - `unknown_token`, `not_accepting`: this client isn't let in any more. Stop, and forget the token or the pairing;
+//!    - `client_outdated`, `core_outdated`, `not_deckhand`: stop, and say so. `bad_message`, `hello_first`, `too_large`: the
+//!      same, for one of the two has a mistake in it;
+//!    - `already_exists`: another link has this run, or, for the window, a newer window is there. Whoever opened that link
+//!      itself needs this one no more. Everybody else begins a new run, and a window ends;
+//!    - `queue_full`: this client didn't read what it was sent. `too_many_links`, `timeout` and all others: come back, a
+//!      little later each time.
+//! 7. **A question says what its reader may answer.** Whoever is given the token may say yes (`confirm.accept`), and
+//!    `may_cancel` says whether they may say no (`confirm.cancel`): to what they asked themselves, or could have agreed to. The
+//!    user at the core's own machine may drop any. The view `confirmations` says the same of each question as the `result`.
+//! 8. **Views.** `view.subscribe` brings everything whole, once. An empty one ends the views and brings nothing, like
+//!    `view.unsubscribe`. An answer says in `needs` which revision shows what it speaks of. Whoever shows views holds the answer
+//!    back until they have it (`Replica::covers`). It comes on this link or, if that is lost, with the first views of the next.
+//!    A client without views can take the answer as it is.
+//! 9. **Views never go back.** The first whole of a view after a welcome shows all that there is, and so it covers every `needs`
+//!    that was told before. **It does so by itself:** whoever held an answer back on an earlier link gives it out then, and
+//!    compares nothing. That is so if the core knows nothing of the run any more (a welcome without `again`), and if it was
+//!    started anew. After that first one the revisions of a link only go up, and each is given once.
+//!
+//!    From link to link they go up as well, and so do the epochs, but for one case: the store isn't the one before, for an older
+//!    one was put back, *and* the clock was set back. So take the first whole as it is, whatever its number.
+//!
+//! **The core asks, too.** It sends `call` to the client that can do it, and gets one `answer`. If the link ends before,
+//! nobody waits for that any more.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -66,7 +135,7 @@ args! {
     /// Shows a terminal on this client. `have`: what it still has of it.
     pub struct TerminalAttach { tab: TabId, formats: Vec<PictureFormat> ; have: StreamPlace }
     pub struct TerminalDetach { tab: TabId }
-    /// Every answer up to this serial arrived, and needn't be kept.
+    /// Every answer up to this serial arrived, none is missing, and they needn't be kept.
     pub struct Received { serial: Count }
     /// The agent was shown all news up to this one.
     pub struct NewsSeen { seq: Count }
@@ -151,8 +220,9 @@ wire! {
     /// The one `finished` is on its way.
     pub struct Pending {}
     /// The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`
-    /// with it. Then, or when they don't, `finished` follows.
-    pub struct NeedsConfirmation { ask: AskId, summary: Text ; token: AcceptToken, detail: Text }
+    /// with it. Then, or when they don't, `finished` follows. `may_cancel`: whether this client may say no, as in
+    /// `view::AskedToConfirm`.
+    pub struct NeedsConfirmation { ask: AskId, summary: Text, may_cancel: bool ; token: AcceptToken, detail: Text }
 
     /// `needs`: the view this speaks of. Whoever reads both a view stream and results that can overtake it
     /// waits until `Replica::covers` says so. It may name something that is gone again by then.
@@ -416,15 +486,28 @@ impl Request {
     }
 }
 
-/// Why a client's message wasn't taken, and which request to answer, if it says so.
+/// Why a client's message wasn't taken, and who waits for an answer to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadMessage {
-    pub request: Option<RequestId>,
     pub refusal: Refusal,
+    pub waits: Waits,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waits {
+    /// This request is refused, and the link goes on.
+    Request(RequestId),
+    /// Nobody can tell for what: the link ends.
+    Somebody,
+    /// It was a hint, or of a kind that this build doesn't have.
+    Nobody,
 }
 
-/// Reads what a client sent. The link stays usable after a bad one, which is told as exactly what is wrong as it
-/// lets us. Good or bad, it takes at most `READ_FACTOR_MAX` times its size in memory.
+/// What nobody gets an answer to. A client isn't told that one of these couldn't be read. (To an `answer`, whoever asked for
+/// it is told that it didn't come.)
+const HINTS: &[&str] = &["view.unsubscribe", "events.unsubscribe", "panes", "facts", "terminal.detach", "received", "news.seen", "tab.report", "answer"];
+
+/// Reads what a client sent. The link stays usable after a bad one that says which request it is, and that is told as
+/// exactly what is wrong as it lets us. Good or bad, it takes at most `READ_FACTOR_MAX` times its size in memory.
 pub fn read_client(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
     read_asked(bytes, CLIENT_BYTES_MAX, CLIENT_JSON)
 }
@@ -434,26 +517,30 @@ pub fn read_passed_on(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
     read_asked(bytes, FRAME_BYTES_MAX, PASSED_ON_JSON)
 }
 fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessage, BadMessage> {
-    let bad = |request, code, message: String| BadMessage { request, refusal: Refusal::new(code, message) };
-    let sent = || json::words(bytes, [&["type"], &["id"], &["command", "type"]]);
-    let request = |id: &Value| id.as_str().and_then(|id| id.parse().ok());
-    if bytes.len() > most as usize {
-        let [_, id, _] = sent();
-        return Err(bad(request(&id), ErrorCode::TooLarge, format!("A message has at most {most} bytes, and this one {}.", bytes.len())));
-    }
-    json::check(bytes, limits).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
-    json::parse(bytes).map_err(|why| {
-        let why = json::why(&why);
-        let [kind, id, command] = sent();
-        let request = request(&id);
-        match command.as_str() {
-            Some(name) if kind == "command" || kind == "agent_command" => match CommandName::from_name(name) {
-                Some(name) => bad(request, ErrorCode::BadArguments, format!("{name}: {why}.")),
-                None => bad(request, ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
-            },
-            _ => bad(request, ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
-        }
+    let too_large = || (ErrorCode::TooLarge, format!("A message has at most {most} bytes, and this one {}.", bytes.len()));
+    let read = if bytes.len() > most as usize { Err(too_large()) } else { json::check(bytes, limits).map_err(|BadJson(why)| (ErrorCode::BadMessage, format!("This can't be read: {why}."))) };
+    let read = read.and_then(|()| json::parse(bytes).map_err(|why| wrong(bytes, &json::why(&why))));
+    read.map_err(|(code, message)| {
+        let [kind, id] = json::words(bytes, [&["type"], &["id"]]);
+        let waits = match (id.as_str().and_then(|id| id.parse().ok()), kind.as_str()) {
+            (Some(request), _) => Waits::Request(request),
+            // (one who says hello waits for a welcome, and there is only one on a link)
+            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) && kind != "hello" => Waits::Nobody,
+            (None, _) => Waits::Somebody,
+        };
+        BadMessage { refusal: Refusal::new(code, message), waits }
     })
+}
+/// What is wrong with JSON that isn't a message.
+fn wrong(bytes: &[u8], why: &str) -> (ErrorCode, String) {
+    let [kind, command] = json::words(bytes, [&["type"], &["command", "type"]]);
+    match command.as_str() {
+        Some(name) if kind == "command" || kind == "agent_command" => match CommandName::from_name(name) {
+            Some(name) => (ErrorCode::BadArguments, format!("{name}: {why}.")),
+            None => (ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
+        },
+        _ => (ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
+    }
 }
 
 /// What a client does with something that the core sent.

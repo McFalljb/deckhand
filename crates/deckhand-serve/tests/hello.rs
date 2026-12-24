@@ -39,10 +39,11 @@ use deckhand_protocol::{
     command::desk::RequestOutcome,
     error::{ErrorCode, Refusal},
     frame::{Channel, Frame, split_line},
-    hello::{AppHello, BrowserHello, Client as Kind, Hello, IntegrationHello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
-    id::{MachineId, RequestId},
+    hello::{AppHello, BrowserHello, Client as Kind, ClientRun, Hello, IntegrationHello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
+    id::{ClientId, MachineId, RequestId},
     limits::FRAME_BYTES_MAX,
     message::{ClientMessage, CoreMessage, FromCore, Ping, Pong, Request, Said, read_core, write},
+    number::Count,
     policy::{Level, Policies, Policy},
     text::{Line, Secret, Sha256, Wall},
     version::{PROTOCOL, Release},
@@ -112,8 +113,11 @@ impl MessageBus for World {
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.links.stream(to, channel, bytes)
     }
-    fn drop_link(&mut self, link: LinkId) {
-        self.links.drop_link(link);
+    fn no_views(&mut self, to: LinkId) {
+        self.links.no_views(to);
+    }
+    fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
+        self.links.end_link(link, last);
     }
 }
 impl Process for World {
@@ -193,6 +197,7 @@ impl Home {
                     managed: false,
                     runs_without_login: true,
                     window,
+                    large_view: FRAME_BYTES_MAX as usize,
                 }),
                 around: Around { now: mono, ended, is_over },
                 last: Box::new(|| true),
@@ -367,7 +372,7 @@ impl Client {
         }
     }
     fn hello(&mut self, kind: Kind) -> Result<Welcome, ErrorCode> {
-        self.say(&hello(kind));
+        self.say(&hello_of(kind, Some(ClientRun { id: ClientId(self.run), received: Count::default() })));
         self.is_welcome()
     }
     fn is_there(&mut self, n: u32) {
@@ -383,7 +388,10 @@ impl Client {
 }
 
 fn hello(client: Kind) -> Vec<u8> {
-    write_hello(&Hello { protocol: PROTOCOL, client, version: Some(Line::new("9.9.9").unwrap()), resume: None })
+    hello_of(client, None)
+}
+fn hello_of(client: Kind, run: Option<ClientRun>) -> Vec<u8> {
+    write_hello(&Hello { protocol: PROTOCOL, client, version: Some(Line::new("9.9.9").unwrap()), run })
 }
 fn window(token: &Secret) -> Kind {
     Kind::Window(WindowHello { token: token.clone() })
@@ -752,7 +760,7 @@ fn whoever_says_nothing_is_told_to_go() {
     let begin = Instant::now();
     let mut silent = Client::at(&home, false);
     let mut slow = Client::at(&home, true);
-    slow.write(&hello(program(&token))[..1]);
+    slow.write(&[0]); // the first byte of a frame
     let mut other = Client::at(&home, true);
     other.hello(program(&token)).unwrap();
     for client in [&mut silent, &mut slow] {

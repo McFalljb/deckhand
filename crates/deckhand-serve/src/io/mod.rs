@@ -95,8 +95,11 @@ impl<B: MessageBus> MessageBus for World<B> {
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.bus.stream(to, channel, bytes)
     }
-    fn drop_link(&mut self, link: LinkId) {
-        self.bus.drop_link(link);
+    fn no_views(&mut self, to: LinkId) {
+        self.bus.no_views(to);
+    }
+    fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
+        self.bus.end_link(link, last);
     }
 }
 

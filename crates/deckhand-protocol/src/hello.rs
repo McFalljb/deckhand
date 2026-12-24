@@ -4,6 +4,8 @@
 //! What a client says of itself decides which proof is looked at, never what it may do: a window proves its
 //! token and its signature, a browser its cookie and key, a machine the key its connection was made with.
 //! A kind that isn't here is refused, a sandbox's included.
+//!
+//! What the two sides promise each other from here on stands at the head of `message`.
 
 use serde_json::Value;
 
@@ -12,7 +14,7 @@ use crate::{
     caller::Caller,
     command::CommandName,
     error::{ErrorCode, Refusal},
-    id::{HasIds, MachineId, SeeId, StoreEpoch},
+    id::{ClientId, HasIds, MachineId, SeeId, StoreEpoch},
     json::{self, BadJson},
     limits::{HELLO_BYTES_MAX, HELLO_JSON},
     macros::{args, union, wire},
@@ -24,8 +26,9 @@ use crate::{
 };
 
 args! {
-    /// `version`: of the client's own program; a development build has none.
-    pub struct Hello { protocol: Protocol, client: Client ; version: Line, resume: Resume }
+    /// `version`: of the client's own program; a development build has none. `run`: from everybody who sends commands, on
+    /// the first link and on each later one. A link without it can send none.
+    pub struct Hello { protocol: Protocol, client: Client ; version: Line, run: ClientRun }
 
     /// Deckhand's window on this machine.
     pub struct WindowHello { token: Secret }
@@ -42,9 +45,9 @@ args! {
     /// The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
     pub struct AppHello { token: Secret }
 
-    /// A link that was lost, taken up again. `run`: the client's own part of its request ids. `received`: the
-    /// serial of the last answer it has.
-    pub struct Resume { run: String, received: Count }
+    /// Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
+    #[derive(Copy)]
+    pub struct ClientRun { id: ClientId, received: Count }
 }
 
 union! {
@@ -66,17 +69,24 @@ union! {
 }
 
 wire! {
-    /// The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
-    /// resumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has
-    /// said it.
-    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; answers_from: Count, door: AppDoor }
+    /// The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that
+    /// this caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,
+    /// it has none, and the next answer has the serial 1. `door`: for the program of an app tab, once its window has said
+    /// it.
+    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; again: Again, door: AppDoor }
+    /// The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
+    /// number twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those
+    /// requests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new
+    /// one, and brings them. (All of it: `message`, 4.)
+    #[derive(Copy)]
+    pub struct Again { after: Count, up_to: Count }
     /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.
     pub struct CoreInfo { machine: MachineId, name: Line, epoch: Serial, os: Line, arch: Line, managed: bool ; version: Line, runs_without_login: bool }
-    /// Why not. The link closes after it.
+    /// Why the core ends this link: the last message on it, instead of a welcome or at any time later.
     pub struct Refused { protocol: Protocol, refusal: Refusal }
 }
 impl Welcome {
-    /// Whether this core has the command: a newer client asks before it offers one.
+    /// Whether this core has the command, and this client can do something with it: ask before you offer one.
     pub fn has(&self, command: CommandName) -> bool {
         self.commands.contains(&OrNew::Known(command))
     }

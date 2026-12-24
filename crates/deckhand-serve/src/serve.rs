@@ -9,7 +9,10 @@ use deckhand_core::{engine::Setup, model::place::Place};
 use deckhand_files::credentials::Places;
 use deckhand_holder_wire::Moment;
 use deckhand_os::{fd, machine, places::Cores, process};
-use deckhand_protocol::text::{Line, Sha256};
+use deckhand_protocol::{
+    limits::FRAME_BYTES_MAX,
+    text::{Line, Sha256},
+};
 use deckhand_release::Target;
 
 use crate::{
@@ -66,5 +69,6 @@ fn about(system: &System, data: &Path) -> Result<Setup, String> {
         managed: program.starts_with(Cores::of(data).folder()),
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
         window: Sha256([0; 32]),
+        large_view: FRAME_BYTES_MAX as usize,
     })
 }

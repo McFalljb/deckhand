@@ -353,13 +353,30 @@ impl FromStr for StoreEpoch {
     }
 }
 
+/// Which run of a client: one start of a program, or one loading of a page. It is random, and never used again. The hello
+/// says it (`hello::ClientRun`), and it is the client's own part of its request ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ClientId(pub u64);
+
+impl fmt::Display for ClientId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+impl FromStr for ClientId {
+    type Err = BadId;
+    fn from_str(text: &str) -> Result<Self, BadId> {
+        hex(text).map(|bytes| Self(u64::from_be_bytes(bytes))).ok_or_else(|| BadId(format!("a run of a client is 16 digits 0-9 a-f, not {}", quoted(text))))
+    }
+}
+
 /// One request, chosen by the client and never used again: the epoch of the core's store when it was sent
 /// (`Welcome::store_epoch`), which run of the client, and how many it sent. After a lost connection the client asks
 /// what became of it by this id, and a request that comes twice is known by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId {
     pub epoch: StoreEpoch,
-    /// Random, for each run of the client.
+    /// `ClientId`, of the run that the link is of.
     pub client: u64,
     pub seq: Seq,
 }
@@ -496,6 +513,7 @@ pub(crate) use {as_text, export_as, export_text, no_ids};
 as_text!(MachineId, "^[0-9a-f]{16}$");
 as_text!(SandboxId, "^box_[1-9][0-9]{0,18}$");
 as_text!(StoreEpoch, "^[0-9a-f]{16}$");
+as_text!(ClientId, "^[0-9a-f]{16}$");
 as_text!(RequestId, "^req_[0-9a-f]{16}_[0-9a-f]{16}_[1-9][0-9]{0,18}$");
 
 /// A value names things on two machines, or on a third one.
@@ -664,6 +682,8 @@ mod tests {
             }
             let request = RequestId { epoch: StoreEpoch(epoch), client, seq: n.into() };
             prop_assert_eq!(request.to_string().parse(), Ok(request));
+            prop_assert_eq!(ClientId(client).to_string().parse(), Ok(ClientId(client)));
+            prop_assert!(request.to_string().contains(&ClientId(client).to_string()));
         }
     }
 }

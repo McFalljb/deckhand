@@ -666,6 +666,7 @@ dependencies = [
 name = "deckhand-sim"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "deckhand-core",
  "deckhand-holder",
  "deckhand-holder-wire",
@@ -673,6 +674,7 @@ dependencies = [
  "itf",
  "proptest",
  "proptest-state-machine",
+ "serde",
  "serde_json",
 ]
 

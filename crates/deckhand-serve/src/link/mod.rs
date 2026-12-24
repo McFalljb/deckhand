@@ -222,14 +222,13 @@ impl Link {
         let why = match &self.comes {
             _ if self.is_dropped => "this core ended it".into(),
             Comes::Broken(why) => {
-                let last = CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal: why.clone() });
-                let _ = self.outbox.send(Sending::Message(write(&last)));
+                self.outbox.ends(write(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal: why.clone() })));
                 why.message().to_string()
             }
             Comes::More | Comes::HungUp => "it hung up".into(),
         };
-        // (no view comes any more, and the last words don't wait for one)
-        self.outbox.ends();
+        // (no view comes any more, and nothing waits for one)
+        self.outbox.no_views();
         self.until = Some(Instant::now() + LAST_WORDS);
         (Event::Closed { link: id, by_them: !self.is_dropped && self.comes == Comes::HungUp }, why)
     }
@@ -574,8 +573,14 @@ impl MessageBus for Links {
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.send(Sending::Stream(channel, bytes)))
     }
-    fn drop_link(&mut self, link: LinkId) {
+    fn no_views(&mut self, to: LinkId) {
+        if let Some(link) = self.0.borrow_mut().open(to) {
+            link.outbox.no_views();
+        }
+    }
+    fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
         if let Some(link) = self.0.borrow_mut().open(link) {
+            link.outbox.ends(last);
             link.is_dropped = true;
         }
     }

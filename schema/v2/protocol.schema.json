@@ -151,7 +151,7 @@
     },
     "ActionItem": {
       "additionalProperties": false,
-      "description": "`otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent\nhas it. Not for a plugin.",
+      "description": "`otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent\nhas it. Not for a plugin. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing to edit.",
       "properties": {
         "chosen": {
           "items": {
@@ -199,6 +199,12 @@
         },
         "several": {
           "type": "boolean"
+        },
+        "shortened": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "text": {
           "anyOf": [
@@ -6200,55 +6206,6 @@
         "failed"
       ],
       "type": "string"
-    },
-    "CheckoutRow": {
-      "properties": {
-        "ahead": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Count"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "behind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Count"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "branch": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "dirty": {
-          "type": "boolean"
-        },
-        "main": {
-          "type": "boolean"
-        },
-        "path": {
-          "$ref": "#/$defs/FileArg"
-        }
-      },
-      "required": [
-        "path",
-        "main",
-        "dirty"
-      ],
-      "type": "object"
     },
     "ChoiceDetail": {
       "description": "What a project chose and doesn't have.",
@@ -19024,7 +18981,7 @@
       "type": "object"
     },
     "CommentRow": {
-      "description": "`number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the\nchange it is on.",
+      "description": "`number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the\nchange it is on. `shortened`: paths in `text` were cut for whoever reads it here, so it can be deleted but not edited.",
       "properties": {
         "comment": {
           "$ref": "#/$defs/CommentId"
@@ -19074,6 +19031,12 @@
         },
         "session": {
           "$ref": "#/$defs/SessionId"
+        },
+        "shortened": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "source": {
           "$ref": "#/$defs/CommentSource"
@@ -23563,7 +23526,7 @@
       "type": "object"
     },
     "FileTreeView": {
-      "description": "`selected`, `diff`, `search`: not for a plugin.",
+      "description": "`selected`, `diff`, `search`: not for a plugin. `root` is one of `checkouts`, or a folder in one, which can't be\nchanged for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why\ngit doesn't say what changed. `outline`: of the file in the active tab, if it is one of this machine's.",
       "properties": {
         "changes": {
           "items": {
@@ -23573,7 +23536,7 @@
         },
         "checkouts": {
           "items": {
-            "$ref": "#/$defs/CheckoutRow"
+            "$ref": "#/$defs/WorktreeRow"
           },
           "type": "array"
         },
@@ -23612,10 +23575,26 @@
         "loading": {
           "type": "boolean"
         },
+        "outline": {
+          "items": {
+            "$ref": "#/$defs/Symbol"
+          },
+          "type": "array"
+        },
         "page": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "root": {
           "$ref": "#/$defs/FileArg"
@@ -23649,7 +23628,8 @@
         "filter",
         "page",
         "changes",
-        "loading"
+        "loading",
+        "outline"
       ],
       "type": "object"
     },
@@ -25970,7 +25950,7 @@
       "type": "object"
     },
     "JobRow": {
-      "description": "Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that\nisn't listed. `folder`: where it runs, as its note says it.\n`progress`: the step it is at. `recent`: its last runs, a line each.",
+      "description": "Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that\nisn't listed. `folder`: where it runs, as its note says it.\n`schedule_words`: `schedule` as one reads it, *Weekdays at 9:00*. `progress`: the step it is at. `output`: the end of\nwhat the run that goes on said, or of its error; at most 600 bytes, without secrets. `recent`: its last runs, a line\neach.",
       "properties": {
         "broken": {
           "anyOf": [
@@ -26025,6 +26005,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/JobNote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
             },
             {
               "type": "null"
@@ -26131,6 +26121,9 @@
         "schedule": {
           "$ref": "#/$defs/Line"
         },
+        "schedule_words": {
+          "$ref": "#/$defs/Line"
+        },
         "unread": {
           "$ref": "#/$defs/Count"
         },
@@ -26148,6 +26141,7 @@
         "job",
         "name",
         "schedule",
+        "schedule_words",
         "enabled",
         "paused",
         "running",
@@ -44688,6 +44682,51 @@
         "yes",
         "no",
         "partly"
+      ],
+      "type": "string"
+    },
+    "Symbol": {
+      "description": "`line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.",
+      "properties": {
+        "depth": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SymbolKind"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "line",
+        "depth"
+      ],
+      "type": "object"
+    },
+    "SymbolKind": {
+      "description": "What a name in a file's outline is.",
+      "enum": [
+        "function",
+        "method",
+        "struct",
+        "type",
+        "class",
+        "interface",
+        "enum",
+        "constant",
+        "module",
+        "heading",
+        "key"
       ],
       "type": "string"
     },

@@ -221,8 +221,8 @@ args! {
     /// `rev`: of the item the user saw, so an answer to an older one is refused.
     pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
     /// `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
-    /// has it. Not for a plugin.
-    pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text }
+    /// has it. Not for a plugin. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing to edit.
+    pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text, shortened: bool }
 }
 wire! {
     /// For the integration that told it: the title the user gave the conversation, and the status line of their
@@ -270,8 +270,8 @@ wire! {
     pub struct CommentReply { comment: CommentId }
     pub struct CommentListReply { comments: Vec<CommentRow> }
     /// `number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the
-    /// change it is on.
-    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32, end_line: u32, hunk: Text }
+    /// change it is on. `shortened`: paths in `text` were cut for whoever reads it here, so it can be deleted but not edited.
+    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32, end_line: u32, hunk: Text, shortened: bool }
     pub struct CommentTakeReply { count: u32, more: u32 ; attachment: AttachmentId, text: Text, images: Vec<CommentImage> }
     /// `number`: by which the text names it.
     pub struct CommentImage { number: u32, path: HostPath }

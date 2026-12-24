@@ -25,7 +25,7 @@ use crate::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
-        desk::{DetailPage, FolderKind, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy},
+        desk::{DetailPage, FolderKind, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
         files::{ChangeRow, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
         library::{NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
@@ -285,6 +285,8 @@ whole! {
 }
 
 choice! {
+    /// What a name in a file's outline is.
+    pub enum SymbolKind { Function, Method, Struct, Type, Class, Interface, Enum, Constant, Module, Heading, Key }
     /// The dot of a tab, session or project: the strongest of what is inside. In order, strongest first. (One tab that
     /// asked something is at `question`, whether the user looked or not.)
     pub enum Mark {
@@ -620,12 +622,15 @@ wire! {
         machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
         ; version: Line, problem: Line, doing: Line, core: Line, can_update: bool, starts_at_login: bool, seen: Wall
     }
-    /// `selected`, `diff`, `search`: not for a plugin.
+    /// `selected`, `diff`, `search`: not for a plugin. `root` is one of `checkouts`, or a folder in one, which can't be
+    /// changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
+    /// git doesn't say what changed. `outline`: of the file in the active tab, if it is one of this machine's.
     pub struct FileTreeView {
-        root: FileArg, checkouts: Vec<CheckoutRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool
-        ; default_branch: Line, selected: SelectedChange, diff: DiffView, search: SearchView
+        root: FileArg, checkouts: Vec<WorktreeRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool, outline: Vec<Symbol>
+        ; default_branch: Line, problem: Line, selected: SelectedChange, diff: DiffView, search: SearchView
     }
-    pub struct CheckoutRow { path: FileArg, main: bool, dirty: bool ; branch: Line, ahead: Count, behind: Count }
+    /// `line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.
+    pub struct Symbol { name: Line, kind: SymbolKind, line: u32, depth: u32 }
     /// `note`: why it isn't all of it.
     pub struct DiffView { text: String, loading: bool ; note: Line }
     pub struct SearchView { text: Line, loading: bool, hits: Vec<SearchHit>, more: Count }

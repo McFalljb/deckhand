@@ -65,9 +65,9 @@ declare module "deckhand" {
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   /**
    * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
-   * has it. Not for a plugin.
+   * has it. Not for a plugin. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing to edit.
    */
-  export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, };
+  export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, shortened?: boolean, };
   export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
   /**
    * When several fit an agent, the first of `NotStarted`, `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
@@ -146,7 +146,6 @@ declare module "deckhand" {
    */
   export type ChangedFiles = { names: Array<Line>, more: number, };
   export type ChangesTab = { root: FileArg, };
-  export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: Count, behind?: Count, };
   /**
    * What a project chose and doesn't have.
    */
@@ -246,9 +245,11 @@ declare module "deckhand" {
   export type Failed = { code: ErrorCode, message?: Line, };
   export type FileArg = string;
   /**
-   * `selected`, `diff`, `search`: not for a plugin.
+   * `selected`, `diff`, `search`: not for a plugin. `root` is one of `checkouts`, or a folder in one, which can't be
+   * changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
+   * git doesn't say what changed. `outline`: of the file in the active tab, if it is one of this machine's.
    */
-  export type FileTreeView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
+  export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
   /**
    * The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
    */
@@ -304,9 +305,11 @@ declare module "deckhand" {
   /**
    * Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that
    * isn't listed. `folder`: where it runs, as its note says it.
-   * `progress`: the step it is at. `recent`: its last runs, a line each.
+   * `schedule_words`: `schedule` as one reads it, *Weekdays at 9:00*. `progress`: the step it is at. `output`: the end of
+   * what the run that goes on said, or of its error; at most 600 bytes, without secrets. `recent`: its last runs, a line
+   * each.
    */
-  export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
+  export type JobRow = { job: JobId, name: Line, schedule: Line, schedule_words: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, output?: Text, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
   /**
    * 0 switches one off, and what is left out stays as it is. The last three stop a job that went wrong, and can't be
    * switched off.
@@ -577,6 +580,7 @@ declare module "deckhand" {
    * plugin. Nothing of it runs here, and the same package installed here still needs its own approval.
    */
   export type RemoteUiApproved = { package: Sha256, machine: MachineId, plugin: PluginId, at: Wall, };
+  export type Removing = "checking" | "removing";
   export type RestartPolicy = "always" | "on-failure" | "never";
   /**
    * What agents of one role may do. A capability or act that isn't there is denied.
@@ -704,6 +708,14 @@ declare module "deckhand" {
   export type Succeeded = { warnings: Array<Line>, };
   export type Support = "yes" | "no" | "partly";
   export type SwitchSetting = { command: CommandName, };
+  /**
+   * `line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.
+   */
+  export type Symbol = { name: Line, kind: SymbolKind, line: number, depth: number, };
+  /**
+   * What a name in a file's outline is.
+   */
+  export type SymbolKind = "function" | "method" | "struct" | "type" | "class" | "interface" | "enum" | "constant" | "module" | "heading" | "key";
   export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit?: Exit, };
   export type TabId = `tab_${number}` | `tab_${number}@${string}`;
   export type TabKind = "agent" | "shell" | "editor" | "diff" | "markdown" | "image" | "browser" | "app" | "changes";
@@ -816,6 +828,10 @@ declare module "deckhand" {
    * `order`: how the projects are sorted, those of every machine.
    */
   export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<RecentFolder>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+  /**
+   * `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
+   */
+  export type WorktreeRow = { path: FileArg, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
   /**
    * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.
    */

@@ -63,7 +63,13 @@ fn chosen(mut dice: Dice, own: Option<&str>) -> Vec<Step> {
             let often = match own {
                 Some(own) if own == *lane => (often * 2).max(6),
                 Some(_) => often,
-                None => if dice.below(3) == 0 { 0 } else { often },
+                None => {
+                    if dice.below(3) == 0 {
+                        0
+                    } else {
+                        often
+                    }
+                }
             };
             steps.extend(std::iter::repeat_n((*lane, name), often as usize));
         }

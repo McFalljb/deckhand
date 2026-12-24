@@ -645,20 +645,9 @@ impl Desk {
             return Err(Refusal::new(ErrorCode::NotNow, "The core was killed before it could answer."));
         }
         match said.expect("a hello is answered") {
-            CoreMessage::Welcome(welcome) => Ok(Someone {
-                link,
-                run,
-                epoch: welcome.store_epoch,
-                welcome,
-                peer,
-                kind,
-                seq: 0,
-                serial: Count::default(),
-                views: Replica::default(),
-                watches: vec![],
-                has_views: false,
-                held: vec![],
-            }),
+            CoreMessage::Welcome(welcome) => {
+                Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false, held: vec![] })
+            }
             CoreMessage::Refused(refused) => Err(refused.refusal),
             other => panic!("{other:?} before the hello was answered"),
         }

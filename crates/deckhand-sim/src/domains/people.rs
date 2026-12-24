@@ -1,7 +1,11 @@
 //! What the people at the links do, whatever it is about: they read slowly, leave and come back, answer late or twice, change
 //! their minds, and send the same again.
 
-use deckhand_protocol::{message::{ClientMessage, Ping}, policy::Level};
+use deckhand_protocol::{
+    command::desk::{RequestOutcome, RequestOutcomeReply as Outcome},
+    message::{ClientMessage, Final, Ping},
+    policy::Level,
+};
 use deckhand_core::{engine::io::Sent, probe::a_script};
 use serde_json::json;
 
@@ -11,7 +15,10 @@ use crate::{
 };
 
 #[derive(Default)]
-pub struct People;
+pub struct People {
+    /// The requests that ask about another's.
+    curious: Vec<usize>,
+}
 impl Lane for People {
     const STEPS: &[Step<Self>] = &[
         ("comes_back", 40, Self::comes_back),
@@ -25,6 +32,7 @@ impl Lane for People {
         ("yes", 6, Self::yes),
         ("no", 2, Self::no),
         ("cancels", 4, Self::cancels),
+        ("is_curious", 1, Self::is_curious),
         ("again", 4, Self::again),
         ("second_window", 1, Self::second_window),
         ("rights", 2, Self::rights),
@@ -33,6 +41,15 @@ impl Lane for People {
     ];
     const SOMETIMES: &[&str] = &["the core ended a link", "the user said yes", "the user said no", "a request was cancelled", "it still runs"];
     const WITH: &[&str] = &["scripts", "activity"];
+
+    /// Nobody is told what became of another's request. (One that never came is nobody's.)
+    fn at_rest(&mut self, run: &mut Run) {
+        for n in &self.curious {
+            let Some(end @ Final::Ok(_)) = &run.book[*n].end else { continue };
+            let said = end.clone().read::<RequestOutcome>().expect("an outcome");
+            assert!(matches!(said, Outcome::Unknown(_) | Outcome::NotRun(_)), "{} learns of another's request: {said:?}", run.book[*n]);
+        }
+    }
 }
 impl People {
     fn comes_back(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
@@ -80,6 +97,17 @@ impl People {
     }
     fn no(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         run.decides(dice, false)
+    }
+    /// An agent asks what became of another's request.
+    fn is_curious(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let (who, other) = dice.one_of([(1, 2), (2, 1)])?;
+        let of = dice.one_of(run.book.iter().filter(|asked| asked.who == other).map(|asked| asked.id))?;
+        if !run.is_here(who) {
+            return None;
+        }
+        self.curious.push(run.next_request());
+        run.asks(who, RequestOutcome { request: of }, Does::nothing("it only asks"));
+        Some(())
     }
     fn cancels(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         run.cancels(dice)

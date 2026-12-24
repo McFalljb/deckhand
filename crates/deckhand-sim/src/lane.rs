@@ -45,8 +45,18 @@ pub enum What {
     /// The holder starts a program with this key.
     Runs(u64),
     /// The store has this row, with this in it. `shared`: others change it, too.
-    Row { table: &'static str, key: String, has: Value, shared: bool },
-    File { at: String, text: String },
+    Row {
+        table: &'static str,
+        key: String,
+        has: Value,
+        shared: bool,
+    },
+    File {
+        at: String,
+        text: String,
+    },
+    /// Nothing at all, and why that is right.
+    Nothing(&'static str),
 }
 impl Does {
     fn of(what: What) -> Self {
@@ -71,6 +81,10 @@ impl Does {
     }
     pub fn saves(at: impl Into<String>, text: impl Into<String>) -> Self {
         Self::of(What::File { at: at.into(), text: text.into() })
+    }
+    /// For a request that changes nothing and starts nothing: why.
+    pub fn nothing(why: &'static str) -> Vec<Self> {
+        vec![Self::of(What::Nothing(why)).perhaps()]
     }
     pub fn perhaps(self) -> Self {
         Self { must: false, ..self }

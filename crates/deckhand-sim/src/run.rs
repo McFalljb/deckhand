@@ -152,9 +152,10 @@ impl Run {
     pub fn next_request(&self) -> usize {
         self.book.len()
     }
-    /// `does`: everything that the request changes, starts or asks of others, in this order. What it does and isn't here makes
+    /// `does`: everything that the request changes, starts or asks of others, in this order. Whatever acts and isn't here makes
     /// the run fail.
     pub fn asks(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) -> &mut Asked {
+        assert!(!does.is_empty(), "say what it does, or that it does `Does::nothing`, and why");
         let (command, reasons) = (command.into(), self.reasons_for(who));
         let id = self.desk.asks(&mut self.people[who].it, command.clone());
         if self.is_loud {
@@ -746,7 +747,17 @@ impl Run {
     /// How everything stands, without names and numbers: for the count of different situations.
     pub fn shape(&self) -> u64 {
         let of = |byte: u8, hash: u64| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-        let people = self.people.iter().flat_map(|it| [match it.is { Is::Here => 0, Is::Away { .. } => 1, Is::Over => 2 }, it.reads as u8, it.level as u8]);
+        let people = self.people.iter().flat_map(|it| {
+            [
+                match it.is {
+                    Is::Here => 0,
+                    Is::Away { .. } => 1,
+                    Is::Over => 2,
+                },
+                it.reads as u8,
+                it.level as u8,
+            ]
+        });
         let whole = [self.calls.len(), self.jobs().len(), self.troubles.len(), self.desk.there.0.borrow().holder.unread()].map(|it| it as u8);
         let open = self.book.iter().filter(|asked| !asked.is_over()).flat_map(Asked::shape);
         people.chain(whole).chain(open).fold(0xcbf2_9ce4_8422_2325, |hash, byte| of(byte, hash))

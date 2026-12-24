@@ -2966,13 +2966,19 @@ export type TasksFact = { running: Array<TaskBeganFact>, };
 export type TemplateChange = { tool: Line, set: Inherited, why_not?: Line, };
 export type TemplateId = `tpl_${string}` | `tpl_${string}@${string}`;
 /**
- * `changes`: what isn't there as the template has it, or wasn't.
+ * A project that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.
+ * `applied_rev`: the one its tools were set to last. `overridden`: tools for which the project chose by itself.
+ * `changes`: what isn't there as the template has it, or wasn't before this was done.
  */
-export type TemplateProjectRow = { project: ProjectId, applied: Array<Line>, blocked: Array<Line>, overridden: Array<Line>, changes: Array<TemplateChange>, };
+export type TemplateLink = { project: ProjectId, template: TemplateId, applied_rev: number, applied: Array<Line>, blocked: Array<Line>, overridden: Array<Line>, changes: Array<TemplateChange>, pinned_rev?: number, };
 /**
  * `projects`: those that follow it, or the one it is used in.
  */
-export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, projects?: Array<TemplateProjectRow>, };
+export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, projects?: Array<TemplateLink>, };
+/**
+ * `rev` counts up with every edit. `model`: the harness's own without one.
+ */
+export type TemplateRow = { template: TemplateId, rev: number, name: Line, harness: HarnessId, choices: Array<ToolChoice>, model?: Line, };
 /**
  * Shows a terminal on this client. `have`: what it still has of it.
  */
@@ -3042,7 +3048,10 @@ export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], harnesses
 export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
 export type ToolStep = { step: Line, outcome: Line, };
 export type ToolsReply = { tools: Array<ToolRow>, managed_only: ManagedOnly, trace?: Array<ToolElsewhere>, compare?: Array<ToolElsewhere>, };
-export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
+/**
+ * `templates_problem`: why they can't be read.
+ */
+export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, templates_problem?: Line, };
 export type TrashId = `trash_${number}` | `trash_${number}@${string}`;
 export type TrashedFile = { trash: TrashId, path: HostPath, };
 export type TurnBeganFact = { prompt?: Line, };

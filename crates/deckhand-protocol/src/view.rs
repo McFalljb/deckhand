@@ -20,7 +20,7 @@ use crate::{
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy},
         files::{ChangeRow, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
-        library::{NativeRow, ProfileRow, ProposalRow, SkillRow, ToolRow},
+        library::{NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
     },
     error::{ErrorCode, Refusal},
@@ -601,7 +601,8 @@ wire! {
     pub struct JobsView { jobs: Vec<JobRow>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
     pub struct AtlasView { name: Line, open: bool, mark: Mark, proposals: Vec<ProposalRow>, memory_indexing: bool ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, warning: Line }
     pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
-    pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow> ; project: ProjectId }
+    /// `templates_problem`: why they can't be read.
+    pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow>, templates: Vec<TemplateRow>, links: Vec<TemplateLink> ; project: ProjectId, templates_problem: Line }
 
     /// `roles`: what subagents and the others used, on every account.
     pub struct UsageView { rows: Vec<UsageRow>, roles: Vec<RoleUsage> }

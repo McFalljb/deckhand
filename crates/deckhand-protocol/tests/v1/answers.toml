@@ -2293,7 +2293,7 @@ args.selections = "choices"
 answer.id = "template"
 answer.sync_change_id = "synced"
 answer.previews = "projects"
-answer."previews.mode" = "gone: echo"
+answer."previews.mode" = "projects.pinned_rev" # none: `live`
 answer."previews.rev" = "rev"
 answer."previews.items.id" = "projects.applied"
 answer."previews.items.mode" = "projects.changes.set"
@@ -2304,7 +2304,7 @@ answer."previews.removed" = "projects.changes.tool"
 [setup_template_apply]
 args.mode = "pinned"
 answer.preview = "projects"
-answer."preview.mode" = "gone: echo"
+answer."preview.mode" = "projects.pinned_rev" # none: `live`
 answer."preview.rev" = "rev"
 answer."preview.items.id" = "projects.applied"
 answer."preview.items.mode" = "projects.changes.set"
@@ -2315,7 +2315,7 @@ answer."preview.removed" = "projects.changes.tool"
 [setup_template_sync]
 answer.template_id = "template"
 answer.previews = "projects"
-answer."previews.mode" = "gone: echo"
+answer."previews.mode" = "projects.pinned_rev" # none: `live`
 answer."previews.rev" = "rev"
 answer."previews.items.id" = "projects.applied"
 answer."previews.items.mode" = "projects.changes.set"
@@ -2324,7 +2324,7 @@ answer."previews.items.reason" = "projects.changes.why_not"
 answer."previews.items.change" = "projects.changes.tool"
 answer."previews.removed" = "projects.changes.tool"
 [setup_template_unlink]
-answer.template_id = "gone: only what the project had; `library.template_sync` with `preview` lists who follows it"
+answer.template_id = "view.tools: links.template"
 
 # ---- the ledger, proposals and grants
 [ledger_list]

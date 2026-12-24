@@ -302,9 +302,13 @@ wire! {
     pub struct ToolElsewhere { tool: Line, on: bool, why: ToolRule ; project: ProjectId, reason: Line }
     pub struct PromptReply { path: HostPath, change: ChangeId }
     /// `projects`: those that follow it, or the one it is used in.
-    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, projects: Vec<TemplateProjectRow> }
-    /// `changes`: what isn't there as the template has it, or wasn't.
-    pub struct TemplateProjectRow { project: ProjectId, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line>, changes: Vec<TemplateChange> }
+    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, projects: Vec<TemplateLink> }
+    /// `rev` counts up with every edit. `model`: the harness's own without one.
+    pub struct TemplateRow { template: TemplateId, rev: u32, name: Line, harness: HarnessId, choices: Vec<ToolChoice> ; model: Line }
+    /// A project that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.
+    /// `applied_rev`: the one its tools were set to last. `overridden`: tools for which the project chose by itself.
+    /// `changes`: what isn't there as the template has it, or wasn't before this was done.
+    pub struct TemplateLink { project: ProjectId, template: TemplateId, applied_rev: u32, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line>, changes: Vec<TemplateChange> ; pinned_rev: u32 }
     /// `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
     pub struct TemplateChange { tool: Line, set: Inherited ; why_not: Line }
     pub struct AdoptionsReply { backups: Vec<AdoptionRow> }

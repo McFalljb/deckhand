@@ -11,7 +11,7 @@ use crate::{
         desk::{AnsweredRequest, RequestOutcomeReply},
         each_command,
         files::{DocChange, DocEdit, DocImage},
-        library::InstructionRow,
+        library::{InstructionRow, TemplateReply},
         pages::AppCall,
     },
     error::ErrorCode,
@@ -23,7 +23,7 @@ use crate::{
     message::{ClientMessage, CoreMessage, Final, FromCore, WithReply, read_client, read_core, write},
     number::Count,
     sample::{Sample, Source},
-    view::{SessionRow, UsageView},
+    view::{SessionRow, ToolsView, UsageView},
 };
 
 const THERE: MachineId = MachineId([0x3f, 0x9a, 0x0c, 0x11, 0xd2, 0xe4, 0xb5, 0xa6]);
@@ -457,6 +457,30 @@ fn a_job_can_be_nobodys() {
     assert_eq!(taken(json!({ "type": "job.set_owner", "job": "job_1", "owner": nobody })), Ok(()));
     assert_eq!(taken(json!({ "type": "job.create", "owner": nobody })), Ok(()));
     assert_eq!(taken(json!({ "type": "job.set_owner", "job": "job_1" })), Ok(()));
+}
+
+/// v1's Settings lists the setups. For each project it says which one it follows, whether later edits reach it, whether
+/// its tools are as the setup has them now, and what bringing them there would change.
+#[test]
+fn who_follows_a_setup_is_said() {
+    let setup = json!({ "template": "tpl_1", "rev": 3, "name": "Review", "harness": "pi", "model": "m", "choices": [{ "tool": "skill:review", "set": "on" }, { "tool": "mcp:db", "set": "off" }] });
+    let follows = |project: &str, applied_rev: u32, more: Value| {
+        let mut link = json!({ "project": project, "template": "tpl_1", "applied_rev": applied_rev, "applied": [], "blocked": [], "overridden": [], "changes": [] });
+        link.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        link
+    };
+    let links = [
+        follows("prj_1", 3, json!({ "applied": ["skill:review", "mcp:db"] })),
+        // edited since, and one that it doesn't set any more
+        follows("prj_2", 2, json!({ "applied": ["skill:review", "mcp:db"], "changes": [{ "tool": "mcp:db", "set": "off" }, { "tool": "skill:old", "set": "inherit" }] })),
+        follows("prj_3", 1, json!({ "pinned_rev": 1, "applied": ["skill:review"] })),
+        follows("prj_4", 3, json!({ "overridden": ["skill:review"], "blocked": ["mcp:db"], "changes": [{ "tool": "skill:review", "set": "on", "why_not": "This project chose otherwise." }, { "tool": "mcp:db", "set": "off", "why_not": "It isn't there." }] })),
+    ];
+    assert_eq!(comes_back_as::<ToolsView>(&json!({ "harnesses": [], "tools": [], "templates": [setup], "links": links })), Ok(()));
+    let unread = json!({ "harnesses": [], "tools": [], "templates": [], "links": [], "templates_problem": "setup-templates.json can't be read." });
+    assert_eq!(comes_back_as::<ToolsView>(&unread), Ok(()));
+    let reply = json!({ "template": "tpl_1", "rev": 3, "projects": links });
+    assert_eq!(comes_back_as::<TemplateReply>(&reply), Ok(()));
 }
 
 /// Two rules for one part of a harness's setup are two, and one of them can be removed.

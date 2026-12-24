@@ -45441,14 +45441,19 @@
       "pattern": "^tpl_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
       "type": "string"
     },
-    "TemplateProjectRow": {
-      "description": "`changes`: what isn't there as the template has it, or wasn't.",
+    "TemplateLink": {
+      "description": "A project that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.\n`applied_rev`: the one its tools were set to last. `overridden`: tools for which the project chose by itself.\n`changes`: what isn't there as the template has it, or wasn't before this was done.",
       "properties": {
         "applied": {
           "items": {
             "$ref": "#/$defs/Line"
           },
           "type": "array"
+        },
+        "applied_rev": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "blocked": {
           "items": {
@@ -45468,12 +45473,25 @@
           },
           "type": "array"
         },
+        "pinned_rev": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "project": {
           "$ref": "#/$defs/ProjectId"
+        },
+        "template": {
+          "$ref": "#/$defs/TemplateId"
         }
       },
       "required": [
         "project",
+        "template",
+        "applied_rev",
         "applied",
         "blocked",
         "overridden",
@@ -45496,7 +45514,7 @@
         },
         "projects": {
           "items": {
-            "$ref": "#/$defs/TemplateProjectRow"
+            "$ref": "#/$defs/TemplateLink"
           },
           "type": [
             "array",
@@ -45525,6 +45543,49 @@
       "required": [
         "template",
         "rev"
+      ],
+      "type": "object"
+    },
+    "TemplateRow": {
+      "description": "`rev` counts up with every edit. `model`: the harness's own without one.",
+      "properties": {
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/ToolChoice"
+          },
+          "type": "array"
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "$ref": "#/$defs/Line"
+        },
+        "rev": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "template": {
+          "$ref": "#/$defs/TemplateId"
+        }
+      },
+      "required": [
+        "template",
+        "rev",
+        "name",
+        "harness",
+        "choices"
       ],
       "type": "object"
     },
@@ -46097,6 +46158,7 @@
       "type": "object"
     },
     "ToolsView": {
+      "description": "`templates_problem`: why they can't be read.",
       "properties": {
         "harnesses": {
           "items": {
@@ -46104,10 +46166,32 @@
           },
           "type": "array"
         },
+        "links": {
+          "items": {
+            "$ref": "#/$defs/TemplateLink"
+          },
+          "type": "array"
+        },
         "project": {
           "anyOf": [
             {
               "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "templates": {
+          "items": {
+            "$ref": "#/$defs/TemplateRow"
+          },
+          "type": "array"
+        },
+        "templates_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
             },
             {
               "type": "null"
@@ -46123,7 +46207,9 @@
       },
       "required": [
         "harnesses",
-        "tools"
+        "tools",
+        "templates",
+        "links"
       ],
       "type": "object"
     },

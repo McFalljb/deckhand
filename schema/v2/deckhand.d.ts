@@ -712,6 +712,21 @@ declare module "deckhand" {
   export type TaskId = `task_${number}` | `task_${number}@${string}`;
   export type TaskKind = "command" | "watch" | "timer" | "subagent" | "detached";
   export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
+  /**
+   * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
+   */
+  export type TemplateChange = { tool: Line, set: Inherited, why_not?: Line, };
+  export type TemplateId = `tpl_${string}` | `tpl_${string}@${string}`;
+  /**
+   * A project that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.
+   * `applied_rev`: the one its tools were set to last. `overridden`: tools for which the project chose by itself.
+   * `changes`: what isn't there as the template has it, or wasn't before this was done.
+   */
+  export type TemplateLink = { project: ProjectId, template: TemplateId, applied_rev: number, applied: Array<Line>, blocked: Array<Line>, overridden: Array<Line>, changes: Array<TemplateChange>, pinned_rev?: number, };
+  /**
+   * `rev` counts up with every edit. `model`: the harness's own without one.
+   */
+  export type TemplateRow = { template: TemplateId, rev: number, name: Line, harness: HarnessId, choices: Array<ToolChoice>, model?: Line, };
   export type Text = string;
   export type TextSize = "small" | "medium" | "default" | "large";
   export type Tick = Record<symbol, never>;
@@ -737,7 +752,10 @@ declare module "deckhand" {
   export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
   export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
   export type ToolStep = { step: Line, outcome: Line, };
-  export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
+  /**
+   * `templates_problem`: why they can't be read.
+   */
+  export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, templates_problem?: Line, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
   export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
   export type Typed = unknown;

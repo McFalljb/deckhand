@@ -286,6 +286,8 @@ export class ScriptedCore {
   /** Up to which number of a page's requests nobody can say any more what became of them. */
   private letGo = new Map<string, number>();
   private readonly seen = new Map<RequestId, string>();
+  /** These may come once more. */
+  private readonly saidNotRun = new Set<RequestId>();
   private readonly does = new Map<string, Does<CommandName>>();
   private readonly asked = new Map<string, string>();
   private lastAsk = 0;
@@ -453,8 +455,11 @@ export class ScriptedCore {
     switch (message.type) {
       case "command": {
         const said = json(message.command);
-        this.expect((this.seen.get(message.id) ?? said) === said, `${message.id} was another command before`);
+        const before = this.seen.get(message.id);
+        this.expect((before ?? said) === said, `${message.id} was another command before`);
+        this.expect(before === undefined || this.saidNotRun.has(message.id), `${message.id} came again, and nobody had said that it didn't run`);
         this.seen.set(message.id, said);
+        this.saidNotRun.delete(message.id);
         return this.command(end, { id: message.id, command: message.command, state: "running" });
       }
       case "received": {
@@ -618,7 +623,11 @@ export class ScriptedCore {
   }
   private outcome(id: RequestId): Commands["request.outcome"]["reply"] {
     const it = this.requests.get(id);
-    if (!it) return { state: this.neverRan(id) ? "not_run" : "unknown" };
+    if (!it) {
+      if (!this.neverRan(id)) return { state: "unknown" };
+      this.saidNotRun.add(id);
+      return { state: "not_run" };
+    }
     if (it.state === "lost") return { state: "unknown" };
     if (typeof it.state === "string") return { state: "running" };
     const { final, streams } = it.state;

@@ -22,6 +22,12 @@ function follow(run: Promise<Ended>): { is: string; times: number } {
   return it;
 }
 const close = (page: Core, n = 1) => follow(page.run("tab.close", { tab: `tab_${n}` }));
+/** For what has to end at once, without the core. */
+async function atOnce(run: Promise<Ended>): Promise<string> {
+  const it = follow(run);
+  await new Promise(setImmediate);
+  return it.is;
+}
 const states = (page: Core) => [...page.shown.getState().open.values()].map((it) => it.state);
 const count = (list: readonly { type: string }[], type: string) => list.filter((it) => it.type === type).length;
 
@@ -35,8 +41,8 @@ test("a command ends with its reply or its refusal, and only one that the core t
   assert.deepEqual([one, two, states(page)], [{ is: "ok", times: 1 }, { is: "busy", times: 1 }, []]);
   const heard = core.heard.length;
   assert.equal(page.can("tab.keep"), false);
-  assert.deepEqual(await page.run("tab.keep", { tab: "tab_1" } as never), { end: "not_run", why: "not_allowed" });
-  assert.deepEqual(await page.run("file.trash", { paths: ["x".repeat(17 << 20)] } as never), { end: "not_run", why: "too_large" });
+  assert.equal(await atOnce(page.run("tab.keep", { tab: "tab_1" } as never)), "not_allowed");
+  assert.equal(await atOnce(page.run("file.trash", { paths: ["x".repeat(17 << 20)] } as never)), "too_large");
   await core.clock.pass(5);
   assert.equal(core.heard.length, heard);
   core.check();
@@ -149,6 +155,24 @@ test("when the core knows nothing any more, nothing is sent again", async () => 
   }
 });
 
+test("while one may have to be sent again, no answer to a later one is acknowledged: the core would forget that the first never came", async () => {
+  const { core, browser, page } = await connected();
+  const first = close(page, 1);
+  browser.cut();
+  let second = first;
+  const stop = page.onLive(() => {
+    second = close(page, 2);
+    browser.stall(500); // what goes after it, the first one again, is still under way when that link goes too
+  });
+  while (second.is === "open") await core.clock.pass(1);
+  stop();
+  assert.deepEqual([first.is, second.is, core.did.length], ["open", "ok", 1]);
+  browser.cut();
+  await core.clock.pass(BACK);
+  assert.deepEqual([first, core.did.length], [{ is: "ok", times: 1 }, 2]);
+  core.check();
+});
+
 test("one that is only for its link is never sent on another", async () => {
   const { core, browser, page } = await connected();
   const { no } = page.shown.getState().link;
@@ -156,7 +180,7 @@ test("one that is only for its link is never sent on another", async () => {
   browser.cut();
   await core.clock.pass(BACK);
   assert.deepEqual([it, core.did.length], [{ is: "link_lost", times: 1 }, 0]);
-  assert.deepEqual(await page.run("terminal.send_text", {} as never, { link: no }), { end: "not_run", why: "link_lost" });
+  assert.equal(await atOnce(page.run("terminal.send_text", {} as never, { link: no })), "link_lost");
   core.check();
 });
 
@@ -219,7 +243,7 @@ test("the questions are shown oldest first, as the same objects, and one without
   await core.clock.pass(5);
   asks(page.shown.getState()).forEach((it, n) => assert.equal(it, all[n]));
   assert.deepEqual(all.map(mayAccept), [false, true, true]);
-  assert.deepEqual(await page.decide(all[0], true), { end: "not_run", why: "not_allowed" });
+  assert.equal(await atOnce(page.decide(all[0], true)), "not_allowed");
   const no = follow(page.decide(all[0], false));
   await core.clock.pass(5);
   assert.equal(no.is, "ok");
@@ -231,13 +255,13 @@ test("a yes is only for what was read: not for a changed row, nor on another lin
   const [read] = asks(page.shown.getState());
   core.show({ confirmations: { ask_1: row("ask_1", 1, "b") } } as Views);
   await core.clock.pass(5);
-  assert.deepEqual(await page.decide(read, true), { end: "not_run", why: "changed" });
+  assert.equal(await atOnce(page.decide(read, true)), "changed");
   const [now] = asks(page.shown.getState());
   browser.cut();
   await core.clock.pass(5);
-  assert.deepEqual(await page.decide(now, true), { end: "not_run", why: "offline" });
+  assert.equal(await atOnce(page.decide(now, true)), "offline");
   await core.clock.pass(BACK);
-  assert.deepEqual(await page.decide(now, true), { end: "not_run", why: "link_lost" }, "the row is the same, but it wasn't read on this link");
+  assert.equal(await atOnce(page.decide(now, true)), "link_lost", "the row is the same, but it wasn't read on this link");
   const [again] = asks(page.shown.getState());
   const yes = follow(page.decide(again, true));
   browser.cut();

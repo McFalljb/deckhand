@@ -183,8 +183,9 @@ fn has_journal_with_pages(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         file => file?.take(20).read_to_end(&mut head)?,
     };
-    // the first byte says whether it counts, and the last four how many pages the file had
-    Ok(head.first().is_some_and(|byte| *byte != 0) && !(head.starts_with(&MAGIC) && head[16..] == [0; 4]))
+    // the first byte says whether it counts, and the last four how many pages the file had. (One that ends before that doesn't
+    // say that there were none)
+    Ok(head.first().is_some_and(|byte| *byte != 0) && !(head.starts_with(&MAGIC) && head.get(16..) == Some(&[0; 4])))
 }
 
 fn beside(path: &Path, end: &str) -> PathBuf {

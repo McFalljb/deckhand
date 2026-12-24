@@ -35,9 +35,19 @@ enum Then {
     PowerCut(u64),
 }
 
+const TROUBLES: [Trouble; 4] = [Trouble::Killed, Trouble::Full, Trouble::NoSync, Trouble::LostOnce];
+
+/// Every trouble at every step of a commit that waits and of one that doesn't, and then the power goes.
+fn on_purpose() -> Vec<Vec<Then>> {
+    let one = |trouble, waits, at| {
+        let changes = |key| vec![(key, Some(3000))];
+        vec![Then::Commit(changes(0), false), Then::Troubled(changes(1), waits, at, trouble), Then::PowerCut(at as u64)]
+    };
+    TROUBLES.iter().flat_map(|trouble| [false, true].into_iter().flat_map(move |waits| (0..16).map(move |at| one(*trouble, waits, at)))).collect()
+}
 fn histories() -> impl Strategy<Value = Vec<Then>> {
     let changes = || prop::collection::vec((0..12_u8, prop::option::weighted(0.8, 0..9000_u16)), 0..6);
-    let trouble = prop::sample::select(vec![Trouble::Killed, Trouble::Full, Trouble::NoSync, Trouble::LostOnce]);
+    let trouble = prop::sample::select(TROUBLES.to_vec());
     let then = prop_oneof![
         6 => (changes(), any::<bool>()).prop_map(|(changes, waits)| Then::Commit(changes, waits)),
         4 => (changes(), any::<bool>(), 0..16_usize, trouble).prop_map(|(changes, waits, at, trouble)| Then::Troubled(changes, waits, at, trouble)),
@@ -215,21 +225,24 @@ fn commit(rows: &mut Rows, changes: &Changes, waits: bool) -> rusqlite::Result<u
 #[test]
 fn what_was_said_to_last_does_through_200_histories() {
     drive::begin();
-    let met = std::cell::RefCell::new(BTreeMap::<_, usize>::new());
-    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() });
-    let ran = runner.run(&histories(), |history| {
+    let goes_through = |history: &[Then]| {
         let folder = tempfile::tempdir().unwrap();
         let mut told = Told::new(&folder.path().canonicalize().unwrap());
         history.iter().for_each(|then| told.does(then));
-        told.met.iter().for_each(|(what, times)| *met.borrow_mut().entry(*what).or_default() += times);
+        told.met
+    };
+    // (chance has another seed each time, and can miss what is rare: so what has to be met is met here)
+    let mut met = BTreeMap::<_, usize>::new();
+    on_purpose().iter().flat_map(|history| goes_through(history)).for_each(|(what, times)| *met.entry(what).or_default() += times);
+    for what in ["done, then killed", "killed, and there", "killed, and not there", "done all the same", "refused", "a power cut that took something", "a power cut that took nothing"] {
+        assert!(met.contains_key(what), "{what} was never tried: {met:?}");
+    }
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() });
+    let ran = runner.run(&histories(), |history| {
+        goes_through(&history);
         Ok(())
     });
     ran.unwrap_or_else(|why| panic!("{why}"));
-    let met = met.into_inner();
-    println!("{met:?}");
-    for what in ["done, then killed", "killed, and there", "killed, and not there", "done all the same", "refused", "a power cut that took something", "a power cut that took nothing"] {
-        assert!(met.get(what).is_some_and(|times| *times > 5), "{what} was hardly ever tried: {met:?}");
-    }
 }
 
 /// The one that SQLite's own ways don't have: nothing is changed, and all that was committed before has to be on the drive.

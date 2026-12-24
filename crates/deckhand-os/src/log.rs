@@ -179,16 +179,23 @@ mod tests {
     fn several_that_find_it_too_long_make_one_old_one() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.log");
+        // (each adds a line, and then the next one with all the others: so whenever it is too long, all of them find that)
+        let all_at_once = std::sync::Barrier::new(4);
         std::thread::scope(|scope| {
             for writer in 0..4 {
-                let mut log = Log::new(path.clone(), 100, 200);
-                scope.spawn(move || (0..500).for_each(|n| assert!(log.add(format!("{writer} {n:05}").as_bytes()))));
+                let (mut log, all_at_once) = (Log::new(path.clone(), 100, 200), &all_at_once);
+                scope.spawn(move || {
+                    for n in 0..500 {
+                        all_at_once.wait();
+                        assert!(log.add(format!("{writer} {n:05}").as_bytes()));
+                    }
+                });
             }
         });
         let read = |n| std::fs::read_to_string(old(&path, n)).ok();
         let all: Vec<_> = (0..=200).map_while(read).collect();
         assert_eq!(all.concat().lines().collect::<std::collections::BTreeSet<_>>().len(), 2000, "no line is lost");
-        // (one gets longer while somebody is at it)
-        assert!(all.len() > 5 && all[1..].iter().all(|old| old.len() >= 100), "{:?}", all.iter().map(String::len).collect::<Vec<_>>());
+        // (one is less than 100 bytes long when four lines of 8 come, and four more can come before it is moved)
+        assert!(all.len() >= 2000 * 8 / 160 && all[1..].iter().all(|old| old.len() >= 100), "{:?}", all.iter().map(String::len).collect::<Vec<_>>());
     }
 }

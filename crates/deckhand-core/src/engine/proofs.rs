@@ -418,7 +418,7 @@ fn whoever_doesnt_answer_is_given_up() {
 fn a_call_has_as_long_as_what_it_does_takes() {
     let mut desk = Desk::new();
     let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-    for (script, seconds) in [("copy x", 10), ("page 30000", 40), ("page", 70), ("page 4000000", 610), ("upload", 190)] {
+    for (script, seconds) in [("copy x", 10), ("page 30000", 40), ("page", 70), ("page 0", 70), ("page 1000", 11), ("page 4000000", 610), ("upload", 190)] {
         desk.runs(&mut agent, script);
         assert_eq!(desk.answer(&mut agent), Pending);
         desk.later(Duration::from_secs(seconds - 1));
@@ -1464,6 +1464,13 @@ fn a_command_for_another_machine_passes_this_sides_gate_first() {
     // What it shows here is copied here.
     desk.asks(&mut window, serde_json::from_str::<Command>(r#"{"type":"terminal.copy_selection","tab":"tab_1@0707070707070707"}"#).unwrap());
     assert_ne!(desk.answer(&mut window), Refused(ErrorCode::NotAccepting));
+    // And a conversation of this machine goes to a project of the other. All others name things of one.
+    let copy = r#"{"type":"conversation.resume_copy","conversation":"conv_1","to":"0707070707070707","project":"prj_2@0707070707070707","core":"1"}"#;
+    let mixed = r#"{"type":"tab.move","tab":"tab_1","pane":"pane_1@0707070707070707"}"#;
+    for (command, want) in [(copy, ErrorCode::Unsupported), (mixed, ErrorCode::MixedMachines)] {
+        desk.asks(&mut window, serde_json::from_str::<Command>(command).unwrap());
+        assert_eq!(desk.answer(&mut window), Refused(want), "{command}");
+    }
 }
 
 // ---- views

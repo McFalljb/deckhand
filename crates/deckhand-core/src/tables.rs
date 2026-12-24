@@ -218,10 +218,11 @@ commands! {
 }
 
 /// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at
-/// this one, or copied and opened here. (W4-G completes the list.)
+/// this one, or copied and opened here, or go from this one to the other. Each looks itself whether what it names fits
+/// together. (W4-G completes the list.)
 pub(crate) const fn stays_here(command: CommandName) -> bool {
     use CommandName::*;
-    matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink)
+    matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
 }
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.

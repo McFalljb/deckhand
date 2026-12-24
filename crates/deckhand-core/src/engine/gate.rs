@@ -38,9 +38,12 @@ pub(super) enum Whose<'a> {
 }
 impl<'a> Whose<'a> {
     pub fn of(command: &'a Rc<Command>, handlers: Handlers) -> Result<Self, Refusal> {
+        // (first: what is done here may name things of two machines, like a copy that goes from one to the other)
+        if tables::stays_here(command.name()) {
+            return Ok(Self::Ours(handlers(command)));
+        }
         match machine_of(&mut (**command).clone()) {
             Ok(None) => Ok(Self::Ours(handlers(command))),
-            Ok(Some(_)) if tables::stays_here(command.name()) => Ok(Self::Ours(handlers(command))),
             Ok(Some(machine)) => Ok(Self::Elsewhere(Elsewhere { machine, command: command.clone() })),
             Err(_) => Err(Refusal::new(ErrorCode::MixedMachines, "This names things on two machines.")),
         }

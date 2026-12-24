@@ -115,7 +115,8 @@ fn effect(what: &CallWhat) -> Effect {
 
 /// How long a command takes that the window does in a tab. (v1's times: `tab_host_deadline`.)
 fn takes(command: &Command) -> Duration {
-    let asked = |ms: Option<u32>| ms.map_or(PAGE_WAIT, |ms| Duration::from_millis(ms.into()).min(ASKED_WAIT_MAX));
+    // (0 is none given)
+    let asked = |ms: Option<u32>| ms.filter(|ms| *ms > 0).map_or(PAGE_WAIT, |ms| Duration::from_millis(ms.into()).min(ASKED_WAIT_MAX));
     match command {
         Command::BrowserWait(it) => asked(it.timeout_ms),
         Command::AppCall(it) => asked(it.timeout_ms),

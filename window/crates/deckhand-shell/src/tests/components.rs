@@ -487,8 +487,7 @@ fn a_component_has_the_room_its_place_gives_it() {
         assert_eq!(slot(&mut rig).size.height, px(80.), "{align}");
     }
     if cfg!(target_os = "macos") {
-        let mut rig =
-            drawn(&panel("", "ui.Stack.new().size_full().child(ui.Row.new().align('center').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical()).child(div().w(100).h(20)))"));
+        let mut rig = drawn(&panel("", "ui.Stack.new().size_full().child(ui.Row.new().align('center').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical()).child(div().w(100).h(20)))"));
         let image = rig.cx.capture_screenshot(rig.window).unwrap();
         let scale = image.width() / 1200;
         let inked = (0..80 * scale).filter(|y| (90 * scale..120 * scale).any(|x| image.get_pixel(x, *y) != image.get_pixel(300 * scale, *y))).count();

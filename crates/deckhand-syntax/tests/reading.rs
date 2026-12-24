@@ -130,6 +130,23 @@ fn ordinary_files_have_colours_and_an_outline() {
     }
 }
 
+/// Generated files of half a megabyte in which no line ends with a semicolon or a comma.
+#[test]
+fn a_long_file_without_semicolons_is_read() {
+    let files = [
+        ("go", "package a\n\nconst (\n", "\tEvent00001 = 1\n", ")\n"),
+        ("javascript", "", "exports.name00001 = lib.name00001\n", ""),
+        ("typescript", "interface A {\n", "  field00001: string\n", "}\n"),
+        ("typescript", "interface A {\n", "  field00001: Array<string>\n", "}\n"),
+        ("tsx", "const icon = <svg>\n", "  <path d=\"M0 0\" /> // a -\n\n", "</svg>\n"),
+    ];
+    let read = files.map(|(name, head, line, foot)| {
+        let text = [head, &line.repeat(((512 << 10) - 100) / line.len()), foot].concat();
+        read(language(name), &text).map(|code| !code.spans.is_empty())
+    });
+    assert_eq!(read, [Ok(true); 5]);
+}
+
 /// Every file of this repository, as it is, as one JSON string, and in a code block. That is decided before the text is
 /// parsed, so each is stopped soon after.
 #[test]

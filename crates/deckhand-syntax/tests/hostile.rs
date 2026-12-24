@@ -3,7 +3,7 @@
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{ROOM, SYNTAX, read, samples};
 use deckhand_syntax::{Language, Limits, Refused, Token};
@@ -16,17 +16,8 @@ const PIECES: &[&str] = &[
 ];
 
 /// What is repeated, and how the text ends.
-const WORST: &[(&str, &str, &str)] = &[
-    ("cpp", "\r\n/*", ""),
-    ("css", "__a ", ""),
-    ("css", "\né", ""),
-    ("ini", "\n", "\n{"),
-    ("json", "[", ""),
-    ("objc", "@", "\n}"),
-    ("rust", "\n---\n", "\n}"),
-    ("shell", "`", ""),
-    ("zig", "\n---\n", ";"),
-];
+const WORST: &[(&str, &str, &str)] =
+    &[("cpp", "\r\n/*", ""), ("css", "__a ", ""), ("css", "\né", ""), ("ini", "\n", "\n{"), ("json", "[", ""), ("rust", "\n---\n", "\n}"), ("shell", "`", ""), ("zig", "\n---\n", ";")];
 
 fn repeated(piece: &str, bytes: usize) -> String {
     piece.repeat(bytes / piece.len())
@@ -73,13 +64,13 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
     }
 }
 
-/// The one kind of text that takes longer: up to 2.1 seconds were measured. An error makes Tree-sitter go through all
+/// The one kind of text that takes longer: up to 5.9 seconds were measured. An error makes Tree-sitter go through all
 /// that is open many times.
 #[test]
 fn long_chains_with_an_error_after_them_end_a_little_later() {
     let chains = format!("{}\n", "a=".repeat(19_500)).repeat(4);
-    for (name, text) in [("go", &"a:\n ".repeat(100_000)), ("typescript", &chains), ("zig", &chains)] {
-        costs_little(name, &format!("{text}\n}}"), Duration::from_secs(5));
+    for (name, text) in [("go", &"a:\n ".repeat(100_000)), ("typescript", &chains), ("zig", &chains), ("objc", &"@".repeat(500_000)), ("zig", &"[]".repeat(250_000))] {
+        costs_little(name, &format!("{text}\n}}"), Duration::from_secs(12));
     }
 }
 
@@ -105,10 +96,10 @@ fn a_long_chain_of_operators_is_refused_where_they_nest() {
     for operator in "!#$%&*+-.:<=>?@^|~".chars() {
         assert_eq!(read("javascript", &operator.to_string().repeat(20_001)), Err(Refused::TooDeep), "{operator}");
     }
-    for end in [";", ",", ")", "}"] {
-        assert_eq!(read("javascript", &format!("{}{end}-", chain(20_000))), Ok(()), "{end:?}");
+    for end in [";", ",", "a\n", "a // -\n", "a\n// -\n\n"] {
+        assert_eq!(read("javascript", &format!("{}{end}a-", chain(20_000))), Ok(()), "{end:?}");
     }
-    for on in ["-a\n", "- // a;\n", "';' -", "[]-"] {
+    for on in ["-a\n", "a - // b\n\n", "a\n // b\n\t- ", "<-a\n", "a<\n", "-a)", "-a}", "[]-", "';' -"] {
         assert_eq!(read("javascript", &on.repeat(20_001)), Err(Refused::TooDeep), "nothing ends it: {on:?}");
     }
     for plain in ["// -\n", "'-'", "\"-\"", "`-`", "'\\'-'"] {
@@ -145,13 +136,17 @@ fn the_deepest_texts_do_not_end_the_process() {
     const DEEPEST: &[(&str, &str)] = &[
         ("c", "+;"), ("cpp", "<-;"), ("javascript", "..a ="), ("objc", "- ;"), ("odin", "[a]("), ("python", "|a::"), ("shell", "|a"), ("typescript", "a=::"), ("zig", "%a="),
     ];
-    let every = Language::all().map(|language| (language, "|a"));
+    let every = Language::all().map(|language| (language, "[a]("));
     for (language, piece) in DEEPEST.iter().map(|(name, piece)| (language(name), *piece)).chain(every) {
         let text = repeated(piece, 24 << 10);
         let mut stop = 1;
         while stop < 5000 && asked(language, &text, stop) >= stop {
             stop += 1 + stop / 2;
         }
+        // as long as v1 reads, where the stack's fixed part is nothing beside the text's
+        let start = Instant::now();
+        let result = SYNTAX.read(language, &repeated(piece, 512 << 10), &Limits { out_of_time: &|| start.elapsed() > Duration::from_millis(200), ..ROOM });
+        assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{}: {:?}", language.name(), result.err());
     }
 }
 

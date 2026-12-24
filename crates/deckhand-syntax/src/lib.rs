@@ -117,8 +117,9 @@ pub struct Code {
 /// How much one [`Syntax::read`] may do.
 ///
 /// It comes back a few milliseconds after it is told to stop when the text is ordinary. Texts written to hurt, of up to
-/// 512 KiB and with half a second for them, took up to half a second more, and long chains of operators or labels with an
-/// error after them up to 2.1 seconds more. They took up to 3 KB of memory for each byte, and never 300 MB.
+/// 512 KiB and with half a second for them, took up to 6 seconds more: long chains of operators with an error after them,
+/// which Tree-sitter goes through without asking. They took up to 3 KB of memory for each byte, and at most 460 MB. So
+/// choose the number of reads at the same time by that, not by what ordinary texts take.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
     /// The longest text it reads.
@@ -240,32 +241,49 @@ impl Code {
 }
 
 /// Operators in one expression nest, and an error after them makes Tree-sitter go through them all many times without
-/// asking whether to go on. In 75,000 files of packages in these languages at most 3,505 followed each other.
+/// asking whether to go on. In 75,000 files of packages in these languages none has 3,000.
 const MAX_OPERATORS: usize = 20_000;
 
-/// Whether more operators follow each other, in a language of [`Language::operators_nest`]. The end of a line ends no
-/// expression for sure. What is in a comment up to the line's end, or in a string that ends on its line, is no operator.
-fn too_deep(text: &[u8]) -> bool {
+/// Whether one expression has more operators, in a language of [`Language::operators_nest`]. A `;` or `,` ends it, and so
+/// does the end of a line, unless an operator is the last thing before it or the first after it. There a `>` that ends the
+/// line and the `<` of a tag that begins the next are none. What is in a comment up to the line's end, or in a string that
+/// ends on its line, is no operator.
+fn too_deep(language: Language, text: &[u8]) -> bool {
+    let has_tags = matches!(language.name(), "javascript" | "tsx");
     let (mut operators, mut at) = (0, 0);
+    let mut goes_on = false; // the last thing was an operator
+    let mut line_ended = false; // since the last thing
     let mut unclosed = 0; // a quote before this isn't closed on its line
     while at < text.len() && operators <= MAX_OPERATORS {
         let rest = &text[at..];
-        at += match rest[0] {
-            b'/' if rest.starts_with(b"//") => rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()),
-            b'"' | b'\'' | b'`' if at >= unclosed => string(rest).unwrap_or_else(|line| {
-                unclosed = at + line;
-                1
-            }),
-            b';' | b',' | b')' | b'}' => {
-                operators = 0;
-                1
+        let mut length = 1;
+        let operator = match rest[0] {
+            b'\n' | b'\r' | b'\t' | b' ' => {
+                line_ended |= rest[0] == b'\n';
+                at += 1;
+                continue;
             }
-            b'"' | b'\'' | b'`' | b'(' | b'[' | b']' | b'{' | b'_' | b'\\' => 1,
-            other => {
-                operators += usize::from(other.is_ascii_punctuation());
-                1
+            b'/' if rest.starts_with(b"//") => {
+                at += rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+                continue;
             }
+            b'"' | b'\'' | b'`' if at >= unclosed => {
+                length = string(rest).unwrap_or_else(|line| {
+                    unclosed = at + line;
+                    1
+                });
+                false
+            }
+            b'"' | b'\'' | b'`' | b';' | b',' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_' | b'\\' => false,
+            other => other.is_ascii_punctuation(),
+        };
+        let tag = has_tags && rest[0] == b'<' && rest.get(1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'>'));
+        if matches!(rest[0], b';' | b',') || (line_ended && !goes_on && (!operator || tag)) {
+            operators = 0;
         }
+        operators += usize::from(operator);
+        (goes_on, line_ended) = (operator && rest[0] != b'>', false);
+        at += length;
     }
     operators > MAX_OPERATORS
 }
@@ -291,7 +309,7 @@ const PIECE_BYTES: usize = 4096;
 
 fn parse(language: Language, text: &str, watch: &Watch) -> Result<Tree, Refused> {
     watch.work(text.len())?;
-    if language.operators_nest() && too_deep(text.as_bytes()) {
+    if language.operators_nest() && too_deep(language, text.as_bytes()) {
         return Err(Refused::TooDeep);
     }
     let mut parser = Parser::new();

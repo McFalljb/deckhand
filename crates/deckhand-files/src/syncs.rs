@@ -70,7 +70,10 @@ fn a_file_is_put_in_order_before_its_name_and_kept_once_after_it() {
     assert_eq!(one_update(), [&[Sync(Given)][..], &whole].concat(), "a new folder");
     assert_eq!(one_update(), [], "nothing to change");
     assert_eq!(did(|| drop(Lock::take(&folder.path().join("lock"), SystemTime::now()).unwrap())), []);
+    assert_eq!(did(|| programs::make_place(&folder.path().join("new/place")).unwrap()), [Sync(Given), Sync(Given)]);
+    assert_eq!(did(|| programs::make_place(&folder.path().join("new/place")).unwrap()), []);
     assert_eq!(did(|| programs::switch(&folder.path().join("link"), "x".as_ref()).unwrap()), [Named]);
+    assert_eq!(did(|| programs::settle(folder.path()).unwrap()), [Sync(InOrder)]);
     assert_eq!(did(|| programs::keep(folder.path()).unwrap()), [Sync(Kept)]);
 }
 

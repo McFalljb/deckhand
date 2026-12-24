@@ -11,7 +11,7 @@ use crate::{
     package::{FileInfo, FileList},
     read::{Links, Of, Opened, Stamp, open},
     tree::{NewFolder, Published, TreeError, TreeLimits, Why, error, walk_on},
-    write::{Sync, folder_of, if_it_can, nonce, rename, sync, sync_folder},
+    write::{Sync, folder_of, if_it_can, make_folders, nonce, rename, sync, sync_folder},
 };
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
@@ -20,6 +20,12 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+/// Makes the folder for such copies, which only the user can enter, and the missing ones above it. [`keep`] waits for the
+/// disk.
+pub fn make_place(folder: &Path) -> io::Result<()> {
+    make_folders(folder, Some(Sync::Given))
+}
 
 /// A file or a folder, and where it is in the copy: `a/b`, or nothing for a folder whose contents are the copy.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -127,6 +133,12 @@ impl NewCopy {
             self.folder.replace(name, OWNERS, Sync::InOrder)
         }
     }
+}
+
+/// Has the disk write the names in a folder before whatever is written later. For a link to a folder that was there already:
+/// whoever made that may have been killed before it did this ([`NewCopy::put`]).
+pub fn settle(folder: &Path) -> io::Result<()> {
+    if_it_can(sync_folder(folder, Sync::InOrder))
 }
 
 /// Makes the link at `path` lead to `to`, in one step: before it the old one is there, or none, and then the new one.

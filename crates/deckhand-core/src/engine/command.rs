@@ -4,7 +4,7 @@ use deckhand_protocol::{
     authority::{About, Is, Target, row},
     command::{Command, CommandArgs, CommandName, Wire},
     error::{ErrorCode, Refusal},
-    id::MachineId,
+    id::{AskId, MachineId},
     json::Typed,
     message::{Final, WithReply},
     policy::Reach,
@@ -102,7 +102,7 @@ pub(crate) enum Told {
     Reply(Final),
     Later,
     /// The user is asked first.
-    Asks,
+    Asks(AskId),
 }
 pub(crate) trait AnyCommand {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal>;

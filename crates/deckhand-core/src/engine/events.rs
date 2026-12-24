@@ -6,7 +6,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::CommandName,
     error::ErrorCode,
-    id::{ProjectId, SessionId, TabId},
+    id::{ProjectId, RequestId, SessionId, TabId},
     json::Typed,
     message::{CommandEvent, Event, Final, Happened, Missed, WithRefusal, write},
     number::{Count, Serial},
@@ -48,12 +48,12 @@ impl Events {
         Self { kept: VecDeque::new(), bytes: 0, last: count(run.get() * 1000) }
     }
     /// As a line for the log, too.
-    pub fn add(&mut self, model: &Model, asked: Option<&Asked>, at: Wall, what: Happened) -> (&Kept, Vec<u8>) {
+    pub fn add(&mut self, model: &Model, of: Option<RequestId>, at: Wall, what: Happened) -> (&Kept, Vec<u8>) {
         self.last = count(self.last.get() + 1);
         let event = Event { seq: self.last, at, what };
         let line = write(&event);
         self.bytes += line.len();
-        self.kept.push_back(Kept::of(model, asked, event, line.len()));
+        self.kept.push_back(Kept::of(model, of, event, line.len()));
         while self.kept.len() > EVENTS_KEPT_MAX || self.bytes > EVENTS_KEPT_BYTES_MAX {
             self.bytes -= self.kept.pop_front().expect("they have bytes").bytes;
         }
@@ -74,7 +74,7 @@ fn count(n: u64) -> Count {
 }
 
 impl Kept {
-    fn of(model: &Model, asked: Option<&Asked>, event: Event, bytes: usize) -> Self {
+    fn of(model: &Model, of: Option<RequestId>, event: Event, bytes: usize) -> Self {
         let (tab, session, project, harness) = match &event.what {
             Happened::SessionOpened(it) => (None, Some(it.session), it.project, it.harness.clone()),
             Happened::SessionClosed(it) => (None, Some(it.session), it.project, it.harness.clone()),
@@ -91,7 +91,7 @@ impl Kept {
         let (mut tabs, mut sessions) = (Vec::from_iter(tab), Vec::from_iter(session));
         let mut client = None;
         if let Happened::Command(it) = &event.what {
-            client = asked.map(|asked| asked.id.client);
+            client = of.map(|id| id.client);
             let arguments = it.arguments.as_ref().map(|it| serde_json::to_value(it).expect("it is JSON"));
             each_text(arguments.as_ref().unwrap_or(&Value::Null), &mut |text| {
                 tabs.extend(text.parse::<TabId>().ok());

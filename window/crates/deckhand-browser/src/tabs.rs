@@ -63,6 +63,12 @@ pub enum BrowserTabsEvent {
     Toast(String),
     /// A marker was clicked: its comment is edited in the session's list.
     EditComment { tab_id: u64, comment_id: u64 },
+    /// For the user's default browser.
+    OpenUrl(String),
+    /// A download, for its own app.
+    OpenFile(PathBuf),
+    /// ...or shown in the Finder.
+    Reveal(PathBuf),
 }
 
 /// What a message to the core was for, until its answer.
@@ -986,9 +992,9 @@ impl BrowserTabs {
                 }
             }
             Effect::Toast(text) => cx.emit(BrowserTabsEvent::Toast(text)),
-            Effect::OpenUrl(url) => cx.open_url(&url),
-            Effect::OpenFile(path) => cx.open_with_system(&path),
-            Effect::Reveal(path) => cx.reveal_path(&path),
+            Effect::OpenUrl(url) => cx.emit(BrowserTabsEvent::OpenUrl(url)),
+            Effect::OpenFile(path) => cx.emit(BrowserTabsEvent::OpenFile(path)),
+            Effect::Reveal(path) => cx.emit(BrowserTabsEvent::Reveal(path)),
             Effect::Draft(tab_id) => self.crop(tab_id),
         }
     }

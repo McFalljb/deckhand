@@ -17,6 +17,11 @@ impl Desk<'_> {
                 let holds = has(&got, &rest.replace("\\n", "\n"));
                 (got, holds)
             }
+            ("assert_revealed", _) => {
+                let got = self.app.update(self.cx, |app, _| app.machine().revealed.clone());
+                let holds = has(&got, rest);
+                (got, holds)
+            }
             ("assert_rows", Some(("machines", want))) => {
                 let got = machines(&self.state());
                 let holds = if want == "-" { got.is_empty() } else { got == want };

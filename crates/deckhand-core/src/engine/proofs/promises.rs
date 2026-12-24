@@ -652,17 +652,19 @@ fn a_link_that_breaks_right_after_its_hello_costs_nothing() {
     }
 }
 /// The answers of a client that never says what it has are as many as are kept. The one that runs is one more, and at the next
-/// core it is over.
+/// core it is over: nobody can say how, and so it is the first to go. Not the one that came last, though it was sent first.
 #[test]
 fn a_core_starts_with_no_more_than_it_keeps_of_a_client() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
+    let early = desk.runs(&mut agent, "set a 1; look x");
     let runs = desk.runs(&mut agent, "set a 1; wait");
-    let ids: Vec<_> = (0..crate::limits::ANSWERS_KEPT_MAX).map(|_| desk.runs(&mut agent, "set a 1")).collect();
+    let ids: Vec<_> = (1..crate::limits::ANSWERS_KEPT_MAX).map(|_| desk.runs(&mut agent, "set a 1")).collect();
+    desk.works("x");
     desk.restart(Ends::Killed);
     desk.comes_back(&mut agent);
     // (each answer to these is kept as well, and pushes the oldest out)
-    assert_eq!([ids[0], runs, *ids.last().unwrap()].map(|id| outcome(&mut desk, &mut agent, id)), ["done", "unknown", "done"]);
+    assert_eq!([early, ids[0], runs, *ids.last().unwrap()].map(|id| outcome(&mut desk, &mut agent, id)), ["done", "done", "unknown", "done"]);
 }
 /// Not even if both wait for a client that doesn't read. So whoever sent a command and has the `pong` of a later `ping`, but no
 /// `result`, knows that something was lost.

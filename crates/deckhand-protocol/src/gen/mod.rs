@@ -64,8 +64,8 @@ fn folders(files: &Files) -> BTreeSet<PathBuf> {
 }
 
 /// Writes every file beside its place and then puts all of them there, so a link in a file's place is replaced and never
-/// followed, and nothing is changed if one can't be written. What nobody makes any more is left for a person to delete:
-/// `stale` names it.
+/// followed, and nothing is changed if one can't be written. Whatever nobody makes, or somebody else left there, is theirs
+/// to delete: `stale` names it.
 pub fn write(folder: &Path, files: &Files) -> io::Result<()> {
     let is_folder = |path: &Path| fs::symlink_metadata(path).map(|is| is.is_dir());
     let in_the_way = |path: &Path| Err(io::Error::other(format!("{} is in the way", path.display())));
@@ -81,15 +81,30 @@ pub fn write(folder: &Path, files: &Files) -> io::Result<()> {
     if let Some(path) = places.clone().find(|path| is_folder(path).unwrap_or(false)) {
         return in_the_way(&path);
     }
-    let new: Vec<_> = places.map(|path| (path.with_added_extension("new"), path)).collect();
-    let written = new.iter().zip(files.values()).try_for_each(|((beside, _), text)| {
-        // (one that was left behind goes, whatever it leads to)
-        let _ = fs::remove_file(beside);
-        fs::File::create_new(beside)?.write_all(text.as_bytes())
+    // Only what this run makes is in here, so only that is removed.
+    let mut new: Vec<(PathBuf, PathBuf)> = vec![];
+    let written = places.zip(files.values()).try_for_each(|(path, text)| {
+        let (beside, mut file) = create_beside(&path)?;
+        new.push((beside, path));
+        file.write_all(text.as_bytes())
     });
-    if written.is_err() {
+    let done = written.and_then(|()| new.iter().try_for_each(|(beside, path)| fs::rename(beside, path)));
+    if done.is_err() {
         new.iter().for_each(|(beside, _)| drop(fs::remove_file(beside)));
     }
-    written?;
-    new.iter().try_for_each(|(beside, path)| fs::rename(beside, path))
+    done
+}
+
+/// A new file beside this one, under a name that nothing there has.
+fn create_beside(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let names = (0..100).map(|n| path.with_added_extension(format!("{}-{n}.new", std::process::id())));
+    let mut last = io::ErrorKind::AlreadyExists.into();
+    for beside in names {
+        match fs::File::create_new(&beside) {
+            Ok(file) => return Ok((beside, file)),
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => last = why,
+            Err(why) => return Err(why),
+        }
+    }
+    Err(last)
 }

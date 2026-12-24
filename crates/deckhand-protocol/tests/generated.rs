@@ -71,13 +71,18 @@ fn only_plain_files_are_read_and_written() {
     fs::rename(&linked, &theirs).unwrap();
     symlink(&theirs, &linked).unwrap();
     symlink(&theirs, folder.join("agent/mcp/claude.json.new")).unwrap();
+    fs::write(folder.join("agent/commands.md.new"), "by hand").unwrap();
     let pipe = folder.join("protocol.gen.ts");
     fs::remove_file(&pipe).unwrap();
     assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-    assert_eq!(left(), ["agent/mcp/claude.json", "agent/mcp/claude.json.new", "protocol.gen.ts"]);
+    assert_eq!(left(), ["agent/commands.md.new", "agent/mcp/claude.json", "agent/mcp/claude.json.new", "protocol.gen.ts"]);
     fs::write(&theirs, "theirs").unwrap();
     write(folder, &files).unwrap();
-    assert_eq!((left(), &*fs::read_to_string(&theirs).unwrap()), (vec![], "theirs"));
+    // (what somebody else left beside a file is theirs, whatever it is called)
+    let not_ours = ["agent/commands.md.new", "agent/mcp/claude.json.new"];
+    assert_eq!((left(), &*fs::read_to_string(&theirs).unwrap()), (not_ours.map(Into::into).into(), "theirs"));
+    assert_eq!(fs::read_to_string(folder.join(not_ours[0])).unwrap(), "by hand");
+    not_ours.iter().for_each(|name| fs::remove_file(folder.join(name)).unwrap());
 
     // In the way: a folder where a file belongs, and a link where a folder does.
     let edited = folder.join("agent/commands.md");
@@ -102,6 +107,35 @@ fn only_plain_files_are_read_and_written() {
     }
     write(folder, &files).unwrap();
     assert_eq!(left(), [""; 0]);
+}
+
+/// If one can't be written, all stay as they were, nothing of this run is left, and nothing else is gone.
+#[test]
+fn all_are_written_or_none() {
+    let there = tempfile::tempdir().unwrap();
+    let folder = there.path();
+    let files = |text: &str, last: &str| Files::from([("a".to_string(), text.to_string()), ("in/b".into(), text.into()), (last.into(), text.into())]);
+    let read = || {
+        let mut all: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| (path.file_name().unwrap().to_owned(), fs::read_to_string(&path).unwrap()))
+            .collect();
+        all.sort();
+        (all, fs::read_dir(folder.join("in")).unwrap().count(), fs::read_to_string(folder.join("in/b")).unwrap())
+    };
+    write(folder, &files("before", "z")).unwrap();
+    for theirs in ["a.new", "z.new"] {
+        fs::write(folder.join(theirs), "theirs").unwrap();
+    }
+    let before = read();
+    assert_eq!((before.0.len(), before.1), (4, 1));
+    // (no folder takes a name of that length)
+    assert!(write(folder, &files("after", &"z".repeat(300))).is_err());
+    assert_eq!(read(), before);
+    write(folder, &files("after", "z")).unwrap();
+    assert_eq!((read().0.len(), read().2.as_str()), (4, "after"));
 }
 
 /// The plugin SDK has everything a plugin can meet, and nothing it isn't shown.

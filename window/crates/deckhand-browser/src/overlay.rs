@@ -437,6 +437,8 @@ impl Page {
         }
         let (Some(world), Some(payload)) = (v["executionContextId"].as_i64(), v["payload"].as_str()) else { return false };
         let Some(message) = serde_json::from_str::<Value>(payload).ok().filter(|m| m.is_object() && v["name"] == BINDING) else { return false };
+        #[cfg(feature = "test-hooks")]
+        self.counts.said(&message["t"]);
         if let Some(pick) = self.overlay.message(world, &message) {
             self.overlay.drop_draft();
             self.overlay.draft = Some(Draft { pick, crop: None });

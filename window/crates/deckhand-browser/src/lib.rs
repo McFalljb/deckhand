@@ -25,6 +25,8 @@ mod page;
 mod plan;
 mod polish;
 mod records;
+#[cfg(feature = "test-hooks")]
+mod script;
 mod shot;
 mod step;
 mod tabs;
@@ -34,5 +36,7 @@ mod text;
 mod view;
 
 pub use records::{CommentRecord, SessionRecord, TabRecord};
+#[cfg(feature = "test-hooks")]
+pub use script::PaintStats;
 pub use tabs::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions};
 pub use view::BrowserView;

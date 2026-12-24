@@ -427,6 +427,17 @@ impl Machine {
         }
     }
 
+    /// Opens a file in the app that is for it.
+    pub fn open_file(&mut self, path: &Path, cx: &App) {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.opened = path.to_string_lossy().into_owned();
+        }
+        if !self.hush("open", &path.to_string_lossy()) {
+            cx.open_with_system(path);
+        }
+    }
+
     /// Shows a file or a folder in the Finder. False: there is none.
     pub fn reveal(&mut self, path: &str, cx: &App) -> bool {
         let there = Path::new(path);

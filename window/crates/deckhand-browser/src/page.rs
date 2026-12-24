@@ -54,6 +54,8 @@ pub struct Find {
     pub text: String,
     pub matches: i32,
     pub active: i32,
+    /// its matches are being marked, and none is selected yet: whether to go forward then
+    pub marking: Option<bool>,
 }
 
 /// What a right click hit.
@@ -151,8 +153,8 @@ pub struct Page {
     /// the view has the keyboard, in the active window
     pub keys_here: bool,
     /// ...and the engine was told
-    focused: bool,
-    hidden: bool,
+    pub focused: bool,
+    pub hidden: bool,
     /// where the pane has it (None: never drawn), and logical px and scale as the engine has them
     pub layout: Option<SurfaceLayout>,
     pub view: ((i32, i32), f32),
@@ -190,6 +192,8 @@ pub struct Page {
     /// where an agent's click went (page CSS px): a ring marks it for a moment
     pub mark: Option<(Instant, (f64, f64))>,
     no_file_dialogs: bool,
+    #[cfg(feature = "test-hooks")]
+    pub counts: crate::script::Counts,
 }
 
 /// Whose DevTools call it is.
@@ -259,6 +263,8 @@ impl Page {
             acted: None,
             mark: None,
             no_file_dialogs: false,
+            #[cfg(feature = "test-hooks")]
+            counts: crate::script::Counts::default(),
         }
     }
 
@@ -319,6 +325,8 @@ impl Page {
         debug_assert!(self.browser.is_none(), "one browser a tab");
         self.view = self.laid_out().unwrap_or(self.view);
         let id = step.engine.open(&self.url, self.view.0, self.view.1, self.channel)?;
+        #[cfg(feature = "test-hooks")]
+        self.counts.opened();
         self.adopt(id, step.now);
         Some(id)
     }
@@ -402,6 +410,8 @@ impl Page {
         match report {
             Report::Painted(w, h) => {
                 self.painted += 1;
+                #[cfg(feature = "test-hooks")]
+                self.counts.painted(self.slot.as_ref());
                 let resized = self.paint != (w, h);
                 self.paint_size((w, h), step.now);
                 let back = self.bars.crashed.take_if(|at| self.painted > *at).is_some();
@@ -457,11 +467,17 @@ impl Page {
                 self.bars.dialog = Some(Dialog { kind: kind.min(DIALOG_NAMES.len() - 1), message: text::cut(&message, 2000).into(), default_text, origin });
             }
             Report::DialogGone => self.bars.dialog = None,
-            Report::Find { count, active, .. } => {
+            Report::Find { count, active, last } => {
                 let Some(find) = &mut self.bars.find else { return false };
                 find.matches = count;
                 if active > 0 || count == 0 {
                     find.active = active.max(0);
+                }
+                if last
+                    && let Some(forward) = find.marking.take().filter(|_| count > 0 && active == 0)
+                    && let Some(id) = self.browser
+                {
+                    step.engine.find(id, &find.text, forward, true);
                 }
             }
             Report::DownloadAsks { id, suggested } => self.download_asks(id, &suggested, step),
@@ -508,6 +524,8 @@ impl Page {
     /// One DevTools call. False: it was not sent.
     pub fn call(&mut self, step: &Step, method: &str, params: Value, call: Call) -> bool {
         let Some(id) = self.browser else { return false };
+        #[cfg(feature = "test-hooks")]
+        self.counts.sent(method);
         self.next_call = self.next_call.checked_add(1).unwrap_or(1);
         let sent = step.devtools(id, &json!({ "id": self.next_call, "method": method, "params": params }));
         if sent && call != Call::Nobody {
@@ -792,14 +810,12 @@ impl Page {
                         if text.is_empty() {
                             step.engine.find(id, "", true, false);
                         } else {
-                            // a new text's first request only marks; the second selects a match
-                            if !again {
-                                step.engine.find(id, &text, !back, false);
-                            }
-                            step.engine.find(id, &text, !back, true);
+                            // a new text's first request only marks; once it has, the next selects a match (`Report::Find`)
+                            step.engine.find(id, &text, !back, again);
                         }
+                        let marking = (!again && !text.is_empty()).then_some(!back);
                         let kept = self.bars.find.take().filter(|_| again).unwrap_or_default();
-                        self.bars.find = Some(Find { text, ..kept });
+                        self.bars.find = Some(Find { text, marking, ..kept });
                         return ok().changed();
                     }
                     Command::BrowserDialog { ok: yes, text, .. } => {

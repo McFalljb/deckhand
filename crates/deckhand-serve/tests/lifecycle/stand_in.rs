@@ -1,0 +1,263 @@
+//! This program as what a test installs and starts. What it does is in `<data>/stand-in.json`, so nothing in Deckhand has to
+//! know of tests.
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, exit};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::attach::Attaching;
+use deckhand_holder_wire::frame::{Broken, Frame, measure};
+use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, WIRE};
+use deckhand_holder_wire::message::{Leave, Supervise, ToCore, ToHolder};
+use deckhand_os::framed::{Framed, Unreadable};
+use deckhand_os::places::{self, Account};
+use deckhand_os::process::{self, Life};
+use deckhand_os::{poll, sock};
+use deckhand_serve::command::{Wish, obey};
+use deckhand_serve::launch;
+use deckhand_serve::launch::system::{Manager, Names, System};
+use deckhand_trust::AuditToken;
+use rustix::process::Pid;
+use serde_json::{Value, json};
+
+/// Longer than any test may take (`.config/nextest.toml`).
+const ALARM: u32 = 90;
+
+pub fn play(words: &[&str]) -> ! {
+    // SAFETY: a system call without conditions. It goes along when this becomes another program.
+    unsafe { libc::alarm(ALARM) };
+    let after = |name: &str| words.iter().position(|word| *word == name).and_then(|at| words.get(at + 1)).map(PathBuf::from);
+    let end = match words {
+        ["serve", ..] => serve(&after("--run").unwrap(), &after("--data").unwrap()),
+        ["tool", tool, data, rest @ ..] => crate::stand_in::tool(tool, Path::new(data), rest),
+        // `copy --data DIR --from PROGRAM`: an install of somebody else's folder
+        ["copy", ..] => {
+            let (data, from) = (after("--data").unwrap(), after("--from").unwrap());
+            match deckhand_serve::versions::install(&system(&data), &data, &from) {
+                Ok(installed) => println!("{}", installed.version),
+                Err(why) => {
+                    eprintln!("{why}");
+                    exit(1)
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        _ => command(words, after("--data")),
+    };
+    exit(if end == ExitCode::SUCCESS { 0 } else { 1 })
+}
+
+/// The real commands, on a system that the test has made. Without a test, only in GitHub's own machine, on the real one
+/// (`tests/linux-systemd-check.sh --real`).
+fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
+    let wish = Wish::read(&words.iter().map(OsString::from).collect::<Vec<_>>()).expect("a command that there is");
+    let Some(data) = data.filter(|data| data.join("stand-in.json").is_file()) else {
+        assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "this would ask the user's own system");
+        return obey(&wish, &System::here().unwrap());
+    };
+    let (orders, system) = (orders(&data), system(&data));
+    if !is_wanted(&orders) {
+        return ExitCode::FAILURE;
+    }
+    let limit = Duration::from_millis(orders["limit"].as_u64().unwrap());
+    match wish {
+        // as the command does it, but in less time than anybody waits for
+        Wish::Launch { run, data } if limit != launch::LIMIT => match launch::launch(&system, &run, &data, Instant::now() + limit, &mut |line| println!("{line}")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        },
+        wish => obey(&wish, &system),
+    }
+}
+
+fn orders(data: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(data.join("stand-in.json")).unwrap()).unwrap()
+}
+
+/// Whether the test is still there.
+fn is_wanted(orders: &Value) -> bool {
+    let test = orders["test"].as_i64().and_then(|pid| Pid::from_raw(pid as i32));
+    test.is_some_and(|test| process::life(test, orders["born"].as_u64().unwrap()) == Life::Runs)
+}
+
+pub fn system(data: &Path) -> System {
+    let orders = orders(data);
+    let text = |name: &str| orders[name].as_str().unwrap().to_owned();
+    let family = text("family");
+    // (this process is at its end soon)
+    let name = |end: &str| -> &'static str { format!("{family}.{end}").leak() };
+    let names = Names { holder_jobs: name("hold."), core_jobs: name("core."), holder_scopes: name("holder-"), core_scopes: name("core-"), unit: name("unit.service") };
+    let tool = |name: &str| data.join("tools").join(name);
+    let manager = match orders["manager"].as_str().unwrap() {
+        #[cfg(target_os = "macos")]
+        "launchd" => Manager::Launchd { launchctl: "/bin/launchctl".into() },
+        // these aren't there, or are played
+        _ if cfg!(target_os = "macos") => Manager::Launchd { launchctl: tool("launchctl") },
+        _ => Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") },
+    };
+    let account = Account { home: text("home").into(), name: "somebody".into(), shell: "/bin/sh".into() };
+    System { names, account, manager, is_left_over }
+}
+
+/// The test says whose login has ended.
+fn is_left_over(system: &System, peer: &AuditToken) -> bool {
+    let data = [places::data_folder(&system.account.home), system.account.home.with_file_name("data")];
+    let orders = orders(data.iter().find(|data| data.join("stand-in.json").is_file()).unwrap());
+    let pid = deckhand_trust::Peer::of_token(peer).pid;
+    orders["left_over"].as_array().unwrap().iter().any(|left| left.as_i64() == Some(pid.into()))
+}
+
+// ---- the core
+
+static TOLD_TO_END: AtomicBool = AtomicBool::new(false);
+extern "C" fn told_to_end(_: libc::c_int) {
+    TOLD_TO_END.store(true, Ordering::Relaxed);
+}
+
+/// Notes down how it was started, listens, attaches to the holder and has it watch over this program.
+fn serve(run: &Path, data: &Path) -> ExitCode {
+    if data.join("stand-in.json").is_file() && !is_wanted(&orders(data)) {
+        exit(3)
+    }
+    note_down(run, data);
+    let how = if data.join("stand-in.json").is_file() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
+    match how.as_str() {
+        "runs" => {}
+        "ends" => {
+            eprintln!("the core's store is broken\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace");
+            exit(7)
+        }
+        "hangs" => {
+            while is_wanted(&orders(data)) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            exit(1)
+        }
+        _ => panic!("no core does {how:?}"),
+    }
+    // a real one lets no second one beside it either
+    let lock = std::fs::File::options().create(true).truncate(false).write(true).open(data.join("one core")).unwrap();
+    if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
+        exit(3)
+    }
+    let told: extern "C" fn(libc::c_int) = told_to_end;
+    // SAFETY: the handler only sets a flag.
+    unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
+    let place = places::run_v2(run);
+    let _ = std::fs::remove_file(place.join(places::CORE_SOCKET));
+    let listener = sock::listen(&place.join(places::CORE_SOCKET)).unwrap();
+    let mut holder = attach(run);
+    let mut leaves = false;
+    loop {
+        let wants = [poll::Want { name: 0, fd: listener.as_fd(), read: true, write: false }, poll::Want { name: 1, fd: holder.as_fd(), read: true, write: false }];
+        let ready = poll::wait(&wants, Some(Duration::from_millis(50))).unwrap();
+        if ready.iter().any(|it| it.name == 0) {
+            drop(sock::accept(&listener));
+        }
+        if ready.iter().any(|it| it.name == 1) && next(&mut holder).is_none() {
+            exit(0) // the holder has said its last word, or was killed
+        }
+        // GitHub's machine has no test that could be gone
+        let is_alone = data.join("stand-in.json").is_file() && !is_wanted(&orders(data));
+        if (is_alone || TOLD_TO_END.load(Ordering::Relaxed)) && !leaves {
+            leaves = true;
+            say(&mut holder, &ToHolder::Goodbye(if is_alone { Leave::EndAll } else { Leave::Stay }));
+        }
+    }
+}
+
+fn note_down(run: &Path, data: &Path) {
+    let mut open: Vec<i32> = std::fs::read_dir("/dev/fd").unwrap().filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
+    // SAFETY: it only asks for the flags.
+    open.retain(|n| unsafe { libc::fcntl(*n, libc::F_GETFD) } != -1);
+    open.sort_unstable();
+    // (Rust itself has every program ignore SIGPIPE)
+    let ignored: Vec<i32> = (1..32)
+        .filter(|signal| *signal != libc::SIGPIPE)
+        .filter(|signal| {
+            // SAFETY: a sigaction of zeros is valid, and it is only asked what is there.
+            unsafe {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(*signal, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN
+            }
+        })
+        .collect();
+    let about = json!({
+        "pid": std::process::id(),
+        "program": std::env::current_exe().unwrap().canonicalize().unwrap(),
+        "environment": std::env::vars_os().map(|(name, value)| (name.into_string().unwrap(), value.into_string().unwrap().into())).collect::<serde_json::Map<_, _>>(),
+        "folder": std::env::current_dir().unwrap(),
+        "leads": rustix::process::getsid(None) == Ok(rustix::process::getpid()),
+        "parent": rustix::process::getppid().unwrap().as_raw_nonzero().get(),
+        "open": open,
+        "ignored": ignored,
+        "run": run,
+    });
+    let mut notes = std::fs::File::options().create(true).append(true).open(data.join("started")).unwrap();
+    notes.write_all(format!("{about}\n").as_bytes()).unwrap();
+    println!("a core's own words");
+}
+
+fn attach(run: &Path) -> Framed {
+    let start = Instant::now();
+    loop {
+        for path in places::holder_sockets(run).unwrap() {
+            let Ok(socket) = sock::connect(&path) else { continue };
+            let mut link = Framed::new(socket, HEADER_BYTES, HEADER_BYTES + DATA_MAX, 1 << 20).unwrap();
+            say(&mut link, &ToHolder::Hello { wire: WIRE, secret: None });
+            let mut attaching = Attaching::new(WIRE, Moment(0));
+            loop {
+                poll::wait(&[poll::Want { name: (), fd: link.as_fd(), read: true, write: false }], Some(Duration::from_secs(5))).unwrap();
+                let Some(frames) = next(&mut link) else { break };
+                let attached = frames.iter().any(|bytes| attaching.take(ToCore::read(&Frame::parse(bytes, false).unwrap()).unwrap(), Moment(0)).unwrap().is_some());
+                if attached {
+                    let program = std::env::current_exe().unwrap();
+                    say(&mut link, &ToHolder::Supervise(Supervise::Watch { program: program.to_str().unwrap() }));
+                    return link;
+                }
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "there is no holder");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn say(link: &mut Framed, words: &ToHolder) {
+    let mut frame = vec![];
+    words.put(&mut frame).unwrap();
+    assert!(link.outgoing.add(&frame));
+    let _ = link.flush(); // so little always goes at once, or the other end is gone
+}
+
+/// The frames that are there. `None`: the link has ended.
+fn next(link: &mut Framed) -> Option<Vec<Vec<u8>>> {
+    let mut frames = vec![];
+    loop {
+        match link.fill() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(frames),
+            Ok(count) if count > 0 => {}
+            _ => return if frames.is_empty() { None } else { Some(frames) },
+        }
+        match link.next(|header| measure(header).map_err(|Broken| Unreadable::TooLong)) {
+            Ok(message) => frames.extend(message.map(|message| message.bytes.to_vec())),
+            Err(_) => return None, // it is no holder
+        }
+    }
+}
+
+// ---- the system's programs
+
+#[cfg(target_os = "macos")]
+fn tool(tool: &str, _: &Path, _: &[&str]) -> ExitCode {
+    panic!("nobody plays {tool}")
+}
+#[cfg(target_os = "linux")]
+use crate::units::tool;

@@ -1,0 +1,94 @@
+//! What an install and a launch use of the system they run on: the user's account, the names that Deckhand has in the
+//! system's lists, and the system's own programs for that. The released program has [`System::here`] and no way to be told
+//! anything else. A test makes one of its own, so that it never touches the user's.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use deckhand_files::program::{Output, RunLimits, run};
+use deckhand_os::places::{self, Account};
+use deckhand_trust::AuditToken;
+
+use super::login;
+
+/// Neither version may start, stop or overwrite what is the other's, so none of these may begin with one of v1's:
+/// `dev.deckhand.core.`, `dev.deckhand.hold.`, `deckhand-core.service`, `deckhand-core-` and `deckhand-holder-`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Names {
+    /// What the labels of launchd's jobs begin with.
+    pub holder_jobs: &'static str,
+    pub core_jobs: &'static str,
+    /// What systemd's scopes begin with.
+    pub holder_scopes: &'static str,
+    pub core_scopes: &'static str,
+    /// The core's unit.
+    pub unit: &'static str,
+}
+
+pub const V2: Names =
+    Names { holder_jobs: "dev.deckhand.v2.hold.", core_jobs: "dev.deckhand.v2.core.", holder_scopes: "deckhand-v2-holder-", core_scopes: "deckhand-v2-core-", unit: "deckhand-core-v2.service" };
+
+/// Who starts programs here, and the programs that ask for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Manager {
+    Launchd { launchctl: PathBuf },
+    Systemd { systemctl: PathBuf, systemd_run: PathBuf, loginctl: PathBuf },
+}
+
+#[derive(Clone, Debug)]
+pub struct System {
+    pub names: Names,
+    pub account: Account,
+    pub manager: Manager,
+    /// Whether whoever is at the other end of a socket runs in a login that has ended.
+    pub is_left_over: fn(&System, &AuditToken) -> bool,
+}
+
+/// What the system's programs may take, each time.
+const TOOL_WAIT: Duration = Duration::from_secs(5);
+const TOOL_SAYS_MOST: usize = 4 << 20;
+
+impl System {
+    pub fn here() -> Result<Self, String> {
+        let account = places::account().ok_or("the system doesn't say where this user's home folder is")?;
+        let manager = if cfg!(target_os = "macos") {
+            Manager::Launchd { launchctl: "/bin/launchctl".into() }
+        } else {
+            Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") }
+        };
+        Ok(Self { names: V2, account, manager, is_left_over: login::is_left_over })
+    }
+
+    /// All that a program gets which is started to go on by itself: the same whoever starts it, an agent's shell too, and no
+    /// more than launchd and systemd give. The core asks the user's shell for the rest.
+    pub fn environment(&self) -> Vec<(&'static str, OsString)> {
+        let Account { home, name, shell } = &self.account;
+        let mut all = vec![("HOME", home.into()), ("USER", name.clone()), ("LOGNAME", name.clone()), ("SHELL", shell.into()), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into())];
+        // where the user's own systemd is found
+        let runtime = PathBuf::from(format!("/run/user/{}", rustix::process::getuid()));
+        if cfg!(target_os = "linux") && runtime.is_dir() {
+            all.push(("XDG_RUNTIME_DIR", runtime.into()));
+        }
+        all
+    }
+
+    /// One of the system's programs, to its end. An error: it didn't run, or it failed, and what it said.
+    pub fn ask(&self, tool: &Path, arguments: &[&OsStr], until: Instant) -> Result<String, String> {
+        let name = tool.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let limits = RunLimits { time: TOOL_WAIT.min(until.saturating_duration_since(Instant::now())), grace: Duration::from_millis(100), output: TOOL_SAYS_MOST };
+        let mut command = Command::new(tool);
+        command.args(arguments).env_clear().envs(self.environment());
+        let Output { bytes, code, errors } = run(command, &[], limits, &AtomicBool::new(false)).map_err(|why| format!("{name}: {why}"))?;
+        let said = String::from_utf8_lossy(&bytes);
+        if code == 0 { Ok(said.into_owned()) } else { Err(format!("{name} failed ({code}): {}", format!("{} {}", errors.trim(), said.trim()).trim())) }
+    }
+}
+
+/// Where a program of the system's is. The environment isn't asked: under launchd and systemd it says little.
+fn tool(name: &str) -> PathBuf {
+    let places = ["/usr/bin", "/bin", "/run/current-system/sw/bin"].map(|folder| Path::new(folder).join(name));
+    places.iter().find(|path| path.is_file()).unwrap_or(&places[0]).clone()
+}

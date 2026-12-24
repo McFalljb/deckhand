@@ -1,0 +1,182 @@
+//! Linux: the core as this user's own unit, and programs in scopes of their own, so that ending one never ends another. The
+//! holder is never in the core's unit: its sessions outlive the core.
+//!
+//! The unit is for the account's own data folder only, and it runs whatever core is `current`. Nobody here enables it, asks for
+//! a password or uses `sudo`.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use deckhand_os::places::{self, Cores, Which};
+
+use super::system::System;
+
+/// The unit's text. An error: what can't be written in one.
+///
+/// `Restart`: the holder starts a core again that crashed, and this does it when no holder is there. Both start this same unit,
+/// so there is one. Not after 2, which is an argument that is wrong, and 3, which is another core that runs. `KillMode`: what the
+/// core started ends when the core says so, not with it.
+pub fn unit_text(core: &Path, run: &Path, data: &Path) -> Result<String, String> {
+    if let Some(bad) = core.to_string_lossy().chars().find(|c| r#"$'"\"#.contains(*c)) {
+        return Err(format!("systemd can't start {}, because of the {bad} in it", core.display()));
+    }
+    let [core, run, data] = [(core, false), (run, true), (data, true)].map(|(path, is_argument)| quoted(path, is_argument));
+    Ok(format!(
+        "# Written by `deckhand-core-serve install`, and again by every install. Your own changes: systemctl --user edit
+[Unit]
+Description=Deckhand core
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart={} serve --run {} --data {}
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=2 3
+KillMode=process
+",
+        core?, run?, data?
+    ))
+}
+
+/// One word of a command line in a unit. systemd replaces what begins with `%` everywhere, and with `$` in arguments.
+fn quoted(path: &Path, is_argument: bool) -> Result<String, String> {
+    let text = path.to_str().filter(|text| text.starts_with('/') && !text.contains(char::is_control));
+    let text = text.ok_or_else(|| format!("{} can't be written in a systemd unit", path.display()))?;
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
+    Ok(format!("\"{}\"", if is_argument { text.replace('$', "$$") } else { text }))
+}
+
+fn unit_path(system: &System) -> PathBuf {
+    system.account.home.join(".config/systemd/user").join(system.names.unit)
+}
+
+/// The text of this account's unit, if `data` is its own data folder: with another one, a core is started without a unit.
+fn unit_for(system: &System, data: &Path) -> Option<Result<String, String>> {
+    let home = &system.account.home;
+    (data == places::data_folder(home)).then(|| unit_text(&Cores::of(data).program(Which::Current.name(), places::CORE), &places::run_folder(data, home), data))
+}
+
+/// Writes the unit and tells systemd. What a person should know of it, if anything: without a unit a core is started all the
+/// same.
+pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until: Instant) -> Result<(), String> {
+    let Some(text) = unit_for(system, data) else { return Ok(()) };
+    let path = unit_path(system);
+    let write = |text: &str| {
+        std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(|e| e.to_string())?;
+        deckhand_files::write::write_atomic(&path, text.as_bytes(), 0o644, deckhand_files::write::Lasts::Crash).map_err(|e| e.to_string())
+    };
+    write(&text?).map_err(|why| format!("the core has no systemd unit: {} can't be written: {why}", path.display()))?;
+    systemctl_user(system, systemctl, &["daemon-reload"], until).map(drop).map_err(|why| format!("systemd doesn't know the core's unit yet: {why}"))
+}
+
+/// Whether the unit is there as this version writes it, for these folders. One that somebody else wrote isn't touched.
+pub(super) fn has_unit(system: &System, run: &Path, data: &Path) -> bool {
+    let is_there = |text: String| std::fs::read(unit_path(system)).is_ok_and(|there| there == text.as_bytes());
+    run == places::run_folder(data, &system.account.home) && unit_for(system, data).is_some_and(|text| text.is_ok_and(is_there))
+}
+
+fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Instant) -> Result<String, String> {
+    let words: Vec<&OsStr> = ["--user", "--no-ask-password"].iter().chain(words).map(OsStr::new).collect();
+    system.ask(systemctl, &words, until)
+}
+
+/// An error: it doesn't run, and nothing of it will.
+pub(super) fn start_unit(system: &System, systemctl: &Path, until: Instant) -> Result<(), String> {
+    let Err(why) = systemctl_user(system, systemctl, &["start", system.names.unit], until) else { return Ok(()) };
+    // it may be about to start it again by itself
+    if matches!(state(system, systemctl, until).as_deref(), Some("active" | "activating" | "reloading")) { Ok(()) } else { Err(why) }
+}
+
+/// So that systemd doesn't start the unit's core again beside another one.
+pub(super) fn stop_unit(system: &System, systemctl: &Path, until: Instant) -> Result<(), String> {
+    systemctl_user(system, systemctl, &["stop", system.names.unit], until).map(drop)
+}
+
+/// systemd's word for how the unit is.
+pub(super) fn state(system: &System, systemctl: &Path, until: Instant) -> Option<String> {
+    let said = systemctl_user(system, systemctl, &["show", "--property=ActiveState", "--value", system.names.unit], until).ok()?;
+    Some(said.trim().to_owned()).filter(|state| !state.is_empty())
+}
+
+/// What comes before a program and its arguments, to have them in a scope with that name. `systemd-run` goes into the scope
+/// itself and then becomes the program. An error: it would change one of these words.
+pub(super) fn scope<'a>(name: &'a str, command: &[&'a OsStr]) -> Result<Vec<&'a OsStr>, String> {
+    // (from version 254 on it replaces what begins with a $, and older ones don't know the word that forbids it)
+    if let Some(word) = command.iter().find(|word| word.as_bytes().contains(&b'$')) {
+        return Err(format!("systemd-run would change {}, because of the $ in it", word.display()));
+    }
+    Ok(["--user", "--scope", "--quiet", "--collect", "--unit", name, "--"].into_iter().map(OsStr::new).chain(command.iter().copied()).collect())
+}
+
+/// Whether this user's programs go on when they have logged out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linger {
+    On,
+    Off,
+    /// There is no logind, or it gives no answer.
+    Unknown,
+}
+
+impl Linger {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// What a person types to turn it on.
+pub const LINGER_COMMAND: &str = "loginctl enable-linger";
+
+pub fn linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
+    let user = rustix::process::getuid().to_string();
+    match system.ask(loginctl, &["show-user".as_ref(), user.as_ref(), "--property=Linger".as_ref()], until) {
+        Ok(said) if said.trim() == "Linger=yes" => Linger::On,
+        Ok(said) if said.trim() == "Linger=no" => Linger::Off,
+        // logind only knows who is there, or lingers
+        Err(why) if why.contains("is not logged in or lingering") => Linger::Off,
+        _ => Linger::Unknown,
+    }
+}
+
+/// The user wants it. The system allows it or refuses; nobody is asked for a password.
+pub fn enable_linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
+    if linger(system, loginctl, until) != Linger::On {
+        let _ = system.ask(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until); // what counts is how it is then
+    }
+    linger(system, loginctl, until)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_comes_out_of_the_unit_as_it_was() {
+        let text = unit_text(Path::new("/a b/100%/é"), Path::new("/run $HOME/%h"), Path::new("/d'$$\"q\"\\n")).unwrap();
+        let line = text.lines().find(|line| line.starts_with("ExecStart=")).unwrap();
+        assert_eq!(line, r#"ExecStart="/a b/100%%/é" serve --run "/run $$HOME/%%h" --data "/d'$$$$\"q\"\\n""#);
+    }
+
+    #[test]
+    fn what_no_unit_can_say_is_refused() {
+        let fine = Path::new("/x");
+        for bad in ["relative", "/a\nExecStart=/bin/x", "/a\rb", "/a\0b"] {
+            for paths in [[Path::new(bad), fine, fine], [fine, Path::new(bad), fine], [fine, fine, Path::new(bad)]] {
+                assert!(unit_text(paths[0], paths[1], paths[2]).is_err(), "{bad:?}");
+            }
+        }
+        assert!(unit_text(Path::new(OsStr::from_bytes(b"/a\xff")), fine, fine).is_err());
+        for bad in ["/a$b", "/it's", "/\"q\"", "/a\\b"] {
+            assert!(unit_text(Path::new(bad), fine, fine).is_err(), "systemd has no way to say {bad} there");
+            unit_text(fine, Path::new(bad), Path::new(bad)).unwrap();
+        }
+        assert!(scope("s", &["/x".as_ref(), "/a$b".as_ref()]).is_err());
+    }
+}

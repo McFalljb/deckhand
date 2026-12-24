@@ -1,0 +1,242 @@
+//! Installing: what is there afterwards, whatever went wrong.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use deckhand_os::places::{self, Which};
+use deckhand_serve::versions::{Users, VERSION, check, remove_unused};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+use crate::rig::{Rig, holder, names, package, picture};
+
+pub const TESTS: &[(&str, fn())] = &[
+    ("an_install_is_whole_and_the_current_one", an_install_is_whole_and_the_current_one),
+    ("the_core_before_the_current_one_is_kept_and_can_be_chosen", the_core_before_the_current_one_is_kept_and_can_be_chosen),
+    ("a_version_that_was_changed_is_made_whole_again", a_version_that_was_changed_is_made_whole_again),
+    ("what_is_not_whole_is_refused_and_named", what_is_not_whole_is_refused_and_named),
+    ("installs_at_once_end_as_one_after_the_other", installs_at_once_end_as_one_after_the_other),
+    ("a_disk_that_takes_no_more_leaves_what_was_there", a_disk_that_takes_no_more_leaves_what_was_there),
+    ("an_old_version_goes_only_when_nobody_uses_it", an_old_version_goes_only_when_nobody_uses_it),
+];
+
+/// A package whose programs do nothing: enough for whoever only installs.
+pub fn small(rig: &Rig, mark: &str) -> PathBuf {
+    let nothing = Path::new("/usr/bin/true");
+    package(&rig.root.path().join(format!("small {mark}")), mark, nothing, nothing)
+}
+
+/// An install of that package by another process.
+pub fn copy(rig: &Rig, package: &Path) -> Command {
+    let mut command = rig.command(&std::env::current_exe().unwrap(), &["copy"]);
+    command.arg("--from").arg(package);
+    command
+}
+pub fn said(done: Output) -> Result<String, String> {
+    let text = |bytes| String::from_utf8(bytes).unwrap().trim_end().to_owned();
+    if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
+}
+fn put(rig: &Rig, package: &Path) -> Result<String, String> {
+    said(copy(rig, package).output().unwrap())
+}
+
+fn an_install_is_whole_and_the_current_one() {
+    let rig = Rig::new();
+    let from = rig.package("one");
+    let version = rig.install(&from);
+    assert!(version.starts_with(&format!("{VERSION}-")), "{version}");
+    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version.clone()]));
+    assert_eq!(names(rig.cores().folder()), [".install.lock", &version, "current"]);
+    check(&rig.cores(), &version).unwrap();
+
+    // every file of the package, and only its owner can use it
+    let (package, there) = (rig.root.path().join("package one"), rig.cores().folder().join(&version));
+    let paths = |folder: &Path| picture(folder).into_keys().map(|path| path.strip_prefix(folder).unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(paths(&there), paths(&package));
+    for path in paths(&there) {
+        let (new, old) = (there.join(&path), package.join(&path));
+        let mode = new.metadata().unwrap().mode() & 0o7777;
+        if new.is_dir() {
+            assert_eq!(mode, 0o700, "{path:?}");
+            continue;
+        }
+        assert_eq!(fs::read(&new).unwrap(), fs::read(&old).unwrap(), "{path:?}");
+        assert_eq!(mode, if old.metadata().unwrap().mode() & 0o100 != 0 { 0o500 } else { 0o400 }, "{path:?}");
+    }
+    // the installed one is a core like any other, and is there already
+    let again = rig.ask(&rig.cores().program(&version, places::CORE), &["install"]);
+    assert_eq!(said(again).unwrap(), rig.cores().program(&version, places::CORE).to_str().unwrap());
+    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version]));
+}
+
+fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
+    let rig = Rig::new();
+    let packages = ["one", "two", "three"].map(|mark| small(&rig, mark));
+    let one = put(&rig, &packages[0]).unwrap();
+    let two = put(&rig, &packages[1]).unwrap();
+    assert_eq!(rig.links(), [Some(two.clone()), Some(one.clone())]);
+    let before = picture(rig.cores().folder());
+    assert_eq!(put(&rig, &packages[1]).unwrap(), two);
+    assert_eq!(picture(rig.cores().folder()), before, "the same one again changes nothing at all");
+
+    rig.cores().use_previous().unwrap();
+    assert_eq!(rig.cores().chosen(), Some(Which::Previous));
+    put(&rig, &packages[1]).unwrap();
+    assert_eq!(rig.cores().chosen(), Some(Which::Previous), "the user's choice lasts as long as that core is the current one");
+    let three = put(&rig, &packages[2]).unwrap();
+    assert_eq!((rig.links(), rig.cores().chosen()), ([Some(three.clone()), Some(two.clone())], Some(Which::Current)));
+    assert_eq!(put(&rig, &packages[1]).unwrap(), two);
+    assert_eq!((rig.links(), rig.cores().chosen()), ([Some(two.clone()), Some(three.clone())], Some(Which::Current)), "what was said of it long ago is over");
+    assert_eq!(rig.versions().len(), 3, "an install removes nothing");
+
+    // somebody has removed the current one by hand. It is nothing to go back to
+    fs::remove_dir_all(rig.cores().folder().join(&two)).unwrap();
+    assert_eq!(put(&rig, &packages[0]).unwrap(), one);
+    assert_eq!(rig.links(), [Some(one), Some(three)]);
+}
+
+fn a_version_that_was_changed_is_made_whole_again() {
+    let rig = Rig::new();
+    let package = small(&rig, "one");
+    let version = put(&rig, &package).unwrap();
+    let there = rig.cores().folder().join(&version);
+    let whole = picture(&there).into_keys().collect::<Vec<_>>();
+    let program = rig.cores().program(&version, "deckhand");
+    let mark = whole.iter().find(|path| path.ends_with("copilot/mark")).unwrap();
+    let plant: [(&str, &dyn Fn()); 6] = [
+        ("another text", &|| fs::remove_file(mark).and_then(|()| fs::write(mark, "onE")).unwrap()),
+        ("one more file", &|| fs::write(mark.with_file_name("more"), "").unwrap()),
+        ("one file less", &|| fs::remove_file(mark).unwrap()),
+        ("it can't be run any more", &|| fs::set_permissions(&program, PermissionsExt::from_mode(0o400)).unwrap()),
+        ("a link in a file's place", &|| fs::remove_file(&program).and_then(|()| symlink("/usr/bin/true", &program)).unwrap()),
+        ("nothing in it", &|| fs::remove_dir_all(&there).and_then(|()| fs::create_dir(&there)).unwrap()),
+    ];
+    for (what, plant) in plant {
+        plant();
+        let why = check(&rig.cores(), &version).unwrap_err();
+        assert!(why.contains(rig.root.path().to_str().unwrap()), "{what}: {why}");
+        assert_eq!(put(&rig, &package).unwrap(), version, "{what}");
+        check(&rig.cores(), &version).unwrap();
+        assert_eq!(picture(&there).into_keys().collect::<Vec<_>>(), whole, "{what}");
+        assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version.clone()]), "{what}");
+    }
+}
+
+fn what_is_not_whole_is_refused_and_named() {
+    let rig = Rig::new();
+    let version = put(&rig, &small(&rig, "one")).unwrap();
+    let before = picture(rig.cores().folder());
+    let refused = |name: &str, plant: &dyn Fn(&Path)| {
+        let package = small(&rig, name);
+        plant(package.parent().unwrap());
+        let why = put(&rig, &package).unwrap_err();
+        assert!(why.contains(name), "{name}: {why}");
+        assert_eq!(picture(rig.cores().folder()), before, "{name}");
+    };
+    for name in [places::HOLDER, "deckhand", "deckhand-plugin-host"] {
+        refused(name, &|programs| fs::remove_file(programs.join(name)).unwrap());
+    }
+    if cfg!(target_os = "macos") {
+        // whatever is in the bundle and not as it was signed
+        for name in ["copilot/mark", "pi/lib/mark"] {
+            let package = small(&rig, &name.replace('/', " "));
+            fs::write(package.parent().unwrap().with_file_name("Resources").join(name), "changed").unwrap();
+            let why = put(&rig, &package).unwrap_err();
+            assert!(why.contains("isn't signed as this Deckhand is") && why.contains("nothing was installed"), "{why}");
+        }
+        let elsewhere = rig.root.path().join("no bundle");
+        fs::create_dir(&elsewhere).unwrap();
+        let from = small(&rig, "x");
+        for name in [places::CORE, places::HOLDER, "deckhand", "deckhand-plugin-host"] {
+            fs::copy(from.with_file_name(name), elsewhere.join(name)).unwrap();
+        }
+        assert!(put(&rig, &elsewhere.join(places::CORE)).unwrap_err().contains("isn't in a Deckhand Core.app"));
+    } else {
+        for name in ["pi", "claude-code", "copilot"] {
+            refused(name, &|programs| fs::remove_dir_all(programs.join(name)).unwrap());
+        }
+        refused("linked", &|programs| symlink("/etc", programs.join("copilot/linked")).unwrap());
+    }
+    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version]));
+}
+
+fn installs_at_once_end_as_one_after_the_other() {
+    let rig = Rig::new();
+    let packages = ["one", "two"].map(|mark| small(&rig, mark));
+    // (each install that changes something has the disk write all it has, and on macOS that is felt by everybody)
+    for round in 0..if cfg!(target_os = "macos") { 1 } else { 4 } {
+        let all: Vec<_> = (0..8).map(|n| copy(&rig, &packages[n % 2]).stdout(std::process::Stdio::piped()).spawn().unwrap()).collect();
+        let versions: Vec<_> = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();
+        let [current, previous] = rig.links().map(Option::unwrap);
+        assert!(current != previous && versions.contains(&current) && versions.contains(&previous), "round {round}: {versions:?} {current} {previous}");
+        assert_eq!(rig.versions().len(), 2, "round {round}: {:?}", rig.versions());
+        [current, previous].iter().for_each(|version| check(&rig.cores(), version).unwrap());
+    }
+}
+
+fn a_disk_that_takes_no_more_leaves_what_was_there() {
+    let rig = Rig::new();
+    let version = put(&rig, &small(&rig, "one")).unwrap();
+    let (two, before) = (small(&rig, "two"), picture(rig.cores().folder()));
+    let is = getrlimit(Resource::Fsize);
+    // SAFETY: ignoring a signal needs no code of ours. The limit is an error then, as a full disk is.
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    setrlimit(Resource::Fsize, Rlimit { current: Some(4096), ..is }).unwrap();
+    let command = copy(&rig, &two).output();
+    setrlimit(Resource::Fsize, is).unwrap();
+    let why = said(command.unwrap()).unwrap_err();
+    assert!(why.contains("can't be copied to") && why.contains("large"), "{why}");
+    assert_eq!(picture(rig.cores().folder()), before);
+    let two = put(&rig, &two).unwrap();
+    assert_eq!(rig.links(), [Some(two), Some(version)]);
+}
+
+/// Versions one to four: the fourth is current, the third the one before. A holder runs from the first, and a child names the
+/// second.
+fn an_old_version_goes_only_when_nobody_uses_it() {
+    let rig = Rig::new();
+    let versions = [1, 2, 3, 4].map(|n| {
+        let folder = rig.root.path().join(format!("version {n}"));
+        put(&rig, &package(&folder, &n.to_string(), Path::new("/usr/bin/true"), &holder())).unwrap()
+    });
+    fs::create_dir(rig.cores().folder().join("notes")).unwrap();
+    fs::write(rig.cores().folder().join("0.0.1-0123456789ab"), "a file").unwrap();
+    let elsewhere = rig.root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, rig.cores().folder().join("0.0.2-0123456789ab")).unwrap();
+    let all = rig.versions();
+    let removed = |processes: &[_], children: &[Option<&str>]| remove_unused(&rig.data, &Users { processes, children }).unwrap();
+
+    let run = rig.root.path().join("run");
+    fs::create_dir(&run).unwrap();
+    fs::set_permissions(&run, PermissionsExt::from_mode(0o700)).unwrap();
+    let mut runs = Command::new(rig.cores().program(&versions[0], places::HOLDER)).args(["hold", "--run"]).arg(&run).arg("--data").arg(&rig.data).spawn().unwrap();
+    let process = rustix::process::Pid::from_child(&runs);
+    rig.wait_until("it is that program", || deckhand_os::process::program(process).is_some() && !names(&run.join("v2")).is_empty());
+
+    assert_eq!(removed(&[process], &[None]), <[String; 0]>::default(), "nobody knows which version that child has");
+    let lock = fs::File::open(rig.cores().folder().join(".install.lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    assert_eq!(removed(&[process], &[]), <[String; 0]>::default(), "an install is at work");
+    drop(lock);
+    let this_test = rustix::process::getpid();
+    assert_eq!(removed(&[process, this_test], &[]), <[String; 0]>::default(), "nobody knows which version that process has");
+    assert_eq!(rig.versions(), all);
+
+    assert_eq!(removed(&[process], &[Some(&versions[1]), Some(&versions[3])]), <[String; 0]>::default(), "each is in use");
+    assert_eq!(removed(&[process], &[Some(&versions[3])]), versions[1..2]);
+    assert!(runs.try_wait().unwrap().is_none());
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    assert_eq!(removed(&[], &[]), versions[..1]);
+    assert_eq!(removed(&[], &[]), <[String; 0]>::default());
+    let mut left = vec!["0.0.1-0123456789ab", "0.0.2-0123456789ab", "notes", &versions[2], &versions[3]];
+    left.sort_unstable();
+    assert_eq!(rig.versions(), left);
+    assert!(elsewhere.is_dir());
+
+    // without a link nobody knows what is meant
+    fs::remove_file(rig.cores().folder().join("current")).unwrap();
+    assert_eq!(removed(&[], &[]), <[String; 0]>::default());
+}

@@ -242,13 +242,18 @@ fn the_next_holder_waits_for_one_that_is_ending() {
     core.start(&mut rig, 1, shell(Role::Stdio, "trap '' TERM; echo ready; while :; do sleep 0.05; done"));
     core.until_text(1, "ready\n");
     let first = rig.socket().unwrap();
+    let [slow] = rig.children()[..] else { panic!("it has one program: {:?}", rig.children()) };
+    let slow = Pid::from_raw(slow).unwrap();
+    let born = process::born(slow).unwrap();
     process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
     let mut second = rig.another();
     rig.wait_until("the second one listens", |rig| {
-        let is_there = rig.socket().is_some_and(|socket| socket != first);
-        assert!(!is_there || rig.has_ended(), "both of them are there");
+        let is_there = places::holder_sockets(&rig.path("run")).unwrap().iter().any(|path| *path != first && sock::connect(path).is_ok());
+        // (the first one's lock goes a moment before its process counts as ended. Its program goes before both.)
+        assert!(!is_there || process::life(slow, born) == process::Life::Ended, "both of them are there");
         is_there
     });
+    rig.wait_until("the first one has ended", Rig::has_ended);
     assert!(second.0.try_wait().unwrap().is_none());
     assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (true, 1));
 }

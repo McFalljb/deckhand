@@ -1,6 +1,7 @@
 //! What `deckhand-core-serve` is asked for on its command line, read in one place, and what it says to that.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -63,11 +64,14 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
         Wish::UsePrevious { data } => versions::use_previous(data).map(|installed| tell("use-previous", &installed)),
         Wish::Launch { run, data } => {
             process::reset_signals();
+            process::ignore_broken_pipes(); // one of the system's programs may have ended before it was told anything
             let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
             // A launch that hangs where nothing can wait for it, such as in a file system that has gone, ends all the same
             // SAFETY: a system call without conditions. Nobody inherits it.
             unsafe { libc::alarm(2 * system.limit.as_secs().max(1) as u32) };
-            launch::launch(system, run, data, Instant::now() + system.limit, &mut |line| println!("{line}"))
+            launch::launch(system, run, data, Instant::now() + system.limit, &mut |line| {
+                let _ = writeln!(std::io::stdout(), "{line}"); // (it goes on if nobody listens any more)
+            })
         }
         Wish::Check => check(),
         Wish::Linger { enable } => linger(system, *enable),

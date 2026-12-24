@@ -58,6 +58,13 @@ pub fn reset_signals_but(held: Option<i32>) {
     }
 }
 
+/// From now on a write to something whose other end is gone is an error, and doesn't end this process. Every Rust program
+/// begins so; whoever has called [`reset_signals`] and goes on working needs it again.
+pub fn ignore_broken_pipes() {
+    // SAFETY: it needs no code of ours.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+}
+
 /// What comes of a signal from now on waits for [`let_through`], also if this process becomes another program meanwhile.
 pub fn hold_back(signal: i32) {
     change_mask(libc::SIG_BLOCK, signal);

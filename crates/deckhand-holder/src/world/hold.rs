@@ -111,8 +111,7 @@ fn failed(why: &str) -> ExitCode {
 /// [`told_to_stop`] can hear it: it may have been said to the older holder, whose place this program took.
 pub(crate) fn settle() -> Given {
     process::reset_signals_but(Some(libc::SIGTERM)); // a child would inherit what is ignored
-    // SAFETY: it needs no code of ours. A write to something closed is an error then, and no end.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    process::ignore_broken_pipes();
     let _ = fd::keep_inherited(); // without a list of what is open, a child still lets go of everything
     let _ = rustix::process::setsid(); // an error: it leads its session already
     let _ = rustix::process::chdir("/"); // no folder is kept from being unmounted

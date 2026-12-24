@@ -138,7 +138,8 @@ pub trait Children {
     fn started(&mut self, key: ChildKey) -> Started;
 
     fn write_input(&mut self, key: ChildKey, bytes: &[u8]) -> Write;
-    /// The child reads the end. Never asked of a terminal, whose input has no such end.
+    /// The child reads the end. Asked once: after the last byte, or when nobody reads there any more. Never asked of a
+    /// terminal, whose input has no such end.
     fn close_input(&mut self, key: ChildKey);
     fn read_output(&mut self, key: ChildKey, into: &mut [u8]) -> Read;
     fn read_errors(&mut self, key: ChildKey, into: &mut [u8]) -> Read;

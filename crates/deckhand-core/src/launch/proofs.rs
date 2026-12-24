@@ -579,7 +579,7 @@ fn a_program_is_to_be_ended_until_it_is_surely_gone() {
         let begun = usize::from(has_room);
         assert_eq!(ending(&desk), (begun, 0, 1));
         desk.there.0.borrow_mut().cant_tell = false;
-        while desk.there.0.borrow().jobs.len() > 0 {
+        while !desk.there.0.borrow().jobs.is_empty() {
             desk.works("Acts(");
         }
         desk.later(Duration::from_millis(29_999));

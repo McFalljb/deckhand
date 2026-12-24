@@ -482,7 +482,7 @@ fn a_machine_comes_back_after_a_restart_whatever_its_agents_asked() {
     let there = MachineId([7; 8]);
     let agent = Caller::Agent { agent: deckhand_protocol::id::AgentId::on(there, 1), role: deckhand_protocol::caller::AgentRole::TabAgent };
     let id = RequestId { epoch: desk.core.model.engine.epoch(), client: 0x1001, seq: 1.into() };
-    desk.does(|cx| _ = cx.model.engine.requests.insert(id, Record { by: agent, command: CommandName::AgentStart, end: requests::End::Untold }));
+    desk.does(|cx| _ = cx.model.engine.requests.insert(id, Record { by: agent, command: CommandName::TerminalSendText, end: requests::End::Over(done()) }));
     for (caller, theirs) in [(Caller::UserHere {}, false), (Caller::UserElsewhere { machine: MachineId([8; 8]) }, false), (Caller::UserElsewhere { machine: there }, true)] {
         desk.restart(Ends::Killed);
         let mut machine = desk.browser();
@@ -490,6 +490,11 @@ fn a_machine_comes_back_after_a_restart_whatever_its_agents_asked() {
         machine.run = id.client;
         desk.asks(&mut machine, RequestOutcome { request: id });
         assert_eq!(desk.hears(&mut machine).len(), usize::from(theirs), "{caller:?}");
+        if theirs {
+            // It speaks for its agent, and isn't it: the answer to the agent's own request isn't for its user.
+            desk.says(&machine, &ClientMessage::Command(Request { id, command: a_script("set a 1") }));
+            assert_eq!((desk.answer(&mut machine), row(&desk, "a")), (Refused(ErrorCode::RequestReused), None));
+        }
     }
 }
 
@@ -655,6 +660,7 @@ fn a_token_ends_with_its_program_and_so_does_its_link() {
     desk.there.0.borrow_mut().runs.insert(program(8));
     assert!(opens(&mut desk, &left, &[8]).is_ok());
     desk.there.0.borrow_mut().runs.clear();
+    assert!(opens(&mut desk, &left, &[8]).is_err(), "its program has ended");
     desk.restart(Ends::Killed);
     assert!(desk.core.model.engine.tokens.is_empty());
 }

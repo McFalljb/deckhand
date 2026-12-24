@@ -51,6 +51,8 @@ pub struct World {
     pub may_lack: bool,
     pub unreadable: bool,
     pub revision: u64,
+    /// The last commit that the holder was told of.
+    marked: u64,
     pub files: BTreeMap<String, Vec<u8>>,
     /// Why nothing can be written.
     pub trouble: Option<Refusal>,
@@ -124,6 +126,7 @@ impl Storage for There {
 impl There {
     fn sends(&mut self, to: LinkId, message: &[u8]) {
         let mut world = self.0.borrow_mut();
+        assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         let text = String::from_utf8(message.to_vec()).expect("JSON");
         assert!(!world.elsewhere.contains(&to) || !text.contains(HOME), "somebody elsewhere is told a folder: {text}");
         let what = serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"].as_str().unwrap().to_string();
@@ -149,6 +152,7 @@ impl MessageBus for There {
 impl Process for There {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
         let mut world = self.0.borrow_mut();
+        assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         world.trail.push(format!("start {job:?}"));
         assert!(world.jobs.insert(slot, job).is_none(), "two jobs in one place");
     }
@@ -159,7 +163,7 @@ impl Process for There {
         self.0.borrow().runs.contains(&process)
     }
     fn stored(&mut self, mark: Mark) {
-        assert_eq!(mark.revision, self.0.borrow().revision, "the holder hears of each commit");
+        self.0.borrow_mut().marked = mark.revision;
     }
 }
 impl Log for There {

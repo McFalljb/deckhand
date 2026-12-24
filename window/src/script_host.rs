@@ -511,7 +511,7 @@ impl ScriptHost for Desk<'_> {
                     return HostStep::Failed("dock_quit: nobody asks about it: macOS would end the app now".into());
                 }
             }
-            ("toast_clear", []) => drop(self.in_window(|window, cx| gpui_kit::component::WindowExt::clear_notifications(window, cx))),
+            ("toast_clear", []) => drop(self.in_window(gpui_kit::component::WindowExt::clear_notifications)),
             ("tree_dump", [name]) => return self.tree_dump(name),
             _ => {
                 return match self.pane_step(verb, rest) {

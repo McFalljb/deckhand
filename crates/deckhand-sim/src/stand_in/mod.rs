@@ -14,7 +14,7 @@ use std::{
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use deckhand_core::engine::{
     LinkId,
-    stand_in::{Does, Done, Out, Shows, StandIn, Then, Who, Wrong},
+    stand_in::{self, Does, Done, Out, Shows, StandIn, Then, Who, Wrong},
 };
 use deckhand_protocol::{
     command::CommandName,
@@ -40,7 +40,7 @@ impl Talk {
         let mut line = String::new();
         match self.from.read_line(&mut line) {
             Ok(0) | Err(_) => None,
-            Ok(_) => Some(serde_json::from_str(&line).map_err(|why| Wrong(lines::why(&why)))),
+            Ok(_) => Some(serde_json::from_str(&line).map_err(|why| Wrong(stand_in::why(&why)))),
         }
     }
 }
@@ -119,7 +119,7 @@ fn does(core: &mut Option<StandIn>, line: FromTest, talk: &Rc<RefCell<Talk>>) ->
         }
         FromTest::Decide { ask, yes } => core.decide(ask, yes),
         FromTest::Send { link, message } => core.send(LinkId(link), &message),
-        FromTest::EndLink { link, why } => core.end_link(LinkId(link), why),
+        FromTest::EndLink { link, why } => core.end_link(LinkId(link), stand_in::read(&why)?),
         FromTest::Restart { keeps_store, version } => {
             core.restart(keeps_store, version);
             Ok(())
@@ -136,7 +136,7 @@ fn made(of: CommandName, does: lines::Does) -> Result<Does, Wrong> {
             };
             Then::Done(Done::read(of, reply, large.into_iter().map(bytes).collect::<Result<BTreeMap<_, _>, _>>()?)?)
         }
-        lines::Then::Refused { refusal } => Then::Refused(refusal),
+        lines::Then::Refused { refusal } => Then::Refused(stand_in::read(&refusal)?),
         lines::Then::Later { did } => Then::Later { did },
     };
     Ok(Does { shows: Shows::read(&does.views)?, then })

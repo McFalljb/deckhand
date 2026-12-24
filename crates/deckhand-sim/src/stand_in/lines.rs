@@ -26,7 +26,7 @@
 //! Links, requests, questions, streams, what is kept and what is told after a restart are the engine's own. What a command does
 //! and what the views show is the test's, all of it, but for the commands `confirm.*` and `request.*`, the view `client`, and
 //! the questions in `confirmations` that stand before a command. Whatever the test makes up is read by the protocol's own
-//! types: one that can't exist is `wrong`, and the sentence names the field. So is a field that no type knows.
+//! types: one that can't exist is `wrong`, and the sentence names the field. So is a field that no type knows, also a `null`.
 //!
 //! What is too large for a message comes as a `stream` to every client, whatever it speaks. On a real link only frames carry
 //! one: a client that speaks lines of JSON has no channels, and is told of a stream that never comes. One that wants such things
@@ -34,10 +34,10 @@
 
 use std::collections::BTreeMap;
 
+use deckhand_core::engine::stand_in::why;
 use deckhand_protocol::{
     caller::Caller,
     command::{Command, CommandName},
-    error::Refusal,
     frame::Channel,
     id::{AgentId, AskId, DeviceId, PluginId, RequestId},
     plugin::PluginCapability,
@@ -82,10 +82,12 @@ pub enum FromTest {
     /// The user answers this question, at the window of the core's own machine.
     Decide { ask: AskId, yes: bool },
     /// A domain says something by itself: `doc.*`, `terminal.*`, `news`, `plugin.bundles` or `toast`. The messages that the
-    /// engine makes (`welcome`, `result`, `finished`, `view.*`, `event`, `call`, `pong` …) are `wrong`.
+    /// engine makes (`welcome`, `result`, `finished`, `view.*`, `event`, `call`, `pong` …) are `wrong`. What it names comes with
+    /// nothing: not the code of a plugin's panel, nor the bytes of a terminal.
     Send { link: u64, message: Value },
     /// A domain ends the link, with `why` in its last message: web access was turned off, say, or this browser was unpaired.
-    EndLink { link: u64, why: Refusal },
+    /// `why`: a `Refusal`.
+    EndLink { link: u64, why: Value },
     /// The core is killed, and starts anew. All its links are lost, without a last message. The views stay as they were said.
     /// `keeps_store`: it finds all that it had stored. Otherwise its store is a new one. `version`: another one, after an update;
     /// if left out, it is as before.
@@ -129,15 +131,15 @@ pub struct Does {
 #[serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Then {
     /// It is done. `large`: what is too large for the reply and follows it as a stream, each by its place in the reply
-    /// (`/text`, `/images/0`), in Base64. What the reply says of it there is put in by the engine.
+    /// (`/text`, `/images/0`), in Base64. What the reply says of it there is put in by the engine: a reply that says of a
+    /// stream by itself is `wrong`, for none would come.
     Done {
         reply: Value,
         #[serde(default)]
         large: BTreeMap<String, String>,
     },
-    Refused {
-        refusal: Refusal,
-    },
+    /// `refusal`: a `Refusal`, with its `code` and its `message`.
+    Refused { refusal: Value },
     /// It takes a while: `finish` ends it. `did`: something of it is done already, so if the core is killed now, the next one
     /// says `unknown`. Otherwise, and if it moved no view, it says `not_run`.
     Later {
@@ -184,11 +186,6 @@ macro_rules! by_word {
             }
         }
     )* };
-}
-/// What is wrong, without a line and a column: they are of no text that anybody sees.
-pub fn why(error: &serde_json::Error) -> String {
-    let why = error.to_string();
-    why.rsplit_once(" at line ").map_or(why.clone(), |(why, _)| why.into())
 }
 by_word! {
     FromTest "do";

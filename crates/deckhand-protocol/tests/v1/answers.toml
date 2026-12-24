@@ -104,7 +104,7 @@ args.tab_id = "content.move"
 [set_web_listen]
 args.address = "at.address"
 [get_state]
-answer.version = "after"
+answer.version = "ResultMessage: needs" # each result says which state of the views it belongs to
 answer.next_id = "gone: ids aren't handed out by a client"
 answer.current_session = "session"
 answer."projects.id" = "projects.project"
@@ -583,7 +583,7 @@ answer."focus.agy_accounts.keep" = "gone: Setup is the window's own (`setup.open
 answer."focus.agy_accounts.marked" = "gone: Setup is the window's own (`setup.open` only opens it)"
 answer."focus.agy_accounts.default" = "view.settings: accounts.is_default"
 answer."focus.agy_accounts.added" = "gone: Setup is the window's own (`setup.open` only opens it)"
-answer."focus.message" = "agent.account.add: account" # a refusal or `AccountRow.problem` says what is wrong
+answer."focus.message" = "view.settings: accounts.problem"
 answer."focus.tab_id" = "view.desk: tab"
 answer."layout.left_width" = "view.navigation: left_width"
 answer."layout.right_width" = "view.navigation: right_width"

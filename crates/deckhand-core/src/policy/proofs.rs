@@ -722,6 +722,33 @@ fn an_agent_from_elsewhere_follows_the_settings_here() {
     assert_eq!([&visitor, &agent(2)].map(|it| rights_of(desk.model(), it).unwrap().capability(Capability::Files)), [Decision::Deny; 2]);
 }
 
+/// What an agent of another machine lacks at home, no setting here gives it. So neither it nor one that it starts is sent to one,
+/// also if it isn't let out any more by then.
+#[test]
+fn what_an_agent_from_elsewhere_lacks_at_home_no_setting_here_lifts() {
+    let reach = |reach| PolicyChange::Reach(PolicyReach { role: TAB, reach });
+    let visitor: AgentId = "agt_1@0707070707070707".parse().unwrap();
+    for less in [PolicyChange::Control(PolicyControl { role: TAB, control: Control::OwnWork }), reach(Reach::AllLocal)] {
+        let mut desk = Desk::new();
+        let mut home = Policies::new(Rules::preset(Level::Free));
+        home.change(None, reach(Reach::PairedMachines)).unwrap();
+        let from = |home: &Policies| Origin::new(StartedBy::Elsewhere { rights: Box::new(home.rights(None, TAB, Confinement::None, true).unwrap()) }, None, Confinement::None, true);
+        desk.does(|cx| {
+            begins(cx, visitor, from(&home)).unwrap();
+            let by = StartedBy::Agent { agent: visitor, place: Reach::PairedMachines, beside: true, for_job: false, asked: None };
+            begins(cx, agent(2), Origin::new(by, Some(project(1)), Confinement::None, true)).unwrap();
+        });
+        let mut clients = [visitor, agent(2)].map(|agent| desk.program(Token { caller: Caller::Agent { agent, role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+        home.change(None, less.clone()).unwrap();
+        desk.does(|cx| drop(begins(cx, visitor, from(&home))));
+        for client in &mut clients {
+            desk.runs(client, "set a 1");
+            let refusal = refused(&mut desk, client);
+            assert_eq!((refusal.code(), refusal.lift()), (ErrorCode::GivenLess, None), "{less:?}: {refusal:?}");
+        }
+    }
+}
+
 /// The user takes something away while a command waits: for their yes, for a worker's place, for a worker, for the window, for a
 /// word, or for its part. From then on nothing more of it is done, also if the core is killed first and the agent sends it again.
 #[test]

@@ -647,9 +647,9 @@ git_code_in :: proc(s: ^Git_Status, abs: string, is_dir: bool) -> string {
 
 // A folder's entries, folders first, then by name (natural order); .git and
 // gitignored entries left out, or kept and marked with with_ignored. Git
-// codes for each entry (the List_Dir command). Temp allocator.
-fs_list_dir :: proc(dir: string, with_ignored := false) -> (entries: []Fs_Entry, err: string, git_pending: bool) {
-	entries, err = fs_read_dir(dir, with_ignored)
+// codes for each entry (the List_Dir command). for_user as fs_read_dir. Temp allocator.
+fs_list_dir :: proc(dir: string, with_ignored := false, for_user := false) -> (entries: []Fs_Entry, err: string, git_pending: bool) {
+	entries, err = fs_read_dir(dir, with_ignored, for_user = for_user)
 	if err != "" do return nil, err, false
 	for &e in entries {
 		full, _ := filepath.join({dir, e.name}, context.temp_allocator)
@@ -1338,7 +1338,7 @@ fs_list_json :: proc(path: string, caller: Caller, with_ignored := false) -> (da
 	p, _, e := fs_check_read(path, caller, allow_root = true)
 	if e != "" do return "", e
 	if path_kind(p) != .Dir do return "", "not a folder"
-	entries, lerr, pending := fs_list_dir(p, with_ignored)
+	entries, lerr, pending := fs_list_dir(p, with_ignored, for_user = caller.kind == .UI) // the window's Explorer says it to the user
 	if lerr != "" do return "", lerr
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"path":`)

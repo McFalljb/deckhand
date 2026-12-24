@@ -620,7 +620,7 @@ files_expand_through_links_is_ui_only :: proc(t: ^testing.T) {
 }
 
 // list_dir (agents) names the folder it could not list, in plain words;
-// the Files tab's row has the user-facing wording.
+// the Files tab's row and the window's Explorer have the user-facing wording.
 @(test)
 files_list_dir_error_names_the_path :: proc(t: ^testing.T) {
 	tk_window(t)
@@ -633,6 +633,8 @@ files_list_dir_error_names_the_path :: proc(t: ^testing.T) {
 	_, err := fs_list_json("locked", {kind = .Script})
 	testing.expect(t, strings.contains(err, locked) && strings.contains(err, "ermission denied"), err)
 	testing.expect(t, !strings.contains(err, "Can't open"), err)
+	_, shown := fs_list_json("locked", {kind = .UI})
+	testing.expect_value(t, shown, "Can't open: permission denied")
 }
 
 // The header's eye: ignored files show dimmed by default; hidden, they leave the tree and the

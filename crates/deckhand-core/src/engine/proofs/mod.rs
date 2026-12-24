@@ -6,6 +6,7 @@ mod life;
 mod limits;
 mod links;
 mod order;
+mod promises;
 mod questions;
 mod store;
 mod told;
@@ -20,7 +21,6 @@ use deckhand_protocol::{
         CommandName,
         desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
-    id::AgentId,
     message::NoticePosted,
     policy::{Level, Reach},
     text::Secret,

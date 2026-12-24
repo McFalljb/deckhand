@@ -183,8 +183,11 @@ impl Children for Scripted {
         self.agents.get_mut(&key).unwrap().signals.push(signal);
         true
     }
-    fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+    fn ended(&mut self) -> Option<ChildKey> {
         None
+    }
+    fn reap(&mut self, _: ChildKey) -> Exit {
+        Exit::default()
     }
     fn close(&mut self, _: ChildKey) {}
     fn forget(&mut self, key: ChildKey) {

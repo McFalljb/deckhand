@@ -5,6 +5,7 @@
 //!                                                   and --threads N
 //!   deckhand-sim --seed N [--trace]                 one run, and with `--trace` all that happens in it
 //!   deckhand-sim --steps 'STEP …' [--trace]         just these steps, as a failure names them
+//!   deckhand-sim stand-in     a core for the tests of its clients, over lines of JSON on stdin and stdout
 
 mod agents;
 mod book;
@@ -13,6 +14,7 @@ mod holder;
 mod lane;
 mod plan;
 mod run;
+mod stand_in;
 mod suite;
 
 use std::process::ExitCode;
@@ -29,6 +31,10 @@ fn main() -> ExitCode {
 }
 fn does(args: &[&str]) -> Result<(), String> {
     match args {
+        ["stand-in"] => {
+            stand_in::run();
+            Ok(())
+        }
         ["--suite", "pr"] => suite::pr(),
         ["--suite", "nightly", rest @ ..] => {
             let (mut seed, mut minutes, mut threads) = (0, 30, suite::threads() as u64);
@@ -44,7 +50,7 @@ fn does(args: &[&str]) -> Result<(), String> {
         }
         ["--seed", seed, rest @ ..] => one(&plan::mixed(number(seed)?), rest),
         ["--steps", steps, rest @ ..] => one(&plan::read(steps)?, rest),
-        _ => Err("--suite pr · --suite nightly --seed N · --seed N [--trace] · --steps 'STEP …' [--trace]".into()),
+        _ => Err("--suite pr · --suite nightly --seed N · --seed N [--trace] · --steps 'STEP …' [--trace] · stand-in".into()),
     }
 }
 fn one(steps: &[plan::Step], rest: &[&str]) -> Result<(), String> {

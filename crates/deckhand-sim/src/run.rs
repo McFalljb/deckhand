@@ -7,7 +7,7 @@ use deckhand_core::{
     engine::{
         Cx,
         io::{Effect, Pool, ProcessId, Slot},
-        testing::{Desk, Ends, Left, Someone, for_agent, for_script, holder::Scripted, rights},
+        testing::{self, Desk, Ends, Left, Someone, for_agent, for_script, holder::Scripted},
         tokens,
     },
     limits::{CALL_WAIT, CLIENT_WAIT, workers},
@@ -118,10 +118,14 @@ impl Run {
         let mut desk = Desk::new();
         desk.there.0.borrow_mut().small = Some(SMALL);
         let somebody = |it, kind| Person { it, kind, is: Is::Here, reads: Reads::All, level: Level::Free, last: 0 };
+        desk.does(|cx| {
+            may(cx, 1, Level::Free);
+            may(cx, 2, Level::Free);
+        });
         let mut people = vec![
             somebody(desk.window(), Kind::Window),
-            somebody(desk.agent_with(1, rights_of(1, Level::Free)), Kind::Agent(1)),
-            somebody(desk.agent_with(2, rights_of(2, Level::Free)), Kind::Agent(2)),
+            somebody(desk.program(for_agent(1)), Kind::Agent(1)),
+            somebody(desk.program(for_agent(2)), Kind::Agent(2)),
             somebody(desk.browser(), Kind::Browser),
             somebody(desk.program(for_script()), Kind::Script),
         ];
@@ -263,6 +267,8 @@ impl Run {
         }
         let died_at = self.desk.there.0.borrow_mut().died_at.take();
         self.reached(died_at.map_or("killed between two turns".into(), |what| format!("killed at a {what}")));
+        // (the next one needs a moment to start)
+        self.desk.there.0.borrow_mut().now += 1;
         self.desk.restart(how);
         if self.is_loud {
             println!("    the core ends ({how:?}, {}), and the next one begins", died_at.unwrap_or("between two turns"));
@@ -401,7 +407,7 @@ impl Run {
             }
         };
         // (some of its answers can be gone, or all)
-        let goes_on = was != Is::Over && it.welcome.answers_from == Some(self.people[who].it.serial);
+        let goes_on = was != Is::Over && it.welcome.again.is_some_and(|again| again.after == self.people[who].it.serial);
         (self.people[who].it, self.people[who].is, self.people[who].reads) = (it, Is::Here, Reads::All);
         if self.people[who].kind == Kind::Window {
             self.no_trouble(ErrorCode::NoWindow);
@@ -414,11 +420,10 @@ impl Run {
     }
     fn comes_anew(&mut self, who: usize) -> Result<Someone, Refusal> {
         self.is_forgotten(who);
-        let level = self.people[who].level;
         let mut it = match self.people[who].kind {
             Kind::Window => return self.newer_window(),
-            Kind::Agent(n) => self.desk.tries_program(for_agent(n, rights_of(n, level)))?,
-            Kind::Browser => self.desk.tries_browser()?,
+            Kind::Agent(n) => self.desk.tries_program(for_agent(n))?,
+            Kind::Browser => self.desk.pairs(testing::a_browser())?,
             Kind::Script => self.desk.tries_program(for_script())?,
         };
         let watches = self.people[who].it.watches.clone();
@@ -462,7 +467,7 @@ impl Run {
     /// An agent gets other rights than it had.
     pub fn may_now(&mut self, who: usize, level: Level) -> Did {
         let (n, _) = self.agent(who).filter(|_| self.people[who].level != level)?;
-        self.does(|cx| tokens::change_rights(cx, &AgentId::here(n), &rights_of(n, level)));
+        self.does(|cx| may(cx, n, level));
         if !self.troubles.contains(&ErrorCode::DiskFull) {
             self.people[who].level = level;
         }
@@ -798,6 +803,6 @@ fn is_the_first(all: &[Left]) {
         assert!(before.iter().all(|other| other.what != left.what), "{} leaves twice", left.what);
     }
 }
-fn rights_of(agent: u64, level: Level) -> deckhand_protocol::policy::AgentRights {
-    rights(level, (agent == 1).then_some(Reach::AllLocal))
+fn may(cx: &mut Cx<'_>, agent: u64, level: Level) {
+    testing::may(cx, agent, level, (agent == 1).then_some(Reach::AllLocal));
 }

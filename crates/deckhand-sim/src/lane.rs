@@ -42,8 +42,8 @@ pub enum What {
     Acts(String),
     /// It leaves and changes nothing.
     Looks(String),
-    /// The holder starts a program with this key.
-    Runs(u64),
+    /// The holder starts a program, and this is the last of its arguments.
+    Runs(String),
     /// The store has this row, with this in it. `shared`: others change it, too.
     Row {
         table: &'static str,
@@ -67,8 +67,8 @@ impl Does {
     pub fn looks(what: impl Into<String>) -> Self {
         Self::of(What::Looks(what.into()))
     }
-    pub fn runs(key: u64) -> Self {
-        Self::of(What::Runs(key))
+    pub fn runs(whose: impl Into<String>) -> Self {
+        Self::of(What::Runs(whose.into()))
     }
     /// `has`: these fields of it, or all of it if it has none. Nobody else makes that so.
     pub fn row(table: &'static str, key: &impl Serialize, has: Value) -> Self {

@@ -20,8 +20,8 @@ use crate::{
     hello::{FirstMessage, read_hello},
     id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
     json::{self, Json, Typed},
-    limits::{APP_PARAMS_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
-    message::{ClientMessage, CoreMessage, Event, Final, FromCore, WithReply, read_client, read_core, write},
+    limits::{APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
+    message::{ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_core, write},
     number::Count,
     sample::{Sample, Source},
     view::{AtlasView, AttentionView, HarnessChoice, JobsView, Mark, ProjectRow, SessionRow, SettingsView, StatusView, TabRow, ToolsView, UsageView},
@@ -186,7 +186,8 @@ fn a_request_from_before_a_new_epoch_is_never_said_not_to_have_run() {
 
 fn bad(text: &[u8]) -> (Option<String>, ErrorCode, String) {
     let bad = read_client(text).expect_err("refused");
-    (bad.request.map(|id| id.to_string()), bad.refusal.code(), bad.refusal.message().into())
+    let request = if let Waits::Request(id) = bad.waits { Some(id.to_string()) } else { None };
+    (request, bad.refusal.code(), bad.refusal.message().into())
 }
 
 #[test]
@@ -204,6 +205,29 @@ fn a_bad_message_is_told_what_is_wrong() {
     assert_eq!(bad(b"{\"type\":\"state.subscribe\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"{\"type\":\"command\",\"type\":\"ping\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"not json").1, ErrorCode::BadMessage);
+}
+
+/// Whoever waits for an answer is found, however bad the message is.
+#[test]
+fn a_bad_message_says_who_waits() {
+    let id = "req_0000000000000003_00000000000000ff_3";
+    let command = |args: &str| format!(r#"{{"type":"command","id":"{id}","command":{{"type":"app.call","tab":"tab_1","method":"a","params":{args}}}}}"#);
+    let deep = "[".repeat(CLIENT_JSON.depth as usize) + &"]".repeat(CLIENT_JSON.depth as usize);
+    let keys = format!("{{{}}}", (0..CLIENT_JSON.keys).map(|i| format!("\"{i}\":0")).collect::<Vec<_>>().join(","));
+    let long = format!("\"{}\"", "x".repeat(CLIENT_BYTES_MAX as usize));
+    let waits = |text: &str| read_client(text.as_bytes()).expect_err("refused").waits;
+    for args in ["[]", "1", &deep, &keys, &long] {
+        assert_eq!(waits(&command(args)), Waits::Request(id.parse().unwrap()), "{}", &args[..args.len().min(20)]);
+    }
+    for kind in ["command", "agent_command", "view.subscribe", "events.subscribe", "terminal.attach", "ping"] {
+        assert_eq!(waits(&format!(r#"{{"type":"{kind}","n":{deep}}}"#)), Waits::Somebody, "{kind}");
+    }
+    assert_eq!([waits("no JSON"), waits(""), waits("{}"), waits(r#"{"type":7}"#), waits(r#"{"type":"hello"}"#)], [Waits::Somebody; 5]);
+    // Whoever says hello waits for a welcome, and never for a request.
+    assert_eq!(waits(&format!(r#"{{"type":"hello","id":"{id}"}}"#)), Waits::Somebody);
+    for kind in ["panes", "facts", "received", "news.seen", "tab.report", "answer", "terminal.detach", "of.a.later.build"] {
+        assert_eq!(waits(&format!(r#"{{"type":"{kind}","x":1}}"#)), Waits::Nobody, "{kind}");
+    }
 }
 
 /// Each at its exact value, and one past it.

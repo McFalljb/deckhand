@@ -21,7 +21,7 @@ use crate::{
     activity::Exit,
     agent::{AgentRow, ContextUse, Todo, WaitsFor},
     authority::AcceptToken,
-    caller::{Caller, Placement},
+    caller::{AgentRole, Caller, Placement},
     command::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
@@ -38,26 +38,26 @@ use crate::{
     macros::{args, choice, delta, names, union, wire},
     number::{Count, Serial},
     plugin::{PluginShown, RemoteUiApproved, StoredValue},
-    policy::{Policies, Policy, Preset},
+    policy::{Level, Policies, Policy, Preset},
     settings::{Settings, TabKind},
     stream::Streamed,
     table::{OutOfStep, Part, Table, whole},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
     version::OrNew,
-    which::ToolPlace,
+    which::{Place, ToolPlace},
 };
 
 wire! {
     /// Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
     /// A result names the one it needs, and nobody is given the result before they have it.
-    /// `epoch` goes up with every start of the core. (It is first, since it counts first.)
+    /// `epoch` goes up with every start of the core, but for one case: `message`, 9. (It is first, since it counts first.)
     #[derive(Copy, Eq, PartialOrd, Ord, Hash)]
     pub struct ViewRev { epoch: Serial, rev: Count }
 }
 
 impl ViewRev {
-    /// Whether somebody who has this has seen what a result that needs `needed` speaks of. A core that
-    /// started anew sent everything again, so it counts for every older one.
+    /// Whether somebody who has this has seen what a result that needs `needed` speaks of, both of one link. (With the first
+    /// whole view of a new link nothing has to be compared: `message`, 9.)
     pub fn covers(self, needed: Self) -> bool {
         self >= needed
     }
@@ -253,7 +253,9 @@ impl Replica {
     pub fn views(&self) -> &Views {
         &self.views
     }
-    /// Whether a result that needs `needed` may be shown now.
+    /// Whether a result that needs `needed` may be shown now. This compares, and so it is about results of the same link. One
+    /// that was held back on an earlier link is shown with the first whole view of the next, whatever this says
+    /// (`message`, 9).
     pub fn covers(&self, needed: ViewRev) -> bool {
         self.at.is_some_and(|at| at.covers(needed))
     }
@@ -613,8 +615,9 @@ choice! {
 // ---- what waits for the user
 wire! {
     pub struct AskRow { ask: AskId, by: Caller, at: Wall, asked: Asked ; until: Wall, project: ProjectId, session: SessionId, tab: TabId }
-    /// Whoever has the token may accept. It is there only for a client that may.
-    pub struct AskedToConfirm { command: OrNew<CommandName>, summary: Text ; token: AcceptToken, detail: Text }
+    /// What its reader may answer: whoever has the token may say yes, and it is there only for them. `may_cancel`: they may
+    /// say no. Neither: it is the user's to answer, somewhere else.
+    pub struct AskedToConfirm { command: OrNew<CommandName>, summary: Text, may_cancel: bool ; token: AcceptToken, detail: Text }
     pub struct AskedByAgent { question: Text, options: Vec<AskOption>, several: bool, free_text: bool }
     /// It stands in the agent's own terminal, and is answered there.
     pub struct AskedInTerminal { question: Line }
@@ -735,10 +738,12 @@ wire! {
     pub struct ExtensionRow { harness: HarnessId, extension: Line, on: bool }
     /// Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
     pub struct UsageSourceRow { harness: HarnessId, status_line: bool, background: bool }
-    /// `name`: what to call `set.everywhere`.
-    pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
+    /// What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,
+    /// and can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until
+    /// they choose anew there, every agent asks before everything. `set`: each single choice.
+    pub struct PolicyView { level: Level, names: BTreeMap<AgentRole, Preset>, within: Vec<PolicyWithin>, unread: Vec<Place> ; set: OnlyHere<Policies> }
     /// What it comes to in a project that chose otherwise.
-    pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
+    pub struct PolicyWithin { project: ProjectId, level: Level, names: BTreeMap<AgentRole, Preset> ; policy: OnlyHere<Policy> }
     /// `can_remove`: it isn't the one the user's own shell has, which stays. `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
     pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool, can_remove: bool ; signed_in: bool, method: Line, models: u32, folder: OnlyHere<HostPath>, problem: Line }
     /// `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until

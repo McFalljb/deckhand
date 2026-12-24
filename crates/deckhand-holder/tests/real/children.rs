@@ -25,6 +25,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_signal_reaches_the_process_or_its_group", a_signal_reaches_the_process_or_its_group),
     ("text_for_an_idle_shell_is_written_only_there", text_for_an_idle_shell_is_written_only_there),
     ("the_end_is_told_though_somebody_still_has_the_output", the_end_is_told_though_somebody_still_has_the_output),
+    ("what_a_child_leaves_in_its_group_ends_with_it", what_a_child_leaves_in_its_group_ends_with_it),
     ("last_words_are_never_lost", last_words_are_never_lost),
     ("a_stdio_child_waits_for_the_core_and_loses_nothing", a_stdio_child_waits_for_the_core_and_loses_nothing),
 ];
@@ -335,9 +336,10 @@ fn text_for_an_idle_shell_is_written_only_there() {
 fn the_end_is_told_though_somebody_still_has_the_output() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);
-    for (n, role, late) in [(1, Role::Terminal(SIZE), "0"), (2, Role::Terminal(SIZE), "300"), (3, Role::Stdio, "300")] {
-        let start = Instant::now();
-        core.start(&mut rig, n, agent(role, &["leaves", late]));
+    let ways: [(_, _, &[&str]); 3] = [(1, Role::Terminal(SIZE), &["leaves", "0"]), (2, Role::Terminal(SIZE), &["leaves", "300"]), (3, Role::Stdio, &["leaves", "300", "in a group of its own"])];
+    for (n, role, words) in ways {
+        let (start, late) = (Instant::now(), words[1]);
+        core.start(&mut rig, n, agent(role, words));
         assert_eq!(core.until_exit(n), (Some(0), None));
         assert!(start.elapsed() < Duration::from_secs(3), "child {n}: nobody waits for the other one: {:?}", start.elapsed());
         let (first, all) = ("the first says this\n", core.kids[&n].text().replace('\r', ""));
@@ -350,6 +352,31 @@ fn the_end_is_told_though_somebody_still_has_the_output() {
         core.ping();
         assert_eq!(core.kids[&n].output.len(), length, "child {n}: nothing comes after the end");
     }
+    let other = String::from_utf8_lossy(&core.kids[&3].errors).trim().parse().unwrap();
+    rig.guard(other);
+    assert_eq!(process::life(Pid::from_raw(other).unwrap(), 0), Life::Runs, "whoever leads a group of its own goes on");
+}
+
+/// v1's own case: `mod_exec_times_out_and_kills_the_group`. Its number is its group's until the holder has reaped it.
+fn what_a_child_leaves_in_its_group_ends_with_it() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    for n in 1..=20 {
+        core.start(&mut rig, n, shell(Role::Stdio, "sleep 300 & echo $!"));
+        assert_eq!(core.until_exit(n), (Some(0), None));
+        is_gone(&mut rig, &core, n);
+    }
+    // And when the system ends the holder: the first does as it is told, and the other doesn't.
+    core.start(&mut rig, 21, shell(Role::Stdio, "trap '' TERM; sleep 300 & trap - TERM; echo $!; wait"));
+    core.until_text(21, "\n");
+    process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
+    is_gone(&mut rig, &core, 21);
+}
+/// The other one, whose number this child has printed.
+pub fn is_gone(rig: &mut Rig, core: &Core, n: u64) {
+    let other = core.kids[&n].text().trim().parse().unwrap();
+    rig.guard(other);
+    rig.wait_until("what it left is gone", |_| process::life(Pid::from_raw(other).unwrap(), 0) == Life::Ended);
 }
 
 /// Many that write as much as fits, and end in the same moment, while a core is there, and while none is.

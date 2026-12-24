@@ -813,7 +813,6 @@ pub(super) const fn of(command: CommandName) -> Offer {
             MODEL.may("the harness's own"),
             TOOLS.into("choices").may("no choice about tools"),
             PROJECT.about("the project it was made from").into("created_from").may("none"),
-            on("sync", "bring it to the projects that follow it, too", "they keep what they have"),
         ] r#"web claude --tools '[{"tool": "skill:deploy", "set": "on"}]'"#).or(LIBRARY),
         LibraryTemplateApply => gets!(Changes [TEMPLATE, FOLLOWS, IN_CHATS.one_of(FOLLOWER), say("pinned", "whether it keeps the template as it is now, and doesn't follow later changes"), PREVIEW] "tpl_web prj_2 --pinned=false --preview").or(LIBRARY),
         LibraryTemplateSync => gets!(Changes [TEMPLATE, PREVIEW] "tpl_web --preview").or(LIBRARY),

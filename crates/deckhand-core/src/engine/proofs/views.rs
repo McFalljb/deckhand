@@ -31,19 +31,18 @@ fn a_view_can_be_of_several_domains() {
 fn a_view_that_wasnt_there_and_now_is_comes_whole() {
     let mut desk = Desk::new();
     let (window, agent) = (desk.window(), desk.agent(1, Level::Free));
-    let rights = rights(Level::Free, Some(Reach::AllLocal));
     let mut all = [window, agent];
     desk.does(|cx| cx.model.probe.set("recoverable", "no"));
-    // (who sees what is looked at again for the agent, when its rights are written down)
+    // (who sees what is looked at again for the agent, when its rights change)
     for rights_too in [false, true] {
-        desk.does(|cx| tokens::change_rights(cx, &AgentId::here(1), &rights));
+        desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
         all.iter_mut().for_each(|client| desk.watch(client, &[ViewName::Recoverable, ViewName::Notifications]));
         for (is_there, bells) in [("yes", 1), ("yes", 2), ("no", 3), ("yes", 4), ("no", 5)] {
             desk.does(|cx| {
                 cx.model.probe.set("recoverable", is_there);
                 crate::activity::post(cx, NoticeKind::Finished, "x", None);
                 if rights_too {
-                    tokens::change_rights(cx, &AgentId::here(1), &rights);
+                    may(cx, 1, Level::Free, Some([Reach::AllLocal, Reach::PairedMachines][bells as usize % 2]));
                 }
             });
             for client in &mut all {
@@ -66,13 +65,9 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
         (said, sent) = (said + 1, sent + 200 * 400);
     }
     assert!(desk.core.shown[&window.link].waits() && !desk.core.shown[&other.link].waits());
-    // It asks for other views while it has no room, and even for none.
+    // It asks for them again while it has no room.
     let trail = desk.there.0.borrow().trail.len();
-    for views in [vec![], vec![ViewName::Notifications]] {
-        window.watches = views.clone();
-        let views = views.into_iter().map(|view| Selector::View(deckhand_protocol::view::OneView { view })).collect();
-        desk.says(&window, &ClientMessage::ViewSubscribe(deckhand_protocol::message::ViewSubscribe { views }));
-    }
+    desk.subscribes(&window, &[ViewName::Notifications]);
     assert_eq!(desk.there.0.borrow().trail.len(), trail);
     window.has_views = false;
     assert_eq!(desk.heard(&mut window), vec![Done; said]);

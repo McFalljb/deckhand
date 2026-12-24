@@ -29,7 +29,7 @@ fn wake(d: &mut Desk, half: u8) {
     d.does(|cx| cx.end(&(), |it: &Wake| it.0 == half));
 }
 /// The next turn begins with a thousand units that are left of the last one.
-fn backlog(d: &mut Desk) {
+pub(super) fn backlog(d: &mut Desk) {
     sleepers(d);
     wake(d, 0);
 }

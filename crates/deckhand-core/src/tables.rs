@@ -81,6 +81,7 @@ domains! {
     settings: Settings [];
     policy: Policy [];
     terminal: Terminals [];
+    launch: Launches [Policy Terminals];
     workspace: Workspace [Settings Policy];
     ledger: Ledger [Policy Workspace];
     docs: Docs [Workspace];
@@ -88,27 +89,27 @@ domains! {
     usage: Usage [Settings Activity];
     memory: Memory [Settings Workspace Ledger];
     library: Library [Workspace Ledger];
-    services: Services [Workspace Terminals Activity Ledger];
-    harness: Harness [Settings Policy Terminals Workspace Ledger Activity Usage Memory Library];
-    acp: Acp [Terminals Activity Harness];
+    services: Services [Workspace Terminals Launches Activity Ledger];
+    harness: Harness [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
+    acp: Acp [Terminals Launches Activity Harness];
     claude: Claude [Terminals Activity Usage Memory Harness];
     agents: Agents [Terminals Activity Usage Memory Harness Acp];
     pi: Pi [Terminals Activity Usage Memory Harness];
     acp_harness: AcpHarness [Activity Harness Acp];
-    sessions: Sessions [Settings Workspace Docs Terminals Activity Library Harness];
+    sessions: Sessions [Settings Workspace Docs Terminals Launches Activity Library Harness];
     mail: Mail [Workspace Activity Harness Sessions];
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Docs Activity Harness Sessions TabHost];
     web: Web [Docs Activity Sessions TabHost];
     atlas: Atlas [Settings Memory Ledger Harness Activity Sessions];
-    jobs: Jobs [Settings Workspace Terminals Activity Ledger Harness Sessions Viewer Atlas];
-    plugins: Plugins [Settings Ledger Services Activity Harness Sessions TabHost Jobs];
+    jobs: Jobs [Settings Workspace Terminals Launches Activity Ledger Harness Sessions Viewer Atlas];
+    plugins: Plugins [Settings Launches Ledger Services Activity Harness Sessions TabHost Jobs];
     updates: Updates [Terminals Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Terminals Activity];
+    probe: Probe [Terminals Launches Activity];
 }
 
 macro_rules! views {

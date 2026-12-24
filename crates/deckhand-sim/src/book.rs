@@ -372,7 +372,7 @@ impl Does {
     pub fn is(&self, left: &str) -> bool {
         match &self.what {
             What::Acts(what) | What::Looks(what) => what == left,
-            What::Runs(key) => *left == format!("Spawn({key})"),
+            What::Runs(whose) => *left == format!("Spawn({whose})"),
             What::File { at, .. } => a_save(at) == left,
             What::Row { .. } | What::Nothing => false,
         }
@@ -381,7 +381,7 @@ impl Does {
     fn is_in(&self, world: &World) -> bool {
         match &self.what {
             What::Acts(_) | What::Looks(_) | What::Nothing => false,
-            What::Runs(key) => world.holder.ran.iter().any(|it| it.key.get() == *key),
+            What::Runs(whose) => world.holder.ran.iter().any(|it| it.launch.argv.last() == Some(whose)),
             What::File { at, text } => world.files.get(at).is_some_and(|file| file == text.as_bytes()),
             // (what others can take away is as it should be then, too)
             What::Row { table, key, has, shared } => match world.store.get(&(table.to_string(), key.clone())) {

@@ -163,8 +163,8 @@ pub const fn of(command: CommandName) -> Row {
         NoticePost => plugins(Display),
         // (whoever answers a question must be allowed what it asks for: `may_answer`)
         ConfirmAccept | AskAnswer => user(ALL),
-        ConfirmCancel => Row { scripts: true, ..itself(ALL) },
-        RequestCancel | RequestOutcome => Row { scripts: true, plugins: Plugins::Itself, ..itself(ALL) },
+        // (each about what it asked for itself)
+        ConfirmCancel | RequestCancel | RequestOutcome => Row { scripts: true, plugins: Plugins::Itself, ..itself(ALL) },
 
         // Settings and Deckhand itself
         SettingSet => workspace(Workspace, Setting).lasting().plugin(Display),

@@ -2,7 +2,11 @@
 
 use std::{any::Any, cell::Cell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
 
-use deckhand_holder_wire::message::{Fault, ToHolder};
+use deckhand_holder_wire::{
+    ChildKey,
+    launch::Launch,
+    message::{Fault, ToHolder},
+};
 use deckhand_protocol::{
     caller::Caller,
     command::Wire,
@@ -27,7 +31,9 @@ use super::{
     requests::Asked,
 };
 use crate::{
+    launch,
     model::{Model, News, place::Place},
+    terminal,
     views::See,
 };
 
@@ -114,6 +120,7 @@ pub(super) enum Decided {
 
 /// A frame for the session holder. (It has no `Debug`: there can be a secret in it.)
 pub(super) struct ForHolder {
+    pub child: Option<ChildKey>,
     pub frame: Vec<u8>,
     pub effect: Effect,
 }
@@ -132,10 +139,15 @@ pub(super) struct Turn {
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
     /// After the answer.
-    pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
-    pub dropped: Vec<LinkId>,
+    pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
+    /// Which links end, and why.
+    pub ended: Vec<(LinkId, Refusal)>,
+    /// Tokens whose programs have ended, as the gate has found.
+    pub dead: Vec<Sha256>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
     pub why: Option<Refusal>,
+    /// See `Cx::has_happened`.
+    pub has_happened: bool,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -143,7 +155,7 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
-            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
+            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves.
     pub fn effect(&self) -> Effect {
@@ -246,10 +258,11 @@ impl Cx<'_> {
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         self.turn.messages.push((link, message));
     }
-    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel of
-    /// their own.
-    pub fn stream(&mut self, to: LinkId, bytes: Arc<[u8]>) -> Streamed {
-        let channel = self.new_channel();
+    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
+    /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that
+    /// names some is kept for nobody who asks once more: nothing would follow it.
+    pub fn stream(&mut self, to: Option<LinkId>, bytes: Arc<[u8]>) -> Streamed {
+        let channel = next_channel(self.last_channel);
         let streamed = Streamed::new(channel, &bytes);
         self.turn.streams.push((to, channel, bytes));
         streamed
@@ -258,25 +271,64 @@ impl Cx<'_> {
     pub fn new_channel(&self) -> Channel {
         next_channel(self.last_channel)
     }
-    /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame.
-    pub fn tell_holder(&mut self, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
+    /// Whether this unit is about what the world did, so that nothing of it can be undone: nothing is to begin in it that must
+    /// be on the drive first.
+    pub fn has_happened(&self) -> bool {
+        self.turn.has_happened
+    }
+    /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
+    /// `terminal` can call this, and only for what neither starts a child nor lets it go.
+    pub fn tell_holder(&mut self, _: terminal::Sole, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
+        use ToHolder as T;
+        let child = match message {
+            T::Spawn { .. } | T::Release { .. } => panic!("that is `launch`'s to say"),
+            T::Confirm { key, .. } | T::Input { key, .. } | T::CloseInput { key, .. } | T::InputIfIdle { key, .. } | T::Resize { key, .. } | T::Signal { key, .. } | T::Front { key, .. } => Some(*key),
+            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock => None,
+        };
+        self.say_to_holder(child, message, effect)
+    }
+    /// Starts this child, once its key is on the drive. Only `launch` can call this.
+    pub fn start_child(&mut self, _: launch::Sole, child: ChildKey, launch: Launch) -> Result<(), Fault> {
+        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)
+    }
+    /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
+    pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {
+        self.say_to_holder(Some(child), &ToHolder::Release { key: child }, Effect::Writes).expect("a frame without anything in it");
+    }
+    fn say_to_holder(&mut self, child: Option<ChildKey>, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
         let mut frame = vec![];
         message.put(&mut frame)?;
-        self.turn.to_holder.push(ForHolder { frame, effect });
+        self.turn.to_holder.push(ForHolder { child, frame, effect });
         Ok(())
+    }
+    /// Where a program reaches this core.
+    pub fn socket(&self) -> String {
+        self.model.engine.setup().socket.path().to_str().expect("a place is text").into()
+    }
+    /// The folder that this core was installed in. Empty if it wasn't.
+    pub fn installed(&self) -> String {
+        self.model.engine.setup().installed.as_ref().map_or(String::new(), |folder| folder.as_str().into())
+    }
+    /// A name for a child that none has had: not even one that a later core started, before this store was put back.
+    pub fn new_child(&mut self) -> ChildKey {
+        let mut some = [0; 8];
+        some.copy_from_slice(&self.io.random()[..8]);
+        ChildKey::new(u64::from_le_bytes(some) | 1).expect("not 0")
     }
     /// Whether the holder may be told something large now. If not, `terminal` tells when.
     pub fn holder_has_room(&self) -> bool {
         self.io.has_room()
     }
-    /// Ends a link: whoever is there may nothing any more, whatever they have sent already.
-    pub(super) fn drop_link(&mut self, link: LinkId) {
-        let Some(it) = self.model.engine.links.change(&link) else { return };
+    /// Ends a link: whoever is there may nothing any more, whatever they have sent already. They are told why, and by its code
+    /// they know what to do.
+    pub fn end_link(&mut self, link: LinkId, why: Refusal) {
+        let Some(it) = self.model.engine.links.change(&link).filter(|link| !link.has_ended()) else { return };
+        it.until = None;
         if it.caller.is_some() {
             (it.caller, it.events) = (None, None);
             self.tell(links::News::Went(link));
         }
-        self.turn.dropped.push(link);
+        self.turn.ended.push((link, why));
     }
 
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.

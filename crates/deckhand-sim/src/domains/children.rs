@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use deckhand_core::{engine::testing::Ends, probe::a_script};
 use deckhand_holder_wire::{message::Code, record};
 use deckhand_protocol::{error::ErrorCode, message::Final};
-use serde_json::json;
 
 use crate::{
     lane::{Dice, Did, Does, Lane, Step},
@@ -15,8 +14,8 @@ use crate::{
 
 #[derive(Default)]
 pub struct Children {
-    /// The key of each request's program.
-    keys: BTreeMap<usize, u64>,
+    /// What each request's program is called.
+    names: BTreeMap<usize, String>,
 }
 impl Lane for Children {
     const STEPS: &[Step<Self>] = &[
@@ -43,12 +42,12 @@ impl Lane for Children {
     }
     /// Whoever is told that it never ran is told the truth, and each program was asked for.
     fn at_rest(&mut self, run: &mut Run) {
-        let ran: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().map(|it| it.key.get()).collect();
-        for (n, key) in &self.keys {
-            let never_ran = matches!(&run.book[*n].end, Some(Final::Refused(it)) if it.refusal.code() == ErrorCode::NotNow);
-            assert!(!never_ran || !ran.contains(key), "{} never ran, they say, and the holder ran it", run.book[*n]);
+        let ran: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().map(|it| it.launch.argv.last().expect("a program").clone()).collect();
+        for (n, name) in &self.names {
+            let never_ran = matches!(&run.book[*n].end, Some(Final::Refused(it)) if it.refusal.code() != ErrorCode::Interrupted);
+            assert!(!never_ran || !ran.contains(name), "{} never ran, they say, and the holder ran it", run.book[*n]);
         }
-        assert!(ran.iter().all(|key| self.keys.values().any(|asked| asked == key)), "the holder ran a program that nobody asked for: {ran:?}");
+        assert!(ran.iter().all(|name| self.names.values().any(|asked| asked == name)), "the holder ran a program that nobody asked for: {ran:?}");
     }
 }
 impl Children {
@@ -57,12 +56,12 @@ impl Children {
     }
     fn asks(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let (who, n) = (run.somebody(dice)?, run.next_request());
-        let key = 1 + n as u64;
-        let asked = run.asks(who, a_script(&format!("start {key}; set k{n} 1")), vec![Does::runs(key), Does::row("probe", &format!("k{n}"), json!("1"))]);
+        let name = format!("child.{n}");
+        let asked = run.asks(who, a_script(&format!("start {name}")), vec![Does::runs(name.clone())]);
         // (what it says of a start that the holder didn't do)
-        asked.says.extend([ErrorCode::NotNow, ErrorCode::Interrupted]);
+        asked.says.extend([ErrorCode::Busy, ErrorCode::QueueFull, ErrorCode::NotFound, ErrorCode::Interrupted]);
         asked.because(ErrorCode::Timeout);
-        self.keys.insert(n, key);
+        self.names.insert(n, name);
         Some(())
     }
     /// The core ends while it tells the holder, or about then.

@@ -191,4 +191,15 @@ mod tests {
             assert!(read_secret(&mut bad.as_bytes()).is_none(), "{bad:?}");
         }
     }
+
+    #[test]
+    fn a_secret_isnt_kept_for_ever() {
+        let folder = tempfile::tempdir().unwrap();
+        let listener = sock::listen(&folder.path().join("s")).unwrap();
+        let secret = Secret::from_hex("0f".repeat(32).as_bytes()).unwrap();
+        let start = Instant::now();
+        let served = serve(&listener, &secret, Path::new("/bin/ls"), start + Duration::from_millis(50), &mut Log::new(folder.path()));
+        assert_eq!(served, Err("it didn't come in time".into()));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 }

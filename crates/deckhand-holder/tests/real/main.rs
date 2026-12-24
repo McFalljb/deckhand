@@ -11,13 +11,16 @@ mod core;
 mod kills;
 mod life;
 mod links;
+#[cfg(target_os = "macos")]
+mod relaunches;
 mod rig;
 mod services;
 mod stand_in;
+mod system;
 mod upgrades;
 
 /// Each is a test, as `cargo nextest` runs it: in a process of its own.
-const TESTS: &[&[(&str, fn())]] = &[children::TESTS, services::TESTS, links::TESTS, life::TESTS, upgrades::TESTS, kills::TESTS];
+const TESTS: &[&[(&str, fn())]] = &[children::TESTS, services::TESTS, links::TESTS, life::TESTS, upgrades::TESTS, kills::TESTS, system::TESTS, #[cfg(target_os = "macos")] relaunches::TESTS];
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -25,6 +28,8 @@ fn main() {
     match &words[..] {
         ["agent", words @ ..] => agent::main(words),
         ["window", socket, wish] => stand_in::window(socket, wish),
+        #[cfg(target_os = "macos")]
+        ["successor", socket, claims] => relaunches::successor(socket, claims),
         ["launch", ..] => stand_in::core(&words),
         ["hold", ..] => stand_in::holder(&words),
         _ => {}

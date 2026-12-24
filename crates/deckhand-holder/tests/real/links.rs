@@ -229,7 +229,7 @@ fn the_lock_is_held_from_core_to_core() {
 /// Asked by this program as somebody else, and on macOS by one that is signed as Deckhand's window is.
 fn only_a_window_asks_for_the_core_before() {
     let mut rig = Rig::new();
-    let _core = Core::new(&mut rig);
+    let mut core = Core::new(&mut rig);
     let window = copy_signed(&std::env::current_exe().unwrap(), &rig.path("window"), "dev.deckhand.app");
     let other = copy_signed(&std::env::current_exe().unwrap(), &rig.path("other"), "dev.deckhand.other");
     let ask = |program: &std::path::Path, wish: &str| {
@@ -245,5 +245,12 @@ fn only_a_window_asks_for_the_core_before() {
             assert_eq!(said, "", "no window runs there");
         }
     }
-    assert_eq!(rig.log().contains("a window asks for the core before this one"), cfg!(target_os = "macos"));
+    let starts = |rig: &Rig| rig.log().contains("a window asks for the core before this one");
+    assert!(!starts(&rig), "a core is there, and none is started beside it");
+    core.leave();
+    rig.wait_until("the core is gone", |rig| rig.log().contains("the core is gone"));
+    assert_eq!(ask(&other, "previous"), "");
+    assert!(!starts(&rig));
+    let said = ask(&window, "previous");
+    assert_eq!((said.contains("attached: false"), starts(&rig)), (cfg!(target_os = "macos"), cfg!(target_os = "macos")), "{said}");
 }

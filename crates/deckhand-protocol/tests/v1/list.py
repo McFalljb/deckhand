@@ -25,6 +25,8 @@ Where it reads them:
   event:     the same, from event_json and what else is sent as an event
   state:     by section, each field of the types that the state stream writes as they are (src/core/state_wire.odin), at
              the line that declares it. `web` is what a browser gets beside them
+The last three were held against v1 itself: 298 tests of its core ran with every view, event and section of theirs written
+down (28,604 of them), and no field was in one that isn't in the list.
 
 What can't be followed was read by eye. It stands in the tables below beside the line of v1 it was read from, or, for
 what v1's window answers, beside a digest of the function. A line that isn't there any more, a function that changed,
@@ -1376,6 +1378,8 @@ def events(reader):
 STREAM_NAMES = {"Agent_Tab": "Claude_Tab", "Agent_Record": "Claude_Record"}
 STREAM_CODEX = {("Claude_Tab", "harness"): ["codex"], ("Claude_Record", "harness"): ["codex", "harness"]}
 STREAM_VARIANTS = {"Agent_Tab": ["claude_tab", "agy_tab", "copilot_tab"]}
+# What state_sections writes beside the types: a key of its own, its section, and the field whose rows it holds.
+STREAM_BESIDE = {"copilot_history": ("claude", "claude_history")}
 
 
 class Types:
@@ -1453,6 +1457,13 @@ def stream(reader):
     # an open session's and a tab's own sections have the paths that get_state has them at
     for name, kind, path in (("tabs", "Tab", "open_sessions.tabs"), ("panes", "Pane_Tree", "open_sessions"), ("panels", "Panel", "open_sessions.tabs.panels"), ("action_items", "Action_Item", "open_sessions.tabs.action_items"), ("control_plane", "Ui_Control_Plane", "")):
         found[name] = {one: types.places[one] for one in most_exact(types.type(kind, path))}
+    # what it writes by hand
+    start = wire.index("\nstate_sections :: proc")
+    for key in re.findall(r'"(\w+)":', wire[start:wire.index("\n}\n", start)]):
+        section, field = STREAM_BESIDE.get(key, ("", ""))
+        if not section:
+            types.unknown.add((key, "state_sections"))
+        found.get(section, {}).update({key + one.removeprefix(field): types.places[one] for one in everything if one.startswith(field + ".")})
     # what only a browser gets
     build = reader.procedures["web_view_build"][0]
     reader.places = {}

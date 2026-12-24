@@ -6799,6 +6799,18 @@ state:claude
   field claude_disk_chats.gone @claude_disk.odin:66
   field claude_disk_chats.harness @claude_disk.odin:67
   field claude_disk_chats.cwd @claude_disk.odin:68
+  field copilot_history.id @claude.odin:63
+  field copilot_history.cwd @claude.odin:64
+  field copilot_history.project @claude.odin:65
+  field copilot_history.title @claude.odin:66
+  field copilot_history.used @claude.odin:67
+  field copilot_history.args @claude.odin:68
+  field copilot_history.named @claude.odin:69
+  field copilot_history.transcript @claude.odin:70
+  field copilot_history.model @claude.odin:71
+  field copilot_history.account @claude.odin:72
+  field copilot_history.codex @claude.odin:73
+  field copilot_history.harness @claude.odin:73
 state:live
   field live.update.current @core_live.odin:36
   field live.update.phase @core_live.odin:37
